@@ -1,0 +1,100 @@
+import { Capacitor } from '@capacitor/core';
+import { Haptics, ImpactStyle } from '@capacitor/haptics';
+import { StatusBar, Style } from '@capacitor/status-bar';
+import { PushNotifications } from '@capacitor/push-notifications';
+
+/**
+ * Native Android & Render Backend runtime bridge for SENTINEL CHARTS.
+ * On Web, uses same-origin relative URLs (/api/* and /ws).
+ * On Capacitor Android APK, routes API & WebSocket traffic to VITE_API_BASE_URL (Render Web Service).
+ */
+
+export function isNativeAndroid(): boolean {
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+  } catch {
+    return false;
+  }
+}
+
+export function getApiBaseUrl(): string {
+  const configured = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
+  if (configured) {
+    return configured.replace(/\/+$/, '');
+  }
+  return '';
+}
+
+export function resolveApiUrl(path: string): string {
+  const base = getApiBaseUrl();
+  if (!base) return path;
+  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+export function resolveWsUrl(): string {
+  const configuredWs = (import.meta.env.VITE_WS_BASE_URL as string | undefined)?.trim();
+  if (configuredWs) {
+    return configuredWs.replace(/\/+$/, '');
+  }
+
+  const base = getApiBaseUrl();
+  if (base) {
+    try {
+      const parsed = new URL(base);
+      const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${wsProtocol}//${parsed.host}/ws`;
+    } catch {
+      // Fallback below
+    }
+  }
+
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws`;
+}
+
+export async function initNativeAndroidShell(): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await StatusBar.setStyle({ style: Style.Dark });
+    await StatusBar.setBackgroundColor({ color: '#07090e' });
+  } catch {
+    // Non-fatal outside Android WebView
+  }
+}
+
+export async function triggerHaptic(intensity: 'light' | 'medium' = 'light'): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await Haptics.impact({
+      style: intensity === 'medium' ? ImpactStyle.Medium : ImpactStyle.Light,
+    });
+  } catch {
+    // Ignore unsupported devices
+  }
+}
+
+export async function registerAndroidFcmPush(
+  onTokenReceived: (token: string) => void
+): Promise<() => void> {
+  if (!isNativeAndroid()) return () => {};
+
+  try {
+    let perm = await PushNotifications.checkPermissions();
+    if (perm.receive === 'prompt') {
+      perm = await PushNotifications.requestPermissions();
+    }
+    if (perm.receive !== 'granted') return () => {};
+
+    const regListener = await PushNotifications.addListener('registration', (token) => {
+      if (token.value) onTokenReceived(token.value);
+    });
+
+    await PushNotifications.register();
+
+    return () => {
+      void regListener.remove();
+    };
+  } catch {
+    return () => {};
+  }
+}

@@ -1,0 +1,26 @@
+# Render Infrastructure-as-Code Blueprint for GitHub + Render Web Service deployment
+services:
+  - type: web
+    name: perpview-bybit-terminal
+    runtime: node
+    plan: starter
+    region: singapore
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: SQLITE_DB_PATH
+        value: /var/data/perpview.sqlite
+      - key: CORS_ORIGINS
+        value: https://localhost,capacitor://localhost
+    disk:
+      name: perpview-data
+      mountPath: /var/data
+      sizeGB: 1

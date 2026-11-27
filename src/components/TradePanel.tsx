@@ -1,0 +1,1652 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  KeyRound,
+  Lock,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Trash2,
+  Unplug,
+  X,
+} from 'lucide-react';
+import type {
+  BybitPerpInstrument,
+  BybitTicker,
+  BybitTradeDashboard,
+  BybitTradeStatus,
+  PaperAccountState,
+  TradeBrokerMode,
+  TradeChartPreview,
+  TradeSetupDraft,
+  TradeSizingMode,
+  UserProfile,
+} from '../../shared/types';
+import {
+  cancelBybitOrder,
+  deleteTradeCredentials,
+  fetchTradeDashboard,
+  fetchTradeStatus,
+  placeBybitOrder,
+  saveTradeCredentials,
+} from '../lib/api';
+import { formatPrice } from '../lib/format';
+import { calculateTradeRisk } from '../lib/riskCalculator';
+import {
+  cancelPaperOrder,
+  closePaperPosition,
+  computePaperPositionPnl,
+  createDefaultPaperAccount,
+  DEFAULT_PAPER_BALANCE_USD,
+  evaluatePaperAccountOnPrice,
+  loadPaperAccount,
+  placePaperOrder,
+  savePaperAccount,
+} from '../lib/paperTrading';
+import { BybitLogoIcon, SentinelBotLogo } from './SentinelLogoIcon';
+
+export interface TradeLevelDragPatch {
+  level: 'entry' | 'tp' | 'sl';
+  price: number;
+  nonce: number;
+}
+
+interface TradePanelProps {
+  symbol: string;
+  currentPrice?: number;
+  ticker?: BybitTicker;
+  instrument?: BybitPerpInstrument;
+  user: UserProfile | null;
+  tradeDraft?: TradeSetupDraft | null;
+  tradeLevelPatch?: TradeLevelDragPatch | null;
+  onPreviewChange?: (preview: TradeChartPreview | null) => void;
+  onOpenAuth: () => void;
+  onClose?: () => void;
+}
+
+const SIZING_MODES: ReadonlyArray<{
+  id: TradeSizingMode;
+  label: string;
+  unitTag: string;
+  hint: string;
+}> = [
+  { id: 'units', label: 'Units', unitTag: 'QTY', hint: 'Exact base contract quantity' },
+  { id: 'usd_margin', label: 'USD margin', unitTag: 'USD', hint: 'Margin USD committed at leverage' },
+  { id: 'pct_balance', label: '% balance', unitTag: '%', hint: '% of account balance as margin' },
+  {
+    id: 'risk_usd',
+    label: 'Risk USD',
+    unitTag: 'USD',
+    hint: 'Calculates units so Entry -> SL equals exact USD risk',
+  },
+  {
+    id: 'risk_pct_balance',
+    label: 'Risk % balance',
+    unitTag: '%',
+    hint: 'Calculates units so Entry -> SL equals % of balance',
+  },
+];
+
+const QUICK_RR_PRESETS = [1, 1.5, 2, 3, 5] as const;
+const BROKER_MODE_STORAGE_KEY = 'sentinel_trade_broker_mode_v1';
+
+export function TradePanel({
+  symbol,
+  currentPrice,
+  ticker,
+  instrument,
+  user,
+  tradeDraft,
+  tradeLevelPatch,
+  onPreviewChange,
+  onOpenAuth,
+  onClose,
+}: TradePanelProps) {
+  // Broker Switcher: Sentinel Paper Trading (Sentinel icon) vs Bybit Live/Testnet API (Bybit icon)
+  const [brokerMode, setBrokerMode] = useState<TradeBrokerMode>(() => {
+    try {
+      const saved = window.localStorage.getItem(BROKER_MODE_STORAGE_KEY);
+      if (saved === 'bybit' || saved === 'paper') return saved;
+    } catch {
+      // ignore
+    }
+    return 'paper';
+  });
+  const [brokerMenuOpen, setBrokerMenuOpen] = useState(false);
+  const [paperAccount, setPaperAccount] = useState<PaperAccountState>(() => loadPaperAccount());
+
+  const [status, setStatus] = useState<BybitTradeStatus | null>(null);
+  const [dashboard, setDashboard] = useState<BybitTradeDashboard | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [showApiSection, setShowApiSection] = useState(false);
+  const [apiKey, setApiKey] = useState('');
+  const [apiSecret, setApiSecret] = useState('');
+  const [testnet, setTestnet] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+
+  const priceScale = instrument?.priceScale ?? 2;
+  const tickSize = instrument?.tickSize ?? Math.pow(10, -priceScale);
+  const qtyStep = instrument?.qtyStep ?? 0.0001;
+  const maxLev = instrument?.maxLeverage ?? 50;
+
+  // TradingView-style Order Ticket + Risk Calculator + Freely Editable R:R state
+  // Hydrate immediately on mount if tradeDraft was already dispatched when opening the panel
+  const [side, setSide] = useState<'Buy' | 'Sell'>(() => tradeDraft?.side ?? 'Buy');
+  const [orderType, setOrderType] = useState<'Market' | 'Limit' | 'Stop'>(
+    () => tradeDraft?.orderType ?? 'Limit'
+  );
+  const [entryPriceStr, setEntryPriceStr] = useState(() =>
+    tradeDraft && Number.isFinite(tradeDraft.entryPrice) && tradeDraft.entryPrice > 0
+      ? tradeDraft.entryPrice.toFixed(priceScale)
+      : ''
+  );
+  const [sizingMode, setSizingMode] = useState<TradeSizingMode>(() =>
+    tradeDraft && (tradeDraft.stopLoss === null || !Number.isFinite(tradeDraft.stopLoss))
+      ? 'pct_balance'
+      : 'risk_pct_balance'
+  );
+  const [sizingMenuOpen, setSizingMenuOpen] = useState(false);
+  const [sizingValueStr, setSizingValueStr] = useState(() =>
+    tradeDraft && (tradeDraft.stopLoss === null || !Number.isFinite(tradeDraft.stopLoss))
+      ? '5'
+      : '1'
+  );
+  const [balanceStr, setBalanceStr] = useState(() => {
+    const bal = loadPaperAccount().balanceUsd;
+    return (Number.isFinite(bal) && bal > 0 ? bal : DEFAULT_PAPER_BALANCE_USD).toFixed(2);
+  });
+  const [leverage, setLeverage] = useState(10);
+  const [tpEnabled, setTpEnabled] = useState(() =>
+    tradeDraft ? tradeDraft.takeProfit !== null && Number.isFinite(tradeDraft.takeProfit) : true
+  );
+  const [tpStr, setTpStr] = useState(() =>
+    tradeDraft && tradeDraft.takeProfit !== null && Number.isFinite(tradeDraft.takeProfit)
+      ? tradeDraft.takeProfit.toFixed(priceScale)
+      : ''
+  );
+  const [slEnabled, setSlEnabled] = useState(() =>
+    tradeDraft ? tradeDraft.stopLoss !== null && Number.isFinite(tradeDraft.stopLoss) : true
+  );
+  const [slStr, setSlStr] = useState(() =>
+    tradeDraft && tradeDraft.stopLoss !== null && Number.isFinite(tradeDraft.stopLoss)
+      ? tradeDraft.stopLoss.toFixed(priceScale)
+      : ''
+  );
+  const [customRrInput, setCustomRrInput] = useState('');
+  const [editingRr, setEditingRr] = useState(false);
+  const [reduceOnly, setReduceOnly] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [linkedDrawingSymbol, setLinkedDrawingSymbol] = useState<string | null>(() =>
+    tradeDraft?.sourceDrawingId ? tradeDraft.symbol : null
+  );
+  const [linkedDrawingId, setLinkedDrawingId] = useState<string | null>(
+    () => tradeDraft?.sourceDrawingId ?? null
+  );
+
+  const sizingMenuRef = useRef<HTMLDivElement | null>(null);
+  const brokerMenuRef = useRef<HTMLDivElement | null>(null);
+  const lastDraftNonceRef = useRef<number>(tradeDraft?.nonce ?? 0);
+  const lastLevelPatchNonceRef = useRef<number>(0);
+
+  const bidPrice = ticker?.bid1Price && ticker.bid1Price > 0 ? ticker.bid1Price : currentPrice ?? 0;
+  const askPrice = ticker?.ask1Price && ticker.ask1Price > 0 ? ticker.ask1Price : currentPrice ?? 0;
+  const liveMarkPrice = currentPrice ?? ticker?.lastPrice ?? 0;
+  const spread = Math.max(0, askPrice - bidPrice);
+
+  // Persist broker mode selection
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(BROKER_MODE_STORAGE_KEY, brokerMode);
+    } catch {
+      // ignore
+    }
+  }, [brokerMode]);
+
+  // Persist paper trading account state
+  useEffect(() => {
+    savePaperAccount(paperAccount);
+  }, [paperAccount]);
+
+  // Auto-evaluate paper trading Limit/Stop fills & TP/SL exits on real Bybit live price ticks
+  useEffect(() => {
+    if (!liveMarkPrice || liveMarkPrice <= 0) return;
+    setPaperAccount((prev) => {
+      if (prev.orders.length === 0 && prev.positions.length === 0) return prev;
+      const res = evaluatePaperAccountOnPrice(prev, symbol, liveMarkPrice);
+      return res.changed ? res.next : prev;
+    });
+  }, [symbol, liveMarkPrice]);
+
+  // Sync balance automatically based on selected broker (Sentinel Paper vs Bybit API)
+  useEffect(() => {
+    if (brokerMode === 'paper') {
+      const bal =
+        Number.isFinite(paperAccount.balanceUsd) && paperAccount.balanceUsd > 0
+          ? paperAccount.balanceUsd
+          : DEFAULT_PAPER_BALANCE_USD;
+      setBalanceStr(bal.toFixed(2));
+    } else if (dashboard?.wallet.totalEquity && dashboard.wallet.totalEquity > 0) {
+      setBalanceStr(dashboard.wallet.totalEquity.toFixed(2));
+    } else {
+      // Fallback to positive reference balance so Risk Calculator still computes Units when Bybit API isn't connected yet
+      setBalanceStr((cur) => {
+        const parsed = Number(cur);
+        if (Number.isFinite(parsed) && parsed > 0) return cur;
+        return (paperAccount.balanceUsd > 0 ? paperAccount.balanceUsd : DEFAULT_PAPER_BALANCE_USD).toFixed(2);
+      });
+    }
+  }, [brokerMode, paperAccount.balanceUsd, dashboard?.wallet.totalEquity]);
+
+  // Seed default entry price when symbol loads and no draft active; clear stale drawing link on symbol switch
+  useEffect(() => {
+    if (linkedDrawingSymbol && linkedDrawingSymbol !== symbol) {
+      setLinkedDrawingSymbol(null);
+      setLinkedDrawingId(null);
+    }
+    if (currentPrice && currentPrice > 0 && !entryPriceStr) {
+      setEntryPriceStr(currentPrice.toFixed(priceScale));
+    }
+  }, [symbol, currentPrice, priceScale, entryPriceStr, linkedDrawingSymbol]);
+
+  // Hydrate exact Entry / TP / SL / Side from Long/Short chart drawing "Trade" button
+  // and ensure all position sizing & risk metrics auto-calculate immediately
+  useEffect(() => {
+    if (!tradeDraft || tradeDraft.nonce === lastDraftNonceRef.current) return;
+    lastDraftNonceRef.current = tradeDraft.nonce;
+    setSide(tradeDraft.side);
+    setOrderType(tradeDraft.orderType);
+    setEntryPriceStr(tradeDraft.entryPrice.toFixed(priceScale));
+    const hasTp = tradeDraft.takeProfit !== null && Number.isFinite(tradeDraft.takeProfit);
+    const hasSl = tradeDraft.stopLoss !== null && Number.isFinite(tradeDraft.stopLoss);
+
+    if (hasTp) {
+      setTpEnabled(true);
+      setTpStr(tradeDraft.takeProfit!.toFixed(priceScale));
+    } else {
+      setTpEnabled(false);
+      setTpStr('');
+    }
+    if (hasSl) {
+      setSlEnabled(true);
+      setSlStr(tradeDraft.stopLoss!.toFixed(priceScale));
+    } else {
+      setSlEnabled(false);
+      setSlStr('');
+    }
+
+    // Guarantee positive balance for instant risk & unit calculation
+    setBalanceStr((cur) => {
+      const n = Number(cur);
+      if (Number.isFinite(n) && n > 0) return cur;
+      const fallback =
+        brokerMode === 'bybit' && dashboard?.wallet.totalEquity && dashboard.wallet.totalEquity > 0
+          ? dashboard.wallet.totalEquity
+          : paperAccount.balanceUsd > 0
+            ? paperAccount.balanceUsd
+            : DEFAULT_PAPER_BALANCE_USD;
+      return fallback.toFixed(2);
+    });
+
+    // When coming from a Long/Short drawing with SL, automatically ensure risk-based unit calculation
+    // (if user was in raw 'units' mode or had an empty/zero sizing value, switch to 1% risk of balance)
+    if (hasSl) {
+      const currentSizingNum = Number(sizingValueStr);
+      if (sizingMode === 'units' || !Number.isFinite(currentSizingNum) || currentSizingNum <= 0) {
+        setSizingMode('risk_pct_balance');
+        setSizingValueStr('1');
+      }
+    } else {
+      const currentSizingNum = Number(sizingValueStr);
+      if (
+        sizingMode === 'risk_usd' ||
+        sizingMode === 'risk_pct_balance' ||
+        !Number.isFinite(currentSizingNum) ||
+        currentSizingNum <= 0
+      ) {
+        setSizingMode('pct_balance');
+        setSizingValueStr('5');
+      }
+    }
+
+    setLinkedDrawingSymbol(tradeDraft.sourceDrawingId ? tradeDraft.symbol : null);
+    setLinkedDrawingId(tradeDraft.sourceDrawingId ?? null);
+    setNotice(
+      `Auto-calculated ${tradeDraft.side === 'Buy' ? 'LONG' : 'SHORT'} ${tradeDraft.orderType.toUpperCase()} setup from chart.`
+    );
+    setError(null);
+  }, [tradeDraft, priceScale, brokerMode, dashboard?.wallet.totalEquity, paperAccount.balanceUsd, sizingMode, sizingValueStr]);
+
+  // Apply real-time interactive chart drag updates for SL, TP, or Entry handles
+  useEffect(() => {
+    if (!tradeLevelPatch || tradeLevelPatch.nonce === lastLevelPatchNonceRef.current) return;
+    lastLevelPatchNonceRef.current = tradeLevelPatch.nonce;
+    if (!Number.isFinite(tradeLevelPatch.price) || tradeLevelPatch.price <= 0) return;
+    const formatted = tradeLevelPatch.price.toFixed(priceScale);
+    if (tradeLevelPatch.level === 'tp') {
+      setTpEnabled(true);
+      setTpStr(formatted);
+    } else if (tradeLevelPatch.level === 'sl') {
+      setSlEnabled(true);
+      setSlStr(formatted);
+    } else if (tradeLevelPatch.level === 'entry') {
+      if (orderType === 'Market') setOrderType('Limit');
+      setEntryPriceStr(formatted);
+    }
+  }, [tradeLevelPatch, priceScale, orderType]);
+
+  // Auto-hide Sizing & Broker dropdown menus on outside click / Escape
+  useEffect(() => {
+    if (!sizingMenuOpen && !brokerMenuOpen) return;
+    const onDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (sizingMenuOpen && sizingMenuRef.current && !sizingMenuRef.current.contains(target)) {
+        setSizingMenuOpen(false);
+      }
+      if (brokerMenuOpen && brokerMenuRef.current && !brokerMenuRef.current.contains(target)) {
+        setBrokerMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSizingMenuOpen(false);
+        setBrokerMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('touchstart', onDown, { passive: true });
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('touchstart', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [sizingMenuOpen, brokerMenuOpen]);
+
+  const effectiveEntry =
+    orderType === 'Market'
+      ? side === 'Buy'
+        ? askPrice
+        : bidPrice
+      : Number(entryPriceStr) || currentPrice || 0;
+
+  const parsedTp = tpEnabled && tpStr.trim() ? Number(tpStr) : null;
+  const parsedSl = slEnabled && slStr.trim() ? Number(slStr) : null;
+  const accountBalance = Number(balanceStr) || 0;
+  const sizingValue = Number(sizingValueStr) || 0;
+
+  const riskCalc = useMemo(
+    () =>
+      calculateTradeRisk({
+        side,
+        entryPrice: effectiveEntry,
+        takeProfit: parsedTp,
+        stopLoss: parsedSl,
+        sizingMode,
+        sizingValue,
+        accountBalanceUsd: accountBalance,
+        leverage,
+        tickSize,
+        qtyStep,
+      }),
+    [
+      side,
+      effectiveEntry,
+      parsedTp,
+      parsedSl,
+      sizingMode,
+      sizingValue,
+      accountBalance,
+      leverage,
+      tickSize,
+      qtyStep,
+    ]
+  );
+
+  // Keep R:R text field synced when TP/SL change directly (unless user is actively typing in R:R box)
+  useEffect(() => {
+    if (!editingRr) {
+      setCustomRrInput(riskCalc.riskReward !== null ? riskCalc.riskReward.toFixed(2) : '');
+    }
+  }, [riskCalc.riskReward, editingRr]);
+
+  // Apply ANY freely chosen R:R ratio (e.g. 1.5, 2.75, 4, 0.8) by recalculating TP from Entry & SL
+  const applyFreeRiskRewardRatio = (ratio: number) => {
+    if (!Number.isFinite(ratio) || ratio <= 0 || effectiveEntry <= 0) return;
+    const riskDist =
+      parsedSl !== null && Math.abs(effectiveEntry - parsedSl) > 0
+        ? Math.abs(effectiveEntry - parsedSl)
+        : Math.max(tickSize * 10, effectiveEntry * 0.01);
+
+    const nextSl =
+      parsedSl !== null && Math.abs(effectiveEntry - parsedSl) > 0
+        ? parsedSl
+        : side === 'Buy'
+          ? effectiveEntry - riskDist
+          : effectiveEntry + riskDist;
+
+    const nextTp =
+      side === 'Buy'
+        ? effectiveEntry + riskDist * ratio
+        : Math.max(tickSize, effectiveEntry - riskDist * ratio);
+
+    setSlEnabled(true);
+    setSlStr(nextSl.toFixed(priceScale));
+    setTpEnabled(true);
+    setTpStr(nextTp.toFixed(priceScale));
+    setCustomRrInput(ratio.toFixed(2));
+  };
+
+  const onPreviewChangeRef = useRef(onPreviewChange);
+  onPreviewChangeRef.current = onPreviewChange;
+
+  // Emit live chart projection lines (Entry / TP / SL) to TradingChartPane
+  useEffect(() => {
+    const emit = onPreviewChangeRef.current;
+    if (!emit) return;
+    if (!effectiveEntry || !Number.isFinite(effectiveEntry) || effectiveEntry <= 0) {
+      emit(null);
+      return;
+    }
+    emit({
+      symbol,
+      side,
+      orderType,
+      entryPrice: effectiveEntry,
+      takeProfit: parsedTp,
+      stopLoss: parsedSl,
+      qty: riskCalc.units,
+      riskUsd: riskCalc.riskUsd,
+      rewardUsd: riskCalc.rewardUsd,
+      riskReward: riskCalc.riskReward,
+      sourceDrawingId: linkedDrawingId ?? undefined,
+    });
+  }, [
+    symbol,
+    side,
+    orderType,
+    effectiveEntry,
+    parsedTp,
+    parsedSl,
+    riskCalc.units,
+    riskCalc.riskUsd,
+    riskCalc.rewardUsd,
+    riskCalc.riskReward,
+    linkedDrawingId,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      onPreviewChangeRef.current?.(null);
+    };
+  }, []);
+
+  const loadDashboard = useCallback(async () => {
+    if (!user) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const st = await fetchTradeStatus();
+      setStatus(st);
+      if (st.connected) {
+        const dash = await fetchTradeDashboard();
+        setDashboard(dash);
+      } else {
+        setDashboard(null);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load Bybit account');
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (brokerMode === 'bybit') {
+      void loadDashboard();
+    }
+  }, [brokerMode, loadDashboard]);
+
+  const handleConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setConnecting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const st = await saveTradeCredentials({
+        apiKey: apiKey.trim(),
+        apiSecret: apiSecret.trim(),
+        testnet,
+        verify: true,
+      });
+      setStatus(st);
+      setApiKey('');
+      setApiSecret('');
+      setShowApiSection(false);
+      setNotice('Bybit API connected & encrypted in server vault.');
+      const dash = await fetchTradeDashboard();
+      setDashboard(dash);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not verify Bybit API keys');
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    setError(null);
+    setNotice(null);
+    try {
+      const st = await deleteTradeCredentials();
+      setStatus(st);
+      setDashboard(null);
+      setNotice('Stored Bybit API credentials deleted from server vault.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to disconnect keys');
+    }
+  };
+
+  const handleSubmitOrder = async () => {
+    if (!Number.isFinite(riskCalc.units) || riskCalc.units <= 0) {
+      setError(
+        sizingMode === 'risk_usd' || sizingMode === 'risk_pct_balance'
+          ? 'Set a valid Stop Loss price so Units can be calculated from your Risk.'
+          : 'Enter a valid positive position size.'
+      );
+      return;
+    }
+
+    // --- Sentinel Paper Trading Execution (Instant, Local-Persisted, Live Bybit Price Driven) ---
+    if (brokerMode === 'paper') {
+      if (!effectiveEntry || effectiveEntry <= 0) {
+        setError('Waiting for valid entry price.');
+        return;
+      }
+      const orderId = `pp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setPaperAccount((prev) =>
+        placePaperOrder(prev, {
+          id: orderId,
+          symbol,
+          side,
+          orderType,
+          qty: riskCalc.units,
+          entryPrice: effectiveEntry,
+          leverage,
+          takeProfit: parsedTp,
+          stopLoss: parsedSl,
+        })
+      );
+      setError(null);
+      setNotice(
+        `[PAPER] ${side === 'Buy' ? 'Long' : 'Short'} ${riskCalc.units} ${symbol} ${orderType} @ ${formatPrice(effectiveEntry, priceScale)}`
+      );
+      return;
+    }
+
+    // --- Live Bybit V5 API Execution ---
+    if (!user) {
+      onOpenAuth();
+      return;
+    }
+    if (!status?.connected) {
+      setShowApiSection(true);
+      setError('Connect your Bybit V5 API keys below to send live orders.');
+      return;
+    }
+
+    const mappedType: 'Market' | 'Limit' = orderType === 'Market' ? 'Market' : 'Limit';
+    const execPrice = mappedType === 'Limit' ? effectiveEntry : undefined;
+
+    setSubmitting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await placeBybitOrder({
+        symbol,
+        side,
+        orderType: mappedType,
+        qty: riskCalc.units,
+        price: execPrice,
+        takeProfit: parsedTp ?? undefined,
+        stopLoss: parsedSl ?? undefined,
+        reduceOnly,
+      });
+      setNotice(
+        `${side === 'Buy' ? 'Buy / Long' : 'Sell / Short'} ${riskCalc.units} ${symbol} submitted (#${res.orderId.slice(-6)})`
+      );
+      await loadDashboard();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bybit order failed');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCancelOrder = async (ordSymbol: string, orderId: string) => {
+    setError(null);
+    try {
+      await cancelBybitOrder(ordSymbol, orderId);
+      setNotice(`Canceled order #${orderId.slice(-6)}`);
+      await loadDashboard();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to cancel order');
+    }
+  };
+
+  const handleClosePositionMarket = async (
+    posSymbol: string,
+    posSide: 'Buy' | 'Sell' | 'None',
+    size: number
+  ) => {
+    if (posSide === 'None' || size <= 0) return;
+    setError(null);
+    try {
+      await placeBybitOrder({
+        symbol: posSymbol,
+        side: posSide === 'Buy' ? 'Sell' : 'Buy',
+        orderType: 'Market',
+        qty: size,
+        reduceOnly: true,
+      });
+      setNotice(`Market close submitted for ${posSymbol}`);
+      await loadDashboard();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to close position');
+    }
+  };
+
+  const activeSizingMeta =
+    SIZING_MODES.find((m) => m.id === sizingMode) ?? SIZING_MODES[0];
+
+  const handleSelectSizingMode = (nextMode: TradeSizingMode) => {
+    setSizingMode(nextMode);
+    setSizingMenuOpen(false);
+    if (nextMode === 'units') {
+      setSizingValueStr(
+        riskCalc.units > 0 ? String(riskCalc.units) : String(instrument?.minOrderQty ?? 0.01)
+      );
+    } else if (nextMode === 'usd_margin') {
+      setSizingValueStr(riskCalc.marginUsd > 0 ? riskCalc.marginUsd.toFixed(2) : '100');
+    } else if (nextMode === 'pct_balance') {
+      setSizingValueStr(riskCalc.pctBalance > 0 ? riskCalc.pctBalance.toFixed(1) : '5');
+    } else if (nextMode === 'risk_usd') {
+      setSizingValueStr(riskCalc.riskUsd && riskCalc.riskUsd > 0 ? riskCalc.riskUsd.toFixed(2) : '100');
+    } else if (nextMode === 'risk_pct_balance') {
+      setSizingValueStr(
+        riskCalc.riskPctBalance && riskCalc.riskPctBalance > 0
+          ? riskCalc.riskPctBalance.toFixed(2)
+          : '1'
+      );
+    }
+  };
+
+  const entryDeltaTicks =
+    effectiveEntry > 0 && askPrice > 0
+      ? Math.round((effectiveEntry - (side === 'Buy' ? askPrice : bidPrice)) / tickSize)
+      : 0;
+
+  const paperUnrealizedPnl = useMemo(
+    () =>
+      paperAccount.positions.reduce((acc, pos) => {
+        const mark = pos.symbol === symbol && liveMarkPrice > 0 ? liveMarkPrice : pos.entryPrice;
+        return acc + computePaperPositionPnl(pos, mark);
+      }, 0),
+    [paperAccount.positions, symbol, liveMarkPrice]
+  );
+
+  return (
+    <div
+      data-testid="trade-panel"
+      className="flex flex-col h-full min-h-0 bg-[#131722] text-[#f1f5f9]"
+    >
+      {/* Top Broker Switcher Dropdown (Sentinel Paper vs Bybit API) + Symbol */}
+      <div className="px-3 py-2 border-b border-[#242a38] flex items-center justify-between gap-2 shrink-0">
+        <div className="relative min-w-0" ref={brokerMenuRef}>
+          <button
+            type="button"
+            data-testid="broker-mode-trigger"
+            onClick={() => setBrokerMenuOpen((v) => !v)}
+            aria-expanded={brokerMenuOpen}
+            className="inline-flex items-center gap-2 px-2 py-1 rounded-md bg-[#0d1118] border border-[#2a2e39] hover:border-[#10b981] transition-colors cursor-pointer"
+          >
+            {brokerMode === 'paper' ? (
+              <SentinelBotLogo className="w-5 h-5 shrink-0" />
+            ) : (
+              <BybitLogoIcon className="w-5 h-5 shrink-0" />
+            )}
+            <div className="text-left leading-tight">
+              <div className="font-sentinel text-xs font-bold tracking-wide text-[#f1f5f9] flex items-center gap-1">
+                <span>{brokerMode === 'paper' ? 'Paper Trading' : 'Bybit Trading'}</span>
+                <ChevronDown className="w-3 h-3 text-[#8b96a8]" aria-hidden="true" />
+              </div>
+              <div className="text-[10px] font-mono-tabular text-[#787b86]">
+                {symbol}.P ·{' '}
+                {brokerMode === 'paper'
+                  ? `$${(paperAccount.balanceUsd + paperUnrealizedPnl).toFixed(2)}`
+                  : status?.connected
+                    ? status.testnet
+                      ? 'TESTNET'
+                      : 'LIVE API'
+                    : 'API Keys'}
+              </div>
+            </div>
+          </button>
+
+          {brokerMenuOpen && (
+            <div
+              role="menu"
+              data-testid="broker-mode-menu"
+              className="absolute left-0 top-full mt-1 z-50 w-56 bg-[#1b202c] border border-[#363a45] rounded-lg shadow-2xl py-1 overflow-hidden"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setBrokerMode('paper');
+                  setBrokerMenuOpen(false);
+                  setError(null);
+                }}
+                className={`w-full px-3 py-2 text-left flex items-center gap-2.5 transition-colors cursor-pointer ${
+                  brokerMode === 'paper'
+                    ? 'bg-[#10b981]/15 text-[#10b981]'
+                    : 'text-[#d1d4dc] hover:bg-[#2a2e39]'
+                }`}
+              >
+                <SentinelBotLogo className="w-5 h-5 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold">Sentinel Paper Trading</div>
+                  <div className="text-[10px] text-[#8b96a8]">Simulated · Real Bybit Prices</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setBrokerMode('bybit');
+                  setBrokerMenuOpen(false);
+                  setError(null);
+                }}
+                className={`w-full px-3 py-2 text-left flex items-center gap-2.5 transition-colors cursor-pointer ${
+                  brokerMode === 'bybit'
+                    ? 'bg-[#f7a600]/15 text-[#f7a600]'
+                    : 'text-[#d1d4dc] hover:bg-[#2a2e39]'
+                }`}
+              >
+                <BybitLogoIcon className="w-5 h-5 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold">Bybit Trading (API)</div>
+                  <div className="text-[10px] text-[#8b96a8]">Bybit V5 API Key & Secret</div>
+                </div>
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1">
+          {brokerMode === 'paper' ? (
+            <button
+              type="button"
+              onClick={() => {
+                const reset = createDefaultPaperAccount(DEFAULT_PAPER_BALANCE_USD);
+                setPaperAccount(reset);
+                setBalanceStr(DEFAULT_PAPER_BALANCE_USD.toFixed(2));
+                setNotice('Paper account reset to $10,000.00');
+              }}
+              title="Reset paper account to $10,000"
+              aria-label="Reset paper trading account"
+              className="p-1.5 rounded text-[#8b96a8] hover:text-[#10b981] hover:bg-[#1e222d] cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowApiSection((v) => !v)}
+                title="Bybit API Keys & Account"
+                aria-label="Toggle Bybit API connection panel"
+                className={`p-1.5 rounded text-xs cursor-pointer ${
+                  status?.connected
+                    ? 'text-[#10b981] hover:bg-[#1e222d]'
+                    : 'text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#1e222d]'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+              {user && status?.connected && (
+                <button
+                  type="button"
+                  onClick={() => void loadDashboard()}
+                  aria-label="Refresh Bybit account"
+                  className="p-1.5 rounded text-[#8b96a8] hover:text-[#10b981] hover:bg-[#1e222d] cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+              )}
+            </>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close trade panel"
+              className="p-1.5 rounded text-[#8b96a8] hover:text-[#f1f5f9] cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Main Scrollable Order Ticket + Risk Calculator */}
+      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        {/* Sell / Spread / Buy Dual Header Buttons */}
+        <div className="relative grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSide('Sell')}
+            className={`px-3 py-2 rounded-lg text-left transition-all cursor-pointer border ${
+              side === 'Sell'
+                ? 'bg-[#ef4444] border-[#f87171] text-white shadow-md'
+                : 'bg-[#1c202c] border-[#2a2e39] text-[#cbd5e1] hover:border-[#ef4444]/60'
+            }`}
+          >
+            <div className="text-[11px] opacity-90">Sell</div>
+            <div className="font-mono-tabular text-sm font-bold">
+              {bidPrice ? formatPrice(bidPrice, priceScale) : '—'}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSide('Buy')}
+            className={`px-3 py-2 rounded-lg text-right transition-all cursor-pointer border ${
+              side === 'Buy'
+                ? 'bg-[#2962ff] border-[#5b8cff] text-white shadow-md'
+                : 'bg-[#1c202c] border-[#2a2e39] text-[#cbd5e1] hover:border-[#2962ff]/60'
+            }`}
+          >
+            <div className="text-[11px] opacity-90">Buy</div>
+            <div className="font-mono-tabular text-sm font-bold">
+              {askPrice ? formatPrice(askPrice, priceScale) : '—'}
+            </div>
+          </button>
+
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-[#0d1118] border border-[#2a2e39] font-mono-tabular text-[10px] text-[#cbd5e1]"
+          >
+            {spread.toFixed(Math.min(2, priceScale))}
+          </span>
+        </div>
+
+        {/* Order Type Tabs: Market | Limit | Stop */}
+        <div className="grid grid-cols-3 border-b border-[#242a38]">
+          {(['Market', 'Limit', 'Stop'] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => setOrderType(t)}
+              className={`py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
+                orderType === t
+                  ? 'border-[#f1f5f9] text-[#f1f5f9]'
+                  : 'border-transparent text-[#787b86] hover:text-[#d1d4dc]'
+              }`}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+
+        {/* Entry Price Input */}
+        <div className="space-y-1">
+          <label htmlFor="tv-trade-price" className="block text-[11px] text-[#9598a1]">
+            Price
+          </label>
+          <div className="flex items-center bg-[#0d1118] border border-[#2a2e39] rounded-md px-2.5 py-1.5 focus-within:border-[#2962ff]">
+            <input
+              id="tv-trade-price"
+              type="number"
+              step="any"
+              disabled={orderType === 'Market'}
+              value={
+                orderType === 'Market'
+                  ? effectiveEntry > 0
+                    ? effectiveEntry.toFixed(priceScale)
+                    : ''
+                  : entryPriceStr
+              }
+              onChange={(e) => setEntryPriceStr(e.target.value)}
+              className="w-full bg-transparent text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none disabled:opacity-65"
+            />
+            <span className="text-[10px] font-mono-tabular text-[#787b86] whitespace-nowrap pl-2">
+              {orderType === 'Market'
+                ? 'Market'
+                : `${side === 'Buy' ? 'Ask' : 'Bid'} ${entryDeltaTicks >= 0 ? '+' : ''}${entryDeltaTicks}`}
+            </span>
+          </div>
+        </div>
+
+        {/* Risk Calculator Sizing Mode Dropdown */}
+        <div className="space-y-1.5" ref={sizingMenuRef}>
+          <div className="relative flex items-center justify-between">
+            <button
+              type="button"
+              data-testid="sizing-mode-trigger"
+              onClick={() => setSizingMenuOpen((v) => !v)}
+              aria-expanded={sizingMenuOpen}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#f1f5f9] hover:text-[#38bdf8] cursor-pointer"
+            >
+              <span>{activeSizingMeta.label}</span>
+              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+
+            <span className="text-[10px] font-mono-tabular text-[#787b86]">
+              Lev {leverage}x
+            </span>
+
+            {sizingMenuOpen && (
+              <div
+                role="menu"
+                data-testid="sizing-mode-menu"
+                className="absolute left-0 top-6 z-40 w-48 bg-[#1e222d] border border-[#363a45] rounded-lg shadow-2xl py-1 overflow-hidden"
+              >
+                {SIZING_MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleSelectSizingMode(m.id)}
+                    className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                      sizingMode === m.id
+                        ? 'bg-[#f1f5f9] text-[#07090e] font-semibold'
+                        : 'text-[#d1d4dc] hover:bg-[#2a2e39]'
+                    }`}
+                  >
+                    <span>{m.label}</span>
+                    <span className="text-[10px] opacity-70">{m.unitTag}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center bg-[#0d1118] border border-[#2a2e39] rounded-md px-2.5 py-1.5 focus-within:border-[#2962ff]">
+            <input
+              type="number"
+              step="any"
+              aria-label={`Position size in ${activeSizingMeta.label}`}
+              data-testid="sizing-value-input"
+              value={sizingValueStr}
+              onChange={(e) => setSizingValueStr(e.target.value)}
+              className="w-full bg-transparent text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none"
+            />
+            <span className="text-[11px] font-mono-tabular text-[#9598a1] whitespace-nowrap pl-2">
+              {sizingMode === 'units'
+                ? `${riskCalc.marginUsd.toFixed(2)} USD`
+                : `${riskCalc.units} ${instrument?.baseCoin ?? 'QTY'}`}
+            </span>
+          </div>
+
+          {/* TradingView-style Quick Risk / Balance Slider */}
+          <div className="space-y-1 pt-0.5">
+            {(() => {
+              const isRiskMode = sizingMode === 'risk_pct_balance' || sizingMode === 'risk_usd';
+              const sliderMax = isRiskMode ? 10 : 100;
+              const sliderStep = isRiskMode ? 0.25 : 1;
+              const sliderVal = isRiskMode
+                ? Math.min(sliderMax, Math.max(0, riskCalc.riskPctBalance ?? 0))
+                : Math.min(sliderMax, Math.max(0, riskCalc.pctBalance));
+              const quickStops = isRiskMode ? [0.5, 1, 2, 3, 5] : [10, 25, 50, 75, 100];
+
+              const applySliderPct = (pct: number) => {
+                if (sizingMode === 'risk_pct_balance') {
+                  setSizingValueStr(String(pct));
+                } else if (sizingMode === 'risk_usd') {
+                  const usd = (accountBalance * pct) / 100;
+                  setSizingValueStr(usd > 0 ? usd.toFixed(2) : '0');
+                } else if (sizingMode === 'pct_balance') {
+                  setSizingValueStr(String(pct));
+                } else if (sizingMode === 'usd_margin') {
+                  const margin = (accountBalance * pct) / 100;
+                  setSizingValueStr(margin > 0 ? margin.toFixed(2) : '0');
+                } else if (sizingMode === 'units' && effectiveEntry > 0) {
+                  const margin = (accountBalance * pct) / 100;
+                  const qty = (margin * leverage) / effectiveEntry;
+                  const stepDecimals = Math.max(0, Math.round(-Math.log10(qtyStep || 0.0001)));
+                  setSizingValueStr(qty > 0 ? qty.toFixed(Math.min(6, stepDecimals)) : '0');
+                }
+              };
+
+              return (
+                <>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="range"
+                      min={0}
+                      max={sliderMax}
+                      step={sliderStep}
+                      value={Number(sliderVal.toFixed(2))}
+                      aria-label={isRiskMode ? 'Risk % of balance slider' : 'Margin % of balance slider'}
+                      onChange={(e) => applySliderPct(Number(e.target.value))}
+                      className="flex-1 h-1 accent-[#2962ff] cursor-pointer"
+                    />
+                    <span className="min-w-[44px] text-right font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-[#0d1118] border border-[#242a38] text-[#cbd5e1]">
+                      {sliderVal.toFixed(isRiskMode ? 2 : 0)}%
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {quickStops.map((stop) => (
+                      <button
+                        key={stop}
+                        type="button"
+                        onClick={() => applySliderPct(stop)}
+                        className={`py-0.5 rounded text-[10px] font-mono-tabular border transition-colors cursor-pointer ${
+                          Math.abs(sliderVal - stop) < (isRiskMode ? 0.12 : 1.5)
+                            ? 'bg-[#2962ff]/20 border-[#2962ff] text-[#60a5fa] font-semibold'
+                            : 'bg-[#0d1118] border-[#1f2634] text-[#787b86] hover:text-[#e2e8f0]'
+                        }`}
+                      >
+                        {stop}%
+                      </button>
+                    ))}
+                  </div>
+                </>
+              );
+            })()}
+          </div>
+
+          {/* Account Balance & Leverage Controls */}
+          <div className="grid grid-cols-[1fr_92px] gap-2 pt-0.5">
+            <div className="flex items-center justify-between bg-[#0d1118] border border-[#1f2634] rounded px-2 py-1">
+              <span className="text-[10px] text-[#787b86]">Balance</span>
+              <input
+                type="number"
+                step="any"
+                aria-label="Account balance USD"
+                value={balanceStr}
+                onChange={(e) => {
+                  setBalanceStr(e.target.value);
+                  if (brokerMode === 'paper') {
+                    const num = Number(e.target.value);
+                    if (Number.isFinite(num) && num >= 0) {
+                      setPaperAccount((prev) => ({ ...prev, balanceUsd: num }));
+                    }
+                  }
+                }}
+                className="w-20 bg-transparent text-right text-[11px] font-mono-tabular text-[#f1f5f9] focus:outline-none"
+              />
+            </div>
+            <div className="flex items-center justify-between bg-[#0d1118] border border-[#1f2634] rounded px-2 py-1">
+              <span className="text-[10px] text-[#787b86]">Lev</span>
+              <input
+                type="number"
+                min={1}
+                max={maxLev}
+                aria-label="Leverage"
+                value={leverage}
+                onChange={(e) =>
+                  setLeverage(Math.max(1, Math.min(maxLev, Number(e.target.value) || 1)))
+                }
+                className="w-10 bg-transparent text-right text-[11px] font-mono-tabular text-[#f1f5f9] focus:outline-none"
+              />
+              <span className="text-[10px] text-[#787b86]">x</span>
+            </div>
+          </div>
+
+          {/* Live Auto-Calculated Position & Risk Summary */}
+          <div
+            data-testid="risk-calculator-summary"
+            className="bg-[#0d1118] border border-[#242a38] rounded-lg p-2.5 space-y-1 font-mono-tabular text-[11px]"
+          >
+            {linkedDrawingSymbol === symbol && (
+              <div className="flex items-center justify-between text-[10px] text-[#38bdf8] pb-1 mb-0.5 border-b border-[#1e2636]">
+                <span>Synced from Chart {side === 'Buy' ? 'Long' : 'Short'}</span>
+                <span>Auto-calc</span>
+              </div>
+            )}
+            <div className="flex justify-between">
+              <span className="text-[#787b86]">Units</span>
+              <span className="text-[#f1f5f9] font-semibold">
+                {riskCalc.units} {instrument?.baseCoin ?? ''}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#787b86]">Order Value</span>
+              <span className="text-[#cbd5e1]">${riskCalc.orderValueUsd.toFixed(2)} USD</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#787b86]">USD Margin ({riskCalc.pctBalance.toFixed(2)}%)</span>
+              <span className="text-[#cbd5e1]">${riskCalc.marginUsd.toFixed(2)} USD</span>
+            </div>
+            {riskCalc.estLiquidationPrice !== null && (
+              <div className="flex justify-between">
+                <span className="text-[#787b86]">Est. Liq. Price</span>
+                <span className="text-[#f59e0b]">
+                  {formatPrice(riskCalc.estLiquidationPrice, priceScale)}
+                </span>
+              </div>
+            )}
+            <div className="flex justify-between border-t border-[#1e2636] pt-1">
+              <span className="text-[#f43f5e]">Risk (Entry → SL)</span>
+              <span className="text-[#f43f5e] font-bold">
+                {riskCalc.riskUsd !== null
+                  ? `-$${riskCalc.riskUsd.toFixed(2)} (${(riskCalc.riskPctBalance ?? 0).toFixed(2)}%)`
+                  : 'Set SL'}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-[#10b981]">Reward (Entry → TP)</span>
+              <span className="text-[#10b981] font-bold">
+                {riskCalc.rewardUsd !== null
+                  ? `+$${riskCalc.rewardUsd.toFixed(2)} (${(riskCalc.rewardPctBalance ?? 0).toFixed(2)}%)`
+                  : 'Set TP'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Take Profit, Stop Loss & Freely Changeable Risk/Reward Ratio */}
+        <div className="space-y-2.5 pt-1 border-t border-[#242a38]">
+          {/* Take Profit */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <label htmlFor="tv-trade-tp" className="text-[11px] font-medium text-[#d1d4dc]">
+                Take profit price
+              </label>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={tpEnabled}
+                aria-label="Enable take profit"
+                onClick={() => setTpEnabled((v) => !v)}
+                className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors cursor-pointer ${
+                  tpEnabled ? 'bg-[#f1f5f9]' : 'bg-[#2a2e39]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3 w-3 transform rounded-full transition-transform ${
+                    tpEnabled ? 'translate-x-3.5 bg-[#07090e]' : 'translate-x-0.5 bg-[#9598a1]'
+                  }`}
+                />
+              </button>
+            </div>
+            {tpEnabled && (
+              <>
+                <div
+                  className={`flex items-center bg-[#0d1118] border rounded-md px-2.5 py-1.5 ${
+                    riskCalc.tpValid
+                      ? 'border-[#2a2e39] focus-within:border-[#10b981]'
+                      : 'border-[#f43f5e]'
+                  }`}
+                >
+                  <input
+                    id="tv-trade-tp"
+                    type="number"
+                    step="any"
+                    value={tpStr}
+                    onChange={(e) => setTpStr(e.target.value)}
+                    placeholder="TP price"
+                    className="w-full bg-transparent text-xs font-mono-tabular text-[#10b981] focus:outline-none"
+                  />
+                  <span className="text-[10px] font-mono-tabular text-[#787b86] whitespace-nowrap pl-2">
+                    {riskCalc.tpTicks !== null
+                      ? `${riskCalc.tpTicks} ticks (${(riskCalc.tpPct ?? 0).toFixed(2)}%)`
+                      : '—'}
+                  </span>
+                </div>
+                {riskCalc.rewardUsd !== null && (
+                  <div className="flex items-center justify-between text-[10px] font-mono-tabular px-0.5">
+                    <span className={riskCalc.tpValid ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+                      {riskCalc.tpValid
+                        ? `Est. Profit +$${riskCalc.rewardUsd.toFixed(2)}`
+                        : `TP must be ${side === 'Buy' ? 'above' : 'below'} Entry`}
+                    </span>
+                    <span className="text-[#10b981]/80">
+                      +{(riskCalc.rewardPctBalance ?? 0).toFixed(2)}% bal
+                    </span>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* Stop Loss */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <label htmlFor="tv-trade-sl" className="text-[11px] font-medium text-[#d1d4dc]">
+                Stop loss price
+              </label>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={slEnabled}
+                aria-label="Enable stop loss"
+                onClick={() => setSlEnabled((v) => !v)}
+                className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors cursor-pointer ${
+                  slEnabled ? 'bg-[#f1f5f9]' : 'bg-[#2a2e39]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3 w-3 transform rounded-full transition-transform ${
+                    slEnabled ? 'translate-x-3.5 bg-[#07090e]' : 'translate-x-0.5 bg-[#9598a1]'
+                  }`}
+                />
+              </button>
+            </div>
+            {slEnabled && (
+              <>
+                <div
+                  className={`flex items-center bg-[#0d1118] border rounded-md px-2.5 py-1.5 ${
+                    riskCalc.slValid
+                      ? 'border-[#2a2e39] focus-within:border-[#f43f5e]'
+                      : 'border-[#f43f5e]'
+                  }`}
+                >
+                  <input
+                    id="tv-trade-sl"
+                    type="number"
+                    step="any"
+                    value={slStr}
+                    onChange={(e) => setSlStr(e.target.value)}
+                    placeholder="SL price"
+                    className="w-full bg-transparent text-xs font-mono-tabular text-[#f59e0b] focus:outline-none"
+                  />
+                  <span className="text-[10px] font-mono-tabular text-[#787b86] whitespace-nowrap pl-2">
+                    {riskCalc.slTicks !== null
+                      ? `${riskCalc.slTicks} ticks (${(riskCalc.slPct ?? 0).toFixed(2)}%)`
+                      : '—'}
+                  </span>
+                </div>
+                {riskCalc.riskUsd !== null && (
+                  <div className="flex items-center justify-between text-[10px] font-mono-tabular px-0.5">
+                    <span className="text-[#f43f5e]">
+                      {riskCalc.slValid
+                        ? `Est. Loss -$${riskCalc.riskUsd.toFixed(2)}`
+                        : `SL must be ${side === 'Buy' ? 'below' : 'above'} Entry`}
+                    </span>
+                    <span className="text-[#f43f5e]/80">
+                      -{(riskCalc.riskPctBalance ?? 0).toFixed(2)}% bal
+                    </span>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+
+          {/* Freely Changeable Risk / Reward Ratio (Custom Input + Quick Ratio Presets) */}
+          <div className="bg-[#1c202c] border border-[#2a2e39] rounded-md p-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <label htmlFor="tv-trade-rr" className="text-[#9598a1] whitespace-nowrap">
+                Risk / Reward
+              </label>
+              <div className="flex items-center gap-1 bg-[#0d1118] border border-[#2a2e39] focus-within:border-[#10b981] rounded px-2 py-0.5">
+                <span className="text-[10px] font-mono-tabular text-[#787b86]">1 :</span>
+                <input
+                  id="tv-trade-rr"
+                  data-testid="trade-panel-rr"
+                  type="number"
+                  step="0.1"
+                  min="0.1"
+                  value={customRrInput}
+                  onFocus={() => setEditingRr(true)}
+                  onBlur={() => setEditingRr(false)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCustomRrInput(val);
+                    const num = Number(val);
+                    if (Number.isFinite(num) && num > 0) {
+                      applyFreeRiskRewardRatio(num);
+                    }
+                  }}
+                  placeholder="Any"
+                  className="w-14 bg-transparent text-right font-mono-tabular text-xs font-bold text-[#f1f5f9] focus:outline-none"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-5 gap-1">
+              {QUICK_RR_PRESETS.map((r) => {
+                const isNear =
+                  riskCalc.riskReward !== null && Math.abs(riskCalc.riskReward - r) < 0.05;
+                return (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => applyFreeRiskRewardRatio(r)}
+                    className={`py-0.5 rounded text-[10px] font-mono-tabular border transition-colors cursor-pointer ${
+                      isNear
+                        ? 'bg-[#10b981]/20 border-[#10b981] text-[#10b981] font-semibold'
+                        : 'bg-[#0d1118] border-[#242a38] text-[#94a3b8] hover:text-[#f1f5f9]'
+                    }`}
+                  >
+                    1:{r}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {brokerMode === 'bybit' && (
+            <label className="flex items-center justify-between text-[11px] text-[#8b96a8] cursor-pointer">
+              <span>Reduce Only</span>
+              <input
+                type="checkbox"
+                checked={reduceOnly}
+                onChange={(e) => setReduceOnly(e.target.checked)}
+                className="accent-[#2962ff] cursor-pointer"
+              />
+            </label>
+          )}
+        </div>
+
+        {/* Sentinel Paper Trading Positions, Pending Orders & History */}
+        {brokerMode === 'paper' && (
+          <div className="pt-2 border-t border-[#242a38] space-y-2">
+            <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded bg-[#0d1118] border border-[#242a38] font-mono-tabular">
+              <span className="text-[#8b96a8]">Paper Equity</span>
+              <span className="font-bold text-[#f1f5f9]">
+                ${(paperAccount.balanceUsd + paperUnrealizedPnl).toFixed(2)}{' '}
+                <span
+                  className={
+                    paperUnrealizedPnl >= 0 ? 'text-[#10b981] text-[10px]' : 'text-[#f43f5e] text-[10px]'
+                  }
+                >
+                  ({paperUnrealizedPnl >= 0 ? '+' : ''}${paperUnrealizedPnl.toFixed(2)})
+                </span>
+              </span>
+            </div>
+
+            {paperAccount.positions.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[10px] font-semibold uppercase text-[#787b86]">
+                  Paper Positions ({paperAccount.positions.length})
+                </div>
+                {paperAccount.positions.map((pos) => {
+                  const mark =
+                    pos.symbol === symbol && liveMarkPrice > 0 ? liveMarkPrice : pos.entryPrice;
+                  const pnl = computePaperPositionPnl(pos, mark);
+                  return (
+                    <div
+                      key={pos.id}
+                      className="bg-[#0d1118] border border-[#242a38] rounded p-2 text-[11px] font-mono-tabular"
+                    >
+                      <div className="flex justify-between">
+                        <span className="font-bold">
+                          {pos.symbol} {pos.side === 'Buy' ? 'LONG' : 'SHORT'} {pos.leverage}x
+                        </span>
+                        <span className={pnl >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+                          {pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-[10px] text-[#787b86] mt-0.5">
+                        <span>
+                          {pos.qty} @ {formatPrice(pos.entryPrice, priceScale)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPaperAccount((prev) =>
+                              closePaperPosition(prev, pos.id, mark, 'manual')
+                            );
+                            setNotice(`Closed paper ${pos.symbol} position.`);
+                          }}
+                          className="text-[#f43f5e] hover:underline cursor-pointer"
+                        >
+                          Close Mkt
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {paperAccount.orders.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[10px] font-semibold uppercase text-[#787b86]">
+                  Paper Open Orders ({paperAccount.orders.length})
+                </div>
+                {paperAccount.orders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="bg-[#0d1118] border border-[#242a38] rounded p-2 flex items-center justify-between text-[11px] font-mono-tabular"
+                  >
+                    <span>
+                      {ord.symbol} {ord.side} {ord.orderType} {ord.qty} @ {ord.price}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPaperAccount((prev) => cancelPaperOrder(prev, ord.id))}
+                      aria-label={`Cancel paper order ${ord.id}`}
+                      className="text-[#8b96a8] hover:text-[#f43f5e] cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {paperAccount.history.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[10px] font-semibold uppercase text-[#787b86]">
+                  Recent Paper Fills ({paperAccount.history.length})
+                </div>
+                {paperAccount.history.slice(0, 4).map((tr) => (
+                  <div
+                    key={tr.id}
+                    className="bg-[#0d1118]/70 border border-[#1f2634] rounded px-2 py-1 flex items-center justify-between text-[10px] font-mono-tabular"
+                  >
+                    <span className="text-[#94a3b8]">
+                      {tr.symbol} {tr.side === 'Buy' ? 'LONG' : 'SHORT'} ({tr.reason.toUpperCase()})
+                    </span>
+                    <span className={tr.pnlUsd >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+                      {tr.pnlUsd >= 0 ? '+' : ''}${tr.pnlUsd.toFixed(2)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Bybit V5 API Key Connection & Live Positions (only when Bybit mode selected) */}
+        {brokerMode === 'bybit' && (showApiSection || status?.connected || !status?.connected) && (
+          <div className="pt-2 border-t border-[#242a38] space-y-2.5">
+            {!user ? (
+              <div className="bg-[#0d1118] border border-[#1e293b] rounded-lg p-3 text-center space-y-2">
+                <Lock className="w-4 h-4 text-[#f7a600] mx-auto" aria-hidden="true" />
+                <div className="text-[11px] text-[#9598a1]">
+                  Sign in to encrypt & connect your Bybit V5 API keys for live execution.
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenAuth}
+                  className="w-full py-1.5 rounded bg-[#f7a600] text-[#07090e] text-xs font-semibold cursor-pointer"
+                >
+                  Sign In / Create Account
+                </button>
+              </div>
+            ) : !status?.connected ? (
+              <form
+                onSubmit={(e) => void handleConnect(e)}
+                className="bg-[#0d1118] border border-[#1e293b] rounded-lg p-3 space-y-2"
+              >
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#f1f5f9]">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#f7a600]" aria-hidden="true" />
+                  <span>Connect Bybit V5 API</span>
+                </div>
+                <input
+                  type="text"
+                  required
+                  autoComplete="off"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder="Bybit API Key"
+                  className="w-full bg-[#131722] border border-[#2a2e39] rounded px-2 py-1.5 text-xs font-mono-tabular text-[#f1f5f9]"
+                />
+                <input
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  value={apiSecret}
+                  onChange={(e) => setApiSecret(e.target.value)}
+                  placeholder="Bybit API Secret"
+                  className="w-full bg-[#131722] border border-[#2a2e39] rounded px-2 py-1.5 text-xs font-mono-tabular text-[#f1f5f9]"
+                />
+                <label className="flex items-center justify-between text-[11px] text-[#cbd5e1] cursor-pointer">
+                  <span>Use Bybit Testnet</span>
+                  <input
+                    type="checkbox"
+                    checked={testnet}
+                    onChange={(e) => setTestnet(e.target.checked)}
+                    className="accent-[#10b981] cursor-pointer"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={connecting}
+                  className="w-full py-1.5 rounded bg-[#f7a600] text-[#07090e] text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                >
+                  {connecting ? 'Verifying...' : 'Verify & Connect'}
+                </button>
+              </form>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px] px-2 py-1.5 rounded bg-[#0d1118] border border-[#242a38]">
+                  <span className="text-[#10b981] font-mono-tabular">
+                    API {status.apiKeyMask}
+                  </span>
+                  {status.source === 'user' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDisconnect()}
+                      className="inline-flex items-center gap-1 text-[#f43f5e] hover:underline cursor-pointer"
+                    >
+                      <Unplug className="w-3 h-3" aria-hidden="true" />
+                      <span>Disconnect</span>
+                    </button>
+                  )}
+                </div>
+
+                {dashboard && dashboard.positions.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-semibold uppercase text-[#787b86]">
+                      Open Positions ({dashboard.positions.length})
+                    </div>
+                    {dashboard.positions.map((pos) => (
+                      <div
+                        key={`${pos.symbol}-${pos.side}`}
+                        className="bg-[#0d1118] border border-[#242a38] rounded p-2 text-[11px] font-mono-tabular"
+                      >
+                        <div className="flex justify-between">
+                          <span className="font-bold">
+                            {pos.symbol} {pos.side === 'Buy' ? 'LONG' : 'SHORT'}
+                          </span>
+                          <span
+                            className={
+                              pos.unrealisedPnl >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'
+                            }
+                          >
+                            {pos.unrealisedPnl >= 0 ? '+' : ''}${pos.unrealisedPnl.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-[10px] text-[#787b86] mt-0.5">
+                          <span>
+                            {pos.size} @ {pos.avgPrice}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleClosePositionMarket(pos.symbol, pos.side, pos.size)
+                            }
+                            className="text-[#f43f5e] hover:underline cursor-pointer"
+                          >
+                            Close Mkt
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {dashboard && dashboard.openOrders.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[10px] font-semibold uppercase text-[#787b86]">
+                      Open Orders ({dashboard.openOrders.length})
+                    </div>
+                    {dashboard.openOrders.map((ord) => (
+                      <div
+                        key={ord.orderId}
+                        className="bg-[#0d1118] border border-[#242a38] rounded p-2 flex items-center justify-between text-[11px] font-mono-tabular"
+                      >
+                        <span>
+                          {ord.symbol} {ord.side} {ord.qty} @ {ord.price}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCancelOrder(ord.symbol, ord.orderId)}
+                          aria-label={`Cancel order ${ord.orderId}`}
+                          className="text-[#8b96a8] hover:text-[#f43f5e] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {error && (
+          <div
+            role="alert"
+            className="text-xs text-[#f43f5e] bg-[#f43f5e]/10 border border-[#f43f5e]/40 rounded-md px-2.5 py-2"
+          >
+            {error}
+          </div>
+        )}
+        {notice && (
+          <div className="text-xs text-[#10b981] bg-[#10b981]/10 border border-[#10b981]/40 rounded-md px-2.5 py-2">
+            {notice}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Sticky Submit Action Button */}
+      <div className="p-3 border-t border-[#242a38] bg-[#131722] shrink-0">
+        <button
+          type="button"
+          data-testid="trade-submit-btn"
+          disabled={submitting}
+          onClick={() => void handleSubmitOrder()}
+          className={`w-full py-2.5 px-3 rounded-lg text-white font-semibold transition-colors disabled:opacity-50 cursor-pointer flex flex-col items-center justify-center leading-tight ${
+            side === 'Buy'
+              ? 'bg-[#2962ff] hover:bg-[#1e53e5]'
+              : 'bg-[#ef4444] hover:bg-[#dc2626]'
+          }`}
+        >
+          <span className="text-xs font-bold">
+            {submitting
+              ? 'Submitting...'
+              : `${brokerMode === 'paper' ? 'Paper ' : ''}${side === 'Buy' ? 'Buy' : 'Sell'}`}
+          </span>
+          <span className="text-[10px] font-mono-tabular opacity-90">
+            {riskCalc.units} {symbol}.P @{' '}
+            {effectiveEntry > 0 ? formatPrice(effectiveEntry, priceScale) : '—'}{' '}
+            {orderType.toUpperCase()}
+          </span>
+        </button>
+      </div>
+    </div>
+  );
+}

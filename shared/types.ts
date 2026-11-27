@@ -1,0 +1,1036 @@
+export type BybitInterval =
+  | '1'
+  | '3'
+  | '5'
+  | '15'
+  | '30'
+  | '60'
+  | '120'
+  | '240'
+  | '360'
+  | '720'
+  | 'D'
+  | 'W'
+  | 'M';
+
+export const BYBIT_INTERVALS: readonly BybitInterval[] = [
+  '1',
+  '3',
+  '5',
+  '15',
+  '30',
+  '60',
+  '120',
+  '240',
+  '360',
+  '720',
+  'D',
+  'W',
+  'M',
+] as const;
+
+export const DEFAULT_WATCHLIST_SYMBOLS: readonly string[] = [
+  'BTCUSDT',
+  'ETHUSDT',
+  'SOLUSDT',
+  'BNBUSDT',
+] as const;
+
+export interface BybitPerpInstrument {
+  symbol: string;
+  baseCoin: string;
+  quoteCoin: string;
+  settleCoin: string;
+  contractType: 'LinearPerpetual';
+  status: 'Trading';
+  priceScale: number;
+  tickSize: number;
+  minOrderQty: number;
+  qtyStep: number;
+  maxLeverage: number;
+  fundingIntervalMinutes: number;
+  launchTime: number;
+}
+
+export interface BybitKline {
+  /** Unix timestamp in seconds (Lightweight Charts native format) */
+  time: number;
+  /** Unix timestamp in milliseconds (Bybit V5 native startTime) */
+  startTimeMs: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  turnover: number;
+  confirm?: boolean;
+}
+
+export interface BybitTicker {
+  symbol: string;
+  lastPrice: number;
+  markPrice: number;
+  indexPrice: number;
+  price24hPcnt: number;
+  highPrice24h: number;
+  lowPrice24h: number;
+  volume24h: number;
+  turnover24h: number;
+  openInterest: number;
+  openInterestValue: number;
+  fundingRate: number;
+  nextFundingTime: number;
+  bid1Price: number;
+  ask1Price: number;
+  updatedAt: number;
+}
+
+export interface OrderbookLevel {
+  price: number;
+  size: number;
+}
+
+export interface BybitOrderbookSnapshot {
+  symbol: string;
+  bids: OrderbookLevel[];
+  asks: OrderbookLevel[];
+  updateId: number;
+  timestamp: number;
+}
+
+export interface BybitLiquidationEvent {
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  size: number;
+  price: number;
+  updatedTime: number;
+}
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  displayName: string;
+  createdAt: string;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: UserProfile;
+}
+
+export interface WatchlistResponse {
+  symbols: string[];
+  updatedAt: string;
+}
+
+export interface ChartLayoutRecord {
+  id: string;
+  name: string;
+  layoutType: '1x1' | '1x2' | '2x1' | '2x2';
+  configJson: string;
+  updatedAt: string;
+}
+
+export interface DrawingRecord {
+  id: string;
+  symbol: string;
+  timeframe: string;
+  toolType: string;
+  payloadJson: string;
+  visible: boolean;
+  locked: boolean;
+  updatedAt: string;
+}
+
+export interface AnalysisNoteRecord {
+  id: string;
+  symbol: string;
+  timeframe: string;
+  title: string;
+  content: string;
+  snapshotDataUrl: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AlertConditionType =
+  | 'price_above'
+  | 'price_below'
+  | 'rsi_above'
+  | 'rsi_below'
+  | 'ema_cross_bull'
+  | 'ema_cross_bear'
+  | 'candle_close_above'
+  | 'candle_close_below'
+  | 'smc_bos_bull'
+  | 'smc_bos_bear'
+  | 'smc_choch_bull'
+  | 'smc_choch_bear'
+  | 'smc_ob_tap';
+
+export type AlertChannel = 'in_app' | 'telegram' | 'fcm';
+
+export interface AlertRuleRecord {
+  id: string;
+  userId?: string;
+  symbol: string;
+  timeframe: string;
+  conditionType: AlertConditionType;
+  thresholdValue: number;
+  channelsJson: string;
+  active: boolean;
+  triggeredCount: number;
+  lastTriggeredAt: string | null;
+  createdAt: string;
+}
+
+export interface AlertLogRecord {
+  id: string;
+  alertId: string;
+  symbol: string;
+  triggerPrice: number;
+  message: string;
+  deliveredChannels: string[];
+  triggeredAt: string;
+}
+
+export interface NotificationSettings {
+  telegramChatId: string;
+  fcmToken: string;
+  telegramServerConfigured: boolean;
+  fcmServerConfigured: boolean;
+}
+
+export interface ReplayPosition {
+  id: string;
+  symbol: string;
+  side: 'long' | 'short';
+  entryPrice: number;
+  sizeUsdt: number;
+  qty: number;
+  stopLoss: number | null;
+  takeProfit: number | null;
+  openedAtTime: number;
+}
+
+export interface ReplayClosedTrade {
+  id: string;
+  symbol: string;
+  side: 'long' | 'short';
+  entryPrice: number;
+  exitPrice: number;
+  sizeUsdt: number;
+  pnlUsdt: number;
+  pnlPct: number;
+  reason: 'manual' | 'take_profit' | 'stop_loss';
+  openedAtTime: number;
+  closedAtTime: number;
+}
+
+export type ClientWsMessage =
+  | { op: 'subscribe'; topics: string[] }
+  | { op: 'unsubscribe'; topics: string[] }
+  | { op: 'auth'; token: string }
+  | { op: 'ping' };
+
+export type ServerWsMessage =
+  | { type: 'pong'; ts: number }
+  | { type: 'status'; connected: boolean; subscribedTopics: number; ts: number }
+  | { type: 'error'; message: string }
+  | { type: 'ticker'; symbol: string; data: Partial<BybitTicker> }
+  | { type: 'kline'; symbol: string; interval: BybitInterval; data: BybitKline }
+  | {
+      type: 'orderbook';
+      symbol: string;
+      mode: 'snapshot' | 'delta';
+      bids: OrderbookLevel[];
+      asks: OrderbookLevel[];
+      updateId: number;
+      ts: number;
+    }
+  | { type: 'liquidation'; symbol: string; data: BybitLiquidationEvent }
+  | { type: 'alert_triggered'; log: AlertLogRecord };
+
+export type ChartType =
+  | 'candles'
+  | 'volume_candles'
+  | 'hollow'
+  | 'bars'
+  | 'line'
+  | 'area'
+  | 'heikin_ashi';
+
+export type DrawingToolType =
+  | 'cursor'
+  | 'trendline'
+  | 'ray'
+  | 'hline'
+  | 'vline'
+  | 'price_alert'
+  | 'fib'
+  | 'rect'
+  | 'long_rr'
+  | 'short_rr'
+  | 'text'
+  | 'measure';
+
+export interface DrawingPoint {
+  time: number;
+  price: number;
+}
+
+export type DrawingLineStyle = 'solid' | 'dashed' | 'dotted';
+
+export interface DrawingLineDefaults {
+  color: string;
+  lineStyle: DrawingLineStyle;
+}
+
+export interface PositionTemplateDefaults {
+  accountSize: number;
+  riskPct: number;
+  profitColor: string;
+  stopColor: string;
+  activeTemplateId?: string | null;
+  activeTemplateName?: string | null;
+}
+
+export interface PositionTemplate {
+  id: string;
+  name: string;
+  accountSize: number;
+  riskPct: number;
+  profitColor: string;
+  stopColor: string;
+  updatedAt: string;
+}
+
+export const DEFAULT_POSITION_TEMPLATES: PositionTemplate[] = [
+  {
+    id: 'tpl-default-dark',
+    name: 'Default Dark (1%)',
+    accountSize: 5000,
+    riskPct: 1,
+    profitColor: '#2962FF',
+    stopColor: '#787B86',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'tpl-scalp-half',
+    name: 'Scalp 0.5% Risk',
+    accountSize: 5000,
+    riskPct: 0.5,
+    profitColor: '#0EA5E9',
+    stopColor: '#64748B',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'tpl-swing-2pct',
+    name: 'Swing 2% Risk',
+    accountSize: 10000,
+    riskPct: 2,
+    profitColor: '#10B981',
+    stopColor: '#EF4444',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+];
+
+export interface DrawingDefaultsConfig {
+  trendline: DrawingLineDefaults;
+  hline: DrawingLineDefaults;
+  position?: PositionTemplateDefaults;
+}
+
+export const DEFAULT_DRAWING_DEFAULTS: DrawingDefaultsConfig = {
+  trendline: {
+    color: '#38bdf8',
+    lineStyle: 'solid',
+  },
+  hline: {
+    color: '#38bdf8',
+    lineStyle: 'solid',
+  },
+  position: {
+    accountSize: 5000,
+    riskPct: 1,
+    profitColor: '#2962FF',
+    stopColor: '#787B86',
+    activeTemplateId: 'tpl-default-dark',
+    activeTemplateName: 'Default Dark (1%)',
+  },
+};
+
+export interface ChartDrawing {
+  id: string;
+  symbol: string;
+  timeframe: string;
+  toolType: Exclude<DrawingToolType, 'cursor' | 'measure' | 'price_alert'>;
+  points: DrawingPoint[];
+  color: string;
+  lineStyle?: DrawingLineStyle;
+  label?: string;
+  fibLevels?: number[];
+  profitColor?: string;
+  stopColor?: string;
+  accountSize?: number;
+  riskPct?: number;
+  visible: boolean;
+  locked: boolean;
+  updatedAt: string;
+}
+
+export type SmcMode = 'historical' | 'present';
+export type SmcThemeStyle = 'colored' | 'monochrome';
+export type SmcStructureFilter = 'all' | 'bs' | 'ch';
+export type SmcLabelSize = 'tiny' | 'small' | 'normal';
+
+export interface SmcConfig {
+  enabled: boolean;
+  mode?: SmcMode;
+  style?: SmcThemeStyle;
+  colorCandles?: boolean;
+  // Real Time Internal Structure
+  showInternalStructure: boolean;
+  internalBullFilter?: SmcStructureFilter;
+  internalBearFilter?: SmcStructureFilter;
+  internalFilterConfluence?: boolean;
+  internalLabelSize?: SmcLabelSize;
+  // Real Time Swing Structure
+  showSwingStructure: boolean;
+  swingBullFilter?: SmcStructureFilter;
+  swingBearFilter?: SmcStructureFilter;
+  swingBullColor?: string;
+  swingBearColor?: string;
+  swingLabelSize?: SmcLabelSize;
+  showSwingLabels?: boolean;
+  swingLength?: number;
+  showStrongWeak?: boolean;
+  showLiquiditySweeps?: boolean;
+  // Order Blocks
+  showOrderBlocks: boolean;
+  showObInvalidation?: boolean;
+  internalObCount?: number;
+  showSwingOrderBlocks?: boolean;
+  swingObCount?: number;
+  obFilter?: 'atr' | 'cmr';
+  obMitigation?: 'highlow' | 'close';
+  obTapMode?: 'hold' | 'touch';
+  internalBullObColor?: string;
+  internalBearObColor?: string;
+  swingBullObColor?: string;
+  swingBearObColor?: string;
+  // EQH / EQL
+  showEqualHL: boolean;
+  equalLength?: number;
+  equalThreshold?: number;
+  equalLabelSize?: SmcLabelSize;
+  // Fair Value Gaps
+  showFvg?: boolean;
+  fvgAutoThreshold?: boolean;
+  fvgExtend?: number;
+  fvgBullColor?: string;
+  fvgBearColor?: string;
+  // Highs & Lows MTF
+  showPeriodLevels: boolean;
+  showDailyLevels?: boolean;
+  dailyLevelStyle?: DrawingLineStyle;
+  dailyLevelColor?: string;
+  showWeeklyLevels?: boolean;
+  weeklyLevelStyle?: DrawingLineStyle;
+  weeklyLevelColor?: string;
+  showMonthlyLevels?: boolean;
+  monthlyLevelStyle?: DrawingLineStyle;
+  monthlyLevelColor?: string;
+  // Premium & Discount Zones
+  showPremiumDiscountZones?: boolean;
+  premiumZoneColor?: string;
+  equilibriumZoneColor?: string;
+  discountZoneColor?: string;
+  // Additional Engine Overlays
+  showCisd?: boolean;
+  showOteZone?: boolean;
+  showThreeDrive?: boolean;
+  showMtfTable: boolean;
+  internalLength?: number;
+  bullColor: string;
+  bearColor: string;
+  levelColor: string;
+}
+
+export const DEFAULT_SMC_CONFIG: SmcConfig = {
+  enabled: true,
+  mode: 'historical',
+  style: 'colored',
+  colorCandles: false,
+  showInternalStructure: true,
+  internalBullFilter: 'all',
+  internalBearFilter: 'all',
+  internalFilterConfluence: false,
+  internalLabelSize: 'tiny',
+  showSwingStructure: true,
+  swingBullFilter: 'all',
+  swingBearFilter: 'all',
+  swingBullColor: '#878b94',
+  swingBearColor: '#878b94',
+  swingLabelSize: 'small',
+  showSwingLabels: true,
+  swingLength: 50,
+  showStrongWeak: true,
+  showLiquiditySweeps: true,
+  showOrderBlocks: true,
+  showObInvalidation: true,
+  internalObCount: 5,
+  showSwingOrderBlocks: false,
+  swingObCount: 5,
+  obFilter: 'atr',
+  obMitigation: 'highlow',
+  obTapMode: 'hold',
+  internalBullObColor: '#3179f5',
+  internalBearObColor: '#f77c80',
+  swingBullObColor: '#1848cc',
+  swingBearObColor: '#b22833',
+  showEqualHL: true,
+  equalLength: 3,
+  equalThreshold: 0.1,
+  equalLabelSize: 'tiny',
+  showFvg: true,
+  fvgAutoThreshold: false,
+  fvgExtend: 10,
+  fvgBullColor: '#5384b3',
+  fvgBearColor: '#ff777c',
+  showPeriodLevels: true,
+  showDailyLevels: true,
+  dailyLevelStyle: 'solid',
+  dailyLevelColor: '#2157f3',
+  showWeeklyLevels: true,
+  weeklyLevelStyle: 'solid',
+  weeklyLevelColor: '#2157f3',
+  showMonthlyLevels: true,
+  monthlyLevelStyle: 'solid',
+  monthlyLevelColor: '#2157f3',
+  showPremiumDiscountZones: false,
+  premiumZoneColor: '#F23645',
+  equilibriumZoneColor: '#878b94',
+  discountZoneColor: '#089981',
+  showCisd: false,
+  showOteZone: false,
+  showThreeDrive: false,
+  showMtfTable: true,
+  internalLength: 5,
+  bullColor: '#089981',
+  bearColor: '#F23645',
+  levelColor: '#2157f3',
+};
+
+export type RsiSource = 'close' | 'open' | 'high' | 'low' | 'hl2' | 'hlc3' | 'ohlc4';
+
+export interface RsiConfig {
+  /** RSI 1 length (default 14) */
+  rsi1Length: number;
+  /** RSI 2 length (default 88) */
+  rsi2Length: number;
+  /** Price source for both RSI lines */
+  source: RsiSource;
+  /** Single color for RSI 1 (default cyan) */
+  rsi1Color: string;
+  /** Color for RSI 2 when above crossLevel (default green) */
+  rsi2AboveColor: string;
+  /** Color for RSI 2 when below crossLevel (default red) */
+  rsi2BelowColor: string;
+  /** Line width (1-4) */
+  lineWidth: number;
+  /** Upper dotted reference line (default 60, green dotted) */
+  upperLevel: number;
+  /** Lower dotted reference line (default 40, red dotted) */
+  lowerLevel: number;
+  /** Level at which RSI 2 changes between green (above) and red (below) (default 50) */
+  crossLevel: number;
+  /** Show subtle guide line at crossLevel (50) */
+  showCrossLine: boolean;
+  /** Show Regular RSI Divergence lines plotted on RSI 1 */
+  showDivergence: boolean;
+  /** Pivot lookback window for RSI 1 divergence detection (smc.py style) */
+  divLookback: number;
+  /** Minimum RSI delta threshold between pivots for divergence detection */
+  divSensitivity: number;
+  /** Show up/down triangle arrows when RSI 1 crosses 60 from 40 or 40 from 60 */
+  showCrossSignals: boolean;
+}
+
+export const DEFAULT_RSI_CONFIG: RsiConfig = {
+  rsi1Length: 14,
+  rsi2Length: 88,
+  source: 'close',
+  rsi1Color: '#00e0ff',
+  rsi2AboveColor: '#10b981',
+  rsi2BelowColor: '#f43f5e',
+  lineWidth: 2,
+  upperLevel: 60,
+  lowerLevel: 40,
+  crossLevel: 50,
+  showCrossLine: true,
+  showDivergence: true,
+  divLookback: 5,
+  divSensitivity: 2,
+  showCrossSignals: true,
+};
+
+export interface IndicatorSettings {
+  ema20: boolean;
+  ema50: boolean;
+  ema200: boolean;
+  sma50: boolean;
+  vwap: boolean;
+  bb: boolean;
+  volume: boolean;
+  volumeProfile: boolean;
+  priceHeatmap: boolean;
+  rsi: boolean;
+  rsiConfig?: RsiConfig;
+  macd: boolean;
+  atr: boolean;
+  smc: SmcConfig;
+}
+
+export interface CandleStyleConfig {
+  upColor: string;
+  downColor: string;
+}
+
+export interface CustomIndicatorScript {
+  id: string;
+  name: string;
+  sourceCode: string;
+  enabled: boolean;
+  updatedAt: string;
+}
+
+export type MultiChartLayoutType = '1x1' | '1x2' | '2x1' | '2x2';
+
+export interface ChartPaneConfig {
+  id: string;
+  symbol: string;
+  interval: BybitInterval;
+  chartType: ChartType;
+}
+
+export interface LayoutSyncConfig {
+  crosshair: boolean;
+  symbol: boolean;
+  timeframe: boolean;
+}
+
+export interface BybitTradeStatus {
+  connected: boolean;
+  source: 'user' | 'server_env' | 'none';
+  testnet: boolean;
+  apiKeyMask: string | null;
+  updatedAt: string | null;
+}
+
+export interface BybitWalletSummary {
+  totalEquity: number;
+  totalAvailableBalance: number;
+  totalWalletBalance: number;
+  totalPerpUPL: number;
+  accountIMRate: number;
+  accountMMRate: number;
+}
+
+export interface BybitPosition {
+  symbol: string;
+  side: 'Buy' | 'Sell' | 'None';
+  size: number;
+  avgPrice: number;
+  markPrice: number;
+  liqPrice: number | null;
+  leverage: number;
+  unrealisedPnl: number;
+  positionValue: number;
+  takeProfit: number | null;
+  stopLoss: number | null;
+}
+
+export interface BybitOpenOrder {
+  orderId: string;
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  orderType: 'Market' | 'Limit';
+  qty: number;
+  price: number;
+  leavesQty: number;
+  reduceOnly: boolean;
+  orderStatus: string;
+  createdTime: number;
+}
+
+export interface BybitTradeDashboard {
+  testnet: boolean;
+  wallet: BybitWalletSummary;
+  positions: BybitPosition[];
+  openOrders: BybitOpenOrder[];
+  updatedAt: string;
+}
+
+export interface PlaceBybitOrderRequest {
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  orderType: 'Market' | 'Limit';
+  qty: number;
+  price?: number;
+  takeProfit?: number;
+  stopLoss?: number;
+  reduceOnly?: boolean;
+}
+
+export interface AiChartBotRequest {
+  prompt: string;
+  symbol: string;
+  interval: BybitInterval;
+  ticker?: Partial<BybitTicker>;
+  indicators: IndicatorSettings;
+  recentCandles: Array<{
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }>;
+  smcSummary?: {
+    bias: string;
+    orderBlocksCount: number;
+    lastBreak?: string;
+  };
+}
+
+export interface AiChartBotResponse {
+  analysis: string;
+  bias: 'Bullish' | 'Bearish' | 'Neutral';
+  keyLevels: Array<{ label: string; price: number }>;
+  indicatorPatch?: Partial<Omit<IndicatorSettings, 'smc'>> & {
+    smcEnabled?: boolean;
+  };
+  customScript?: {
+    name: string;
+    sourceCode: string;
+  };
+  suggestedAlerts?: Array<{
+    conditionType: 'price_above' | 'price_below' | 'candle_close_above' | 'candle_close_below';
+    thresholdValue: number;
+    rationale: string;
+  }>;
+  model: string;
+}
+
+export interface IndicatorPreset {
+  id: string;
+  name: string;
+  indicators: IndicatorSettings;
+  candleStyle: CandleStyleConfig;
+  isDefault?: boolean;
+  updatedAt: string;
+}
+
+export interface WatchlistCollection {
+  id: string;
+  label: string;
+  isRedFlag?: boolean;
+  symbols: string[];
+}
+
+export interface TradingSessionSettings {
+  showClock: boolean;
+  showSessionBoxes: boolean;
+}
+
+export const DEFAULT_WATCHLIST_COLLECTIONS: WatchlistCollection[] = [
+  {
+    id: 'red',
+    label: 'Red',
+    isRedFlag: true,
+    symbols: ['BTCUSDT', 'SOLUSDT'],
+  },
+  {
+    id: 'list-1',
+    label: '1',
+    symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'],
+  },
+  {
+    id: 'list-2',
+    label: '2',
+    symbols: ['XRPUSDT', 'DOGEUSDT', 'SUIUSDT', 'AVAXUSDT'],
+  },
+  {
+    id: 'list-3',
+    label: '3',
+    symbols: ['LINKUSDT', 'ADAUSDT', 'NEARUSDT', 'APTUSDT'],
+  },
+];
+
+export type TradeSizingMode =
+  | 'units'
+  | 'usd_margin'
+  | 'pct_balance'
+  | 'risk_usd'
+  | 'risk_pct_balance';
+
+export interface TradeSetupDraft {
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  orderType: 'Market' | 'Limit' | 'Stop';
+  entryPrice: number;
+  takeProfit: number | null;
+  stopLoss: number | null;
+  sourceDrawingId?: string;
+  nonce: number;
+}
+
+export interface TradeChartPreview {
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  orderType: 'Market' | 'Limit' | 'Stop';
+  entryPrice: number;
+  takeProfit: number | null;
+  stopLoss: number | null;
+  qty: number;
+  riskUsd: number | null;
+  rewardUsd: number | null;
+  riskReward: number | null;
+  sourceDrawingId?: string;
+}
+
+export type TradeBrokerMode = 'paper' | 'bybit';
+
+export interface PaperPosition {
+  id: string;
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  qty: number;
+  entryPrice: number;
+  leverage: number;
+  takeProfit: number | null;
+  stopLoss: number | null;
+  openedAt: number;
+}
+
+export interface PaperOrder {
+  id: string;
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  orderType: 'Limit' | 'Stop';
+  qty: number;
+  price: number;
+  leverage: number;
+  takeProfit: number | null;
+  stopLoss: number | null;
+  createdAt: number;
+}
+
+export interface PaperClosedTrade {
+  id: string;
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  qty: number;
+  entryPrice: number;
+  exitPrice: number;
+  pnlUsd: number;
+  reason: 'manual' | 'take_profit' | 'stop_loss';
+  closedAt: number;
+}
+
+export interface PaperAccountState {
+  balanceUsd: number;
+  startingBalanceUsd: number;
+  positions: PaperPosition[];
+  orders: PaperOrder[];
+  history: PaperClosedTrade[];
+}
+
+export interface GoToDateRequest {
+  mode: 'date' | 'range';
+  targetTimeSec: number;
+  fromTimeSec?: number;
+  toTimeSec?: number;
+  nonce: number;
+}
+
+export interface ChartSettings {
+  symbol: {
+    colorBarsOnPrevClose: boolean;
+    showBody: boolean;
+    bodyUpColor: string;
+    bodyDownColor: string;
+    showBorders: boolean;
+    borderUpColor: string;
+    borderDownColor: string;
+    showWick: boolean;
+    wickUpColor: string;
+    wickDownColor: string;
+    precision: 'default' | '0' | '1' | '2' | '3' | '4' | '5' | '6';
+    timezone: string;
+  };
+  statusLine: {
+    showLogo: boolean;
+    showTitle: boolean;
+    showOpenMarketStatus: boolean;
+    showOhlc: boolean;
+    showBarChange: boolean;
+    showVolume: boolean;
+    showBuySellButtons: boolean;
+    showIndicatorTitles: boolean;
+    showIndicatorValues: boolean;
+    bgOpacity: number;
+  };
+  scales: {
+    scaleModesVisibility: 'always' | 'hover' | 'hidden';
+    showCountdown: boolean;
+    showSymbolLastLine: boolean;
+    showPrevDayClose: boolean;
+    showHighLow: boolean;
+    showBidAsk: boolean;
+    dayOfWeekOnLabels: boolean;
+    timeHoursFormat: '12h' | '24h';
+  };
+  canvas: {
+    bgType: 'solid' | 'gradient';
+    bgColor: string;
+    bgColorBottom: string;
+    showVertGrid: boolean;
+    vertGridColor: string;
+    showHorzGrid: boolean;
+    horzGridColor: string;
+    paneSeparatorColor: string;
+    crosshairColor: string;
+    crosshairStyle: 'dashed' | 'dotted' | 'solid';
+    showWatermark: boolean;
+    scaleTextColor: string;
+    scaleFontSize: number;
+    scaleLineColor: string;
+    marginTopPct: number;
+    marginBottomPct: number;
+    rightOffsetBars: number;
+  };
+  trading: {
+    showBuySellButtons: boolean;
+    showPositionsAndOrders: boolean;
+    showOrderPreviewLines: boolean;
+    pnlDisplayMode: 'money' | 'percent';
+    extendedPriceLines: boolean;
+  };
+  alerts: {
+    showAlertLines: boolean;
+    onlyActiveAlerts: boolean;
+    alertSoundVolume: number;
+    autoHideToasts: boolean;
+  };
+  events: {
+    showSessionBreaks: boolean;
+    sessionBreaksColor: string;
+    showSessionClock: boolean;
+    showSessionBoxes: boolean;
+  };
+}
+
+export const DEFAULT_CHART_SETTINGS: ChartSettings = {
+  symbol: {
+    colorBarsOnPrevClose: false,
+    showBody: true,
+    bodyUpColor: '#00ff9d',
+    bodyDownColor: '#ff4d6d',
+    showBorders: true,
+    borderUpColor: '#00ff9d',
+    borderDownColor: '#ff4d6d',
+    showWick: true,
+    wickUpColor: '#00ff9d',
+    wickDownColor: '#ff4d6d',
+    precision: 'default',
+    timezone: 'Asia/Kolkata',
+  },
+  statusLine: {
+    showLogo: true,
+    showTitle: true,
+    showOpenMarketStatus: true,
+    showOhlc: true,
+    showBarChange: true,
+    showVolume: false,
+    showBuySellButtons: false,
+    showIndicatorTitles: true,
+    showIndicatorValues: true,
+    bgOpacity: 85,
+  },
+  scales: {
+    scaleModesVisibility: 'always',
+    showCountdown: true,
+    showSymbolLastLine: true,
+    showPrevDayClose: false,
+    showHighLow: false,
+    showBidAsk: false,
+    dayOfWeekOnLabels: false,
+    timeHoursFormat: '12h',
+  },
+  canvas: {
+    bgType: 'gradient',
+    bgColor: '#04060d',
+    bgColorBottom: '#070d1c',
+    showVertGrid: true,
+    vertGridColor: '#0c1529',
+    showHorzGrid: true,
+    horzGridColor: '#0c1529',
+    paneSeparatorColor: '#1b2b4a',
+    crosshairColor: '#00a8cc',
+    crosshairStyle: 'dashed',
+    showWatermark: false,
+    scaleTextColor: '#93a7c8',
+    scaleFontSize: 11,
+    scaleLineColor: '#1b2b4a',
+    marginTopPct: 8,
+    marginBottomPct: 16,
+    rightOffsetBars: 8,
+  },
+  trading: {
+    showBuySellButtons: false,
+    showPositionsAndOrders: true,
+    showOrderPreviewLines: true,
+    pnlDisplayMode: 'money',
+    extendedPriceLines: true,
+  },
+  alerts: {
+    showAlertLines: true,
+    onlyActiveAlerts: true,
+    alertSoundVolume: 75,
+    autoHideToasts: true,
+  },
+  events: {
+    showSessionBreaks: false,
+    sessionBreaksColor: '#38bdf8',
+    showSessionClock: true,
+    showSessionBoxes: false,
+  },
+};
+
+export interface WorkspaceBackupPayload {
+  version: 1;
+  exportedAt: string;
+  brand: 'SENTINEL CHARTS' | 'SENTINEL CHART';
+  layoutType: MultiChartLayoutType;
+  panes: ChartPaneConfig[];
+  syncConfig: LayoutSyncConfig;
+  indicators: IndicatorSettings;
+  candleStyle: CandleStyleConfig;
+  watchlist: string[];
+  watchlists?: WatchlistCollection[];
+  activeWatchlistId?: string;
+  indicatorPresets?: IndicatorPreset[];
+  sessionSettings?: TradingSessionSettings;
+  chartSettings?: ChartSettings;
+  drawingDefaults?: DrawingDefaultsConfig;
+  positionTemplates?: PositionTemplate[];
+  favoriteTools: DrawingToolType[];
+  customScripts: CustomIndicatorScript[];
+  drawings: ChartDrawing[];
+}
+
+
+
+

@@ -1,0 +1,1729 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Bell,
+  BellOff,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Clock,
+  Download,
+  Edit3,
+  HelpCircle,
+  ListChecks,
+  Loader2,
+  Play,
+  Plus,
+  Search,
+  Send,
+  SlidersHorizontal,
+  Smartphone,
+  Trash2,
+  Upload,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  BYBIT_INTERVALS,
+  type AlertConditionType,
+  type AlertLogRecord,
+  type AlertRuleRecord,
+  type BybitInterval,
+  type BybitPerpInstrument,
+  type BybitTicker,
+  type NotificationSettings,
+  type UserProfile,
+} from '../../shared/types';
+import { formatPrice, INTERVAL_LABELS } from '../lib/format';
+import {
+  ALL_SMC_EVENTS_MAP,
+  describeSmcRule,
+  loadAlertsWatchlist,
+  loadSmcSentinelRules,
+  saveAlertsWatchlist,
+  saveSmcSentinelRules,
+  SMC_EVENT_GROUPS,
+  SMC_SENTINEL_TIMEFRAMES,
+  type SmcCombineMode,
+  type SmcDirection,
+  type SmcSentinelAlertRule,
+  type SmcSentinelTimeframe,
+  type SmcTrendFilter,
+} from '../lib/smcSentinelConfig';
+
+export interface TelegramVerifyResult {
+  ok: boolean;
+  verified: boolean;
+  serverConfigured?: boolean;
+  message?: string;
+  error?: string;
+}
+
+interface SmcAlertsPanelProps {
+  symbol: string;
+  interval: BybitInterval;
+  currentPrice: number | undefined;
+  priceScale: number;
+  user: UserProfile | null;
+  alerts: AlertRuleRecord[];
+  alertLogs?: AlertLogRecord[];
+  notificationSettings: NotificationSettings;
+  instruments?: BybitPerpInstrument[];
+  tickers?: Record<string, BybitTicker>;
+  onSelectSymbol?: (symbol: string) => void;
+  onCreateAlert: (input: {
+    symbol: string;
+    timeframe: BybitInterval;
+    conditionType: AlertConditionType;
+    thresholdValue: number;
+    channels: string[];
+  }) => Promise<void> | void;
+  onToggleAlert: (id: string, active: boolean) => Promise<void> | void;
+  onDeleteAlert: (id: string) => Promise<void> | void;
+  onTestAlert: (id: string) => Promise<void> | void;
+  onSaveNotificationSettings: (input: {
+    telegramChatId: string;
+    fcmToken: string;
+  }) => Promise<void> | void;
+  onVerifyTelegram: (telegramChatId: string) => Promise<TelegramVerifyResult>;
+  onOpenAuth: () => void;
+}
+
+const CONDITION_GROUPS: Array<{
+  label: string;
+  items: Array<{
+    value: AlertConditionType;
+    label: string;
+    needsThreshold: boolean;
+    defaultHint?: string;
+  }>;
+}> = [
+  {
+    label: 'SMC Market Structure',
+    items: [
+      { value: 'smc_bos_bull', label: 'SMC Bullish BOS (Break of Structure)', needsThreshold: false },
+      { value: 'smc_bos_bear', label: 'SMC Bearish BOS (Break of Structure)', needsThreshold: false },
+      { value: 'smc_choch_bull', label: 'SMC Bullish CHoCH (Change of Character)', needsThreshold: false },
+      { value: 'smc_choch_bear', label: 'SMC Bearish CHoCH (Change of Character)', needsThreshold: false },
+      { value: 'smc_ob_tap', label: 'SMC Order Block Mitigation Tap', needsThreshold: false },
+    ],
+  },
+  {
+    label: 'Price Level Cross',
+    items: [
+      { value: 'price_above', label: 'Price Cross Above', needsThreshold: true },
+      { value: 'price_below', label: 'Price Cross Below', needsThreshold: true },
+      { value: 'candle_close_above', label: 'Candle Close Above', needsThreshold: true },
+      { value: 'candle_close_below', label: 'Candle Close Below', needsThreshold: true },
+    ],
+  },
+  {
+    label: 'Indicators',
+    items: [
+      { value: 'rsi_above', label: 'RSI-14 Overbought Above', needsThreshold: true, defaultHint: '70' },
+      { value: 'rsi_below', label: 'RSI-14 Oversold Below', needsThreshold: true, defaultHint: '30' },
+      { value: 'ema_cross_bull', label: 'EMA 20/50 Bullish Golden Cross', needsThreshold: false },
+      { value: 'ema_cross_bear', label: 'EMA 20/50 Bearish Death Cross', needsThreshold: false },
+    ],
+  },
+];
+
+const FLAT_CONDITIONS = CONDITION_GROUPS.flatMap((g) => g.items);
+
+export function getConditionMeta(type: AlertConditionType) {
+  return (
+    FLAT_CONDITIONS.find((c) => c.value === type) ?? {
+      value: type,
+      label: type,
+      needsThreshold: true,
+    }
+  );
+}
+
+type PanelSubTab = 'alerts' | 'watchlist' | 'price';
+
+function formatTriggeredTime(isoOrMs?: string | number | null): string {
+  if (isoOrMs === undefined || isoOrMs === null || isoOrMs === '') return 'Armed';
+  const d = new Date(isoOrMs);
+  if (Number.isNaN(d.getTime())) return 'Armed';
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) {
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  }
+  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${d.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })}`;
+}
+
+export function SmcAlertsPanel({
+  symbol,
+  interval,
+  currentPrice,
+  priceScale,
+  user,
+  alerts,
+  alertLogs = [],
+  notificationSettings,
+  instruments = [],
+  tickers = {},
+  onSelectSymbol,
+  onCreateAlert,
+  onToggleAlert,
+  onDeleteAlert,
+  onTestAlert,
+  onSaveNotificationSettings,
+  onVerifyTelegram,
+  onOpenAuth,
+}: SmcAlertsPanelProps) {
+  const [subTab, setSubTab] = useState<PanelSubTab>('alerts');
+
+  // ---------- 1. SMC Sentinel Events Rules State ----------
+  const [smcRules, setSmcRules] = useState<SmcSentinelAlertRule[]>(() => loadSmcSentinelRules());
+  const [selectedRuleId, setSelectedRuleId] = useState<string | null>(() => {
+    const initial = loadSmcSentinelRules();
+    return initial[0]?.id ?? null;
+  });
+  const [editorExpanded, setEditorExpanded] = useState(false);
+  const [editingRuleName, setEditingRuleName] = useState(false);
+  const [smcSavedNotice, setSmcSavedNotice] = useState<string | null>(null);
+  const [testingRuleId, setTestingRuleId] = useState<string | null>(null);
+  const [testToast, setTestToast] = useState<{ title: string; body: string } | null>(null);
+  const [pairsModalOpen, setPairsModalOpen] = useState(false);
+  const [pairsModalFilter, setPairsModalFilter] = useState('');
+  const [guideModalOpen, setGuideModalOpen] = useState(false);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  // ---------- 2. Separate Alerts Watchlist State (Decoupled from Charts Watchlist) ----------
+  const [alertsWatchlist, setAlertsWatchlist] = useState<string[]>(() => loadAlertsWatchlist());
+  const [wlAddInput, setWlAddInput] = useState('');
+  const [wlSearch, setWlSearch] = useState('');
+
+  // ---------- 3. Live Price Alerts & Channels State ----------
+  const [conditionType, setConditionType] = useState<AlertConditionType>('price_above');
+  const [alertInterval, setAlertInterval] = useState<BybitInterval>(interval);
+  const [thresholdText, setThresholdText] = useState('');
+  const [channels, setChannels] = useState<string[]>(['in_app']);
+  const [submitting, setSubmitting] = useState(false);
+  const [filterCurrentOnly, setFilterCurrentOnly] = useState(false);
+  const [testingPriceAlertId, setTestingPriceAlertId] = useState<string | null>(null);
+
+  const [telegramOpen, setTelegramOpen] = useState(false);
+  const [telegramChatId, setTelegramChatId] = useState(notificationSettings.telegramChatId);
+  const [fcmToken, setFcmToken] = useState(notificationSettings.fcmToken);
+  const [verifyingTg, setVerifyingTg] = useState(false);
+  const [tgStatus, setTgStatus] = useState<{
+    tone: 'success' | 'warn' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setAlertInterval(interval);
+  }, [interval]);
+
+  useEffect(() => {
+    setTelegramChatId(notificationSettings.telegramChatId);
+    setFcmToken(notificationSettings.fcmToken);
+  }, [notificationSettings.telegramChatId, notificationSettings.fcmToken]);
+
+  useEffect(() => {
+    if (!testToast) return;
+    const t = setTimeout(() => setTestToast(null), 4500);
+    return () => clearTimeout(t);
+  }, [testToast]);
+
+  const activeRule = useMemo(
+    () => smcRules.find((r) => r.id === selectedRuleId) ?? smcRules[0] ?? null,
+    [smcRules, selectedRuleId]
+  );
+
+  const persistRules = (next: SmcSentinelAlertRule[], notice?: string) => {
+    setSmcRules(next);
+    saveSmcSentinelRules(next);
+    if (notice) {
+      setSmcSavedNotice(notice);
+      setTimeout(() => setSmcSavedNotice(null), 2600);
+    }
+  };
+
+  const updateActiveRule = (patch: Partial<SmcSentinelAlertRule>) => {
+    if (!activeRule) return;
+    const next = smcRules.map((r) =>
+      r.id === activeRule.id ? { ...r, ...patch, updatedAt: Date.now() } : r
+    );
+    persistRules(next);
+  };
+
+  const handleCreateSmcRule = () => {
+    const newRule: SmcSentinelAlertRule = {
+      id: `smc-rule-${Date.now()}`,
+      name: `SMC Alert ${smcRules.length + 1}`,
+      enabled: true,
+      timeframes: ['1H', '4H'],
+      events: ['internal_choch'],
+      combine: 'all',
+      directions: ['bullish', 'bearish'],
+      trendFilter: 'any',
+      symbols: [],
+      updatedAt: Date.now(),
+    };
+    const next = [newRule, ...smcRules];
+    persistRules(next, 'Created new SMC alert rule');
+    setSelectedRuleId(newRule.id);
+    setEditorExpanded(true);
+    setEditingRuleName(true);
+  };
+
+  const handleDeleteSmcRule = (id: string) => {
+    const next = smcRules.filter((r) => r.id !== id);
+    persistRules(next, 'Deleted SMC alert rule');
+    if (selectedRuleId === id) {
+      setSelectedRuleId(next[0]?.id ?? null);
+    }
+  };
+
+  const handleToggleSmcRule = (id: string) => {
+    const next = smcRules.map((r) =>
+      r.id === id ? { ...r, enabled: !r.enabled, updatedAt: Date.now() } : r
+    );
+    persistRules(next);
+  };
+
+  const handleTestSmcRule = async (rule: SmcSentinelAlertRule) => {
+    setTestingRuleId(rule.id);
+    try {
+      const pairSample = rule.symbols.length > 0 ? rule.symbols[0] : symbol;
+      const evLabel =
+        rule.events.map((id) => ALL_SMC_EVENTS_MAP[id]?.shortLabel ?? id).slice(0, 2).join(' + ') ||
+        'SMC Event';
+      const tfSample = rule.timeframes[0] ?? '4H';
+      const priceText =
+        currentPrice !== undefined ? ` @ ${formatPrice(currentPrice, priceScale)}` : '';
+
+      // If user has a synced price/SMC alert rule, also ping backend test channel when available
+      if (alerts.length > 0) {
+        try {
+          await onTestAlert(alerts[0].id);
+        } catch {
+          // Non-blocking fallback to in-app test dispatch
+        }
+      }
+
+      setTestToast({
+        title: `Test Fired · ${rule.name}`,
+        body: `${pairSample} (${tfSample}) — ${evLabel}${priceText} · ${rule.directions.join('/')} · ${rule.symbols.length === 0 ? `All ${alertsWatchlist.length} alert pairs` : `${rule.symbols.length} selected pairs`}`,
+      });
+    } finally {
+      setTimeout(() => setTestingRuleId(null), 450);
+    }
+  };
+
+  const toggleRuleTimeframe = (tf: SmcSentinelTimeframe) => {
+    if (!activeRule) return;
+    const exists = activeRule.timeframes.includes(tf);
+    const next = exists
+      ? activeRule.timeframes.filter((t) => t !== tf)
+      : [...activeRule.timeframes, tf];
+    updateActiveRule({ timeframes: next.length > 0 ? next : [tf] });
+  };
+
+  const toggleRuleEvent = (evId: string) => {
+    if (!activeRule) return;
+    const exists = activeRule.events.includes(evId);
+    const next = exists
+      ? activeRule.events.filter((e) => e !== evId)
+      : [...activeRule.events, evId];
+    updateActiveRule({ events: next });
+  };
+
+  const toggleRuleDirection = (dir: SmcDirection) => {
+    if (!activeRule) return;
+    const exists = activeRule.directions.includes(dir);
+    const next = exists
+      ? activeRule.directions.filter((d) => d !== dir)
+      : [...activeRule.directions, dir];
+    updateActiveRule({ directions: next.length > 0 ? next : [dir] });
+  };
+
+  const handleExportBackup = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      source: 'SMC Sentinel',
+      alertsWatchlist,
+      smcRules,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `smc-sentinel-alerts-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setSmcSavedNotice('Backup JSON exported');
+    setTimeout(() => setSmcSavedNotice(null), 2500);
+  };
+
+  const handleImportBackup = (file: File | null | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result ?? '{}'));
+        if (Array.isArray(parsed.alertsWatchlist) && parsed.alertsWatchlist.length > 0) {
+          const rawStrings: string[] = parsed.alertsWatchlist
+            .filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
+            .map((s: string) => s.trim().toUpperCase());
+          const cleaned: string[] = Array.from(new Set(rawStrings));
+          if (cleaned.length > 0) {
+            setAlertsWatchlist(cleaned);
+            saveAlertsWatchlist(cleaned);
+          }
+        }
+        if (Array.isArray(parsed.smcRules) && parsed.smcRules.length > 0) {
+          persistRules(parsed.smcRules, 'Imported SMC Sentinel backup');
+          setSelectedRuleId(parsed.smcRules[0]?.id ?? null);
+        }
+      } catch {
+        setSmcSavedNotice('Invalid JSON backup file');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  // Separate Alerts Watchlist mutations
+  const handleAddWatchlistSymbols = (raw: string) => {
+    const tokens = raw
+      .split(/[\s,;]+/)
+      .map((t) => t.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''))
+      .filter(Boolean)
+      .map((t) => (t.endsWith('USDT') ? t : `${t}USDT`));
+    if (tokens.length === 0) return;
+    const next = Array.from(new Set([...tokens, ...alertsWatchlist]));
+    setAlertsWatchlist(next);
+    saveAlertsWatchlist(next);
+    setWlAddInput('');
+  };
+
+  const handleRemoveWatchlistSymbol = (sym: string) => {
+    const next = alertsWatchlist.filter((s) => s !== sym);
+    setAlertsWatchlist(next);
+    saveAlertsWatchlist(next);
+  };
+
+  const instrumentSuggestions = useMemo(() => {
+    const q = wlAddInput.trim().toUpperCase();
+    if (!q || instruments.length === 0) return [];
+    return instruments
+      .filter(
+        (inst) =>
+          inst.symbol.includes(q) && !alertsWatchlist.includes(inst.symbol)
+      )
+      .slice(0, 6);
+  }, [wlAddInput, instruments, alertsWatchlist]);
+
+  const filteredWatchlist = useMemo(() => {
+    const q = wlSearch.trim().toUpperCase();
+    if (!q) return alertsWatchlist;
+    return alertsWatchlist.filter((s) => s.includes(q));
+  }, [alertsWatchlist, wlSearch]);
+
+  // Price Alerts helpers
+  const meta = getConditionMeta(conditionType);
+  const toggleChannel = (ch: string) => {
+    setChannels((prev) => {
+      if (prev.includes(ch)) {
+        const next = prev.filter((c) => c !== ch);
+        return next.length > 0 ? next : ['in_app'];
+      }
+      return [...prev, ch];
+    });
+  };
+
+  const handleSubmitPriceAlert = async (e: React.FormEvent) => {
+    e.preventDefault();
+    let threshold = 0;
+    if (meta.needsThreshold) {
+      const parsed = Number(thresholdText);
+      if (!Number.isFinite(parsed) || parsed <= 0) return;
+      threshold = parsed;
+    } else if (currentPrice !== undefined) {
+      threshold = currentPrice;
+    }
+
+    setSubmitting(true);
+    try {
+      await onCreateAlert({
+        symbol,
+        timeframe: alertInterval,
+        conditionType,
+        thresholdValue: threshold,
+        channels,
+      });
+      setThresholdText('');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSaveTelegramAndTest = async () => {
+    const trimmedChat = telegramChatId.trim();
+    const trimmedFcm = fcmToken.trim();
+    setVerifyingTg(true);
+    setTgStatus(null);
+    try {
+      await onSaveNotificationSettings({
+        telegramChatId: trimmedChat,
+        fcmToken: trimmedFcm,
+      });
+      if (!trimmedChat) {
+        setTgStatus({
+          tone: 'warn',
+          text: 'Notification settings saved. Enter your Telegram Chat ID to verify Bot delivery.',
+        });
+        return;
+      }
+      const res = await onVerifyTelegram(trimmedChat);
+      if (res.verified) {
+        setTgStatus({
+          tone: 'success',
+          text: res.message || 'Verified! Test message delivered to Telegram.',
+        });
+      } else if (res.serverConfigured === false) {
+        setTgStatus({
+          tone: 'warn',
+          text:
+            res.message ||
+            'Chat ID saved. Set TELEGRAM_BOT_TOKEN on server env to activate live Bot webhook.',
+        });
+      } else {
+        setTgStatus({
+          tone: 'error',
+          text: res.error || res.message || 'Could not reach Telegram chat.',
+        });
+      }
+    } finally {
+      setVerifyingTg(false);
+    }
+  };
+
+  const visiblePriceAlerts = filterCurrentOnly
+    ? alerts.filter((a) => a.symbol === symbol)
+    : alerts;
+
+  const activeSmcCount = smcRules.filter((r) => r.enabled).length;
+  const pausedSmcCount = smcRules.length - activeSmcCount;
+
+  return (
+    <div className="flex-1 flex flex-col min-h-0 bg-[#04060d] text-[#e6eefc]">
+      {/* SMC Sentinel Segmented Top Nav (ALERTS | WATCHLIST | PRICE ALERTS — exact Image 1 styling) */}
+      <div className="px-2.5 pt-2.5 pb-2 border-b border-[rgba(110,150,215,0.2)] bg-[#090f1e]/90 shrink-0 space-y-2">
+        <div
+          role="tablist"
+          aria-label="SMC Sentinel alert sections"
+          className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.24)]"
+        >
+          {(
+            [
+              { id: 'alerts', label: 'ALERTS', count: activeSmcCount },
+              { id: 'watchlist', label: 'WATCHLIST', count: alertsWatchlist.length },
+              { id: 'price', label: 'PRICE ALERTS', count: alerts.length },
+            ] as const
+          ).map((t) => {
+            const active = subTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSubTab(t.id)}
+                className={`min-h-[36px] px-1.5 rounded-md font-sentinel text-[10.5px] font-bold tracking-wider uppercase transition-all inline-flex items-center justify-center gap-1 cursor-pointer ${
+                  active
+                    ? 'sentinel-grad-btn'
+                    : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#0c1326]'
+                }`}
+              >
+                <span className="truncate">{t.label}</span>
+                <span
+                  className={`text-[9.5px] font-mono-tabular px-1 rounded ${
+                    active ? 'bg-[#04060d]/25 text-[#04060d]' : 'bg-[#0c1326] text-[#64779a]'
+                  }`}
+                >
+                  {t.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Live Test Dispatch Feedback Banner */}
+        {testToast && (
+          <div
+            role="status"
+            className="rounded-lg border border-[#00ff9d]/50 bg-[#00ff9d]/10 px-2.5 py-2 text-[11px] flex items-start justify-between gap-2"
+          >
+            <div className="min-w-0">
+              <div className="font-semibold text-[#00ff9d] flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{testToast.title}</span>
+              </div>
+              <p className="text-[10.5px] text-[#cbd5e1] mt-0.5 leading-snug break-words">
+                {testToast.body}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTestToast(null)}
+              aria-label="Dismiss test alert"
+              className="p-1 text-[#93a7c8] hover:text-[#e6eefc] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* ==================== TAB 1: SMC EVENTS ALERT MANAGER ==================== */}
+      {subTab === 'alerts' && (
+        <div className="flex-1 overflow-y-auto p-2.5 space-y-3">
+          {/* Saved Alerts Header + New Alert CTA */}
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#e6eefc]">
+                Saved Alerts
+              </h2>
+              <p className="text-[10.5px] font-mono-tabular text-[#64779a]">
+                Active {activeSmcCount} · Paused {pausedSmcCount}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCreateSmcRule}
+              className="min-h-[38px] px-3 rounded-md sentinel-grad-btn font-sentinel text-[11px] font-bold tracking-wider uppercase inline-flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>New Alert</span>
+            </button>
+          </div>
+
+          {/* Cleaner, Denser Mobile-Scannable SMC Alert Items */}
+          <div
+            data-testid="smc-alerts-grid"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2"
+          >
+            {smcRules.map((rule) => {
+              const isSelected = activeRule?.id === rule.id;
+              const isTesting = testingRuleId === rule.id;
+              const symbolScopeLabel =
+                rule.symbols.length === 0
+                  ? `ALL (${alertsWatchlist.length})`
+                  : rule.symbols.length === 1
+                    ? rule.symbols[0]
+                    : `${rule.symbols[0]} +${rule.symbols.length - 1}`;
+              const updatedLabel = formatTriggeredTime(rule.updatedAt);
+              return (
+                <div
+                  key={rule.id}
+                  onClick={() => {
+                    setSelectedRuleId(rule.id);
+                    setEditorExpanded(true);
+                  }}
+                  className={`rounded-lg p-2.5 space-y-1.5 transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#0c1326] border border-[#00e0ff]/75 shadow-[0_0_14px_rgba(0,224,255,0.12)]'
+                      : 'bg-[#090f1e] border border-[rgba(110,150,215,0.22)] hover:border-[rgba(0,224,255,0.4)]'
+                  }`}
+                >
+                  {/* Top Row: Symbol/Scope + Triggered/Updated Time side-by-side + Compact Switch */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="font-sentinel text-[11px] font-bold tracking-wide text-[#00e0ff] shrink-0">
+                        {symbolScopeLabel}
+                      </span>
+                      <span className="text-[#334155]">·</span>
+                      <span className="text-xs font-semibold text-[#e6eefc] truncate">
+                        {rule.name}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="inline-flex items-center gap-1 font-mono-tabular text-[10px] text-[#7c90b0]">
+                        <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                        <span>{updatedLabel}</span>
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={rule.enabled}
+                        aria-label={`Toggle ${rule.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleSmcRule(rule.id);
+                        }}
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                          rule.enabled ? 'bg-[#00ff9d]' : 'bg-[#162442]'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-[#04060d] transition-transform ${
+                            rule.enabled ? 'translate-x-4.5' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Compact Inline Timeframes, Events & Direction Row */}
+                  <div className="flex items-center justify-between gap-2 flex-wrap text-[10px] font-mono-tabular">
+                    <div className="flex flex-wrap items-center gap-1 min-w-0">
+                      {rule.timeframes.map((tf) => (
+                        <span
+                          key={tf}
+                          className="px-1 py-0.5 rounded bg-[#00e0ff]/10 border border-[#00e0ff]/30 font-semibold text-[#00e0ff]"
+                        >
+                          {tf}
+                        </span>
+                      ))}
+                      {rule.events.slice(0, 3).map((evId) => (
+                        <span
+                          key={evId}
+                          className="px-1 py-0.5 rounded bg-[#04060d] border border-[rgba(110,150,215,0.22)] text-[#cbd5e1]"
+                        >
+                          {ALL_SMC_EVENTS_MAP[evId]?.shortLabel ?? evId}
+                        </span>
+                      ))}
+                      {rule.events.length > 3 && (
+                        <span className="text-[#64779a]">+{rule.events.length - 3}</span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {rule.directions.includes('bullish') && (
+                        <span className="text-[#00ff9d] font-semibold">BULL</span>
+                      )}
+                      {rule.directions.includes('bearish') && (
+                        <span className="text-[#ff4d6d] font-semibold">BEAR</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Dense Touch-Friendly Action Footer */}
+                  <div className="pt-1.5 border-t border-[rgba(110,150,215,0.14)] grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      data-testid={`test-smc-rule-${rule.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleTestSmcRule(rule);
+                      }}
+                      className="min-h-[34px] px-2 rounded-md bg-[#00e0ff]/12 border border-[#00e0ff]/45 text-[#00e0ff] hover:bg-[#00e0ff]/20 font-semibold text-[11px] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      {isTesting ? (
+                        <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Play className="w-3 h-3 fill-current" aria-hidden="true" />
+                      )}
+                      <span>Test</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedRuleId(rule.id);
+                        setEditorExpanded((prev) => (isSelected ? !prev : true));
+                      }}
+                      className="min-h-[34px] px-2 rounded-md bg-[#04060d] border border-[rgba(110,150,215,0.26)] text-[#cbd5e1] hover:text-[#e6eefc] hover:border-[#8b5cf6]/60 font-semibold text-[11px] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
+                      <span>{isSelected && editorExpanded ? 'Close' : 'Configure'}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* ==================== SMC ALERT MANAGER RULE EDITOR (Image 1 Center Panel) ==================== */}
+          {activeRule && editorExpanded && (
+            <section
+              aria-label="SMC Alert Manager Rule Editor"
+              className="sentinel-card rounded-xl p-3 space-y-3"
+            >
+              {/* Editor Header */}
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[10px] font-mono-tabular uppercase tracking-widest text-[#00e0ff] mb-0.5">
+                    ◈ ALERT MANAGER
+                  </div>
+                  {editingRuleName ? (
+                    <input
+                      type="text"
+                      autoFocus
+                      value={activeRule.name}
+                      onChange={(e) => updateActiveRule({ name: e.target.value })}
+                      onBlur={() => setEditingRuleName(false)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === 'Escape') setEditingRuleName(false);
+                      }}
+                      className="w-full h-8 px-2 rounded bg-[#04060d] border border-[#00e0ff] text-sm font-bold text-[#e6eefc] focus:outline-none"
+                    />
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <h3 className="text-sm font-bold text-[#e6eefc] truncate">
+                        {activeRule.name}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setEditingRuleName(true)}
+                        aria-label="Rename alert rule"
+                        className="p-1 rounded border border-[rgba(110,150,215,0.24)] text-[#93a7c8] hover:text-[#00e0ff] cursor-pointer"
+                      >
+                        <Edit3 className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSmcRule(activeRule.id)}
+                    className="min-h-[34px] px-2.5 rounded-md border border-[#ff4d6d]/45 bg-[#ff4d6d]/10 text-[#ff4d6d] hover:bg-[#ff4d6d]/20 text-[10.5px] font-bold uppercase inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" aria-hidden="true" />
+                    <span>Delete</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Plain-English Rule Description */}
+              <p className="text-[11px] leading-relaxed text-[#93a7c8] bg-[#04060d]/70 border border-[rgba(110,150,215,0.16)] rounded-lg px-2.5 py-2">
+                {describeSmcRule(activeRule, alertsWatchlist.length)}
+              </p>
+
+              {/* Timeframes Selector */}
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-[#64779a]">
+                  Timeframes
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {SMC_SENTINEL_TIMEFRAMES.map((tf) => {
+                    const selected = activeRule.timeframes.includes(tf);
+                    return (
+                      <button
+                        key={tf}
+                        type="button"
+                        onClick={() => toggleRuleTimeframe(tf)}
+                        className={`min-h-[32px] min-w-[36px] px-2 rounded-md font-mono-tabular text-[11px] font-bold transition-all cursor-pointer ${
+                          selected
+                            ? 'sentinel-grad-btn'
+                            : 'bg-[#04060d] border border-[rgba(110,150,215,0.24)] text-[#93a7c8] hover:text-[#e6eefc]'
+                        }`}
+                      >
+                        {tf}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 8 SMC Sentinel Event Groups */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-[#e6eefc]">Events</span>
+                  <span className="text-[9.5px] font-mono-tabular uppercase tracking-wider text-[#64779a]">
+                    Select Conditions ({activeRule.events.length})
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2 items-start">
+                  {[...SMC_EVENT_GROUPS]
+                    .sort((a, b) => b.events.length - a.events.length)
+                    .map((group) => (
+                      <div
+                        key={group.id}
+                        className="rounded-lg bg-[#04060d]/85 border border-[rgba(110,150,215,0.2)] p-1.5 space-y-1"
+                      >
+                        <div
+                          className="flex items-center justify-between gap-1.5 px-1 text-[10px] font-sentinel font-bold tracking-wider uppercase"
+                          style={{ color: group.accent }}
+                        >
+                          <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                            <span>{group.glyph}</span>
+                            <span className="truncate">{group.label}</span>
+                          </span>
+                          <span className="text-[9px] font-mono-tabular opacity-65 shrink-0">
+                            {group.events.length}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 gap-1">
+                          {group.events.map((ev) => {
+                            const selected = activeRule.events.includes(ev.id);
+                            return (
+                              <button
+                                key={ev.id}
+                                type="button"
+                                onClick={() => toggleRuleEvent(ev.id)}
+                                className={`min-h-[30px] w-full px-2 py-1 rounded-md text-left text-[10.5px] font-medium border flex items-center justify-between gap-1.5 transition-all cursor-pointer ${
+                                  selected
+                                    ? 'bg-[#00e0ff]/14 border-[#00e0ff] text-[#e6eefc] shadow-[0_0_10px_rgba(0,224,255,0.16)]'
+                                    : 'bg-[#090f1e]/80 border-[rgba(110,150,215,0.18)] text-[#93a7c8] hover:border-[rgba(0,224,255,0.4)] hover:text-[#e6eefc]'
+                                }`}
+                              >
+                                <span className="truncate">{ev.label}</span>
+                                {selected && (
+                                  <Check className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </div>
+
+              {/* Save Alerts & Test Buttons */}
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleTestSmcRule(activeRule)}
+                  className="min-h-[42px] px-3 rounded-lg bg-[#00e0ff]/12 border border-[#00e0ff]/55 text-[#00e0ff] hover:bg-[#00e0ff]/20 font-sentinel text-xs font-bold tracking-wider uppercase inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
+                  <span>Test Rule</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    persistRules(smcRules, 'Synced with SMC Sentinel');
+                  }}
+                  className="min-h-[42px] px-3 rounded-lg sentinel-grad-btn font-sentinel text-xs font-bold tracking-wider uppercase inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Save Alerts</span>
+                </button>
+              </div>
+
+              {smcSavedNotice && (
+                <div className="rounded-md border border-[#00ff9d]/45 bg-[#00ff9d]/10 px-2.5 py-1.5 text-[11px] font-medium text-[#00ff9d] flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{smcSavedNotice}</span>
+                </div>
+              )}
+
+              {/* Combine / Direction / Trend Filter / Pairs / Guide */}
+              <div className="space-y-2.5 pt-2 border-t border-[rgba(110,150,215,0.2)]">
+                {/* Combine */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-[#64779a]">
+                    Combine
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: 'All groups together' },
+                        { id: 'any', label: 'Any one' },
+                      ] as Array<{ id: SmcCombineMode; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateActiveRule({ combine: opt.id })}
+                        className={`min-h-[36px] px-2 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                          activeRule.combine === opt.id
+                            ? 'sentinel-grad-btn'
+                            : 'bg-[#04060d] border border-[rgba(110,150,215,0.24)] text-[#93a7c8] hover:text-[#e6eefc]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Direction */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-[#64779a]">
+                    Direction
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleRuleDirection('bullish')}
+                      className={`min-h-[36px] px-2 rounded-md text-[11px] font-semibold border transition-all cursor-pointer ${
+                        activeRule.directions.includes('bullish')
+                          ? 'bg-[#00ff9d]/12 border-[#00ff9d]/65 text-[#00ff9d]'
+                          : 'bg-[#04060d] border-[rgba(110,150,215,0.24)] text-[#64779a]'
+                      }`}
+                    >
+                      ● Bullish
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleRuleDirection('bearish')}
+                      className={`min-h-[36px] px-2 rounded-md text-[11px] font-semibold border transition-all cursor-pointer ${
+                        activeRule.directions.includes('bearish')
+                          ? 'bg-[#ff4d6d]/12 border-[#ff4d6d]/65 text-[#ff4d6d]'
+                          : 'bg-[#04060d] border-[rgba(110,150,215,0.24)] text-[#64779a]'
+                      }`}
+                    >
+                      ● Bearish
+                    </button>
+                  </div>
+                </div>
+
+                {/* Trend Filter */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-[#64779a]">
+                    Trend Filter
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'any', label: 'Any trend' },
+                        { id: 'strong_65', label: 'Strong ≥ 65' },
+                        { id: 'htf_aligned', label: 'HTF aligned' },
+                      ] as Array<{ id: SmcTrendFilter; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateActiveRule({ trendFilter: opt.id })}
+                        className={`min-h-[34px] px-1.5 rounded-md text-[10.5px] font-semibold transition-all cursor-pointer ${
+                          activeRule.trendFilter === opt.id
+                            ? 'sentinel-grad-btn'
+                            : 'bg-[#04060d] border border-[rgba(110,150,215,0.24)] text-[#93a7c8] hover:text-[#e6eefc]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Pairs Picker Button (Scoped to Separate Alerts Watchlist) */}
+                <button
+                  type="button"
+                  onClick={() => setPairsModalOpen(true)}
+                  className="w-full min-h-[40px] px-3 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] hover:border-[#00e0ff]/60 flex items-center justify-between text-xs text-[#e6eefc] cursor-pointer"
+                >
+                  <span className="font-medium">
+                    {activeRule.symbols.length === 0
+                      ? `All alert watchlist pairs (${alertsWatchlist.length})`
+                      : `${activeRule.symbols.length} selected alert pairs`}
+                  </span>
+                  <ChevronRight className="w-4 h-4 text-[#93a7c8]" aria-hidden="true" />
+                </button>
+
+                {/* What do the events mean? */}
+                <button
+                  type="button"
+                  onClick={() => setGuideModalOpen(true)}
+                  className="w-full min-h-[40px] px-3 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.24)] hover:border-[#8b5cf6]/60 flex items-center justify-between text-xs text-[#93a7c8] hover:text-[#e6eefc] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <HelpCircle className="w-3.5 h-3.5 text-[#00e0ff]" aria-hidden="true" />
+                    <span>What do the events mean?</span>
+                  </span>
+                  <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Data Backup (Export / Import JSON) */}
+          <div className="rounded-xl bg-[#090f1e] border border-[rgba(110,150,215,0.2)] p-3 space-y-2">
+            <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-[#64779a]">
+              Data · Backup
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={handleExportBackup}
+                className="min-h-[38px] px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] hover:border-[#00e0ff]/60 text-xs font-semibold text-[#e6eefc] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-[#00e0ff]" aria-hidden="true" />
+                <span>Export</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                className="min-h-[38px] px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] hover:border-[#8b5cf6]/60 text-xs font-semibold text-[#e6eefc] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5 text-[#8b5cf6]" aria-hidden="true" />
+                <span>Import</span>
+              </button>
+              <input
+                ref={importInputRef}
+                type="file"
+                accept="application/json"
+                className="hidden"
+                onChange={(e) => handleImportBackup(e.target.files?.[0])}
+              />
+            </div>
+            <p className="text-[10.5px] text-[#64779a]">
+              Export or import a JSON backup of your SMC alerts and separate alerts watchlist.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 2: SEPARATE ALERTS WATCHLIST ==================== */}
+      {subTab === 'watchlist' && (
+        <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5">
+          <div className="rounded-lg bg-[#090f1e] border border-[#00e0ff]/30 px-2.5 py-2 flex items-start gap-2">
+            <ListChecks className="w-4 h-4 text-[#00e0ff] shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="text-[11px] leading-snug">
+              <div className="font-semibold text-[#e6eefc]">
+                Separate Alerts Watchlist ({alertsWatchlist.length} pairs)
+              </div>
+              <p className="text-[10.5px] text-[#93a7c8]">
+                Independent from your Charts Watchlist. Used strictly for SMC event alerts.
+              </p>
+            </div>
+          </div>
+
+          {/* Add Pair Form */}
+          <div className="space-y-1.5">
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={wlAddInput}
+                onChange={(e) => setWlAddInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddWatchlistSymbols(wlAddInput);
+                  }
+                }}
+                placeholder="Add pair(s) e.g. BTC, PEPEUSDT..."
+                aria-label="Add symbol to separate alerts watchlist"
+                className="flex-1 min-w-0 h-10 px-2.5 rounded-lg bg-[#090f1e] border border-[rgba(110,150,215,0.28)] text-xs text-[#e6eefc] placeholder:text-[#64779a] focus:outline-none focus:border-[#00e0ff]"
+              />
+              <button
+                type="button"
+                onClick={() => handleAddWatchlistSymbols(wlAddInput)}
+                className="min-h-[40px] px-3 rounded-lg sentinel-grad-btn font-sentinel text-xs font-bold uppercase inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Add</span>
+              </button>
+            </div>
+
+            {instrumentSuggestions.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {instrumentSuggestions.map((inst) => (
+                  <button
+                    key={inst.symbol}
+                    type="button"
+                    onClick={() => handleAddWatchlistSymbols(inst.symbol)}
+                    className="px-2 py-1 rounded bg-[#0c1326] border border-[#00e0ff]/35 text-[10.5px] font-mono-tabular text-[#00e0ff] hover:bg-[#162442] cursor-pointer"
+                  >
+                    + {inst.symbol}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="relative">
+              <Search
+                className="w-3.5 h-3.5 text-[#64779a] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={wlSearch}
+                onChange={(e) => setWlSearch(e.target.value)}
+                placeholder="Filter alerts watchlist..."
+                aria-label="Filter alerts watchlist"
+                className="w-full h-9 pl-8 pr-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.22)] text-xs text-[#e6eefc] placeholder:text-[#64779a] focus:outline-none focus:border-[#00e0ff]"
+              />
+            </div>
+          </div>
+
+          {/* Responsive Grid of Separate Alerts Watchlist Pairs */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-1.5">
+            {filteredWatchlist.map((pair) => {
+              const t = tickers[pair];
+              const chg = t ? t.price24hPcnt * 100 : null;
+              return (
+                <div
+                  key={pair}
+                  className="min-h-[44px] px-2.5 py-2 rounded-lg bg-[#090f1e] border border-[rgba(110,150,215,0.2)] hover:border-[#00e0ff]/45 flex items-center justify-between gap-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectSymbol?.(pair)}
+                    className="flex-1 min-w-0 text-left flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <span className="font-mono-tabular text-xs font-bold text-[#e6eefc] truncate">
+                      {pair}
+                    </span>
+                    {t && (
+                      <div className="text-right font-mono-tabular shrink-0">
+                        <div className="text-[11px] text-[#e6eefc]">
+                          {formatPrice(t.lastPrice, t.lastPrice < 1 ? 4 : 2)}
+                        </div>
+                        {chg !== null && (
+                          <div
+                            className={`text-[10px] font-semibold ${
+                              chg >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                            }`}
+                          >
+                            {chg >= 0 ? '+' : ''}
+                            {chg.toFixed(2)}%
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveWatchlistSymbol(pair)}
+                    aria-label={`Remove ${pair} from alerts watchlist`}
+                    className="w-9 h-9 inline-flex items-center justify-center rounded-md text-[#64779a] hover:text-[#ff4d6d] hover:bg-[#ff4d6d]/10 shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 3: LIVE PRICE ALERTS & CHANNELS ==================== */}
+      {subTab === 'price' && (
+        <div className="flex-1 overflow-y-auto p-2.5 space-y-3">
+          {/* Quick Price / SMC Alert Creator */}
+          <form onSubmit={handleSubmitPriceAlert} className="sentinel-card rounded-xl p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Zap className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
+                <span className="font-sentinel text-xs font-bold uppercase tracking-wider text-[#e6eefc] truncate">
+                  New Alert · {symbol}
+                </span>
+              </div>
+              {currentPrice !== undefined && (
+                <span className="font-mono-tabular text-[11px] text-[#00ff9d] shrink-0">
+                  {formatPrice(currentPrice, priceScale)}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+              <select
+                value={conditionType}
+                onChange={(e) => setConditionType(e.target.value as AlertConditionType)}
+                aria-label="Alert condition"
+                className="w-full h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
+              >
+                {CONDITION_GROUPS.map((grp) => (
+                  <optgroup key={grp.label} label={grp.label}>
+                    {grp.items.map((item) => (
+                      <option key={item.value} value={item.value}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+
+              <div className="flex gap-2">
+                <select
+                  value={alertInterval}
+                  onChange={(e) => setAlertInterval(e.target.value as BybitInterval)}
+                  aria-label="Alert timeframe"
+                  className="w-24 h-10 px-2 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
+                >
+                  {BYBIT_INTERVALS.map((tf) => (
+                    <option key={tf} value={tf}>
+                      {INTERVAL_LABELS[tf]}
+                    </option>
+                  ))}
+                </select>
+
+                {meta.needsThreshold && (
+                  <input
+                    type="number"
+                    step="any"
+                    value={thresholdText}
+                    onChange={(e) => setThresholdText(e.target.value)}
+                    placeholder={
+                      meta.defaultHint ??
+                      (currentPrice !== undefined ? formatPrice(currentPrice, priceScale) : 'Price')
+                    }
+                    aria-label="Alert target threshold"
+                    className="flex-1 min-w-0 h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] placeholder:text-[#64779a] focus:outline-none focus:border-[#00e0ff]"
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* Delivery Channels */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'in_app', label: 'In-App' },
+                  { id: 'telegram', label: 'Telegram' },
+                  { id: 'fcm', label: 'Push' },
+                ] as const
+              ).map((ch) => {
+                const selected = channels.includes(ch.id);
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => toggleChannel(ch.id)}
+                    className={`min-h-[36px] rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-[#00e0ff]/14 border-[#00e0ff]/65 text-[#00e0ff]'
+                        : 'bg-[#04060d] border-[rgba(110,150,215,0.24)] text-[#93a7c8]'
+                    }`}
+                  >
+                    {ch.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting || (meta.needsThreshold && !thresholdText)}
+              className="w-full min-h-[42px] rounded-lg sentinel-grad-btn font-sentinel text-xs font-bold tracking-wider uppercase inline-flex items-center justify-center gap-1.5 disabled:opacity-45 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>{submitting ? 'Creating...' : 'Create Alert'}</span>
+            </button>
+          </form>
+
+          {/* Filter Row */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-sentinel text-xs font-bold uppercase tracking-wider text-[#93a7c8]">
+              Active Price Alerts ({visiblePriceAlerts.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setFilterCurrentOnly((v) => !v)}
+              className={`min-h-[32px] px-2.5 rounded-md text-[10.5px] font-mono-tabular border cursor-pointer ${
+                filterCurrentOnly
+                  ? 'bg-[#00e0ff]/15 border-[#00e0ff]/55 text-[#00e0ff]'
+                  : 'bg-[#090f1e] border-[rgba(110,150,215,0.24)] text-[#93a7c8]'
+              }`}
+            >
+              {filterCurrentOnly ? `${symbol} only` : 'All symbols'}
+            </button>
+          </div>
+
+          {/* Compact Recent Triggered Feed (Symbol & Triggered Time side-by-side) */}
+          {alertLogs.length > 0 && (
+            <div className="rounded-lg bg-[#070c18] border border-[rgba(110,150,215,0.22)] divide-y divide-[rgba(110,150,215,0.12)] overflow-hidden">
+              <div className="px-2.5 py-1.5 bg-[#090f1e] flex items-center justify-between text-[10px] font-mono-tabular uppercase tracking-wider text-[#93a7c8]">
+                <span>Recent Triggers</span>
+                <span className="text-[#00ff9d]">{alertLogs.length}</span>
+              </div>
+              {alertLogs.slice(0, 6).map((log) => (
+                <div
+                  key={log.id}
+                  onClick={() => onSelectSymbol?.(log.symbol)}
+                  className="px-2.5 py-1.5 hover:bg-[#0c1428] transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono-tabular text-[11px] font-bold text-[#e6eefc] truncate">
+                      {log.symbol}
+                    </span>
+                    <span className="inline-flex items-center gap-1 font-mono-tabular text-[10px] text-[#00e0ff] shrink-0">
+                      <Clock className="w-2.5 h-2.5" aria-hidden="true" />
+                      <span>{formatTriggeredTime(log.triggeredAt)}</span>
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[10.5px] text-[#8fa3c4] mt-0.5">
+                    <span className="truncate">{log.message}</span>
+                    <span className="font-mono-tabular text-[#f5bf35] shrink-0">
+                      {formatPrice(log.triggerPrice, priceScale)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Cleaner, Denser Mobile-Scannable Price Alert Items (Symbol & Triggered Time side-by-side) */}
+          {visiblePriceAlerts.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-[rgba(110,150,215,0.24)] bg-[#090f1e]/50 px-3 py-5 text-center text-xs text-[#64779a]">
+              No active price alerts yet. Create one above or click the chart with the Alert tool.
+            </div>
+          ) : (
+            <div
+              data-testid="price-alerts-grid"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-1.5"
+            >
+              {visiblePriceAlerts.map((alert) => {
+                const cMeta = getConditionMeta(alert.conditionType);
+                const isTesting = testingPriceAlertId === alert.id;
+                const triggeredText = formatTriggeredTime(alert.lastTriggeredAt);
+                const hasTriggered = Boolean(alert.lastTriggeredAt);
+                return (
+                  <div
+                    key={alert.id}
+                    className={`rounded-lg px-2.5 py-2 space-y-1.5 border transition-colors ${
+                      alert.active
+                        ? 'bg-[#090f1e] border-[rgba(110,150,215,0.26)]'
+                        : 'bg-[#060a15] border-[rgba(110,150,215,0.14)] opacity-65'
+                    }`}
+                  >
+                    {/* Row 1: Symbol + Timeframe on left, Triggered Time side-by-side on right */}
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onSelectSymbol?.(alert.symbol)}
+                        className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer group"
+                      >
+                        <span className="font-mono-tabular text-xs font-bold text-[#e6eefc] group-hover:text-[#00e0ff] truncate">
+                          {alert.symbol}
+                        </span>
+                        <span className="px-1 py-0.5 rounded bg-[#00e0ff]/10 text-[#00e0ff] font-mono-tabular text-[9.5px] font-semibold shrink-0">
+                          {INTERVAL_LABELS[alert.timeframe as BybitInterval] ?? alert.timeframe}
+                        </span>
+                      </button>
+
+                      <span
+                        className={`inline-flex items-center gap-1 font-mono-tabular text-[10px] shrink-0 ${
+                          hasTriggered ? 'text-[#00ff9d]' : 'text-[#64779a]'
+                        }`}
+                        title={
+                          hasTriggered
+                            ? `Last triggered: ${new Date(alert.lastTriggeredAt!).toLocaleString()}`
+                            : 'Armed and waiting for trigger'
+                        }
+                      >
+                        <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                        <span>{triggeredText}</span>
+                      </span>
+                    </div>
+
+                    {/* Row 2: Condition & Target Level + Compact Inline Controls */}
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] text-[#93a7c8] leading-tight truncate min-w-0">
+                        <span>{cMeta.label}</span>
+                        {cMeta.needsThreshold && (
+                          <strong className="ml-1.5 font-mono-tabular text-[#f5bf35]">
+                            {formatPrice(alert.thresholdValue, priceScale)}
+                          </strong>
+                        )}
+                      </p>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          data-testid={`test-price-alert-${alert.id}`}
+                          disabled={isTesting}
+                          onClick={async () => {
+                            setTestingPriceAlertId(alert.id);
+                            try {
+                              await onTestAlert(alert.id);
+                              setTestToast({
+                                title: `Test Alert Sent · ${alert.symbol}`,
+                                body: `${cMeta.label}${cMeta.needsThreshold ? ` @ ${formatPrice(alert.thresholdValue, priceScale)}` : ''}`,
+                              });
+                            } finally {
+                              setTestingPriceAlertId(null);
+                            }
+                          }}
+                          className="min-h-[30px] px-2 rounded-md bg-[#00e0ff]/12 border border-[#00e0ff]/45 text-[#00e0ff] hover:bg-[#00e0ff]/22 font-semibold text-[10.5px] inline-flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          {isTesting ? (
+                            <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Play className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
+                          )}
+                          <span>Test</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => void onToggleAlert(alert.id, !alert.active)}
+                          aria-label={alert.active ? 'Pause alert' : 'Activate alert'}
+                          className={`min-h-[30px] min-w-[30px] rounded-md border inline-flex items-center justify-center cursor-pointer ${
+                            alert.active
+                              ? 'bg-[#00ff9d]/12 border-[#00ff9d]/45 text-[#00ff9d]'
+                              : 'bg-[#04060d] border-[rgba(110,150,215,0.24)] text-[#64779a]'
+                          }`}
+                        >
+                          {alert.active ? (
+                            <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+                          ) : (
+                            <BellOff className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteAlert(alert.id)}
+                          aria-label="Delete alert"
+                          className="min-h-[30px] min-w-[30px] rounded-md bg-[#04060d] border border-[rgba(110,150,215,0.24)] text-[#93a7c8] hover:text-[#ff4d6d] hover:border-[#ff4d6d]/60 inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Telegram Bot & Android Push Settings */}
+          <div className="rounded-xl bg-[#090f1e] border border-[rgba(110,150,215,0.22)] p-3 space-y-2.5">
+            <button
+              type="button"
+              onClick={() => setTelegramOpen((v) => !v)}
+              className="w-full flex items-center justify-between text-left cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5 font-sentinel text-xs font-bold uppercase tracking-wider text-[#e6eefc]">
+                <Send className="w-3.5 h-3.5 text-[#00e0ff]" aria-hidden="true" />
+                <span>Telegram & Push Channels</span>
+              </span>
+              <span className="text-[10.5px] text-[#00e0ff]">
+                {telegramOpen ? 'Hide' : 'Configure'}
+              </span>
+            </button>
+
+            {telegramOpen && (
+              <div className="space-y-2 pt-1">
+                {!user && (
+                  <div className="rounded-lg bg-[#04060d] border border-[#f5bf35]/35 p-2 flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-[#f5bf35]">Sign in to sync channels across devices</span>
+                    <button
+                      type="button"
+                      onClick={onOpenAuth}
+                      className="px-2 py-1 rounded bg-[#f5bf35] text-[#04060d] font-bold text-[10px] cursor-pointer"
+                    >
+                      Sign In
+                    </button>
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <label className="text-[10.5px] text-[#93a7c8] block">Telegram Chat ID</label>
+                  <input
+                    type="text"
+                    value={telegramChatId}
+                    onChange={(e) => setTelegramChatId(e.target.value)}
+                    placeholder="e.g. 123456789"
+                    className="w-full h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[10.5px] text-[#93a7c8] flex items-center gap-1">
+                    <Smartphone className="w-3 h-3" aria-hidden="true" />
+                    <span>Android FCM Push Token (Optional)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={fcmToken}
+                    onChange={(e) => setFcmToken(e.target.value)}
+                    placeholder="Paste FCM token"
+                    className="w-full h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  disabled={verifyingTg}
+                  onClick={() => void handleSaveTelegramAndTest()}
+                  className="w-full min-h-[40px] rounded-lg bg-[#00e0ff]/14 border border-[#00e0ff]/55 text-[#00e0ff] hover:bg-[#00e0ff]/24 font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {verifyingTg ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                  )}
+                  <span>Save & Verify Telegram</span>
+                </button>
+
+                {tgStatus && (
+                  <div
+                    className={`rounded-lg px-2.5 py-2 text-[11px] flex items-start gap-1.5 border ${
+                      tgStatus.tone === 'success'
+                        ? 'bg-[#00ff9d]/10 border-[#00ff9d]/40 text-[#00ff9d]'
+                        : tgStatus.tone === 'warn'
+                          ? 'bg-[#f5bf35]/10 border-[#f5bf35]/40 text-[#f5bf35]'
+                          : 'bg-[#ff4d6d]/10 border-[#ff4d6d]/40 text-[#ff4d6d]'
+                    }`}
+                  >
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>{tgStatus.text}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: SELECT PAIRS FROM SEPARATE ALERTS WATCHLIST ==================== */}
+      {pairsModalOpen && activeRule && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Select alert pairs"
+          onClick={() => setPairsModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md max-h-[82vh] flex flex-col rounded-xl bg-[#090f1e] border border-[rgba(110,150,215,0.35)] shadow-2xl overflow-hidden"
+          >
+            <div className="px-3.5 py-2.5 border-b border-[rgba(110,150,215,0.2)] flex items-center justify-between">
+              <h3 className="font-sentinel text-sm font-bold uppercase tracking-wider text-[#e6eefc]">
+                Alert Pairs · {activeRule.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPairsModalOpen(false)}
+                aria-label="Close pairs selector"
+                className="p-1 text-[#93a7c8] hover:text-[#e6eefc] cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="p-3 space-y-2 border-b border-[rgba(110,150,215,0.18)]">
+              <input
+                type="text"
+                value={pairsModalFilter}
+                onChange={(e) => setPairsModalFilter(e.target.value)}
+                placeholder="Search separate alerts watchlist..."
+                className="w-full h-9 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => updateActiveRule({ symbols: [] })}
+                  className={`flex-1 min-h-[34px] rounded-md text-[11px] font-semibold cursor-pointer ${
+                    activeRule.symbols.length === 0
+                      ? 'sentinel-grad-btn'
+                      : 'bg-[#04060d] border border-[rgba(110,150,215,0.24)] text-[#93a7c8]'
+                  }`}
+                >
+                  All Watchlist ({alertsWatchlist.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateActiveRule({ symbols: [symbol] })}
+                  className="flex-1 min-h-[34px] rounded-md bg-[#04060d] border border-[rgba(110,150,215,0.24)] text-[11px] font-semibold text-[#93a7c8] hover:text-[#e6eefc] cursor-pointer"
+                >
+                  Only {symbol}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3 grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {alertsWatchlist
+                .filter((s) => s.includes(pairsModalFilter.trim().toUpperCase()))
+                .map((sym) => {
+                  const selected = activeRule.symbols.includes(sym);
+                  return (
+                    <button
+                      key={sym}
+                      type="button"
+                      onClick={() => {
+                        const next = selected
+                          ? activeRule.symbols.filter((x) => x !== sym)
+                          : [...activeRule.symbols, sym];
+                        updateActiveRule({ symbols: next });
+                      }}
+                      className={`min-h-[36px] px-2 rounded-md font-mono-tabular text-[11px] font-semibold border transition-colors cursor-pointer truncate ${
+                        selected
+                          ? 'bg-[#00e0ff]/16 border-[#00e0ff] text-[#00e0ff]'
+                          : 'bg-[#04060d] border-[rgba(110,150,215,0.2)] text-[#93a7c8] hover:text-[#e6eefc]'
+                      }`}
+                    >
+                      {sym.replace(/USDT$/, '')}
+                    </button>
+                  );
+                })}
+            </div>
+
+            <div className="p-3 border-t border-[rgba(110,150,215,0.2)] flex justify-end">
+              <button
+                type="button"
+                onClick={() => setPairsModalOpen(false)}
+                className="min-h-[38px] px-4 rounded-lg sentinel-grad-btn font-sentinel text-xs font-bold uppercase cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: WHAT DO THE EVENTS MEAN? ==================== */}
+      {guideModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="SMC Sentinel event reference guide"
+          onClick={() => setGuideModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[84vh] flex flex-col rounded-xl bg-[#090f1e] border border-[rgba(110,150,215,0.35)] shadow-2xl overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-[rgba(110,150,215,0.2)] flex items-center justify-between">
+              <h3 className="font-sentinel text-sm font-bold uppercase tracking-wider text-[#00e0ff]">
+                SMC Sentinel Event Guide
+              </h3>
+              <button
+                type="button"
+                onClick={() => setGuideModalOpen(false)}
+                aria-label="Close event guide"
+                className="p-1 text-[#93a7c8] hover:text-[#e6eefc] cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              {[...SMC_EVENT_GROUPS]
+                .sort((a, b) => b.events.length - a.events.length)
+                .map((grp) => (
+                  <div key={grp.id} className="space-y-1.5">
+                    <div
+                      className="text-xs font-sentinel font-bold tracking-wider uppercase flex items-center justify-between"
+                      style={{ color: grp.accent }}
+                    >
+                      <span>{grp.glyph} {grp.label}</span>
+                      <span className="text-[10px] font-mono-tabular opacity-65">{grp.events.length}</span>
+                    </div>
+                  <div className="space-y-1.5">
+                    {grp.events.map((ev) => (
+                      <div
+                        key={ev.id}
+                        className="rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.18)] px-2.5 py-2"
+                      >
+                        <div className="text-xs font-semibold text-[#e6eefc]">{ev.label}</div>
+                        <p className="text-[11px] text-[#93a7c8] mt-0.5 leading-snug">
+                          {ev.description}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

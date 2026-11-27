@@ -1,0 +1,493 @@
+import type http from 'node:http';
+import WebSocket, { WebSocketServer } from 'ws';
+import {
+  isValidBybitTopic,
+  isValidInterval,
+  parseOrderbookLevels,
+  parseTickerDelta,
+  parseWsKline,
+  parseWsLiquidation,
+  type RawBybitTicker,
+} from './parser.ts';
+import { verifyAccessToken } from '../auth/authService.ts';
+import type {
+  BybitInterval,
+  BybitKline,
+  BybitTicker,
+  ClientWsMessage,
+  ServerWsMessage,
+} from '../../shared/types.ts';
+
+const BYBIT_LINEAR_WS_URL = 'wss://stream.bybit.com/v5/public/linear';
+const BYBIT_HEARTBEAT_MS = 20_000;
+const MAX_TOPICS_PER_CLIENT = 64;
+const BYBIT_SUBSCRIBE_CHUNK_SIZE = 10;
+
+export type TickerListener = (symbol: string, delta: Partial<BybitTicker>) => void;
+export type KlineListener = (symbol: string, interval: BybitInterval, kline: BybitKline) => void;
+
+export class BybitWsHub {
+  private wss: WebSocketServer | null = null;
+  private upstream: WebSocket | null = null;
+  private upstreamConnected = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectAttempt = 0;
+  private disposed = false;
+
+  // Map<topic, Set<downstreamClient>>
+  private readonly topicSubscribers = new Map<string, Set<WebSocket>>();
+  // Map<downstreamClient, Set<topic>>
+  private readonly clientTopics = new Map<WebSocket, Set<string>>();
+  // Map<serverOwnerId, Set<topic>> for 24/7 server-side alert subscriptions
+  private readonly serverPins = new Map<string, Set<string>>();
+  // Authenticated downstream sockets for real-time alert pushes
+  private readonly clientUsers = new Map<WebSocket, string>();
+  private readonly userClients = new Map<string, Set<WebSocket>>();
+
+  private readonly tickerListeners = new Set<TickerListener>();
+  private readonly klineListeners = new Set<KlineListener>();
+
+  public attach(server: http.Server): void {
+    this.wss = new WebSocketServer({ server, path: '/ws' });
+    this.wss.on('connection', (client) => this.handleClientConnection(client));
+    this.connectUpstream();
+  }
+
+  public onTicker(listener: TickerListener): () => void {
+    this.tickerListeners.add(listener);
+    return () => {
+      this.tickerListeners.delete(listener);
+    };
+  }
+
+  public onKline(listener: KlineListener): () => void {
+    this.klineListeners.add(listener);
+    return () => {
+      this.klineListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Pin a set of Bybit V5 Linear topics on behalf of a server-side worker (e.g., AlertWorker)
+   * so streams stay live 24/7 even when zero browser tabs are connected.
+   */
+  public pinServerTopics(ownerId: string, nextTopics: string[]): void {
+    const validNext = new Set(nextTopics.filter((t) => isValidBybitTopic(t)));
+    const prev = this.serverPins.get(ownerId) ?? new Set<string>();
+
+    const toSubscribe: string[] = [];
+    const toUnsubscribe: string[] = [];
+
+    for (const topic of validNext) {
+      if (!prev.has(topic) && !this.isTopicActiveUpstream(topic)) {
+        toSubscribe.push(topic);
+      }
+    }
+
+    this.serverPins.set(ownerId, validNext);
+
+    for (const topic of prev) {
+      if (!validNext.has(topic) && !this.isTopicActiveUpstream(topic)) {
+        toUnsubscribe.push(topic);
+      }
+    }
+
+    if (toSubscribe.length > 0) {
+      this.sendUpstreamOp('subscribe', toSubscribe);
+    }
+    if (toUnsubscribe.length > 0) {
+      this.sendUpstreamOp('unsubscribe', toUnsubscribe);
+    }
+  }
+
+  public sendToUser(userId: string, payload: ServerWsMessage): number {
+    const sockets = this.userClients.get(userId);
+    if (!sockets || sockets.size === 0) return 0;
+    const serialized = JSON.stringify(payload);
+    let delivered = 0;
+    for (const client of sockets) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(serialized);
+        delivered += 1;
+      }
+    }
+    return delivered;
+  }
+
+  private getAllActiveUpstreamTopics(): string[] {
+    const all = new Set<string>(this.topicSubscribers.keys());
+    for (const pinSet of this.serverPins.values()) {
+      for (const topic of pinSet) {
+        all.add(topic);
+      }
+    }
+    return Array.from(all);
+  }
+
+  private isTopicActiveUpstream(topic: string): boolean {
+    const subs = this.topicSubscribers.get(topic);
+    if (subs && subs.size > 0) return true;
+    for (const pinSet of this.serverPins.values()) {
+      if (pinSet.has(topic)) return true;
+    }
+    return false;
+  }
+
+  public getStatus(): {
+    upstreamConnected: boolean;
+    activeClients: number;
+    subscribedTopics: string[];
+  } {
+    return {
+      upstreamConnected: this.upstreamConnected,
+      activeClients: this.clientTopics.size,
+      subscribedTopics: this.getAllActiveUpstreamTopics(),
+    };
+  }
+
+  private handleClientConnection(client: WebSocket): void {
+    this.clientTopics.set(client, new Set());
+    this.sendToClient(client, {
+      type: 'status',
+      connected: this.upstreamConnected,
+      subscribedTopics: this.getAllActiveUpstreamTopics().length,
+      ts: Date.now(),
+    });
+
+    client.on('message', (raw) => {
+      try {
+        const parsed = JSON.parse(raw.toString()) as ClientWsMessage;
+        if (!parsed || typeof parsed !== 'object' || typeof parsed.op !== 'string') {
+          this.sendToClient(client, { type: 'error', message: 'Invalid WebSocket payload' });
+          return;
+        }
+
+        if (parsed.op === 'ping') {
+          this.sendToClient(client, { type: 'pong', ts: Date.now() });
+          return;
+        }
+
+        if (parsed.op === 'auth' && typeof parsed.token === 'string') {
+          this.authenticateClient(client, parsed.token);
+          return;
+        }
+
+        if (parsed.op === 'subscribe' && Array.isArray(parsed.topics)) {
+          this.subscribeClient(client, parsed.topics);
+          return;
+        }
+
+        if (parsed.op === 'unsubscribe' && Array.isArray(parsed.topics)) {
+          this.unsubscribeClient(client, parsed.topics);
+          return;
+        }
+      } catch {
+        this.sendToClient(client, { type: 'error', message: 'Malformed JSON message' });
+      }
+    });
+
+    client.on('close', () => this.cleanupClient(client));
+    client.on('error', () => this.cleanupClient(client));
+  }
+
+  private authenticateClient(client: WebSocket, token: string): void {
+    this.detachClientUser(client);
+    const trimmed = token.trim();
+    if (!trimmed) return;
+    const claims = verifyAccessToken(trimmed);
+    if (!claims) {
+      this.sendToClient(client, { type: 'error', message: 'Invalid WebSocket auth token' });
+      return;
+    }
+    this.clientUsers.set(client, claims.sub);
+    let set = this.userClients.get(claims.sub);
+    if (!set) {
+      set = new Set();
+      this.userClients.set(claims.sub, set);
+    }
+    set.add(client);
+  }
+
+  private detachClientUser(client: WebSocket): void {
+    const prevUserId = this.clientUsers.get(client);
+    if (!prevUserId) return;
+    this.clientUsers.delete(client);
+    const set = this.userClients.get(prevUserId);
+    if (set) {
+      set.delete(client);
+      if (set.size === 0) {
+        this.userClients.delete(prevUserId);
+      }
+    }
+  }
+
+  private subscribeClient(client: WebSocket, topics: unknown[]): void {
+    const owned = this.clientTopics.get(client);
+    if (!owned) return;
+
+    const toSubscribeUpstream: string[] = [];
+    for (const candidate of topics) {
+      if (!isValidBybitTopic(candidate)) continue;
+      if (owned.size >= MAX_TOPICS_PER_CLIENT && !owned.has(candidate)) {
+        this.sendToClient(client, {
+          type: 'error',
+          message: `Topic limit (${MAX_TOPICS_PER_CLIENT}) reached`,
+        });
+        break;
+      }
+
+      const wasActiveUpstream = this.isTopicActiveUpstream(candidate);
+      owned.add(candidate);
+      let subs = this.topicSubscribers.get(candidate);
+      if (!subs) {
+        subs = new Set();
+        this.topicSubscribers.set(candidate, subs);
+      }
+      subs.add(client);
+      if (!wasActiveUpstream) {
+        toSubscribeUpstream.push(candidate);
+      }
+    }
+
+    if (toSubscribeUpstream.length > 0) {
+      this.sendUpstreamOp('subscribe', toSubscribeUpstream);
+    }
+  }
+
+  private unsubscribeClient(client: WebSocket, topics: unknown[]): void {
+    const owned = this.clientTopics.get(client);
+    if (!owned) return;
+
+    const toUnsubscribeUpstream: string[] = [];
+    for (const candidate of topics) {
+      if (typeof candidate !== 'string' || !owned.has(candidate)) continue;
+      owned.delete(candidate);
+      const subs = this.topicSubscribers.get(candidate);
+      if (subs) {
+        subs.delete(client);
+        if (subs.size === 0) {
+          this.topicSubscribers.delete(candidate);
+          if (!this.isTopicActiveUpstream(candidate)) {
+            toUnsubscribeUpstream.push(candidate);
+          }
+        }
+      }
+    }
+
+    if (toUnsubscribeUpstream.length > 0) {
+      this.sendUpstreamOp('unsubscribe', toUnsubscribeUpstream);
+    }
+  }
+
+  private cleanupClient(client: WebSocket): void {
+    this.detachClientUser(client);
+    const owned = this.clientTopics.get(client);
+    if (!owned) return;
+    const topics = Array.from(owned);
+    this.unsubscribeClient(client, topics);
+    this.clientTopics.delete(client);
+  }
+
+  private connectUpstream(): void {
+    if (this.disposed) return;
+    if (this.upstream && (this.upstream.readyState === WebSocket.OPEN || this.upstream.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+
+    const ws = new WebSocket(BYBIT_LINEAR_WS_URL);
+    this.upstream = ws;
+
+    ws.on('open', () => {
+      this.upstreamConnected = true;
+      this.reconnectAttempt = 0;
+      this.startHeartbeat();
+
+      // Re-subscribe all client + server-pinned topics cleanly after reconnect
+      const activeTopics = this.getAllActiveUpstreamTopics();
+      if (activeTopics.length > 0) {
+        this.sendUpstreamOp('subscribe', activeTopics);
+      }
+      this.broadcastStatus();
+    });
+
+    ws.on('message', (raw) => {
+      this.handleUpstreamMessage(raw.toString());
+    });
+
+    ws.on('close', () => {
+      this.upstreamConnected = false;
+      this.stopHeartbeat();
+      this.broadcastStatus();
+      this.scheduleReconnect();
+    });
+
+    ws.on('error', () => {
+      this.upstreamConnected = false;
+    });
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      if (this.upstream && this.upstream.readyState === WebSocket.OPEN) {
+        this.upstream.send(JSON.stringify({ op: 'ping' }));
+      }
+    }, BYBIT_HEARTBEAT_MS);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.disposed || this.reconnectTimer) return;
+    const delayMs = Math.min(20_000, 1000 * Math.pow(2, this.reconnectAttempt));
+    this.reconnectAttempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connectUpstream();
+    }, delayMs);
+  }
+
+  private sendUpstreamOp(op: 'subscribe' | 'unsubscribe', topics: string[]): void {
+    if (!this.upstream || this.upstream.readyState !== WebSocket.OPEN) return;
+    for (let i = 0; i < topics.length; i += BYBIT_SUBSCRIBE_CHUNK_SIZE) {
+      const chunk = topics.slice(i, i + BYBIT_SUBSCRIBE_CHUNK_SIZE);
+      this.upstream.send(JSON.stringify({ op, args: chunk }));
+    }
+  }
+
+  private handleUpstreamMessage(rawText: string): void {
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(rawText) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (msg.op === 'pong' || msg.op === 'ping' || msg.ret_msg === 'pong') {
+      return;
+    }
+
+    const topic = typeof msg.topic === 'string' ? msg.topic : '';
+    if (!topic) return;
+
+    const subscribers = this.topicSubscribers.get(topic);
+    const hasClientSubs = Boolean(subscribers && subscribers.size > 0);
+    const now = typeof msg.ts === 'number' ? msg.ts : Date.now();
+
+    if (topic.startsWith('tickers.')) {
+      const symbol = topic.slice('tickers.'.length);
+      const data = msg.data as RawBybitTicker | undefined;
+      if (!data) return;
+      const delta = parseTickerDelta({ ...data, symbol }, now);
+      if (hasClientSubs && subscribers) {
+        this.fanOut(subscribers, { type: 'ticker', symbol, data: delta });
+      }
+      for (const listener of this.tickerListeners) {
+        try {
+          listener(symbol, delta);
+        } catch {
+          // Isolate internal listener errors from WS fan-out
+        }
+      }
+      return;
+    }
+
+    if (topic.startsWith('kline.')) {
+      const parts = topic.split('.');
+      if (parts.length !== 3) return;
+      const [, interval, symbol] = parts;
+      if (!isValidInterval(interval)) return;
+      const list = Array.isArray(msg.data) ? msg.data : [];
+      for (const item of list) {
+        const parsed = parseWsKline(item as Record<string, unknown>);
+        if (parsed) {
+          if (hasClientSubs && subscribers) {
+            this.fanOut(subscribers, { type: 'kline', symbol, interval, data: parsed });
+          }
+          for (const listener of this.klineListeners) {
+            try {
+              listener(symbol, interval, parsed);
+            } catch {
+              // Isolate internal listener errors
+            }
+          }
+        }
+      }
+      return;
+    }
+
+    if (!hasClientSubs || !subscribers) return;
+
+    if (topic.startsWith('orderbook.50.')) {
+      const symbol = topic.slice('orderbook.50.'.length);
+      const mode = msg.type === 'snapshot' ? 'snapshot' : 'delta';
+      const data = msg.data as { b?: unknown; a?: unknown; u?: number } | undefined;
+      if (!data) return;
+      this.fanOut(subscribers, {
+        type: 'orderbook',
+        symbol,
+        mode,
+        bids: parseOrderbookLevels(data.b),
+        asks: parseOrderbookLevels(data.a),
+        updateId: Number(data.u ?? 0),
+        ts: now,
+      });
+      return;
+    }
+
+    if (topic.startsWith('allLiquidation.')) {
+      const symbol = topic.slice('allLiquidation.'.length);
+      const list = Array.isArray(msg.data) ? msg.data : msg.data ? [msg.data] : [];
+      for (const item of list) {
+        const parsed = parseWsLiquidation(item as Record<string, unknown>);
+        if (parsed) {
+          this.fanOut(subscribers, { type: 'liquidation', symbol, data: parsed });
+        }
+      }
+    }
+  }
+
+  private fanOut(clients: Set<WebSocket>, payload: ServerWsMessage): void {
+    const serialized = JSON.stringify(payload);
+    for (const client of clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(serialized);
+      }
+    }
+  }
+
+  private broadcastStatus(): void {
+    const payload: ServerWsMessage = {
+      type: 'status',
+      connected: this.upstreamConnected,
+      subscribedTopics: this.getAllActiveUpstreamTopics().length,
+      ts: Date.now(),
+    };
+    const serialized = JSON.stringify(payload);
+    for (const client of this.clientTopics.keys()) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(serialized);
+      }
+    }
+  }
+
+  private sendToClient(client: WebSocket, payload: ServerWsMessage): void {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(JSON.stringify(payload));
+    }
+  }
+
+  public close(): void {
+    this.disposed = true;
+    this.stopHeartbeat();
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.upstream?.close();
+    this.wss?.close();
+  }
+}

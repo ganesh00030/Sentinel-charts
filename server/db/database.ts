@@ -1,0 +1,847 @@
+import Database from 'better-sqlite3';
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import {
+  DEFAULT_WATCHLIST_SYMBOLS,
+  type AlertRuleRecord,
+  type AnalysisNoteRecord,
+  type ChartLayoutRecord,
+  type DrawingRecord,
+  type UserProfile,
+} from '../../shared/types.ts';
+
+export interface DbUserRow {
+  id: string;
+  email: string;
+  display_name: string;
+  password_hash: string;
+  created_at: string;
+}
+
+export class AppDatabase {
+  public readonly db: Database.Database;
+
+  constructor(dbPath: string) {
+    if (dbPath !== ':memory:') {
+      const resolved = path.resolve(dbPath);
+      fs.mkdirSync(path.dirname(resolved), { recursive: true });
+      this.db = new Database(resolved);
+    } else {
+      this.db = new Database(':memory:');
+    }
+
+    this.db.pragma('journal_mode = WAL');
+    this.db.pragma('foreign_keys = ON');
+    this.initSchema();
+  }
+
+  private initSchema(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        display_name TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS user_watchlists (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        symbols_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS chart_layouts (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        layout_type TEXT NOT NULL DEFAULT '1x1',
+        config_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_chart_layouts_user ON chart_layouts(user_id);
+
+      CREATE TABLE IF NOT EXISTS chart_drawings (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        symbol TEXT NOT NULL,
+        timeframe TEXT NOT NULL,
+        tool_type TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        visible INTEGER NOT NULL DEFAULT 1,
+        locked INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_chart_drawings_user_symbol ON chart_drawings(user_id, symbol);
+
+      CREATE TABLE IF NOT EXISTS analysis_notes (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        symbol TEXT NOT NULL,
+        timeframe TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        snapshot_data_url TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_analysis_notes_user_symbol ON analysis_notes(user_id, symbol);
+
+      CREATE TABLE IF NOT EXISTS indicator_scripts (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        source_code TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_indicator_scripts_user ON indicator_scripts(user_id);
+
+      CREATE TABLE IF NOT EXISTS alert_rules (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        symbol TEXT NOT NULL,
+        timeframe TEXT NOT NULL,
+        condition_type TEXT NOT NULL,
+        threshold_value REAL NOT NULL,
+        channels_json TEXT NOT NULL DEFAULT '["in_app"]',
+        active INTEGER NOT NULL DEFAULT 1,
+        triggered_count INTEGER NOT NULL DEFAULT 0,
+        last_triggered_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_alert_rules_active ON alert_rules(active, symbol);
+      CREATE INDEX IF NOT EXISTS idx_alert_rules_user ON alert_rules(user_id);
+
+      CREATE TABLE IF NOT EXISTS alert_logs (
+        id TEXT PRIMARY KEY,
+        alert_id TEXT NOT NULL REFERENCES alert_rules(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        symbol TEXT NOT NULL,
+        trigger_price REAL NOT NULL,
+        message TEXT NOT NULL,
+        delivered_channels_json TEXT NOT NULL,
+        triggered_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_alert_logs_user ON alert_logs(user_id, triggered_at DESC);
+
+      CREATE TABLE IF NOT EXISTS push_devices (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        platform TEXT NOT NULL,
+        fcm_token TEXT NOT NULL UNIQUE,
+        telegram_chat_id TEXT,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS bybit_trade_credentials (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        api_key_enc TEXT NOT NULL,
+        api_secret_enc TEXT NOT NULL,
+        api_key_mask TEXT NOT NULL,
+        testnet INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+    `);
+  }
+
+  public createUser(email: string, displayName: string, passwordHash: string): UserProfile {
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const tx = this.db.transaction(() => {
+      this.db
+        .prepare(
+          'INSERT INTO users (id, email, display_name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)'
+        )
+        .run(id, normalizedEmail, displayName.trim(), passwordHash, now);
+
+      this.db
+        .prepare(
+          'INSERT INTO user_watchlists (user_id, symbols_json, updated_at) VALUES (?, ?, ?)'
+        )
+        .run(id, JSON.stringify([...DEFAULT_WATCHLIST_SYMBOLS]), now);
+    });
+    tx();
+
+    return {
+      id,
+      email: normalizedEmail,
+      displayName: displayName.trim(),
+      createdAt: now,
+    };
+  }
+
+  public findUserByEmail(email: string): DbUserRow | undefined {
+    return this.db
+      .prepare('SELECT id, email, display_name, password_hash, created_at FROM users WHERE email = ?')
+      .get(email.trim().toLowerCase()) as DbUserRow | undefined;
+  }
+
+  public findUserById(userId: string): UserProfile | undefined {
+    const row = this.db
+      .prepare('SELECT id, email, display_name, created_at FROM users WHERE id = ?')
+      .get(userId) as Omit<DbUserRow, 'password_hash'> | undefined;
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      email: row.email,
+      displayName: row.display_name,
+      createdAt: row.created_at,
+    };
+  }
+
+  public getWatchlist(userId: string): { symbols: string[]; updatedAt: string } {
+    const row = this.db
+      .prepare('SELECT symbols_json, updated_at FROM user_watchlists WHERE user_id = ?')
+      .get(userId) as { symbols_json: string; updated_at: string } | undefined;
+
+    if (!row) {
+      return { symbols: [...DEFAULT_WATCHLIST_SYMBOLS], updatedAt: new Date().toISOString() };
+    }
+
+    try {
+      const parsed = JSON.parse(row.symbols_json);
+      return {
+        symbols: Array.isArray(parsed) ? parsed : [...DEFAULT_WATCHLIST_SYMBOLS],
+        updatedAt: row.updated_at,
+      };
+    } catch {
+      return { symbols: [...DEFAULT_WATCHLIST_SYMBOLS], updatedAt: row.updated_at };
+    }
+  }
+
+  public saveWatchlist(userId: string, symbols: string[]): { symbols: string[]; updatedAt: string } {
+    const deduped = Array.from(new Set(symbols));
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO user_watchlists (user_id, symbols_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET symbols_json = excluded.symbols_json, updated_at = excluded.updated_at`
+      )
+      .run(userId, JSON.stringify(deduped), now);
+    return { symbols: deduped, updatedAt: now };
+  }
+
+  public listLayouts(userId: string): ChartLayoutRecord[] {
+    const rows = this.db
+      .prepare(
+        'SELECT id, name, layout_type, config_json, updated_at FROM chart_layouts WHERE user_id = ? ORDER BY updated_at DESC'
+      )
+      .all(userId) as Array<{
+      id: string;
+      name: string;
+      layout_type: ChartLayoutRecord['layoutType'];
+      config_json: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      layoutType: r.layout_type,
+      configJson: r.config_json,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  public upsertLayout(
+    userId: string,
+    input: { id?: string; name: string; layoutType: ChartLayoutRecord['layoutType']; configJson: string }
+  ): ChartLayoutRecord {
+    const id = input.id ?? randomUUID();
+    const now = new Date().toISOString();
+    const existing = this.db
+      .prepare('SELECT user_id FROM chart_layouts WHERE id = ?')
+      .get(id) as { user_id: string } | undefined;
+
+    if (existing && existing.user_id !== userId) {
+      throw new Error('FORBIDDEN_RESOURCE');
+    }
+
+    this.db
+      .prepare(
+        `INSERT INTO chart_layouts (id, user_id, name, layout_type, config_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, layout_type = excluded.layout_type, config_json = excluded.config_json, updated_at = excluded.updated_at`
+      )
+      .run(id, userId, input.name, input.layoutType, input.configJson, now);
+
+    return {
+      id,
+      name: input.name,
+      layoutType: input.layoutType,
+      configJson: input.configJson,
+      updatedAt: now,
+    };
+  }
+
+  public listDrawings(userId: string, symbol?: string): DrawingRecord[] {
+    const rows = symbol
+      ? (this.db
+          .prepare(
+            'SELECT id, symbol, timeframe, tool_type, payload_json, visible, locked, updated_at FROM chart_drawings WHERE user_id = ? AND symbol = ? ORDER BY updated_at DESC'
+          )
+          .all(userId, symbol) as Array<Record<string, unknown>>)
+      : (this.db
+          .prepare(
+            'SELECT id, symbol, timeframe, tool_type, payload_json, visible, locked, updated_at FROM chart_drawings WHERE user_id = ? ORDER BY updated_at DESC'
+          )
+          .all(userId) as Array<Record<string, unknown>>);
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      symbol: String(r.symbol),
+      timeframe: String(r.timeframe),
+      toolType: String(r.tool_type),
+      payloadJson: String(r.payload_json),
+      visible: Boolean(r.visible),
+      locked: Boolean(r.locked),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  public upsertDrawing(
+    userId: string,
+    input: {
+      id?: string;
+      symbol: string;
+      timeframe: string;
+      toolType: string;
+      payloadJson: string;
+      visible: boolean;
+      locked: boolean;
+    }
+  ): DrawingRecord {
+    const id = input.id ?? randomUUID();
+    const now = new Date().toISOString();
+    const existing = this.db
+      .prepare('SELECT user_id FROM chart_drawings WHERE id = ?')
+      .get(id) as { user_id: string } | undefined;
+
+    if (existing && existing.user_id !== userId) {
+      throw new Error('FORBIDDEN_RESOURCE');
+    }
+
+    this.db
+      .prepare(
+        `INSERT INTO chart_drawings (id, user_id, symbol, timeframe, tool_type, payload_json, visible, locked, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           timeframe = excluded.timeframe,
+           tool_type = excluded.tool_type,
+           payload_json = excluded.payload_json,
+           visible = excluded.visible,
+           locked = excluded.locked,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        id,
+        userId,
+        input.symbol,
+        input.timeframe,
+        input.toolType,
+        input.payloadJson,
+        input.visible ? 1 : 0,
+        input.locked ? 1 : 0,
+        now
+      );
+
+    return {
+      id,
+      symbol: input.symbol,
+      timeframe: input.timeframe,
+      toolType: input.toolType,
+      payloadJson: input.payloadJson,
+      visible: input.visible,
+      locked: input.locked,
+      updatedAt: now,
+    };
+  }
+
+  public deleteDrawing(userId: string, drawingId: string): boolean {
+    const result = this.db
+      .prepare('DELETE FROM chart_drawings WHERE id = ? AND user_id = ?')
+      .run(drawingId, userId);
+    return result.changes > 0;
+  }
+
+  public deleteLayout(userId: string, layoutId: string): boolean {
+    const result = this.db
+      .prepare('DELETE FROM chart_layouts WHERE id = ? AND user_id = ?')
+      .run(layoutId, userId);
+    return result.changes > 0;
+  }
+
+  public listIndicatorScripts(userId: string): Array<{
+    id: string;
+    name: string;
+    sourceCode: string;
+    enabled: boolean;
+    updatedAt: string;
+  }> {
+    const rows = this.db
+      .prepare(
+        'SELECT id, name, source_code, enabled, updated_at FROM indicator_scripts WHERE user_id = ? ORDER BY updated_at DESC'
+      )
+      .all(userId) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      sourceCode: String(r.source_code),
+      enabled: Boolean(r.enabled),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  public upsertIndicatorScript(
+    userId: string,
+    input: { id?: string; name: string; sourceCode: string; enabled: boolean }
+  ): { id: string; name: string; sourceCode: string; enabled: boolean; updatedAt: string } {
+    const id = input.id ?? randomUUID();
+    const now = new Date().toISOString();
+    const existing = this.db
+      .prepare('SELECT user_id FROM indicator_scripts WHERE id = ?')
+      .get(id) as { user_id: string } | undefined;
+
+    if (existing && existing.user_id !== userId) {
+      throw new Error('FORBIDDEN_RESOURCE');
+    }
+
+    this.db
+      .prepare(
+        `INSERT INTO indicator_scripts (id, user_id, name, source_code, enabled, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           source_code = excluded.source_code,
+           enabled = excluded.enabled,
+           updated_at = excluded.updated_at`
+      )
+      .run(id, userId, input.name, input.sourceCode, input.enabled ? 1 : 0, now);
+
+    return {
+      id,
+      name: input.name,
+      sourceCode: input.sourceCode,
+      enabled: input.enabled,
+      updatedAt: now,
+    };
+  }
+
+  public deleteIndicatorScript(userId: string, scriptId: string): boolean {
+    const result = this.db
+      .prepare('DELETE FROM indicator_scripts WHERE id = ? AND user_id = ?')
+      .run(scriptId, userId);
+    return result.changes > 0;
+  }
+
+  public listNotes(userId: string, symbol?: string): AnalysisNoteRecord[] {
+    const rows = symbol
+      ? (this.db
+          .prepare(
+            'SELECT id, symbol, timeframe, title, content, snapshot_data_url, created_at, updated_at FROM analysis_notes WHERE user_id = ? AND symbol = ? ORDER BY updated_at DESC'
+          )
+          .all(userId, symbol) as Array<Record<string, unknown>>)
+      : (this.db
+          .prepare(
+            'SELECT id, symbol, timeframe, title, content, snapshot_data_url, created_at, updated_at FROM analysis_notes WHERE user_id = ? ORDER BY updated_at DESC'
+          )
+          .all(userId) as Array<Record<string, unknown>>);
+
+    return rows.map((r) => ({
+      id: String(r.id),
+      symbol: String(r.symbol),
+      timeframe: String(r.timeframe),
+      title: String(r.title),
+      content: String(r.content),
+      snapshotDataUrl: r.snapshot_data_url ? String(r.snapshot_data_url) : null,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  public upsertNote(
+    userId: string,
+    input: {
+      id?: string;
+      symbol: string;
+      timeframe: string;
+      title: string;
+      content: string;
+      snapshotDataUrl: string | null;
+    }
+  ): AnalysisNoteRecord {
+    const id = input.id ?? randomUUID();
+    const now = new Date().toISOString();
+    const existing = this.db
+      .prepare('SELECT user_id, created_at FROM analysis_notes WHERE id = ?')
+      .get(id) as { user_id: string; created_at: string } | undefined;
+
+    if (existing && existing.user_id !== userId) {
+      throw new Error('FORBIDDEN_RESOURCE');
+    }
+
+    const createdAt = existing?.created_at ?? now;
+    this.db
+      .prepare(
+        `INSERT INTO analysis_notes (id, user_id, symbol, timeframe, title, content, snapshot_data_url, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           timeframe = excluded.timeframe,
+           title = excluded.title,
+           content = excluded.content,
+           snapshot_data_url = excluded.snapshot_data_url,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        id,
+        userId,
+        input.symbol,
+        input.timeframe,
+        input.title,
+        input.content,
+        input.snapshotDataUrl,
+        createdAt,
+        now
+      );
+
+    return {
+      id,
+      symbol: input.symbol,
+      timeframe: input.timeframe,
+      title: input.title,
+      content: input.content,
+      snapshotDataUrl: input.snapshotDataUrl,
+      createdAt,
+      updatedAt: now,
+    };
+  }
+
+  public deleteNote(userId: string, noteId: string): boolean {
+    const result = this.db
+      .prepare('DELETE FROM analysis_notes WHERE id = ? AND user_id = ?')
+      .run(noteId, userId);
+    return result.changes > 0;
+  }
+
+  public listAlerts(userId: string): AlertRuleRecord[] {
+    const rows = this.db
+      .prepare(
+        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE user_id = ? ORDER BY created_at DESC'
+      )
+      .all(userId) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => this.mapAlertRow(r));
+  }
+
+  public listAllActiveAlerts(): Array<AlertRuleRecord & { userId: string }> {
+    const rows = this.db
+      .prepare(
+        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE active = 1'
+      )
+      .all() as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({ ...this.mapAlertRow(r), userId: String(r.user_id) }));
+  }
+
+  public findAlertById(userId: string, alertId: string): AlertRuleRecord | undefined {
+    const row = this.db
+      .prepare(
+        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE id = ? AND user_id = ?'
+      )
+      .get(alertId, userId) as Record<string, unknown> | undefined;
+    return row ? this.mapAlertRow(row) : undefined;
+  }
+
+  private mapAlertRow(r: Record<string, unknown>): AlertRuleRecord {
+    return {
+      id: String(r.id),
+      userId: r.user_id ? String(r.user_id) : undefined,
+      symbol: String(r.symbol),
+      timeframe: String(r.timeframe),
+      conditionType: String(r.condition_type) as AlertRuleRecord['conditionType'],
+      thresholdValue: Number(r.threshold_value),
+      channelsJson: String(r.channels_json),
+      active: Boolean(r.active),
+      triggeredCount: Number(r.triggered_count),
+      lastTriggeredAt: r.last_triggered_at ? String(r.last_triggered_at) : null,
+      createdAt: String(r.created_at),
+    };
+  }
+
+  public createAlert(
+    userId: string,
+    input: {
+      symbol: string;
+      timeframe: string;
+      conditionType: AlertRuleRecord['conditionType'];
+      thresholdValue: number;
+      channels: string[];
+    }
+  ): AlertRuleRecord {
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const channelsJson = JSON.stringify(input.channels);
+
+    this.db
+      .prepare(
+        `INSERT INTO alert_rules (id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, active, triggered_count, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`
+      )
+      .run(
+        id,
+        userId,
+        input.symbol,
+        input.timeframe,
+        input.conditionType,
+        input.thresholdValue,
+        channelsJson,
+        now
+      );
+
+    return {
+      id,
+      userId,
+      symbol: input.symbol,
+      timeframe: input.timeframe,
+      conditionType: input.conditionType,
+      thresholdValue: input.thresholdValue,
+      channelsJson,
+      active: true,
+      triggeredCount: 0,
+      lastTriggeredAt: null,
+      createdAt: now,
+    };
+  }
+
+  public toggleAlert(userId: string, alertId: string, active: boolean): AlertRuleRecord | null {
+    const res = this.db
+      .prepare('UPDATE alert_rules SET active = ? WHERE id = ? AND user_id = ?')
+      .run(active ? 1 : 0, alertId, userId);
+    if (res.changes === 0) return null;
+    return this.findAlertById(userId, alertId) ?? null;
+  }
+
+  public deleteAlert(userId: string, alertId: string): boolean {
+    const res = this.db
+      .prepare('DELETE FROM alert_rules WHERE id = ? AND user_id = ?')
+      .run(alertId, userId);
+    return res.changes > 0;
+  }
+
+  public recordAlertTrigger(input: {
+    alertId: string;
+    userId: string;
+    symbol: string;
+    triggerPrice: number;
+    message: string;
+    deliveredChannels: string[];
+  }): {
+    id: string;
+    alertId: string;
+    symbol: string;
+    triggerPrice: number;
+    message: string;
+    deliveredChannels: string[];
+    triggeredAt: string;
+  } {
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const channelsJson = JSON.stringify(input.deliveredChannels);
+
+    const tx = this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO alert_logs (id, alert_id, user_id, symbol, trigger_price, message, delivered_channels_json, triggered_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          input.alertId,
+          input.userId,
+          input.symbol,
+          input.triggerPrice,
+          input.message,
+          channelsJson,
+          now
+        );
+
+      this.db
+        .prepare(
+          `UPDATE alert_rules
+           SET triggered_count = triggered_count + 1, last_triggered_at = ?
+           WHERE id = ?`
+        )
+        .run(now, input.alertId);
+    });
+    tx();
+
+    return {
+      id,
+      alertId: input.alertId,
+      symbol: input.symbol,
+      triggerPrice: input.triggerPrice,
+      message: input.message,
+      deliveredChannels: input.deliveredChannels,
+      triggeredAt: now,
+    };
+  }
+
+  public listAlertLogs(userId: string, limit = 50): Array<{
+    id: string;
+    alertId: string;
+    symbol: string;
+    triggerPrice: number;
+    message: string;
+    deliveredChannels: string[];
+    triggeredAt: string;
+  }> {
+    const rows = this.db
+      .prepare(
+        'SELECT id, alert_id, symbol, trigger_price, message, delivered_channels_json, triggered_at FROM alert_logs WHERE user_id = ? ORDER BY triggered_at DESC LIMIT ?'
+      )
+      .all(userId, Math.max(1, Math.min(200, limit))) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => {
+      let deliveredChannels: string[] = ['in_app'];
+      try {
+        const parsed = JSON.parse(String(r.delivered_channels_json));
+        if (Array.isArray(parsed)) deliveredChannels = parsed.map(String);
+      } catch {
+        // Fallback
+      }
+      return {
+        id: String(r.id),
+        alertId: String(r.alert_id),
+        symbol: String(r.symbol),
+        triggerPrice: Number(r.trigger_price),
+        message: String(r.message),
+        deliveredChannels,
+        triggeredAt: String(r.triggered_at),
+      };
+    });
+  }
+
+  public upsertPushConfig(
+    userId: string,
+    input: { platform?: string; fcmToken: string; telegramChatId: string }
+  ): { fcmToken: string; telegramChatId: string } {
+    const now = new Date().toISOString();
+    const id = `device-${userId}`;
+    const safeToken = input.fcmToken.trim() || `web-session-${userId}`;
+    const safeChat = input.telegramChatId.trim() || null;
+
+    this.db
+      .prepare(
+        `INSERT INTO push_devices (id, user_id, platform, fcm_token, telegram_chat_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           platform = excluded.platform,
+           fcm_token = excluded.fcm_token,
+           telegram_chat_id = excluded.telegram_chat_id,
+           updated_at = excluded.updated_at`
+      )
+      .run(id, userId, input.platform ?? 'web', safeToken, safeChat, now);
+
+    return {
+      fcmToken: safeToken.startsWith('web-session-') ? '' : safeToken,
+      telegramChatId: safeChat ?? '',
+    };
+  }
+
+  public getUserPushConfig(userId: string): { fcmToken: string; telegramChatId: string } {
+    const row = this.db
+      .prepare('SELECT fcm_token, telegram_chat_id FROM push_devices WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1')
+      .get(userId) as { fcm_token?: string; telegram_chat_id?: string | null } | undefined;
+
+    const rawToken = row?.fcm_token ?? '';
+    return {
+      fcmToken: rawToken.startsWith('web-session-') ? '' : rawToken,
+      telegramChatId: row?.telegram_chat_id ?? '',
+    };
+  }
+
+  public upsertTradeCredentials(
+    userId: string,
+    input: {
+      apiKeyEnc: string;
+      apiSecretEnc: string;
+      apiKeyMask: string;
+      testnet: boolean;
+    }
+  ): { apiKeyMask: string; testnet: boolean; updatedAt: string } {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO bybit_trade_credentials (user_id, api_key_enc, api_secret_enc, api_key_mask, testnet, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           api_key_enc = excluded.api_key_enc,
+           api_secret_enc = excluded.api_secret_enc,
+           api_key_mask = excluded.api_key_mask,
+           testnet = excluded.testnet,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        userId,
+        input.apiKeyEnc,
+        input.apiSecretEnc,
+        input.apiKeyMask,
+        input.testnet ? 1 : 0,
+        now
+      );
+
+    return {
+      apiKeyMask: input.apiKeyMask,
+      testnet: input.testnet,
+      updatedAt: now,
+    };
+  }
+
+  public getTradeCredentials(userId: string): {
+    apiKeyEnc: string;
+    apiSecretEnc: string;
+    apiKeyMask: string;
+    testnet: boolean;
+    updatedAt: string;
+  } | null {
+    const row = this.db
+      .prepare(
+        'SELECT api_key_enc, api_secret_enc, api_key_mask, testnet, updated_at FROM bybit_trade_credentials WHERE user_id = ?'
+      )
+      .get(userId) as
+      | {
+          api_key_enc: string;
+          api_secret_enc: string;
+          api_key_mask: string;
+          testnet: number;
+          updated_at: string;
+        }
+      | undefined;
+
+    if (!row) return null;
+    return {
+      apiKeyEnc: row.api_key_enc,
+      apiSecretEnc: row.api_secret_enc,
+      apiKeyMask: row.api_key_mask,
+      testnet: Boolean(row.testnet),
+      updatedAt: row.updated_at,
+    };
+  }
+
+  public deleteTradeCredentials(userId: string): boolean {
+    const res = this.db
+      .prepare('DELETE FROM bybit_trade_credentials WHERE user_id = ?')
+      .run(userId);
+    return res.changes > 0;
+  }
+
+  public close(): void {
+    this.db.close();
+  }
+}

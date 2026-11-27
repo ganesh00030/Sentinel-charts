@@ -1,0 +1,5206 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Vela,
+  type DrawingActionView,
+  type DrawingTypeKey,
+  type IndicatorHandle,
+  type PriceAxisTickContext,
+} from '@luxalgo/vela';
+import {
+  createSentinelBybitFeed,
+  toVelaTimeframe,
+  type SentinelBybitFeed,
+} from './velaBybitFeed';
+import {
+  mapEpochSecToX,
+  registerSentinelVelaPlugins,
+  registerVelaBridge,
+  unregisterVelaBridge,
+  type VelaGuideLine,
+  type VelaIndicatorBridgeData,
+  type VelaOverlayBridge,
+  type VelaRsiBridgeData,
+  type VelaRsiOverlayState,
+  type VelaViewportSnapshot,
+} from './velaPlugins';
+import {
+  VELA_TOOL_SHORTCUTS,
+  extractVelaPositionSetup,
+  findPositionDrawingAtPoint,
+  installVelaCrosshairSmoothing,
+  installVelaPositionPainter,
+  loadVelaDrawingsDoc,
+  loadVelaFavorites,
+  loadVelaSnapMode,
+  loadVelaStayMode,
+  loadVelaToolDefaults,
+  loadVelaToolTemplates,
+  registerSentinelDrawingIcons,
+  resolveLiveSelectedPositionAxisLevels,
+  resolveVisibleTradePreview,
+  saveVelaDrawingsDoc,
+  saveVelaFavorites,
+  saveVelaSnapMode,
+  saveVelaStayMode,
+  saveVelaToolDefaults,
+  saveVelaToolTemplates,
+  type VelaDrawingControllerHandle,
+  type VelaDrawingUiState,
+  type VelaToolbarMode,
+} from './velaDrawings';
+import {
+  ArrowDownToLine,
+  ArrowUpToLine,
+  Bell,
+  BellPlus,
+  Briefcase,
+  Calendar,
+  ChevronDown,
+  ChevronRight,
+  ChevronsRight,
+  Clock,
+  Copy,
+  EyeOff,
+  GripVertical,
+  Lock,
+  Minus,
+  Plus,
+  Settings2,
+  SlidersHorizontal,
+  Trash2,
+  Unlock,
+  WandSparkles,
+  X,
+} from 'lucide-react';
+import {
+  DEFAULT_CHART_SETTINGS,
+  DEFAULT_RSI_CONFIG,
+  type AlertConditionType,
+  type AlertRuleRecord,
+  type BybitInterval,
+  type BybitKline,
+  type BybitPerpInstrument,
+  type BybitTicker,
+  type CandleStyleConfig,
+  type ChartSettings,
+  type ChartType,
+  type CustomIndicatorScript,
+  type GoToDateRequest,
+  type IndicatorSettings,
+  type ReplayPosition,
+  type RsiConfig,
+  type RsiSource,
+  type TradeChartPreview,
+  type TradeSetupDraft,
+} from '../../shared/types';
+import { fetchKlines } from '../lib/api';
+import { readCachedKlines, writeCachedKlines } from '../lib/offlineCache';
+import { triggerHaptic } from '../lib/nativeBridge';
+import type { PerpWsClient } from '../lib/wsClient';
+import {
+  computeATR,
+  computeBollingerBands,
+  computeEMA,
+  computeMACD,
+  computeRSI,
+  computeRsi1CrossSignals,
+  computeRsiDivergences,
+  computeSMA,
+  computeVWAP,
+  evaluateCustomIndicator,
+} from './indicators';
+import {
+  computeCenteredPresentSwingRange,
+  computeSmcAnalysis,
+  extractPeriodLevels,
+  type PeriodLevel,
+  type StructureBias,
+} from './smc';
+import { useSmcWorker } from './useSmcWorker';
+import { renderChartOverlay } from './canvasRenderer';
+import { TradingSessionsWidget } from '../components/TradingSessionsWidget';
+import {
+  formatBarCountdown,
+  formatCompactNumber,
+  formatPrice,
+  INTERVAL_LABELS,
+} from '../lib/format';
+import {
+  TIMEZONE_OPTIONS,
+  formatChartTimestampInTimezone,
+  formatLiveClockInTimezone,
+} from '../lib/timezones';
+import { intervalToSeconds, projectFutureCrosshairTime } from '../lib/intervalParser';
+import { FuturisticSettingsIcon } from '../components/SentinelLogoIcon';
+
+registerSentinelVelaPlugins();
+registerSentinelDrawingIcons();
+
+export interface CrosshairSyncEvent {
+  sourcePaneId: string;
+  time: number | null;
+  price: number | null;
+}
+
+interface VelaIndicatorHandles {
+  overlay?: IndicatorHandle;
+  ema20?: IndicatorHandle;
+  ema50?: IndicatorHandle;
+  ema200?: IndicatorHandle;
+  sma50?: IndicatorHandle;
+  vwap?: IndicatorHandle;
+  bb?: IndicatorHandle;
+  custom?: IndicatorHandle;
+  rsi?: IndicatorHandle;
+  macd?: IndicatorHandle;
+  atr?: IndicatorHandle;
+}
+
+interface TradingChartPaneProps {
+  paneId: string;
+  isActive: boolean;
+  isMultiPane: boolean;
+  chartFullscreen?: boolean;
+  symbol: string;
+  interval: BybitInterval;
+  chartType: ChartType;
+  instrument: BybitPerpInstrument | undefined;
+  ticker: BybitTicker | undefined;
+  wsClient: PerpWsClient | null;
+  indicators: IndicatorSettings;
+  candleStyle: CandleStyleConfig;
+  customScripts: CustomIndicatorScript[];
+  priceAlertToolActive?: boolean;
+  onClosePriceAlertTool?: () => void;
+  onRegisterDrawingController?: (controller: VelaDrawingControllerHandle | null) => void;
+  onDrawingUiStateChange?: (state: VelaDrawingUiState) => void;
+  syncedCrosshair: CrosshairSyncEvent | null;
+  syncCrosshairEnabled: boolean;
+  replayActive?: boolean;
+  replayVisibleCount?: number;
+  replayPositions?: ReplayPosition[];
+  alerts?: AlertRuleRecord[];
+  chartSettings?: ChartSettings;
+  tradePreview?: TradeChartPreview | null;
+  goToDateRequest?: GoToDateRequest | null;
+  showSessionClock?: boolean;
+  showSessionBoxes?: boolean;
+  onToggleSessionBoxes?: () => void;
+  onHideSessionClock?: () => void;
+  onChangeTimezone?: (timezone: string) => void;
+  onOpenChartSettings?: () => void;
+  onOpenGoToDate?: () => void;
+  onChangeIndicators?: (next: IndicatorSettings) => void;
+  onTradeFromDrawing?: (draft: Omit<TradeSetupDraft, 'nonce'>) => void;
+  onActivatePane: () => void;
+  onCreateAlert?: (input: {
+    symbol: string;
+    timeframe: BybitInterval;
+    conditionType: AlertConditionType;
+    thresholdValue: number;
+    channels: string[];
+  }) => Promise<void> | void;
+  onDeleteAlert?: (id: string) => Promise<void> | void;
+  onAdjustTradeLevel?: (level: 'entry' | 'tp' | 'sl', nextPrice: number) => void;
+  onCrosshairBroadcast: (event: CrosshairSyncEvent) => void;
+  onKlinesChange?: (klines: BybitKline[]) => void;
+  onRegisterSnapshotter?: (captureFn: (() => string | null) | null) => void;
+}
+
+const MTF_INTERVALS: readonly BybitInterval[] = ['15', '60', '240', 'D'];
+const EMPTY_KLINES: BybitKline[] = [];
+const PRICE_ALERT_CONDITIONS: ReadonlySet<AlertConditionType> = new Set([
+  'price_above',
+  'price_below',
+  'candle_close_above',
+  'candle_close_below',
+]);
+
+export function TradingChartPane({
+  paneId,
+  isActive,
+  isMultiPane,
+  chartFullscreen = false,
+  symbol,
+  interval,
+  chartType,
+  instrument,
+  ticker,
+  wsClient,
+  indicators,
+  candleStyle,
+  customScripts,
+  priceAlertToolActive = false,
+  onClosePriceAlertTool,
+  onRegisterDrawingController,
+  onDrawingUiStateChange,
+  syncedCrosshair,
+  syncCrosshairEnabled,
+  replayActive = false,
+  replayVisibleCount,
+  replayPositions = [],
+  alerts = [],
+  chartSettings = DEFAULT_CHART_SETTINGS,
+  tradePreview = null,
+  goToDateRequest = null,
+  showSessionClock = true,
+  showSessionBoxes = false,
+  onToggleSessionBoxes,
+  onHideSessionClock,
+  onChangeTimezone,
+  onOpenChartSettings,
+  onOpenGoToDate,
+  onChangeIndicators,
+  onTradeFromDrawing,
+  onActivatePane,
+  onCreateAlert,
+  onDeleteAlert,
+  onAdjustTradeLevel,
+  onCrosshairBroadcast,
+  onKlinesChange,
+  onRegisterSnapshotter,
+}: TradingChartPaneProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const paneRootRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<Vela | null>(null);
+  const feedRef = useRef<SentinelBybitFeed | null>(null);
+  const bridgeIdRef = useRef<string>(
+    `sentinel-pane-${paneId}-${Math.random().toString(36).slice(2, 8)}`
+  );
+  const bridgeRef = useRef<VelaOverlayBridge | null>(null);
+  const handlesRef = useRef<VelaIndicatorHandles>({});
+  const overlayVersionRef = useRef(0);
+  const indicatorVersionRef = useRef(0);
+  const replayGuideLinesRef = useRef<VelaGuideLine[]>([]);
+  const alertGuideLinesRef = useRef<VelaGuideLine[]>([]);
+  const tradePreviewGuideLinesRef = useRef<VelaGuideLine[]>([]);
+  const scaleGuideLinesRef = useRef<VelaGuideLine[]>([]);
+  const rsi1AxisTagRef = useRef<HTMLDivElement | null>(null);
+  const rsi2AxisTagRef = useRef<HTMLDivElement | null>(null);
+  const lastSyncedMetaRef = useRef<{
+    symbol: string;
+    interval: BybitInterval;
+    count: number;
+    firstTime: number;
+    lastTime: number;
+  }>({
+    symbol: '',
+    interval: '15',
+    count: 0,
+    firstTime: 0,
+    lastTime: 0,
+  });
+
+  // Vela native drawing state refs (keep event handlers & pointer tracking 100% fresh without remounting Vela)
+  const restoredDrawingsSymbolRef = useRef<string>('');
+  const selectedVelaIdsRef = useRef<string[]>([]);
+  const activeVelaToolRef = useRef<DrawingTypeKey | null>(null);
+  const activeVelaModeRef = useRef<VelaToolbarMode>(null);
+  const toolbarGutterRef = useRef<number>(0);
+  const [toolbarGutterPx, setToolbarGutterPx] = useState(0);
+
+  // Auto-scale OFF by default (user can toggle ON/OFF at any time via footer 'auto' or mobile 'A' button)
+  const [autoScale, setAutoScale] = useState(false);
+  const autoScalePrefRef = useRef(false);
+  const temporarilyAutoScalingRef = useRef(false);
+  const marketSwitchingRef = useRef(false);
+  const marketFrameGenRef = useRef(0);
+
+  // Magic clean-chart toggle: hides ALL indicators & ALL Vela drawings on this chart pane
+  const [magicHidden, setMagicHidden] = useState(false);
+  const magicHiddenRef = useRef(false);
+  magicHiddenRef.current = magicHidden;
+  const magicHiddenDrawingIdsRef = useRef<Set<string>>(new Set());
+  const suppressDrawingPersistRef = useRef(false);
+
+  const [seriesVersion, setSeriesVersion] = useState(0);
+  const [viewportTick, setViewportTick] = useState(0);
+  const [klineState, setKlineState] = useState<{
+    symbol: string;
+    interval: BybitInterval;
+    items: BybitKline[];
+  }>({ symbol, interval, items: EMPTY_KLINES });
+  const klines =
+    klineState.symbol === symbol && klineState.interval === interval
+      ? klineState.items
+      : EMPTY_KLINES;
+  const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [hoverInfo, setHoverInfo] = useState<{
+    candle: BybitKline;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [periodLevels, setPeriodLevels] = useState<PeriodLevel[]>([]);
+  const [mtfBias, setMtfBias] = useState<Record<string, StructureBias>>({});
+  const [alertHoverGuide, setAlertHoverGuide] = useState<{
+    y: number;
+    price: number;
+    above: boolean;
+  } | null>(null);
+  const [alertDraft, setAlertDraft] = useState<{
+    x: number;
+    y: number;
+    priceStr: string;
+    conditionType: 'price_above' | 'price_below' | 'candle_close_above' | 'candle_close_below';
+    channels: string[];
+    saving: boolean;
+  } | null>(null);
+  const [isViewingPast, setIsViewingPast] = useState(false);
+  const [logScale, setLogScale] = useState(false);
+  const [percentScale, setPercentScale] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [tzPopoverOpen, setTzPopoverOpen] = useState(false);
+  const [rsiPaneTopPx, setRsiPaneTopPx] = useState<number | null>(null);
+  const [jumpingDate, setJumpingDate] = useState(false);
+  const [plusMenu, setPlusMenu] = useState<{
+    price: number;
+    y: number;
+    rightOffset: number;
+  } | null>(null);
+  const [mobileCrosshair, setMobileCrosshair] = useState<{
+    x: number;
+    y: number;
+    price: number;
+    timeLabel: string;
+    rightScaleWidth: number;
+  } | null>(null);
+  const [hoveredAlertId, setHoveredAlertId] = useState<string | null>(null);
+  const [confirmDeleteAlert, setConfirmDeleteAlert] = useState<AlertRuleRecord | null>(null);
+  const [draggingTradeLevel, setDraggingTradeLevel] = useState<'entry' | 'tp' | 'sl' | null>(null);
+  const [rsiEditOpen, setRsiEditOpen] = useState(false);
+  const [drawingsVersion, setDrawingsVersion] = useState(0);
+  const [positionLongPressMenu, setPositionLongPressMenu] = useState<{
+    drawingId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+  const chartFullscreenRef = useRef(chartFullscreen);
+  chartFullscreenRef.current = chartFullscreen;
+  const isMultiPaneRef = useRef(isMultiPane);
+  isMultiPaneRef.current = isMultiPane;
+  const syncCrosshairEnabledRef = useRef(syncCrosshairEnabled);
+  syncCrosshairEnabledRef.current = syncCrosshairEnabled;
+  const chartSettingsRef = useRef(chartSettings);
+  chartSettingsRef.current = chartSettings;
+  const mobileCrosshairRef = useRef(mobileCrosshair);
+  mobileCrosshairRef.current = mobileCrosshair;
+  const priceAlertToolActiveRef = useRef(priceAlertToolActive);
+  priceAlertToolActiveRef.current = priceAlertToolActive;
+  const activeTradePreviewRef = useRef<TradeChartPreview | null>(null);
+  const symbolPriceAlertsRef = useRef<AlertRuleRecord[]>([]);
+  const onTradeFromDrawingRef = useRef(onTradeFromDrawing);
+  onTradeFromDrawingRef.current = onTradeFromDrawing;
+  const onCreateAlertRef = useRef(onCreateAlert);
+  onCreateAlertRef.current = onCreateAlert;
+  const onDrawingUiStateChangeRef = useRef(onDrawingUiStateChange);
+  onDrawingUiStateChangeRef.current = onDrawingUiStateChange;
+  const onRegisterDrawingControllerRef = useRef(onRegisterDrawingController);
+  onRegisterDrawingControllerRef.current = onRegisterDrawingController;
+  const onRegisterSnapshotterRef = useRef(onRegisterSnapshotter);
+  onRegisterSnapshotterRef.current = onRegisterSnapshotter;
+  const onKlinesChangeRef = useRef(onKlinesChange);
+  onKlinesChangeRef.current = onKlinesChange;
+  const lastDrawingUiSigRef = useRef<string>('');
+  const lastBroadcastCrosshairRef = useRef<{ time: number | null; price: number | null } | null>(null);
+
+  // High-frequency DOM refs updated without triggering React re-renders
+  const overlayRafRef = useRef<number | null>(null);
+  const viewportTickRafRef = useRef<number | null>(null);
+  const scheduleViewportTickRef = useRef<() => void>(() => {});
+  const lastYBoundsRef = useRef<{ top: number; bottom: number } | null>(null);
+  const countdownElRef = useRef<HTMLDivElement | null>(null);
+  const countdownPriceTextRef = useRef<HTMLDivElement | null>(null);
+  const posTpAxisTagRef = useRef<HTMLDivElement | null>(null);
+  const posEntryAxisTagRef = useRef<HTMLDivElement | null>(null);
+  const posSlAxisTagRef = useRef<HTMLDivElement | null>(null);
+  const futureTimeElRef = useRef<HTMLDivElement | null>(null);
+  const desktopPlusBtnRef = useRef<HTMLButtonElement | null>(null);
+  const isHoveringPlusBtnRef = useRef(false);
+  const isNearPlusBtnRef = useRef(false);
+  const plusMenuOpenRef = useRef(false);
+  plusMenuOpenRef.current = plusMenu !== null;
+  const isHoveringAlertPillRef = useRef(false);
+  const crosshairHoverRef = useRef<{ price: number; y: number; rightScaleWidth: number } | null>(
+    null
+  );
+  const tzMenuRef = useRef<HTMLDivElement | null>(null);
+  const plusMenuRef = useRef<HTMLDivElement | null>(null);
+  const positionMenuRef = useRef<HTMLDivElement | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const touchOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const mobileCrosshairDraggingRef = useRef(false);
+  const awaitingLongPressReleaseRef = useRef(false);
+  const ignorePositionMenuClickUntilRef = useRef(0);
+  const cursorTapCandidateRef = useRef<{
+    clientX: number;
+    clientY: number;
+    time: number;
+  } | null>(null);
+
+  const klinesRef = useRef<BybitKline[]>([]);
+  const nextEndMsRef = useRef<number | null>(null);
+  const hasMoreRef = useRef(false);
+  const loadingMoreRef = useRef(false);
+
+  const isExternalCrosshairRef = useRef(false);
+  const symbolRef = useRef(symbol);
+  const intervalRef = useRef(interval);
+  const replayActiveRef = useRef(replayActive);
+
+  symbolRef.current = symbol;
+  intervalRef.current = interval;
+  replayActiveRef.current = replayActive;
+
+  // Helper to snapshot & push Vela's current drawing UI state to App (deduplicated to avoid redundant parent re-renders)
+  const emitDrawingUiState = useCallback((force = false) => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    try {
+      const activeTool = chart.drawings.getTool();
+      const activeMode = chart.drawings.getMode();
+      activeVelaToolRef.current = activeTool;
+      activeVelaModeRef.current = activeMode;
+      const snapMode = chart.drawings.getSnapMode();
+      const stayMode = chart.drawings.getStayMode();
+      const favorites = chart.drawings.favorites();
+      const drawings = chart.drawings.all();
+      const selectedIds = selectedVelaIdsRef.current;
+      const canUndo = chart.drawings.canUndo();
+      const canRedo = chart.drawings.canRedo();
+
+      const sig = JSON.stringify([
+        activeTool,
+        activeMode,
+        snapMode,
+        stayMode,
+        favorites,
+        selectedIds,
+        canUndo,
+        canRedo,
+        drawings,
+      ]);
+      if (!force && sig === lastDrawingUiSigRef.current) return;
+      lastDrawingUiSigRef.current = sig;
+
+      const snapshot: VelaDrawingUiState = {
+        activeTool,
+        activeMode,
+        snapMode,
+        stayMode,
+        favorites,
+        drawings,
+        selectedIds,
+        canUndo,
+        canRedo,
+      };
+      if (isActiveRef.current) {
+        onDrawingUiStateChangeRef.current?.(snapshot);
+      }
+    } catch {
+      // Safe guard if chart is tearing down
+    }
+  }, []);
+
+  // Auto-hide timezone popover & (+) price action menu on outside click or Escape
+  useEffect(() => {
+    if (!tzPopoverOpen && !plusMenu) return;
+    const onDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (tzPopoverOpen && tzMenuRef.current && !tzMenuRef.current.contains(target)) {
+        setTzPopoverOpen(false);
+      }
+      if (
+        plusMenu &&
+        plusMenuRef.current &&
+        !plusMenuRef.current.contains(target) &&
+        desktopPlusBtnRef.current !== target &&
+        !desktopPlusBtnRef.current?.contains(target)
+      ) {
+        setPlusMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setTzPopoverOpen(false);
+        setPlusMenu(null);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('touchstart', onDown, { passive: true });
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('touchstart', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [tzPopoverOpen, plusMenu]);
+
+  // Dismiss mobile Long/Short long-press menu on outside pointerdown, Escape, or symbol switch
+  useEffect(() => {
+    setPositionLongPressMenu(null);
+  }, [symbol]);
+
+  useEffect(() => {
+    if (!positionLongPressMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (target && positionMenuRef.current?.contains(target)) return;
+      setPositionLongPressMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPositionLongPressMenu(null);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [positionLongPressMenu]);
+
+  // 1-second live bar countdown clock (paused during Replay mode)
+  useEffect(() => {
+    if (replayActive) return;
+    setNowMs(Date.now());
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [replayActive, interval, symbol]);
+
+  // In Replay mode, slice historical Bybit candles to the current stepped bar index
+  const displayedKlines = useMemo(() => {
+    if (replayActive && typeof replayVisibleCount === 'number' && klines.length > 0) {
+      const clamped = Math.max(15, Math.min(klines.length, replayVisibleCount));
+      return klines.slice(0, clamped);
+    }
+    return klines;
+  }, [klines, replayActive, replayVisibleCount]);
+
+  klinesRef.current = displayedKlines;
+
+  const basePriceScale = instrument?.priceScale ?? 2;
+  const priceScale =
+    chartSettings.symbol.precision === 'default'
+      ? basePriceScale
+      : Math.max(0, Math.min(8, Number(chartSettings.symbol.precision)));
+  const tickSize =
+    chartSettings.symbol.precision === 'default'
+      ? (instrument?.tickSize ?? Math.pow(10, -basePriceScale))
+      : Math.pow(10, -priceScale);
+
+  const activeTradePreview = useMemo(() => {
+    void drawingsVersion;
+    const drawings = chartRef.current?.drawings.all() ?? [];
+    return resolveVisibleTradePreview(
+      tradePreview,
+      symbol,
+      chartSettings.trading.showOrderPreviewLines,
+      drawings
+    );
+  }, [tradePreview, chartSettings.trading.showOrderPreviewLines, symbol, drawingsVersion]);
+
+  const smcEngineOptions = useMemo(
+    () => ({
+      swingLen: indicators.smc.swingLength ?? 50,
+      internalLen: indicators.smc.internalLength ?? 5,
+      fvgAuto: indicators.smc.fvgAutoThreshold !== false,
+      fvgExtend: 10,
+      obCount: indicators.smc.internalObCount ?? 5,
+      obFilter: indicators.smc.obFilter ?? 'atr',
+      obTapMode: indicators.smc.obTapMode ?? 'hold',
+    }),
+    [
+      indicators.smc.swingLength,
+      indicators.smc.internalLength,
+      indicators.smc.fvgAutoThreshold,
+      indicators.smc.internalObCount,
+      indicators.smc.obFilter,
+      indicators.smc.obTapMode,
+    ]
+  );
+
+  // Offload heavy SMC indicator calculations (OB/FVG/Structure/RSI Divergence) to a dedicated Web Worker
+  const smcResult = useSmcWorker(
+    indicators.smc.enabled,
+    displayedKlines,
+    periodLevels,
+    smcEngineOptions
+  );
+
+  const rsiCfg: RsiConfig = useMemo(
+    () => ({
+      ...DEFAULT_RSI_CONFIG,
+      ...(indicators.rsiConfig ?? {}),
+    }),
+    [indicators.rsiConfig]
+  );
+
+  const updateRsiConfig = useCallback(
+    (patch: Partial<RsiConfig>) => {
+      if (!onChangeIndicators) return;
+      onChangeIndicators({
+        ...indicators,
+        rsiConfig: {
+          ...DEFAULT_RSI_CONFIG,
+          ...(indicators.rsiConfig ?? {}),
+          ...patch,
+        },
+      });
+    },
+    [indicators, onChangeIndicators]
+  );
+
+  // Precompute indicator series & O(1) timestamp lookup maps for persistent candle hover tooltip & series updates
+  const indicatorSeriesData = useMemo(() => {
+    const ema20 = indicators.ema20 ? computeEMA(displayedKlines, 20) : [];
+    const ema50 = indicators.ema50 ? computeEMA(displayedKlines, 50) : [];
+    const ema200 = indicators.ema200 ? computeEMA(displayedKlines, 200) : [];
+    const sma50 = indicators.sma50 ? computeSMA(displayedKlines, 50) : [];
+    const vwap = indicators.vwap ? computeVWAP(displayedKlines) : [];
+    const bb = indicators.bb ? computeBollingerBands(displayedKlines, 20, 2) : [];
+    const rsi1 = indicators.rsi
+      ? computeRSI(displayedKlines, rsiCfg.rsi1Length, rsiCfg.source)
+      : [];
+    const rsi2 = indicators.rsi
+      ? computeRSI(displayedKlines, rsiCfg.rsi2Length, rsiCfg.source)
+      : [];
+    const rsi1Divergences =
+      indicators.rsi && rsiCfg.showDivergence !== false
+        ? computeRsiDivergences(
+            displayedKlines,
+            rsi1,
+            rsiCfg.divLookback ?? 5,
+            rsiCfg.divSensitivity ?? 2
+          )
+        : [];
+    const rsi1CrossSignals =
+      indicators.rsi && rsiCfg.showCrossSignals !== false
+        ? computeRsi1CrossSignals(rsi1, rsiCfg.upperLevel, rsiCfg.lowerLevel)
+        : [];
+    const macd = indicators.macd ? computeMACD(displayedKlines, 12, 26, 9) : [];
+    const atr = indicators.atr ? computeATR(displayedKlines, 14) : [];
+
+    const toMap = <T extends { time: number }>(arr: T[]) => {
+      const m = new Map<number, T>();
+      for (const item of arr) m.set(item.time, item);
+      return m;
+    };
+
+    return {
+      ema20,
+      ema50,
+      ema200,
+      sma50,
+      vwap,
+      bb,
+      rsi1,
+      rsi2,
+      rsi1Divergences,
+      rsi1CrossSignals,
+      macd,
+      atr,
+      maps: {
+        ema20: toMap(ema20),
+        ema50: toMap(ema50),
+        ema200: toMap(ema200),
+        sma50: toMap(sma50),
+        vwap: toMap(vwap),
+        bb: toMap(bb),
+        rsi1: toMap(rsi1),
+        rsi2: toMap(rsi2),
+        macd: toMap(macd),
+        atr: toMap(atr),
+      },
+    };
+  }, [
+    displayedKlines,
+    indicators.ema20,
+    indicators.ema50,
+    indicators.ema200,
+    indicators.sma50,
+    indicators.vwap,
+    indicators.bb,
+    indicators.rsi,
+    rsiCfg.rsi1Length,
+    rsiCfg.rsi2Length,
+    rsiCfg.source,
+    rsiCfg.showDivergence,
+    rsiCfg.divLookback,
+    rsiCfg.divSensitivity,
+    rsiCfg.showCrossSignals,
+    rsiCfg.upperLevel,
+    rsiCfg.lowerLevel,
+    indicators.macd,
+    indicators.atr,
+  ]);
+
+  // Register composite PNG snapshotter for active pane (Vela composites candles, indicators, Sentinel layers, AND Vela user drawings)
+  useEffect(() => {
+    if (!isActive) return;
+    const capture = (): string | null => {
+      const chart = chartRef.current;
+      if (!chart) return null;
+      try {
+        const baseCanvas = chart.renderer.screenshotCanvas();
+        if (!baseCanvas) return null;
+        const out = document.createElement('canvas');
+        out.width = baseCanvas.width;
+        out.height = baseCanvas.height;
+        const ctx = out.getContext('2d');
+        if (!ctx) return null;
+        const cfg = chartSettingsRef.current.canvas;
+        if (cfg.bgType === 'gradient') {
+          const grad = ctx.createLinearGradient(0, 0, 0, out.height);
+          grad.addColorStop(0, cfg.bgColor);
+          grad.addColorStop(1, cfg.bgColorBottom);
+          ctx.fillStyle = grad;
+        } else {
+          ctx.fillStyle = cfg.bgColor || '#07090e';
+        }
+        ctx.fillRect(0, 0, out.width, out.height);
+        ctx.drawImage(baseCanvas, 0, 0);
+        return out.toDataURL('image/png');
+      } catch {
+        return null;
+      }
+    };
+
+    onRegisterSnapshotterRef.current?.(capture);
+    return () => {
+      onRegisterSnapshotterRef.current?.(null);
+    };
+  }, [isActive]);
+
+  // Register imperative Vela drawing controller handle with App when this pane is active
+  useEffect(() => {
+    if (!isActive) return;
+    const handle: VelaDrawingControllerHandle = {
+      setTool: (type) => {
+        chartRef.current?.drawings.setTool(type);
+        emitDrawingUiState();
+      },
+      setMode: (mode) => {
+        chartRef.current?.drawings.setMode(mode);
+        emitDrawingUiState();
+      },
+      setSnapMode: (mode) => {
+        chartRef.current?.drawings.setSnapMode(mode);
+        saveVelaSnapMode(mode);
+        emitDrawingUiState();
+      },
+      setStayMode: (on) => {
+        chartRef.current?.drawings.setStayMode(on);
+        saveVelaStayMode(on);
+        emitDrawingUiState();
+      },
+      setFavorite: (type, on) => {
+        const chart = chartRef.current;
+        if (!chart) return;
+        chart.drawings.setFavorite(type, on);
+        saveVelaFavorites(chart.drawings.favorites());
+        emitDrawingUiState();
+      },
+      setFavorites: (types) => {
+        const chart = chartRef.current;
+        if (!chart) return;
+        chart.drawings.setFavorites(types);
+        saveVelaFavorites(chart.drawings.favorites());
+        emitDrawingUiState();
+      },
+      select: (ids) => {
+        chartRef.current?.drawings.select(ids);
+        emitDrawingUiState();
+      },
+      openSettings: (id) => {
+        chartRef.current?.drawings.openSettings(id);
+      },
+      lock: (id, locked) => {
+        chartRef.current?.drawings.lock(id, locked);
+        emitDrawingUiState();
+      },
+      show: (id, visible) => {
+        chartRef.current?.drawings.show(id, visible);
+        emitDrawingUiState();
+      },
+      clone: (id) => {
+        chartRef.current?.drawings.clone(id);
+        emitDrawingUiState();
+      },
+      bringToFront: (id) => {
+        chartRef.current?.drawings.bringToFront(id);
+        emitDrawingUiState();
+      },
+      sendToBack: (id) => {
+        chartRef.current?.drawings.sendToBack(id);
+        emitDrawingUiState();
+      },
+      remove: (id) => {
+        chartRef.current?.drawings.remove(id);
+        emitDrawingUiState();
+      },
+      undo: () => {
+        chartRef.current?.drawings.undo();
+        emitDrawingUiState();
+      },
+      redo: () => {
+        chartRef.current?.drawings.redo();
+        emitDrawingUiState();
+      },
+      clear: () => {
+        const chart = chartRef.current;
+        if (!chart) return;
+        chart.drawings.clear();
+        saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+        emitDrawingUiState();
+      },
+      all: () => chartRef.current?.drawings.all() ?? [],
+      toJSON: () => chartRef.current?.drawings.toJSON() ?? { version: 1, drawings: [] },
+      fromJSON: (doc) => {
+        const chart = chartRef.current;
+        if (!chart) return;
+        if (doc) {
+          chart.drawings.fromJSON(doc);
+          saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+        } else {
+          chart.drawings.clear();
+          saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+        }
+        emitDrawingUiState();
+      },
+    };
+
+    onRegisterDrawingControllerRef.current?.(handle);
+    emitDrawingUiState(true);
+    return () => {
+      onRegisterDrawingControllerRef.current?.(null);
+    };
+  }, [isActive, emitDrawingUiState]);
+
+  // Notify parent when active pane full klines update (for Replay, Custom Scripts & AI Chart Bot)
+  useEffect(() => {
+    if (isActive) {
+      onKlinesChangeRef.current?.(klines);
+    }
+  }, [isActive, klines]);
+
+  // Mutable live refs read synchronously by Vela's native layer renderers (zero stale closures, zero React re-renders)
+  const indicatorsRef = useRef(indicators);
+  indicatorsRef.current = indicators;
+  const rsiCfgRef = useRef(rsiCfg);
+  rsiCfgRef.current = rsiCfg;
+  const indicatorSeriesDataRef = useRef(indicatorSeriesData);
+  indicatorSeriesDataRef.current = indicatorSeriesData;
+  const customScriptsRef = useRef(customScripts);
+  customScriptsRef.current = customScripts;
+  const smcResultRef = useRef(smcResult);
+  smcResultRef.current = smcResult;
+  const showSessionBoxesRef = useRef(showSessionBoxes);
+  showSessionBoxesRef.current = showSessionBoxes;
+  const chartTypeRef = useRef(chartType);
+  chartTypeRef.current = chartType;
+  const priceScaleRef = useRef(priceScale);
+  priceScaleRef.current = priceScale;
+  const tickSizeRef = useRef(tickSize);
+  tickSizeRef.current = tickSize;
+  const tickerLastPriceRef = useRef(ticker?.lastPrice ?? null);
+  tickerLastPriceRef.current = ticker?.lastPrice ?? null;
+
+  // Synchronous overlay painter invoked inside Vela's 'sentinel.overlay' renderer layer
+  // User drawings are rendered natively by @luxalgo/vela's L1.5 layer; Sentinel renders SMC 3.1, Volume Profile, Heatmap, Sessions & Mobile Crosshair.
+  const renderOverlayFrame = useCallback(
+    (ctx: CanvasRenderingContext2D, vp: VelaViewportSnapshot) => {
+      const w = vp.width;
+      const h = vp.height;
+
+      const rawVis = vp.coords.visibleTimeRange();
+      const visibleTimeRange =
+        rawVis && Number.isFinite(rawVis.from) && Number.isFinite(rawVis.to)
+          ? { fromTime: rawVis.from / 1000, toTime: rawVis.to / 1000 }
+          : null;
+
+      const mapTimeToX = (sec: number): number | null =>
+        mapEpochSecToX(vp.coords, sec, klinesRef.current);
+
+      const priceToY = (price: number): number | null => {
+        const py = vp.coords.priceToY(price, vp.scale, vp.bounds) - vp.bounds.top;
+        return Number.isFinite(py) ? py : null;
+      };
+
+      const liveTickerPx =
+        tickerLastPriceRef.current ??
+        klinesRef.current[klinesRef.current.length - 1]?.close ??
+        null;
+      const cfg = chartSettingsRef.current;
+      const curInd = indicatorsRef.current;
+      const hideAll = magicHiddenRef.current;
+
+      renderChartOverlay(
+        ctx,
+        {
+          width: w,
+          height: h,
+          priceScale: priceScaleRef.current,
+          tickSize: tickSizeRef.current,
+          livePrice: liveTickerPx,
+          timeToX: mapTimeToX,
+          priceToY,
+        },
+        hideAll ? null : smcResultRef.current,
+        hideAll ? { ...curInd.smc, enabled: false } : curInd.smc,
+        [],
+        null,
+        null,
+        { enabled: !hideAll && curInd.priceHeatmap, klines: klinesRef.current },
+        null,
+        { enabled: !hideAll && showSessionBoxesRef.current, klines: klinesRef.current },
+        {
+          enabled: !hideAll && cfg.events.showSessionBreaks,
+          color: cfg.events.sessionBreaksColor || '#38bdf8',
+          klines: klinesRef.current,
+        },
+        activeTradePreviewRef.current,
+        {
+          enabled: chartTypeRef.current === 'volume_candles',
+          klines: klinesRef.current,
+          showBody: cfg.symbol.showBody,
+          bodyUpColor: cfg.symbol.bodyUpColor,
+          bodyDownColor: cfg.symbol.bodyDownColor,
+          showBorders: cfg.symbol.showBorders,
+          borderUpColor: cfg.symbol.borderUpColor,
+          borderDownColor: cfg.symbol.borderDownColor,
+          showWick: cfg.symbol.showWick,
+          wickUpColor: cfg.symbol.wickUpColor,
+          wickDownColor: cfg.symbol.wickDownColor,
+          colorBarsOnPrevClose: cfg.symbol.colorBarsOnPrevClose,
+        },
+        mobileCrosshairRef.current
+          ? {
+              x: mobileCrosshairRef.current.x,
+              y: mobileCrosshairRef.current.y,
+              color: cfg.canvas.crosshairColor,
+            }
+          : null,
+        undefined,
+        {
+          enabled: !hideAll && Boolean(curInd.volumeProfile),
+          klines: klinesRef.current,
+          visibleRange: visibleTimeRange,
+        }
+      );
+    },
+    []
+  );
+
+  // Sync selected Long/Short (`position`) drawing TP, Entry, and SL price badges onto the right price-axis bar
+  const syncSelectedPositionAxisTags = useCallback((vp: VelaViewportSnapshot | null) => {
+    const tpEl = posTpAxisTagRef.current;
+    const entryEl = posEntryAxisTagRef.current;
+    const slEl = posSlAxisTagRef.current;
+    const hideAll = () => {
+      if (tpEl) tpEl.style.display = 'none';
+      if (entryEl) entryEl.style.display = 'none';
+      if (slEl) slEl.style.display = 'none';
+    };
+
+    if (!vp || magicHiddenRef.current || !chartRef.current) {
+      hideAll();
+      return;
+    }
+
+    const levels = resolveLiveSelectedPositionAxisLevels(
+      chartRef.current,
+      selectedVelaIdsRef.current
+    );
+    if (!levels) {
+      hideAll();
+      return;
+    }
+
+    const h = vp.height;
+    const curPriceScale = priceScaleRef.current;
+    const tagWidth = `${Math.max(58, Math.floor(vp.rightScaleWidth))}px`;
+    const priceToY = (price: number): number | null => {
+      const py = vp.coords.priceToY(price, vp.scale, vp.bounds) - vp.bounds.top;
+      return Number.isFinite(py) ? py : null;
+    };
+
+    const applyTag = (
+      el: HTMLDivElement | null,
+      price: number,
+      bgColor: string,
+      textColor: string
+    ) => {
+      if (!el) return;
+      const y = priceToY(price);
+      if (y !== null && y >= 6 && y <= h - 8) {
+        el.textContent = formatPrice(price, curPriceScale);
+        el.style.display = 'flex';
+        el.style.top = `${Math.round(y - 9)}px`;
+        el.style.width = tagWidth;
+        el.style.backgroundColor = bgColor;
+        el.style.color = textColor;
+      } else {
+        el.style.display = 'none';
+      }
+    };
+
+    applyTag(tpEl, levels.targetPrice, levels.tpBgColor, levels.tpTextColor);
+    applyTag(entryEl, levels.entryPrice, levels.entryBgColor, levels.entryTextColor);
+    applyTag(slEl, levels.stopPrice, levels.slBgColor, levels.slTextColor);
+  }, []);
+
+  // Sync unified 2-row Live Price + Countdown badge and Y-axis price-bounds tracking right after each Vela frame
+  const syncDomOverlaysAfterRender = useCallback(
+    (vp: VelaViewportSnapshot) => {
+      const h = vp.height;
+      const rightScaleWidth = vp.rightScaleWidth;
+      const curPriceScale = priceScaleRef.current;
+
+      const priceToY = (price: number): number | null => {
+        const py = vp.coords.priceToY(price, vp.scale, vp.bounds) - vp.bounds.top;
+        return Number.isFinite(py) ? py : null;
+      };
+
+      // Track Y-axis price-scale bounds on every paint frame so DOM alert pills / trade handles stay locked during vertical price-panel scroll
+      const yTopPrice = vp.coords.yToPrice(vp.bounds.top, vp.scale, vp.bounds);
+      const yBottomPrice = vp.coords.yToPrice(vp.bounds.top + h, vp.scale, vp.bounds);
+      if (Number.isFinite(yTopPrice) && Number.isFinite(yBottomPrice)) {
+        const prevY = lastYBoundsRef.current;
+        if (
+          !prevY ||
+          Math.abs(prevY.top - yTopPrice) > 1e-9 ||
+          Math.abs(prevY.bottom - yBottomPrice) > 1e-9
+        ) {
+          lastYBoundsRef.current = { top: yTopPrice, bottom: yBottomPrice };
+          if (activeTradePreviewRef.current || symbolPriceAlertsRef.current.length > 0) {
+            scheduleViewportTickRef.current();
+          }
+        }
+      }
+
+      // Update unified 2-row Price + Countdown badge directly on DOM (second row of price level)
+      const badgeEl = countdownElRef.current;
+      if (badgeEl) {
+        const arr = klinesRef.current;
+        const latest = arr[arr.length - 1];
+        if (latest && !replayActiveRef.current && chartSettingsRef.current.scales.showCountdown) {
+          const y = priceToY(latest.close);
+          if (y !== null && Number.isFinite(y) && y > 12 && y < h - 16) {
+            if (countdownPriceTextRef.current) {
+              countdownPriceTextRef.current.textContent = formatPrice(latest.close, curPriceScale);
+            }
+            badgeEl.style.display = 'flex';
+            badgeEl.style.top = `${Math.round(y - 14)}px`;
+            badgeEl.style.width = `${Math.max(58, Math.floor(rightScaleWidth))}px`;
+          } else {
+            badgeEl.style.display = 'none';
+          }
+        } else {
+          badgeEl.style.display = 'none';
+        }
+      }
+
+      // Keep selected Long/Short TP, Entry, SL price-axis badges synchronized at 60fps
+      syncSelectedPositionAxisTags(vp);
+    },
+    [syncSelectedPositionAxisTags]
+  );
+
+  // Sync Dual RSI pane top offset + integer-only RSI1/RSI2 right-axis tags directly via DOM refs (no decimals, no "rsi1 14"/"rsi2 88", no 60/40 labels)
+  const syncRsiOverlayAfterRender = useCallback((state: VelaRsiOverlayState) => {
+    const topRounded = Math.round(state.topPx);
+    if (Number.isFinite(topRounded) && topRounded > 0) {
+      setRsiPaneTopPx((prev) => (prev === topRounded ? prev : topRounded));
+    }
+
+    const r1El = rsi1AxisTagRef.current;
+    const r2El = rsi2AxisTagRef.current;
+    const minY = state.topPx + 8;
+    const maxY = state.topPx + state.heightPx - 10;
+    let y1 = state.rsi1Y;
+    let y2 = state.rsi2Y;
+
+    if (y1 !== null && y2 !== null && Math.abs(y1 - y2) < 16) {
+      const mid = (y1 + y2) / 2;
+      if (y1 <= y2) {
+        y1 = mid - 8.5;
+        y2 = mid + 8.5;
+      } else {
+        y1 = mid + 8.5;
+        y2 = mid - 8.5;
+      }
+    }
+
+    if (r1El) {
+      if (
+        indicatorsRef.current.rsi &&
+        state.rsi1Val !== null &&
+        y1 !== null &&
+        y1 >= minY &&
+        y1 <= maxY
+      ) {
+        r1El.style.display = 'flex';
+        r1El.style.top = `${Math.round(y1 - 8)}px`;
+        r1El.style.width = `${Math.max(54, Math.floor(state.rightScaleWidth))}px`;
+        r1El.style.backgroundColor = rsiCfgRef.current.rsi1Color;
+        r1El.textContent = String(Math.round(state.rsi1Val));
+      } else {
+        r1El.style.display = 'none';
+      }
+    }
+
+    if (r2El) {
+      if (
+        indicatorsRef.current.rsi &&
+        state.rsi2Val !== null &&
+        y2 !== null &&
+        y2 >= minY &&
+        y2 <= maxY
+      ) {
+        r2El.style.display = 'flex';
+        r2El.style.top = `${Math.round(y2 - 8)}px`;
+        r2El.style.width = `${Math.max(54, Math.floor(state.rightScaleWidth))}px`;
+        r2El.style.backgroundColor = state.rsi2Color;
+        r2El.textContent = String(Math.round(state.rsi2Val));
+      } else {
+        r2El.style.display = 'none';
+      }
+    }
+  }, []);
+
+  // Single-RAF coalescer triggers Vela's 'sentinel.overlay' native layer repaint without React re-renders
+  const scheduleOverlayDraw = useCallback(() => {
+    if (overlayRafRef.current !== null) return;
+    overlayRafRef.current = requestAnimationFrame(() => {
+      overlayRafRef.current = null;
+      const overlayHandle = handlesRef.current.overlay;
+      if (overlayHandle) {
+        overlayVersionRef.current += 1;
+        overlayHandle.setInputs({
+          bridgeId: bridgeIdRef.current,
+          version: overlayVersionRef.current,
+        });
+      }
+    });
+  }, []);
+
+  // Clear pending price alert draft when Price Alert tool is deactivated
+  useEffect(() => {
+    if (!priceAlertToolActive) {
+      setAlertHoverGuide(null);
+      setAlertDraft(null);
+    }
+  }, [priceAlertToolActive]);
+
+  // Repaint canvas overlays immediately once SMC Sentinel webfonts finish loading
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.fonts?.ready) return;
+    let cancelled = false;
+    void document.fonts.ready.then(() => {
+      if (cancelled) return;
+      scheduleOverlayDraw();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [scheduleOverlayDraw]);
+
+  // 1. Mount @luxalgo/vela charting engine instance ONCE (powered exclusively by Sentinel's Bybit V5 feed + Vela native 79-tool drawing engine)
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    if (countdownElRef.current) countdownElRef.current.style.display = 'none';
+    if (posTpAxisTagRef.current) posTpAxisTagRef.current.style.display = 'none';
+    if (posEntryAxisTagRef.current) posEntryAxisTagRef.current.style.display = 'none';
+    if (posSlAxisTagRef.current) posSlAxisTagRef.current.style.display = 'none';
+    if (futureTimeElRef.current) futureTimeElRef.current.style.display = 'none';
+    if (desktopPlusBtnRef.current) desktopPlusBtnRef.current.style.display = 'none';
+    if (rsi1AxisTagRef.current) rsi1AxisTagRef.current.style.display = 'none';
+    if (rsi2AxisTagRef.current) rsi2AxisTagRef.current.style.display = 'none';
+
+    const bridgeId = bridgeIdRef.current;
+    const bridge: VelaOverlayBridge = {
+      viewport: null,
+      rsiPaneTopPx: null,
+      showVolume: () => !magicHiddenRef.current && Boolean(indicatorsRef.current.volume),
+      getVolumeColors: () => ({
+        up: 'rgba(16, 185, 129, 0.28)',
+        down: 'rgba(244, 63, 94, 0.28)',
+      }),
+      renderOverlay: (ctx, vp) => renderOverlayFrame(ctx, vp),
+      getGuideLines: () => [
+        ...scaleGuideLinesRef.current,
+        ...alertGuideLinesRef.current,
+        ...replayGuideLinesRef.current,
+        ...tradePreviewGuideLinesRef.current,
+      ],
+      onAfterOverlayRender: (vp) => syncDomOverlaysAfterRender(vp),
+      getIndicatorData: (): VelaIndicatorBridgeData => {
+        const d = indicatorSeriesDataRef.current;
+        const enabledCustom = customScriptsRef.current
+          .filter((s) => s.enabled)
+          .map((script) => {
+            const ev = evaluateCustomIndicator(script.sourceCode, klinesRef.current);
+            return {
+              id: script.id,
+              title: script.name,
+              color: ev.output?.color ?? '#38bdf8',
+              lineWidth: 2,
+              points: ev.output?.data ?? [],
+            };
+          });
+        return {
+          ema20: d.ema20,
+          ema50: d.ema50,
+          ema200: d.ema200,
+          sma50: d.sma50,
+          vwap: d.vwap,
+          bb: {
+            upper: d.bb.map((b) => ({ time: b.time, value: b.upper })),
+            middle: d.bb.map((b) => ({ time: b.time, value: b.middle })),
+            lower: d.bb.map((b) => ({ time: b.time, value: b.lower })),
+          },
+          macd: {
+            macd: d.macd.map((m) => ({ time: m.time, value: m.macd })),
+            signal: d.macd.map((m) => ({ time: m.time, value: m.signal })),
+            histogram: d.macd.map((m) => ({
+              time: m.time,
+              value: m.histogram,
+              color:
+                m.histogram >= 0
+                  ? 'rgba(16, 185, 129, 0.55)'
+                  : 'rgba(244, 63, 94, 0.55)',
+            })),
+          },
+          atr: d.atr,
+          customScripts: enabledCustom,
+        };
+      },
+      getRsiData: (): VelaRsiBridgeData | null => {
+        if (!indicatorsRef.current.rsi) return null;
+        const d = indicatorSeriesDataRef.current;
+        const cfg = rsiCfgRef.current;
+        return {
+          rsi1: d.rsi1,
+          rsi2: d.rsi2,
+          rsi1CrossSignals: d.rsi1CrossSignals,
+          divergences:
+            cfg.showDivergence !== false
+              ? d.rsi1Divergences.map((div) => ({
+                  startTime: div.startTime,
+                  endTime: div.endTime,
+                  startRsi: div.startRsi,
+                  endRsi: div.endRsi,
+                  kind: div.direction === 'bull' ? 'bullish' : 'bearish',
+                }))
+              : [],
+          cfg: {
+            upperLevel: cfg.upperLevel,
+            lowerLevel: cfg.lowerLevel,
+            crossLevel: cfg.crossLevel,
+            showCrossLevel: Boolean(cfg.showCrossLine),
+            rsi1Color: cfg.rsi1Color,
+            rsi2AboveColor: cfg.rsi2AboveColor,
+            rsi2BelowColor: cfg.rsi2BelowColor,
+            lineWidth: cfg.lineWidth,
+          },
+        };
+      },
+      onRsiRender: (state) => syncRsiOverlayAfterRender(state),
+    };
+    bridgeRef.current = bridge;
+    registerVelaBridge(bridgeId, bridge);
+
+    const feed = createSentinelBybitFeed({
+      symbol: symbolRef.current,
+      tickSize: tickSizeRef.current,
+    });
+    if (klinesRef.current.length > 0) {
+      feed.setSnapshot(klinesRef.current, tickSizeRef.current, symbolRef.current);
+    }
+    feedRef.current = feed;
+
+    // Format Dual RSI study pane axis ticks as integers while removing 60/40 (upper/lower) tick labels
+    const priceAxisTicks = (ctx: PriceAxisTickContext) => {
+      if (ctx.pane.kind === 'study' && ctx.min >= -15 && ctx.max <= 115) {
+        const upper = Math.round(rsiCfgRef.current.upperLevel);
+        const lower = Math.round(rsiCfgRef.current.lowerLevel);
+        const seen = new Set<number>();
+        const out: Array<{ price: number; label: string; major?: boolean }> = [];
+        for (const t of ctx.defaults) {
+          const rounded = Math.round(t.price);
+          if (rounded === upper || rounded === lower) continue;
+          if (seen.has(rounded)) continue;
+          seen.add(rounded);
+          out.push({ price: t.price, label: String(rounded), major: t.major });
+        }
+        return out;
+      }
+      return null;
+    };
+
+    const initCfg = chartSettingsRef.current;
+    const chart = new Vela(
+      container,
+      {
+        symbol: symbolRef.current,
+        timeframe: toVelaTimeframe(intervalRef.current),
+        live: true,
+        volume: false,
+        drawings: {
+          toolbar: isActiveRef.current && !chartFullscreenRef.current,
+          clearOnSymbolChange: true,
+        },
+        nativeBackend: 'auto',
+        animations: {
+          intro: false,
+          liveBar: false,
+          zoom: true,
+          pan: true,
+          autoscale: false,
+        },
+        currentPriceLine: initCfg.scales.showSymbolLastLine,
+        logScale: false,
+        priceAxis: { ticks: priceAxisTicks },
+        theme: {
+          background:
+            initCfg.canvas.bgType === 'gradient'
+              ? 'transparent'
+              : initCfg.canvas.bgColor || '#07090e',
+          textColor: initCfg.canvas.scaleTextColor || '#8b96a8',
+          gridColor: initCfg.canvas.vertGridColor || '#111724',
+          borderColor: initCfg.canvas.scaleLineColor || '#1a2232',
+          upColor: initCfg.symbol.bodyUpColor || '#10b981',
+          downColor: initCfg.symbol.bodyDownColor || '#f43f5e',
+          fontFamily: "'Chakra Petch', 'JetBrains Mono', monospace",
+        },
+      },
+      { dataFeed: feed }
+    );
+
+    chart.renderer.set({
+      settings: false,
+      indicatorTitles: false,
+      indicatorValues: false,
+      indicatorNameLabels: false,
+      indicatorValueLabels: false,
+      countdown: false,
+      attribution: false,
+    });
+
+    // Install TradingView-style Long/Short (`position`) pill painter (units, %, ticks, balance, R:R)
+    // and hook Vela's drawing render pass so right price-axis TP/Entry/SL tags track at 60fps on click/drag
+    installVelaPositionPainter(
+      chart,
+      () => ({
+        priceScale: priceScaleRef.current,
+        tickSize: tickSizeRef.current,
+        livePrice:
+          tickerLastPriceRef.current ??
+          klinesRef.current[klinesRef.current.length - 1]?.close ??
+          null,
+      }),
+      () => {
+        syncSelectedPositionAxisTags(bridgeRef.current?.viewport ?? null);
+      }
+    );
+
+    // Install silky exponential transition ease on Vela's native crosshair movement
+    // and smoothly glide the desktop (+) quick-action button along with the horizontal crosshair line
+    const uninstallCrosshairSmoothing = installVelaCrosshairSmoothing(chart, {
+      tauMs: 42,
+      onSmoothedPosition: (pos) => {
+        const plusBtnEl = desktopPlusBtnRef.current;
+        if (
+          !pos ||
+          !plusBtnEl ||
+          plusBtnEl.style.display === 'none' ||
+          isHoveringPlusBtnRef.current ||
+          isNearPlusBtnRef.current ||
+          plusMenuOpenRef.current
+        ) {
+          return;
+        }
+        const vp = bridgeRef.current?.viewport;
+        if (!vp || pos.y <= 14 || pos.y >= vp.height - 14) return;
+        plusBtnEl.style.top = `${Math.round(pos.y - 10)}px`;
+      },
+    });
+
+    // Adaptive layout mode: desktop shows Vela's docked left toolbar; mobile uses fullscreen dialogs + MobileDrawingsSheet
+    const syncLayoutMode = () => {
+      const isMobile = window.innerWidth < 1024;
+      const mode = isMobile ? 'mobile' : 'desktop';
+      if (!isMobile) setPositionLongPressMenu(null);
+      try {
+        chart.renderer.setLayoutMode(mode);
+      } catch {
+        // Safe guard
+      }
+    };
+    syncLayoutMode();
+    window.addEventListener('resize', syncLayoutMode);
+
+    // Configure Vela native drawings: shortcuts, persisted favorites/snap/stay/defaults/templates, and Sentinel actions
+    try {
+      chart.drawings.setToolShortcuts(VELA_TOOL_SHORTCUTS);
+      chart.drawings.setFavorites(loadVelaFavorites());
+      chart.drawings.setSnapMode(loadVelaSnapMode());
+      chart.drawings.setStayMode(loadVelaStayMode());
+
+      const savedDefaults = loadVelaToolDefaults();
+      if (savedDefaults) {
+        chart.drawings.setToolDefaults(savedDefaults);
+      } else {
+        // Seed dark minimalist defaults for Vela Position tool (Long/Short)
+        chart.drawings.setToolDefaults({
+          position: {
+            props: {
+              profitColor: '#2962FF',
+              lossColor: '#787B86',
+              accountBalance: 5000,
+              riskPercent: 1,
+            },
+          },
+        });
+      }
+
+      const savedTemplates = loadVelaToolTemplates();
+      if (savedTemplates) {
+        chart.drawings.setToolTemplates(savedTemplates);
+      }
+
+      // Restore per-symbol drawings immediately on mount
+      const initialDoc = loadVelaDrawingsDoc(symbolRef.current);
+      if (initialDoc) {
+        chart.drawings.fromJSON(initialDoc);
+      }
+      restoredDrawingsSymbolRef.current = symbolRef.current;
+    } catch {
+      // Safe guard
+    }
+
+    // Host-contributed actions on Vela's native selection toolbar & settings dialog
+    chart.renderer.setDrawingActions((drawingId: string): DrawingActionView[] => {
+      const drawing = chart.drawings.all().find((d) => d.id === drawingId);
+      if (!drawing) return [];
+      const actions: DrawingActionView[] = [];
+
+      if (drawing.type === 'position' && onTradeFromDrawingRef.current) {
+        const setup = extractVelaPositionSetup(drawing);
+        if (setup) {
+          actions.push({
+            id: 'sentinel-trade',
+            icon: 'sentinel.trade',
+            label: 'Send to Trade Panel',
+            toolbar: true,
+            settings: true,
+            run: () => {
+              void triggerHaptic('medium');
+              try {
+                chart.drawings.setTool(null);
+                chart.drawings.setMode(null);
+              } catch {
+                // Safe guard
+              }
+              const refPx =
+                tickerLastPriceRef.current ??
+                klinesRef.current[klinesRef.current.length - 1]?.close ??
+                0;
+              const isLong = setup.side === 'Buy';
+              const inferredOrderType: 'Limit' | 'Stop' =
+                refPx > 0
+                  ? isLong
+                    ? setup.entryPrice > refPx * 1.0002
+                      ? 'Stop'
+                      : 'Limit'
+                    : setup.entryPrice < refPx * 0.9998
+                      ? 'Stop'
+                      : 'Limit'
+                  : 'Limit';
+              const ps = priceScaleRef.current;
+              onTradeFromDrawingRef.current?.({
+                symbol: symbolRef.current,
+                side: setup.side,
+                orderType: inferredOrderType,
+                entryPrice: Number(setup.entryPrice.toFixed(ps)),
+                takeProfit: Number(setup.takeProfit.toFixed(ps)),
+                stopLoss: Number(setup.stopLoss.toFixed(ps)),
+                sourceDrawingId: drawing.id,
+              });
+            },
+          });
+        }
+      }
+
+      if (drawing.type === 'hline' && onCreateAlertRef.current) {
+        const price = drawing.anchors[0]?.price;
+        if (Number.isFinite(price) && price > 0) {
+          actions.push({
+            id: 'sentinel-alert',
+            icon: 'sentinel.alert',
+            label: 'Create Price Alert',
+            toolbar: true,
+            settings: true,
+            run: () => {
+              const refPx =
+                tickerLastPriceRef.current ??
+                klinesRef.current[klinesRef.current.length - 1]?.close ??
+                price;
+              const rect = container.getBoundingClientRect();
+              const ps = priceScaleRef.current;
+              setAlertDraft({
+                x: Math.max(12 + toolbarGutterRef.current, Math.min((rect.width || 420) - 272, (rect.width || 420) / 2 - 130)),
+                y: Math.max(48, Math.min((rect.height || 320) - 185, (rect.height || 320) / 2 - 80)),
+                priceStr: price.toFixed(ps),
+                conditionType: price >= refPx ? 'price_above' : 'price_below',
+                channels: ['in_app', 'telegram'],
+                saving: false,
+              });
+              void triggerHaptic('light');
+            },
+          });
+        }
+      }
+
+      return actions;
+    });
+
+    // Observe Vela's --vela-toolbar-gutter CSS variable so left-anchored Sentinel HUD overlays & pointer x coordinates stay pixel-aligned
+    const readToolbarGutter = () => {
+      const raw = container.style.getPropertyValue('--vela-toolbar-gutter');
+      const parsed = Number.parseFloat(raw);
+      const px = Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0;
+      if (px !== toolbarGutterRef.current) {
+        toolbarGutterRef.current = px;
+        setToolbarGutterPx(px);
+      }
+    };
+    readToolbarGutter();
+    const gutterObserver = new MutationObserver(readToolbarGutter);
+    gutterObserver.observe(container, { attributes: true, attributeFilter: ['style'] });
+
+    // Subscribe to Vela native drawing lifecycle events for per-symbol persistence + App UI sync
+    const persistCurrentDrawings = () => {
+      if (suppressDrawingPersistRef.current) {
+        emitDrawingUiState();
+        return;
+      }
+      try {
+        const doc = chart.drawings.toJSON();
+        // Preserve original visibility of magic-hidden drawings when saving
+        if (magicHiddenRef.current && magicHiddenDrawingIdsRef.current.size > 0 && Array.isArray(doc.drawings)) {
+          const hiddenIds = magicHiddenDrawingIdsRef.current;
+          saveVelaDrawingsDoc(symbolRef.current, {
+            ...doc,
+            drawings: doc.drawings.map((d) =>
+              hiddenIds.has(d.id) ? { ...d, visible: true } : d
+            ),
+          });
+        } else {
+          saveVelaDrawingsDoc(symbolRef.current, doc);
+        }
+      } catch {
+        // Ignore
+      }
+      emitDrawingUiState();
+    };
+
+    const drawingUnsubs: Array<() => void> = [
+      chart.on('drawing:created', () => {
+        setDrawingsVersion((v) => v + 1);
+        persistCurrentDrawings();
+        syncSelectedPositionAxisTags(bridgeRef.current?.viewport ?? null);
+      }),
+      chart.on('drawing:edited', () => {
+        persistCurrentDrawings();
+        syncSelectedPositionAxisTags(bridgeRef.current?.viewport ?? null);
+      }),
+      chart.on('drawing:removed', () => {
+        setDrawingsVersion((v) => v + 1);
+        setPositionLongPressMenu((cur) => {
+          if (!cur) return null;
+          return chart.drawings.all().some((d) => d.id === cur.drawingId) ? cur : null;
+        });
+        persistCurrentDrawings();
+        syncSelectedPositionAxisTags(bridgeRef.current?.viewport ?? null);
+      }),
+      chart.on('drawing:history', () => {
+        setDrawingsVersion((v) => v + 1);
+        persistCurrentDrawings();
+        syncSelectedPositionAxisTags(bridgeRef.current?.viewport ?? null);
+      }),
+      chart.on('drawing:replaced', () => {
+        selectedVelaIdsRef.current = [];
+        setPositionLongPressMenu(null);
+        setDrawingsVersion((v) => v + 1);
+        emitDrawingUiState();
+        syncSelectedPositionAxisTags(bridgeRef.current?.viewport ?? null);
+      }),
+      chart.on('drawing:selected', (ev) => {
+        selectedVelaIdsRef.current = ev.ids ?? [];
+        emitDrawingUiState();
+        syncSelectedPositionAxisTags(bridgeRef.current?.viewport ?? null);
+      }),
+      chart.on('drawing:tool', () => {
+        emitDrawingUiState();
+      }),
+      chart.on('drawing:mode', () => {
+        emitDrawingUiState();
+      }),
+      chart.on('drawing:snap', (ev) => {
+        saveVelaSnapMode(ev.mode);
+        emitDrawingUiState();
+      }),
+      chart.on('drawing:stay', (ev) => {
+        saveVelaStayMode(ev.on);
+        emitDrawingUiState();
+      }),
+      chart.on('drawing:favorites', () => {
+        saveVelaFavorites(chart.drawings.favorites());
+        emitDrawingUiState();
+      }),
+      chart.on('drawing:defaults', () => {
+        saveVelaToolDefaults(chart.drawings.toolDefaults());
+      }),
+      chart.on('drawing:templates', () => {
+        saveVelaToolTemplates(chart.drawings.toolTemplates());
+      }),
+    ];
+
+    chartRef.current = chart;
+
+    // Mount persistent primary overlay native indicator (renders SMC, Volume Profile, Heatmap, Sessions, Volume, Guide Lines)
+    handlesRef.current = {
+      overlay: chart.addNativeIndicator('sentinel.overlay', {
+        inputs: { bridgeId, version: 0 },
+      }),
+    };
+
+    const scheduleViewportTick = () => {
+      if (viewportTickRafRef.current !== null) return;
+      viewportTickRafRef.current = requestAnimationFrame(() => {
+        viewportTickRafRef.current = null;
+        setViewportTick((t) => t + 1);
+      });
+    };
+    scheduleViewportTickRef.current = scheduleViewportTick;
+
+    // Sync autoScale badge state after Vela price-scale drag, wheel, or double-click reset
+    const syncAutoScaleState = () => {
+      if (temporarilyAutoScalingRef.current) return;
+      try {
+        const isAuto = Boolean(chart.renderer.get('autoScale'));
+        autoScalePrefRef.current = isAuto;
+        setAutoScale((prev) => (prev === isAuto ? prev : isAuto));
+        if (activeTradePreviewRef.current || symbolPriceAlertsRef.current.length > 0) {
+          scheduleViewportTick();
+        }
+      } catch {
+        // Safe guard if chart disposed
+      }
+    };
+
+    container.addEventListener('pointerup', syncAutoScaleState, { passive: true });
+    container.addEventListener('dblclick', syncAutoScaleState, { passive: true });
+    container.addEventListener('wheel', syncAutoScaleState, { passive: true });
+
+    // Lightweight Vela-style plot-scoped pointer tracking for desktop (+) alert button, alert hover proximity, and future-whitespace crosshair pill.
+    // Attached to paneRoot (parent of both container and desktopPlusBtnRef) so hovering onto the (+) button bubbles cleanly without firing pointerleave flicker.
+    const pointerHost = paneRootRef.current ?? container;
+
+    const onContainerPointerMove = (e: PointerEvent) => {
+      const vp = bridge.viewport;
+      if (!vp) return;
+      const rect = container.getBoundingClientRect();
+      const gutter = toolbarGutterRef.current;
+      const x = e.clientX - rect.left - gutter;
+      const y = e.clientY - rect.top;
+      const rightW = vp.rightScaleWidth;
+      const pane0H = vp.height;
+      const futureEl = futureTimeElRef.current;
+      const plusBtnEl = desktopPlusBtnRef.current;
+
+      const targetNode = e.target as Node | null;
+      const pointerOverPlusBtn = Boolean(
+        plusBtnEl && targetNode && (targetNode === plusBtnEl || plusBtnEl.contains(targetNode))
+      );
+      if (pointerOverPlusBtn) {
+        isHoveringPlusBtnRef.current = true;
+      }
+
+      if (x < 0 || y < 0 || x > vp.width) {
+        if (futureEl) futureEl.style.display = 'none';
+        isNearPlusBtnRef.current = false;
+        if (plusBtnEl && !isHoveringPlusBtnRef.current && !pointerOverPlusBtn && !plusMenuOpenRef.current) {
+          plusBtnEl.style.display = 'none';
+          crosshairHoverRef.current = null;
+        }
+        if (!isHoveringAlertPillRef.current) {
+          setHoveredAlertId((prev) => (prev === null ? prev : null));
+        }
+        return;
+      }
+
+      const hoveredPrice = vp.coords.yToPrice(y + vp.bounds.top, vp.scale, vp.bounds);
+      const hasValidPrice = Number.isFinite(hoveredPrice) && y <= pane0H;
+
+      // Desktop proximity hover detection for Price Alert lines
+      if (hasValidPrice && symbolPriceAlertsRef.current.length > 0 && !isHoveringAlertPillRef.current) {
+        let nearAlertId: string | null = null;
+        let minDy = 12;
+        for (const rule of symbolPriceAlertsRef.current) {
+          const ay = vp.coords.priceToY(rule.thresholdValue, vp.scale, vp.bounds) - vp.bounds.top;
+          if (Number.isFinite(ay)) {
+            const dy = Math.abs(y - ay);
+            if (dy <= minDy) {
+              minDy = dy;
+              nearAlertId = rule.id;
+            }
+          }
+        }
+        setHoveredAlertId((prev) => (prev === nearAlertId ? prev : nearAlertId));
+      }
+
+      const isIdleForPlus =
+        !priceAlertToolActiveRef.current &&
+        activeVelaToolRef.current === null &&
+        activeVelaModeRef.current === null;
+
+      // Vela-style proximity lock: once the pointer moves onto or right beside the (+) button,
+      // freeze its vertical position & price so it never dodges the cursor or flickers.
+      const prevHover = crosshairHoverRef.current;
+      const inPlusProximity =
+        pointerOverPlusBtn ||
+        isHoveringPlusBtnRef.current ||
+        plusMenuOpenRef.current ||
+        (prevHover !== null &&
+          plusBtnEl !== null &&
+          plusBtnEl.style.display !== 'none' &&
+          x >= vp.width - 30 &&
+          Math.abs(y - prevHover.y) <= 14);
+      isNearPlusBtnRef.current = inPlusProximity;
+
+      if (plusBtnEl && isIdleForPlus && hasValidPrice && y > 14 && y < pane0H - 14) {
+        if (!inPlusProximity) {
+          crosshairHoverRef.current = {
+            price: hoveredPrice,
+            y,
+            rightScaleWidth: rightW,
+          };
+          plusBtnEl.style.display = 'flex';
+          plusBtnEl.style.top = `${Math.round(y - 10)}px`;
+          plusBtnEl.style.right = `${Math.round(rightW + 2)}px`;
+        } else if (plusBtnEl.style.display === 'none') {
+          plusBtnEl.style.display = 'flex';
+        }
+      } else if (plusBtnEl && !inPlusProximity) {
+        plusBtnEl.style.display = 'none';
+        crosshairHoverRef.current = null;
+      }
+
+      // Project future crosshair timestamp when hovering right of the latest candle
+      const arr = klinesRef.current;
+      if (arr.length > 0) {
+        const logical = vp.coords.xToLogical(x);
+        const lastIdx = arr.length - 1;
+        if (Number.isFinite(logical) && logical > lastIdx + 0.5) {
+          const lastCandle = arr[lastIdx];
+          const futureSec = projectFutureCrosshairTime(
+            lastCandle.time,
+            lastIdx,
+            logical,
+            intervalRef.current
+          );
+          if (futureEl && futureSec !== null) {
+            const cfg = chartSettingsRef.current;
+            futureEl.textContent = formatChartTimestampInTimezone(
+              futureSec,
+              cfg.symbol.timezone,
+              {
+                timeHoursFormat: cfg.scales.timeHoursFormat,
+                dayOfWeek: true,
+              }
+            );
+            const maxLeft = Math.max(gutter + 8, container.clientWidth - rightW - 150);
+            const pillLeft = Math.max(gutter + 6, Math.min(maxLeft, gutter + x - 68));
+            futureEl.style.display = 'block';
+            futureEl.style.left = `${Math.round(pillLeft)}px`;
+          } else if (futureEl) {
+            futureEl.style.display = 'none';
+          }
+        } else if (futureEl) {
+          futureEl.style.display = 'none';
+        }
+      } else if (futureEl) {
+        futureEl.style.display = 'none';
+      }
+    };
+
+    const onContainerPointerLeave = () => {
+      const futureEl = futureTimeElRef.current;
+      const plusBtnEl = desktopPlusBtnRef.current;
+      isHoveringPlusBtnRef.current = false;
+      isNearPlusBtnRef.current = false;
+      if (futureEl) futureEl.style.display = 'none';
+      if (plusBtnEl && !plusMenuOpenRef.current) {
+        plusBtnEl.style.display = 'none';
+        crosshairHoverRef.current = null;
+      }
+      if (!isHoveringAlertPillRef.current) {
+        setHoveredAlertId((prev) => (prev === null ? prev : null));
+      }
+    };
+
+    pointerHost.addEventListener('pointermove', onContainerPointerMove, { passive: true });
+    pointerHost.addEventListener('pointerleave', onContainerPointerLeave, { passive: true });
+
+    const resizeObserver = new ResizeObserver(() => {
+      if (!containerRef.current || !chartRef.current) return;
+      const { width, height } = containerRef.current.getBoundingClientRect();
+      if (width > 0 && height > 0) {
+        chartRef.current.resize();
+        readToolbarGutter();
+        scheduleViewportTick();
+      }
+    });
+    resizeObserver.observe(container);
+
+    const unsubViewport = chart.on('viewport:changed', () => {
+      if (activeTradePreviewRef.current || symbolPriceAlertsRef.current.length > 0) {
+        scheduleViewportTick();
+      }
+      const total = klinesRef.current.length;
+      const vp = bridge.viewport;
+      const vis = vp ? vp.coords.visibleLogicalRange() : null;
+      const viewingPast = total > 5 && vis !== null && vis.to < total - 2;
+      setIsViewingPast((prev) => (prev === viewingPast ? prev : viewingPast));
+
+      if (
+        !replayActiveRef.current &&
+        !marketSwitchingRef.current &&
+        vis &&
+        vis.from < 12 &&
+        hasMoreRef.current &&
+        !loadingMoreRef.current
+      ) {
+        void loadEarlierRef.current();
+      }
+    });
+
+    const unsubCrosshair = chart.renderer.onCrosshairMove((ev) => {
+      if (isExternalCrosshairRef.current) return;
+
+      if (ev.time === null) {
+        setHoverInfo((prev) => (prev === null ? prev : null));
+        if (isMultiPaneRef.current && syncCrosshairEnabledRef.current) {
+          const prevB = lastBroadcastCrosshairRef.current;
+          if (!prevB || prevB.time !== null || prevB.price !== null) {
+            lastBroadcastCrosshairRef.current = { time: null, price: null };
+            onCrosshairBroadcastRef.current({ sourcePaneId: paneId, time: null, price: null });
+          }
+        }
+        return;
+      }
+
+      const sec = Math.round(ev.time / 1000);
+      const arr = klinesRef.current;
+      const found = arr.find((c) => c.time === sec) ?? null;
+      const vp = bridge.viewport;
+      const cx = vp ? vp.coords.timeToX(ev.time) : 0;
+      const cy =
+        vp && ev.price !== null && ev.paneKind !== 'study'
+          ? vp.coords.priceToY(ev.price, vp.scale, vp.bounds) - vp.bounds.top
+          : 0;
+
+      if (found) {
+        setHoverInfo((prev) =>
+          prev && prev.candle.time === found.time && prev.candle.close === found.close
+            ? prev
+            : {
+                candle: found,
+                x: Number.isFinite(cx) ? cx : 0,
+                y: Number.isFinite(cy) ? cy : 0,
+              }
+        );
+      } else {
+        setHoverInfo((prev) => (prev === null ? prev : null));
+      }
+
+      if (isMultiPaneRef.current && syncCrosshairEnabledRef.current) {
+        const nextTime = Number.isFinite(sec) ? sec : null;
+        const nextPrice =
+          ev.paneKind !== 'study' && ev.price !== null && Number.isFinite(ev.price)
+            ? ev.price
+            : null;
+        const prevB = lastBroadcastCrosshairRef.current;
+        if (!prevB || prevB.time !== nextTime || prevB.price !== nextPrice) {
+          lastBroadcastCrosshairRef.current = { time: nextTime, price: nextPrice };
+          onCrosshairBroadcastRef.current({
+            sourcePaneId: paneId,
+            time: nextTime,
+            price: nextPrice,
+          });
+        }
+      }
+    });
+
+    emitDrawingUiState();
+
+    return () => {
+      if (overlayRafRef.current !== null) {
+        cancelAnimationFrame(overlayRafRef.current);
+        overlayRafRef.current = null;
+      }
+      if (viewportTickRafRef.current !== null) {
+        cancelAnimationFrame(viewportTickRafRef.current);
+        viewportTickRafRef.current = null;
+      }
+      if (longPressTimerRef.current) {
+        clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+      window.removeEventListener('resize', syncLayoutMode);
+      gutterObserver.disconnect();
+      container.removeEventListener('pointerup', syncAutoScaleState);
+      container.removeEventListener('dblclick', syncAutoScaleState);
+      container.removeEventListener('wheel', syncAutoScaleState);
+      pointerHost.removeEventListener('pointermove', onContainerPointerMove);
+      pointerHost.removeEventListener('pointerleave', onContainerPointerLeave);
+      scheduleViewportTickRef.current = () => {};
+      resizeObserver.disconnect();
+      unsubViewport();
+      unsubCrosshair();
+      for (const unsub of drawingUnsubs) unsub();
+      uninstallCrosshairSmoothing();
+      chart.destroy();
+      feed.destroy();
+      unregisterVelaBridge(bridgeId);
+      chartRef.current = null;
+      feedRef.current = null;
+      bridgeRef.current = null;
+      handlesRef.current = {};
+    };
+  }, [
+    paneId,
+    renderOverlayFrame,
+    syncDomOverlaysAfterRender,
+    syncRsiOverlayAfterRender,
+    syncSelectedPositionAxisTags,
+    emitDrawingUiState,
+  ]);
+
+  // Show Vela's docked left drawing toolbar ONLY on the active, non-fullscreen pane
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    try {
+      chart.drawings.showToolbar(isActive && !chartFullscreen);
+    } catch {
+      // Safe guard
+    }
+  }, [isActive, chartFullscreen]);
+
+  // 1B. Live-apply TradingView-style Chart Settings & Chart Style (Canvas, Scales, Timezone, Crosshair, Candle Cosmetics) without remounting
+  useEffect(() => {
+    const chart = chartRef.current;
+    const container = containerRef.current;
+    if (!chart || !container) return;
+
+    const { canvas, scales, symbol: symOpt } = chartSettings;
+    const useUnifiedCountdownBadge = scales.showCountdown && !replayActive;
+
+    if (canvas.bgType === 'gradient') {
+      container.style.background = `linear-gradient(180deg, ${canvas.bgColor} 0%, ${canvas.bgColorBottom} 100%)`;
+    } else {
+      container.style.background = canvas.bgColor;
+    }
+
+    const velaPriceStyle =
+      chartType === 'heikin_ashi'
+        ? 'heikinashi'
+        : chartType === 'bars'
+          ? 'bars'
+          : chartType === 'line'
+            ? 'line'
+            : chartType === 'area'
+              ? 'area'
+              : 'candles';
+
+    const isVolCandles = chartType === 'volume_candles';
+    const isHollow = chartType === 'hollow';
+    const upBody = isHollow ? canvas.bgColor : symOpt.bodyUpColor;
+
+    chart.renderer.applyConfig({
+      layout: {
+        background: canvas.bgType === 'gradient' ? 'transparent' : canvas.bgColor,
+        textColor: canvas.scaleTextColor,
+        fontSize: canvas.scaleFontSize,
+        fontFamily: "'Chakra Petch', 'JetBrains Mono', monospace",
+      },
+      grid: {
+        vertLines: {
+          visible: canvas.showVertGrid,
+          color: canvas.vertGridColor,
+        },
+        horzLines: {
+          visible: canvas.showHorzGrid,
+          color: canvas.horzGridColor,
+        },
+      },
+      crosshair: {
+        color: canvas.crosshairColor,
+        width: 1,
+        style:
+          canvas.crosshairStyle === 'solid'
+            ? 'solid'
+            : canvas.crosshairStyle === 'dotted'
+              ? 'dotted'
+              : 'dashed',
+        opacity: 0.75,
+        labelBackground: '#161e2e',
+      },
+      priceScale: {
+        borderColor: canvas.scaleLineColor,
+        currentPriceLine: scales.showSymbolLastLine,
+        priceLabel: !useUnifiedCountdownBadge,
+        countdown: false,
+        indicatorNameLabels: false,
+        indicatorValueLabels: false,
+      },
+      margins: {
+        top: Math.max(2, Math.min(40, Math.round(canvas.marginTopPct))),
+        bottom: Math.max(4, Math.min(40, Math.round(canvas.marginBottomPct))),
+        right: Math.max(2, Math.min(40, Math.round(canvas.rightOffsetBars))),
+      },
+      panes: {
+        separatorColor: canvas.paneSeparatorColor,
+      },
+      timeScale: {
+        timezone: symOpt.timezone || 'UTC',
+      },
+      candles: {
+        upColor: upBody,
+        downColor: symOpt.bodyDownColor,
+        bodyVisible: isVolCandles ? false : symOpt.showBody,
+        borderVisible: isVolCandles ? false : isHollow ? true : symOpt.showBorders,
+        borderUpColor: symOpt.borderUpColor,
+        borderDownColor: symOpt.borderDownColor,
+        wickVisible: isVolCandles ? false : symOpt.showWick,
+        wickUpColor: symOpt.wickUpColor,
+        wickDownColor: symOpt.wickDownColor,
+      },
+      bars: {
+        upColor: symOpt.bodyUpColor,
+        downColor: symOpt.bodyDownColor,
+      },
+      line: {
+        color: symOpt.bodyUpColor,
+        width: 2,
+      },
+      area: {
+        lineColor: symOpt.bodyUpColor,
+        width: 2,
+        topColor: 'rgba(16, 185, 129, 0.25)',
+        bottomColor: 'rgba(16, 185, 129, 0.02)',
+      },
+      series: {
+        style: velaPriceStyle,
+      },
+    });
+
+    chart.renderer.set('priceStyle', velaPriceStyle);
+    scheduleOverlayDraw();
+  }, [chartSettings, chartType, candleStyle.upColor, candleStyle.downColor, replayActive, scheduleOverlayDraw]);
+
+  // 1C. Handle Go to Specific Date / Custom Range navigation (auto-fetches Bybit historical klines if needed)
+  useEffect(() => {
+    if (!goToDateRequest || !isActive) return;
+    const chart = chartRef.current;
+    if (!chart) return;
+    let cancelled = false;
+
+    const navigate = async () => {
+      const barSec = intervalToSeconds(intervalRef.current);
+      const reqFrom = goToDateRequest.fromTimeSec ?? goToDateRequest.targetTimeSec;
+      const reqTo = goToDateRequest.toTimeSec ?? goToDateRequest.targetTimeSec;
+      const targetStart =
+        goToDateRequest.mode === 'range'
+          ? Math.min(reqFrom, reqTo)
+          : goToDateRequest.targetTimeSec - barSec * 45;
+      const targetEnd =
+        goToDateRequest.mode === 'range'
+          ? Math.max(reqFrom, reqTo)
+          : goToDateRequest.targetTimeSec + barSec * 45;
+
+      const currentArr = klinesRef.current;
+      const earliestLoaded = currentArr.length > 0 ? currentArr[0].time : Infinity;
+
+      if (targetStart < earliestLoaded) {
+        setJumpingDate(true);
+        try {
+          const reqSym = symbolRef.current;
+          const reqTf = intervalRef.current;
+          const fetchEndMs = (targetEnd + barSec * 40) * 1000;
+          const res = await fetchKlines({
+            symbol: reqSym,
+            interval: reqTf,
+            limit: 300,
+            end: fetchEndMs,
+          });
+          if (cancelled) return;
+          if (res.klines.length > 0) {
+            setKlineState((prev) => {
+              if (prev.symbol !== reqSym || prev.interval !== reqTf) return prev;
+              const merged = new Map<number, BybitKline>();
+              for (const k of res.klines) merged.set(k.time, k);
+              for (const k of prev.items) merged.set(k.time, k);
+              return {
+                symbol: reqSym,
+                interval: reqTf,
+                items: Array.from(merged.values()).sort((a, b) => a.time - b.time),
+              };
+            });
+          }
+        } catch {
+          // Keep existing candles if Bybit historical fetch fails
+        } finally {
+          if (!cancelled) setJumpingDate(false);
+        }
+      }
+
+      if (cancelled) return;
+      setTimeout(() => {
+        try {
+          chart.setVisibleRange({
+            from: targetStart * 1000,
+            to: targetEnd * 1000,
+          });
+          scheduleOverlayDraw();
+        } catch {
+          // Safe guard if requested date is out of contract listing history
+        }
+      }, 90);
+    };
+
+    void navigate();
+    return () => {
+      cancelled = true;
+    };
+  }, [goToDateRequest, isActive, scheduleOverlayDraw]);
+
+  const onCrosshairBroadcastRef = useRef(onCrosshairBroadcast);
+  onCrosshairBroadcastRef.current = onCrosshairBroadcast;
+
+  // Apply synced crosshair from sibling panes in multi-chart mode
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !syncCrosshairEnabled || !syncedCrosshair) return;
+    if (syncedCrosshair.sourcePaneId === paneId) return;
+
+    isExternalCrosshairRef.current = true;
+    try {
+      if (syncedCrosshair.time === null) {
+        chart.renderer.setExternalCrosshair(null, null);
+      } else {
+        const candle = klinesRef.current.find((c) => c.time === syncedCrosshair.time);
+        const price = candle ? candle.close : syncedCrosshair.price;
+        chart.renderer.setExternalCrosshair(
+          syncedCrosshair.time * 1000,
+          price !== null && Number.isFinite(price) ? price : null
+        );
+      }
+    } catch {
+      // Safe guard if timestamp not in this pane's range
+    } finally {
+      isExternalCrosshairRef.current = false;
+    }
+  }, [syncedCrosshair, syncCrosshairEnabled, paneId]);
+
+  // 2. Fetch initial Bybit V5 historical klines when symbol or timeframe changes (with instant offline cache hydration)
+  useEffect(() => {
+    let cancelled = false;
+    marketSwitchingRef.current = true;
+    temporarilyAutoScalingRef.current = true;
+    const cached = readCachedKlines(symbol, interval);
+    if (cached && cached.length > 0) {
+      setKlineState({ symbol, interval, items: cached });
+      setLoading(false);
+    } else {
+      setKlineState({ symbol, interval, items: EMPTY_KLINES });
+      setLoading(true);
+    }
+    setError(null);
+    setIsViewingPast(false);
+    // Temporarily enable autoScale while the new symbol/timeframe frames its full present swing; Effect 5B locks it back OFF after setMarket resolves
+    chartRef.current?.renderer.set('autoScale', true);
+    nextEndMsRef.current = null;
+    hasMoreRef.current = false;
+    lastSyncedMetaRef.current = {
+      symbol: '',
+      interval,
+      count: 0,
+      firstTime: 0,
+      lastTime: 0,
+    };
+
+    fetchKlines({ symbol, interval, limit: 250 })
+      .then((res) => {
+        if (cancelled) return;
+        setKlineState({ symbol, interval, items: res.klines });
+        writeCachedKlines(symbol, interval, res.klines);
+        nextEndMsRef.current = res.nextEndMs;
+        hasMoreRef.current = res.hasMore;
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (!cached || cached.length === 0) {
+          setError(err instanceof Error ? err.message : 'Failed to load Bybit perpetual klines');
+        }
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [symbol, interval]);
+
+  // Infinite scroll-back pagination loader
+  const loadEarlierHistory = useCallback(async () => {
+    const endMs = nextEndMsRef.current;
+    if (!endMs || loadingMoreRef.current || !hasMoreRef.current) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+
+    const reqSym = symbolRef.current;
+    const reqTf = intervalRef.current;
+
+    try {
+      const res = await fetchKlines({ symbol: reqSym, interval: reqTf, limit: 200, end: endMs });
+      if (symbolRef.current !== reqSym || intervalRef.current !== reqTf) return;
+
+      nextEndMsRef.current = res.nextEndMs;
+      hasMoreRef.current = res.hasMore;
+      setKlineState((prev) => {
+        if (prev.symbol !== reqSym || prev.interval !== reqTf) return prev;
+        const merged = new Map<number, BybitKline>();
+        for (const k of res.klines) merged.set(k.time, k);
+        for (const k of prev.items) merged.set(k.time, k);
+        return {
+          symbol: reqSym,
+          interval: reqTf,
+          items: Array.from(merged.values()).sort((a, b) => a.time - b.time),
+        };
+      });
+    } catch {
+      // Keep current candles intact on transient scroll-back error
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }, []);
+
+  const loadEarlierRef = useRef(loadEarlierHistory);
+  loadEarlierRef.current = loadEarlierHistory;
+
+  // 3. Subscribe to real-time Bybit V5 kline WebSocket updates (paused while Replay is active)
+  useEffect(() => {
+    if (!wsClient) return;
+    const topic = `kline.${interval}.${symbol}`;
+    wsClient.subscribe([topic]);
+
+    const unsub = wsClient.onMessage((msg) => {
+      if (replayActiveRef.current) return;
+      if (msg.type !== 'kline') return;
+      if (msg.symbol !== symbolRef.current || msg.interval !== intervalRef.current) return;
+
+      const reqSym = symbolRef.current;
+      const reqTf = intervalRef.current;
+      setKlineState((prev) => {
+        if (prev.symbol !== reqSym || prev.interval !== reqTf) return prev;
+        const items = prev.items;
+        if (items.length === 0) return { symbol: reqSym, interval: reqTf, items: [msg.data] };
+        const last = items[items.length - 1];
+        if (last.time === msg.data.time) {
+          const copy = items.slice(0, -1);
+          copy.push(msg.data);
+          return { symbol: reqSym, interval: reqTf, items: copy };
+        }
+        if (msg.data.time > last.time) {
+          return { symbol: reqSym, interval: reqTf, items: [...items, msg.data] };
+        }
+        return prev;
+      });
+    });
+
+    return () => {
+      unsub();
+      wsClient.unsubscribe([topic]);
+    };
+  }, [wsClient, symbol, interval]);
+
+  // 4. Fetch real Bybit D/W/M period levels + MTF SMC trend biases when SMC is enabled
+  useEffect(() => {
+    if (!indicators.smc.enabled) return;
+    let cancelled = false;
+
+    Promise.all([
+      fetchKlines({ symbol, interval: 'D', limit: 40 }).catch(() => null),
+      fetchKlines({ symbol, interval: 'W', limit: 5 }).catch(() => null),
+      fetchKlines({ symbol, interval: 'M', limit: 5 }).catch(() => null),
+      fetchKlines({ symbol, interval: '15', limit: 60 }).catch(() => null),
+      fetchKlines({ symbol, interval: '60', limit: 60 }).catch(() => null),
+      fetchKlines({ symbol, interval: '240', limit: 60 }).catch(() => null),
+    ]).then(([dRes, wRes, mRes, m15Res, h1Res, h4Res]) => {
+      if (cancelled) return;
+      setPeriodLevels(
+        extractPeriodLevels({
+          daily: dRes?.klines,
+          weekly: wRes?.klines,
+          monthly: mRes?.klines,
+        })
+      );
+
+      setMtfBias({
+        '15': m15Res ? computeSmcAnalysis(m15Res.klines).bias : 'Neutral',
+        '60': h1Res ? computeSmcAnalysis(h1Res.klines).bias : 'Neutral',
+        '240': h4Res ? computeSmcAnalysis(h4Res.klines).bias : 'Neutral',
+        D: dRes ? computeSmcAnalysis(dRes.klines).bias : 'Neutral',
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [symbol, indicators.smc.enabled]);
+
+  // Stable key for enabled custom scripts so native indicator syncs cleanly when scripts change
+  const enabledScriptsKey = useMemo(
+    () =>
+      customScripts
+        .filter((s) => s.enabled)
+        .map((s) => `${s.id}:${s.updatedAt}`)
+        .join('|'),
+    [customScripts]
+  );
+
+  // 5A. STRUCTURAL Native Indicator Mount/Unmount Effect — mounts/removes Vela native indicators cleanly without ever destroying primary candles
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const bridgeId = bridgeIdRef.current;
+    const h = handlesRef.current;
+
+    const syncHandle = (
+      key: Exclude<keyof VelaIndicatorHandles, 'overlay'>,
+      enabled: boolean,
+      nativeType: string,
+      extraInputs?: Record<string, string | number | boolean>
+    ) => {
+      const existing = h[key];
+      if (enabled && !existing) {
+        h[key] = chart.addNativeIndicator(nativeType, {
+          inputs: { bridgeId, version: indicatorVersionRef.current, ...extraInputs },
+        });
+      } else if (!enabled && existing) {
+        try {
+          existing.remove();
+        } catch {
+          // Ignore already removed handle
+        }
+        delete h[key];
+      }
+    };
+
+    const showInd = !magicHidden;
+    syncHandle('ema20', showInd && indicators.ema20, 'sentinel.ema', {
+      key: 'ema20',
+      color: '#38bdf8',
+      width: 1.5,
+    });
+    syncHandle('ema50', showInd && indicators.ema50, 'sentinel.ema', {
+      key: 'ema50',
+      color: '#f59e0b',
+      width: 1.5,
+    });
+    syncHandle('ema200', showInd && indicators.ema200, 'sentinel.ema', {
+      key: 'ema200',
+      color: '#a855f7',
+      width: 2,
+    });
+    syncHandle('sma50', showInd && indicators.sma50, 'sentinel.sma', {
+      color: '#cbd5e1',
+      width: 1.5,
+    });
+    syncHandle('vwap', showInd && indicators.vwap, 'sentinel.vwap', {
+      color: '#06b6d4',
+      width: 1.5,
+    });
+    syncHandle('bb', showInd && indicators.bb, 'sentinel.bb');
+    syncHandle('custom', showInd && enabledScriptsKey.length > 0, 'sentinel.custom');
+    syncHandle('rsi', showInd && indicators.rsi, 'sentinel.dual-rsi');
+    syncHandle('macd', showInd && indicators.macd, 'sentinel.macd');
+    syncHandle('atr', showInd && indicators.atr, 'sentinel.atr');
+
+    if (!showInd || !indicators.rsi) {
+      setRsiPaneTopPx(null);
+      if (rsi1AxisTagRef.current) rsi1AxisTagRef.current.style.display = 'none';
+      if (rsi2AxisTagRef.current) rsi2AxisTagRef.current.style.display = 'none';
+    }
+
+    // Balance price vs study pane height weights cleanly
+    try {
+      const panes = chart.panes.list();
+      for (const p of panes) {
+        if (p.kind === 'price') {
+          chart.panes.setHeightWeight(p.id, 3.6);
+        } else {
+          const isAtr = p.indicators.some((ind) => ind.id === h.atr?.id);
+          chart.panes.setHeightWeight(p.id, isAtr ? 0.85 : 1.0);
+        }
+      }
+    } catch {
+      // Safe guard
+    }
+
+    setSeriesVersion((v) => v + 1);
+    scheduleOverlayDraw();
+  }, [
+    magicHidden,
+    indicators.volume,
+    indicators.ema20,
+    indicators.ema50,
+    indicators.ema200,
+    indicators.sma50,
+    indicators.vwap,
+    indicators.bb,
+    indicators.rsi,
+    indicators.macd,
+    indicators.atr,
+    enabledScriptsKey,
+    scheduleOverlayDraw,
+  ]);
+
+  // 5B. INCREMENTAL Bybit V5 Data Sync Effect — streams live ticks via feed.pushBar(), restores per-symbol Vela drawings, and keeps autoScale OFF by default after initial price fit
+  useEffect(() => {
+    const chart = chartRef.current;
+    const feed = feedRef.current;
+    if (!chart || !feed) return;
+
+    const len = displayedKlines.length;
+    if (len === 0) {
+      feed.setSnapshot([], tickSize, symbol);
+      lastSyncedMetaRef.current = {
+        symbol,
+        interval,
+        count: 0,
+        firstTime: 0,
+        lastTime: 0,
+      };
+      return;
+    }
+
+    const firstTime = displayedKlines[0].time;
+    const lastCandle = displayedKlines[len - 1];
+    const prev = lastSyncedMetaRef.current;
+    const sameMarket = prev.symbol === symbol && prev.interval === interval;
+
+    const canIncrementalUpdate =
+      sameMarket &&
+      prev.count > 0 &&
+      prev.firstTime === firstTime &&
+      ((len === prev.count && lastCandle.time === prev.lastTime) ||
+        (len === prev.count + 1 && lastCandle.time > prev.lastTime));
+
+    if (canIncrementalUpdate) {
+      feed.setTickSize(tickSize);
+      feed.pushBar(lastCandle);
+    } else {
+      const isHistoricalPrepend =
+        sameMarket &&
+        prev.count > 0 &&
+        firstTime < prev.firstTime &&
+        lastCandle.time === prev.lastTime;
+      const isReplayStep = replayActiveRef.current && sameMarket && prev.count > 0;
+      const shouldPreserveViewport = isHistoricalPrepend || isReplayStep;
+
+      // Read UNCLAMPED visible time range (preserving right-side future whitespace!) instead of
+      // chart.getVisibleRange(), which Vela clamps to `lastBar` (erasing rightOffset to 0).
+      let prevRange: { from: number; to: number } | null = null;
+      if (shouldPreserveViewport) {
+        const vp = bridgeRef.current?.viewport;
+        const vr = vp ? vp.coords.visibleLogicalRange() : null;
+        if (vp && vr && Number.isFinite(vr.from) && Number.isFinite(vr.to) && vr.to > vr.from) {
+          const f = vp.coords.logicalToTime(vr.from);
+          const t = vp.coords.logicalToTime(vr.to);
+          if (Number.isFinite(f) && Number.isFinite(t) && t > f) {
+            prevRange = { from: f, to: t };
+          }
+        }
+        if (!prevRange) {
+          prevRange = chart.getVisibleRange();
+        }
+      }
+
+      const centeredSwingRange = !shouldPreserveViewport
+        ? computeCenteredPresentSwingRange(displayedKlines, intervalToSeconds(interval), {
+            swingLen: indicatorsRef.current.smc.swingLength,
+            internalLen: indicatorsRef.current.smc.internalLength,
+          })
+        : null;
+      const targetVisibleRange = prevRange ?? centeredSwingRange;
+
+      const targetSymbol = symbol;
+      const targetInterval = interval;
+      const frameGen = ++marketFrameGenRef.current;
+
+      if (!shouldPreserveViewport) {
+        marketSwitchingRef.current = true;
+        temporarilyAutoScalingRef.current = true;
+        try {
+          chart.renderer.set('autoScale', true);
+        } catch {
+          // Safe guard
+        }
+      }
+
+      feed.setSnapshot(displayedKlines, tickSize, symbol);
+      void chart
+        .setMarket({
+          symbol,
+          timeframe: toVelaTimeframe(interval),
+          force: true,
+          visibleRange: targetVisibleRange ?? undefined,
+        })
+        .then(() => {
+          if (
+            chartRef.current !== chart ||
+            symbolRef.current !== targetSymbol ||
+            intervalRef.current !== targetInterval ||
+            marketFrameGenRef.current !== frameGen
+          ) {
+            return;
+          }
+
+          // Re-apply target range explicitly after setMarket settles so present candle sits at 50% center (or exact preserved range)
+          if (targetVisibleRange) {
+            try {
+              chart.setVisibleRange(targetVisibleRange);
+            } catch {
+              // Safe guard
+            }
+          }
+
+          // Restore saved Vela drawings for this symbol once after symbol switch clears the previous symbol's drawings
+          if (restoredDrawingsSymbolRef.current !== targetSymbol) {
+            restoredDrawingsSymbolRef.current = targetSymbol;
+            magicHiddenDrawingIdsRef.current.clear();
+            const doc = loadVelaDrawingsDoc(targetSymbol);
+            if (doc) {
+              try {
+                chart.drawings.fromJSON(doc);
+                if (magicHiddenRef.current) {
+                  const visIds = chart.drawings
+                    .all()
+                    .filter((d) => d.visible !== false)
+                    .map((d) => d.id);
+                  if (visIds.length > 0) {
+                    magicHiddenDrawingIdsRef.current = new Set(visIds);
+                    suppressDrawingPersistRef.current = true;
+                    chart.drawings.updateMany(
+                      visIds.map((id) => ({ id, patch: { visible: false } }))
+                    );
+                    suppressDrawingPersistRef.current = false;
+                  }
+                }
+              } catch {
+                suppressDrawingPersistRef.current = false;
+              }
+            }
+            emitDrawingUiState();
+          }
+
+          // After first paint frame, re-verify centered range (handles initial layout when width settles) & lift market-switch guard;
+          // after second frame (once Vela auto-fits the full present swing's Y-axis), lock autoScale OFF if preference is OFF.
+          requestAnimationFrame(() => {
+            if (chartRef.current !== chart || marketFrameGenRef.current !== frameGen) return;
+            if (centeredSwingRange && !shouldPreserveViewport) {
+              try {
+                chart.setVisibleRange(centeredSwingRange);
+              } catch {
+                // Safe guard
+              }
+            }
+            marketSwitchingRef.current = false;
+
+            requestAnimationFrame(() => {
+              if (chartRef.current !== chart || marketFrameGenRef.current !== frameGen) return;
+              if (!autoScalePrefRef.current) {
+                try {
+                  chart.renderer.set('autoScale', false);
+                  setAutoScale(false);
+                } catch {
+                  // Safe guard
+                }
+              }
+              temporarilyAutoScalingRef.current = false;
+            });
+          });
+        });
+    }
+
+    lastSyncedMetaRef.current = {
+      symbol,
+      interval,
+      count: len,
+      firstTime,
+      lastTime: lastCandle.time,
+    };
+
+    // Push updated indicator series data to mounted Vela native indicators
+    indicatorVersionRef.current += 1;
+    const ver = indicatorVersionRef.current;
+    const bridgeId = bridgeIdRef.current;
+    const h = handlesRef.current;
+    const bump = (handle?: IndicatorHandle, extra?: Record<string, string | number | boolean>) => {
+      if (!handle) return;
+      handle.setInputs({ bridgeId, version: ver, ...extra });
+    };
+    bump(h.ema20, { key: 'ema20', color: '#38bdf8', width: 1.5 });
+    bump(h.ema50, { key: 'ema50', color: '#f59e0b', width: 1.5 });
+    bump(h.ema200, { key: 'ema200', color: '#a855f7', width: 2 });
+    bump(h.sma50, { color: '#cbd5e1', width: 1.5 });
+    bump(h.vwap, { color: '#06b6d4', width: 1.5 });
+    bump(h.bb);
+    bump(h.custom);
+    bump(h.rsi);
+    bump(h.macd);
+    bump(h.atr);
+
+    scheduleOverlayDraw();
+  }, [
+    displayedKlines,
+    symbol,
+    interval,
+    tickSize,
+    indicatorSeriesData,
+    customScripts,
+    rsiCfg,
+    seriesVersion,
+    scheduleOverlayDraw,
+    emitDrawingUiState,
+  ]);
+
+  // 5C. Sync Replay Paper Trade lines (Entry, SL, TP) onto Vela overlay without affecting autoscale
+  useEffect(() => {
+    const nextLines: VelaGuideLine[] = [];
+    for (const pos of replayPositions) {
+      if (pos.symbol !== symbol) continue;
+      nextLines.push({
+        price: pos.entryPrice,
+        color: pos.side === 'long' ? '#10b981' : '#f43f5e',
+        width: 2,
+        lineStyle: 'solid',
+        label: `${pos.side.toUpperCase()} $${pos.sizeUsdt}`,
+      });
+      if (pos.stopLoss !== null) {
+        nextLines.push({
+          price: pos.stopLoss,
+          color: '#f43f5e',
+          width: 1,
+          lineStyle: 'dashed',
+          label: 'SL',
+        });
+      }
+      if (pos.takeProfit !== null) {
+        nextLines.push({
+          price: pos.takeProfit,
+          color: '#10b981',
+          width: 1,
+          lineStyle: 'dashed',
+          label: 'TP',
+        });
+      }
+    }
+    replayGuideLinesRef.current = nextLines;
+    scheduleOverlayDraw();
+  }, [replayPositions, symbol, seriesVersion, scheduleOverlayDraw]);
+
+  // 5D. Sync active SMC / Price Alert horizontal lines onto Vela overlay
+  const symbolPriceAlerts = useMemo(
+    () =>
+      alerts.filter(
+        (a) =>
+          a.symbol === symbol &&
+          a.active &&
+          PRICE_ALERT_CONDITIONS.has(a.conditionType) &&
+          Number.isFinite(a.thresholdValue) &&
+          a.thresholdValue > 0
+      ),
+    [alerts, symbol]
+  );
+  symbolPriceAlertsRef.current = symbolPriceAlerts;
+  activeTradePreviewRef.current = activeTradePreview;
+
+  useEffect(() => {
+    const nextLines: VelaGuideLine[] = [];
+    if (chartSettings.alerts.showAlertLines) {
+      for (const rule of symbolPriceAlerts) {
+        nextLines.push({
+          id: rule.id,
+          price: rule.thresholdValue,
+          color: '#f59e0b',
+          width: 1,
+          lineStyle: 'dashed',
+        });
+      }
+    }
+    alertGuideLinesRef.current = nextLines;
+    scheduleOverlayDraw();
+  }, [symbolPriceAlerts, seriesVersion, chartSettings.alerts.showAlertLines, scheduleOverlayDraw]);
+
+  // 5E. Sync Trade Panel Live Order Preview Price Lines (Entry / TP / SL)
+  useEffect(() => {
+    if (!activeTradePreview) {
+      tradePreviewGuideLinesRef.current = [];
+      scheduleOverlayDraw();
+      return;
+    }
+
+    const nextLines: VelaGuideLine[] = [];
+    const qtyTag = activeTradePreview.qty > 0 ? `${activeTradePreview.qty}` : '';
+    if (activeTradePreview.entryPrice > 0) {
+      const sideColor = activeTradePreview.side === 'Buy' ? '#2962ff' : '#f43f5e';
+      nextLines.push({
+        price: activeTradePreview.entryPrice,
+        color: sideColor,
+        width: 2,
+        lineStyle: 'solid',
+        label: `${activeTradePreview.side.toUpperCase()} ${activeTradePreview.orderType.toUpperCase()}${qtyTag ? ` · ${qtyTag}` : ''}`,
+      });
+    }
+    if (activeTradePreview.takeProfit !== null && activeTradePreview.takeProfit > 0) {
+      const rrPart =
+        activeTradePreview.riskReward !== null
+          ? ` (1:${activeTradePreview.riskReward.toFixed(2)})`
+          : '';
+      const rewPart =
+        activeTradePreview.rewardUsd !== null && activeTradePreview.rewardUsd > 0
+          ? ` +$${activeTradePreview.rewardUsd.toFixed(1)}`
+          : '';
+      nextLines.push({
+        price: activeTradePreview.takeProfit,
+        color: '#10b981',
+        width: 2,
+        lineStyle: 'dashed',
+        label: `TP${rewPart}${rrPart}`,
+      });
+    }
+    if (activeTradePreview.stopLoss !== null && activeTradePreview.stopLoss > 0) {
+      const riskPart =
+        activeTradePreview.riskUsd !== null && activeTradePreview.riskUsd > 0
+          ? ` -$${activeTradePreview.riskUsd.toFixed(1)}`
+          : '';
+      nextLines.push({
+        price: activeTradePreview.stopLoss,
+        color: '#f59e0b',
+        width: 2,
+        lineStyle: 'dashed',
+        label: `SL${riskPart}`,
+      });
+    }
+    tradePreviewGuideLinesRef.current = nextLines;
+    scheduleOverlayDraw();
+  }, [activeTradePreview, seriesVersion, scheduleOverlayDraw]);
+
+  // 5F. Sync Optional Scale Reference Lines (Prev Day Close, High/Low, Bid/Ask)
+  useEffect(() => {
+    const nextLines: VelaGuideLine[] = [];
+    const { scales } = chartSettings;
+    if (scales.showHighLow && ticker && ticker.highPrice24h > 0 && ticker.lowPrice24h > 0) {
+      nextLines.push(
+        {
+          price: ticker.highPrice24h,
+          color: 'rgba(16, 185, 129, 0.5)',
+          width: 1,
+          lineStyle: 'dotted',
+          label: '24H H',
+        },
+        {
+          price: ticker.lowPrice24h,
+          color: 'rgba(244, 63, 94, 0.5)',
+          width: 1,
+          lineStyle: 'dotted',
+          label: '24H L',
+        }
+      );
+    }
+    if (scales.showBidAsk && ticker && ticker.bid1Price > 0 && ticker.ask1Price > 0) {
+      nextLines.push(
+        {
+          price: ticker.bid1Price,
+          color: 'rgba(56, 189, 248, 0.55)',
+          width: 1,
+          lineStyle: 'dotted',
+          label: 'BID',
+        },
+        {
+          price: ticker.ask1Price,
+          color: 'rgba(244, 63, 94, 0.55)',
+          width: 1,
+          lineStyle: 'dotted',
+          label: 'ASK',
+        }
+      );
+    }
+    if (scales.showPrevDayClose && ticker && ticker.lastPrice > 0) {
+      const denom = 1 + ticker.price24hPcnt;
+      const prevClose = denom > 0 ? ticker.lastPrice / denom : 0;
+      if (prevClose > 0 && Number.isFinite(prevClose)) {
+        nextLines.push({
+          price: prevClose,
+          color: 'rgba(148, 163, 184, 0.55)',
+          width: 1,
+          lineStyle: 'dashed',
+          label: 'PREV',
+        });
+      }
+    }
+    scaleGuideLinesRef.current = nextLines;
+    scheduleOverlayDraw();
+  }, [
+    chartSettings.scales.showHighLow,
+    chartSettings.scales.showBidAsk,
+    chartSettings.scales.showPrevDayClose,
+    ticker?.highPrice24h,
+    ticker?.lowPrice24h,
+    ticker?.bid1Price,
+    ticker?.ask1Price,
+    ticker?.lastPrice,
+    ticker?.price24hPcnt,
+    seriesVersion,
+    scheduleOverlayDraw,
+  ]);
+
+  // Repaint overlay whenever visual overlay inputs change
+  useEffect(() => {
+    scheduleOverlayDraw();
+  }, [
+    smcResult,
+    indicators.smc,
+    indicators.priceHeatmap,
+    indicators.volumeProfile,
+    indicators.volume,
+    showSessionBoxes,
+    mobileCrosshair,
+    chartType,
+    priceScale,
+    tickSize,
+    ticker?.lastPrice,
+    scheduleOverlayDraw,
+  ]);
+
+  // Helper: compute crosshair coordinate, price, and time (including future projected timestamps) for mobile long-press
+  const computeMobileCrosshairAt = useCallback((clientX: number, clientY: number) => {
+    const container = containerRef.current;
+    const vp = bridgeRef.current?.viewport;
+    if (!container || !vp) return null;
+    const rect = container.getBoundingClientRect();
+    const gutter = toolbarGutterRef.current;
+    const rightW = vp.rightScaleWidth || 68;
+    const pane0H = vp.height || rect.height;
+    const x = Math.max(2, Math.min(vp.width - 2, clientX - rect.left - gutter));
+    const y = Math.max(8, Math.min(pane0H - 8, clientY - rect.top));
+    const rawPrice = vp.coords.yToPrice(y + vp.bounds.top, vp.scale, vp.bounds);
+    if (!Number.isFinite(rawPrice)) return null;
+
+    const arr = klinesRef.current;
+    let timeSec: number | null = null;
+    if (arr.length > 0) {
+      const logical = vp.coords.xToLogical(x);
+      if (Number.isFinite(logical)) {
+        const lastIdx = arr.length - 1;
+        const stepSec = Math.max(60, intervalToSeconds(intervalRef.current));
+        if (logical >= lastIdx) {
+          timeSec =
+            projectFutureCrosshairTime(arr[lastIdx].time, lastIdx, logical, intervalRef.current) ??
+            arr[lastIdx].time + Math.round((logical - lastIdx) * stepSec);
+        } else if (logical <= 0) {
+          timeSec = arr[0].time + Math.round(logical * stepSec);
+        } else {
+          const idx = Math.max(0, Math.min(lastIdx, Math.round(logical)));
+          timeSec = arr[idx].time;
+        }
+      }
+    }
+    const cfg = chartSettingsRef.current;
+    const timeLabel =
+      timeSec !== null
+        ? formatChartTimestampInTimezone(timeSec, cfg.symbol.timezone, {
+            timeHoursFormat: cfg.scales.timeHoursFormat,
+            dayOfWeek: true,
+          })
+        : '';
+    return {
+      x,
+      y,
+      price: Number(rawPrice),
+      timeLabel,
+      rightScaleWidth: rightW,
+    };
+  }, []);
+
+  // Mobile Long-Press Handlers:
+  // 1) Long-pressing a Long/Short (`position`) drawing on mobile opens its replacement action menu.
+  // 2) Long-pressing empty chart space on mobile activates precision mobile crosshair.
+  const handleTouchStartChart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (
+      priceAlertToolActiveRef.current ||
+      activeVelaToolRef.current !== null ||
+      activeVelaModeRef.current !== null ||
+      e.touches.length !== 1
+    ) {
+      return;
+    }
+    const t = e.touches[0];
+
+    const container = containerRef.current;
+    const vp = bridgeRef.current?.viewport;
+    const chart = chartRef.current;
+    if (
+      typeof window !== 'undefined' &&
+      window.innerWidth < 1024 &&
+      container &&
+      vp &&
+      chart &&
+      !mobileCrosshair
+    ) {
+      const rect = container.getBoundingClientRect();
+      const localX = t.clientX - rect.left - toolbarGutterRef.current;
+      const localY = t.clientY - rect.top;
+      const hitPosition = findPositionDrawingAtPoint(
+        chart.drawings.all(),
+        {
+          timeToX: (timeMs) => vp.coords.timeToX(timeMs),
+          priceToY: (price) => vp.coords.priceToY(price, vp.scale, vp.bounds) - vp.bounds.top,
+        },
+        localX,
+        localY,
+        14
+      );
+      if (hitPosition) {
+        touchOriginRef.current = { x: t.clientX, y: t.clientY };
+        if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = setTimeout(() => {
+          longPressTimerRef.current = null;
+          void triggerHaptic('medium');
+          try {
+            chart.drawings.select(hitPosition.id);
+          } catch {
+            // Safe guard
+          }
+          awaitingLongPressReleaseRef.current = true;
+          setMobileCrosshair(null);
+          setPlusMenu(null);
+          setPositionLongPressMenu({
+            drawingId: hitPosition.id,
+            x: localX,
+            y: localY,
+          });
+        }, 400);
+        return;
+      }
+    }
+
+    if (selectedVelaIdsRef.current.length > 0) {
+      return;
+    }
+
+    if (mobileCrosshair) {
+      mobileCrosshairDraggingRef.current = true;
+      const next = computeMobileCrosshairAt(t.clientX, t.clientY);
+      if (next) setMobileCrosshair(next);
+      return;
+    }
+    touchOriginRef.current = { x: t.clientX, y: t.clientY };
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    const startX = t.clientX;
+    const startY = t.clientY;
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTimerRef.current = null;
+      const next = computeMobileCrosshairAt(startX, startY);
+      if (next) {
+        void triggerHaptic('medium');
+        mobileCrosshairDraggingRef.current = true;
+        setMobileCrosshair(next);
+      }
+    }, 380);
+  };
+
+  const handleTouchMoveChart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) {
+      if (longPressTimerRef.current) {
+        clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+      return;
+    }
+    const t = e.touches[0];
+    if (mobileCrosshairDraggingRef.current && mobileCrosshairRef.current) {
+      const next = computeMobileCrosshairAt(t.clientX, t.clientY);
+      if (next) setMobileCrosshair(next);
+      return;
+    }
+    if (longPressTimerRef.current && touchOriginRef.current) {
+      const dist = Math.hypot(
+        t.clientX - touchOriginRef.current.x,
+        t.clientY - touchOriginRef.current.y
+      );
+      if (dist > 10) {
+        clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    }
+  };
+
+  const handleTouchEndChart = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    if (awaitingLongPressReleaseRef.current) {
+      awaitingLongPressReleaseRef.current = false;
+      ignorePositionMenuClickUntilRef.current = Date.now() + 180;
+    }
+    mobileCrosshairDraggingRef.current = false;
+  };
+
+  // Interactive vertical drag handler for Trade Panel SL / TP / Entry chart handles
+  useEffect(() => {
+    if (!draggingTradeLevel || !onAdjustTradeLevel) return;
+
+    const handleMove = (e: PointerEvent) => {
+      const container = containerRef.current;
+      const vp = bridgeRef.current?.viewport;
+      if (!container || !vp) return;
+      const rect = container.getBoundingClientRect();
+      const y = Math.max(8, Math.min(rect.height - 28, e.clientY - rect.top));
+      const rawPrice = vp.coords.yToPrice(y + vp.bounds.top, vp.scale, vp.bounds);
+      if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
+      const snapped = Math.max(tickSize, Math.round(rawPrice / tickSize) * tickSize);
+      onAdjustTradeLevel(draggingTradeLevel, Number(snapped.toFixed(priceScale)));
+    };
+
+    const handleUp = () => {
+      setDraggingTradeLevel(null);
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+  }, [draggingTradeLevel, onAdjustTradeLevel, tickSize, priceScale]);
+
+  // Compute screen coordinates for interactive Price Alert `>` markers + hover/tap delete pills
+  const priceAlertOverlayMarkers = useMemo(() => {
+    void viewportTick;
+    if (!chartSettings.alerts.showAlertLines || symbolPriceAlerts.length === 0) return [];
+    const vp = bridgeRef.current?.viewport;
+    const container = containerRef.current;
+    if (!vp || !container) return [];
+    const h = vp.height || container.clientHeight;
+    const rightScaleWidth = vp.rightScaleWidth || 68;
+
+    return symbolPriceAlerts
+      .map((rule) => {
+        const y = vp.coords.priceToY(rule.thresholdValue, vp.scale, vp.bounds) - vp.bounds.top;
+        if (!Number.isFinite(y) || y < 10 || y > h - 10) {
+          return null;
+        }
+        return { rule, y, rightScaleWidth };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+  }, [
+    chartSettings.alerts.showAlertLines,
+    symbolPriceAlerts,
+    displayedKlines,
+    seriesVersion,
+    viewportTick,
+  ]);
+
+  // Compute screen coordinates for interactive SL / TP / Entry drag-handles on the chart
+  const tradePreviewDragHandles = useMemo(() => {
+    void viewportTick;
+    if (!activeTradePreview || !onAdjustTradeLevel) return [];
+    const vp = bridgeRef.current?.viewport;
+    const container = containerRef.current;
+    if (!vp || !container) return [];
+    const h = vp.height || container.clientHeight;
+    const rightScaleWidth = vp.rightScaleWidth || 68;
+    const priceToY = (p: number) => vp.coords.priceToY(p, vp.scale, vp.bounds) - vp.bounds.top;
+
+    const handles: Array<{
+      level: 'entry' | 'tp' | 'sl';
+      y: number;
+      price: number;
+      label: string;
+      rightScaleWidth: number;
+    }> = [];
+
+    if (activeTradePreview.takeProfit !== null && activeTradePreview.takeProfit > 0) {
+      const yTp = priceToY(activeTradePreview.takeProfit);
+      if (Number.isFinite(yTp) && yTp > 10 && yTp < h - 10) {
+        const rrPart =
+          activeTradePreview.riskReward !== null
+            ? ` 1:${activeTradePreview.riskReward.toFixed(2)}`
+            : '';
+        const rewPart =
+          activeTradePreview.rewardUsd !== null && activeTradePreview.rewardUsd > 0
+            ? ` +$${activeTradePreview.rewardUsd.toFixed(1)}`
+            : '';
+        handles.push({
+          level: 'tp',
+          y: yTp,
+          price: activeTradePreview.takeProfit,
+          label: `TP${rewPart}${rrPart}`,
+          rightScaleWidth,
+        });
+      }
+    }
+
+    if (activeTradePreview.stopLoss !== null && activeTradePreview.stopLoss > 0) {
+      const ySl = priceToY(activeTradePreview.stopLoss);
+      if (Number.isFinite(ySl) && ySl > 10 && ySl < h - 10) {
+        const riskPart =
+          activeTradePreview.riskUsd !== null && activeTradePreview.riskUsd > 0
+            ? ` -$${activeTradePreview.riskUsd.toFixed(1)}`
+            : '';
+        handles.push({
+          level: 'sl',
+          y: ySl,
+          price: activeTradePreview.stopLoss,
+          label: `SL${riskPart}`,
+          rightScaleWidth,
+        });
+      }
+    }
+
+    if (activeTradePreview.entryPrice > 0 && activeTradePreview.orderType !== 'Market') {
+      const yEntry = priceToY(activeTradePreview.entryPrice);
+      if (Number.isFinite(yEntry) && yEntry > 10 && yEntry < h - 10) {
+        handles.push({
+          level: 'entry',
+          y: yEntry,
+          price: activeTradePreview.entryPrice,
+          label: `${activeTradePreview.side === 'Buy' ? 'LONG' : 'SHORT'} ${activeTradePreview.orderType.toUpperCase()}`,
+          rightScaleWidth,
+        });
+      }
+    }
+
+    return handles;
+  }, [activeTradePreview, onAdjustTradeLevel, displayedKlines, seriesVersion, viewportTick]);
+
+  // Price Alert Line placement handlers (independent of Vela's native drawing tools)
+  const handlePriceAlertPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const container = containerRef.current;
+    const vp = bridgeRef.current?.viewport;
+    if (!container || !vp) return;
+    const rect = container.getBoundingClientRect();
+    const y = e.clientY - rect.top;
+    const rawPrice = vp.coords.yToPrice(y + vp.bounds.top, vp.scale, vp.bounds);
+    if (!Number.isFinite(rawPrice)) return;
+    const priceNum = Number(rawPrice);
+    const refPrice =
+      ticker?.lastPrice ?? klinesRef.current[klinesRef.current.length - 1]?.close ?? priceNum;
+    setAlertHoverGuide({ y, price: priceNum, above: priceNum >= refPrice });
+  };
+
+  const handlePriceAlertPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    onActivatePane();
+    e.stopPropagation();
+    const container = containerRef.current;
+    const vp = bridgeRef.current?.viewport;
+    if (!container || !vp) return;
+    const rect = container.getBoundingClientRect();
+    const localX = e.clientX - rect.left;
+    const localY = e.clientY - rect.top;
+    const rawPrice = vp.coords.yToPrice(localY + vp.bounds.top, vp.scale, vp.bounds);
+    if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
+    const refPrice =
+      ticker?.lastPrice ?? klinesRef.current[klinesRef.current.length - 1]?.close ?? rawPrice;
+    const inferredCondition = rawPrice >= refPrice ? 'price_above' : 'price_below';
+    setAlertDraft({
+      x: Math.max(12 + toolbarGutterRef.current, Math.min((rect.width || 420) - 272, localX - 120)),
+      y: Math.max(40, Math.min((rect.height || 320) - 185, localY + 12)),
+      priceStr: rawPrice.toFixed(priceScale),
+      conditionType: inferredCondition,
+      channels: ['in_app', 'telegram'],
+      saving: false,
+    });
+    void triggerHaptic('light');
+  };
+
+  const commitPriceAlert = async () => {
+    if (!alertDraft || !onCreateAlert) return;
+    const thresholdValue = Number(alertDraft.priceStr);
+    if (!Number.isFinite(thresholdValue) || thresholdValue <= 0) return;
+
+    setAlertDraft((prev) => (prev ? { ...prev, saving: true } : prev));
+    try {
+      await onCreateAlert({
+        symbol,
+        timeframe: interval,
+        conditionType: alertDraft.conditionType,
+        thresholdValue,
+        channels: alertDraft.channels.length > 0 ? alertDraft.channels : ['in_app'],
+      });
+      void triggerHaptic('medium');
+      setAlertDraft(null);
+      setAlertHoverGuide(null);
+      onClosePriceAlertTool?.();
+    } catch {
+      setAlertDraft((prev) => (prev ? { ...prev, saving: false } : prev));
+    }
+  };
+
+  const handleToggleAutoScale = () => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const next = !autoScale;
+    autoScalePrefRef.current = next;
+    chart.renderer.set('autoScale', next);
+    setAutoScale(next);
+    void triggerHaptic('light');
+    scheduleOverlayDraw();
+  };
+
+  const handleToggleLogScale = () => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const next = !logScale;
+    chart.renderer.set({
+      logScale: next,
+      scaleMode: 'price',
+    });
+    setLogScale(next);
+    if (next) setPercentScale(false);
+    void triggerHaptic('light');
+    scheduleOverlayDraw();
+  };
+
+  const handleTogglePercentScale = () => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const next = !percentScale;
+    chart.renderer.set({
+      scaleMode: next ? 'percent' : 'price',
+      logScale: false,
+    });
+    setPercentScale(next);
+    if (next) setLogScale(false);
+    void triggerHaptic('light');
+    scheduleOverlayDraw();
+  };
+
+  const handleScrollToPresent = () => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const centeredRange = computeCenteredPresentSwingRange(
+      klinesRef.current,
+      intervalToSeconds(intervalRef.current),
+      {
+        swingLen: indicatorsRef.current.smc.swingLength,
+        internalLen: indicatorsRef.current.smc.internalLength,
+      }
+    );
+    if (centeredRange) {
+      const frameGen = ++marketFrameGenRef.current;
+      temporarilyAutoScalingRef.current = true;
+      try {
+        chart.renderer.set('autoScale', true);
+        chart.setVisibleRange(centeredRange);
+      } catch {
+        chart.panBy(1000);
+      }
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (chartRef.current !== chart || marketFrameGenRef.current !== frameGen) return;
+          if (!autoScalePrefRef.current) {
+            try {
+              chart.renderer.set('autoScale', false);
+              setAutoScale(false);
+            } catch {
+              // Safe guard
+            }
+          }
+          temporarilyAutoScalingRef.current = false;
+        });
+      });
+    } else {
+      chart.panBy(1000);
+    }
+    setIsViewingPast(false);
+    void triggerHaptic('light');
+    scheduleOverlayDraw();
+  };
+
+  // Non-blocking pane activation + mobile crosshair dismiss on short tap (never steals pointer events from Vela!)
+  const handlePanePointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    onActivatePane();
+    if (mobileCrosshairRef.current) {
+      cursorTapCandidateRef.current = {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        time: Date.now(),
+      };
+    }
+  };
+
+  const handlePanePointerUpCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    const tap = cursorTapCandidateRef.current;
+    cursorTapCandidateRef.current = null;
+    if (!tap || !mobileCrosshairRef.current) return;
+    const moved = Math.hypot(e.clientX - tap.clientX, e.clientY - tap.clientY);
+    const elapsed = Date.now() - tap.time;
+    if (moved <= 8 && elapsed <= 400) {
+      setMobileCrosshair(null);
+    }
+  };
+
+  const latestCandle = displayedKlines[displayedKlines.length - 1] ?? null;
+  const displayedCandle = hoverInfo?.candle ?? latestCandle;
+  const candleBull = displayedCandle ? displayedCandle.close >= displayedCandle.open : true;
+  const latestBull = latestCandle ? latestCandle.close >= latestCandle.open : true;
+  const barCountdownText = !replayActive
+    ? formatBarCountdown(latestCandle?.time, interval, nowMs)
+    : null;
+
+  // Magic button handler: cleanly hides/restores ALL indicators + ALL Vela drawings on this chart
+  const handleToggleMagicHide = useCallback(() => {
+    void triggerHaptic('light');
+    const chart = chartRef.current;
+    const nextHidden = !magicHiddenRef.current;
+    magicHiddenRef.current = nextHidden;
+    setMagicHidden(nextHidden);
+
+    if (chart) {
+      try {
+        if (nextHidden) {
+          const visibleIds = chart.drawings
+            .all()
+            .filter((d) => d.visible !== false)
+            .map((d) => d.id);
+          magicHiddenDrawingIdsRef.current = new Set(visibleIds);
+          suppressDrawingPersistRef.current = true;
+          chart.drawings.select(null);
+          if (visibleIds.length > 0) {
+            chart.drawings.updateMany(
+              visibleIds.map((id) => ({ id, patch: { visible: false } }))
+            );
+          }
+          suppressDrawingPersistRef.current = false;
+        } else {
+          const existingIds = new Set(chart.drawings.all().map((d) => d.id));
+          const toRestore = Array.from(magicHiddenDrawingIdsRef.current).filter((id) =>
+            existingIds.has(id)
+          );
+          magicHiddenDrawingIdsRef.current.clear();
+          suppressDrawingPersistRef.current = true;
+          if (toRestore.length > 0) {
+            chart.drawings.updateMany(
+              toRestore.map((id) => ({ id, patch: { visible: true } }))
+            );
+          }
+          suppressDrawingPersistRef.current = false;
+        }
+      } catch {
+        suppressDrawingPersistRef.current = false;
+      }
+      emitDrawingUiState();
+    }
+    scheduleOverlayDraw();
+  }, [emitDrawingUiState, scheduleOverlayDraw]);
+
+  const defaultQuickOrderQty = instrument?.minOrderQty ?? 0.01;
+  const liveRefPrice =
+    ticker?.lastPrice ?? klinesRef.current[klinesRef.current.length - 1]?.close ?? 0;
+  const leftHudOffsetPx = toolbarGutterPx + 8;
+
+  return (
+    <div
+      ref={paneRootRef}
+      data-testid={`chart-pane-${paneId}`}
+      onPointerDownCapture={handlePanePointerDownCapture}
+      onPointerUpCapture={handlePanePointerUpCapture}
+      onTouchStart={handleTouchStartChart}
+      onTouchMove={handleTouchMoveChart}
+      onTouchEnd={handleTouchEndChart}
+      onTouchCancel={handleTouchEndChart}
+      className={`relative flex flex-col bg-[#07090e] overflow-hidden min-h-0 min-w-0 ${
+        isMultiPane
+          ? isActive
+            ? 'ring-1 ring-inset ring-[#10b981]'
+            : 'ring-1 ring-inset ring-[#1a2232]'
+          : ''
+      }`}
+    >
+      {/* Compact OHLCV Legend Bar (automatically clears Vela's left drawing toolbar gutter) */}
+      <div
+        style={{ left: leftHudOffsetPx }}
+        className="pointer-events-none absolute top-1.5 right-16 sm:right-20 z-20 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] sm:text-[11px]"
+      >
+        {chartSettings.statusLine.showTitle && (
+          <span
+            style={{
+              backgroundColor:
+                chartSettings.statusLine.bgOpacity > 0
+                  ? `rgba(7, 9, 14, ${(chartSettings.statusLine.bgOpacity / 100).toFixed(2)})`
+                  : 'transparent',
+            }}
+            className="font-sentinel text-xs sm:text-sm font-bold tracking-wide text-[#f1f5f9] px-1.5 py-0.5 rounded whitespace-nowrap inline-flex items-center gap-1.5"
+          >
+            {chartSettings.statusLine.showOpenMarketStatus && (
+              <span className="w-1.5 h-1.5 rounded-full bg-[#10b981]" aria-hidden="true" />
+            )}
+            <span>
+              {symbol} · {INTERVAL_LABELS[interval]}
+              {replayActive ? ' · REPLAY' : !isMultiPane ? ' · BYBIT PERP' : ''}
+            </span>
+          </span>
+        )}
+        {/* Tiny Magic Button right beside BYBIT PERP to hide/show all indicators & drawings */}
+        <button
+          type="button"
+          data-testid={`magic-hide-btn-${paneId}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            handleToggleMagicHide();
+          }}
+          aria-pressed={magicHidden}
+          aria-label={
+            magicHidden
+              ? 'Show all indicators and drawings'
+              : 'Hide all indicators and drawings'
+          }
+          title={
+            magicHidden
+              ? 'Magic Clean View ON — click to restore indicators & drawings'
+              : 'Hide all indicators & drawings'
+          }
+          className={`pointer-events-auto w-5 h-5 rounded inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+            magicHidden
+              ? 'bg-[#00e0ff]/22 text-[#00e0ff] ring-1 ring-[#00e0ff]/65 shadow-[0_0_8px_rgba(0,224,255,0.28)]'
+              : 'bg-[#07090e]/85 text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#162442]/80 border border-[#1e293b]/80'
+          }`}
+        >
+          <WandSparkles className="w-3 h-3" aria-hidden="true" />
+        </button>
+        {displayedCandle && chartSettings.statusLine.showOhlc && (
+          <span
+            style={{
+              backgroundColor:
+                chartSettings.statusLine.bgOpacity > 0
+                  ? `rgba(7, 9, 14, ${(chartSettings.statusLine.bgOpacity / 100).toFixed(2)})`
+                  : 'transparent',
+            }}
+            className="font-mono-tabular flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[#8b96a8] px-1.5 py-0.5 rounded"
+          >
+            <span className="whitespace-nowrap">
+              O{' '}
+              <strong className={candleBull ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+                {formatPrice(displayedCandle.open, priceScale)}
+              </strong>
+            </span>
+            <span className="whitespace-nowrap">
+              H{' '}
+              <strong className={candleBull ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+                {formatPrice(displayedCandle.high, priceScale)}
+              </strong>
+            </span>
+            <span className="whitespace-nowrap">
+              L{' '}
+              <strong className={candleBull ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+                {formatPrice(displayedCandle.low, priceScale)}
+              </strong>
+            </span>
+            <span className="whitespace-nowrap">
+              C{' '}
+              <strong className={candleBull ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+                {formatPrice(displayedCandle.close, priceScale)}
+              </strong>
+            </span>
+            {chartSettings.statusLine.showBarChange && displayedCandle.open !== 0 && (
+              <span
+                className={
+                  candleBull ? 'text-[#10b981] font-semibold' : 'text-[#f43f5e] font-semibold'
+                }
+              >
+                {candleBull ? '+' : ''}
+                {(((displayedCandle.close - displayedCandle.open) / displayedCandle.open) * 100).toFixed(
+                  2
+                )}
+                %
+              </span>
+            )}
+            {chartSettings.statusLine.showVolume && (
+              <span className="text-[#94a3b8]">
+                Vol {formatCompactNumber(displayedCandle.volume)}
+              </span>
+            )}
+          </span>
+        )}
+        {(chartSettings.statusLine.showBuySellButtons ||
+          chartSettings.trading.showBuySellButtons) &&
+          ticker &&
+          onTradeFromDrawing && (
+            <div className="pointer-events-auto inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const entry = ticker.bid1Price || ticker.lastPrice;
+                  onTradeFromDrawing({
+                    symbol,
+                    side: 'Sell',
+                    orderType: 'Market',
+                    entryPrice: Number(entry.toFixed(priceScale)),
+                    takeProfit: Number((entry * 0.98).toFixed(priceScale)),
+                    stopLoss: Number((entry * 1.01).toFixed(priceScale)),
+                  });
+                }}
+                className="px-1.5 py-0.5 rounded bg-[#f43f5e]/90 hover:bg-[#f43f5e] text-white font-mono-tabular text-[10px] font-bold cursor-pointer"
+              >
+                SELL {formatPrice(ticker.bid1Price || ticker.lastPrice, priceScale)}
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const entry = ticker.ask1Price || ticker.lastPrice;
+                  onTradeFromDrawing({
+                    symbol,
+                    side: 'Buy',
+                    orderType: 'Market',
+                    entryPrice: Number(entry.toFixed(priceScale)),
+                    takeProfit: Number((entry * 1.02).toFixed(priceScale)),
+                    stopLoss: Number((entry * 0.99).toFixed(priceScale)),
+                  });
+                }}
+                className="px-1.5 py-0.5 rounded bg-[#2962ff]/90 hover:bg-[#2962ff] text-white font-mono-tabular text-[10px] font-bold cursor-pointer"
+              >
+                BUY {formatPrice(ticker.ask1Price || ticker.lastPrice, priceScale)}
+              </button>
+            </div>
+          )}
+        {!isMultiPane && !replayActive && ticker && (
+          <span className="hidden sm:inline font-mono-tabular text-[#8b96a8] bg-[#07090e]/85 px-1.5 py-0.5 rounded">
+            Mark {formatPrice(ticker.markPrice, priceScale)}
+          </span>
+        )}
+        {(loadingMore || jumpingDate) && (
+          <span className="text-[#10b981] bg-[#07090e]/85 px-1.5 py-0.5 rounded">
+            {jumpingDate ? 'Jumping to date...' : 'Loading history...'}
+          </span>
+        )}
+      </div>
+
+      {/* Optional Background Symbol Watermark */}
+      {chartSettings.canvas.showWatermark && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-[1] flex items-center justify-center select-none"
+        >
+          <div className="font-sentinel-brand text-3xl sm:text-5xl font-extrabold tracking-[0.14em] text-[#f1f5f9]/[0.04] uppercase">
+            {symbol} · {INTERVAL_LABELS[interval]}
+          </div>
+        </div>
+      )}
+
+      {/* Multi-Timeframe SMC Sentinel Bias — Vertical compact stack on Mobile */}
+      {!magicHidden && indicators.smc.enabled && indicators.smc.showMtfTable && (
+        <div
+          data-testid={`mobile-smc-bias-${paneId}`}
+          aria-label="SMC Sentinel Bias"
+          className="pointer-events-none sm:hidden absolute top-11 right-[64px] z-20 bg-[#0d1118]/90 border border-[#1a2232] rounded px-1 py-0.5 text-[8px] leading-tight font-mono-tabular shadow-md"
+        >
+          <div className="font-sentinel text-[8px] leading-none tracking-wider uppercase text-[#8b96a8] font-bold mb-0.5 text-center border-b border-[#1a2232] pb-0.5">
+            BIAS
+          </div>
+          <div className="flex flex-col gap-[1px]">
+            {MTF_INTERVALS.map((tf) => {
+              const bias = mtfBias[tf] ?? 'Neutral';
+              const tfLabel = tf === 'D' ? 'D' : INTERVAL_LABELS[tf];
+              const color =
+                bias === 'Bullish'
+                  ? 'text-[#10b981]'
+                  : bias === 'Bearish'
+                    ? 'text-[#f43f5e]'
+                    : 'text-[#8b96a8]';
+              return (
+                <div key={tf} className="flex items-center justify-between gap-1.5">
+                  <span className="text-[#64748b]">{tfLabel}</span>
+                  <span className={`font-bold w-2 text-center ${color}`}>
+                    {bias === 'Bullish' ? 'B' : bias === 'Bearish' ? 'b' : '-'}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Multi-Timeframe SMC Sentinel Bias — Horizontal 4-column table on Tablet/Desktop */}
+      {!magicHidden && indicators.smc.enabled && indicators.smc.showMtfTable && (
+        <div
+          aria-label="SMC Multi-Timeframe Trend Table"
+          className="pointer-events-none hidden sm:block absolute top-9 right-20 z-20 bg-[#0d1118]/92 border border-[#1a2232] rounded px-2.5 py-1.5 text-[10px] font-mono-tabular"
+        >
+          <div className="font-sentinel text-[11px] tracking-wider uppercase text-[#8b96a8] font-semibold mb-1">
+            SMC Sentinel Bias
+          </div>
+          <div className="grid grid-cols-4 gap-2">
+            {MTF_INTERVALS.map((tf) => {
+              const bias = mtfBias[tf] ?? 'Neutral';
+              const color =
+                bias === 'Bullish'
+                  ? 'text-[#10b981]'
+                  : bias === 'Bearish'
+                    ? 'text-[#f43f5e]'
+                    : 'text-[#8b96a8]';
+              return (
+                <div key={tf} className="text-center">
+                  <div className="text-[#64748b]">{INTERVAL_LABELS[tf]}</div>
+                  <div className={`font-semibold ${color}`}>
+                    {bias === 'Bullish' ? 'BULL' : bias === 'Bearish' ? 'BEAR' : 'FLAT'}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* @luxalgo/vela mount container (hosts WebGL/Canvas2D plot + Vela native docked drawing toolbar + native drawing overlays/popups) */}
+      <div ref={containerRef} className="w-full h-full flex-1 min-h-0" />
+
+      {/* RSI Details Layout pinned strictly at Top-Left of the RSI Panel */}
+      {!magicHidden && indicators.rsi && rsiPaneTopPx !== null && (
+        <div
+          data-testid={`rsi-panel-hud-${paneId}`}
+          style={{ top: rsiPaneTopPx + 4, left: leftHudOffsetPx }}
+          className="pointer-events-none absolute z-20 flex items-center gap-1.5 text-[10px]"
+        >
+          <div className="pointer-events-auto relative inline-flex items-center">
+            {(() => {
+              const hoveredRsi1 = hoverInfo
+                ? indicatorSeriesData.maps.rsi1.get(hoverInfo.candle.time)?.value ?? null
+                : null;
+              const hoveredRsi2 = hoverInfo
+                ? indicatorSeriesData.maps.rsi2.get(hoverInfo.candle.time)?.value ?? null
+                : null;
+              const activeRsi1 =
+                hoveredRsi1 ??
+                (indicatorSeriesData.rsi1.length > 0
+                  ? indicatorSeriesData.rsi1[indicatorSeriesData.rsi1.length - 1].value
+                  : null);
+              const activeRsi2 =
+                hoveredRsi2 ??
+                (indicatorSeriesData.rsi2.length > 0
+                  ? indicatorSeriesData.rsi2[indicatorSeriesData.rsi2.length - 1].value
+                  : null);
+              const rsi2LiveColor =
+                activeRsi2 !== null && activeRsi2 < rsiCfg.crossLevel
+                  ? rsiCfg.rsi2BelowColor
+                  : rsiCfg.rsi2AboveColor;
+              return (
+                <button
+                  type="button"
+                  data-testid={`rsi-quick-edit-btn-${paneId}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (onChangeIndicators) setRsiEditOpen((v) => !v);
+                  }}
+                  title="Edit RSI 1 & RSI 2 indicator settings"
+                  className="inline-flex items-center gap-1.5 text-[10px] font-mono-tabular bg-[#07090e]/90 border border-[#242e40] hover:border-[#00e0ff]/70 px-1.5 py-0.5 rounded cursor-pointer transition-colors"
+                >
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: rsiCfg.rsi1Color }}
+                      aria-hidden="true"
+                    />
+                    <span className="text-[#94a3b8]">RSI1</span>
+                    {activeRsi1 !== null && (
+                      <span className="font-semibold" style={{ color: rsiCfg.rsi1Color }}>
+                        {Math.round(activeRsi1)}
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[#334155]">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: rsi2LiveColor }}
+                      aria-hidden="true"
+                    />
+                    <span className="text-[#94a3b8]">RSI2</span>
+                    {activeRsi2 !== null && (
+                      <span className="font-semibold" style={{ color: rsi2LiveColor }}>
+                        {Math.round(activeRsi2)}
+                      </span>
+                    )}
+                  </span>
+                  {onChangeIndicators && (
+                    <SlidersHorizontal className="w-2.5 h-2.5 text-[#8b96a8]" aria-hidden="true" />
+                  )}
+                </button>
+              );
+            })()}
+
+            {rsiEditOpen && onChangeIndicators && (
+              <div
+                data-testid={`rsi-quick-edit-popover-${paneId}`}
+                onClick={(e) => e.stopPropagation()}
+                className="absolute bottom-full left-0 mb-1.5 w-[288px] max-h-[65dvh] overflow-y-auto rounded-lg bg-[#0d121d]/98 backdrop-blur-md border border-[#28354c] shadow-2xl p-3 space-y-2.5 z-40 text-[11px]"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-[#1c2638] pb-1.5">
+                  <span className="font-semibold text-[#e6edf3]">Edit Dual RSI (RSI 1 &amp; RSI 2)</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => updateRsiConfig({ ...DEFAULT_RSI_CONFIG })}
+                      className="text-[10px] text-[#00e0ff] hover:underline cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRsiEditOpen(false)}
+                      aria-label="Close RSI editor"
+                      className="text-[#8b96a8] hover:text-[#e6edf3] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex flex-col gap-0.5 text-[10px] text-[#8b96a8]">
+                    <span>RSI 1 Length (Cyan)</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={200}
+                      value={rsiCfg.rsi1Length}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (Number.isFinite(val)) {
+                          updateRsiConfig({ rsi1Length: Math.max(2, Math.min(200, Math.round(val))) });
+                        }
+                      }}
+                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-2 py-1 text-xs font-mono-tabular text-[#e6edf3] focus:outline-none focus:border-[#00e0ff]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-[#8b96a8]">
+                    <span>RSI 2 Length (50 Cross)</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={200}
+                      value={rsiCfg.rsi2Length}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (Number.isFinite(val)) {
+                          updateRsiConfig({ rsi2Length: Math.max(2, Math.min(200, Math.round(val))) });
+                        }
+                      }}
+                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-2 py-1 text-xs font-mono-tabular text-[#e6edf3] focus:outline-none focus:border-[#10b981]"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  <label className="flex flex-col gap-0.5 text-[10px] text-[#10b981]">
+                    <span>Upper (Green)</span>
+                    <input
+                      type="number"
+                      min={51}
+                      max={99}
+                      value={rsiCfg.upperLevel}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (Number.isFinite(val)) {
+                          updateRsiConfig({ upperLevel: Math.max(51, Math.min(99, Math.round(val))) });
+                        }
+                      }}
+                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1.5 py-1 text-xs font-mono-tabular text-[#e6edf3]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-[#94a3b8]">
+                    <span>Cross Level</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={90}
+                      value={rsiCfg.crossLevel}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (Number.isFinite(val)) {
+                          updateRsiConfig({ crossLevel: Math.max(10, Math.min(90, Math.round(val))) });
+                        }
+                      }}
+                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1.5 py-1 text-xs font-mono-tabular text-[#e6edf3]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-[#f43f5e]">
+                    <span>Lower (Red)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={49}
+                      value={rsiCfg.lowerLevel}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (Number.isFinite(val)) {
+                          updateRsiConfig({ lowerLevel: Math.max(1, Math.min(49, Math.round(val))) });
+                        }
+                      }}
+                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1.5 py-1 text-xs font-mono-tabular text-[#e6edf3]"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="flex flex-col gap-0.5 text-[10px] text-[#8b96a8]">
+                    <span>Source</span>
+                    <select
+                      value={rsiCfg.source}
+                      onChange={(e) => updateRsiConfig({ source: e.target.value as RsiSource })}
+                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1.5 py-1 text-xs text-[#e6edf3]"
+                    >
+                      <option value="close">Close</option>
+                      <option value="open">Open</option>
+                      <option value="high">High</option>
+                      <option value="low">Low</option>
+                      <option value="hl2">HL2</option>
+                      <option value="hlc3">HLC3</option>
+                      <option value="ohlc4">OHLC4</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-[#8b96a8]">
+                    <span>Line Width</span>
+                    <select
+                      value={rsiCfg.lineWidth}
+                      onChange={(e) => updateRsiConfig({ lineWidth: Number(e.target.value) })}
+                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1.5 py-1 text-xs font-mono-tabular text-[#e6edf3]"
+                    >
+                      <option value={1}>1px</option>
+                      <option value={2}>2px</option>
+                      <option value={3}>3px</option>
+                      <option value={4}>4px</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="border-t border-[#1c2638] pt-2 flex items-center justify-between gap-2 text-[10px] text-[#cbd5e1]">
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <span>RSI 1</span>
+                    <input
+                      type="color"
+                      value={rsiCfg.rsi1Color}
+                      onChange={(e) => updateRsiConfig({ rsi1Color: e.target.value })}
+                      className="w-5 h-5 bg-transparent border border-[#242e40] rounded cursor-pointer"
+                    />
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <span>&gt;{rsiCfg.crossLevel}</span>
+                    <input
+                      type="color"
+                      value={rsiCfg.rsi2AboveColor}
+                      onChange={(e) => updateRsiConfig({ rsi2AboveColor: e.target.value })}
+                      className="w-5 h-5 bg-transparent border border-[#242e40] rounded cursor-pointer"
+                    />
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <span>&lt;{rsiCfg.crossLevel}</span>
+                    <input
+                      type="color"
+                      value={rsiCfg.rsi2BelowColor}
+                      onChange={(e) => updateRsiConfig({ rsi2BelowColor: e.target.value })}
+                      className="w-5 h-5 bg-transparent border border-[#242e40] rounded cursor-pointer"
+                    />
+                  </label>
+                </div>
+
+                <div className="border-t border-[#1c2638] pt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#cbd5e1]">
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rsiCfg.showDivergence !== false}
+                      onChange={(e) => updateRsiConfig({ showDivergence: e.target.checked })}
+                      className="accent-[#00e0ff] cursor-pointer"
+                    />
+                    <span>RSI 1 Div</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rsiCfg.showCrossSignals !== false}
+                      onChange={(e) => updateRsiConfig({ showCrossSignals: e.target.checked })}
+                      className="accent-[#10b981] cursor-pointer"
+                    />
+                    <span>60/40 Arrows</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-[#94a3b8]">
+                    <span>Sens</span>
+                    <input
+                      type="number"
+                      min={0.5}
+                      max={15}
+                      step={0.5}
+                      value={rsiCfg.divSensitivity ?? 2}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (Number.isFinite(val)) {
+                          updateRsiConfig({ divSensitivity: Math.max(0.5, Math.min(15, Number(val.toFixed(1)))) });
+                        }
+                      }}
+                      className="w-12 bg-[#07090e] border border-[#242e40] rounded px-1 py-0.5 text-[10px] font-mono-tabular text-[#e6edf3]"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Dual RSI Right-Axis Integer-Only Present Level Tags */}
+      <div
+        ref={rsi1AxisTagRef}
+        data-testid={`rsi1-axis-tag-${paneId}`}
+        style={{ display: 'none' }}
+        className="pointer-events-none absolute right-0 z-20 h-4 px-1 items-center justify-center text-[#07090e] font-mono-tabular text-[10px] font-bold rounded-l-[2px] leading-none shadow"
+      />
+      <div
+        ref={rsi2AxisTagRef}
+        data-testid={`rsi2-axis-tag-${paneId}`}
+        style={{ display: 'none' }}
+        className="pointer-events-none absolute right-0 z-20 h-4 px-1 items-center justify-center text-[#07090e] font-mono-tabular text-[10px] font-bold rounded-l-[2px] leading-none shadow"
+      />
+
+      {/* Unified 2-Row Right Price Axis Live Price + Bar Countdown Badge */}
+      <div
+        ref={countdownElRef}
+        data-testid={`bar-countdown-axis-${paneId}`}
+        aria-label={barCountdownText ? `Bar closes in ${barCountdownText}` : undefined}
+        className={`pointer-events-none absolute right-0 z-20 flex-col items-center justify-center px-1 py-[2px] text-center font-mono-tabular rounded-[2px] shadow-sm ${
+          latestBull
+            ? 'bg-[#10b981] text-[#04140e]'
+            : 'bg-[#f43f5e] text-white'
+        }`}
+      >
+        <div
+          ref={countdownPriceTextRef}
+          className="text-[11px] font-bold leading-[13px] tracking-tight whitespace-nowrap"
+        />
+        <div className="text-[9.5px] font-semibold leading-[11px] opacity-90 whitespace-nowrap">
+          {barCountdownText ?? ''}
+        </div>
+      </div>
+
+      {/* Selected Long/Short (`position`) Drawing TP, Entry, and SL Badges on Right Price Level Bar */}
+      <div
+        ref={posTpAxisTagRef}
+        data-testid={`position-tp-axis-tag-${paneId}`}
+        style={{ display: 'none' }}
+        className="pointer-events-none absolute right-0 z-[25] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
+      />
+      <div
+        ref={posEntryAxisTagRef}
+        data-testid={`position-entry-axis-tag-${paneId}`}
+        style={{ display: 'none' }}
+        className="pointer-events-none absolute right-0 z-[25] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
+      />
+      <div
+        ref={posSlAxisTagRef}
+        data-testid={`position-sl-axis-tag-${paneId}`}
+        style={{ display: 'none' }}
+        className="pointer-events-none absolute right-0 z-[25] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
+      />
+
+      {/* Price Alert Lines: clean `>` side-arrow indicator + hover/tap pill with Trash delete trigger */}
+      {priceAlertOverlayMarkers.map(({ rule, y, rightScaleWidth }) => {
+        const isHovered = hoveredAlertId === rule.id;
+        return (
+          <div
+            key={rule.id}
+            style={{ top: Math.round(y - 11), right: Math.round(rightScaleWidth + 2) }}
+            onMouseEnter={() => {
+              isHoveringAlertPillRef.current = true;
+              setHoveredAlertId(rule.id);
+            }}
+            onMouseLeave={() => {
+              isHoveringAlertPillRef.current = false;
+              setHoveredAlertId((cur) => (cur === rule.id ? null : cur));
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="absolute z-25 flex items-center gap-1 select-none"
+          >
+            {isHovered && (
+              <div
+                data-testid={`alert-hover-pill-${rule.id}`}
+                className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-0.5 rounded bg-[#0b0e14]/95 border border-[#475569] text-[11px] font-mono-tabular text-[#f1f5f9] shadow-xl whitespace-nowrap"
+              >
+                <span>
+                  {symbol}.P Crossing {formatPrice(rule.thresholdValue, priceScale)}
+                </span>
+                {onDeleteAlert && (
+                  <button
+                    type="button"
+                    data-testid={`alert-delete-trigger-${rule.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfirmDeleteAlert(rule);
+                    }}
+                    aria-label={`Delete alert at ${formatPrice(rule.thresholdValue, priceScale)}`}
+                    title="Delete alert"
+                    className="p-1 rounded text-[#94a3b8] hover:text-[#f43f5e] hover:bg-[#f43f5e]/15 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              data-testid={`alert-side-arrow-${rule.id}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setHoveredAlertId((cur) => (cur === rule.id ? null : rule.id));
+              }}
+              aria-label={`Price alert at ${formatPrice(rule.thresholdValue, priceScale)}`}
+              title={`${symbol}.P Crossing ${formatPrice(rule.thresholdValue, priceScale)}`}
+              className="w-5 h-5 rounded-sm bg-[#0d1118]/90 hover:bg-[#f59e0b] text-[#f59e0b] hover:text-[#07090e] border border-[#f59e0b]/70 flex items-center justify-center shadow cursor-pointer transition-colors"
+            >
+              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        );
+      })}
+
+      {/* Interactive Chart Drag-Handles for Trade Panel Stop Loss (SL), Take Profit (TP) & Entry Lines */}
+      {tradePreviewDragHandles.map((handle) => {
+        const isDragging = draggingTradeLevel === handle.level;
+        const toneClass =
+          handle.level === 'tp'
+            ? 'bg-[#064e3b]/95 border-[#10b981] text-[#a7f3d0] hover:bg-[#10b981] hover:text-[#07090e]'
+            : handle.level === 'sl'
+              ? 'bg-[#78350f]/95 border-[#f59e0b] text-[#fde68a] hover:bg-[#f59e0b] hover:text-[#07090e]'
+              : 'bg-[#172554]/95 border-[#3b82f6] text-[#bfdbfe] hover:bg-[#3b82f6] hover:text-[#07090e]';
+        return (
+          <div
+            key={handle.level}
+            role="slider"
+            tabIndex={0}
+            aria-label={`Drag ${handle.level.toUpperCase()} price line`}
+            aria-valuenow={handle.price}
+            data-testid={`trade-drag-handle-${handle.level}`}
+            style={{
+              top: Math.round(handle.y - 11),
+              right: Math.round(handle.rightScaleWidth + 28),
+            }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              void triggerHaptic('light');
+              setDraggingTradeLevel(handle.level);
+            }}
+            onClick={(e) => e.stopPropagation()}
+            title={`Drag vertically to freely adjust ${handle.level.toUpperCase()} price & Risk/Reward ratio`}
+            className={`absolute z-30 inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-mono-tabular font-bold shadow-lg cursor-ns-resize touch-none select-none transition-colors ${toneClass} ${
+              isDragging ? 'ring-2 ring-white/80 scale-105' : ''
+            }`}
+          >
+            <GripVertical className="w-3 h-3 opacity-80 shrink-0" aria-hidden="true" />
+            <span>{handle.label}</span>
+          </div>
+        );
+      })}
+
+      {/* "Delete this alert?" Confirmation Modal */}
+      {confirmDeleteAlert && onDeleteAlert && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={`delete-alert-title-${paneId}`}
+          data-testid="confirm-delete-alert-modal"
+          onClick={(e) => {
+            e.stopPropagation();
+            setConfirmDeleteAlert(null);
+          }}
+          className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-[#161922] border border-[#2a3040] rounded-xl shadow-2xl p-5 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <h3
+                id={`delete-alert-title-${paneId}`}
+                className="text-base font-bold text-[#f1f5f9]"
+              >
+                Delete this alert?
+              </h3>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteAlert(null)}
+                aria-label="Cancel delete alert"
+                className="text-[#8b96a8] hover:text-[#f1f5f9] p-0.5 cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <p className="text-sm text-[#cbd5e1] leading-relaxed">
+              Doing this will permanently delete your &quot;{confirmDeleteAlert.symbol}.P Crossing{' '}
+              {formatPrice(confirmDeleteAlert.thresholdValue, priceScale)}&quot; alert.
+            </p>
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteAlert(null)}
+                className="px-4 py-2 rounded-lg border border-[#334155] bg-transparent hover:bg-[#1e293b] text-xs font-semibold text-[#e2e8f0] transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-delete-alert-btn"
+                onClick={() => {
+                  const targetId = confirmDeleteAlert.id;
+                  setConfirmDeleteAlert(null);
+                  setHoveredAlertId(null);
+                  void onDeleteAlert(targetId);
+                }}
+                className="px-4 py-2 rounded-lg bg-[#f43f5e] hover:bg-[#e11d48] text-xs font-semibold text-white transition-colors cursor-pointer"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Future Crosshair Timestamp Pill on Time Axis */}
+      <div
+        ref={futureTimeElRef}
+        data-testid={`future-time-pill-${paneId}`}
+        className="pointer-events-none absolute bottom-[3px] lg:bottom-[35px] z-30 px-2 py-0.5 rounded bg-[#161e2e] border border-[#334155] text-[#f1f5f9] font-mono-tabular text-[10px] font-semibold whitespace-nowrap shadow-lg"
+      />
+
+      {/* Desktop Hover (+) Quick Alert / Order / H-Line Button beside Price Axis */}
+      <div className="hidden lg:block">
+        <button
+          ref={desktopPlusBtnRef}
+          type="button"
+          data-testid={`crosshair-plus-btn-${paneId}`}
+          onPointerEnter={() => {
+            isHoveringPlusBtnRef.current = true;
+            isNearPlusBtnRef.current = true;
+          }}
+          onPointerLeave={(e) => {
+            isHoveringPlusBtnRef.current = false;
+            const related = e.relatedTarget as Node | null;
+            const stayedInsidePane = Boolean(related && paneRootRef.current?.contains(related));
+            if (!stayedInsidePane && desktopPlusBtnRef.current && !plusMenuOpenRef.current) {
+              isNearPlusBtnRef.current = false;
+              desktopPlusBtnRef.current.style.display = 'none';
+              crosshairHoverRef.current = null;
+            }
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+            const cur = crosshairHoverRef.current;
+            if (!cur) return;
+            setPlusMenu({
+              price: cur.price,
+              y: cur.y,
+              rightOffset: cur.rightScaleWidth + 24,
+            });
+          }}
+          aria-label="Add price alert, order, or horizontal line at hovered price"
+          title="Add alert, order, or horizontal line at this price"
+          className="absolute z-30 w-5 h-5 rounded-full bg-[#1e293b] hover:bg-[#2962ff] border border-[#475569] text-[#f1f5f9] items-center justify-center shadow-md transition-colors cursor-pointer"
+        >
+          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+      </div>
+
+      {/* Mobile Long-Press Crosshair HUD */}
+      {mobileCrosshair && (
+        <>
+          <div
+            style={{ top: Math.max(8, mobileCrosshair.y - 11) }}
+            className="pointer-events-none absolute right-[1px] z-30 px-1.5 py-0.5 rounded-[2px] bg-[#2962ff] text-white font-mono-tabular text-[10px] font-bold shadow"
+          >
+            {formatPrice(mobileCrosshair.price, priceScale)}
+          </div>
+
+          <button
+            type="button"
+            data-testid={`mobile-crosshair-plus-${paneId}`}
+            style={{
+              top: Math.max(8, mobileCrosshair.y - 12),
+              right: mobileCrosshair.rightScaleWidth + 4,
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              setPlusMenu({
+                price: mobileCrosshair.price,
+                y: mobileCrosshair.y,
+                rightOffset: mobileCrosshair.rightScaleWidth + 32,
+              });
+            }}
+            aria-label="Open quick price alert and order actions"
+            className="absolute z-30 w-6 h-6 rounded-full bg-[#2962ff] hover:bg-[#1e53e5] border border-white/40 text-white flex items-center justify-center shadow-lg cursor-pointer"
+          >
+            <Plus className="w-4 h-4" aria-hidden="true" />
+          </button>
+
+          {mobileCrosshair.timeLabel && (
+            <div
+              style={{
+                left: Math.max(
+                  leftHudOffsetPx,
+                  Math.min(
+                    (containerRef.current?.clientWidth ?? 360) - mobileCrosshair.rightScaleWidth - 150,
+                    toolbarGutterPx + mobileCrosshair.x - 68
+                  )
+                ),
+              }}
+              className="pointer-events-none absolute bottom-[3px] z-30 px-2 py-0.5 rounded bg-[#1e293b] border border-[#3b82f6]/60 text-[#f1f5f9] font-mono-tabular text-[10px] font-semibold whitespace-nowrap shadow-lg"
+            >
+              {mobileCrosshair.timeLabel}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setMobileCrosshair(null);
+              setPlusMenu(null);
+            }}
+            style={{ left: leftHudOffsetPx }}
+            className="absolute top-12 z-30 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0d1118]/92 border border-[#2962ff] text-[10px] font-mono-tabular text-[#cbd5e1] shadow-lg cursor-pointer"
+          >
+            <span>Crosshair · Drag or tap +</span>
+            <X className="w-3 h-3 text-[#f43f5e]" aria-hidden="true" />
+          </button>
+        </>
+      )}
+
+      {/* Universal (+) Price Action Menu (Alert, Order, or Vela Native Horizontal Line) */}
+      {plusMenu && (
+        <div
+          ref={plusMenuRef}
+          role="menu"
+          data-testid={`price-plus-menu-${paneId}`}
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            top: Math.max(
+              38,
+              Math.min((containerRef.current?.clientHeight ?? 420) - 240, plusMenu.y - 24)
+            ),
+            right: Math.min((containerRef.current?.clientWidth ?? 380) - 286, plusMenu.rightOffset),
+          }}
+          className="absolute z-40 w-[276px] max-w-[calc(100%-16px)] bg-[#1b1f2a]/98 backdrop-blur-md border border-[#303647] rounded-lg shadow-2xl py-1 text-xs text-[#e2e8f0]"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const cond: AlertConditionType =
+                plusMenu.price >= liveRefPrice ? 'price_above' : 'price_below';
+              void onCreateAlert?.({
+                symbol,
+                timeframe: interval,
+                conditionType: cond,
+                thresholdValue: Number(plusMenu.price.toFixed(priceScale)),
+                channels: ['in_app', 'telegram'],
+              });
+              void triggerHaptic('medium');
+              setPlusMenu(null);
+              setMobileCrosshair(null);
+            }}
+            className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0 truncate">
+              <BellPlus className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                Add alert on {symbol}.P at {formatPrice(plusMenu.price, priceScale)}
+              </span>
+            </span>
+            <span className="text-[10px] font-mono-tabular text-[#787b86] shrink-0">Alt+A</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const cond: AlertConditionType =
+                plusMenu.price >= liveRefPrice ? 'candle_close_above' : 'candle_close_below';
+              void onCreateAlert?.({
+                symbol,
+                timeframe: interval,
+                conditionType: cond,
+                thresholdValue: Number(plusMenu.price.toFixed(priceScale)),
+                channels: ['in_app', 'telegram'],
+              });
+              void triggerHaptic('medium');
+              setPlusMenu(null);
+              setMobileCrosshair(null);
+            }}
+            className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center gap-2 cursor-pointer"
+          >
+            <Bell className="w-3.5 h-3.5 text-[#10b981] shrink-0" aria-hidden="true" />
+            <span className="truncate">
+              Add alert on SMC Sentinel at {formatPrice(plusMenu.price, priceScale)}
+            </span>
+          </button>
+
+          <div className="my-1 border-t border-[#2a3040]" />
+
+          {onTradeFromDrawing && (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const isLimit = plusMenu.price >= liveRefPrice;
+                  onTradeFromDrawing({
+                    symbol,
+                    side: 'Sell',
+                    orderType: isLimit ? 'Limit' : 'Stop',
+                    entryPrice: Number(plusMenu.price.toFixed(priceScale)),
+                    takeProfit: null,
+                    stopLoss: null,
+                  });
+                  setPlusMenu(null);
+                  setMobileCrosshair(null);
+                }}
+                className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center gap-2 text-[#f87171] cursor-pointer"
+              >
+                <span className="truncate">
+                  Sell {defaultQuickOrderQty} {symbol}.P @ {formatPrice(plusMenu.price, priceScale)}{' '}
+                  {plusMenu.price >= liveRefPrice ? 'limit' : 'stop'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const isLimit = plusMenu.price <= liveRefPrice;
+                  onTradeFromDrawing({
+                    symbol,
+                    side: 'Buy',
+                    orderType: isLimit ? 'Limit' : 'Stop',
+                    entryPrice: Number(plusMenu.price.toFixed(priceScale)),
+                    takeProfit: null,
+                    stopLoss: null,
+                  });
+                  setPlusMenu(null);
+                  setMobileCrosshair(null);
+                }}
+                className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center gap-2 text-[#38bdf8] cursor-pointer"
+              >
+                <span className="truncate">
+                  Buy {defaultQuickOrderQty} {symbol}.P @ {formatPrice(plusMenu.price, priceScale)}{' '}
+                  {plusMenu.price <= liveRefPrice ? 'limit' : 'stop'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onTradeFromDrawing({
+                    symbol,
+                    side: plusMenu.price <= liveRefPrice ? 'Buy' : 'Sell',
+                    orderType: 'Limit',
+                    entryPrice: Number(plusMenu.price.toFixed(priceScale)),
+                    takeProfit: null,
+                    stopLoss: null,
+                  });
+                  setPlusMenu(null);
+                  setMobileCrosshair(null);
+                }}
+                className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <span className="truncate">
+                  Add order on {symbol}.P at {formatPrice(plusMenu.price, priceScale)}...
+                </span>
+                <span className="text-[10px] font-mono-tabular text-[#787b86] shrink-0">Shift+T</span>
+              </button>
+
+              <div className="my-1 border-t border-[#2a3040]" />
+            </>
+          )}
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const tSec =
+                klinesRef.current[klinesRef.current.length - 1]?.time ??
+                Math.floor(Date.now() / 1000);
+              chartRef.current?.drawings.add('hline', {
+                anchors: [
+                  {
+                    time: tSec * 1000,
+                    price: Number(plusMenu.price.toFixed(priceScale)),
+                  },
+                ],
+              });
+              void triggerHaptic('light');
+              setPlusMenu(null);
+              setMobileCrosshair(null);
+            }}
+            className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0 truncate">
+              <Minus className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                Draw horizontal line at {formatPrice(plusMenu.price, priceScale)}
+              </span>
+            </span>
+            <span className="text-[10px] font-mono-tabular text-[#787b86] shrink-0">Alt+H</span>
+          </button>
+        </div>
+      )}
+
+      {/* Mobile-only Long-Press Replacement Menu for Long/Short (`position`) Drawings */}
+      {positionLongPressMenu && (() => {
+        const chart = chartRef.current;
+        if (!chart) return null;
+        const targetDrawing = chart.drawings
+          .all()
+          .find((d) => d.id === positionLongPressMenu.drawingId);
+        if (!targetDrawing) return null;
+        const setup = extractVelaPositionSetup(targetDrawing);
+        const rrValue =
+          setup && Math.abs(setup.entryPrice - setup.stopLoss) > 1e-9
+            ? Math.abs(setup.takeProfit - setup.entryPrice) /
+              Math.abs(setup.entryPrice - setup.stopLoss)
+            : null;
+        const isLocked = Boolean(targetDrawing.locked);
+        const containerW = containerRef.current?.clientWidth ?? 360;
+        const containerH = containerRef.current?.clientHeight ?? 480;
+        const menuW = 224;
+        const menuH = 340;
+        const leftPx = Math.max(
+          8,
+          Math.min(containerW - menuW - 8, positionLongPressMenu.x - menuW / 2)
+        );
+        const topPx = Math.max(
+          40,
+          Math.min(containerH - menuH - 42, positionLongPressMenu.y - 20)
+        );
+
+        const runGuarded = (fn: () => void) => {
+          if (awaitingLongPressReleaseRef.current || Date.now() < ignorePositionMenuClickUntilRef.current) {
+            return;
+          }
+          fn();
+        };
+
+        const handleOpenSettings = () => {
+          if (!chart) return;
+          setPositionLongPressMenu(null);
+          try {
+            chart.drawings.openSettings(targetDrawing.id);
+            const gearBtn = containerRef.current?.querySelector(
+              '.vela-dpop button[data-tip="Settings"]'
+            ) as HTMLButtonElement | null;
+            if (gearBtn) {
+              gearBtn.click();
+              return;
+            }
+            const vp = bridgeRef.current?.viewport;
+            if (vp && containerRef.current) {
+              const xs = targetDrawing.anchors
+                .map((a) => vp.coords.timeToX(a.time))
+                .filter(Number.isFinite);
+              const ys = targetDrawing.anchors
+                .map((a) => vp.coords.priceToY(a.price, vp.scale, vp.bounds) - vp.bounds.top)
+                .filter(Number.isFinite);
+              if (xs.length > 0 && ys.length > 0) {
+                const rect = containerRef.current.getBoundingClientRect();
+                const cx = rect.left + (Math.min(...xs) + Math.max(...xs)) / 2;
+                const cy = rect.top + (Math.min(...ys) + Math.max(...ys)) / 2;
+                const canvas = containerRef.current.querySelector('canvas');
+                canvas?.dispatchEvent(
+                  new MouseEvent('dblclick', {
+                    bubbles: true,
+                    cancelable: true,
+                    clientX: cx,
+                    clientY: cy,
+                  })
+                );
+              }
+            }
+          } catch {
+            // Safe guard
+          }
+        };
+
+        const handleSendToTrade = () => {
+          if (!chart || !setup || !onTradeFromDrawingRef.current) return;
+          setPositionLongPressMenu(null);
+          void triggerHaptic('medium');
+          try {
+            chart.drawings.setTool(null);
+            chart.drawings.setMode(null);
+          } catch {
+            // Safe guard
+          }
+          const refPx =
+            tickerLastPriceRef.current ??
+            klinesRef.current[klinesRef.current.length - 1]?.close ??
+            0;
+          const isLong = setup.side === 'Buy';
+          const inferredOrderType: 'Limit' | 'Stop' =
+            refPx > 0
+              ? isLong
+                ? setup.entryPrice > refPx * 1.0002
+                  ? 'Stop'
+                  : 'Limit'
+                : setup.entryPrice < refPx * 0.9998
+                  ? 'Stop'
+                  : 'Limit'
+              : 'Limit';
+          const ps = priceScaleRef.current;
+          onTradeFromDrawingRef.current?.({
+            symbol: symbolRef.current,
+            side: setup.side,
+            orderType: inferredOrderType,
+            entryPrice: Number(setup.entryPrice.toFixed(ps)),
+            takeProfit: Number(setup.takeProfit.toFixed(ps)),
+            stopLoss: Number(setup.stopLoss.toFixed(ps)),
+            sourceDrawingId: targetDrawing.id,
+          });
+        };
+
+        return (
+          <div
+            ref={positionMenuRef}
+            role="menu"
+            aria-label="Long/Short position drawing actions"
+            data-testid={`mobile-position-longpress-menu-${paneId}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            style={{ left: Math.round(leftPx), top: Math.round(topPx), width: menuW }}
+            className="lg:hidden absolute z-45 max-w-[calc(100%-16px)] bg-[#0d1118]/98 backdrop-blur-md border border-[#303647] rounded-xl shadow-2xl py-1.5 text-xs text-[#e2e8f0] select-none"
+          >
+            <div className="px-3 py-1.5 border-b border-[#1e293b] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className={`font-sentinel text-[11px] font-bold uppercase tracking-wider ${
+                    setup?.side === 'Sell' ? 'text-[#f43f5e]' : 'text-[#00e0ff]'
+                  }`}
+                >
+                  {setup?.side === 'Sell' ? 'SHORT' : 'LONG'}
+                </span>
+                {rrValue !== null && (
+                  <span className="font-mono-tabular text-[10px] text-[#94a3b8]">
+                    · R:R {rrValue.toFixed(2)}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                aria-label="Close position menu"
+                onClick={() => runGuarded(() => setPositionLongPressMenu(null))}
+                className="p-0.5 text-[#64748b] hover:text-[#f1f5f9] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {setup && onTradeFromDrawing && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="mobile-pos-menu-trade"
+                onClick={() => runGuarded(handleSendToTrade)}
+                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#00e0ff] font-medium cursor-pointer"
+              >
+                <Briefcase className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Send to Trade Panel</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="mobile-pos-menu-settings"
+              onClick={() => runGuarded(handleOpenSettings)}
+              className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+            >
+              <Settings2 className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+              <span>Settings</span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="mobile-pos-menu-clone"
+              onClick={() =>
+                runGuarded(() => {
+                  chart.drawings.clone(targetDrawing.id);
+                  setPositionLongPressMenu(null);
+                  void triggerHaptic('light');
+                })
+              }
+              className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+              <span>Duplicate</span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="mobile-pos-menu-lock"
+              onClick={() =>
+                runGuarded(() => {
+                  chart.drawings.lock(targetDrawing.id, !isLocked);
+                  setPositionLongPressMenu(null);
+                  void triggerHaptic('light');
+                })
+              }
+              className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+            >
+              {isLocked ? (
+                <Unlock className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" aria-hidden="true" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+              )}
+              <span>{isLocked ? 'Unlock' : 'Lock'}</span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="mobile-pos-menu-hide"
+              onClick={() =>
+                runGuarded(() => {
+                  chart.drawings.show(targetDrawing.id, false);
+                  setPositionLongPressMenu(null);
+                  void triggerHaptic('light');
+                })
+              }
+              className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+            >
+              <EyeOff className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+              <span>Hide</span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="mobile-pos-menu-front"
+              onClick={() =>
+                runGuarded(() => {
+                  chart.drawings.bringToFront(targetDrawing.id);
+                  setPositionLongPressMenu(null);
+                  void triggerHaptic('light');
+                })
+              }
+              className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+            >
+              <ArrowUpToLine className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+              <span>Bring to Front</span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="mobile-pos-menu-back"
+              onClick={() =>
+                runGuarded(() => {
+                  chart.drawings.sendToBack(targetDrawing.id);
+                  setPositionLongPressMenu(null);
+                  void triggerHaptic('light');
+                })
+              }
+              className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+            >
+              <ArrowDownToLine className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+              <span>Send to Back</span>
+            </button>
+
+            <div className="my-1 border-t border-[#1e293b]" />
+
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="mobile-pos-menu-delete"
+              onClick={() =>
+                runGuarded(() => {
+                  chart.drawings.remove(targetDrawing.id);
+                  setPositionLongPressMenu(null);
+                  void triggerHaptic('medium');
+                })
+              }
+              className="w-full px-3 py-2 text-left hover:bg-[#f43f5e]/15 active:bg-[#f43f5e]/20 flex items-center gap-2.5 text-[#f43f5e] font-medium cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Delete</span>
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* Mobile-only Floating Live Running Trading Session Progress Pill(s) & Popover */}
+      {showSessionClock && (isActive || !isMultiPane) && (
+        <TradingSessionsWidget
+          mode="floating"
+          showSessionBoxes={showSessionBoxes}
+          onToggleSessionBoxes={() => onToggleSessionBoxes?.()}
+          onHideClock={() => onHideSessionClock?.()}
+          shiftLeft={isViewingPast}
+        />
+      )}
+
+      {/* Floating Bottom-Right "Scroll to Present Candle" Button */}
+      {isViewingPast && (
+        <button
+          type="button"
+          data-testid={`scroll-present-${paneId}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            handleScrollToPresent();
+          }}
+          aria-label="Scroll to present candle"
+          title="Scroll to present candle"
+          className="absolute bottom-[34px] lg:bottom-[66px] right-[86px] z-20 inline-flex items-center gap-1 px-2.5 h-7 rounded-md bg-[#090f1e]/95 border border-[#00e0ff]/70 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] shadow-lg transition-colors cursor-pointer"
+        >
+          <ChevronsRight className="w-4 h-4" aria-hidden="true" />
+        </button>
+      )}
+
+      {/* Mobile-only Compact Auto-Scale (A) & Logarithmic Scale (L) Toggles */}
+      {chartSettings.scales.scaleModesVisibility !== 'hidden' && (
+        <div
+          className={`lg:hidden absolute bottom-[34px] right-1.5 z-20 flex items-center gap-1 transition-opacity ${
+            chartSettings.scales.scaleModesVisibility === 'hover'
+              ? 'opacity-30 hover:opacity-100'
+              : 'opacity-100'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleToggleAutoScale();
+            }}
+            aria-pressed={autoScale}
+            aria-label="Toggle auto-scale Y axis"
+            className={`w-6 h-6 rounded text-[11px] font-mono-tabular font-bold border transition-colors cursor-pointer ${
+              autoScale
+                ? 'bg-[#00e0ff] text-[#04060d] border-[#00e0ff]'
+                : 'bg-[#090f1e]/90 text-[#94a3b8] border-[#1d2d4a] hover:text-[#f1f5f9]'
+            }`}
+          >
+            A
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleToggleLogScale();
+            }}
+            aria-pressed={logScale}
+            aria-label="Toggle logarithmic price scale"
+            className={`w-6 h-6 rounded text-[11px] font-mono-tabular font-bold border transition-colors cursor-pointer ${
+              logScale
+                ? 'bg-[#00ff9d] text-[#04060d] border-[#00ff9d]'
+                : 'bg-[#090f1e]/90 text-[#94a3b8] border-[#1d2d4a] hover:text-[#f1f5f9]'
+            }`}
+          >
+            L
+          </button>
+        </div>
+      )}
+
+      {/* Mobile-only Futuristic Chart Settings Icon */}
+      {onOpenChartSettings && (isActive || !isMultiPane) && (
+        <button
+          type="button"
+          data-testid="price-axis-settings-btn-mobile"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenChartSettings();
+          }}
+          aria-label="Open Chart Settings"
+          title="Chart Settings"
+          className="lg:hidden absolute bottom-[3px] right-4 z-30 w-6 h-6 inline-flex items-center justify-center rounded border border-[#1d2d4a] bg-[#04060d]/95 text-[#cbd5e1] hover:text-[#00e0ff] hover:border-[#00e0ff]/80 transition-all cursor-pointer"
+        >
+          <FuturisticSettingsIcon className="w-4 h-4" />
+        </button>
+      )}
+
+      {/* Desktop Bottom Chart Footer Strip */}
+      {(isActive || !isMultiPane) && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          data-testid="desktop-chart-footer"
+          className="hidden lg:flex items-center justify-between h-8 shrink-0 px-2.5 bg-[#04060d] border-t border-[#18243c] select-none z-25"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {onOpenGoToDate && (
+              <button
+                type="button"
+                data-testid="goto-date-btn"
+                onClick={() => onOpenGoToDate()}
+                title="Go to specific date or custom range (Alt+G)"
+                aria-label="Go to specific date"
+                className="inline-flex items-center gap-1.5 px-2 h-6 rounded text-[11px] font-mono-tabular text-[#8b96a8] hover:text-[#00e0ff] hover:bg-[#0c1326] transition-colors cursor-pointer"
+              >
+                <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Go to</span>
+              </button>
+            )}
+            <span className="text-[11px] font-medium text-[#475569] tracking-wide">
+              Sentinel Charts
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {showSessionClock && (
+              <TradingSessionsWidget
+                mode="inline"
+                showSessionBoxes={showSessionBoxes}
+                onToggleSessionBoxes={() => onToggleSessionBoxes?.()}
+                onHideClock={() => onHideSessionClock?.()}
+              />
+            )}
+
+            <div ref={tzMenuRef} className="relative">
+              <button
+                type="button"
+                data-testid="timezone-picker-btn"
+                onClick={() => setTzPopoverOpen((v) => !v)}
+                title="Change chart timezone"
+                className="inline-flex items-center gap-1 px-1.5 h-6 rounded text-[11.5px] font-mono-tabular font-semibold text-[#e2e8f0] hover:text-[#00e0ff] hover:bg-[#0c1326] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Clock className="w-3 h-3 text-[#64748b]" aria-hidden="true" />
+                <span>
+                  {formatLiveClockInTimezone(
+                    nowMs,
+                    chartSettings.symbol.timezone,
+                    chartSettings.scales.timeHoursFormat
+                  )}
+                </span>
+                <ChevronDown className="w-3 h-3 text-[#64748b]" aria-hidden="true" />
+              </button>
+
+              {tzPopoverOpen && (
+                <div
+                  role="listbox"
+                  aria-label="Select chart timezone"
+                  className="absolute bottom-8 right-0 z-50 w-60 max-h-64 overflow-y-auto bg-[#090f1e] border border-[#1d2d4a] rounded-lg shadow-2xl py-1"
+                >
+                  <div className="px-2.5 py-1 text-[10px] font-sentinel font-bold uppercase tracking-wider text-[#64748b] border-b border-[#18243c]">
+                    Chart Timezone
+                  </div>
+                  {TIMEZONE_OPTIONS.map((tz) => {
+                    const selected = tz.id === chartSettings.symbol.timezone;
+                    return (
+                      <button
+                        key={tz.id}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        onClick={() => {
+                          onChangeTimezone?.(tz.id);
+                          setTzPopoverOpen(false);
+                        }}
+                        className={`w-full px-2.5 py-1.5 text-left text-[11px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-[#00e0ff]/15 text-[#00e0ff] font-semibold'
+                            : 'text-[#cbd5e1] hover:bg-[#10182b]'
+                        }`}
+                      >
+                        <span className="truncate">{tz.label}</span>
+                        <span className="text-[10px] text-[#64748b] shrink-0">{tz.utcTag}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {chartSettings.scales.scaleModesVisibility !== 'hidden' && (
+              <div className="inline-flex items-center gap-1 pl-1.5 border-l border-[#18243c] text-[11px] font-mono-tabular">
+                <button
+                  type="button"
+                  onClick={handleTogglePercentScale}
+                  aria-pressed={percentScale}
+                  aria-label="Toggle percentage price scale"
+                  title="Percentage scale"
+                  className={`px-1.5 h-6 rounded font-semibold transition-colors cursor-pointer ${
+                    percentScale
+                      ? 'text-[#00e0ff] bg-[#00e0ff]/10'
+                      : 'text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-[#0c1326]'
+                  }`}
+                >
+                  %
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleLogScale}
+                  aria-pressed={logScale}
+                  aria-label="Toggle logarithmic price scale"
+                  title="Logarithmic scale"
+                  className={`px-1.5 h-6 rounded font-semibold transition-colors cursor-pointer ${
+                    logScale
+                      ? 'text-[#00e0ff] bg-[#00e0ff]/10'
+                      : 'text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-[#0c1326]'
+                  }`}
+                >
+                  log
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleAutoScale}
+                  aria-pressed={autoScale}
+                  aria-label="Toggle auto-scale Y axis"
+                  title={
+                    autoScale
+                      ? 'Auto-scale ON (click to turn OFF for free vertical pan)'
+                      : 'Auto-scale OFF (click to fit Y-axis automatically)'
+                  }
+                  className={`px-1.5 h-6 rounded font-semibold transition-colors cursor-pointer ${
+                    autoScale
+                      ? 'text-[#00e0ff] bg-[#00e0ff]/10'
+                      : 'text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-[#0c1326]'
+                  }`}
+                >
+                  auto
+                </button>
+              </div>
+            )}
+
+            {onOpenChartSettings && (
+              <button
+                type="button"
+                data-testid="price-axis-settings-btn"
+                onClick={() => onOpenChartSettings()}
+                aria-label="Open Chart Settings"
+                title="Chart Settings (Symbol, Status line, Scales, Canvas, Trading, Alerts, Events)"
+                className="w-6 h-6 inline-flex items-center justify-center rounded border border-[#18243c] bg-[#090f1e] text-[#cbd5e1] hover:text-[#00e0ff] hover:border-[#00e0ff]/70 transition-all cursor-pointer"
+              >
+                <FuturisticSettingsIcon className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Price Alert Line placement hit layer (only mounted while Price Alert tool is armed) */}
+      {priceAlertToolActive && (
+        <div
+          role="presentation"
+          onPointerDown={handlePriceAlertPointerDown}
+          onPointerMove={handlePriceAlertPointerMove}
+          onPointerLeave={() => setAlertHoverGuide(null)}
+          className="touch-none absolute inset-0 z-20 cursor-crosshair"
+        />
+      )}
+
+      {priceAlertToolActive && !alertDraft && (
+        <div className="pointer-events-none absolute top-9 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#0d1118]/95 border border-[#f59e0b]/60 text-[11px] font-sentinel tracking-wide text-[#f59e0b] shadow-lg">
+          <BellPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>Click chart at target level to set Price Alert</span>
+        </div>
+      )}
+
+      {priceAlertToolActive && alertHoverGuide && !alertDraft && (
+        <div
+          style={{ top: alertHoverGuide.y }}
+          className="pointer-events-none absolute inset-x-0 z-20 flex items-center"
+        >
+          <div className="w-full border-t border-dashed border-[#f59e0b]" />
+          <span className="absolute right-16 -top-5 bg-[#f59e0b] text-[#07090e] font-mono-tabular text-[10px] font-bold px-1.5 py-0.5 rounded shadow whitespace-nowrap">
+            + ALERT {alertHoverGuide.above ? '▲' : '▼'} {formatPrice(alertHoverGuide.price, priceScale)}
+          </span>
+        </div>
+      )}
+
+      {/* Inline Price Alert Confirmation Popover */}
+      {alertDraft && (
+        <div
+          role="dialog"
+          aria-label="Set Price Alert on Chart"
+          onClick={(e) => e.stopPropagation()}
+          style={{ left: alertDraft.x, top: alertDraft.y }}
+          className="absolute z-30 w-[260px] bg-[#0d1118] border border-[#f59e0b] rounded-md p-2.5 shadow-2xl space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-sentinel text-xs font-bold tracking-wider uppercase text-[#f59e0b]">
+              <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Set Price Alert · {symbol}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setAlertDraft(null);
+                onClosePriceAlertTool?.();
+              }}
+              aria-label="Cancel price alert"
+              className="text-[#8b96a8] hover:text-[#f1f5f9] p-0.5 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <div className="space-y-0.5">
+              <label
+                htmlFor={`chart-alert-price-${paneId}`}
+                className="block text-[10px] text-[#8b96a8]"
+              >
+                Target Price
+              </label>
+              <input
+                id={`chart-alert-price-${paneId}`}
+                type="number"
+                step="any"
+                autoFocus
+                value={alertDraft.priceStr}
+                onChange={(e) =>
+                  setAlertDraft((prev) => (prev ? { ...prev, priceStr: e.target.value } : prev))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void commitPriceAlert();
+                  if (e.key === 'Escape') {
+                    setAlertDraft(null);
+                    onClosePriceAlertTool?.();
+                  }
+                }}
+                className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#f59e0b]"
+              />
+            </div>
+
+            <div className="space-y-0.5">
+              <label
+                htmlFor={`chart-alert-cond-${paneId}`}
+                className="block text-[10px] text-[#8b96a8]"
+              >
+                Trigger
+              </label>
+              <select
+                id={`chart-alert-cond-${paneId}`}
+                value={alertDraft.conditionType}
+                onChange={(e) =>
+                  setAlertDraft((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          conditionType: e.target.value as typeof prev.conditionType,
+                        }
+                      : prev
+                  )
+                }
+                className="w-full bg-[#07090e] border border-[#1e293b] rounded px-1.5 py-1 text-[11px] text-[#f1f5f9] focus:outline-none focus:border-[#f59e0b]"
+              >
+                <option value="price_above">Cross Above ▲</option>
+                <option value="price_below">Cross Below ▼</option>
+                <option value="candle_close_above">Close Above ▲</option>
+                <option value="candle_close_below">Close Below ▼</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1">
+            {(
+              [
+                { id: 'in_app', label: 'In-App' },
+                { id: 'telegram', label: 'Telegram' },
+                { id: 'fcm', label: 'Push' },
+              ] as const
+            ).map((ch) => {
+              const selected = alertDraft.channels.includes(ch.id);
+              return (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() =>
+                    setAlertDraft((prev) => {
+                      if (!prev) return prev;
+                      const next = prev.channels.includes(ch.id)
+                        ? prev.channels.filter((c) => c !== ch.id)
+                        : [...prev.channels, ch.id];
+                      return { ...prev, channels: next.length > 0 ? next : ['in_app'] };
+                    })
+                  }
+                  className={`flex-1 py-1 text-[10px] font-medium rounded border transition-colors cursor-pointer ${
+                    selected
+                      ? 'bg-[#f59e0b]/15 border-[#f59e0b]/60 text-[#f59e0b]'
+                      : 'bg-[#07090e] border-[#1e293b] text-[#8b96a8]'
+                  }`}
+                >
+                  {ch.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            disabled={alertDraft.saving}
+            onClick={() => void commitPriceAlert()}
+            className="w-full py-1.5 text-xs font-semibold bg-[#f59e0b] text-[#07090e] rounded hover:bg-[#fbbf24] disabled:opacity-50 transition-colors cursor-pointer"
+          >
+            {alertDraft.saving ? 'Syncing Alert...' : 'Set & Sync Alert'}
+          </button>
+        </div>
+      )}
+
+      {loading && klines.length === 0 && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#07090e]/75 text-xs text-[#8b96a8]">
+          Loading {symbol} Bybit perpetual candles...
+        </div>
+      )}
+
+      {error && (
+        <div
+          role="alert"
+          style={{ left: leftHudOffsetPx }}
+          className="absolute bottom-3 z-30 bg-[#0d1118] border border-[#f43f5e]/50 text-[#f43f5e] text-xs px-3 py-2 rounded"
+        >
+          {error}
+        </div>
+      )}
+    </div>
+  );
+}

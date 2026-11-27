@@ -1,0 +1,53 @@
+name: Build SENTINEL CHART Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      render_url:
+        description: 'Render Web Service HTTPS URL (e.g., https://sentinel-chart.onrender.com)'
+        required: false
+        default: ''
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Set up Java 21 (Gradle Android toolchain)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web assets & sync Capacitor Android
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.render_url || vars.RENDER_API_BASE_URL || '' }}
+        run: |
+          npm run build
+          npx cap sync android
+
+      - name: Build Android Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload SENTINEL CHART APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-chart-android-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14

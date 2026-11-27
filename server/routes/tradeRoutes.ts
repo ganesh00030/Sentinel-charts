@@ -1,0 +1,235 @@
+import { Router } from 'express';
+import { createAuthMiddleware, type AuthenticatedRequest } from '../auth/authService.ts';
+import type { AppDatabase } from '../db/database.ts';
+import {
+  BybitPrivateClient,
+  decryptVaultSecret,
+  encryptVaultSecret,
+  maskApiKey,
+  type BybitPrivateCredentials,
+} from '../bybit/privateClient.ts';
+import type { BybitTradeStatus, PlaceBybitOrderRequest } from '../../shared/types.ts';
+
+const SYMBOL_RE = /^[A-Z0-9]{2,20}$/;
+
+function resolveCredentials(
+  db: AppDatabase,
+  userId: string
+): { creds: BybitPrivateCredentials; status: BybitTradeStatus } {
+  const stored = db.getTradeCredentials(userId);
+  if (stored) {
+    try {
+      const apiKey = decryptVaultSecret(stored.apiKeyEnc);
+      const apiSecret = decryptVaultSecret(stored.apiSecretEnc);
+      return {
+        creds: { apiKey, apiSecret, testnet: stored.testnet },
+        status: {
+          connected: true,
+          source: 'user',
+          testnet: stored.testnet,
+          apiKeyMask: stored.apiKeyMask,
+          updatedAt: stored.updatedAt,
+        },
+      };
+    } catch {
+      // Fall through if key cannot be decrypted
+    }
+  }
+
+  const envKey = process.env.BYBIT_API_KEY?.trim();
+  const envSecret = process.env.BYBIT_API_SECRET?.trim();
+  const envTestnet = process.env.BYBIT_TESTNET === 'true';
+  if (envKey && envSecret) {
+    return {
+      creds: { apiKey: envKey, apiSecret: envSecret, testnet: envTestnet },
+      status: {
+        connected: true,
+        source: 'server_env',
+        testnet: envTestnet,
+        apiKeyMask: maskApiKey(envKey),
+        updatedAt: null,
+      },
+    };
+  }
+
+  return {
+    creds: { apiKey: '', apiSecret: '', testnet: false },
+    status: {
+      connected: false,
+      source: 'none',
+      testnet: false,
+      apiKeyMask: null,
+      updatedAt: null,
+    },
+  };
+}
+
+export function createTradeRouter(db: AppDatabase): Router {
+  const router = Router();
+  router.use(createAuthMiddleware(db));
+
+  router.get('/status', (req: AuthenticatedRequest, res) => {
+    const { status } = resolveCredentials(db, req.user!.id);
+    res.json(status);
+  });
+
+  router.put('/credentials', async (req: AuthenticatedRequest, res) => {
+    try {
+      const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+      const apiSecret = typeof req.body?.apiSecret === 'string' ? req.body.apiSecret.trim() : '';
+      const testnet = Boolean(req.body?.testnet);
+      const verify = req.body?.verify !== false;
+
+      if (apiKey.length < 8 || apiKey.length > 128 || apiSecret.length < 12 || apiSecret.length > 256) {
+        res.status(400).json({ error: 'Valid Bybit API Key and API Secret are required.' });
+        return;
+      }
+
+      if (verify) {
+        const probe = new BybitPrivateClient({ apiKey, apiSecret, testnet });
+        await probe.getWalletBalance();
+      }
+
+      const saved = db.upsertTradeCredentials(req.user!.id, {
+        apiKeyEnc: encryptVaultSecret(apiKey),
+        apiSecretEnc: encryptVaultSecret(apiSecret),
+        apiKeyMask: maskApiKey(apiKey),
+        testnet,
+      });
+
+      const status: BybitTradeStatus = {
+        connected: true,
+        source: 'user',
+        testnet: saved.testnet,
+        apiKeyMask: saved.apiKeyMask,
+        updatedAt: saved.updatedAt,
+      };
+      res.json(status);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to verify Bybit API credentials';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  router.delete('/credentials', (req: AuthenticatedRequest, res) => {
+    db.deleteTradeCredentials(req.user!.id);
+    const { status } = resolveCredentials(db, req.user!.id);
+    res.json(status);
+  });
+
+  router.get('/dashboard', async (req: AuthenticatedRequest, res) => {
+    const { creds, status } = resolveCredentials(db, req.user!.id);
+    if (!status.connected) {
+      res.status(400).json({ error: 'Connect your Bybit API Key & API Secret first.' });
+      return;
+    }
+
+    const rawSymbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : '';
+    const symbol = rawSymbol && SYMBOL_RE.test(rawSymbol) ? rawSymbol : undefined;
+
+    try {
+      const client = new BybitPrivateClient(creds);
+      const dashboard = await client.getDashboard(symbol);
+      res.json(dashboard);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to fetch Bybit trade dashboard';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  router.post('/order', async (req: AuthenticatedRequest, res) => {
+    const { creds, status } = resolveCredentials(db, req.user!.id);
+    if (!status.connected) {
+      res.status(400).json({ error: 'Connect your Bybit API Key & API Secret first.' });
+      return;
+    }
+
+    const symbol = typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : '';
+    const side = req.body?.side === 'Sell' ? 'Sell' : req.body?.side === 'Buy' ? 'Buy' : null;
+    const orderType =
+      req.body?.orderType === 'Limit' ? 'Limit' : req.body?.orderType === 'Market' ? 'Market' : null;
+    const qty = Number(req.body?.qty);
+    const price = req.body?.price !== undefined && req.body?.price !== '' ? Number(req.body.price) : undefined;
+    const takeProfit =
+      req.body?.takeProfit !== undefined && req.body?.takeProfit !== ''
+        ? Number(req.body.takeProfit)
+        : undefined;
+    const stopLoss =
+      req.body?.stopLoss !== undefined && req.body?.stopLoss !== ''
+        ? Number(req.body.stopLoss)
+        : undefined;
+    const reduceOnly = Boolean(req.body?.reduceOnly);
+
+    if (!SYMBOL_RE.test(symbol)) {
+      res.status(400).json({ error: 'Valid linear perpetual symbol is required (e.g. BTCUSDT).' });
+      return;
+    }
+    if (!side || !orderType) {
+      res.status(400).json({ error: 'side (Buy/Sell) and orderType (Market/Limit) are required.' });
+      return;
+    }
+    if (!Number.isFinite(qty) || qty <= 0) {
+      res.status(400).json({ error: 'Order quantity must be a positive number.' });
+      return;
+    }
+    if (orderType === 'Limit' && (price === undefined || !Number.isFinite(price) || price <= 0)) {
+      res.status(400).json({ error: 'Limit orders require a valid positive price.' });
+      return;
+    }
+    if (takeProfit !== undefined && (!Number.isFinite(takeProfit) || takeProfit <= 0)) {
+      res.status(400).json({ error: 'Take Profit must be a positive number.' });
+      return;
+    }
+    if (stopLoss !== undefined && (!Number.isFinite(stopLoss) || stopLoss <= 0)) {
+      res.status(400).json({ error: 'Stop Loss must be a positive number.' });
+      return;
+    }
+
+    const orderReq: PlaceBybitOrderRequest = {
+      symbol,
+      side,
+      orderType,
+      qty,
+      price,
+      takeProfit,
+      stopLoss,
+      reduceOnly,
+    };
+
+    try {
+      const client = new BybitPrivateClient(creds);
+      const placed = await client.placeOrder(orderReq);
+      res.status(201).json(placed);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Bybit order submission failed';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  router.post('/order/cancel', async (req: AuthenticatedRequest, res) => {
+    const { creds, status } = resolveCredentials(db, req.user!.id);
+    if (!status.connected) {
+      res.status(400).json({ error: 'Connect your Bybit API Key & API Secret first.' });
+      return;
+    }
+
+    const symbol = typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : '';
+    const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
+
+    if (!SYMBOL_RE.test(symbol) || !orderId || orderId.length > 80) {
+      res.status(400).json({ error: 'Valid symbol and orderId are required.' });
+      return;
+    }
+
+    try {
+      const client = new BybitPrivateClient(creds);
+      const result = await client.cancelOrder(symbol, orderId);
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to cancel Bybit order';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  return router;
+}

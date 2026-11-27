@@ -1,0 +1,369 @@
+import type {
+  AiChartBotRequest,
+  AiChartBotResponse,
+  AlertConditionType,
+  AlertLogRecord,
+  AlertRuleRecord,
+  AnalysisNoteRecord,
+  AuthResponse,
+  BybitInterval,
+  BybitKline,
+  BybitOrderbookSnapshot,
+  BybitPerpInstrument,
+  BybitTicker,
+  BybitTradeDashboard,
+  BybitTradeStatus,
+  NotificationSettings,
+  PlaceBybitOrderRequest,
+  UserProfile,
+  WatchlistResponse,
+} from '../../shared/types';
+
+import { resolveApiUrl } from './nativeBridge';
+
+// Stored strictly in memory (never localStorage/sessionStorage) for secure Bearer auth.
+let accessToken: string | null = null;
+
+export function setAccessToken(token: string | null): void {
+  accessToken = token;
+}
+
+export function getAccessToken(): string | null {
+  return accessToken;
+}
+
+async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (!headers.has('Content-Type') && init.body) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (accessToken) {
+    headers.set('Authorization', `Bearer ${accessToken}`);
+  }
+
+  const response = await fetch(resolveApiUrl(path), { ...init, headers });
+  const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+
+  if (!response.ok) {
+    const message = typeof data.error === 'string' ? data.error : `Request failed (${response.status})`;
+    throw new Error(message);
+  }
+  return data as T;
+}
+
+export async function fetchInstruments(search = '', quote = ''): Promise<{
+  exchange: string;
+  count: number;
+  instruments: BybitPerpInstrument[];
+}> {
+  const params = new URLSearchParams();
+  if (search) params.set('search', search);
+  if (quote) params.set('quote', quote);
+  const query = params.toString();
+  return apiFetch(`/api/market/instruments${query ? `?${query}` : ''}`);
+}
+
+export async function fetchTickers(symbols: string[]): Promise<{
+  count: number;
+  tickers: BybitTicker[];
+}> {
+  const query = symbols.length > 0 ? `?symbols=${encodeURIComponent(symbols.join(','))}` : '';
+  return apiFetch(`/api/market/tickers${query}`);
+}
+
+export async function fetchKlines(params: {
+  symbol: string;
+  interval: BybitInterval;
+  limit?: number;
+  end?: number;
+}): Promise<{
+  symbol: string;
+  interval: BybitInterval;
+  klines: BybitKline[];
+  nextEndMs: number | null;
+  hasMore: boolean;
+}> {
+  const qs = new URLSearchParams({
+    symbol: params.symbol,
+    interval: params.interval,
+    limit: String(params.limit ?? 100),
+  });
+  if (params.end !== undefined) qs.set('end', String(params.end));
+  return apiFetch(`/api/market/klines?${qs.toString()}`);
+}
+
+export async function fetchOrderbook(symbol: string, limit = 50): Promise<BybitOrderbookSnapshot> {
+  const qs = new URLSearchParams({ symbol, limit: String(limit) });
+  return apiFetch(`/api/market/orderbook?${qs.toString()}`);
+}
+
+export async function registerUser(input: {
+  email: string;
+  password: string;
+  displayName: string;
+}): Promise<AuthResponse> {
+  return apiFetch('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function loginUser(input: { email: string; password: string }): Promise<AuthResponse> {
+  return apiFetch('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function fetchCurrentUser(): Promise<{ user: UserProfile }> {
+  return apiFetch('/api/auth/me');
+}
+
+export async function fetchUserWatchlist(): Promise<WatchlistResponse> {
+  return apiFetch('/api/user/watchlist');
+}
+
+export async function saveUserWatchlist(symbols: string[]): Promise<WatchlistResponse> {
+  return apiFetch('/api/user/watchlist', {
+    method: 'PUT',
+    body: JSON.stringify({ symbols }),
+  });
+}
+
+export async function fetchUserWorkspace(symbol?: string): Promise<{
+  watchlist: WatchlistResponse;
+  layouts: Array<{
+    id: string;
+    name: string;
+    layoutType: '1x1' | '1x2' | '2x1' | '2x2';
+    configJson: string;
+    updatedAt: string;
+  }>;
+  drawings: Array<{
+    id: string;
+    symbol: string;
+    timeframe: string;
+    toolType: string;
+    payloadJson: string;
+    visible: boolean;
+    locked: boolean;
+    updatedAt: string;
+  }>;
+  scripts: Array<{
+    id: string;
+    name: string;
+    sourceCode: string;
+    enabled: boolean;
+    updatedAt: string;
+  }>;
+  notes: AnalysisNoteRecord[];
+  alerts: AlertRuleRecord[];
+  alertLogs: AlertLogRecord[];
+}> {
+  const qs = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
+  return apiFetch(`/api/user/workspace${qs}`);
+}
+
+export async function saveUserLayout(input: {
+  id?: string;
+  name: string;
+  layoutType: '1x1' | '1x2' | '2x1' | '2x2';
+  configJson: string;
+}): Promise<{ layout: { id: string; name: string; layoutType: string; configJson: string; updatedAt: string } }> {
+  return apiFetch('/api/user/layouts', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function saveUserDrawing(input: {
+  id?: string;
+  symbol: string;
+  timeframe: string;
+  toolType: string;
+  payloadJson: string;
+  visible: boolean;
+  locked: boolean;
+}): Promise<{ drawing: { id: string } }> {
+  return apiFetch('/api/user/drawings', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteUserDrawing(id: string): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/user/drawings/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function saveUserScript(input: {
+  id?: string;
+  name: string;
+  sourceCode: string;
+  enabled: boolean;
+}): Promise<{
+  script: { id: string; name: string; sourceCode: string; enabled: boolean; updatedAt: string };
+}> {
+  return apiFetch('/api/user/scripts', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteUserScript(id: string): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/user/scripts/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+// --- Phase 3: Personal Analysis Notes with Chart Snapshots ---
+export async function fetchUserNotes(symbol?: string): Promise<{ notes: AnalysisNoteRecord[] }> {
+  const qs = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
+  return apiFetch(`/api/user/notes${qs}`);
+}
+
+export async function saveUserNote(input: {
+  id?: string;
+  symbol: string;
+  timeframe: string;
+  title: string;
+  content: string;
+  snapshotDataUrl: string | null;
+}): Promise<{ note: AnalysisNoteRecord }> {
+  return apiFetch('/api/user/notes', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteUserNote(id: string): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/user/notes/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+// --- Phase 3: 24/7 Server-Side SMC & Price Alerts ---
+export async function fetchUserAlerts(): Promise<{ alerts: AlertRuleRecord[] }> {
+  return apiFetch('/api/user/alerts');
+}
+
+export async function createUserAlert(input: {
+  symbol: string;
+  timeframe: BybitInterval;
+  conditionType: AlertConditionType;
+  thresholdValue: number;
+  channels: string[];
+}): Promise<{ alert: AlertRuleRecord }> {
+  return apiFetch('/api/user/alerts', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function toggleUserAlert(id: string, active: boolean): Promise<{ alert: AlertRuleRecord }> {
+  return apiFetch(`/api/user/alerts/${encodeURIComponent(id)}/toggle`, {
+    method: 'PATCH',
+    body: JSON.stringify({ active }),
+  });
+}
+
+export async function deleteUserAlert(id: string): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/user/alerts/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function fetchUserAlertLogs(limit = 50): Promise<{ logs: AlertLogRecord[] }> {
+  return apiFetch(`/api/user/alerts/logs?limit=${limit}`);
+}
+
+export async function testUserAlert(id: string): Promise<{ log: AlertLogRecord }> {
+  return apiFetch(`/api/user/alerts/${encodeURIComponent(id)}/test`, {
+    method: 'POST',
+  });
+}
+
+export async function fetchNotificationSettings(): Promise<NotificationSettings> {
+  return apiFetch('/api/user/notifications');
+}
+
+export async function saveNotificationSettings(input: {
+  telegramChatId: string;
+  fcmToken: string;
+  platform?: 'web' | 'android';
+}): Promise<NotificationSettings> {
+  return apiFetch('/api/user/notifications', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function verifyTelegramWebhook(telegramChatId: string): Promise<{
+  ok: boolean;
+  verified: boolean;
+  serverConfigured?: boolean;
+  message?: string;
+  error?: string;
+}> {
+  return apiFetch('/api/user/notifications/verify-telegram', {
+    method: 'POST',
+    body: JSON.stringify({ telegramChatId }),
+  });
+}
+
+// --- Phase 5: Bybit Linear Perpetual Trade Panel (Server-Side HMAC-SHA256) ---
+export async function fetchTradeStatus(): Promise<BybitTradeStatus> {
+  return apiFetch('/api/trade/status');
+}
+
+export async function saveTradeCredentials(input: {
+  apiKey: string;
+  apiSecret: string;
+  testnet: boolean;
+  verify?: boolean;
+}): Promise<BybitTradeStatus> {
+  return apiFetch('/api/trade/credentials', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
+}
+
+export async function deleteTradeCredentials(): Promise<BybitTradeStatus> {
+  return apiFetch('/api/trade/credentials', {
+    method: 'DELETE',
+  });
+}
+
+export async function fetchTradeDashboard(symbol?: string): Promise<BybitTradeDashboard> {
+  const qs = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
+  return apiFetch(`/api/trade/dashboard${qs}`);
+}
+
+export async function placeBybitOrder(
+  order: PlaceBybitOrderRequest
+): Promise<{ orderId: string; orderLinkId: string }> {
+  return apiFetch('/api/trade/order', {
+    method: 'POST',
+    body: JSON.stringify(order),
+  });
+}
+
+export async function cancelBybitOrder(
+  symbol: string,
+  orderId: string
+): Promise<{ orderId: string }> {
+  return apiFetch('/api/trade/order/cancel', {
+    method: 'POST',
+    body: JSON.stringify({ symbol, orderId }),
+  });
+}
+
+// --- Phase 5: Sentinel AI Chart Bot (Server-Side Gemini 4) ---
+export async function askAiChartBot(payload: AiChartBotRequest): Promise<AiChartBotResponse> {
+  return apiFetch('/api/ai/chart-bot', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+

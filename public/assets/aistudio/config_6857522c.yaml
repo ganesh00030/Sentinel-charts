@@ -1,0 +1,186 @@
+# ---------- Telegram ----------
+# Create a bot with @BotFather to get the token. Get your chat id from @userinfobot
+# (or env vars TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID override these).
+telegram:
+  bot_token: ""
+  chat_id: ""
+
+# Times in Telegram messages, logs, --check and the web UI. India = +05:30 (IST). UTC = +00:00
+display_timezone: "+05:30"
+
+exchange:
+  market: linear        # linear = Bybit USDT perpetuals | spot
+  # hostname: bytick.com   # uncomment if api.bybit.com is blocked/unreachable (alternate Bybit API domain)
+
+# ---------- Web UI (manage watchlist, alerts and price alerts in your browser) ----------
+web:
+  enabled: true
+  host: 127.0.0.1       # 0.0.0.0 = reachable from other devices (phone on same Wi-Fi) -> password REQUIRED
+  port: 8080
+  password: ""
+
+# ---------- Watchlist + alert rules ----------
+# These two sections are only the STARTING values, used the first time the bot runs.
+# After that everything is edited in the web UI and saved in data.json.
+# (To reset, stop the bot, delete data.json and edit below.)
+watchlist:
+  - BTCUSDT
+  - ETHUSDT
+  - SOLUSDT
+  - BNBUSDT
+  - AAVEUSDT
+  - ARUSDT
+  - AVAXUSDT
+  - AUCTIONUSDT
+  - ATOMUSDT
+  - AXSUSDT
+  - ADAUSDT
+  - BANANAUSDT
+  - BCHUSDT
+  - BSVUSDT
+  - CAKEUSDT
+  - COMPUSDT
+  - CVXUSDT
+  - DASHUSDT
+  - DOTUSDT
+  - DOGEUSDT
+  - ETCUSDT
+  - EGLDUSDT
+  - ENSUSDT
+  - FILUSDT
+  - GMXUSDT
+  - GASUSDT
+  - GRAMUSDT
+  - GRASSUSDT
+  - HYPEUSDT
+  - ILVUSDT
+  - INJUSDT
+  - HBARUSDT
+  - ICPUSDT
+  - KSMUSDT
+  - LINKUSDT
+  - LPTUSDT
+  - LTCUSDT
+  - LITUSDT
+  - MOVRUSDT
+  - METISUSDT
+  - NMRUSDT
+  - NEARUSDT
+  - NEOUSDT
+  - ORDIUSDT
+  - OPUSDT
+  - PENDLEUSDT
+  - QNTUSDT
+  - RENDERUSDT
+  - RIVERUSDT
+  - RPLUSDT
+  - RAYDIUMUSDT
+  - SSVUSDT
+  - SUIUSDT
+  - SHIB1000USDT
+  - TAOUSDT
+  - TRUMPUSDT
+  - TRXUSDT
+  - TRBUSDT
+  - 1000TURBOUSDT
+  - TIAUSDT
+  - UNIUSDT
+  - XRPUSDT
+  - XMRUSDT
+  - XVSUSDT
+  - ZECUSDT
+  - ZENUSDT
+  - VVVUSDT
+  - ASTERUSDT
+  - FLUIDUSDT
+  - API3USDT
+  - 1000FLOKIUSDT
+  - WLDUSDT
+
+# ---------- SMC settings (LuxAlgo defaults) ----------
+smc:
+  swing_length: 50
+  internal_length: 5
+  fvg_auto_threshold: true
+  internal_ob_count: 5      # LuxAlgo shows the latest 5 internal order blocks; taps only count on those
+  ob_tap_mode: hold         # hold = alert only if the order block is still there after the tapping candle (as on TradingView) | touch = also when the candle pierces right through it
+  ob_filter: atr            # atr | cmr  (LuxAlgo 'Order Block Filter': Atr or Cumulative Mean Range)
+
+# ---------- Multi-Timeframe (MTF) Strategy Engine settings ----------
+# Fixed HTF -> LTF mapping: M -> 1d, 1w -> 4h, 1d -> 1h, 4h -> 15m
+# New events: htf_fvg_dtap, mtf_event_1, mtf_pd_sweep, mtf_pw_sweep, mtf_pm_sweep, mtf_ote
+mtf:
+  displacement_atr_mult: 1.2   # candle range >= 1.2x ATR(14) with strong body ratio (>= 0.55)
+  displacement_body_ratio: 0.55
+  eq_tol_pct: 0.0015           # equal highs/lows tolerance (0.15%)
+  ote_low: 0.618               # HTF Optimal Trade Entry zone lower retracement
+  ote_high: 0.79               # HTF Optimal Trade Entry zone upper retracement
+  htf_candles: 250             # HTF candles fetched per symbol when MTF rules are active
+  sl_buffer_pct: 0.0005        # stop-loss buffer beyond internal swing low/high (0.05%)
+  min_rr: 2.1                  # minimum take-profit risk/reward ratio (1:2.1)
+  confirm_window: 8            # max LTF bars between structure shift & entry confluence
+  include_trade_levels: true   # include Entry / SL / TP (1:2.1) levels in Telegram MTF alerts
+
+# ---------- RSI events (rsi_up / rsi_down) ----------
+# rsi_up   = RSI crosses ABOVE `upper` after having been below `lower`  (bullish)
+# rsi_down = RSI crosses BELOW `lower` after having been above `upper`  (bearish)
+rsi:
+  length: 14
+  upper: 60
+  lower: 40
+  window: 3        # in combinations, RSI Up/Down also counts if it crossed up to this many candles BEFORE or AFTER the other events (0 = same candle only)
+
+# ---------- EMA events ----------
+# ema_touch / ema_cross_up / ema_cross_down : price vs the slow EMA
+# ema_bull / ema_bear : fast EMA crosses above / below the slow EMA
+ema:
+  fast: 20
+  slow: 200
+
+# ---------- Fibonacci events (fib_tap_50/62/71/79, fib_zone) ----------
+# Wave = last completed leg between the two most recent pivots (low->high = Bull wave, high->low = Bear wave).
+fib:
+  source: swing          # swing (pivot length smc.swing_length) | internal (smc.internal_length)
+  levels: [0.5, 0.618, 0.705, 0.786]   # retracement ratios for the 50 / 62 / 71 / 79 events
+  zone_mode: enter       # enter = alert when a candle first closes inside the 62-79 zone | every = every candle in the zone
+
+# ---------- 3 Drive events (three_drive, three_drive_rsi) ----------
+three_drive:
+  pivot_length: 5        # candles on each side used to find the pushes (bigger = fewer, larger patterns)
+
+# ---------- Notes panel: pasted screenshots are shrunk before upload ----------
+notes:
+  image_max_px: 1600      # longest side (Render free tier: 1100 keeps the Gist small)
+  image_quality: 0.82     # JPEG quality 0.3-0.95 (Render free tier: 0.7)
+
+# ---------- Alert rules (add as many as you like) ----------
+# timeframes : 15m 30m 1h 2h 4h 6h 12h 1d 1w M
+#              (For MTF events, pick the LTF you want alerts on: 15m=H4>15m, 1h=D>1H, 4h=W>4H, 1d=M>D)
+# events     : internal_choch internal_bos swing_choch swing_bos fvg_tap fvg_formed internal_ob_tap rsi_up rsi_down
+#              ema_touch ema_cross_up ema_cross_down ema_bull ema_bear
+#              internal_bos_first swing_bos_first fib_tap_50 fib_tap_62 fib_tap_71 fib_tap_79 fib_zone three_drive three_drive_rsi
+#              htf_fvg_dtap mtf_event_1 mtf_pd_sweep mtf_pw_sweep mtf_pm_sweep mtf_ote
+# directions : bullish bearish   (for FVG events = type of the FVG)
+# symbols    : optional, limit a rule to some watchlist pairs
+alerts:
+  - name: Internal CHoCH on HTFs
+    timeframes: [1h, 4h, 1d, 1w]
+    events: [internal_choch]
+    directions: [bullish, bearish]
+
+  - name: FVG taps on HTFs
+    timeframes: [1h, 4h, 1d, 1w]
+    events: [fvg_tap]
+    directions: [bullish, bearish]
+
+  # - name: HTF FVG D-Tap (Core)
+  #   timeframes: [15m, 1h, 4h, 1d]
+  #   events: [htf_fvg_dtap]
+  #   directions: [bullish, bearish]
+
+bybit_requests_per_second: 5   # max requests per second sent to Bybit (lower it, e.g. 3, on a shared/mobile network)
+message_row_gap: false        # true = leave a blank line between pairs in Telegram alerts
+notify_start: true            # send a Telegram message when the bot starts (proves the bot + Telegram work)
+scan_interval_seconds: 30     # how often the SMC/RSI/EMA scan loop wakes up
+price_check_seconds: 5        # how often price alerts are checked (live price + 1-minute high/low), min 2
+candles: 1000

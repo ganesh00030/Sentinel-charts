@@ -1,0 +1,2846 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bell,
+  BookOpen,
+  Briefcase,
+  FileText,
+  Layers,
+  List,
+  X,
+} from 'lucide-react';
+import { type DrawingTypeKey, type SnapMode } from '@luxalgo/vela';
+import {
+  DEFAULT_CHART_SETTINGS,
+  DEFAULT_RSI_CONFIG,
+  DEFAULT_SMC_CONFIG,
+  DEFAULT_WATCHLIST_COLLECTIONS,
+  DEFAULT_WATCHLIST_SYMBOLS,
+  type AlertConditionType,
+  type AlertLogRecord,
+  type AlertRuleRecord,
+  type AnalysisNoteRecord,
+  type AuthResponse,
+  type BybitInterval,
+  type BybitKline,
+  type BybitLiquidationEvent,
+  type BybitPerpInstrument,
+  type BybitTicker,
+  type CandleStyleConfig,
+  type ChartDrawing,
+  type ChartPaneConfig,
+  type ChartSettings,
+  type ChartType,
+  type CustomIndicatorScript,
+  type DrawingLineStyle,
+  type DrawingPoint,
+  type GoToDateRequest,
+  type IndicatorPreset,
+  type IndicatorSettings,
+  type LayoutSyncConfig,
+  type MultiChartLayoutType,
+  type NotificationSettings,
+  type OrderbookLevel,
+  type ReplayClosedTrade,
+  type ReplayPosition,
+  type TradeChartPreview,
+  type TradeSetupDraft,
+  type TradingSessionSettings,
+  type UserProfile,
+  type WatchlistCollection,
+  type WorkspaceBackupPayload,
+} from '../shared/types';
+import {
+  createUserAlert,
+  deleteUserAlert,
+  deleteUserNote,
+  deleteUserScript,
+  fetchInstruments,
+  fetchNotificationSettings,
+  fetchOrderbook,
+  fetchTickers,
+  fetchUserWorkspace,
+  saveNotificationSettings,
+  saveUserLayout,
+  saveUserNote,
+  saveUserScript,
+  saveUserWatchlist,
+  setAccessToken,
+  testUserAlert,
+  toggleUserAlert,
+  verifyTelegramWebhook,
+} from './lib/api';
+import {
+  readCachedInstruments,
+  readCachedTickers,
+  writeCachedInstruments,
+  writeCachedTickers,
+} from './lib/offlineCache';
+import {
+  initNativeAndroidShell,
+  isNativeAndroid,
+  registerAndroidFcmPush,
+  triggerHaptic,
+} from './lib/nativeBridge';
+import { PerpWsClient } from './lib/wsClient';
+import { DEFAULT_CUSTOM_SCRIPT_CODE } from './chart/indicators';
+import {
+  closeReplayPosition,
+  computeReplayStats,
+  DEFAULT_REPLAY_BALANCE,
+  openReplayPosition,
+  stepReplayCandle,
+} from './chart/replay';
+import {
+  EMPTY_VELA_DRAWING_UI_STATE,
+  migrateLegacyChartDrawingsToVelaDoc,
+  saveVelaDrawingsDoc,
+  type VelaDrawingControllerHandle,
+  type VelaDrawingUiState,
+  type VelaToolbarMode,
+} from './chart/velaDrawings';
+import { TradingChartPane, type CrosshairSyncEvent } from './chart/TradingChartPane';
+import { WorkstationTopToolbar } from './components/WorkstationTopToolbar';
+import { WatchlistPanel } from './components/WatchlistPanel';
+import { ObjectTreePanel } from './components/ObjectTreePanel';
+import { OrderbookAndLiqPanel } from './components/OrderbookAndLiqPanel';
+import { SmcAlertsPanel, getConditionMeta, type TelegramVerifyResult } from './components/SmcAlertsPanel';
+import { AnalysisNotesPanel } from './components/AnalysisNotesPanel';
+import { ReplayControlBar } from './components/ReplayControlBar';
+import {
+  BottomWorkstationDrawer,
+  type BottomDrawerTab,
+} from './components/BottomWorkstationDrawer';
+import { MobileRollerBar } from './components/MobileRollerBar';
+import { MobileBottomNav, type MobileViewTab } from './components/MobileBottomNav';
+import { IndicatorsModal } from './components/IndicatorsModal';
+import { SymbolSearchModal } from './components/SymbolSearchModal';
+import { AuthModal } from './components/AuthModal';
+import { MobileDrawingsSheet } from './components/MobileDrawingsSheet';
+import { SnapshotModal } from './components/SnapshotModal';
+import { TradePanel, type TradeLevelDragPatch } from './components/TradePanel';
+import { AiChartBotPanel } from './components/AiChartBotPanel';
+import { WorkspaceSettingsModal } from './components/WorkspaceSettingsModal';
+import { ChartSettingsModal } from './components/ChartSettingsModal';
+import { GoToDateModal } from './components/GoToDateModal';
+import { TimeframePickerModal } from './components/TimeframePickerModal';
+import { IntervalQuickInputModal } from './components/IntervalQuickInputModal';
+import { MobileAllSettingsSheet } from './components/MobileAllSettingsSheet';
+import { FloatingFavoritesBar } from './components/FloatingFavoritesBar';
+
+type RightTab = 'watchlist' | 'trade' | 'alerts' | 'notes' | 'objects' | 'depth';
+
+const AUTOSAVE_STORAGE_KEY = 'sentinel_chart_autosave_v1';
+const INDICATOR_PRESETS_STORAGE_KEY = 'sentinel_chart_indicator_presets_v1';
+const WATCHLISTS_STORAGE_KEY = 'sentinel_chart_watchlists_v1';
+const SESSION_SETTINGS_STORAGE_KEY = 'sentinel_chart_sessions_v1';
+const CHART_SETTINGS_STORAGE_KEY = 'sentinel_chart_settings_v1';
+const FAVORITE_TIMEFRAMES_STORAGE_KEY = 'sentinel_favorite_timeframes_v1';
+const SHOW_FLOATING_FAVS_DESKTOP_KEY = 'sentinel_show_floating_favs_desktop_v1';
+const SHOW_FLOATING_FAVS_MOBILE_KEY = 'sentinel_show_floating_favs_mobile_v1';
+const DEFAULT_FAVORITE_TIMEFRAMES: BybitInterval[] = ['1', '5', '15', '60', '240', 'D'];
+const AUTOSAVE_INTERVAL_MS = 15 * 60 * 1000;
+
+
+function mergeChartSettings(raw?: Partial<ChartSettings> | null): ChartSettings {
+  if (!raw) return DEFAULT_CHART_SETTINGS;
+  return {
+    symbol: { ...DEFAULT_CHART_SETTINGS.symbol, ...(raw.symbol ?? {}) },
+    statusLine: { ...DEFAULT_CHART_SETTINGS.statusLine, ...(raw.statusLine ?? {}) },
+    scales: { ...DEFAULT_CHART_SETTINGS.scales, ...(raw.scales ?? {}) },
+    canvas: { ...DEFAULT_CHART_SETTINGS.canvas, ...(raw.canvas ?? {}) },
+    trading: { ...DEFAULT_CHART_SETTINGS.trading, ...(raw.trading ?? {}) },
+    alerts: { ...DEFAULT_CHART_SETTINGS.alerts, ...(raw.alerts ?? {}) },
+    events: { ...DEFAULT_CHART_SETTINGS.events, ...(raw.events ?? {}) },
+  };
+}
+
+const INITIAL_INDICATORS: IndicatorSettings = {
+  ema20: true,
+  ema50: true,
+  ema200: false,
+  sma50: false,
+  vwap: false,
+  bb: false,
+  volume: true,
+  volumeProfile: true,
+  priceHeatmap: false,
+  rsi: false,
+  rsiConfig: { ...DEFAULT_RSI_CONFIG },
+  macd: false,
+  atr: false,
+  smc: { ...DEFAULT_SMC_CONFIG },
+};
+
+const INITIAL_PANES: ChartPaneConfig[] = [
+  { id: 'pane-1', symbol: 'BTCUSDT', interval: '15', chartType: 'candles' },
+  { id: 'pane-2', symbol: 'ETHUSDT', interval: '15', chartType: 'candles' },
+  { id: 'pane-3', symbol: 'SOLUSDT', interval: '60', chartType: 'candles' },
+  { id: 'pane-4', symbol: 'BNBUSDT', interval: '240', chartType: 'candles' },
+];
+
+const INITIAL_SCRIPTS: CustomIndicatorScript[] = [
+  {
+    id: 'starter-ema-midline',
+    name: 'EMA 9/21 Midline',
+    sourceCode: DEFAULT_CUSTOM_SCRIPT_CODE,
+    enabled: false,
+    updatedAt: new Date().toISOString(),
+  },
+];
+
+function applyOrderbookDelta(
+  current: OrderbookLevel[],
+  updates: OrderbookLevel[],
+  sortDir: 'asc' | 'desc'
+): OrderbookLevel[] {
+  const map = new Map<number, number>();
+  for (const level of current) map.set(level.price, level.size);
+  for (const level of updates) {
+    if (level.size <= 0) map.delete(level.price);
+    else map.set(level.price, level.size);
+  }
+  return Array.from(map.entries())
+    .map(([price, size]) => ({ price, size }))
+    .sort((a, b) => (sortDir === 'asc' ? a.price - b.price : b.price - a.price))
+    .slice(0, 50);
+}
+
+function getVisiblePaneCount(layout: MultiChartLayoutType): number {
+  if (layout === '1x1') return 1;
+  if (layout === '1x2' || layout === '2x1') return 2;
+  return 4;
+}
+
+function makeId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export default function App() {
+  const [watchlists, setWatchlists] = useState<WatchlistCollection[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(WATCHLISTS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          collections?: WatchlistCollection[];
+        };
+        if (Array.isArray(parsed.collections) && parsed.collections.length > 0) {
+          return parsed.collections;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_WATCHLIST_COLLECTIONS.map((c) => ({ ...c, symbols: [...c.symbols] }));
+  });
+  const [activeWatchlistId, setActiveWatchlistId] = useState<string>(() => {
+    try {
+      const raw = window.localStorage.getItem(WATCHLISTS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { activeId?: string };
+        if (typeof parsed.activeId === 'string' && parsed.activeId) return parsed.activeId;
+      }
+    } catch {
+      // ignore
+    }
+    return 'list-1';
+  });
+
+  const watchlist = useMemo(() => {
+    const active = watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0];
+    return active ? active.symbols : [...DEFAULT_WATCHLIST_SYMBOLS];
+  }, [watchlists, activeWatchlistId]);
+
+  const [instruments, setInstruments] = useState<BybitPerpInstrument[]>(
+    () => readCachedInstruments() ?? []
+  );
+  const [tickers, setTickers] = useState<Record<string, BybitTicker>>(
+    () => readCachedTickers() ?? {}
+  );
+  const [isLandscapeMobile, setIsLandscapeMobile] = useState(false);
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
+  );
+
+  // Multi-Chart Workstation State
+  const [layoutType, setLayoutType] = useState<MultiChartLayoutType>('1x1');
+  const [panes, setPanes] = useState<ChartPaneConfig[]>(INITIAL_PANES);
+  const [activePaneId, setActivePaneId] = useState<string>('pane-1');
+  const [syncConfig, setSyncConfig] = useState<LayoutSyncConfig>({
+    crosshair: true,
+    symbol: false,
+    timeframe: false,
+  });
+  const [syncedCrosshair, setSyncedCrosshair] = useState<CrosshairSyncEvent | null>(null);
+
+  // Indicators, Saved Presets, SMC, Candle Style, and Custom Scripts
+  const [indicatorPresets, setIndicatorPresets] = useState<IndicatorPreset[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(INDICATOR_PRESETS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as IndicatorPreset[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const [indicators, setIndicators] = useState<IndicatorSettings>(() => {
+    try {
+      const raw = window.localStorage.getItem(INDICATOR_PRESETS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as IndicatorPreset[];
+        const def = Array.isArray(parsed) ? parsed.find((p) => p.isDefault) : undefined;
+        if (def?.indicators) {
+          return {
+            ...INITIAL_INDICATORS,
+            ...def.indicators,
+            rsiConfig: { ...DEFAULT_RSI_CONFIG, ...(def.indicators.rsiConfig ?? {}) },
+            smc: { ...INITIAL_INDICATORS.smc, ...(def.indicators.smc ?? {}) },
+          };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return INITIAL_INDICATORS;
+  });
+  const [candleStyle, setCandleStyle] = useState<CandleStyleConfig>(() => {
+    try {
+      const raw = window.localStorage.getItem(INDICATOR_PRESETS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as IndicatorPreset[];
+        const def = Array.isArray(parsed) ? parsed.find((p) => p.isDefault) : undefined;
+        if (def?.candleStyle) return def.candleStyle;
+      }
+    } catch {
+      // ignore
+    }
+    return {
+      upColor: '#10b981',
+      downColor: '#f43f5e',
+    };
+  });
+  const [sessionSettings, setSessionSettings] = useState<TradingSessionSettings>(() => {
+    try {
+      const raw = window.localStorage.getItem(SESSION_SETTINGS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<TradingSessionSettings>;
+        return {
+          showClock: typeof parsed.showClock === 'boolean' ? parsed.showClock : true,
+          showSessionBoxes:
+            typeof parsed.showSessionBoxes === 'boolean' ? parsed.showSessionBoxes : false,
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { showClock: true, showSessionBoxes: false };
+  });
+  const [chartSettings, setChartSettings] = useState<ChartSettings>(() => {
+    try {
+      const raw = window.localStorage.getItem(CHART_SETTINGS_STORAGE_KEY);
+      if (raw) {
+        return mergeChartSettings(JSON.parse(raw) as Partial<ChartSettings>);
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_CHART_SETTINGS;
+  });
+  const [customScripts, setCustomScripts] = useState<CustomIndicatorScript[]>(INITIAL_SCRIPTS);
+  const [activeKlines, setActiveKlines] = useState<BybitKline[]>([]);
+
+  // Vela Native Drawing Controller & UI State
+  const drawingControllerRef = useRef<VelaDrawingControllerHandle | null>(null);
+  const [velaDrawingUi, setVelaDrawingUi] = useState<VelaDrawingUiState>(
+    EMPTY_VELA_DRAWING_UI_STATE
+  );
+  const [priceAlertToolActive, setPriceAlertToolActive] = useState(false);
+
+  // Phase 3: Alerts, Alert Logs, Notes & Notification Settings
+  const [alerts, setAlerts] = useState<AlertRuleRecord[]>([]);
+  const [alertLogs, setAlertLogs] = useState<AlertLogRecord[]>([]);
+  const [toasts, setToasts] = useState<AlertLogRecord[]>([]);
+  const [notes, setNotes] = useState<AnalysisNoteRecord[]>([]);
+  const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>({
+    telegramChatId: '',
+    fcmToken: '',
+    telegramServerConfigured: false,
+    fcmServerConfigured: false,
+  });
+
+  // Phase 3: Historical Bar Replay & Paper Trading Simulator
+  const [replayActive, setReplayActive] = useState(false);
+  const [replayVisibleCount, setReplayVisibleCount] = useState<number>(60);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [replaySpeedMs, setReplaySpeedMs] = useState<number>(900);
+  const [replayPositions, setReplayPositions] = useState<ReplayPosition[]>([]);
+  const [replayClosedTrades, setReplayClosedTrades] = useState<ReplayClosedTrade[]>([]);
+
+  // Live Depth / Liquidations for active symbol
+  const [bids, setBids] = useState<OrderbookLevel[]>([]);
+  const [asks, setAsks] = useState<OrderbookLevel[]>([]);
+  const [liquidations, setLiquidations] = useState<BybitLiquidationEvent[]>([]);
+  const [streamConnected, setStreamConnected] = useState(false);
+
+  // Responsive Chrome Panels & Modals (Desktop right panel starts collapsed/hidden by default)
+  const [rightSidebarOpen, setRightSidebarOpen] = useState(false);
+  const [rightTab, setRightTab] = useState<RightTab>('watchlist');
+  const [bottomDrawerOpen, setBottomDrawerOpen] = useState(false);
+  const [bottomTab, setBottomTab] = useState<BottomDrawerTab>('replay');
+  const [mobileTab, setMobileTab] = useState<MobileViewTab>('chart');
+  const [indicatorsModalOpen, setIndicatorsModalOpen] = useState(false);
+  const [symbolSearchOpen, setSymbolSearchOpen] = useState(false);
+  const [symbolSearchInitialQuery, setSymbolSearchInitialQuery] = useState('');
+  const [intervalQuickOpen, setIntervalQuickOpen] = useState(false);
+  const [intervalQuickInitialValue, setIntervalQuickInitialValue] = useState('');
+  const [mobileAllSettingsOpen, setMobileAllSettingsOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [drawingsSheetOpen, setDrawingsSheetOpen] = useState(false);
+  const [showFloatingFavoritesDesktop, setShowFloatingFavoritesDesktop] = useState<boolean>(() => {
+    try {
+      const raw = window.localStorage.getItem(SHOW_FLOATING_FAVS_DESKTOP_KEY);
+      if (raw === '0' || raw === 'false') return false;
+      if (raw === '1' || raw === 'true') return true;
+    } catch {
+      // ignore
+    }
+    return true;
+  });
+  const [showFloatingFavoritesMobile, setShowFloatingFavoritesMobile] = useState<boolean>(() => {
+    try {
+      const raw = window.localStorage.getItem(SHOW_FLOATING_FAVS_MOBILE_KEY);
+      if (raw === '0' || raw === 'false') return false;
+      if (raw === '1' || raw === 'true') return true;
+    } catch {
+      // ignore
+    }
+    return false;
+  });
+  const showFloatingFavorites = isDesktopViewport
+    ? showFloatingFavoritesDesktop
+    : showFloatingFavoritesMobile;
+  const [favoriteTimeframes, setFavoriteTimeframes] = useState<BybitInterval[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(FAVORITE_TIMEFRAMES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as BybitInterval[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [...DEFAULT_FAVORITE_TIMEFRAMES];
+  });
+  const [chartFullscreen, setChartFullscreen] = useState(false);
+  const [snapshotModalOpen, setSnapshotModalOpen] = useState(false);
+  const [snapshotDataUrl, setSnapshotDataUrl] = useState<string | null>(null);
+  const [tradeModalOpen, setTradeModalOpen] = useState(false);
+  const [aiBotOpen, setAiBotOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [chartSettingsModalOpen, setChartSettingsModalOpen] = useState(false);
+  const [goToDateModalOpen, setGoToDateModalOpen] = useState(false);
+  const [timeframePickerOpen, setTimeframePickerOpen] = useState(false);
+  const [goToDateRequest, setGoToDateRequest] = useState<GoToDateRequest | null>(null);
+  const [tradeDraft, setTradeDraft] = useState<TradeSetupDraft | null>(null);
+  const [tradePreview, setTradePreview] = useState<TradeChartPreview | null>(null);
+  const [tradeLevelPatch, setTradeLevelPatch] = useState<TradeLevelDragPatch | null>(null);
+  const [autoSaveEnabled, setAutoSaveEnabled] = useState(true);
+  const [lastAutoSaveAt, setLastAutoSaveAt] = useState<string | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<string | null>(null);
+
+  const wsRef = useRef<PerpWsClient | null>(null);
+  const snapshotCaptureRef = useRef<(() => string | null) | null>(null);
+
+  const activePane = useMemo(
+    () => panes.find((p) => p.id === activePaneId) ?? panes[0],
+    [panes, activePaneId]
+  );
+  const activeSymbol = activePane.symbol;
+  const activeSymbolRef = useRef(activeSymbol);
+  activeSymbolRef.current = activeSymbol;
+
+  const visiblePanes = useMemo(
+    () => panes.slice(0, getVisiblePaneCount(layoutType)),
+    [panes, layoutType]
+  );
+
+  const instrumentsBySymbol = useMemo(() => {
+    const map = new Map<string, BybitPerpInstrument>();
+    for (const inst of instruments) map.set(inst.symbol, inst);
+    return map;
+  }, [instruments]);
+
+  const activeInstrument = instrumentsBySymbol.get(activeSymbol);
+  const activePriceScale = activeInstrument?.priceScale ?? 2;
+
+
+  const activeIndicatorCount = useMemo(() => {
+    let count = 0;
+    const keys: Array<Exclude<keyof IndicatorSettings, 'smc'>> = [
+      'ema20',
+      'ema50',
+      'ema200',
+      'sma50',
+      'vwap',
+      'bb',
+      'volume',
+      'volumeProfile',
+      'priceHeatmap',
+      'rsi',
+      'macd',
+      'atr',
+    ];
+    for (const k of keys) if (indicators[k]) count += 1;
+    if (indicators.smc.enabled) count += 1;
+    count += customScripts.filter((s) => s.enabled).length;
+    return count;
+  }, [indicators, customScripts]);
+
+  const pushAlertToast = useCallback((log: AlertLogRecord) => {
+    setAlertLogs((prev) => {
+      if (prev.some((existing) => existing.id === log.id)) return prev;
+      return [log, ...prev].slice(0, 100);
+    });
+    setToasts((prev) => {
+      if (prev.some((t) => t.id === log.id)) return prev;
+      return [log, ...prev].slice(0, 4);
+    });
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== log.id));
+    }, 8000);
+  }, []);
+
+  // 0. Initialize Android native shell (OLED StatusBar + Landscape Edge-to-Edge HUD listener)
+  useEffect(() => {
+    void initNativeAndroidShell();
+    const updateOrientation = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      setIsDesktopViewport(w >= 1024);
+      setIsLandscapeMobile(w < 1024 && h < 500 && w > h);
+    };
+    updateOrientation();
+    window.addEventListener('resize', updateOrientation);
+    window.addEventListener('orientationchange', updateOrientation);
+    return () => {
+      window.removeEventListener('resize', updateOrientation);
+      window.removeEventListener('orientationchange', updateOrientation);
+    };
+  }, []);
+
+  // 0b. Persist local preferences (watchlists, indicator presets, session settings)
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        WATCHLISTS_STORAGE_KEY,
+        JSON.stringify({ collections: watchlists, activeId: activeWatchlistId })
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [watchlists, activeWatchlistId]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(INDICATOR_PRESETS_STORAGE_KEY, JSON.stringify(indicatorPresets));
+    } catch {
+      // ignore quota errors
+    }
+  }, [indicatorPresets]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SESSION_SETTINGS_STORAGE_KEY, JSON.stringify(sessionSettings));
+    } catch {
+      // ignore quota errors
+    }
+  }, [sessionSettings]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CHART_SETTINGS_STORAGE_KEY, JSON.stringify(chartSettings));
+    } catch {
+      // ignore quota errors
+    }
+  }, [chartSettings]);
+
+
+  // Keep candleStyle & sessionSettings synced with ChartSettings
+  const handleUpdateChartSettings = useCallback((next: ChartSettings) => {
+    setChartSettings(next);
+    setCandleStyle({
+      upColor: next.symbol.bodyUpColor,
+      downColor: next.symbol.bodyDownColor,
+    });
+    setSessionSettings({
+      showClock: next.events.showSessionClock,
+      showSessionBoxes: next.events.showSessionBoxes,
+    });
+  }, []);
+
+  const handleUpdateCandleStyle = useCallback((next: CandleStyleConfig) => {
+    setCandleStyle(next);
+    setChartSettings((prev) => ({
+      ...prev,
+      symbol: {
+        ...prev.symbol,
+        bodyUpColor: next.upColor,
+        bodyDownColor: next.downColor,
+        borderUpColor: next.upColor,
+        borderDownColor: next.downColor,
+        wickUpColor: next.upColor,
+        wickDownColor: next.downColor,
+      },
+    }));
+  }, []);
+
+  // Clear chart trade preview overlay when Trade Panel is closed on both Desktop & Mobile
+  const isTradePanelVisible =
+    tradeModalOpen || (rightSidebarOpen && rightTab === 'trade' && !chartFullscreen);
+  useEffect(() => {
+    if (!isTradePanelVisible) {
+      setTradePreview(null);
+    }
+  }, [isTradePanelVisible]);
+
+  // 0c. Hydrate non-sensitive local workspace auto-save on initial mount
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(AUTOSAVE_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<WorkspaceBackupPayload> & { savedAt?: string };
+      if (Array.isArray(parsed.watchlists) && parsed.watchlists.length > 0) {
+        setWatchlists(parsed.watchlists);
+        if (parsed.activeWatchlistId) setActiveWatchlistId(parsed.activeWatchlistId);
+      } else if (Array.isArray(parsed.watchlist) && parsed.watchlist.length > 0) {
+        setWatchlists((prev) =>
+          prev.map((w) => (w.id === 'list-1' ? { ...w, symbols: parsed.watchlist! } : w))
+        );
+      }
+      if (parsed.layoutType) setLayoutType(parsed.layoutType);
+      if (Array.isArray(parsed.panes) && parsed.panes.length === 4) setPanes(parsed.panes);
+      if (parsed.syncConfig) setSyncConfig(parsed.syncConfig);
+      if (parsed.indicators) {
+        setIndicators({
+          ...INITIAL_INDICATORS,
+          ...parsed.indicators,
+          rsiConfig: { ...DEFAULT_RSI_CONFIG, ...(parsed.indicators.rsiConfig ?? {}) },
+          smc: { ...INITIAL_INDICATORS.smc, ...(parsed.indicators.smc ?? {}) },
+        });
+      }
+      if (parsed.candleStyle) setCandleStyle(parsed.candleStyle);
+      if (Array.isArray(parsed.indicatorPresets) && parsed.indicatorPresets.length > 0) {
+        setIndicatorPresets(parsed.indicatorPresets);
+      }
+      if (parsed.sessionSettings) {
+        setSessionSettings({
+          showClock: Boolean(parsed.sessionSettings.showClock),
+          showSessionBoxes: Boolean(parsed.sessionSettings.showSessionBoxes),
+        });
+      }
+      if (parsed.chartSettings) {
+        setChartSettings(mergeChartSettings(parsed.chartSettings));
+      }
+      if (parsed.savedAt) setLastAutoSaveAt(parsed.savedAt);
+    } catch {
+      // Ignore malformed local auto-save
+    }
+  }, []);
+
+  // 1. Fetch Bybit V5 Linear Perpetual catalog (hydrates & persists public offline cache)
+  useEffect(() => {
+    let cancelled = false;
+    fetchInstruments()
+      .then((res) => {
+        if (cancelled) return;
+        setInstruments(res.instruments);
+        writeCachedInstruments(res.instruments);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 2. Hydrate REST tickers for watchlist + visible chart panes (with public offline cache)
+  const monitoredSymbols = useMemo(
+    () => Array.from(new Set([...watchlist, ...visiblePanes.map((p) => p.symbol)])),
+    [watchlist, visiblePanes]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchTickers(monitoredSymbols)
+      .then((res) => {
+        if (cancelled) return;
+        setTickers((prev) => {
+          const next = { ...prev };
+          for (const t of res.tickers) next[t.symbol] = t;
+          writeCachedTickers(next);
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [monitoredSymbols]);
+
+  // 3. Hydrate initial Orderbook snapshot when active symbol changes
+  useEffect(() => {
+    let cancelled = false;
+    setBids([]);
+    setAsks([]);
+    setLiquidations([]);
+    fetchOrderbook(activeSymbol, 50)
+      .then((snap) => {
+        if (cancelled) return;
+        setBids(snap.bids);
+        setAsks(snap.asks);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSymbol]);
+
+  // 4. Mount multiplexed Bybit V5 WebSocket client (+ real-time alert_triggered listener)
+  useEffect(() => {
+    const client = new PerpWsClient();
+    wsRef.current = client;
+
+    const unsubConn = client.onConnectionChange((isConn) => {
+      if (!isConn) setStreamConnected(false);
+    });
+
+    const unsubMsg = client.onMessage((msg) => {
+      if (msg.type === 'status') {
+        setStreamConnected(msg.connected);
+        return;
+      }
+
+      if (msg.type === 'alert_triggered') {
+        pushAlertToast(msg.log);
+        setAlerts((prev) =>
+          prev.map((a) =>
+            a.id === msg.log.alertId
+              ? { ...a, triggeredCount: a.triggeredCount + 1, lastTriggeredAt: msg.log.triggeredAt }
+              : a
+          )
+        );
+        return;
+      }
+
+      if (msg.type === 'ticker') {
+        setTickers((prev) => {
+          const existing = prev[msg.symbol];
+          const merged: BybitTicker = {
+            symbol: msg.symbol,
+            lastPrice: existing?.lastPrice ?? 0,
+            markPrice: existing?.markPrice ?? 0,
+            indexPrice: existing?.indexPrice ?? 0,
+            price24hPcnt: existing?.price24hPcnt ?? 0,
+            highPrice24h: existing?.highPrice24h ?? 0,
+            lowPrice24h: existing?.lowPrice24h ?? 0,
+            volume24h: existing?.volume24h ?? 0,
+            turnover24h: existing?.turnover24h ?? 0,
+            openInterest: existing?.openInterest ?? 0,
+            openInterestValue: existing?.openInterestValue ?? 0,
+            fundingRate: existing?.fundingRate ?? 0,
+            nextFundingTime: existing?.nextFundingTime ?? 0,
+            bid1Price: existing?.bid1Price ?? 0,
+            ask1Price: existing?.ask1Price ?? 0,
+            updatedAt: existing?.updatedAt ?? Date.now(),
+            ...msg.data,
+          };
+          return { ...prev, [msg.symbol]: merged };
+        });
+        return;
+      }
+
+      if (msg.type === 'orderbook') {
+        if (msg.symbol !== activeSymbolRef.current) return;
+        if (msg.mode === 'snapshot') {
+          setBids(msg.bids.sort((a, b) => b.price - a.price).slice(0, 50));
+          setAsks(msg.asks.sort((a, b) => a.price - b.price).slice(0, 50));
+        } else {
+          setBids((prev) => applyOrderbookDelta(prev, msg.bids, 'desc'));
+          setAsks((prev) => applyOrderbookDelta(prev, msg.asks, 'asc'));
+        }
+        return;
+      }
+
+      if (msg.type === 'liquidation') {
+        if (msg.symbol !== activeSymbolRef.current) return;
+        setLiquidations((prev) => [msg.data, ...prev].slice(0, 40));
+      }
+    });
+
+    client.connect();
+
+    return () => {
+      unsubConn();
+      unsubMsg();
+      client.dispose();
+      wsRef.current = null;
+    };
+  }, [pushAlertToast]);
+
+  // Subscribe to tickers + active orderbook & liquidations
+  useEffect(() => {
+    const ws = wsRef.current;
+    if (!ws) return;
+    const topics = [
+      ...monitoredSymbols.map((sym) => `tickers.${sym}`),
+      `orderbook.50.${activeSymbol}`,
+      `allLiquidation.${activeSymbol}`,
+    ];
+    ws.subscribe(topics);
+    return () => {
+      ws.unsubscribe(topics);
+    };
+  }, [monitoredSymbols, activeSymbol]);
+
+  // --- Phase 3: Bar Replay Mechanics & Paper Trading ---
+  const replayCandle = useMemo(() => {
+    if (!replayActive || activeKlines.length === 0) return null;
+    const idx = Math.max(0, Math.min(activeKlines.length - 1, replayVisibleCount - 1));
+    return activeKlines[idx] ?? null;
+  }, [replayActive, activeKlines, replayVisibleCount]);
+
+  const currentPricesBySymbol = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const [sym, t] of Object.entries(tickers)) {
+      if (t.lastPrice > 0) map[sym] = t.lastPrice;
+    }
+    if (replayActive && replayCandle) {
+      map[activeSymbol] = replayCandle.close;
+    }
+    return map;
+  }, [tickers, replayActive, replayCandle, activeSymbol]);
+
+  const replayStats = useMemo(
+    () =>
+      computeReplayStats(
+        replayPositions,
+        replayClosedTrades,
+        currentPricesBySymbol,
+        DEFAULT_REPLAY_BALANCE
+      ),
+    [replayPositions, replayClosedTrades, currentPricesBySymbol]
+  );
+
+  const toggleReplayMode = useCallback(() => {
+    setReplayActive((prev) => {
+      if (!prev) {
+        const startCount = Math.max(25, Math.floor(activeKlines.length * 0.55));
+        setReplayVisibleCount(startCount);
+        setReplayPlaying(false);
+        setBottomTab('replay');
+        setBottomDrawerOpen(true);
+        return true;
+      }
+      setReplayPlaying(false);
+      return false;
+    });
+  }, [activeKlines.length]);
+
+  const handleStepForward = useCallback(() => {
+    if (activeKlines.length === 0) return;
+    setReplayVisibleCount((prev) => {
+      if (prev >= activeKlines.length) {
+        setReplayPlaying(false);
+        return prev;
+      }
+      const nextCount = prev + 1;
+      const revealedCandle = activeKlines[nextCount - 1];
+      if (revealedCandle) {
+        setReplayPositions((openPos) => {
+          if (openPos.length === 0) return openPos;
+          const result = stepReplayCandle(openPos, revealedCandle, activeSymbolRef.current);
+          if (result.closedTrades.length > 0) {
+            setReplayClosedTrades((closed) => [...result.closedTrades, ...closed]);
+          }
+          return result.remainingPositions;
+        });
+      }
+      return nextCount;
+    });
+  }, [activeKlines]);
+
+  const handleStepBack = useCallback(() => {
+    setReplayPlaying(false);
+    setReplayVisibleCount((prev) => Math.max(20, prev - 1));
+  }, []);
+
+  useEffect(() => {
+    if (!replayActive || !replayPlaying) return;
+    const id = setInterval(() => {
+      handleStepForward();
+    }, replaySpeedMs);
+    return () => clearInterval(id);
+  }, [replayActive, replayPlaying, replaySpeedMs, handleStepForward]);
+
+  const handleOpenReplayTrade = (input: {
+    side: 'long' | 'short';
+    sizeUsdt: number;
+    stopLoss: number | null;
+    takeProfit: number | null;
+  }) => {
+    const price = replayCandle?.close ?? tickers[activeSymbol]?.lastPrice;
+    if (!price || !Number.isFinite(price)) return;
+    const pos = openReplayPosition({
+      id: makeId('pos'),
+      symbol: activeSymbol,
+      side: input.side,
+      entryPrice: price,
+      sizeUsdt: input.sizeUsdt,
+      stopLoss: input.stopLoss,
+      takeProfit: input.takeProfit,
+      openedAtTime: replayCandle?.time ?? Math.floor(Date.now() / 1000),
+    });
+    setReplayPositions((prev) => [pos, ...prev]);
+    setBottomTab('replay');
+    setBottomDrawerOpen(true);
+  };
+
+  const handleCloseReplayPosition = (positionId: string) => {
+    setReplayPositions((prev) => {
+      const target = prev.find((p) => p.id === positionId);
+      if (!target) return prev;
+      const exitPrice = currentPricesBySymbol[target.symbol] ?? target.entryPrice;
+      const closed = closeReplayPosition(
+        target,
+        exitPrice,
+        replayCandle?.time ?? Math.floor(Date.now() / 1000),
+        'manual'
+      );
+      setReplayClosedTrades((trades) => [closed, ...trades]);
+      return prev.filter((p) => p.id !== positionId);
+    });
+  };
+
+  // --- Phase 3: Alerts CRUD & Test Fire ---
+  const handleCreateAlert = async (input: {
+    symbol: string;
+    timeframe: BybitInterval;
+    conditionType: AlertConditionType;
+    thresholdValue: number;
+    channels: string[];
+  }) => {
+    if (user) {
+      const res = await createUserAlert(input);
+      setAlerts((prev) => [res.alert, ...prev]);
+      return;
+    }
+
+    const localAlert: AlertRuleRecord = {
+      id: makeId('alrt'),
+      symbol: input.symbol,
+      timeframe: input.timeframe,
+      conditionType: input.conditionType,
+      thresholdValue: input.thresholdValue,
+      channelsJson: JSON.stringify(input.channels),
+      active: true,
+      triggeredCount: 0,
+      lastTriggeredAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    setAlerts((prev) => [localAlert, ...prev]);
+  };
+
+  const handleToggleAlert = async (id: string, active: boolean) => {
+    if (user) {
+      const res = await toggleUserAlert(id, active);
+      setAlerts((prev) => prev.map((a) => (a.id === id ? res.alert : a)));
+      return;
+    }
+    setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, active } : a)));
+  };
+
+  const handleDeleteAlert = async (id: string) => {
+    if (user) {
+      await deleteUserAlert(id);
+    }
+    setAlerts((prev) => prev.filter((a) => a.id !== id));
+  };
+
+  const handleTestAlert = async (id: string) => {
+    if (user) {
+      try {
+        const res = await testUserAlert(id);
+        pushAlertToast(res.log);
+        return;
+      } catch {
+        // fallback below
+      }
+    }
+    const rule = alerts.find((a) => a.id === id);
+    if (!rule) return;
+    const price = tickers[rule.symbol]?.lastPrice ?? rule.thresholdValue ?? 0;
+    const meta = getConditionMeta(rule.conditionType);
+    let ruleChannels: string[] = ['in_app'];
+    try {
+      const parsed = JSON.parse(rule.channelsJson);
+      if (Array.isArray(parsed)) ruleChannels = parsed.map(String);
+    } catch {
+      // ignore
+    }
+    const log: AlertLogRecord = {
+      id: makeId('log'),
+      alertId: rule.id,
+      symbol: rule.symbol,
+      triggerPrice: price,
+      message: `[TEST] ${rule.symbol} (${rule.timeframe}) · ${meta.label}`,
+      deliveredChannels: ruleChannels,
+      triggeredAt: new Date().toISOString(),
+    };
+    pushAlertToast(log);
+    setAlerts((prev) =>
+      prev.map((a) =>
+        a.id === rule.id
+          ? { ...a, triggeredCount: a.triggeredCount + 1, lastTriggeredAt: log.triggeredAt }
+          : a
+      )
+    );
+  };
+
+  const handleSaveNotificationSettings = async (input: {
+    telegramChatId: string;
+    fcmToken: string;
+  }) => {
+    if (user) {
+      const updated = await saveNotificationSettings({
+        ...input,
+        platform: isNativeAndroid() ? 'android' : 'web',
+      });
+      setNotificationSettings(updated);
+      return;
+    }
+    setNotificationSettings((prev) => ({
+      ...prev,
+      telegramChatId: input.telegramChatId,
+      fcmToken: input.fcmToken,
+    }));
+  };
+
+  const handleVerifyTelegram = async (telegramChatId: string): Promise<TelegramVerifyResult> => {
+    if (!user) {
+      return {
+        ok: false,
+        verified: false,
+        error: 'Sign in first so SENTINEL CHARTS can save your Chat ID and send a server ping.',
+      };
+    }
+    const result = await verifyTelegramWebhook(telegramChatId);
+    setNotificationSettings((prev) => ({
+      ...prev,
+      telegramChatId,
+      telegramServerConfigured: result.serverConfigured ?? prev.telegramServerConfigured,
+    }));
+    void triggerHaptic(result.verified ? 'medium' : 'light');
+    return result;
+  };
+
+  // --- Phase 3: Personal Analysis Notes CRUD ---
+  const handleSaveNote = async (input: {
+    id?: string;
+    symbol: string;
+    timeframe: string;
+    title: string;
+    content: string;
+    snapshotDataUrl: string | null;
+  }) => {
+    if (user) {
+      const res = await saveUserNote(input);
+      setNotes((prev) => {
+        const exists = prev.some((n) => n.id === res.note.id);
+        return exists ? prev.map((n) => (n.id === res.note.id ? res.note : n)) : [res.note, ...prev];
+      });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const id = input.id ?? makeId('note');
+    const localNote: AnalysisNoteRecord = {
+      id,
+      symbol: input.symbol,
+      timeframe: input.timeframe,
+      title: input.title,
+      content: input.content,
+      snapshotDataUrl: input.snapshotDataUrl,
+      createdAt: now,
+      updatedAt: now,
+    };
+    setNotes((prev) => {
+      const exists = prev.some((n) => n.id === id);
+      return exists ? prev.map((n) => (n.id === id ? localNote : n)) : [localNote, ...prev];
+    });
+  };
+
+  const handleDeleteNote = async (id: string) => {
+    if (user) {
+      await deleteUserNote(id);
+    }
+    setNotes((prev) => prev.filter((n) => n.id !== id));
+  };
+
+  const captureActiveChartSnapshot = useCallback((): string | null => {
+    return snapshotCaptureRef.current ? snapshotCaptureRef.current() : null;
+  }, []);
+
+  // Pane Mutations
+  const handleSelectSymbol = useCallback(
+    (symbol: string) => {
+      setPanes((prev) =>
+        prev.map((pane) => {
+          if (syncConfig.symbol || pane.id === activePaneId) {
+            return { ...pane, symbol };
+          }
+          return pane;
+        })
+      );
+      setMobileTab('chart');
+    },
+    [activePaneId, syncConfig.symbol]
+  );
+
+  const handleChangeInterval = useCallback(
+    (nextInterval: BybitInterval) => {
+      setPanes((prev) =>
+        prev.map((pane) => {
+          if (syncConfig.timeframe || pane.id === activePaneId) {
+            return { ...pane, interval: nextInterval };
+          }
+          return pane;
+        })
+      );
+    },
+    [activePaneId, syncConfig.timeframe]
+  );
+
+  const handleChangeChartType = useCallback(
+    (nextType: ChartType) => {
+      setPanes((prev) =>
+        prev.map((pane) => (pane.id === activePaneId ? { ...pane, chartType: nextType } : pane))
+      );
+    },
+    [activePaneId]
+  );
+
+  // Transfer exact Entry / SL / TP from a Long/Short chart drawing directly into Trade Panel
+  const handleSendDrawingToTrade = useCallback(
+    (draft: Omit<TradeSetupDraft, 'nonce'>) => {
+      if (draft.symbol && draft.symbol !== activeSymbolRef.current) {
+        handleSelectSymbol(draft.symbol);
+      }
+      setTradeDraft({ ...draft, nonce: Date.now() });
+      const isDesktop = typeof window !== 'undefined' && window.innerWidth >= 1024;
+      if (isDesktop) {
+        setChartFullscreen(false);
+        setRightTab('trade');
+        setRightSidebarOpen(true);
+      } else {
+        setTradeModalOpen(true);
+      }
+    },
+    [handleSelectSymbol]
+  );
+
+  // Vela Native Drawing Controller Actions
+  const handleRegisterDrawingController = useCallback(
+    (ctrl: VelaDrawingControllerHandle | null) => {
+      drawingControllerRef.current = ctrl;
+    },
+    []
+  );
+
+  const handleRegisterSnapshotter = useCallback((fn: (() => string | null) | null) => {
+    snapshotCaptureRef.current = fn;
+  }, []);
+
+  const handleDrawingUiStateChange = useCallback((next: VelaDrawingUiState) => {
+    setVelaDrawingUi((prev) => {
+      if (
+        prev.activeTool === next.activeTool &&
+        prev.activeMode === next.activeMode &&
+        prev.snapMode === next.snapMode &&
+        prev.stayMode === next.stayMode &&
+        prev.canUndo === next.canUndo &&
+        prev.canRedo === next.canRedo &&
+        prev.favorites.length === next.favorites.length &&
+        prev.selectedIds.length === next.selectedIds.length &&
+        prev.drawings.length === next.drawings.length &&
+        prev.favorites.every((f, i) => f === next.favorites[i]) &&
+        prev.selectedIds.every((id, i) => id === next.selectedIds[i]) &&
+        JSON.stringify(prev.drawings) === JSON.stringify(next.drawings)
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleTradePreviewChange = useCallback((next: TradeChartPreview | null) => {
+    setTradePreview((prev) => {
+      if (prev === next) return prev;
+      if (
+        prev &&
+        next &&
+        prev.symbol === next.symbol &&
+        prev.side === next.side &&
+        prev.orderType === next.orderType &&
+        prev.entryPrice === next.entryPrice &&
+        prev.takeProfit === next.takeProfit &&
+        prev.stopLoss === next.stopLoss &&
+        prev.qty === next.qty &&
+        prev.riskUsd === next.riskUsd &&
+        prev.rewardUsd === next.rewardUsd &&
+        prev.riskReward === next.riskReward &&
+        prev.sourceDrawingId === next.sourceDrawingId
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleClosePriceAlertTool = useCallback(() => {
+    setPriceAlertToolActive(false);
+  }, []);
+
+  const handleSelectVelaSnapMode = useCallback((mode: SnapMode) => {
+    drawingControllerRef.current?.setSnapMode(mode);
+  }, []);
+
+  const handleSelectVelaTool = useCallback((tool: DrawingTypeKey | null) => {
+    setPriceAlertToolActive(false);
+    drawingControllerRef.current?.setTool(tool);
+  }, []);
+
+  const handleSelectVelaMode = useCallback((mode: VelaToolbarMode) => {
+    setPriceAlertToolActive(false);
+    drawingControllerRef.current?.setMode(mode);
+  }, []);
+
+  const handleTogglePriceAlertTool = useCallback(() => {
+    setPriceAlertToolActive((prev) => {
+      const next = !prev;
+      if (next) {
+        drawingControllerRef.current?.setTool(null);
+        drawingControllerRef.current?.setMode(null);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCycleVelaSnapMode = useCallback(() => {
+    const next: SnapMode =
+      velaDrawingUi.snapMode === 'off'
+        ? 'weak'
+        : velaDrawingUi.snapMode === 'weak'
+          ? 'strong'
+          : 'off';
+    drawingControllerRef.current?.setSnapMode(next);
+  }, [velaDrawingUi.snapMode]);
+
+  const handleToggleVelaFavorite = useCallback(
+    (tool: DrawingTypeKey) => {
+      const isFav = velaDrawingUi.favorites.includes(tool);
+      drawingControllerRef.current?.setFavorite(tool, !isFav);
+    },
+    [velaDrawingUi.favorites]
+  );
+
+  const handleToggleFloatingFavorites = useCallback(() => {
+    if (isDesktopViewport) {
+      setShowFloatingFavoritesDesktop((prev) => {
+        const next = !prev;
+        try {
+          window.localStorage.setItem(SHOW_FLOATING_FAVS_DESKTOP_KEY, next ? '1' : '0');
+        } catch {
+          // ignore storage quota
+        }
+        return next;
+      });
+    } else {
+      setShowFloatingFavoritesMobile((prev) => {
+        const next = !prev;
+        try {
+          window.localStorage.setItem(SHOW_FLOATING_FAVS_MOBILE_KEY, next ? '1' : '0');
+        } catch {
+          // ignore storage quota
+        }
+        return next;
+      });
+    }
+  }, [isDesktopViewport]);
+
+  const handleToggleFavoriteTimeframe = useCallback((tf: BybitInterval) => {
+    setFavoriteTimeframes((prev) => {
+      const exists = prev.includes(tf);
+      if (exists && prev.length <= 1) return prev;
+      const next = exists ? prev.filter((t) => t !== tf) : [...prev, tf];
+      try {
+        window.localStorage.setItem(FAVORITE_TIMEFRAMES_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+  }, []);
+
+  const handleAdjustTradeLevel = useCallback((level: 'entry' | 'tp' | 'sl', nextPrice: number) => {
+    setTradeLevelPatch({ level, price: nextPrice, nonce: Date.now() + Math.random() });
+  }, []);
+
+  // Custom JS Indicator Scripts CRUD
+  const handleSaveScript = async (input: {
+    id?: string;
+    name: string;
+    sourceCode: string;
+    enabled: boolean;
+  }) => {
+    const localId = input.id ?? `script-${Date.now()}`;
+    const localRecord: CustomIndicatorScript = {
+      id: localId,
+      name: input.name,
+      sourceCode: input.sourceCode,
+      enabled: input.enabled,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (user) {
+      try {
+        const res = await saveUserScript(input);
+        setCustomScripts((prev) => {
+          const exists = prev.some((s) => s.id === res.script.id);
+          return exists
+            ? prev.map((s) => (s.id === res.script.id ? res.script : s))
+            : [res.script, ...prev];
+        });
+        return;
+      } catch {
+        // Fallback to local update if offline
+      }
+    }
+
+    setCustomScripts((prev) => {
+      const exists = prev.some((s) => s.id === localId);
+      return exists ? prev.map((s) => (s.id === localId ? localRecord : s)) : [localRecord, ...prev];
+    });
+  };
+
+  const handleToggleScript = (id: string) => {
+    setCustomScripts((prev) =>
+      prev.map((s) => {
+        if (s.id !== id) return s;
+        const updated = { ...s, enabled: !s.enabled };
+        if (user) void saveUserScript(updated).catch(() => {});
+        return updated;
+      })
+    );
+  };
+
+  const handleDeleteScript = (id: string) => {
+    setCustomScripts((prev) => prev.filter((s) => s.id !== id));
+    if (user) void deleteUserScript(id).catch(() => {});
+  };
+
+  // Indicator Presets CRUD
+  const handleSaveIndicatorPreset = useCallback(
+    (name: string, setAsDefault = false) => {
+      const now = new Date().toISOString();
+      setIndicatorPresets((prev) => {
+        const existingIdx = prev.findIndex(
+          (p) => p.name.toLowerCase() === name.trim().toLowerCase()
+        );
+        const clonedIndicators: IndicatorSettings = {
+          ...indicators,
+          smc: { ...indicators.smc },
+        };
+        const clonedStyle: CandleStyleConfig = { ...candleStyle };
+
+        if (existingIdx >= 0) {
+          return prev.map((p, idx) =>
+            idx === existingIdx
+              ? {
+                  ...p,
+                  indicators: clonedIndicators,
+                  candleStyle: clonedStyle,
+                  isDefault: setAsDefault ? true : p.isDefault,
+                  updatedAt: now,
+                }
+              : setAsDefault
+                ? { ...p, isDefault: false }
+                : p
+          );
+        }
+
+        const nextPreset: IndicatorPreset = {
+          id: makeId('ind'),
+          name: name.trim(),
+          indicators: clonedIndicators,
+          candleStyle: clonedStyle,
+          isDefault: setAsDefault,
+          updatedAt: now,
+        };
+        const cleared = setAsDefault ? prev.map((p) => ({ ...p, isDefault: false })) : prev;
+        return [nextPreset, ...cleared];
+      });
+    },
+    [indicators, candleStyle]
+  );
+
+  const handleSaveCurrentIndicatorSettings = useCallback(() => {
+    handleSaveIndicatorPreset('Default Setup', true);
+    setSyncNotice('Indicator settings saved as default');
+  }, [handleSaveIndicatorPreset]);
+
+  const handleApplyIndicatorPreset = useCallback((preset: IndicatorPreset) => {
+    setIndicators({
+      ...INITIAL_INDICATORS,
+      ...preset.indicators,
+      smc: { ...INITIAL_INDICATORS.smc, ...(preset.indicators.smc ?? {}) },
+    });
+    if (preset.candleStyle) {
+      setCandleStyle({ ...preset.candleStyle });
+    }
+  }, []);
+
+  const handleSetDefaultIndicatorPreset = useCallback((presetId: string) => {
+    setIndicatorPresets((prev) =>
+      prev.map((p) => ({ ...p, isDefault: p.id === presetId }))
+    );
+  }, []);
+
+  const handleDeleteIndicatorPreset = useCallback((presetId: string) => {
+    setIndicatorPresets((prev) => prev.filter((p) => p.id !== presetId));
+  }, []);
+
+  // Multiple Watchlists Management + Cloud Sync
+  const persistWatchlistIfSignedIn = useCallback(
+    async (nextSymbols: string[]) => {
+      if (!user) return;
+      try {
+        await saveUserWatchlist(nextSymbols);
+        setSyncNotice('Watchlist synced to cloud');
+      } catch (err) {
+        setSyncNotice(err instanceof Error ? err.message : 'Cloud sync error');
+      }
+    },
+    [user]
+  );
+
+  const handleSelectWatchlist = useCallback((id: string) => {
+    setActiveWatchlistId(id);
+  }, []);
+
+  const handleCreateWatchlist = useCallback((customLabel?: string) => {
+    setWatchlists((prev) => {
+      const numericCount = prev.filter((w) => !w.isRedFlag).length;
+      const label = customLabel?.trim() || String(numericCount + 1);
+      const id = makeId('wl');
+      const created: WatchlistCollection = {
+        id,
+        label,
+        symbols: ['BTCUSDT', 'ETHUSDT'],
+      };
+      setActiveWatchlistId(id);
+      return [...prev, created];
+    });
+  }, []);
+
+  const handleRenameWatchlist = useCallback((id: string, label: string) => {
+    setWatchlists((prev) =>
+      prev.map((w) => (w.id === id && !w.isRedFlag ? { ...w, label } : w))
+    );
+  }, []);
+
+  const handleDeleteWatchlist = useCallback(
+    (id: string) => {
+      setWatchlists((prev) => {
+        const target = prev.find((w) => w.id === id);
+        if (!target || target.isRedFlag) return prev;
+        const remaining = prev.filter((w) => w.id !== id);
+        if (remaining.filter((w) => !w.isRedFlag).length === 0) return prev;
+        if (activeWatchlistId === id) {
+          const fallback = remaining.find((w) => !w.isRedFlag) ?? remaining[0];
+          if (fallback) setActiveWatchlistId(fallback.id);
+        }
+        return remaining;
+      });
+    },
+    [activeWatchlistId]
+  );
+
+  const handleToggleRedFlagSymbol = useCallback((symbol: string) => {
+    setWatchlists((prev) =>
+      prev.map((w) => {
+        if (!w.isRedFlag && w.id !== 'red') return w;
+        const exists = w.symbols.includes(symbol);
+        const symbols = exists
+          ? w.symbols.filter((s) => s !== symbol)
+          : [symbol, ...w.symbols];
+        return { ...w, symbols };
+      })
+    );
+  }, []);
+
+  const handleAddSymbol = useCallback(
+    (symbol: string) => {
+      setWatchlists((prev) =>
+        prev.map((w) => {
+          if (w.id !== activeWatchlistId) return w;
+          if (w.symbols.includes(symbol)) return w;
+          const nextSymbols = [...w.symbols, symbol];
+          void persistWatchlistIfSignedIn(nextSymbols);
+          return { ...w, symbols: nextSymbols };
+        })
+      );
+    },
+    [activeWatchlistId, persistWatchlistIfSignedIn]
+  );
+
+  const handleRemoveSymbol = useCallback(
+    (symbol: string) => {
+      setWatchlists((prev) =>
+        prev.map((w) => {
+          if (w.id !== activeWatchlistId) return w;
+          if (!w.isRedFlag && w.symbols.length <= 1) return w;
+          const nextSymbols = w.symbols.filter((s) => s !== symbol);
+          void persistWatchlistIfSignedIn(nextSymbols);
+          return { ...w, symbols: nextSymbols };
+        })
+      );
+    },
+    [activeWatchlistId, persistWatchlistIfSignedIn]
+  );
+
+  // Cloud Save Layout
+  const handleSaveLayout = async () => {
+    if (!user) {
+      setAuthModalOpen(true);
+      return;
+    }
+    setSaveStatus('Saving...');
+    try {
+      await saveUserLayout({
+        id: 'default-workstation',
+        name: 'SMC Sentinel Workstation',
+        layoutType,
+        configJson: JSON.stringify({
+          panes,
+          syncConfig,
+          indicators,
+          candleStyle,
+          indicatorPresets,
+          watchlists,
+          activeWatchlistId,
+          sessionSettings,
+          chartSettings,
+        }),
+      });
+      setSaveStatus('Saved');
+      setTimeout(() => setSaveStatus(null), 2500);
+    } catch {
+      setSaveStatus('Error');
+      setTimeout(() => setSaveStatus(null), 2500);
+    }
+  };
+
+  // Non-sensitive Workspace Snapshot (used by both 15-minute Background Auto-Save and JSON Backup)
+  const buildWorkspaceBackup = useCallback((): WorkspaceBackupPayload => {
+    return {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      brand: 'SENTINEL CHARTS',
+      layoutType,
+      panes,
+      syncConfig,
+      indicators,
+      candleStyle,
+      watchlist,
+      watchlists,
+      activeWatchlistId,
+      indicatorPresets,
+      sessionSettings,
+      chartSettings,
+      favoriteTools: [],
+      customScripts,
+      drawings: [],
+    };
+  }, [
+    layoutType,
+    panes,
+    syncConfig,
+    indicators,
+    candleStyle,
+    watchlist,
+    watchlists,
+    activeWatchlistId,
+    indicatorPresets,
+    sessionSettings,
+    chartSettings,
+    customScripts,
+  ]);
+
+  const performBackgroundAutoSave = useCallback(() => {
+    const savedAt = new Date().toISOString();
+    try {
+      // Strictly non-sensitive workspace preferences only (never auth tokens or API keys)
+      window.localStorage.setItem(
+        AUTOSAVE_STORAGE_KEY,
+        JSON.stringify({
+          savedAt,
+          layoutType,
+          panes,
+          syncConfig,
+          indicators,
+          candleStyle,
+          watchlist,
+          watchlists,
+          activeWatchlistId,
+          indicatorPresets,
+          sessionSettings,
+          chartSettings,
+        })
+      );
+      setLastAutoSaveAt(savedAt);
+    } catch {
+      // Ignore storage quota issues
+    }
+
+    if (user) {
+      void saveUserLayout({
+        id: 'default-workstation',
+        name: 'SMC Sentinel Workstation',
+        layoutType,
+        configJson: JSON.stringify({
+          panes,
+          syncConfig,
+          indicators,
+          candleStyle,
+          indicatorPresets,
+          watchlists,
+          activeWatchlistId,
+          sessionSettings,
+          chartSettings,
+        }),
+      }).catch(() => {});
+      void saveUserWatchlist(watchlist).catch(() => {});
+    }
+  }, [
+    layoutType,
+    panes,
+    syncConfig,
+    indicators,
+    candleStyle,
+    watchlist,
+    watchlists,
+    activeWatchlistId,
+    indicatorPresets,
+    sessionSettings,
+    chartSettings,
+    user,
+  ]);
+
+  const autoSaveFnRef = useRef(performBackgroundAutoSave);
+  autoSaveFnRef.current = performBackgroundAutoSave;
+
+  // 15-Minute Background Auto-Save Timer
+  useEffect(() => {
+    if (!autoSaveEnabled) return;
+    const id = setInterval(() => {
+      autoSaveFnRef.current();
+    }, AUTOSAVE_INTERVAL_MS);
+    return () => clearInterval(id);
+  }, [autoSaveEnabled]);
+
+  const handleDownloadWorkspaceBackup = useCallback(() => {
+    const payload = buildWorkspaceBackup();
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `sentinel-chart-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }, [buildWorkspaceBackup]);
+
+  const handleRestoreWorkspaceBackup = useCallback(
+    (payload: WorkspaceBackupPayload) => {
+      setLayoutType(payload.layoutType);
+      if (Array.isArray(payload.panes) && payload.panes.length === 4) setPanes(payload.panes);
+      if (payload.syncConfig) setSyncConfig(payload.syncConfig);
+      if (payload.indicators) {
+        setIndicators({
+          ...INITIAL_INDICATORS,
+          ...payload.indicators,
+          smc: { ...INITIAL_INDICATORS.smc, ...(payload.indicators.smc ?? {}) },
+        });
+      }
+      if (payload.candleStyle) setCandleStyle(payload.candleStyle);
+      if (Array.isArray(payload.watchlists) && payload.watchlists.length > 0) {
+        setWatchlists(payload.watchlists);
+        if (payload.activeWatchlistId) setActiveWatchlistId(payload.activeWatchlistId);
+      } else if (Array.isArray(payload.watchlist) && payload.watchlist.length > 0) {
+        setWatchlists((prev) =>
+          prev.map((w) => (w.id === activeWatchlistId ? { ...w, symbols: payload.watchlist } : w))
+        );
+      }
+      if (Array.isArray(payload.indicatorPresets)) setIndicatorPresets(payload.indicatorPresets);
+      if (payload.sessionSettings) setSessionSettings(payload.sessionSettings);
+      if (payload.chartSettings) setChartSettings(mergeChartSettings(payload.chartSettings));
+      if (Array.isArray(payload.customScripts)) setCustomScripts(payload.customScripts);
+      if (Array.isArray(payload.drawings) && payload.drawings.length > 0) {
+        const grouped = new Map<string, ChartDrawing[]>();
+        for (const item of payload.drawings) {
+          if (!item?.symbol) continue;
+          const bucket = grouped.get(item.symbol) ?? [];
+          bucket.push(item);
+          grouped.set(item.symbol, bucket);
+        }
+        for (const [sym, list] of grouped.entries()) {
+          const doc = migrateLegacyChartDrawingsToVelaDoc(list);
+          if (doc) {
+            saveVelaDrawingsDoc(sym, doc);
+            if (sym === activeSymbolRef.current) {
+              drawingControllerRef.current?.fromJSON(doc);
+            }
+          }
+        }
+      }
+      setSyncNotice('Workspace restored from JSON backup');
+    },
+    [activeWatchlistId]
+  );
+
+  const handleOpenSnapshotModal = useCallback(() => {
+    void triggerHaptic('medium');
+    const captured = captureActiveChartSnapshot();
+    setSnapshotDataUrl(captured);
+    setSnapshotModalOpen(true);
+  }, [captureActiveChartSnapshot]);
+
+  const handleApplyAiIndicatorPatch = useCallback(
+    (patch: Partial<Omit<IndicatorSettings, 'smc'>> & { smcEnabled?: boolean }) => {
+      setIndicators((prev) => {
+        const next: IndicatorSettings = { ...prev, smc: { ...prev.smc } };
+        const { smcEnabled, ...rest } = patch;
+        for (const [k, v] of Object.entries(rest)) {
+          if (typeof v === 'boolean' && k in next && k !== 'smc') {
+            (next as unknown as Record<string, boolean>)[k] = v;
+          }
+        }
+        if (typeof smcEnabled === 'boolean') {
+          next.smc.enabled = smcEnabled;
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleInstallAiCustomScript = useCallback(
+    (script: { name: string; sourceCode: string }) => {
+      void handleSaveScript({
+        name: script.name,
+        sourceCode: script.sourceCode,
+        enabled: true,
+      });
+    },
+    [handleSaveScript]
+  );
+
+  // Auth & Full Cloud Workspace Hydration (+ WS session binding for live alert push)
+  const handleAuthenticated = async (auth: AuthResponse) => {
+    setAccessToken(auth.token);
+    setUser(auth.user);
+    wsRef.current?.authenticate(auth.token);
+
+    try {
+      const [ws, notif] = await Promise.all([
+        fetchUserWorkspace(),
+        fetchNotificationSettings().catch(() => null),
+      ]);
+
+      if (notif) {
+        setNotificationSettings(notif);
+        // Auto-register Android FCM push token on native Capacitor Android builds
+        if (isNativeAndroid()) {
+          void registerAndroidFcmPush((token) => {
+            if (token && token !== notif.fcmToken) {
+              void saveNotificationSettings({
+                telegramChatId: notif.telegramChatId,
+                fcmToken: token,
+                platform: 'android',
+              }).then(setNotificationSettings).catch(() => {});
+            }
+          });
+        }
+      }
+
+      if (ws.watchlist.symbols.length > 0) {
+        setWatchlists((prev) =>
+          prev.map((w) => (w.id === 'list-1' ? { ...w, symbols: ws.watchlist.symbols } : w))
+        );
+      }
+      if (ws.layouts.length > 0) {
+        const latest = ws.layouts[0];
+        setLayoutType(latest.layoutType);
+        try {
+          const parsed = JSON.parse(latest.configJson) as {
+            panes?: ChartPaneConfig[];
+            syncConfig?: LayoutSyncConfig;
+            indicators?: IndicatorSettings;
+            candleStyle?: CandleStyleConfig;
+            indicatorPresets?: IndicatorPreset[];
+            watchlists?: WatchlistCollection[];
+            activeWatchlistId?: string;
+            sessionSettings?: TradingSessionSettings;
+            chartSettings?: Partial<ChartSettings>;
+          };
+          if (Array.isArray(parsed.panes) && parsed.panes.length === 4) setPanes(parsed.panes);
+          if (parsed.syncConfig) setSyncConfig(parsed.syncConfig);
+          if (parsed.indicators) {
+            setIndicators({
+              ...INITIAL_INDICATORS,
+              ...parsed.indicators,
+              smc: { ...INITIAL_INDICATORS.smc, ...(parsed.indicators.smc ?? {}) },
+            });
+          }
+          if (parsed.candleStyle) setCandleStyle(parsed.candleStyle);
+          if (Array.isArray(parsed.indicatorPresets)) setIndicatorPresets(parsed.indicatorPresets);
+          if (Array.isArray(parsed.watchlists) && parsed.watchlists.length > 0) {
+            setWatchlists(parsed.watchlists);
+            if (parsed.activeWatchlistId) setActiveWatchlistId(parsed.activeWatchlistId);
+          }
+          if (parsed.sessionSettings) setSessionSettings(parsed.sessionSettings);
+          if (parsed.chartSettings) setChartSettings(mergeChartSettings(parsed.chartSettings));
+        } catch {
+          // Keep current state if saved JSON malformed
+        }
+      }
+      if (ws.drawings.length > 0) {
+        const grouped = new Map<string, ChartDrawing[]>();
+        for (const rec of ws.drawings) {
+          try {
+            const payload = JSON.parse(rec.payloadJson) as {
+              points?: DrawingPoint[];
+              color?: string;
+              lineStyle?: DrawingLineStyle;
+              label?: string;
+              fibLevels?: number[];
+              profitColor?: string;
+              stopColor?: string;
+              accountSize?: number;
+              riskPct?: number;
+            };
+            const legacyItem: ChartDrawing = {
+              id: rec.id,
+              symbol: rec.symbol,
+              timeframe: rec.timeframe,
+              toolType: rec.toolType as ChartDrawing['toolType'],
+              points: Array.isArray(payload.points) ? payload.points : [],
+              color: payload.color ?? '#2962FF',
+              lineStyle: payload.lineStyle,
+              label: payload.label,
+              fibLevels: payload.fibLevels,
+              profitColor: payload.profitColor,
+              stopColor: payload.stopColor,
+              accountSize: payload.accountSize,
+              riskPct: payload.riskPct,
+              visible: rec.visible,
+              locked: rec.locked,
+              updatedAt: rec.updatedAt,
+            };
+            const bucket = grouped.get(rec.symbol) ?? [];
+            bucket.push(legacyItem);
+            grouped.set(rec.symbol, bucket);
+          } catch {
+            // Skip invalid drawing row
+          }
+        }
+        for (const [sym, list] of grouped.entries()) {
+          const doc = migrateLegacyChartDrawingsToVelaDoc(list);
+          if (doc) {
+            saveVelaDrawingsDoc(sym, doc);
+            if (sym === activeSymbolRef.current) {
+              drawingControllerRef.current?.fromJSON(doc);
+            }
+          }
+        }
+      }
+      if (ws.scripts.length > 0) setCustomScripts(ws.scripts);
+      if (Array.isArray(ws.notes)) setNotes(ws.notes);
+      if (Array.isArray(ws.alerts)) setAlerts(ws.alerts);
+      if (Array.isArray(ws.alertLogs)) setAlertLogs(ws.alertLogs);
+      setSyncNotice('Signed in · Cloud workspace & 24/7 alerts synced');
+    } catch {
+      setSyncNotice('Signed in');
+    }
+  };
+
+  const handleLogout = () => {
+    setAccessToken(null);
+    wsRef.current?.authenticate(null);
+    setUser(null);
+    setSyncNotice('Signed out · Local session');
+  };
+
+  // Keyboard Shortcuts: Type Letter -> Symbol Search, Type Number -> Change Interval, /, Shift+T, Alt+G/H/T/V/F/P/B/A, Escape
+  const anyModalOpen =
+    symbolSearchOpen ||
+    intervalQuickOpen ||
+    indicatorsModalOpen ||
+    authModalOpen ||
+    drawingsSheetOpen ||
+    snapshotModalOpen ||
+    aiBotOpen ||
+    settingsModalOpen ||
+    chartSettingsModalOpen ||
+    goToDateModalOpen ||
+    timeframePickerOpen ||
+    mobileAllSettingsOpen ||
+    tradeModalOpen;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT' ||
+        target?.isContentEditable;
+
+      if (e.key === 'Escape') {
+        setPriceAlertToolActive(false);
+        drawingControllerRef.current?.setTool(null);
+        drawingControllerRef.current?.setMode(null);
+        setSymbolSearchOpen(false);
+        setSymbolSearchInitialQuery('');
+        setIntervalQuickOpen(false);
+        setIntervalQuickInitialValue('');
+        setIndicatorsModalOpen(false);
+        setDrawingsSheetOpen(false);
+        setSnapshotModalOpen(false);
+        setAiBotOpen(false);
+        setSettingsModalOpen(false);
+        setChartSettingsModalOpen(false);
+        setGoToDateModalOpen(false);
+        setTimeframePickerOpen(false);
+        setMobileAllSettingsOpen(false);
+        setTradeModalOpen(false);
+        setChartFullscreen(false);
+        return;
+      }
+
+      if (inEditable) return;
+
+      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setSymbolSearchInitialQuery('');
+        setSymbolSearchOpen(true);
+        return;
+      }
+
+      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 't') {
+        e.preventDefault();
+        if (window.innerWidth >= 1024) {
+          setRightTab('trade');
+          setRightSidebarOpen(true);
+        } else {
+          setTradeModalOpen(true);
+        }
+        return;
+      }
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === 'g') {
+          e.preventDefault();
+          setGoToDateModalOpen(true);
+          return;
+        }
+        if (lower === 'h') {
+          e.preventDefault();
+          handleSelectVelaTool('hline');
+          return;
+        }
+        if (lower === 't') {
+          e.preventDefault();
+          handleSelectVelaTool('trendline');
+          return;
+        }
+        if (lower === 'v') {
+          e.preventDefault();
+          handleSelectVelaTool('vline');
+          return;
+        }
+        if (lower === 'f') {
+          e.preventDefault();
+          handleSelectVelaTool('fibretracement');
+          return;
+        }
+        if (lower === 'p') {
+          e.preventDefault();
+          handleSelectVelaTool('position');
+          return;
+        }
+        if (lower === 'b') {
+          e.preventDefault();
+          handleSelectVelaTool('box');
+          return;
+        }
+        if (lower === 'a') {
+          e.preventDefault();
+          handleTogglePriceAlertTool();
+          return;
+        }
+      }
+
+      // Desktop Home View: Typing a digit (0-9) opens TradingView-style "Change interval" modal;
+      // Typing any letter (A-Z) opens USDT pair search pre-seeded with that letter!
+      if (!anyModalOpen && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+        if (/^[0-9]$/.test(e.key)) {
+          e.preventDefault();
+          setIntervalQuickInitialValue(e.key);
+          setIntervalQuickOpen(true);
+          return;
+        }
+        if (/^[a-zA-Z]$/.test(e.key)) {
+          e.preventDefault();
+          setSymbolSearchInitialQuery(e.key.toUpperCase());
+          setSymbolSearchOpen(true);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [anyModalOpen, handleSelectVelaTool, handleTogglePriceAlertTool]);
+
+  const handleMobileTabSelect = (tab: MobileViewTab) => {
+    setMobileTab(tab);
+    if (tab === 'replay' && !replayActive) {
+      const startCount = Math.max(25, Math.floor(activeKlines.length * 0.55));
+      setReplayVisibleCount(startCount);
+      setReplayActive(true);
+    }
+  };
+
+  const gridClass =
+    layoutType === '1x1'
+      ? 'grid-cols-1 grid-rows-1'
+      : layoutType === '1x2'
+        ? 'grid-cols-2 grid-rows-1'
+        : layoutType === '2x1'
+          ? 'grid-cols-1 grid-rows-2'
+          : 'grid-cols-2 grid-rows-2';
+
+  const handleQuickSnapshotToNote = () => {
+    void triggerHaptic('medium');
+    setMobileTab('notes');
+    setRightSidebarOpen(true);
+    setRightTab('notes');
+  };
+
+  const activeAlertCount = alerts.filter((a) => a.active).length;
+
+  return (
+    <div className="relative h-[100dvh] w-screen overflow-hidden flex flex-col sentinel-bg text-[#e6eefc]">
+      <div className="pointer-events-none absolute inset-0 sentinel-grid opacity-75" aria-hidden="true" />
+      {/* Top Workstation Toolbar (hidden in Chart Fullscreen or mobile landscape HUD) */}
+      {!isLandscapeMobile && !chartFullscreen && (
+        <WorkstationTopToolbar
+          symbol={activePane.symbol}
+          interval={activePane.interval}
+          favoriteTimeframes={favoriteTimeframes}
+          chartType={activePane.chartType}
+          instrument={activeInstrument}
+          ticker={tickers[activePane.symbol]}
+          streamConnected={streamConnected}
+          layoutType={layoutType}
+          syncConfig={syncConfig}
+          activeIndicatorCount={activeIndicatorCount}
+          activeAlertCount={activeAlertCount}
+          replayActive={replayActive}
+          rightSidebarOpen={rightSidebarOpen}
+          saveStatus={saveStatus}
+          user={user}
+          onOpenSymbolSearch={() => {
+            setSymbolSearchInitialQuery('');
+            setSymbolSearchOpen(true);
+          }}
+          onChangeInterval={handleChangeInterval}
+          onToggleFavoriteTimeframe={handleToggleFavoriteTimeframe}
+          onChangeChartType={handleChangeChartType}
+          onOpenIndicators={() => setIndicatorsModalOpen(true)}
+          onChangeLayoutType={(lt) => {
+            setLayoutType(lt);
+            const count = getVisiblePaneCount(lt);
+            if (!panes.slice(0, count).some((p) => p.id === activePaneId)) {
+              setActivePaneId('pane-1');
+            }
+          }}
+          onToggleSync={(key) => setSyncConfig((prev) => ({ ...prev, [key]: !prev[key] }))}
+          onToggleReplay={toggleReplayMode}
+          onOpenAlerts={() => {
+            setRightSidebarOpen(true);
+            setRightTab('alerts');
+            setMobileTab('alerts');
+          }}
+          onOpenAiBot={() => setAiBotOpen(true)}
+          onOpenTradePanel={() => {
+            setRightSidebarOpen(true);
+            setRightTab('trade');
+          }}
+          onOpenSnapshot={handleOpenSnapshotModal}
+          onToggleFullscreen={() => setChartFullscreen((v) => !v)}
+          onOpenSettings={() => setSettingsModalOpen(true)}
+          onSaveLayout={() => void handleSaveLayout()}
+          onToggleRightSidebar={() => setRightSidebarOpen((v) => !v)}
+          onOpenAuth={() => setAuthModalOpen(true)}
+          onLogout={handleLogout}
+        />
+      )}
+
+      {/* Main Middle Row: Desktop Pro Layout + Seamless Mobile Tab Views */}
+      <div className="flex-1 flex min-h-0 min-w-0 relative">
+        {/* Center Chart Workspace (Always visible on Desktop; visible on Mobile when tab is 'chart' or 'replay') */}
+        <div
+          className={`flex-1 flex-col min-w-0 min-h-0 ${
+            mobileTab === 'chart' || mobileTab === 'replay' ? 'flex' : 'hidden lg:flex'
+          }`}
+        >
+          {replayActive && (
+            <ReplayControlBar
+              symbol={activeSymbol}
+              priceScale={activePriceScale}
+              currentPrice={replayCandle?.close ?? tickers[activeSymbol]?.lastPrice ?? null}
+              visibleCount={replayVisibleCount}
+              totalCount={activeKlines.length}
+              playing={replayPlaying}
+              speedMs={replaySpeedMs}
+              equity={replayStats.equity}
+              unrealizedPnl={replayStats.unrealizedPnl}
+              onTogglePlay={() => setReplayPlaying((v) => !v)}
+              onStepForward={handleStepForward}
+              onStepBack={handleStepBack}
+              onSeek={(count) => {
+                setReplayPlaying(false);
+                setReplayVisibleCount(count);
+              }}
+              onChangeSpeed={setReplaySpeedMs}
+              onResetReplay={() => {
+                setReplayPlaying(false);
+                setReplayVisibleCount(Math.max(25, Math.floor(activeKlines.length * 0.5)));
+              }}
+              onOpenTrade={handleOpenReplayTrade}
+              onExitReplay={() => {
+                setReplayPlaying(false);
+                setReplayActive(false);
+                if (mobileTab === 'replay') setMobileTab('chart');
+              }}
+            />
+          )}
+
+          <div className="relative flex-1 flex min-h-0 min-w-0">
+            <main
+              aria-label="TradingView Bybit Perpetual Chart Canvas"
+              className={`flex-1 grid ${gridClass} gap-px bg-[#1b2b4a]/75 min-h-0 min-w-0`}
+            >
+              {visiblePanes.map((pane) => (
+                <TradingChartPane
+                  key={pane.id}
+                  paneId={pane.id}
+                  isActive={pane.id === activePaneId}
+                  isMultiPane={visiblePanes.length > 1}
+                  chartFullscreen={chartFullscreen}
+                  symbol={pane.symbol}
+                  interval={pane.interval}
+                  chartType={pane.chartType}
+                  instrument={instrumentsBySymbol.get(pane.symbol)}
+                  ticker={tickers[pane.symbol]}
+                  wsClient={wsRef.current}
+                  indicators={indicators}
+                  candleStyle={candleStyle}
+                  customScripts={customScripts}
+                  priceAlertToolActive={pane.id === activePaneId ? priceAlertToolActive : false}
+                  onClosePriceAlertTool={handleClosePriceAlertTool}
+                  onRegisterDrawingController={
+                    pane.id === activePaneId ? handleRegisterDrawingController : undefined
+                  }
+                  onDrawingUiStateChange={
+                    pane.id === activePaneId ? handleDrawingUiStateChange : undefined
+                  }
+                  syncedCrosshair={syncedCrosshair}
+                  syncCrosshairEnabled={syncConfig.crosshair}
+                  replayActive={replayActive && pane.id === activePaneId}
+                  replayVisibleCount={replayVisibleCount}
+                  replayPositions={replayPositions}
+                  alerts={alerts}
+                  chartSettings={chartSettings}
+                  tradePreview={tradePreview}
+                  goToDateRequest={pane.id === activePaneId ? goToDateRequest : null}
+                  showSessionClock={sessionSettings.showClock}
+                  showSessionBoxes={sessionSettings.showSessionBoxes}
+                  onToggleSessionBoxes={() =>
+                    setSessionSettings((prev) => ({
+                      ...prev,
+                      showSessionBoxes: !prev.showSessionBoxes,
+                    }))
+                  }
+                  onHideSessionClock={() =>
+                    setSessionSettings((prev) => ({
+                      ...prev,
+                      showClock: false,
+                    }))
+                  }
+                  onChangeTimezone={(timezone) =>
+                    setChartSettings((prev) => ({
+                      ...prev,
+                      symbol: { ...prev.symbol, timezone },
+                    }))
+                  }
+                  onOpenChartSettings={() => setChartSettingsModalOpen(true)}
+                  onOpenGoToDate={() => setGoToDateModalOpen(true)}
+                  onChangeIndicators={setIndicators}
+                  onTradeFromDrawing={handleSendDrawingToTrade}
+                  onActivatePane={() => setActivePaneId(pane.id)}
+                  onCreateAlert={handleCreateAlert}
+                  onDeleteAlert={handleDeleteAlert}
+                  onAdjustTradeLevel={handleAdjustTradeLevel}
+                  onCrosshairBroadcast={setSyncedCrosshair}
+                  onKlinesChange={pane.id === activePaneId ? setActiveKlines : undefined}
+                  onRegisterSnapshotter={
+                    pane.id === activePaneId ? handleRegisterSnapshotter : undefined
+                  }
+                />
+              ))}
+            </main>
+
+            {/* Draggable Compact Floating Favorite Drawings Bar (Desktop, Tablet & Mobile) */}
+            {showFloatingFavorites && velaDrawingUi.favorites.length > 0 && (
+              <FloatingFavoritesBar
+                favoriteTools={velaDrawingUi.favorites}
+                activeTool={velaDrawingUi.activeTool}
+                activeMode={velaDrawingUi.activeMode}
+                priceAlertActive={priceAlertToolActive}
+                onSelectTool={handleSelectVelaTool}
+                onSelectMode={handleSelectVelaMode}
+                onTogglePriceAlert={handleTogglePriceAlertTool}
+              />
+            )}
+          </div>
+
+          {/* Desktop Expandable Bottom Drawer (hidden in Chart Fullscreen) */}
+          {!chartFullscreen && (
+            <div className="hidden lg:block">
+              <BottomWorkstationDrawer
+                open={bottomDrawerOpen}
+                activeTab={bottomTab}
+                scripts={customScripts}
+                activeKlines={activeKlines}
+                alertLogs={alertLogs}
+                positions={replayPositions}
+                closedTrades={replayClosedTrades}
+                currentPricesBySymbol={currentPricesBySymbol}
+                replayStats={replayStats}
+                onChangeTab={setBottomTab}
+                onToggleOpen={() => setBottomDrawerOpen((v) => !v)}
+                onSaveScript={(s) => void handleSaveScript(s)}
+                onToggleScript={handleToggleScript}
+                onDeleteScript={handleDeleteScript}
+                onClosePosition={handleCloseReplayPosition}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Mobile Full-Height Dedicated Views (Markets, Alerts, Notes) */}
+        {mobileTab === 'markets' && (
+          <div className="flex-1 flex flex-col min-h-0 lg:hidden bg-[#04060d]">
+            <WatchlistPanel
+              watchlists={watchlists}
+              activeWatchlistId={activeWatchlistId}
+              watchlist={watchlist}
+              activeSymbol={activeSymbol}
+              instruments={instruments}
+              instrumentsBySymbol={instrumentsBySymbol}
+              tickers={tickers}
+              syncNotice={syncNotice}
+              onSelectWatchlist={handleSelectWatchlist}
+              onCreateWatchlist={handleCreateWatchlist}
+              onRenameWatchlist={handleRenameWatchlist}
+              onDeleteWatchlist={handleDeleteWatchlist}
+              onToggleRedFlagSymbol={handleToggleRedFlagSymbol}
+              onSelectSymbol={handleSelectSymbol}
+              onAddSymbol={handleAddSymbol}
+              onRemoveSymbol={handleRemoveSymbol}
+            />
+          </div>
+        )}
+
+        {mobileTab === 'alerts' && (
+          <div className="flex-1 flex flex-col min-h-0 lg:hidden bg-[#04060d]">
+            <SmcAlertsPanel
+              symbol={activeSymbol}
+              interval={activePane.interval}
+              currentPrice={tickers[activeSymbol]?.lastPrice}
+              priceScale={activePriceScale}
+              user={user}
+              alerts={alerts}
+              alertLogs={alertLogs}
+              notificationSettings={notificationSettings}
+              instruments={instruments}
+              tickers={tickers}
+              onSelectSymbol={(sym) => {
+                handleSelectSymbol(sym);
+                setMobileTab('chart');
+              }}
+              onCreateAlert={handleCreateAlert}
+              onToggleAlert={handleToggleAlert}
+              onDeleteAlert={handleDeleteAlert}
+              onTestAlert={handleTestAlert}
+              onSaveNotificationSettings={handleSaveNotificationSettings}
+              onVerifyTelegram={handleVerifyTelegram}
+              onOpenAuth={() => setAuthModalOpen(true)}
+            />
+          </div>
+        )}
+
+        {mobileTab === 'notes' && (
+          <div className="flex-1 flex flex-col min-h-0 lg:hidden bg-[#04060d]">
+            <AnalysisNotesPanel
+              symbol={activeSymbol}
+              interval={activePane.interval}
+              user={user}
+              notes={notes}
+              onCaptureSnapshot={captureActiveChartSnapshot}
+              onSaveNote={handleSaveNote}
+              onDeleteNote={handleDeleteNote}
+              onSelectSymbol={handleSelectSymbol}
+              onOpenAuth={() => setAuthModalOpen(true)}
+            />
+          </div>
+        )}
+
+        {/* Desktop Right Collapsible Panel Drawer (starts hidden/collapsed by default) */}
+        {rightSidebarOpen && !chartFullscreen && (
+          <aside
+            aria-label="Right terminal sidebar"
+            className="hidden lg:flex w-[364px] border-l border-[rgba(110,150,215,0.22)] bg-[#04060d] flex-col min-h-0 shrink-0"
+          >
+            <div className="px-3.5 py-2 border-b border-[rgba(110,150,215,0.22)] bg-[#090f1e] flex items-center justify-between shrink-0">
+              <span className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#e6eefc]">
+                {rightTab === 'watchlist'
+                  ? 'Charts Watchlist'
+                  : rightTab === 'trade'
+                    ? 'Bybit Trade'
+                    : rightTab === 'alerts'
+                      ? 'SMC Sentinel Alerts'
+                      : rightTab === 'notes'
+                        ? 'Sentinel Notes'
+                        : rightTab === 'objects'
+                          ? 'Object Tree'
+                          : 'Orderbook & DOM'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setRightSidebarOpen(false)}
+                aria-label="Collapse right sidebar"
+                title="Hide panel"
+                className="p-1 rounded text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {rightTab === 'watchlist' && (
+              <WatchlistPanel
+                watchlists={watchlists}
+                activeWatchlistId={activeWatchlistId}
+                watchlist={watchlist}
+                activeSymbol={activeSymbol}
+                instruments={instruments}
+                instrumentsBySymbol={instrumentsBySymbol}
+                tickers={tickers}
+                syncNotice={syncNotice}
+                onSelectWatchlist={handleSelectWatchlist}
+                onCreateWatchlist={handleCreateWatchlist}
+                onRenameWatchlist={handleRenameWatchlist}
+                onDeleteWatchlist={handleDeleteWatchlist}
+                onToggleRedFlagSymbol={handleToggleRedFlagSymbol}
+                onSelectSymbol={handleSelectSymbol}
+                onAddSymbol={handleAddSymbol}
+                onRemoveSymbol={handleRemoveSymbol}
+              />
+            )}
+
+            {rightTab === 'trade' && (
+              <TradePanel
+                symbol={activeSymbol}
+                currentPrice={tickers[activeSymbol]?.lastPrice}
+                ticker={tickers[activeSymbol]}
+                instrument={activeInstrument}
+                user={user}
+                tradeDraft={tradeDraft}
+                tradeLevelPatch={tradeLevelPatch}
+                onPreviewChange={handleTradePreviewChange}
+                onOpenAuth={() => setAuthModalOpen(true)}
+              />
+            )}
+
+            {rightTab === 'alerts' && (
+              <SmcAlertsPanel
+                symbol={activeSymbol}
+                interval={activePane.interval}
+                currentPrice={tickers[activeSymbol]?.lastPrice}
+                priceScale={activePriceScale}
+                user={user}
+                alerts={alerts}
+                alertLogs={alertLogs}
+                notificationSettings={notificationSettings}
+                instruments={instruments}
+                tickers={tickers}
+                onSelectSymbol={handleSelectSymbol}
+                onCreateAlert={handleCreateAlert}
+                onToggleAlert={handleToggleAlert}
+                onDeleteAlert={handleDeleteAlert}
+                onTestAlert={handleTestAlert}
+                onSaveNotificationSettings={handleSaveNotificationSettings}
+                onVerifyTelegram={handleVerifyTelegram}
+                onOpenAuth={() => setAuthModalOpen(true)}
+              />
+            )}
+
+            {rightTab === 'notes' && (
+              <AnalysisNotesPanel
+                symbol={activeSymbol}
+                interval={activePane.interval}
+                user={user}
+                notes={notes}
+                onCaptureSnapshot={captureActiveChartSnapshot}
+                onSaveNote={handleSaveNote}
+                onDeleteNote={handleDeleteNote}
+                onSelectSymbol={handleSelectSymbol}
+                onOpenAuth={() => setAuthModalOpen(true)}
+              />
+            )}
+
+            {rightTab === 'objects' && (
+              <ObjectTreePanel
+                symbol={activeSymbol}
+                priceScale={activePriceScale}
+                drawings={velaDrawingUi.drawings}
+                selectedIds={velaDrawingUi.selectedIds}
+                onSelect={(id) => drawingControllerRef.current?.select(id)}
+                onOpenSettings={(id) => drawingControllerRef.current?.openSettings(id)}
+                onToggleVisible={(id, nextVisible) =>
+                  drawingControllerRef.current?.show(id, nextVisible)
+                }
+                onToggleLocked={(id, nextLocked) =>
+                  drawingControllerRef.current?.lock(id, nextLocked)
+                }
+                onClone={(id) => drawingControllerRef.current?.clone(id)}
+                onBringToFront={(id) => drawingControllerRef.current?.bringToFront(id)}
+                onSendToBack={(id) => drawingControllerRef.current?.sendToBack(id)}
+                onDelete={(id) => drawingControllerRef.current?.remove(id)}
+                onClearAll={() => drawingControllerRef.current?.clear()}
+              />
+            )}
+
+            {rightTab === 'depth' && (
+              <div className="flex-1 overflow-y-auto p-3">
+                <OrderbookAndLiqPanel
+                  symbol={activeSymbol}
+                  priceScale={activePriceScale}
+                  ticker={tickers[activeSymbol]}
+                  bids={bids}
+                  asks={asks}
+                  liquidations={liquidations}
+                />
+              </div>
+            )}
+          </aside>
+        )}
+
+        {/* Desktop Vertical Right-Side Dock Rail (Watch, Trade, Alerts, Notes, Obj, DOM) */}
+        {!chartFullscreen && (
+          <nav
+            role="tablist"
+            aria-label="Desktop right side panels"
+            aria-orientation="vertical"
+            data-testid="desktop-right-rail"
+            className="hidden lg:flex w-12 flex-col items-center py-2 gap-1.5 border-l sentinel-bar shrink-0 z-20"
+          >
+            {(
+              [
+                { id: 'watchlist', label: 'Watch', icon: List },
+                { id: 'trade', label: 'Trade', icon: Briefcase },
+                { id: 'alerts', label: 'Alerts', icon: Bell, badge: activeAlertCount },
+                { id: 'notes', label: 'Notes', icon: FileText },
+                { id: 'objects', label: 'Obj', icon: Layers },
+                { id: 'depth', label: 'DOM', icon: BookOpen },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const isSelected = rightSidebarOpen && rightTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  title={isSelected ? `Hide ${tab.label}` : `Open ${tab.label}`}
+                  onClick={() => {
+                    if (isSelected) {
+                      setRightSidebarOpen(false);
+                    } else {
+                      setRightTab(tab.id);
+                      setRightSidebarOpen(true);
+                    }
+                  }}
+                  className={`relative w-10 py-2 rounded-md flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#00e0ff]/12 text-[#00e0ff] border-r-2 border-[#00e0ff] shadow-[inset_0_0_12px_rgba(0,224,255,0.08)]'
+                      : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/60'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span className="font-sentinel text-[9px] font-semibold tracking-wider uppercase leading-none">
+                    {tab.label}
+                  </span>
+                  {'badge' in tab && tab.badge > 0 && (
+                    <span
+                      className="absolute top-1 right-1 min-w-[14px] h-[14px] px-1 rounded-full sentinel-grad-btn text-[9px] font-mono-tabular font-bold flex items-center justify-center"
+                      aria-hidden="true"
+                    >
+                      {tab.badge > 9 ? '9+' : tab.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        )}
+      </div>
+
+      {/* Rollable Pair + Timeframe + Sideways Scrollable Actions Bar (Shown on mobile chart AND Fullscreen mode) */}
+      {(chartFullscreen ||
+        (!isLandscapeMobile && (mobileTab === 'chart' || mobileTab === 'replay'))) && (
+        <MobileRollerBar
+          watchlist={watchlist}
+          favoriteTimeframes={favoriteTimeframes}
+          activeSymbol={activePane.symbol}
+          activeInterval={activePane.interval}
+          isFullscreen={chartFullscreen}
+          hasActiveDrawingTool={
+            velaDrawingUi.activeTool !== null || velaDrawingUi.activeMode !== null
+          }
+          priceAlertToolActive={priceAlertToolActive}
+          snapMode={velaDrawingUi.snapMode}
+          onSelectSnapMode={handleSelectVelaSnapMode}
+          onSelectSymbol={handleSelectSymbol}
+          onSelectInterval={handleChangeInterval}
+          onOpenDrawings={() => setDrawingsSheetOpen(true)}
+          onTogglePriceAlertTool={handleTogglePriceAlertTool}
+          onOpenTradePanel={() => setTradeModalOpen(true)}
+          onOpenAiBot={() => setAiBotOpen(true)}
+          onToggleFullscreen={() => setChartFullscreen((v) => !v)}
+          onOpenSnapshot={handleOpenSnapshotModal}
+          onOpenGoToDate={() => setGoToDateModalOpen(true)}
+          onOpenIndicators={() => setIndicatorsModalOpen(true)}
+          onOpenAlerts={() => {
+            setChartFullscreen(false);
+            setMobileTab('alerts');
+            setRightSidebarOpen(true);
+            setRightTab('alerts');
+          }}
+          onOpenSymbolSearch={() => {
+            setSymbolSearchInitialQuery('');
+            setSymbolSearchOpen(true);
+          }}
+          onOpenTimeframePicker={() => setTimeframePickerOpen(true)}
+          onOpenAllSettings={() => setMobileAllSettingsOpen(true)}
+        />
+      )}
+
+      {/* Mobile Bottom Navigation (hidden in Chart Fullscreen and mobile landscape HUD) */}
+      {!isLandscapeMobile && !chartFullscreen && (
+        <MobileBottomNav
+          activeTab={mobileTab}
+          alertCount={activeAlertCount}
+          noteCount={notes.length}
+          replayActive={replayActive}
+          onSelectTab={handleMobileTabSelect}
+        />
+      )}
+
+      {/* In-App Live Alert Notification Toasts (clear of top bar & right vertical rail/sidebar) */}
+      {toasts.length > 0 && (
+        <div
+          aria-live="polite"
+          aria-label="Triggered alert notifications"
+          className={`fixed bottom-16 right-3 lg:bottom-12 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-24px)] ${
+            rightSidebarOpen ? 'lg:right-[396px]' : 'lg:right-16'
+          }`}
+        >
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              role="status"
+              className="sentinel-panel border-[#00e0ff]/60 rounded-lg px-3 py-2.5 flex items-start justify-between gap-2.5"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <Bell className="w-4 h-4 text-[#00e0ff] shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="min-w-0">
+                  <div className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#00e0ff]">
+                    SMC Sentinel Alert · {t.symbol}
+                  </div>
+                  <div className="text-xs text-[#e6eefc] mt-0.5 leading-snug">{t.message}</div>
+                  <div className="text-[10px] font-mono-tabular text-[#93a7c8] mt-1">
+                    Delivered: {t.deliveredChannels.join(', ')}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
+                aria-label="Dismiss alert toast"
+                className="text-[#93a7c8] hover:text-[#e6eefc] p-0.5 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Modals */}
+      <SymbolSearchModal
+        open={symbolSearchOpen}
+        initialQuery={symbolSearchInitialQuery}
+        instruments={instruments}
+        watchlist={watchlist}
+        onSelectSymbol={handleSelectSymbol}
+        onAddToWatchlist={handleAddSymbol}
+        onRemoveFromWatchlist={handleRemoveSymbol}
+        onClose={() => {
+          setSymbolSearchOpen(false);
+          setSymbolSearchInitialQuery('');
+        }}
+      />
+
+      <IntervalQuickInputModal
+        open={intervalQuickOpen}
+        initialValue={intervalQuickInitialValue}
+        onCommitInterval={handleChangeInterval}
+        onClose={() => {
+          setIntervalQuickOpen(false);
+          setIntervalQuickInitialValue('');
+        }}
+      />
+
+      <MobileAllSettingsSheet
+        open={mobileAllSettingsOpen}
+        chartType={activePane.chartType}
+        sessionSettings={sessionSettings}
+        isFullscreen={chartFullscreen}
+        user={user}
+        onChangeChartType={handleChangeChartType}
+        onToggleSessionClock={() =>
+          setSessionSettings((prev) => ({ ...prev, showClock: !prev.showClock }))
+        }
+        onToggleSessionBoxes={() =>
+          setSessionSettings((prev) => ({ ...prev, showSessionBoxes: !prev.showSessionBoxes }))
+        }
+        onOpenChartSettings={() => setChartSettingsModalOpen(true)}
+        onOpenWorkspaceSettings={() => setSettingsModalOpen(true)}
+        onOpenGoToDate={() => setGoToDateModalOpen(true)}
+        onOpenIndicators={() => setIndicatorsModalOpen(true)}
+        onOpenDrawings={() => setDrawingsSheetOpen(true)}
+        onOpenTradePanel={() => setTradeModalOpen(true)}
+        onOpenAiBot={() => setAiBotOpen(true)}
+        onOpenSnapshot={handleOpenSnapshotModal}
+        onToggleReplay={toggleReplayMode}
+        onToggleFullscreen={() => setChartFullscreen((v) => !v)}
+        onOpenAlerts={() => {
+          setChartFullscreen(false);
+          setMobileTab('alerts');
+          setRightSidebarOpen(true);
+          setRightTab('alerts');
+        }}
+        onOpenNotes={() => {
+          setChartFullscreen(false);
+          setMobileTab('notes');
+          setRightSidebarOpen(true);
+          setRightTab('notes');
+        }}
+        onOpenWatchlist={() => {
+          setChartFullscreen(false);
+          setMobileTab('markets');
+          setRightSidebarOpen(true);
+          setRightTab('watchlist');
+        }}
+        onOpenSymbolSearch={() => {
+          setSymbolSearchInitialQuery('');
+          setSymbolSearchOpen(true);
+        }}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onClose={() => setMobileAllSettingsOpen(false)}
+      />
+
+      <IndicatorsModal
+        open={indicatorsModalOpen}
+        indicators={indicators}
+        candleStyle={candleStyle}
+        presets={indicatorPresets}
+        onChangeIndicators={setIndicators}
+        onChangeCandleStyle={handleUpdateCandleStyle}
+        onSavePreset={handleSaveIndicatorPreset}
+        onApplyPreset={handleApplyIndicatorPreset}
+        onSetDefaultPreset={handleSetDefaultIndicatorPreset}
+        onDeletePreset={handleDeleteIndicatorPreset}
+        onSaveCurrentSettings={handleSaveCurrentIndicatorSettings}
+        onClose={() => setIndicatorsModalOpen(false)}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={(auth) => void handleAuthenticated(auth)}
+      />
+
+      <MobileDrawingsSheet
+        open={drawingsSheetOpen}
+        activeTool={velaDrawingUi.activeTool}
+        activeMode={velaDrawingUi.activeMode}
+        priceAlertActive={priceAlertToolActive}
+        favoriteTools={velaDrawingUi.favorites}
+        showFloatingFavorites={showFloatingFavorites}
+        snapMode={velaDrawingUi.snapMode}
+        stayMode={velaDrawingUi.stayMode}
+        canUndo={velaDrawingUi.canUndo}
+        canRedo={velaDrawingUi.canRedo}
+        drawingCount={velaDrawingUi.drawings.length}
+        onSelectTool={handleSelectVelaTool}
+        onSelectMode={handleSelectVelaMode}
+        onTogglePriceAlert={handleTogglePriceAlertTool}
+        onToggleFavorite={handleToggleVelaFavorite}
+        onToggleFloatingFavorites={handleToggleFloatingFavorites}
+        onCycleSnapMode={handleCycleVelaSnapMode}
+        onToggleStayMode={() =>
+          drawingControllerRef.current?.setStayMode(!velaDrawingUi.stayMode)
+        }
+        onUndo={() => drawingControllerRef.current?.undo()}
+        onRedo={() => drawingControllerRef.current?.redo()}
+        onClearAll={() => drawingControllerRef.current?.clear()}
+        onClose={() => setDrawingsSheetOpen(false)}
+      />
+
+      <SnapshotModal
+        open={snapshotModalOpen}
+        dataUrl={snapshotDataUrl}
+        symbol={activeSymbol}
+        interval={activePane.interval}
+        onSaveToNote={handleQuickSnapshotToNote}
+        onClose={() => setSnapshotModalOpen(false)}
+      />
+
+      {tradeModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Bybit Trade Panel"
+          onClick={() => setTradeModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md h-[84dvh] sm:h-[78dvh] bg-[#0d1118] border-t sm:border border-[#1e293b] rounded-t-2xl sm:rounded-xl overflow-hidden shadow-2xl"
+          >
+            <TradePanel
+              symbol={activeSymbol}
+              currentPrice={tickers[activeSymbol]?.lastPrice}
+              ticker={tickers[activeSymbol]}
+              instrument={activeInstrument}
+              user={user}
+              tradeDraft={tradeDraft}
+              tradeLevelPatch={tradeLevelPatch}
+              onPreviewChange={handleTradePreviewChange}
+              onOpenAuth={() => {
+                setTradeModalOpen(false);
+                setAuthModalOpen(true);
+              }}
+              onClose={() => setTradeModalOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      <AiChartBotPanel
+        open={aiBotOpen}
+        symbol={activeSymbol}
+        interval={activePane.interval}
+        priceScale={activePriceScale}
+        ticker={tickers[activeSymbol]}
+        indicators={indicators}
+        klines={activeKlines}
+        onApplyIndicatorPatch={handleApplyAiIndicatorPatch}
+        onInstallCustomScript={handleInstallAiCustomScript}
+        onCreateAlert={handleCreateAlert}
+        onClose={() => setAiBotOpen(false)}
+      />
+
+      <WorkspaceSettingsModal
+        open={settingsModalOpen}
+        lastAutoSaveAt={lastAutoSaveAt}
+        autoSaveEnabled={autoSaveEnabled}
+        sessionSettings={sessionSettings}
+        onToggleAutoSave={() => setAutoSaveEnabled((v) => !v)}
+        onTriggerAutoSaveNow={performBackgroundAutoSave}
+        onChangeSessionSettings={setSessionSettings}
+        onDownloadBackup={handleDownloadWorkspaceBackup}
+        onRestoreBackup={handleRestoreWorkspaceBackup}
+        onClose={() => setSettingsModalOpen(false)}
+      />
+
+      <ChartSettingsModal
+        open={chartSettingsModalOpen}
+        settings={chartSettings}
+        onApply={handleUpdateChartSettings}
+        onClose={() => setChartSettingsModalOpen(false)}
+      />
+
+      <GoToDateModal
+        open={goToDateModalOpen}
+        onGoTo={(req) => {
+          setGoToDateRequest({ ...req, nonce: Date.now() });
+          setGoToDateModalOpen(false);
+        }}
+        onClose={() => setGoToDateModalOpen(false)}
+      />
+
+      <TimeframePickerModal
+        open={timeframePickerOpen}
+        activeInterval={activePane.interval}
+        favoriteTimeframes={favoriteTimeframes}
+        onSelectInterval={handleChangeInterval}
+        onToggleFavoriteTimeframe={handleToggleFavoriteTimeframe}
+        onClose={() => setTimeframePickerOpen(false)}
+      />
+    </div>
+  );
+}

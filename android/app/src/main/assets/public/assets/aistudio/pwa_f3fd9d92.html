@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#07111f">
+  <meta name="description" content="SMC Sentinel PWA setup and installation reference.">
+  <title>SMC Sentinel — PWA Setup</title>
+  <style>
+    :root{color-scheme:dark;--bg:#07111f;--panel:#0d1b2b;--line:#20364c;--text:#e8f1fb;--muted:#9bb0c5;--cyan:#46d9f2;--blue:#3988ff}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 15% 0%,#12334b 0,transparent 42%),var(--bg);color:var(--text);font:15px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+    main{width:min(920px,calc(100% - 32px));margin:48px auto}.eyebrow{color:var(--cyan);font-size:12px;font-weight:800;letter-spacing:.18em;text-transform:uppercase}
+    h1{font-size:clamp(32px,6vw,54px);line-height:1.05;margin:10px 0}h2{font-size:19px;margin:0 0 12px}.lead{max-width:680px;color:var(--muted);font-size:17px}
+    .actions{display:flex;flex-wrap:wrap;gap:12px;margin:24px 0 32px}.btn{display:inline-block;padding:11px 16px;border-radius:10px;border:1px solid var(--line);color:var(--text);text-decoration:none;font-weight:700}.primary{background:linear-gradient(110deg,#087eaa,#2459bd);border-color:transparent}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px}.card{background:linear-gradient(160deg,#10243a,var(--panel));border:1px solid var(--line);border-radius:16px;padding:20px}.muted{color:var(--muted)}ol{padding-left:21px}li{margin:8px 0}code{color:#a9eafa;background:#071522;padding:2px 6px;border-radius:5px}
+    .notice{margin-top:18px;border-left:3px solid #e8b85b;padding:12px 15px;background:#2a2418;color:#f4dfb7;border-radius:0 9px 9px 0}.foot{margin-top:30px;color:var(--muted);font-size:12px}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="eyebrow">SMC SENTINEL · INSTALLATION REFERENCE</div>
+    <h1>Trade smarter.<br>Stay connected.</h1>
+    <p class="lead">Quick links and installation guidance for the SMC Sentinel web app. Open the live dashboard first, then use your browser’s install option when the app’s PWA requirements are enabled.</p>
+    <div class="actions">
+      <a class="btn primary" href="https://smc-bot-s6up.onrender.com/" target="_blank" rel="noopener">Open SMC Sentinel</a>
+      <a class="btn" href="https://github.com/ganesh00030/smc_bot" target="_blank" rel="noopener">View GitHub repository</a>
+    </div>
+
+    <section class="grid">
+      <article class="card">
+        <h2>Android · Chrome</h2>
+        <ol>
+          <li>Open the live SMC Sentinel dashboard in Chrome.</li>
+          <li>Open the browser menu (<strong>⋮</strong>).</li>
+          <li>Choose <strong>Install app</strong> or <strong>Add to Home screen</strong>, if offered.</li>
+          <li>Confirm the prompt to add it to your device.</li>
+        </ol>
+      </article>
+      <article class="card">
+        <h2>Desktop · Chrome / Edge</h2>
+        <ol>
+          <li>Open the live dashboard in the browser.</li>
+          <li>Look for the install icon in the address bar, or open the browser menu.</li>
+          <li>Select <strong>Install SMC Sentinel</strong>, if available.</li>
+          <li>Confirm to open it in its own app window.</li>
+        </ol>
+      </article>
+    </section>
+
+    <section class="card" style="margin-top:14px">
+      <h2>Repository PWA files</h2>
+      <p class="muted">These are direct source links for reviewing the current PWA-related files on the main branch.</p>
+      <ul>
+        <li><a href="https://github.com/ganesh00030/smc_bot/blob/main/manifest.webmanifest">manifest.webmanifest</a></li>
+        <li><a href="https://github.com/ganesh00030/smc_bot/blob/main/webapp.py">webapp.py</a></li>
+        <li><a href="https://github.com/ganesh00030/smc_bot/tree/main/icons">icons directory</a></li>
+        <li><a href="https://github.com/ganesh00030/smc_bot/blob/main/index.html">index.html</a></li>
+      </ul>
+    </section>
+
+    <div class="notice"><strong>Important:</strong> This is a standalone PWA information page. It does not modify or activate PWA installation for the main dashboard. The dashboard must itself serve a valid manifest, required icon files, and a registered service worker over HTTPS before browsers can offer a full install experience.</div>
+    <p class="foot">SMC Sentinel · PWA reference page · Independent file; existing application files are left unchanged.</p>
+  </main>
+</body>
+</html>

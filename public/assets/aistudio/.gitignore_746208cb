@@ -1,0 +1,28 @@
+# Secrets and local-only configuration
+.env
+.env.*
+!.env.example
+run.sh
+
+# Runtime state and uploaded note images
+data.json
+state.json
+notes_img/
+
+# Python cache and virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Local logs and operating-system files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# NOTE:
+# Do not ignore *.backup globally: bybit.py.backup is intentionally
+# tracked in this repository as the rollback copy of bybit.py.

@@ -1,0 +1,20 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Copy to run.sh, fill in your values, then: chmod +x run.sh
+# run.sh is in .gitignore so your secrets never go to GitHub.
+termux-wake-lock
+cd "$(dirname "$0")"
+export TELEGRAM_BOT_TOKEN="123456:ABC..."
+export TELEGRAM_CHAT_ID="123456789"
+export WEB_PASSWORD="a-long-password"      # CHANGE THIS. Required because WEB_HOST is 0.0.0.0 below
+export WEB_HOST=0.0.0.0                    # lets other devices (Tailscale / same Wi-Fi) open the manager; 127.0.0.1 keeps working too
+
+# one-off commands run once:  ./run.sh --test-telegram   |   ./run.sh --check BTCUSDT 4h
+if [ $# -gt 0 ]; then exec python bot.py "$@"; fi
+
+# normal mode: restart automatically if the bot ever stops (e.g. network not ready right after a reboot)
+trap 'echo; echo "Stopped."; exit 0' INT TERM
+while true; do
+  python bot.py
+  echo "Bot stopped - restarting in 10 s (press Ctrl+C to quit)"
+  sleep 10
+done

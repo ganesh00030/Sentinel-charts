@@ -1,0 +1,178 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { SerializedDrawing } from '@luxalgo/vela';
+import type { TradeChartPreview } from '../../shared/types.ts';
+import {
+  findPositionDrawingAtPoint,
+  formatPositionBadges,
+  resolveSelectedPositionAxisLevels,
+  resolveVisibleTradePreview,
+  stepSmoothedCrosshair,
+} from '../../src/chart/velaDrawings.ts';
+
+function makePositionDrawing(
+  id: string,
+  entry: [number, number],
+  stop: [number, number],
+  target: [number, number],
+  opts?: { visible?: boolean }
+): SerializedDrawing {
+  return {
+    id,
+    type: 'position',
+    paneId: 'price',
+    anchors: [
+      { time: entry[0], price: entry[1] },
+      { time: stop[0], price: stop[1] },
+      { time: target[0], price: target[1] },
+    ],
+    style: { lineColor: '#38bdf8', lineWidth: 1, lineStyle: 'solid' },
+    zIndex: 1,
+    visible: opts?.visible ?? true,
+    locked: false,
+    createdAt: 1_700_000_000_000,
+  };
+}
+
+function makePreview(overrides?: Partial<TradeChartPreview>): TradeChartPreview {
+  return {
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    entryPrice: 60000,
+    takeProfit: 63000,
+    stopLoss: 59000,
+    qty: 0.1,
+    riskUsd: 100,
+    rewardUsd: 300,
+    riskReward: 3,
+    ...overrides,
+  };
+}
+
+test('resolveVisibleTradePreview suppresses duplicate preview when sourceDrawingId matches a placed position drawing', () => {
+  const placed = makePositionDrawing('pos-1', [1000, 60000], [2000, 59000], [2000, 63000]);
+  const preview = makePreview({ sourceDrawingId: 'pos-1' });
+
+  const resolved = resolveVisibleTradePreview(preview, 'BTCUSDT', true, [placed]);
+  assert.equal(resolved, null);
+});
+
+test('resolveVisibleTradePreview shows preview when not linked to an active position drawing', () => {
+  const placed = makePositionDrawing('pos-1', [1000, 60000], [2000, 59000], [2000, 63000]);
+
+  const unlinked = makePreview();
+  assert.equal(resolveVisibleTradePreview(unlinked, 'BTCUSDT', true, [placed]), unlinked);
+
+  const deletedDrawing = makePreview({ sourceDrawingId: 'pos-deleted' });
+  assert.equal(resolveVisibleTradePreview(deletedDrawing, 'BTCUSDT', true, [placed]), deletedDrawing);
+
+  assert.equal(resolveVisibleTradePreview(unlinked, 'ETHUSDT', true, [placed]), null);
+  assert.equal(resolveVisibleTradePreview(unlinked, 'BTCUSDT', false, [placed]), null);
+});
+
+test('findPositionDrawingAtPoint hit-tests visible Long/Short drawings in topmost paint order', () => {
+  const coords = {
+    timeToX: (t: number) => t,
+    priceToY: (p: number) => 500 - p,
+  };
+
+  const trendline: SerializedDrawing = {
+    id: 'tl-1',
+    type: 'trendline',
+    paneId: 'price',
+    anchors: [
+      { time: 100, price: 200 },
+      { time: 200, price: 300 },
+    ],
+    style: { lineColor: '#38bdf8', lineWidth: 2, lineStyle: 'solid' },
+    zIndex: 1,
+    visible: true,
+    locked: false,
+    createdAt: 1_700_000_000_000,
+  };
+  const posBottom = makePositionDrawing('pos-bottom', [100, 200], [220, 150], [220, 300]);
+  const posTop = makePositionDrawing('pos-top', [120, 220], [200, 180], [200, 260]);
+  const posHidden = makePositionDrawing(
+    'pos-hidden',
+    [120, 220],
+    [200, 180],
+    [200, 260],
+    { visible: false }
+  );
+
+  const drawings = [trendline, posBottom, posTop, posHidden];
+
+  // Inside both posBottom and posTop -> topmost visible posTop wins
+  const hitTop = findPositionDrawingAtPoint(drawings, coords, 150, 280);
+  assert.equal(hitTop?.id, 'pos-top');
+
+  // Inside posBottom only (within edge tolerance)
+  const hitBottom = findPositionDrawingAtPoint(drawings, coords, 102, 345, 10);
+  assert.equal(hitBottom?.id, 'pos-bottom');
+
+  // Outside all boxes
+  const miss = findPositionDrawingAtPoint(drawings, coords, 400, 50, 10);
+  assert.equal(miss, null);
+});
+
+test('formatPositionBadges formats Target/Stop units (%) ticks balance and Center Entry/R:R badges accurately', () => {
+  const badges = formatPositionBadges({
+    entryPrice: 1724.22,
+    stopPrice: 1714.64,
+    targetPrice: 1743.07,
+    priceScale: 2,
+    tickSize: 0.01,
+    livePrice: 1726.45,
+    accountBalance: 5000,
+    riskPercent: 1,
+  });
+
+  assert.equal(badges.targetText, '18.85 (1.093%) 1,885 5098.38');
+  assert.equal(badges.stopText, '9.58 (0.556%) 958 4950');
+  assert.equal(badges.centerTopText, '2.23 ~ 5.219');
+  assert.equal(badges.centerBottomText, '1.97');
+});
+
+test('resolveSelectedPositionAxisLevels returns TP, Entry, and SL right-axis badge levels for selected position drawing', () => {
+  const pos = makePositionDrawing('pos-axis', [1000, 1724.22], [2000, 1714.64], [2000, 1743.07]);
+
+  assert.equal(resolveSelectedPositionAxisLevels([pos], []), null);
+
+  const levels = resolveSelectedPositionAxisLevels([pos], ['pos-axis']);
+  assert.ok(levels);
+  assert.equal(levels.targetPrice, 1743.07);
+  assert.equal(levels.entryPrice, 1724.22);
+  assert.equal(levels.stopPrice, 1714.64);
+  assert.equal(levels.tpBgColor, '#2962FF');
+  assert.equal(levels.entryBgColor, '#787B86');
+  assert.equal(levels.slBgColor, '#b2b5be');
+  assert.equal(levels.slTextColor, '#0b0e14');
+});
+
+test('stepSmoothedCrosshair jumps on first entry, eases smoothly toward cursor, and settles within epsilon', () => {
+  // First entry jumps directly to cursor (no corner fly-in)
+  const first = stepSmoothedCrosshair(null, { x: 240, y: 180 }, 16, 42);
+  assert.deepEqual(first, { x: 240, y: 180, settled: true });
+
+  // Subsequent move eases partially toward target
+  const mid = stepSmoothedCrosshair({ x: 240, y: 180 }, { x: 340, y: 280 }, 16, 42);
+  assert.equal(mid.settled, false);
+  assert.ok(mid.x > 240 && mid.x < 340, `Expected smoothed x between 240 and 340, got ${mid.x}`);
+  assert.ok(mid.y > 180 && mid.y < 280, `Expected smoothed y between 180 and 280, got ${mid.y}`);
+
+  // Converges within epsilon and marks settled=true
+  let cur = { x: mid.x, y: mid.y };
+  let settled = false;
+  for (let i = 0; i < 40; i += 1) {
+    const step = stepSmoothedCrosshair(cur, { x: 340, y: 280 }, 16, 42);
+    cur = { x: step.x, y: step.y };
+    if (step.settled) {
+      settled = true;
+      break;
+    }
+  }
+  assert.equal(settled, true);
+  assert.deepEqual(cur, { x: 340, y: 280 });
+});
+
