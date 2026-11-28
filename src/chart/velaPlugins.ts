@@ -51,6 +51,57 @@ export interface VelaGuideLine {
   label?: string;
   axisLabelBg?: string;
   axisLabelColor?: string;
+  /** Render a canvas pin icon badge + dashed horizontal line for active Price Alerts. */
+  pin?: boolean;
+  pinDirection?: 'up' | 'down';
+  pinText?: string;
+}
+
+const PRICE_ALERT_CONDITION_SET = new Set([
+  'price_above',
+  'price_below',
+  'candle_close_above',
+  'candle_close_below',
+]);
+
+export function buildPriceAlertGuideLines(
+  alerts: ReadonlyArray<{
+    id: string;
+    symbol: string;
+    active: boolean;
+    conditionType: string;
+    thresholdValue: number;
+  }>,
+  symbol: string,
+  showAlertLines: boolean,
+  formatAlertPrice: (price: number) => string
+): VelaGuideLine[] {
+  if (!showAlertLines) return [];
+  const nextLines: VelaGuideLine[] = [];
+  for (const rule of alerts) {
+    if (
+      rule.symbol !== symbol ||
+      !rule.active ||
+      !PRICE_ALERT_CONDITION_SET.has(rule.conditionType) ||
+      !Number.isFinite(rule.thresholdValue) ||
+      rule.thresholdValue <= 0
+    ) {
+      continue;
+    }
+    const isUp =
+      rule.conditionType === 'price_above' || rule.conditionType === 'candle_close_above';
+    nextLines.push({
+      id: rule.id,
+      price: rule.thresholdValue,
+      color: '#f59e0b',
+      width: 1.5,
+      lineStyle: 'dashed',
+      pin: true,
+      pinDirection: isUp ? 'up' : 'down',
+      pinText: formatAlertPrice(rule.thresholdValue),
+    });
+  }
+  return nextLines;
 }
 
 export interface VelaRsiOverlayState {
@@ -261,6 +312,62 @@ function drawVolumeHistogramOnCanvas(
   ctx.restore();
 }
 
+function drawAlertPinBadge(
+  ctx: CanvasRenderingContext2D,
+  vp: VelaViewportSnapshot,
+  crispY: number,
+  color: string,
+  direction?: 'up' | 'down',
+  pinText?: string
+): void {
+  const dirGlyph = direction === 'up' ? '▲' : direction === 'down' ? '▼' : '';
+  const textLabel = pinText ? `${dirGlyph ? `${dirGlyph} ` : ''}${pinText}` : dirGlyph;
+  ctx.font = '600 10px "JetBrains Mono", "Inter", monospace';
+  const textW = textLabel ? ctx.measureText(textLabel).width : 0;
+  const pinIconW = 12;
+  const gap = textLabel ? 4 : 0;
+  const padX = 6;
+  const pillW = Math.ceil(padX * 2 + pinIconW + gap + textW);
+  const pillH = 18;
+  // Sit cleanly just left of the interactive `>` alert trigger button at vp.width - 24
+  const px = Math.max(4, Math.min(vp.width - pillW - 4, vp.width - pillW - 28));
+  const py = Math.max(2, Math.min(vp.height - pillH - 2, Math.round(crispY - pillH / 2)));
+
+  ctx.save();
+  ctx.setLineDash([]);
+  // Rounded dark pill background with amber accent border
+  ctx.beginPath();
+  ctx.roundRect(px, py, pillW, pillH, 4);
+  ctx.fillStyle = 'rgba(11, 14, 20, 0.94)';
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Crisp vector map-pin icon inside the pill
+  const pinCx = px + padX + 5;
+  const pinCy = py + pillH / 2 - 1.5;
+  ctx.beginPath();
+  ctx.arc(pinCx, pinCy, 3.6, Math.PI * 0.85, Math.PI * 2.15);
+  ctx.lineTo(pinCx, py + pillH / 2 + 5.2);
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(pinCx, pinCy, 1.35, 0, Math.PI * 2);
+  ctx.fillStyle = '#07090e';
+  ctx.fill();
+
+  if (textLabel) {
+    ctx.fillStyle = '#fef3c7';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(textLabel, px + padX + pinIconW + gap, py + pillH / 2 + 0.5);
+  }
+  ctx.restore();
+}
+
 function drawGuideLinesOnCanvas(
   ctx: CanvasRenderingContext2D,
   vp: VelaViewportSnapshot,
@@ -291,6 +398,10 @@ function drawGuideLinesOnCanvas(
     ctx.moveTo(0, crispY);
     ctx.lineTo(vp.width, crispY);
     ctx.stroke();
+
+    if (line.pin) {
+      drawAlertPinBadge(ctx, vp, crispY, line.color, line.pinDirection, line.pinText);
+    }
 
     if (line.label) {
       ctx.setLineDash([]);

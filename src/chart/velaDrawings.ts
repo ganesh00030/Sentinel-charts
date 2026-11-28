@@ -1486,6 +1486,11 @@ interface VelaNativeRendererLike {
     drawings?: Array<Record<string, unknown>>;
     selectedIds?: Set<string> | string[];
     painter?: {
+      targets?: {
+        selected?: ReadonlySet<string> | null;
+        hovered?: string | null;
+        dragged?: string | null;
+      } | null;
       paintPosition?: (
         ctx: CanvasRenderingContext2D,
         d: Record<string, unknown>,
@@ -1495,6 +1500,29 @@ interface VelaNativeRendererLike {
     };
     render?: () => void;
   };
+}
+
+/**
+ * Long/Short position detail badges (Target, Stop, Entry/R:R/Size) are only painted
+ * when the drawing is currently selected or actively dragged (respecting showText === false).
+ */
+export function shouldRenderPositionDetails(
+  drawingId: unknown,
+  showText: unknown,
+  targets?: {
+    selected?: ReadonlySet<string> | null;
+    dragged?: string | null;
+  } | null,
+  selectedIds?: Set<string> | readonly string[] | null
+): boolean {
+  if (showText === false) return false;
+  if (typeof drawingId !== 'string' || !drawingId) return false;
+  if (targets?.selected?.has(drawingId) || targets?.dragged === drawingId) {
+    return true;
+  }
+  if (selectedIds instanceof Set) return selectedIds.has(drawingId);
+  if (Array.isArray(selectedIds)) return selectedIds.includes(drawingId);
+  return false;
 }
 
 /**
@@ -1969,7 +1997,9 @@ export function installVelaPositionPainter(
     ctx.lineTo(x1 + boxW, ey);
     ctx.stroke();
 
-    if (d.showText !== false) {
+    if (
+      shouldRenderPositionDetails(d.id, d.showText, painter.targets, userDrawings.selectedIds)
+    ) {
       const { priceScale, tickSize, livePrice } = getContext();
       const badges = formatPositionBadges({
         entryPrice: p.entry,

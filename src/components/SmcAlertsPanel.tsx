@@ -242,6 +242,7 @@ export function SmcAlertsPanel({
   const [thresholdText, setThresholdText] = useState('');
   const [channels, setChannels] = useState<string[]>(['in_app']);
   const [submitting, setSubmitting] = useState(false);
+  const [priceAlertError, setPriceAlertError] = useState<string | null>(null);
   const [filterCurrentOnly, setFilterCurrentOnly] = useState(false);
   const [testingPriceAlertId, setTestingPriceAlertId] = useState<string | null>(null);
 
@@ -261,6 +262,18 @@ export function SmcAlertsPanel({
   useEffect(() => {
     setAlertInterval(interval);
   }, [interval]);
+
+  useEffect(() => {
+    if (
+      subTab === 'price' &&
+      thresholdText === '' &&
+      currentPrice !== undefined &&
+      Number.isFinite(currentPrice) &&
+      currentPrice > 0
+    ) {
+      setThresholdText(currentPrice.toFixed(priceScale));
+    }
+  }, [subTab, symbol, currentPrice, priceScale, thresholdText]);
 
   useEffect(() => {
     setTelegramChatId(notificationSettings.telegramChatId);
@@ -487,10 +500,14 @@ export function SmcAlertsPanel({
 
   const handleSubmitPriceAlert = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPriceAlertError(null);
     let threshold = 0;
     if (meta.needsThreshold) {
       const parsed = Number(thresholdText);
-      if (!Number.isFinite(parsed) || parsed <= 0) return;
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        setPriceAlertError('Enter a valid price or threshold above 0.');
+        return;
+      }
       threshold = parsed;
     } else if (currentPrice !== undefined) {
       threshold = currentPrice;
@@ -505,7 +522,13 @@ export function SmcAlertsPanel({
         thresholdValue: threshold,
         channels,
       });
-      setThresholdText('');
+      setThresholdText(
+        currentPrice !== undefined && Number.isFinite(currentPrice) && currentPrice > 0
+          ? currentPrice.toFixed(priceScale)
+          : ''
+      );
+    } catch (err) {
+      setPriceAlertError(err instanceof Error ? err.message : 'Failed to create alert.');
     } finally {
       setSubmitting(false);
     }
@@ -1486,9 +1509,18 @@ export function SmcAlertsPanel({
               })}
             </div>
 
+            {priceAlertError && (
+              <div
+                role="alert"
+                className="text-[11px] text-[#f43f5e] bg-[#2a121b] border border-[#f43f5e]/40 rounded-md px-2.5 py-1.5"
+              >
+                {priceAlertError}
+              </div>
+            )}
+
             <button
               type="submit"
-              disabled={submitting || (meta.needsThreshold && !thresholdText)}
+              disabled={submitting || (meta.needsThreshold && !thresholdText.trim())}
               className="w-full min-h-[42px] rounded-lg sentinel-grad-btn font-sentinel text-xs font-bold tracking-wider uppercase inline-flex items-center justify-center gap-1.5 disabled:opacity-45 cursor-pointer"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />

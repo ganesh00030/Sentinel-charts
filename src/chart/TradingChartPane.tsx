@@ -12,6 +12,7 @@ import {
   type SentinelBybitFeed,
 } from './velaBybitFeed';
 import {
+  buildPriceAlertGuideLines,
   mapEpochSecToX,
   registerSentinelVelaPlugins,
   registerVelaBridge,
@@ -391,6 +392,7 @@ export function TradingChartPane({
     conditionType: 'price_above' | 'price_below' | 'candle_close_above' | 'candle_close_below';
     channels: string[];
     saving: boolean;
+    errorMsg?: string | null;
   } | null>(null);
   const [isViewingPast, setIsViewingPast] = useState(false);
   const [logScale, setLogScale] = useState(false);
@@ -3093,21 +3095,22 @@ export function TradingChartPane({
   activeTradePreviewRef.current = activeTradePreview;
 
   useEffect(() => {
-    const nextLines: VelaGuideLine[] = [];
-    if (chartSettings.alerts.showAlertLines) {
-      for (const rule of symbolPriceAlerts) {
-        nextLines.push({
-          id: rule.id,
-          price: rule.thresholdValue,
-          color: '#f59e0b',
-          width: 1,
-          lineStyle: 'dashed',
-        });
-      }
-    }
-    alertGuideLinesRef.current = nextLines;
+    alertGuideLinesRef.current = buildPriceAlertGuideLines(
+      symbolPriceAlerts,
+      symbol,
+      chartSettings.alerts.showAlertLines,
+      (p) => formatPrice(p, priceScale)
+    );
     scheduleOverlayDraw();
-  }, [symbolPriceAlerts, seriesVersion, chartSettings.alerts.showAlertLines, scheduleOverlayDraw]);
+    scheduleViewportTickRef.current();
+  }, [
+    symbolPriceAlerts,
+    symbol,
+    priceScale,
+    seriesVersion,
+    chartSettings.alerts.showAlertLines,
+    scheduleOverlayDraw,
+  ]);
 
   // 5E. Sync Trade Panel Live Order Preview Price Lines (Entry / TP / SL)
   useEffect(() => {
@@ -3786,9 +3789,10 @@ export function TradingChartPane({
     const vp = bridgeRef.current?.viewport;
     if (!container || !vp) return;
     const rect = container.getBoundingClientRect();
-    const y = e.clientY - rect.top;
+    const rawY = e.clientY - rect.top;
+    const y = Math.max(4, Math.min(Math.max(8, vp.height - 4), rawY));
     const rawPrice = vp.coords.yToPrice(y + vp.bounds.top, vp.scale, vp.bounds);
-    if (!Number.isFinite(rawPrice)) return;
+    if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
     const priceNum = Number(rawPrice);
     const refPrice =
       ticker?.lastPrice ?? klinesRef.current[klinesRef.current.length - 1]?.close ?? priceNum;
@@ -3797,35 +3801,60 @@ export function TradingChartPane({
 
   const handlePriceAlertPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     onActivatePane();
+    e.preventDefault();
     e.stopPropagation();
     const container = containerRef.current;
+    if (!container) return;
     const vp = bridgeRef.current?.viewport;
-    if (!container || !vp) return;
     const rect = container.getBoundingClientRect();
     const localX = e.clientX - rect.left;
     const localY = e.clientY - rect.top;
-    const rawPrice = vp.coords.yToPrice(localY + vp.bounds.top, vp.scale, vp.bounds);
-    if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
-    const refPrice =
-      ticker?.lastPrice ?? klinesRef.current[klinesRef.current.length - 1]?.close ?? rawPrice;
-    const inferredCondition = rawPrice >= refPrice ? 'price_above' : 'price_below';
+    const fallbackPrice =
+      ticker?.lastPrice ?? klinesRef.current[klinesRef.current.length - 1]?.close ?? 0;
+
+    let targetPrice = fallbackPrice;
+    if (vp) {
+      const clampedY = Math.max(4, Math.min(Math.max(8, vp.height - 4), localY));
+      const rawPrice = vp.coords.yToPrice(clampedY + vp.bounds.top, vp.scale, vp.bounds);
+      if (Number.isFinite(rawPrice) && rawPrice > 0) {
+        targetPrice = Number(rawPrice);
+      }
+    }
+    if (!Number.isFinite(targetPrice) || targetPrice <= 0) return;
+
+    const refPrice = fallbackPrice > 0 ? fallbackPrice : targetPrice;
+    const inferredCondition = targetPrice >= refPrice ? 'price_above' : 'price_below';
+    const maxW = Math.max(280, rect.width || 420);
+    const maxH = Math.max(240, rect.height || 320);
     setAlertDraft({
-      x: Math.max(12 + toolbarGutterRef.current, Math.min((rect.width || 420) - 272, localX - 120)),
-      y: Math.max(40, Math.min((rect.height || 320) - 185, localY + 12)),
-      priceStr: rawPrice.toFixed(priceScale),
+      x: Math.max(8, Math.min(maxW - 268, Math.max(toolbarGutterRef.current, localX - 120))),
+      y: Math.max(40, Math.min(maxH - 210, localY + 12)),
+      priceStr: targetPrice.toFixed(priceScale),
       conditionType: inferredCondition,
       channels: ['in_app', 'telegram'],
       saving: false,
+      errorMsg: null,
     });
     void triggerHaptic('light');
   };
 
   const commitPriceAlert = async () => {
-    if (!alertDraft || !onCreateAlert) return;
+    if (!alertDraft) return;
+    if (!onCreateAlert) {
+      setAlertDraft((prev) =>
+        prev ? { ...prev, saving: false, errorMsg: 'Alert handler unavailable' } : prev
+      );
+      return;
+    }
     const thresholdValue = Number(alertDraft.priceStr);
-    if (!Number.isFinite(thresholdValue) || thresholdValue <= 0) return;
+    if (!Number.isFinite(thresholdValue) || thresholdValue <= 0) {
+      setAlertDraft((prev) =>
+        prev ? { ...prev, saving: false, errorMsg: 'Enter a valid price above 0' } : prev
+      );
+      return;
+    }
 
-    setAlertDraft((prev) => (prev ? { ...prev, saving: true } : prev));
+    setAlertDraft((prev) => (prev ? { ...prev, saving: true, errorMsg: null } : prev));
     try {
       await onCreateAlert({
         symbol,
@@ -3838,8 +3867,16 @@ export function TradingChartPane({
       setAlertDraft(null);
       setAlertHoverGuide(null);
       onClosePriceAlertTool?.();
-    } catch {
-      setAlertDraft((prev) => (prev ? { ...prev, saving: false } : prev));
+    } catch (err) {
+      setAlertDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              saving: false,
+              errorMsg: err instanceof Error ? err.message : 'Failed to create alert',
+            }
+          : prev
+      );
     }
   };
 
@@ -5825,24 +5862,25 @@ export function TradingChartPane({
       {priceAlertToolActive && (
         <div
           role="presentation"
+          data-testid={`price-alert-hit-layer-${paneId}`}
           onPointerDown={handlePriceAlertPointerDown}
           onPointerMove={handlePriceAlertPointerMove}
           onPointerLeave={() => setAlertHoverGuide(null)}
-          className="touch-none absolute inset-0 z-20 cursor-crosshair"
+          className="touch-none absolute inset-0 z-[28] cursor-crosshair"
         />
       )}
 
       {priceAlertToolActive && !alertDraft && (
-        <div className="pointer-events-none absolute top-9 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#0d1118]/95 border border-[#f59e0b]/60 text-[11px] font-sentinel tracking-wide text-[#f59e0b] shadow-lg">
+        <div className="pointer-events-none absolute top-9 left-1/2 -translate-x-1/2 z-[31] inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#0d1118]/95 border border-[#f59e0b]/60 text-[11px] font-sentinel tracking-wide text-[#f59e0b] shadow-lg whitespace-nowrap">
           <BellPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-          <span>Click chart at target level to set Price Alert</span>
+          <span>Click or tap chart to set Price Alert</span>
         </div>
       )}
 
       {priceAlertToolActive && alertHoverGuide && !alertDraft && (
         <div
           style={{ top: alertHoverGuide.y }}
-          className="pointer-events-none absolute inset-x-0 z-20 flex items-center"
+          className="pointer-events-none absolute inset-x-0 z-[29] flex items-center"
         >
           <div className="w-full border-t border-dashed border-[#f59e0b]" />
           <span className="absolute right-16 -top-5 bg-[#f59e0b] text-[#07090e] font-mono-tabular text-[10px] font-bold px-1.5 py-0.5 rounded shadow whitespace-nowrap">
@@ -5856,9 +5894,10 @@ export function TradingChartPane({
         <div
           role="dialog"
           aria-label="Set Price Alert on Chart"
+          onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
           style={{ left: alertDraft.x, top: alertDraft.y }}
-          className="absolute z-30 w-[260px] bg-[#0d1118] border border-[#f59e0b] rounded-md p-2.5 shadow-2xl space-y-2"
+          className="absolute z-[35] w-[260px] bg-[#0d1118] border border-[#f59e0b] rounded-md p-2.5 shadow-2xl space-y-2"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 font-sentinel text-xs font-bold tracking-wider uppercase text-[#f59e0b]">
@@ -5969,6 +6008,15 @@ export function TradingChartPane({
               );
             })}
           </div>
+
+          {alertDraft.errorMsg && (
+            <div
+              role="alert"
+              className="text-[10.5px] text-[#f43f5e] bg-[#2a121b] border border-[#f43f5e]/40 rounded px-2 py-1"
+            >
+              {alertDraft.errorMsg}
+            </div>
+          )}
 
           <button
             type="button"

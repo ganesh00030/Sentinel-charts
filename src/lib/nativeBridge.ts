@@ -1,10 +1,16 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { PushNotifications } from '@capacitor/push-notifications';
 
+interface SentinelDevicePlugin {
+  isFcmConfigured(): Promise<{ configured: boolean }>;
+}
+
+const SentinelDevice = registerPlugin<SentinelDevicePlugin>('SentinelDevice');
+
 /**
- * Native Android & Render Backend runtime bridge for SENTINEL CHARTS.
+ * Native Android & Render Backend runtime bridge for SENTINEL CHART TERMINAL.
  * On Web, uses same-origin relative URLs (/api/* and /ws).
  * On Capacitor Android APK, routes API & WebSocket traffic to VITE_API_BASE_URL (Render Web Service).
  */
@@ -73,12 +79,28 @@ export async function triggerHaptic(intensity: 'light' | 'medium' = 'light'): Pr
   }
 }
 
+export async function isAndroidFcmConfigured(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await SentinelDevice.isFcmConfigured();
+    return Boolean(res?.configured);
+  } catch {
+    return false;
+  }
+}
+
 export async function registerAndroidFcmPush(
   onTokenReceived: (token: string) => void
 ): Promise<() => void> {
   if (!isNativeAndroid()) return () => {};
 
   try {
+    // Guard against calling PushNotifications.register() when google-services.json was not
+    // bundled into the APK — otherwise @capacitor/push-notifications invokes
+    // FirebaseMessaging.getInstance(), throwing a fatal RuntimeException on the Capacitor thread.
+    const fcmReady = await isAndroidFcmConfigured();
+    if (!fcmReady) return () => {};
+
     let perm = await PushNotifications.checkPermissions();
     if (perm.receive === 'prompt') {
       perm = await PushNotifications.requestPermissions();

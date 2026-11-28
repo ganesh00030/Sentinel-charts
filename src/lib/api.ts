@@ -19,7 +19,7 @@ import type {
   WatchlistResponse,
 } from '../../shared/types';
 
-import { resolveApiUrl } from './nativeBridge';
+import { getApiBaseUrl, isNativeAndroid, resolveApiUrl } from './nativeBridge';
 
 // Stored strictly in memory (never localStorage/sessionStorage) for secure Bearer auth.
 let accessToken: string | null = null;
@@ -33,6 +33,10 @@ export function getAccessToken(): string | null {
 }
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  if (isNativeAndroid() && !getApiBaseUrl()) {
+    throw new Error('Backend server URL (VITE_API_BASE_URL) is not configured for this APK.');
+  }
+
   const headers = new Headers(init.headers);
   if (!headers.has('Content-Type') && init.body) {
     headers.set('Content-Type', 'application/json');

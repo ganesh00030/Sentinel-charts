@@ -157,6 +157,7 @@ const INDICATOR_PRESETS_STORAGE_KEY = 'sentinel_chart_indicator_presets_v1';
 const WATCHLISTS_STORAGE_KEY = 'sentinel_chart_watchlists_v1';
 const SESSION_SETTINGS_STORAGE_KEY = 'sentinel_chart_sessions_v1';
 const CHART_SETTINGS_STORAGE_KEY = 'sentinel_chart_settings_v1';
+const LOCAL_ALERTS_STORAGE_KEY = 'sentinel_local_alerts_v1';
 const FAVORITE_TIMEFRAMES_STORAGE_KEY = 'sentinel_favorite_timeframes_v1';
 const SHOW_FLOATING_FAVS_DESKTOP_KEY = 'sentinel_show_floating_favs_desktop_v1';
 const SHOW_FLOATING_FAVS_MOBILE_KEY = 'sentinel_show_floating_favs_mobile_v1';
@@ -388,7 +389,18 @@ export default function App() {
   const [priceAlertToolActive, setPriceAlertToolActive] = useState(false);
 
   // Phase 3: Alerts, Alert Logs, Notes & Notification Settings
-  const [alerts, setAlerts] = useState<AlertRuleRecord[]>([]);
+  const [alerts, setAlerts] = useState<AlertRuleRecord[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(LOCAL_ALERTS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as AlertRuleRecord[];
+      }
+    } catch {
+      // ignore corrupted local alerts cache
+    }
+    return [];
+  });
   const [alertLogs, setAlertLogs] = useState<AlertLogRecord[]>([]);
   const [toasts, setToasts] = useState<AlertLogRecord[]>([]);
   const [notes, setNotes] = useState<AnalysisNoteRecord[]>([]);
@@ -505,6 +517,15 @@ export default function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (user) return;
+    try {
+      window.localStorage.setItem(LOCAL_ALERTS_STORAGE_KEY, JSON.stringify(alerts));
+    } catch {
+      // ignore storage quota
+    }
+  }, [alerts, user]);
 
   const wsRef = useRef<PerpWsClient | null>(null);
   const snapshotCaptureRef = useRef<(() => string | null) | null>(null);
@@ -2020,7 +2041,11 @@ export default function App() {
   const handleAuthenticated = async (auth: AuthResponse) => {
     setAccessToken(auth.token);
     setUser(auth.user);
-    wsRef.current?.authenticate(auth.token);
+    try {
+      wsRef.current?.authenticate(auth.token);
+    } catch {
+      // Keep session alive even if socket reconnect is pending
+    }
 
     try {
       const [ws, notif] = await Promise.all([
@@ -2038,20 +2063,22 @@ export default function App() {
                 telegramChatId: notif.telegramChatId,
                 fcmToken: token,
                 platform: 'android',
-              }).then(setNotificationSettings).catch(() => {});
+              })
+                .then(setNotificationSettings)
+                .catch(() => {});
             }
-          });
+          }).catch(() => {});
         }
       }
 
-      if (ws.watchlist.symbols.length > 0) {
+      if (Array.isArray(ws?.watchlist?.symbols) && ws.watchlist.symbols.length > 0) {
         setWatchlists((prev) =>
           prev.map((w) => (w.id === 'list-1' ? { ...w, symbols: ws.watchlist.symbols } : w))
         );
       }
-      if (ws.layouts.length > 0) {
+      if (Array.isArray(ws?.layouts) && ws.layouts.length > 0) {
         const latest = ws.layouts[0];
-        setLayoutType(latest.layoutType);
+        if (latest?.layoutType) setLayoutType(latest.layoutType);
         try {
           const parsed = JSON.parse(latest.configJson) as {
             panes?: ChartPaneConfig[];
@@ -2085,7 +2112,7 @@ export default function App() {
           // Keep current state if saved JSON malformed
         }
       }
-      if (ws.drawings.length > 0) {
+      if (Array.isArray(ws?.drawings) && ws.drawings.length > 0) {
         const grouped = new Map<string, ChartDrawing[]>();
         for (const rec of ws.drawings) {
           try {
@@ -2126,19 +2153,23 @@ export default function App() {
           }
         }
         for (const [sym, list] of grouped.entries()) {
-          const doc = migrateLegacyChartDrawingsToVelaDoc(list);
-          if (doc) {
-            saveVelaDrawingsDoc(sym, doc);
-            if (sym === activeSymbolRef.current) {
-              drawingControllerRef.current?.fromJSON(doc);
+          try {
+            const doc = migrateLegacyChartDrawingsToVelaDoc(list);
+            if (doc) {
+              saveVelaDrawingsDoc(sym, doc);
+              if (sym === activeSymbolRef.current) {
+                drawingControllerRef.current?.fromJSON(doc);
+              }
             }
+          } catch {
+            // Skip broken drawing import for single symbol
           }
         }
       }
-      if (ws.scripts.length > 0) setCustomScripts(ws.scripts);
-      if (Array.isArray(ws.notes)) setNotes(ws.notes);
-      if (Array.isArray(ws.alerts)) setAlerts(ws.alerts);
-      if (Array.isArray(ws.alertLogs)) setAlertLogs(ws.alertLogs);
+      if (Array.isArray(ws?.scripts) && ws.scripts.length > 0) setCustomScripts(ws.scripts);
+      if (Array.isArray(ws?.notes)) setNotes(ws.notes);
+      if (Array.isArray(ws?.alerts)) setAlerts(ws.alerts);
+      if (Array.isArray(ws?.alertLogs)) setAlertLogs(ws.alertLogs);
       setSyncNotice('Signed in · Cloud workspace & 24/7 alerts synced');
     } catch {
       setSyncNotice('Signed in');

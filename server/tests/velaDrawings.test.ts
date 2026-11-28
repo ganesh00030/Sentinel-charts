@@ -14,9 +14,11 @@ import {
   removeDrawingTemplate,
   resolveSelectedPositionAxisLevels,
   resolveVisibleTradePreview,
+  shouldRenderPositionDetails,
   stepSmoothedCrosshair,
   upsertDrawingTemplate,
 } from '../../src/chart/velaDrawings.ts';
+import { buildPriceAlertGuideLines } from '../../src/chart/velaPlugins.ts';
 import { computeReplayStartCount } from '../../src/chart/replay.ts';
 import {
   createDefaultPaperAccount,
@@ -337,13 +339,18 @@ test('installVelaPositionPainter paints Long/Short zones, lines, and badges usin
     fillText: (txt: string) => ops.push(`text:${txt}`),
   } as unknown as CanvasRenderingContext2D;
 
-  const painter: { paintPosition: (...args: unknown[]) => void } = {
+  const painter: {
+    targets?: { selected?: ReadonlySet<string> | null; dragged?: string | null };
+    paintPosition: (...args: unknown[]) => void;
+  } = {
+    targets: {},
     paintPosition: () => {},
   };
   const fakeChart = {
     rendererPort: {
       userDrawings: {
         painter,
+        selectedIds: new Set<string>(),
         render: () => {},
       },
     },
@@ -381,13 +388,21 @@ test('installVelaPositionPainter paints Long/Short zones, lines, and badges usin
     paneRect: () => ({ left: 0, top: 0, width: 900, height: 600 }),
   };
 
+  // Unselected: zones and horizontal lines paint, detail pills stay hidden
   painter.paintPosition(fakeCtx, fakeDrawing, fakeVelaProj, {});
 
   assert.ok(ops.includes('fillRect:140x120'), 'Expected profit zone fillRect to be painted');
   assert.ok(ops.includes('fillRect:140x60'), 'Expected loss zone fillRect to be painted');
   assert.ok(ops.filter((o) => o === 'stroke').length >= 4, 'Expected TP, SL, diagonal, and entry lines to be stroked');
-  assert.ok(ops.some((o) => o.startsWith('text:38.45')), 'Expected target badge text to be painted');
-  assert.ok(ops.some((o) => o.startsWith('text:18.31')), 'Expected stop badge text to be painted');
+  assert.equal(ops.some((o) => o.startsWith('text:')), false, 'Expected details hidden when unselected');
+
+  // Selected: detail badges paint cleanly
+  ops.length = 0;
+  painter.targets = { selected: new Set(['pos-live-1']) };
+  painter.paintPosition(fakeCtx, fakeDrawing, fakeVelaProj, {});
+
+  assert.ok(ops.some((o) => o.startsWith('text:38.45')), 'Expected target badge text when selected');
+  assert.ok(ops.some((o) => o.startsWith('text:18.31')), 'Expected stop badge text when selected');
 });
 
 test('drawing templates extract, upsert, apply (preserving target text), and delete cleanly', () => {
@@ -524,5 +539,40 @@ test('paper positions and orders support setting TP and SL when omitted initiall
   assert.equal(acct.orders[0].takeProfit, 3_100);
   assert.equal(acct.orders[0].stopLoss, 2_650);
 });
+
+test('shouldRenderPositionDetails shows details only when position drawing is selected or dragged', () => {
+  assert.equal(shouldRenderPositionDetails('pos-1', true, {}, new Set()), false);
+  assert.equal(shouldRenderPositionDetails('pos-1', true, { selected: new Set(['other']) }), false);
+  assert.equal(shouldRenderPositionDetails('pos-1', true, { selected: new Set(['pos-1']) }), true);
+  assert.equal(shouldRenderPositionDetails('pos-1', true, { dragged: 'pos-1' }), true);
+  assert.equal(shouldRenderPositionDetails('pos-1', true, {}, ['pos-1']), true);
+  assert.equal(shouldRenderPositionDetails('pos-1', false, { selected: new Set(['pos-1']) }), false);
+});
+
+test('buildPriceAlertGuideLines emits dashed lines and pin badge metadata only for active symbol price alerts', () => {
+  const sampleAlerts = [
+    { id: 'a1', symbol: 'BTCUSDT', active: true, conditionType: 'price_above', thresholdValue: 95000 },
+    { id: 'a2', symbol: 'BTCUSDT', active: true, conditionType: 'price_below', thresholdValue: 88000 },
+    { id: 'a3', symbol: 'BTCUSDT', active: false, conditionType: 'price_above', thresholdValue: 97000 },
+    { id: 'a4', symbol: 'ETHUSDT', active: true, conditionType: 'price_above', thresholdValue: 3500 },
+    { id: 'a5', symbol: 'BTCUSDT', active: true, conditionType: 'rsi_overbought', thresholdValue: 70 },
+  ];
+
+  const lines = buildPriceAlertGuideLines(sampleAlerts, 'BTCUSDT', true, (p) => p.toFixed(2));
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].id, 'a1');
+  assert.equal(lines[0].lineStyle, 'dashed');
+  assert.equal(lines[0].pin, true);
+  assert.equal(lines[0].pinDirection, 'up');
+  assert.equal(lines[0].pinText, '95000.00');
+  assert.equal(lines[1].id, 'a2');
+  assert.equal(lines[1].pinDirection, 'down');
+
+  assert.deepEqual(
+    buildPriceAlertGuideLines(sampleAlerts, 'BTCUSDT', false, (p) => p.toFixed(2)),
+    []
+  );
+});
+
 
 
