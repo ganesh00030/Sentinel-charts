@@ -87,10 +87,14 @@ import { PerpWsClient } from './lib/wsClient';
 import { DEFAULT_CUSTOM_SCRIPT_CODE } from './chart/indicators';
 import {
   closeReplayPosition,
+  computeReplayStartCount,
   computeReplayStats,
   DEFAULT_REPLAY_BALANCE,
+  isReplayStartPreset,
   openReplayPosition,
+  REPLAY_START_PRESET_STORAGE_KEY,
   stepReplayCandle,
+  type ReplayStartPreset,
 } from './chart/replay';
 import {
   EMPTY_VELA_DRAWING_UI_STATE,
@@ -119,6 +123,7 @@ import {
 } from './components/BottomWorkstationDrawer';
 import { MobileRollerBar } from './components/MobileRollerBar';
 import { MobileBottomNav, type MobileViewTab } from './components/MobileBottomNav';
+import { MobilePositionsPanel } from './components/MobilePositionsPanel';
 import { IndicatorsModal } from './components/IndicatorsModal';
 import { SymbolSearchModal } from './components/SymbolSearchModal';
 import { AuthModal } from './components/AuthModal';
@@ -398,6 +403,15 @@ export default function App() {
 
   // Phase 3: Historical Bar Replay & Paper Trading Simulator
   const [replayActive, setReplayActive] = useState(false);
+  const [replayStartPreset, setReplayStartPreset] = useState<ReplayStartPreset>(() => {
+    try {
+      const saved = window.localStorage.getItem(REPLAY_START_PRESET_STORAGE_KEY);
+      if (isReplayStartPreset(saved)) return saved;
+    } catch {
+      // ignore
+    }
+    return 'pct_50';
+  });
   const [replayVisibleCount, setReplayVisibleCount] = useState<number>(60);
   const [replayPlaying, setReplayPlaying] = useState(false);
   const [replaySpeedMs, setReplaySpeedMs] = useState<number>(900);
@@ -993,14 +1007,42 @@ export default function App() {
     []
   );
 
+  const handleBatchUpdatePaperOrderLevels = useCallback(
+    (orderId: string, patch: { takeProfit?: number | null; stopLoss?: number | null }) => {
+      setPaperAccount((prev) => updatePaperOrderLevels(prev, orderId, patch));
+    },
+    []
+  );
+
+  const handleBatchUpdatePaperPositionLevels = useCallback(
+    (posId: string, patch: { takeProfit?: number | null; stopLoss?: number | null }) => {
+      setPaperAccount((prev) => updatePaperPositionLevels(prev, posId, patch));
+    },
+    []
+  );
+
   const handleResetPaperAccount = useCallback(() => {
     setPaperAccount(createDefaultPaperAccount());
   }, []);
 
+  const handleSelectReplayStartPreset = useCallback(
+    (nextPreset: ReplayStartPreset) => {
+      setReplayStartPreset(nextPreset);
+      try {
+        window.localStorage.setItem(REPLAY_START_PRESET_STORAGE_KEY, nextPreset);
+      } catch {
+        // ignore
+      }
+      setReplayPlaying(false);
+      setReplayVisibleCount(computeReplayStartCount(activeKlines.length, nextPreset));
+    },
+    [activeKlines.length]
+  );
+
   const toggleReplayMode = useCallback(() => {
     setReplayActive((prev) => {
       if (!prev) {
-        const startCount = Math.max(25, Math.floor(activeKlines.length * 0.55));
+        const startCount = computeReplayStartCount(activeKlines.length, replayStartPreset);
         setReplayVisibleCount(startCount);
         setReplayPlaying(false);
         setBottomTab('replay');
@@ -1010,7 +1052,7 @@ export default function App() {
       setReplayPlaying(false);
       return false;
     });
-  }, [activeKlines.length]);
+  }, [activeKlines.length, replayStartPreset]);
 
   const handleStepForward = useCallback(() => {
     if (activeKlines.length === 0) return;
@@ -2206,7 +2248,12 @@ export default function App() {
         }
         if (lower === 'p') {
           e.preventDefault();
-          handleSelectVelaTool('position');
+          handleSelectVelaTool('longposition' as DrawingTypeKey);
+          return;
+        }
+        if (lower === 's') {
+          e.preventDefault();
+          handleSelectVelaTool('shortposition' as DrawingTypeKey);
           return;
         }
         if (lower === 'b') {
@@ -2245,7 +2292,7 @@ export default function App() {
   const handleMobileTabSelect = (tab: MobileViewTab) => {
     setMobileTab(tab);
     if (tab === 'replay' && !replayActive) {
-      const startCount = Math.max(25, Math.floor(activeKlines.length * 0.55));
+      const startCount = computeReplayStartCount(activeKlines.length, replayStartPreset);
       setReplayVisibleCount(startCount);
       setReplayActive(true);
     }
@@ -2345,6 +2392,8 @@ export default function App() {
               currentPrice={replayCandle?.close ?? tickers[activeSymbol]?.lastPrice ?? null}
               visibleCount={replayVisibleCount}
               totalCount={activeKlines.length}
+              klines={activeKlines}
+              startPreset={replayStartPreset}
               playing={replayPlaying}
               speedMs={replaySpeedMs}
               equity={replayStats.equity}
@@ -2356,10 +2405,11 @@ export default function App() {
                 setReplayPlaying(false);
                 setReplayVisibleCount(count);
               }}
+              onSelectStartPreset={handleSelectReplayStartPreset}
               onChangeSpeed={setReplaySpeedMs}
               onResetReplay={() => {
                 setReplayPlaying(false);
-                setReplayVisibleCount(Math.max(25, Math.floor(activeKlines.length * 0.5)));
+                setReplayVisibleCount(computeReplayStartCount(activeKlines.length, replayStartPreset));
               }}
               onOpenTrade={handleOpenReplayTrade}
               onExitReplay={() => {
@@ -2516,13 +2566,15 @@ export default function App() {
                 onCancelAllPaperOrders={handleCancelAllPaperOrders}
                 onClosePaperPosition={handleClosePaperPosition}
                 onReversePaperPosition={handleReversePaperPosition}
+                onUpdatePaperPositionLevels={handleBatchUpdatePaperPositionLevels}
+                onUpdatePaperOrderLevels={handleBatchUpdatePaperOrderLevels}
                 onResetPaperAccount={handleResetPaperAccount}
               />
             </div>
           )}
         </div>
 
-        {/* Mobile Full-Height Dedicated Views (Markets, Alerts, Notes) */}
+        {/* Mobile Full-Height Dedicated Views (Watchlist, Trade, Positions, Alerts, Notes) */}
         {mobileTab === 'markets' && (
           <div className="flex-1 flex flex-col min-h-0 lg:hidden bg-[#04060d]">
             <WatchlistPanel
@@ -2542,6 +2594,46 @@ export default function App() {
               onSelectSymbol={handleSelectSymbol}
               onAddSymbol={handleAddSymbol}
               onRemoveSymbol={handleRemoveSymbol}
+            />
+          </div>
+        )}
+
+        {mobileTab === 'trade' && (
+          <div className="flex-1 flex flex-col min-h-0 lg:hidden bg-[#04060d]">
+            <TradePanel
+              symbol={activeSymbol}
+              currentPrice={tickers[activeSymbol]?.lastPrice}
+              ticker={tickers[activeSymbol]}
+              instrument={activeInstrument}
+              user={user}
+              paperAccount={paperAccount}
+              onPaperAccountChange={setPaperAccount}
+              tradeDraft={tradeDraft}
+              tradeLevelPatch={tradeLevelPatch}
+              onPreviewChange={handleTradePreviewChange}
+              onOpenAuth={() => setAuthModalOpen(true)}
+            />
+          </div>
+        )}
+
+        {mobileTab === 'positions' && (
+          <div className="flex-1 flex flex-col min-h-0 lg:hidden bg-[#04060d]">
+            <MobilePositionsPanel
+              paperAccount={paperAccount}
+              currentPricesBySymbol={currentPricesBySymbol}
+              replayActive={replayActive}
+              replayPositions={replayPositions}
+              replayClosedTrades={replayClosedTrades}
+              onSelectSymbol={handleSelectSymbol}
+              onOpenTradeTab={() => setMobileTab('trade')}
+              onClosePaperPosition={handleClosePaperPosition}
+              onReversePaperPosition={handleReversePaperPosition}
+              onUpdatePaperPositionLevels={handleBatchUpdatePaperPositionLevels}
+              onCancelPaperOrder={handleCancelPaperOrder}
+              onCancelAllPaperOrders={handleCancelAllPaperOrders}
+              onUpdatePaperOrderLevels={handleBatchUpdatePaperOrderLevels}
+              onResetPaperAccount={handleResetPaperAccount}
+              onCloseReplayPosition={handleCloseReplayPosition}
             />
           </div>
         )}
@@ -2883,10 +2975,15 @@ export default function App() {
         />
       )}
 
-      {/* Mobile Bottom Navigation (hidden in Chart Fullscreen and mobile landscape HUD) */}
+      {/* Mobile Side-Scrolling Bottom Navigation (hidden in Chart Fullscreen and mobile landscape HUD) */}
       {!isLandscapeMobile && !chartFullscreen && (
         <MobileBottomNav
           activeTab={mobileTab}
+          positionCount={
+            paperAccount.positions.length +
+            paperAccount.orders.length +
+            (replayActive ? replayPositions.length : 0)
+          }
           alertCount={activeAlertCount}
           noteCount={notes.length}
           replayActive={replayActive}

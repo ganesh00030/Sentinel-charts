@@ -307,4 +307,31 @@ export class BybitPrivateClient {
     });
     return { orderId: String(res.orderId ?? orderId) };
   }
+
+  public async setTradingStop(params: {
+    symbol: string;
+    takeProfit?: number | null;
+    stopLoss?: number | null;
+    positionIdx?: number;
+  }): Promise<{ ok: boolean }> {
+    const payload: Record<string, string | number | boolean | undefined> = {
+      category: 'linear',
+      symbol: params.symbol,
+      positionIdx: params.positionIdx ?? 0,
+      tpslMode: 'Full',
+    };
+    if (params.takeProfit !== undefined) {
+      payload.takeProfit = params.takeProfit === null ? '0' : String(params.takeProfit);
+    }
+    if (params.stopLoss !== undefined) {
+      payload.stopLoss = params.stopLoss === null ? '0' : String(params.stopLoss);
+    }
+
+    await this.signedRequest<Record<string, unknown>>(
+      'POST',
+      '/v5/position/trading-stop',
+      payload
+    );
+    return { ok: true };
+  }
 }

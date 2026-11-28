@@ -4,17 +4,26 @@ import type { SerializedDrawing } from '@luxalgo/vela';
 import type { TradeChartPreview } from '../../shared/types.ts';
 import {
   buildDrawingPatchFromTemplate,
+  clampPositionAnchors,
   computePriceScaleHoverLabel,
   computeVelaPlusButtonState,
   extractDrawingTemplateSettings,
   findPositionDrawingAtPoint,
   formatPositionBadges,
+  getContrastTextColor,
   removeDrawingTemplate,
   resolveSelectedPositionAxisLevels,
   resolveVisibleTradePreview,
   stepSmoothedCrosshair,
   upsertDrawingTemplate,
 } from '../../src/chart/velaDrawings.ts';
+import { computeReplayStartCount } from '../../src/chart/replay.ts';
+import {
+  createDefaultPaperAccount,
+  placePaperOrder,
+  updatePaperOrderLevels,
+  updatePaperPositionLevels,
+} from '../../src/lib/paperTrading.ts';
 
 function makePositionDrawing(
   id: string,
@@ -425,4 +434,95 @@ test('drawing templates extract, upsert, apply (preserving target text), and del
   map = removeDrawingTemplate(map, 'fibretracement', 'SMC OTE');
   assert.equal(map.fibretracement, undefined);
 });
+
+test('clampPositionAnchors prevents SL and TP from crossing Entry for Long and Short', () => {
+  const longAttempt = clampPositionAnchors(
+    [
+      { time: 1_700_000_000_000, price: 100 },
+      { time: 1_700_003_600_000, price: 105 }, // SL dragged above entry (invalid for long)
+      { time: 1_700_003_600_000, price: 95 },  // TP dragged below entry (invalid for long)
+    ],
+    'long',
+    { minPriceGap: 0.5 }
+  );
+  assert.ok(longAttempt[1].price <= longAttempt[0].price - 0.5, 'Long SL must stay below entry');
+  assert.ok(longAttempt[2].price >= longAttempt[0].price + 0.5, 'Long TP must stay above entry');
+
+  const shortAttempt = clampPositionAnchors(
+    [
+      { time: 1_700_000_000_000, price: 100 },
+      { time: 1_700_003_600_000, price: 92 },  // SL dragged below entry (invalid for short)
+      { time: 1_700_003_600_000, price: 110 }, // TP dragged above entry (invalid for short)
+    ],
+    'short',
+    { minPriceGap: 0.5 }
+  );
+  assert.ok(shortAttempt[1].price >= shortAttempt[0].price + 0.5, 'Short SL must stay above entry');
+  assert.ok(shortAttempt[2].price <= shortAttempt[0].price - 0.5, 'Short TP must stay below entry');
+});
+
+test('getContrastTextColor picks legible dark or light text for custom candle colors', () => {
+  assert.equal(getContrastTextColor('#00ff9d'), '#04060d');
+  assert.equal(getContrastTextColor('#ffffff'), '#04060d');
+  assert.equal(getContrastTextColor('#04060d'), '#ffffff');
+  assert.equal(getContrastTextColor('#ff4d6d'), '#ffffff');
+});
+
+test('computeReplayStartCount computes default start candle bar counts accurately', () => {
+  assert.equal(computeReplayStartCount(200, 'last_25'), 175);
+  assert.equal(computeReplayStartCount(200, 'last_50'), 150);
+  assert.equal(computeReplayStartCount(200, 'last_100'), 100);
+  assert.equal(computeReplayStartCount(200, 'last_200'), 20);
+  assert.equal(computeReplayStartCount(200, 'pct_25'), 50);
+  assert.equal(computeReplayStartCount(200, 'pct_50'), 100);
+  assert.equal(computeReplayStartCount(200, 'pct_75'), 150);
+  assert.equal(computeReplayStartCount(30, 'last_100'), 20);
+});
+
+test('paper positions and orders support setting TP and SL when omitted initially', () => {
+  let acct = createDefaultPaperAccount(10_000);
+  acct = placePaperOrder(acct, {
+    id: 'ord-pos-1',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 0.1,
+    entryPrice: 50_000,
+    livePrice: 50_000,
+    leverage: 10,
+    takeProfit: null,
+    stopLoss: null,
+  });
+  assert.equal(acct.positions.length, 1);
+  assert.equal(acct.positions[0].takeProfit, null);
+  assert.equal(acct.positions[0].stopLoss, null);
+
+  acct = updatePaperPositionLevels(acct, acct.positions[0].id, {
+    takeProfit: 53_000,
+    stopLoss: 48_500,
+  });
+  assert.equal(acct.positions[0].takeProfit, 53_000);
+  assert.equal(acct.positions[0].stopLoss, 48_500);
+
+  acct = placePaperOrder(acct, {
+    id: 'ord-lim-1',
+    symbol: 'ETHUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 1,
+    entryPrice: 2_800,
+    livePrice: 3_000,
+    leverage: 10,
+    takeProfit: null,
+    stopLoss: null,
+  });
+  assert.equal(acct.orders.length, 1);
+  acct = updatePaperOrderLevels(acct, 'ord-lim-1', {
+    takeProfit: 3_100,
+    stopLoss: 2_650,
+  });
+  assert.equal(acct.orders[0].takeProfit, 3_100);
+  assert.equal(acct.orders[0].stopLoss, 2_650);
+});
+
 

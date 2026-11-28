@@ -24,17 +24,23 @@ import {
   type VelaViewportSnapshot,
 } from './velaPlugins';
 import {
+  VELA_LONG_POSITION_TYPE,
+  VELA_SHORT_POSITION_TYPE,
   VELA_TOOL_SHORTCUTS,
   buildDrawingPatchFromTemplate,
+  buildSentinelVelaToolbarOption,
   computePriceScaleHoverLabel,
   computeVelaPlusButtonState,
   extractDrawingTemplateSettings,
   extractVelaPositionSetup,
   findPositionDrawingAtPoint,
+  getContrastTextColor,
   getVelaNativeRenderer,
   getVelaToolLabel,
   installVelaCrosshairSmoothing,
   installVelaPositionPainter,
+  installVelaTextDrawingFix,
+  isVelaPositionType,
   loadVelaDrawingsDoc,
   loadVelaFavorites,
   loadVelaSnapMode,
@@ -1160,7 +1166,7 @@ export function TradingChartPane({
         }
       }
 
-      // Update unified 2-row Price + Countdown badge directly on DOM (second row of price level)
+      // Update unified 2-row Price + Countdown badge directly on DOM (matches active candle bull/bear color!)
       const badgeEl = countdownElRef.current;
       if (badgeEl) {
         const arr = klinesRef.current;
@@ -1171,6 +1177,13 @@ export function TradingChartPane({
             if (countdownPriceTextRef.current) {
               countdownPriceTextRef.current.textContent = formatPrice(latest.close, curPriceScale);
             }
+            const symColors = chartSettingsRef.current.symbol;
+            const isBullBar = latest.close >= latest.open;
+            const activeCandleColor = isBullBar
+              ? symColors.bodyUpColor || '#10b981'
+              : symColors.bodyDownColor || '#f43f5e';
+            badgeEl.style.backgroundColor = activeCandleColor;
+            badgeEl.style.color = getContrastTextColor(activeCandleColor);
             badgeEl.style.display = 'flex';
             badgeEl.style.top = '0px';
             badgeEl.style.transform = `translate3d(0, ${Math.round(y - 14)}px, 0)`;
@@ -1506,6 +1519,9 @@ export function TradingChartPane({
       },
     });
 
+    // Install Text drawing inline-editor fix & mobile floating toolbar positioning guard
+    const uninstallTextDrawingFix = installVelaTextDrawingFix(chart);
+
     // Adaptive layout mode: desktop shows Vela's docked left toolbar; mobile uses fullscreen dialogs + MobileDrawingsSheet
     const syncLayoutMode = () => {
       const isMobile = window.innerWidth < 1024;
@@ -1520,27 +1536,39 @@ export function TradingChartPane({
     syncLayoutMode();
     window.addEventListener('resize', syncLayoutMode);
 
-    // Configure Vela native drawings: shortcuts, persisted favorites/snap/stay/defaults/templates, and Sentinel actions
+    // Configure Vela native drawings: separate Long/Short toolbar, shortcuts, persisted favorites/snap/stay/defaults/templates, and Sentinel actions
     try {
+      chart.drawings.setToolbar(buildSentinelVelaToolbarOption());
       chart.drawings.setToolShortcuts(VELA_TOOL_SHORTCUTS);
       chart.drawings.setFavorites(loadVelaFavorites());
       chart.drawings.setSnapMode(loadVelaSnapMode());
       chart.drawings.setStayMode(loadVelaStayMode());
 
+      const defaultPositionProps = {
+        props: {
+          profitColor: '#2962FF',
+          lossColor: '#787B86',
+          accountBalance: 5000,
+          riskPercent: 1,
+        },
+      };
       const savedDefaults = loadVelaToolDefaults();
       if (savedDefaults) {
-        chart.drawings.setToolDefaults(savedDefaults);
+        const mergedDefaults: Record<string, unknown> = { ...savedDefaults };
+        const fallbackPos = mergedDefaults.position ?? defaultPositionProps;
+        if (!mergedDefaults[VELA_LONG_POSITION_TYPE]) {
+          mergedDefaults[VELA_LONG_POSITION_TYPE] = fallbackPos;
+        }
+        if (!mergedDefaults[VELA_SHORT_POSITION_TYPE]) {
+          mergedDefaults[VELA_SHORT_POSITION_TYPE] = fallbackPos;
+        }
+        chart.drawings.setToolDefaults(mergedDefaults);
       } else {
-        // Seed dark minimalist defaults for Vela Position tool (Long/Short)
+        // Seed dark minimalist defaults for separate Long & Short position tools
         chart.drawings.setToolDefaults({
-          position: {
-            props: {
-              profitColor: '#2962FF',
-              lossColor: '#787B86',
-              accountBalance: 5000,
-              riskPercent: 1,
-            },
-          },
+          position: defaultPositionProps,
+          [VELA_LONG_POSITION_TYPE]: defaultPositionProps,
+          [VELA_SHORT_POSITION_TYPE]: defaultPositionProps,
         });
       }
 
@@ -1565,7 +1593,7 @@ export function TradingChartPane({
       if (!drawing) return [];
       const actions: DrawingActionView[] = [];
 
-      if (drawing.type === 'position' && onTradeFromDrawingRef.current) {
+      if (isVelaPositionType(drawing.type) && onTradeFromDrawingRef.current) {
         const setup = extractVelaPositionSetup(drawing);
         if (setup) {
           actions.push({
@@ -2193,6 +2221,7 @@ export function TradingChartPane({
       unsubCrosshair();
       window.removeEventListener('sentinel:vela-templates-updated', onExternalTemplatesSync);
       for (const unsub of drawingUnsubs) unsub();
+      uninstallTextDrawingFix();
       uninstallCrosshairSmoothing();
       chart.destroy();
       feed.destroy();
@@ -3272,9 +3301,19 @@ export function TradingChartPane({
   }, []);
 
   // Mobile Long-Press Handlers:
-  // 1) Long-pressing a Long/Short (`position`) drawing on mobile opens its replacement action menu.
+  // 1) Long-pressing an UNSELECTED Long/Short position drawing on mobile opens its quick action menu.
+  //    (When already selected, touches belong exclusively to handle drags & the floating settings toolbar.)
   // 2) Long-pressing empty chart space on mobile activates precision mobile crosshair.
   const handleTouchStartChart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const targetEl = e.target as HTMLElement | null;
+    if (
+      targetEl?.closest(
+        '.vela-dpop, .vela-dialog, .vela-popover, [data-slot="popover"], [data-slot="dialog-content"], textarea, input, button'
+      )
+    ) {
+      return;
+    }
+
     if (
       priceAlertToolActiveRef.current ||
       activeVelaToolRef.current !== null ||
@@ -3284,6 +3323,11 @@ export function TradingChartPane({
       return;
     }
     const t = e.touches[0];
+
+    // If any drawing is already selected (e.g. dragging Long/Short TP/SL/Entry handles or Fib), never intercept with long-press menu
+    if (selectedVelaIdsRef.current.length > 0) {
+      return;
+    }
 
     const container = containerRef.current;
     const vp = bridgeRef.current?.viewport;
@@ -3328,13 +3372,9 @@ export function TradingChartPane({
             x: localX,
             y: localY,
           });
-        }, 400);
+        }, 460);
         return;
       }
-    }
-
-    if (selectedVelaIdsRef.current.length > 0) {
-      return;
     }
 
     if (mobileCrosshair) {
@@ -3886,6 +3926,14 @@ export function TradingChartPane({
 
   // Non-blocking pane activation + mobile crosshair dismiss on short tap (never steals pointer events from Vela!)
   const handlePanePointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    const targetEl = e.target as HTMLElement | null;
+    if (
+      targetEl?.closest(
+        'textarea, input, .vela-dpop, .vela-popover, .vela-dialog, [data-slot="popover"], [data-slot="dialog-content"]'
+      )
+    ) {
+      return;
+    }
     onActivatePane();
     if (mobileCrosshairRef.current) {
       cursorTapCandidateRef.current = {
@@ -3911,6 +3959,11 @@ export function TradingChartPane({
   const displayedCandle = hoverInfo?.candle ?? latestCandle;
   const candleBull = displayedCandle ? displayedCandle.close >= displayedCandle.open : true;
   const latestBull = latestCandle ? latestCandle.close >= latestCandle.open : true;
+  const bullCandleColor = chartSettings.symbol.bodyUpColor || '#10b981';
+  const bearCandleColor = chartSettings.symbol.bodyDownColor || '#f43f5e';
+  const activeCandleOhlcColor = candleBull ? bullCandleColor : bearCandleColor;
+  const livePriceLabelBg = latestBull ? bullCandleColor : bearCandleColor;
+  const livePriceLabelFg = getContrastTextColor(livePriceLabelBg);
   const barCountdownText = !replayActive
     ? formatBarCountdown(latestCandle?.time, interval, nowMs)
     : null;
@@ -4047,34 +4100,30 @@ export function TradingChartPane({
           >
             <span className="whitespace-nowrap">
               O{' '}
-              <strong className={candleBull ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+              <strong style={{ color: activeCandleOhlcColor }}>
                 {formatPrice(displayedCandle.open, priceScale)}
               </strong>
             </span>
             <span className="whitespace-nowrap">
               H{' '}
-              <strong className={candleBull ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+              <strong style={{ color: activeCandleOhlcColor }}>
                 {formatPrice(displayedCandle.high, priceScale)}
               </strong>
             </span>
             <span className="whitespace-nowrap">
               L{' '}
-              <strong className={candleBull ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+              <strong style={{ color: activeCandleOhlcColor }}>
                 {formatPrice(displayedCandle.low, priceScale)}
               </strong>
             </span>
             <span className="whitespace-nowrap">
               C{' '}
-              <strong className={candleBull ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+              <strong style={{ color: activeCandleOhlcColor }}>
                 {formatPrice(displayedCandle.close, priceScale)}
               </strong>
             </span>
             {chartSettings.statusLine.showBarChange && displayedCandle.open !== 0 && (
-              <span
-                className={
-                  candleBull ? 'text-[#10b981] font-semibold' : 'text-[#f43f5e] font-semibold'
-                }
-              >
+              <span style={{ color: activeCandleOhlcColor }} className="font-semibold">
                 {candleBull ? '+' : ''}
                 {(((displayedCandle.close - displayedCandle.open) / displayedCandle.open) * 100).toFixed(
                   2
@@ -4536,17 +4585,18 @@ export function TradingChartPane({
         style={{ willChange: 'transform', transform: 'translate3d(0, 0px, 0)' }}
         className="pointer-events-none absolute top-0 right-0 bottom-0 z-20 overflow-visible"
       >
-        {/* Unified 2-Row Right Price Axis Live Price + Bar Countdown Badge */}
+        {/* Unified 2-Row Right Price Axis Live Price + Bar Countdown Badge (color matches active candle color) */}
         <div
           ref={countdownElRef}
           data-testid={`bar-countdown-axis-${paneId}`}
           aria-label={barCountdownText ? `Bar closes in ${barCountdownText}` : undefined}
-          style={{ willChange: 'transform', top: 0 }}
-          className={`pointer-events-none absolute right-0 z-20 flex-col items-center justify-center px-1 py-[2px] text-center font-mono-tabular rounded-[2px] shadow-sm ${
-            latestBull
-              ? 'bg-[#10b981] text-[#04140e]'
-              : 'bg-[#f43f5e] text-white'
-          }`}
+          style={{
+            willChange: 'transform',
+            top: 0,
+            backgroundColor: livePriceLabelBg,
+            color: livePriceLabelFg,
+          }}
+          className="pointer-events-none absolute right-0 z-20 flex-col items-center justify-center px-1 py-[2px] text-center font-mono-tabular rounded-[2px] shadow-sm"
         >
           <div
             ref={countdownPriceTextRef}

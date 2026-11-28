@@ -137,18 +137,91 @@
   pointer-events: none !important;
 }
 
-/* Remove Vela floating drawing panel ONLY on mobile view (< 1024px); desktop keeps it intact */
-[data-vela-layout='mobile'] .vela-dpop {
-  display: none !important;
-  visibility: hidden !important;
-  pointer-events: none !important;
+/* Keep Vela floating drawing toolbar (.vela-dpop) visible and touch-friendly on BOTH desktop and mobile
+   (Fib Retracement, Trendlines, Long/Short, Text, Shapes, etc.) */
+.vela-dpop {
+  z-index: 35 !important;
+  max-width: calc(100% - 12px) !important;
+  pointer-events: auto !important;
 }
+
+.vela-popover,
+[data-slot='popover'],
+[data-slot='popover-content'],
+[data-slot='select-content'],
+[data-slot='color-popover'] {
+  z-index: 49 !important;
+}
+
 @media (max-width: 1023px) {
   .vela-dpop {
-    display: none !important;
-    visibility: hidden !important;
-    pointer-events: none !important;
+    max-width: calc(100vw - 16px) !important;
+    border-radius: 10px !important;
   }
+
+  .vela-dpop > div:first-child {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    max-width: 100%;
+    padding: 5px 6px !important;
+    gap: 3px !important;
+    touch-action: pan-x;
+  }
+
+  .vela-dpop > div:first-child::-webkit-scrollbar {
+    display: none;
+  }
+
+  .vela-dpop .vela-dpop-btn,
+  .vela-dpop .vela-dpop-grip {
+    flex-shrink: 0 !important;
+    min-width: 30px !important;
+    min-height: 30px !important;
+  }
+
+  .vela-dsp-pass {
+    justify-content: center !important;
+    align-items: center !important;
+    padding: 8px !important;
+    z-index: 46 !important;
+  }
+
+  .vela-dialog.vela-dsp {
+    position: relative !important;
+    top: auto !important;
+    right: auto !important;
+    bottom: auto !important;
+    left: auto !important;
+    width: min(360px, calc(100vw - 16px)) !important;
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(100dvh - 110px) !important;
+  }
+
+  .vela-dsp-scroll {
+    -webkit-overflow-scrolling: touch;
+    max-height: calc(100dvh - 210px) !important;
+    overflow-y: auto !important;
+  }
+
+  .vela-popover,
+  [data-slot='popover'],
+  [data-slot='popover-content'],
+  [data-slot='select-content'],
+  [data-slot='color-popover'] {
+    max-width: calc(100vw - 16px) !important;
+    max-height: 60dvh !important;
+    overflow-y: auto !important;
+  }
+}
+
+/* Guarantee high-contrast, touch-selectable inline Text drawing editor on desktop & mobile */
+textarea.sentinel-vela-text-editor {
+  z-index: 42 !important;
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  touch-action: manipulation !important;
+  pointer-events: auto !important;
 }
 
 /* Guarantee opaque Sentinel dark surfaces & high-contrast controls on all Vela drawing dialogs,

@@ -6,6 +6,66 @@ import type {
 
 export const DEFAULT_REPLAY_BALANCE = 10_000;
 
+export type ReplayStartPreset =
+  | 'last_25'
+  | 'last_50'
+  | 'last_100'
+  | 'last_200'
+  | 'pct_25'
+  | 'pct_50'
+  | 'pct_75';
+
+export const REPLAY_START_PRESET_STORAGE_KEY = 'sentinel_replay_start_preset_v1';
+
+export const REPLAY_START_PRESETS: ReadonlyArray<{ id: ReplayStartPreset; label: string }> = [
+  { id: 'last_25', label: 'Last 25 bars' },
+  { id: 'last_50', label: 'Last 50 bars' },
+  { id: 'last_100', label: 'Last 100 bars' },
+  { id: 'last_200', label: 'Last 200 bars' },
+  { id: 'pct_25', label: '25% history' },
+  { id: 'pct_50', label: '50% history' },
+  { id: 'pct_75', label: '75% history' },
+];
+
+export function isReplayStartPreset(val: unknown): val is ReplayStartPreset {
+  return REPLAY_START_PRESETS.some((p) => p.id === val);
+}
+
+export function computeReplayStartCount(
+  totalCount: number,
+  preset: ReplayStartPreset = 'pct_50'
+): number {
+  const safeTotal = Math.max(0, Math.floor(totalCount));
+  if (safeTotal === 0) return 20;
+  const minBars = Math.min(20, safeTotal);
+  let target: number;
+  switch (preset) {
+    case 'last_25':
+      target = safeTotal - 25;
+      break;
+    case 'last_50':
+      target = safeTotal - 50;
+      break;
+    case 'last_100':
+      target = safeTotal - 100;
+      break;
+    case 'last_200':
+      target = safeTotal - 200;
+      break;
+    case 'pct_25':
+      target = Math.floor(safeTotal * 0.25);
+      break;
+    case 'pct_75':
+      target = Math.floor(safeTotal * 0.75);
+      break;
+    case 'pct_50':
+    default:
+      target = Math.floor(safeTotal * 0.5);
+      break;
+  }
+  return Math.max(minBars, Math.min(safeTotal, target));
+}
+
 export function openReplayPosition(input: {
   id: string;
   symbol: string;

@@ -1,6 +1,7 @@
 import {
   defaultToolbar,
   getDrawingType,
+  registerDrawingType,
   type DrawingTypeKey,
   type DrawingsDocument,
   type MessageLike,
@@ -10,6 +11,166 @@ import {
 import { registerIcon, svg16 } from '@luxalgo/vela/ui';
 import type { ChartDrawing, TradeChartPreview } from '../../shared/types';
 import { formatPrice } from '../lib/format';
+
+export const VELA_LONG_POSITION_TYPE = 'longposition' as DrawingTypeKey;
+export const VELA_SHORT_POSITION_TYPE = 'shortposition' as DrawingTypeKey;
+
+export function isVelaPositionType(type: string | null | undefined): boolean {
+  return type === 'longposition' || type === 'shortposition' || type === 'position';
+}
+
+export type PositionDirection = 'long' | 'short';
+
+export interface PositionAnchorPoint {
+  time: number;
+  price: number;
+}
+
+/**
+ * Strictly clamps Long/Short position drawing anchors so Stop Loss (index 1) and
+ * Take Profit (index 2) NEVER cross the Entry line (index 0) and NEVER flip Long <-> Short.
+ *
+ * Anchor layout matches Vela PositionTool:
+ *   anchors[0] = Entry (left edge)
+ *   anchors[1] = Stop Loss (right edge)
+ *   anchors[2] = Take Profit (right edge)
+ */
+export function clampPositionAnchors(
+  anchors: readonly PositionAnchorPoint[],
+  direction: PositionDirection,
+  options?: {
+    draggedIndex?: number;
+    minPriceGap?: number;
+    minTimeSpanMs?: number;
+  }
+): PositionAnchorPoint[] {
+  if (!Array.isArray(anchors) || anchors.length < 3) {
+    return anchors.map((a) => ({ ...a }));
+  }
+
+  const entry = { time: anchors[0].time, price: anchors[0].price };
+  const stop = { time: anchors[1].time, price: anchors[1].price };
+  const target = { time: anchors[2].time, price: anchors[2].price };
+
+  const minGap =
+    typeof options?.minPriceGap === 'number' && Number.isFinite(options.minPriceGap) && options.minPriceGap > 0
+      ? options.minPriceGap
+      : Math.max(Math.abs(entry.price) * 0.0005, 1e-8);
+  const minTimeSpanMs =
+    typeof options?.minTimeSpanMs === 'number' && Number.isFinite(options.minTimeSpanMs) && options.minTimeSpanMs > 0
+      ? options.minTimeSpanMs
+      : 60_000;
+  const draggedIndex = options?.draggedIndex;
+
+  // Keep right edge synchronized and strictly to the right of entry so box never collapses to 0px
+  if (draggedIndex === 1) {
+    const rightTime = Math.max(entry.time + minTimeSpanMs, stop.time);
+    stop.time = rightTime;
+    target.time = rightTime;
+  } else if (draggedIndex === 2) {
+    const rightTime = Math.max(entry.time + minTimeSpanMs, target.time);
+    stop.time = rightTime;
+    target.time = rightTime;
+  } else if (draggedIndex === 0) {
+    const rightTime = Math.max(stop.time, target.time);
+    if (entry.time > rightTime - minTimeSpanMs) {
+      entry.time = rightTime - minTimeSpanMs;
+    }
+    stop.time = rightTime;
+    target.time = rightTime;
+  } else {
+    const rightTime = Math.max(entry.time + minTimeSpanMs, stop.time, target.time);
+    stop.time = rightTime;
+    target.time = rightTime;
+  }
+
+  if (direction === 'long') {
+    // Strictly enforce: target.price >= entry.price + minGap AND stop.price <= entry.price - minGap
+    if (draggedIndex === 0) {
+      // Entry dragged: keep entry strictly between stop + minGap and target - minGap
+      const minEntry = stop.price + minGap;
+      const maxEntry = target.price - minGap;
+      if (minEntry <= maxEntry) {
+        entry.price = Math.max(minEntry, Math.min(maxEntry, entry.price));
+      } else {
+        target.price = Math.max(target.price, entry.price + minGap);
+        stop.price = Math.min(stop.price, entry.price - minGap);
+      }
+    } else if (draggedIndex === 1) {
+      // Stop dragged: cannot cross above entry - minGap
+      stop.price = Math.min(stop.price, entry.price - minGap);
+      target.price = Math.max(target.price, entry.price + minGap);
+    } else if (draggedIndex === 2) {
+      // Target dragged: cannot cross below entry + minGap
+      target.price = Math.max(target.price, entry.price + minGap);
+      stop.price = Math.min(stop.price, entry.price - minGap);
+    } else {
+      target.price = Math.max(target.price, entry.price + minGap);
+      stop.price = Math.min(stop.price, entry.price - minGap);
+    }
+  } else {
+    // Short strictly enforces: stop.price >= entry.price + minGap AND target.price <= entry.price - minGap
+    if (draggedIndex === 0) {
+      const minEntry = target.price + minGap;
+      const maxEntry = stop.price - minGap;
+      if (minEntry <= maxEntry) {
+        entry.price = Math.max(minEntry, Math.min(maxEntry, entry.price));
+      } else {
+        stop.price = Math.max(stop.price, entry.price + minGap);
+        target.price = Math.min(target.price, entry.price - minGap);
+      }
+    } else if (draggedIndex === 1) {
+      // Stop dragged: cannot cross below entry + minGap
+      stop.price = Math.max(stop.price, entry.price + minGap);
+      target.price = Math.min(target.price, entry.price - minGap);
+    } else if (draggedIndex === 2) {
+      // Target dragged: cannot cross above entry - minGap
+      target.price = Math.min(target.price, entry.price - minGap);
+      stop.price = Math.max(stop.price, entry.price + minGap);
+    } else {
+      stop.price = Math.max(stop.price, entry.price + minGap);
+      target.price = Math.min(target.price, entry.price - minGap);
+    }
+  }
+
+  return [entry, stop, target];
+}
+
+/**
+ * Returns crisp dark (#04060d) or white (#ffffff) foreground text color for any
+ * CSS hex/rgb background color so live price labels remain legible for custom candle colors.
+ */
+export function getContrastTextColor(bgColor: string | null | undefined): string {
+  if (!bgColor || typeof bgColor !== 'string') return '#ffffff';
+  const trimmed = bgColor.trim();
+  let r = 0;
+  let g = 0;
+  let b = 0;
+
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(trimmed);
+  if (hexMatch) {
+    const raw = hexMatch[1];
+    if (raw.length === 3) {
+      r = parseInt(raw[0] + raw[0], 16);
+      g = parseInt(raw[1] + raw[1], 16);
+      b = parseInt(raw[2] + raw[2], 16);
+    } else {
+      r = parseInt(raw.slice(0, 2), 16);
+      g = parseInt(raw.slice(2, 4), 16);
+      b = parseInt(raw.slice(4, 6), 16);
+    }
+  } else {
+    const rgbMatch = /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/i.exec(trimmed);
+    if (!rgbMatch) return '#ffffff';
+    r = Number(rgbMatch[1]);
+    g = Number(rgbMatch[2]);
+    b = Number(rgbMatch[3]);
+  }
+
+  // Perceived brightness (YIQ / WCAG luma approximation)
+  const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luma >= 0.56 ? '#04060d' : '#ffffff';
+}
 
 export type VelaToolbarMode = 'measure' | 'eraser' | null;
 
@@ -51,7 +212,8 @@ export interface VelaDrawingControllerHandle {
 export const DEFAULT_VELA_FAVORITES: DrawingTypeKey[] = [
   'trendline',
   'fibretracement',
-  'position',
+  VELA_LONG_POSITION_TYPE,
+  VELA_SHORT_POSITION_TYPE,
   'box',
   'hline',
   'ray',
@@ -64,7 +226,8 @@ export const VELA_TOOL_SHORTCUTS: Partial<Record<DrawingTypeKey, string>> = {
   hline: 'Alt+H',
   vline: 'Alt+V',
   fibretracement: 'Alt+F',
-  position: 'Alt+P',
+  [VELA_LONG_POSITION_TYPE]: 'Alt+P',
+  [VELA_SHORT_POSITION_TYPE]: 'Alt+S',
   box: 'Alt+B',
 };
 
@@ -88,13 +251,130 @@ const SNAP_STORAGE_KEY = 'sentinel_vela_drawing_snap_v1';
 const STAY_STORAGE_KEY = 'sentinel_vela_drawing_stay_v1';
 const LEGACY_STORAGE_KEY = 'sentinel_drawings_v1';
 
+const LONG_POSITION_ICON =
+  '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="2.5" width="12" height="7" rx="1" fill="#10b981" fill-opacity="0.28" stroke="#10b981"/><rect x="3" y="9.5" width="12" height="5.5" rx="1" fill="#787B86" fill-opacity="0.22" stroke="#94a3b8"/><line x1="2" y1="9.5" x2="16" y2="9.5" stroke="#e2e8f0" stroke-width="1.5"/><path d="M9 7.5V4.5M7.2 6.1L9 4.3L10.8 6.1" stroke="#10b981" stroke-width="1.3"/></svg>';
+
+const SHORT_POSITION_ICON =
+  '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="2.5" width="12" height="5.5" rx="1" fill="#787B86" fill-opacity="0.22" stroke="#94a3b8"/><rect x="3" y="8" width="12" height="7" rx="1" fill="#f43f5e" fill-opacity="0.28" stroke="#f43f5e"/><line x1="2" y1="8" x2="16" y2="8" stroke="#e2e8f0" stroke-width="1.5"/><path d="M9 10V13M7.2 11.4L9 13.2L10.8 11.4" stroke="#f43f5e" stroke-width="1.3"/></svg>';
+
 let iconsRegistered = false;
+
+interface VelaPositionInstanceLike {
+  type: string;
+  paneId: string;
+  anchors: PositionAnchorPoint[];
+  _sentinelDirection?: PositionDirection;
+  constrainHandleDrag?(index: number): void;
+  applySettings?(patch: Record<string, unknown>): void;
+  hitHandle?(px: number, py: number, proj: unknown, tol: number): number;
+  handlePoints?(proj: unknown): Array<[number, number]>;
+  onPlaced?(proj: unknown): void;
+}
+
+function resolveInstanceDirection(inst: VelaPositionInstanceLike): PositionDirection {
+  if (inst.type === VELA_LONG_POSITION_TYPE) return 'long';
+  if (inst.type === VELA_SHORT_POSITION_TYPE) return 'short';
+  if (inst._sentinelDirection === 'long' || inst._sentinelDirection === 'short') {
+    return inst._sentinelDirection;
+  }
+  const entry = inst.anchors?.[0]?.price;
+  const target = inst.anchors?.[2]?.price;
+  const stop = inst.anchors?.[1]?.price;
+  const inferred: PositionDirection =
+    Number.isFinite(entry) && Number.isFinite(target)
+      ? target >= entry
+        ? 'long'
+        : 'short'
+      : Number.isFinite(entry) && Number.isFinite(stop)
+        ? stop <= entry
+          ? 'long'
+          : 'short'
+        : 'long';
+  inst._sentinelDirection = inferred;
+  return inferred;
+}
+
+function isCoarseTouchViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.innerWidth < 1024 ||
+    (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches)
+  );
+}
+
+function buildOneTapPositionAnchors(
+  entry: PositionAnchorPoint,
+  direction: PositionDirection,
+  paneId: string,
+  proj: unknown,
+  rr = 2.1
+): PositionAnchorPoint[] {
+  const p = proj as {
+    xOf?: (time: number) => number;
+    yOf?: (price: number, pane?: string) => number | null;
+    pxToPoint?: (x: number, y: number, pane?: string) => { time: number; price: number } | null;
+    paneRect?: (pane?: string) => { left?: number; x?: number; top?: number; y?: number; width: number; height: number } | null;
+    width?: number;
+    height?: number;
+  } | null;
+
+  let riskDist = Math.max(Math.abs(entry.price) * 0.008, 1e-6);
+  let timeSpanMs = 15 * 60 * 1000;
+
+  try {
+    const rect = typeof p?.paneRect === 'function' ? p.paneRect(paneId) : null;
+    const paneW = rect?.width ?? p?.width ?? 640;
+    const paneH = rect?.height ?? p?.height ?? 360;
+    const ex = typeof p?.xOf === 'function' ? p.xOf(entry.time) : NaN;
+    const ey = typeof p?.yOf === 'function' ? p.yOf(entry.price, paneId) : null;
+
+    if (typeof p?.pxToPoint === 'function' && Number.isFinite(ex) && ey !== null && Number.isFinite(ey)) {
+      const targetWidthPx = Math.max(72, Math.min(180, Math.round(paneW * (isCoarseTouchViewport() ? 0.28 : 0.16))));
+      const rightPt = p.pxToPoint(ex + targetWidthPx, ey, paneId);
+      if (rightPt && Number.isFinite(rightPt.time) && rightPt.time > entry.time) {
+        timeSpanMs = rightPt.time - entry.time;
+      }
+
+      const riskPx = Math.max(24, Math.min(72, Math.round(paneH * 0.1)));
+      const stopPt = p.pxToPoint(ex, direction === 'long' ? ey + riskPx : ey - riskPx, paneId);
+      if (stopPt && Number.isFinite(stopPt.price)) {
+        const computedRisk = Math.abs(entry.price - stopPt.price);
+        if (computedRisk > 1e-9) {
+          riskDist = computedRisk;
+        }
+      }
+    }
+  } catch {
+    // Fallback to percentage defaults above
+  }
+
+  const rewardDist = riskDist * rr;
+  const rightTime = Math.round(entry.time + Math.max(timeSpanMs, 60_000));
+  const raw: PositionAnchorPoint[] =
+    direction === 'long'
+      ? [
+          { time: entry.time, price: entry.price },
+          { time: rightTime, price: entry.price - riskDist },
+          { time: rightTime, price: entry.price + rewardDist },
+        ]
+      : [
+          { time: entry.time, price: entry.price },
+          { time: rightTime, price: entry.price + riskDist },
+          { time: rightTime, price: entry.price - rewardDist },
+        ];
+
+  return clampPositionAnchors(raw, direction, {
+    minPriceGap: Math.max(Math.abs(entry.price) * 0.0002, 1e-8),
+    minTimeSpanMs: Math.max(Math.round(timeSpanMs * 0.12), 60_000),
+  });
+}
 
 export function registerSentinelDrawingIcons(): void {
   if (iconsRegistered) return;
   iconsRegistered = true;
   try {
-    // Configure Vela's built-in Long/Short Position tool default R:R ratio to 1:2.1
+    // Configure Vela's built-in PositionTool default R:R to 1:2.1, enforce strict non-crossing SL/TP,
+    // increase mobile touch handle hit-radius, and register separate Long Position & Short Position tools.
     const posMeta = getDrawingType('position');
     if (posMeta) {
       const probe = posMeta.create({
@@ -107,9 +387,218 @@ export function registerSentinelDrawingIcons(): void {
         visible: true,
         locked: false,
       });
-      const ctor = probe?.constructor as { DEFAULT_RR?: number } | undefined;
-      if (ctor && typeof ctor.DEFAULT_RR === 'number') {
-        ctor.DEFAULT_RR = 2.1;
+      type PositionCtor = (new (init: Record<string, unknown>) => VelaPositionInstanceLike) & {
+        DEFAULT_RR?: number;
+        prototype: VelaPositionInstanceLike & {
+          __sentinelPatched?: boolean;
+          hitHandle?: (px: number, py: number, proj: unknown, tol: number) => number;
+        };
+      };
+      const PositionBase = probe?.constructor as PositionCtor | undefined;
+      if (PositionBase) {
+        const PositionCtorRef = PositionBase;
+        if (typeof PositionCtorRef.DEFAULT_RR === 'number') {
+          PositionCtorRef.DEFAULT_RR = 2.1;
+        }
+
+        if (!PositionBase.prototype.__sentinelPatched) {
+          PositionBase.prototype.__sentinelPatched = true;
+
+          // Patch constrainHandleDrag on base PositionTool so even legacy 'position' drawings
+          // NEVER allow SL or TP to cross Entry and NEVER flip Long <-> Short!
+          PositionBase.prototype.constrainHandleDrag = function (index: number) {
+            if (!Array.isArray(this.anchors) || this.anchors.length < 3) return;
+            const dir = resolveInstanceDirection(this);
+            const clamped = clampPositionAnchors(this.anchors, dir, { draggedIndex: index });
+            this.anchors[0] = clamped[0];
+            this.anchors[1] = clamped[1];
+            this.anchors[2] = clamped[2];
+          };
+
+          // Patch applySettings so manual price edits in Settings modal also respect direction lock
+          const origApplySettings = PositionBase.prototype.applySettings;
+          if (typeof origApplySettings === 'function') {
+            PositionBase.prototype.applySettings = function (patch: Record<string, unknown>) {
+              const dir = resolveInstanceDirection(this);
+              origApplySettings.call(this, patch);
+              if (Array.isArray(this.anchors) && this.anchors.length >= 3) {
+                const clamped = clampPositionAnchors(this.anchors, dir);
+                this.anchors[0] = clamped[0];
+                this.anchors[1] = clamped[1];
+                this.anchors[2] = clamped[2];
+              }
+            };
+          }
+
+          // Generous touch hit-radius on mobile/coarse pointers so tapping & dragging SL/TP/Entry is never glitchy
+          const origHitHandle = PositionBase.prototype.hitHandle;
+          if (typeof origHitHandle === 'function') {
+            PositionBase.prototype.hitHandle = function (px: number, py: number, proj: unknown, tol: number) {
+              const effectiveTol = isCoarseTouchViewport() ? Math.max(tol + 14, 24) : tol + 2;
+              return origHitHandle.call(this, px, py, proj, effectiveTol);
+            };
+          }
+        }
+
+        // Separate Long Position tool (1-tap placement, strictly locked Long: TP > Entry > SL)
+        if (!getDrawingType(VELA_LONG_POSITION_TYPE)) {
+          class LongPositionTool extends PositionBase {
+            constructor(init: Record<string, unknown>) {
+              super({ ...init, type: VELA_LONG_POSITION_TYPE });
+              this.type = VELA_LONG_POSITION_TYPE;
+              this._sentinelDirection = 'long';
+              if (Array.isArray(this.anchors) && this.anchors.length >= 3) {
+                const clamped = clampPositionAnchors(this.anchors, 'long');
+                this.anchors[0] = clamped[0];
+                this.anchors[1] = clamped[1];
+                this.anchors[2] = clamped[2];
+              }
+            }
+            anchorSchema() {
+              return { min: 1, max: 1, slots: [{ role: 'entry', free: 'both' }] };
+            }
+            onPlaced(proj: unknown) {
+              if (!Array.isArray(this.anchors) || this.anchors.length === 0) return;
+              if (this.anchors.length < 3) {
+                const rr = typeof PositionCtorRef.DEFAULT_RR === 'number' ? PositionCtorRef.DEFAULT_RR : 2.1;
+                this.anchors = buildOneTapPositionAnchors(
+                  this.anchors[0],
+                  'long',
+                  this.paneId || 'price',
+                  proj,
+                  rr
+                );
+              } else {
+                this.anchors = clampPositionAnchors(this.anchors, 'long');
+              }
+            }
+          }
+
+          registerDrawingType({
+            type: VELA_LONG_POSITION_TYPE,
+            group: 'measurements',
+            label: 'Long Position',
+            icon: LONG_POSITION_ICON,
+            defaultStyle: posMeta.defaultStyle,
+            placementHint: 'Tap chart to place Long Position (TP above Entry, SL below)',
+            create: (init) => new LongPositionTool(init as unknown as Record<string, unknown>) as never,
+          });
+        }
+
+        // Separate Short Position tool (1-tap placement, strictly locked Short: SL > Entry > TP)
+        if (!getDrawingType(VELA_SHORT_POSITION_TYPE)) {
+          class ShortPositionTool extends PositionBase {
+            constructor(init: Record<string, unknown>) {
+              super({ ...init, type: VELA_SHORT_POSITION_TYPE });
+              this.type = VELA_SHORT_POSITION_TYPE;
+              this._sentinelDirection = 'short';
+              if (Array.isArray(this.anchors) && this.anchors.length >= 3) {
+                const clamped = clampPositionAnchors(this.anchors, 'short');
+                this.anchors[0] = clamped[0];
+                this.anchors[1] = clamped[1];
+                this.anchors[2] = clamped[2];
+              }
+            }
+            anchorSchema() {
+              return { min: 1, max: 1, slots: [{ role: 'entry', free: 'both' }] };
+            }
+            onPlaced(proj: unknown) {
+              if (!Array.isArray(this.anchors) || this.anchors.length === 0) return;
+              if (this.anchors.length < 3) {
+                const rr = typeof PositionCtorRef.DEFAULT_RR === 'number' ? PositionCtorRef.DEFAULT_RR : 2.1;
+                this.anchors = buildOneTapPositionAnchors(
+                  this.anchors[0],
+                  'short',
+                  this.paneId || 'price',
+                  proj,
+                  rr
+                );
+              } else {
+                this.anchors = clampPositionAnchors(this.anchors, 'short');
+              }
+            }
+          }
+
+          registerDrawingType({
+            type: VELA_SHORT_POSITION_TYPE,
+            group: 'measurements',
+            label: 'Short Position',
+            icon: SHORT_POSITION_ICON,
+            defaultStyle: posMeta.defaultStyle,
+            placementHint: 'Tap chart to place Short Position (SL above Entry, TP below)',
+            create: (init) => new ShortPositionTool(init as unknown as Record<string, unknown>) as never,
+          });
+        }
+      }
+    }
+
+    // Universally widen hitTest & hitHandle touch targets on ALL Vela drawing types
+    // (Fib Retracement, Trendline, Ray, Channel, Box, Text, etc.) so tapping thin 1px
+    // lines on mobile reliably selects them and opens floating settings (.vela-dpop).
+    const allTypes = new Set<string>([
+      'text',
+      'callout',
+      'position',
+      VELA_LONG_POSITION_TYPE,
+      VELA_SHORT_POSITION_TYPE,
+    ]);
+    try {
+      for (const g of defaultToolbar().groups) {
+        for (const t of g.tools) {
+          allTypes.add(t.type);
+        }
+      }
+    } catch {
+      // ignore if toolbar enumerator unavailable
+    }
+
+    for (const typeKey of allTypes) {
+      try {
+        const meta = getDrawingType(typeKey as DrawingTypeKey);
+        if (!meta) continue;
+        const probe = meta.create({
+          id: `__sentinel_hit_probe_${typeKey}`,
+          type: typeKey as DrawingTypeKey,
+          paneId: 'price',
+          anchors: [],
+          style: meta.defaultStyle,
+          zIndex: 0,
+          visible: true,
+          locked: false,
+        });
+        let proto = probe ? (Object.getPrototypeOf(probe) as Record<string, unknown> | null) : null;
+        while (proto && proto !== Object.prototype) {
+          if (!proto.__sentinelHitPatched) {
+            proto.__sentinelHitPatched = true;
+            if (typeof proto.hitTest === 'function') {
+              const origHitTest = proto.hitTest as (
+                px: number,
+                py: number,
+                proj: unknown,
+                tol: number
+              ) => boolean;
+              proto.hitTest = function (px: number, py: number, proj: unknown, tol: number) {
+                const effectiveTol = isCoarseTouchViewport() ? Math.max(tol, 20) : tol;
+                return origHitTest.call(this, px, py, proj, effectiveTol);
+              };
+            }
+            if (typeof proto.hitHandle === 'function' && !proto.__sentinelPatched) {
+              const origHitHandleAny = proto.hitHandle as (
+                px: number,
+                py: number,
+                proj: unknown,
+                tol: number
+              ) => number;
+              proto.hitHandle = function (px: number, py: number, proj: unknown, tol: number) {
+                const effectiveTol = isCoarseTouchViewport() ? Math.max(tol, 24) : tol;
+                return origHitHandleAny.call(this, px, py, proj, effectiveTol);
+              };
+            }
+          }
+          proto = Object.getPrototypeOf(proto) as Record<string, unknown> | null;
+        }
+      } catch {
+        // Safe fallback per drawing type
       }
     }
   } catch {
@@ -159,20 +648,77 @@ export interface VelaToolbarGroupSummary {
   }>;
 }
 
+/**
+ * Builds Vela's toolbar option replacing the single combined 'position' tool with
+ * separate 'longposition' and 'shortposition' tools (while keeping legacy 'position'
+ * registered so existing saved drawings load & edit cleanly).
+ */
+export function buildSentinelVelaToolbarOption(): {
+  toolbar: boolean;
+  groups: Array<{ id: string; label: string; tools: DrawingTypeKey[] }>;
+} {
+  registerSentinelDrawingIcons();
+  const def = defaultToolbar();
+  return {
+    toolbar: true,
+    groups: def.groups.map((g) => {
+      const nextTools: DrawingTypeKey[] = [];
+      for (const t of g.tools) {
+        if (t.type === 'position') {
+          nextTools.push(VELA_LONG_POSITION_TYPE, VELA_SHORT_POSITION_TYPE);
+        } else {
+          nextTools.push(t.type);
+        }
+      }
+      return {
+        id: g.id,
+        label: resolveVelaMessage(g.label),
+        tools: nextTools,
+      };
+    }),
+  };
+}
+
 let cachedGroups: VelaToolbarGroupSummary[] | null = null;
 
 export function getVelaToolbarGroups(): VelaToolbarGroupSummary[] {
+  registerSentinelDrawingIcons();
   if (cachedGroups) return cachedGroups;
   const def = defaultToolbar();
-  cachedGroups = def.groups.map((g) => ({
-    id: g.id,
-    label: resolveVelaMessage(g.label),
-    tools: g.tools.map((t) => ({
-      type: t.type,
-      label: resolveVelaMessage(t.label),
-      icon: t.icon,
-    })),
-  }));
+  cachedGroups = def.groups.map((g) => {
+    const tools: Array<{ type: DrawingTypeKey; label: string; icon: string }> = [];
+    for (const t of g.tools) {
+      if (t.type === 'position') {
+        const longMeta = getDrawingType(VELA_LONG_POSITION_TYPE);
+        const shortMeta = getDrawingType(VELA_SHORT_POSITION_TYPE);
+        if (longMeta) {
+          tools.push({
+            type: VELA_LONG_POSITION_TYPE,
+            label: resolveVelaMessage(longMeta.label) || 'Long Position',
+            icon: longMeta.icon,
+          });
+        }
+        if (shortMeta) {
+          tools.push({
+            type: VELA_SHORT_POSITION_TYPE,
+            label: resolveVelaMessage(shortMeta.label) || 'Short Position',
+            icon: shortMeta.icon,
+          });
+        }
+      } else {
+        tools.push({
+          type: t.type,
+          label: resolveVelaMessage(t.label),
+          icon: t.icon,
+        });
+      }
+    }
+    return {
+      id: g.id,
+      label: resolveVelaMessage(g.label),
+      tools,
+    };
+  });
   return cachedGroups;
 }
 
@@ -255,21 +801,20 @@ export function migrateLegacyChartDrawingsToVelaDoc(
       case 'long_rr':
       case 'short_rr': {
         if (anchors.length >= 2) {
-          type = 'position';
+          const isLong = item.toolType === 'long_rr';
+          type = isLong ? VELA_LONG_POSITION_TYPE : VELA_SHORT_POSITION_TYPE;
           const entry = anchors[0];
           const target = anchors[1];
-          const isLong = item.toolType === 'long_rr';
           const stopPrice =
             anchors[2]?.price ??
             (isLong
               ? entry.price - Math.abs(target.price - entry.price) * 0.5
               : entry.price + Math.abs(entry.price - target.price) * 0.5);
           // Vela PositionTool anchor order: [0] = entry, [1] = stop, [2] = target
-          anchors = [
-            entry,
-            { time: target.time, price: stopPrice },
-            target,
-          ];
+          anchors = clampPositionAnchors(
+            [entry, { time: target.time, price: stopPrice }, target],
+            isLong ? 'long' : 'short'
+          );
           props = {
             accountBalance: item.accountSize ?? 5000,
             riskPercent: item.riskPct ?? 1,
@@ -531,14 +1076,26 @@ export function saveVelaToolTemplates(templates: unknown): void {
 }
 
 export function loadVelaFavorites(): DrawingTypeKey[] {
+  registerSentinelDrawingIcons();
   if (typeof window === 'undefined') return DEFAULT_VELA_FAVORITES;
   try {
     const raw = window.localStorage.getItem(FAVORITES_STORAGE_KEY);
     if (!raw) return DEFAULT_VELA_FAVORITES;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) {
-      const valid = parsed.filter((t): t is DrawingTypeKey => typeof t === 'string' && Boolean(getDrawingType(t as DrawingTypeKey)));
-      if (valid.length > 0) return valid;
+      const migrated: DrawingTypeKey[] = [];
+      for (const item of parsed) {
+        if (typeof item !== 'string') continue;
+        if (item === 'position') {
+          if (!migrated.includes(VELA_LONG_POSITION_TYPE)) migrated.push(VELA_LONG_POSITION_TYPE);
+          if (!migrated.includes(VELA_SHORT_POSITION_TYPE)) migrated.push(VELA_SHORT_POSITION_TYPE);
+          continue;
+        }
+        if (Boolean(getDrawingType(item as DrawingTypeKey)) && !migrated.includes(item as DrawingTypeKey)) {
+          migrated.push(item as DrawingTypeKey);
+        }
+      }
+      if (migrated.length > 0) return migrated;
     }
   } catch {
     // Ignore
@@ -594,7 +1151,7 @@ export function saveVelaStayMode(on: boolean): void {
 }
 
 /**
- * Extract Entry / Stop / Target / Side from a Vela 'position' drawing
+ * Extract Entry / Stop / Target / Side from a Vela Long/Short position drawing
  * (Vela PositionTool anchor order: anchors[0]=entry, anchors[1]=stop, anchors[2]=target).
  */
 export function extractVelaPositionSetup(drawing: SerializedDrawing): {
@@ -603,7 +1160,7 @@ export function extractVelaPositionSetup(drawing: SerializedDrawing): {
   stopLoss: number;
   takeProfit: number;
 } | null {
-  if (drawing.type !== 'position' || drawing.anchors.length < 3) return null;
+  if (!isVelaPositionType(drawing.type) || drawing.anchors.length < 3) return null;
   const entryPrice = drawing.anchors[0]?.price;
   const stopLoss = drawing.anchors[1]?.price;
   const takeProfit = drawing.anchors[2]?.price;
@@ -615,8 +1172,16 @@ export function extractVelaPositionSetup(drawing: SerializedDrawing): {
   ) {
     return null;
   }
+  const side: 'Buy' | 'Sell' =
+    drawing.type === VELA_LONG_POSITION_TYPE
+      ? 'Buy'
+      : drawing.type === VELA_SHORT_POSITION_TYPE
+        ? 'Sell'
+        : takeProfit >= entryPrice
+          ? 'Buy'
+          : 'Sell';
   return {
-    side: takeProfit >= entryPrice ? 'Buy' : 'Sell',
+    side,
     entryPrice,
     stopLoss,
     takeProfit,
@@ -629,8 +1194,8 @@ export interface PositionHitCoords {
 }
 
 /**
- * Hit-test placed Vela Long/Short (`position`) drawings in pixel space (reverse paint order
- * so the topmost visible drawing wins). Matches Vela's `PositionTool.hitTest` bounding-box model.
+ * Hit-test placed Vela Long/Short (`longposition` | `shortposition` | `position`) drawings in pixel space
+ * (reverse paint order so the topmost visible drawing wins).
  */
 export function findPositionDrawingAtPoint(
   drawings: readonly SerializedDrawing[],
@@ -642,7 +1207,7 @@ export function findPositionDrawingAtPoint(
   if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
   for (let i = drawings.length - 1; i >= 0; i -= 1) {
     const d = drawings[i];
-    if (!d || d.type !== 'position' || d.visible === false || d.anchors.length < 3) {
+    if (!d || !isVelaPositionType(d.type) || d.visible === false || d.anchors.length < 3) {
       continue;
     }
     const pts: Array<[number, number]> = [];
@@ -677,7 +1242,7 @@ export function findPositionDrawingAtPoint(
 
 /**
  * Suppress the Trade Panel's extra shaded preview overlay / lines / drag handles when the draft
- * is already linked to a placed Long/Short (`position`) drawing on the active chart, preventing
+ * is already linked to a placed Long/Short position drawing on the active chart, preventing
  * a duplicate Long/Short visualization from being added on "Send to Trade Panel".
  */
 export function resolveVisibleTradePreview(
@@ -690,7 +1255,7 @@ export function resolveVisibleTradePreview(
   if (preview.symbol !== chartSymbol) return null;
   if (
     preview.sourceDrawingId &&
-    drawings.some((d) => d.id === preview.sourceDrawingId && d.type === 'position')
+    drawings.some((d) => d.id === preview.sourceDrawingId && isVelaPositionType(d.type))
   ) {
     return null;
   }
@@ -827,7 +1392,7 @@ export function resolveSelectedPositionAxisLevels(
   if (!selectedIds || selectedIds.length === 0) return null;
   for (let i = selectedIds.length - 1; i >= 0; i -= 1) {
     const id = selectedIds[i];
-    const d = drawings.find((item) => item.id === id && item.type === 'position' && item.visible !== false);
+    const d = drawings.find((item) => item.id === id && isVelaPositionType(item.type) && item.visible !== false);
     if (!d || !Array.isArray(d.anchors) || d.anchors.length < 3) continue;
     const entryPrice = d.anchors[0]?.price;
     const stopPrice = d.anchors[1]?.price;
@@ -963,7 +1528,9 @@ export function resolveLiveSelectedPositionAxisLevels(
           : fallbackSelectedIds ?? [];
     for (let i = ids.length - 1; i >= 0; i -= 1) {
       const id = ids[i];
-      const d = ud.drawings.find((item) => item?.id === id && item?.type === 'position' && item?.visible !== false);
+      const d = ud.drawings.find(
+        (item) => item?.id === id && isVelaPositionType(typeof item?.type === 'string' ? item.type : null) && item?.visible !== false
+      );
       if (!d) continue;
       const pricesFn = d.prices as (() => { entry: number; stop: number; target: number }) | undefined;
       const anchors = d.anchors as Array<{ price: number }> | undefined;
@@ -1514,6 +2081,231 @@ export function installVelaPositionPainter(
     }
 
     ctx.restore();
+  };
+}
+
+/**
+ * Fixes Vela's Text (`text`) drawing placement and inline editing on both desktop and mobile:
+ * 1. Seeds non-empty placeholder text ("Text") on newly placed TextLabel drawings so a focus/blur
+ *    race during pointer release never auto-deletes the drawing before the user can type.
+ * 2. Hardens the inline <textarea> with high-contrast dark styling, touch-friendly sizing,
+ *    event isolation (so global shortcuts & canvas pointer events never steal focus/keystrokes),
+ *    and a brief post-open focus-guard so pointerup on the chart canvas doesn't immediately close it.
+ */
+export function installVelaTextDrawingFix(chart: unknown): () => void {
+  const native = getVelaNativeRenderer(chart) as
+    | (VelaNativeRendererLike & {
+        userDrawings?: VelaNativeRendererLike['userDrawings'] & {
+          textEditor?: { el: HTMLTextAreaElement; id: string; initial: string; stored: string } | null;
+          editTextInline?: (id: string) => void;
+          finishTextEditor?: (commit: boolean) => void;
+          storeText?: (value: string) => void;
+          emit?: (intent: Record<string, unknown>) => void;
+          editedDrawing?: (id: string) => Record<string, unknown> | null;
+          openSettings?: (id: string) => void;
+          interaction?: {
+            state?: { kind?: string; moved?: boolean; px?: number; py?: number };
+            move?: (x: number, y: number, snap?: string, shift2?: boolean) => void;
+            isPlacing?: () => boolean;
+          };
+          popup?: {
+            el?: HTMLElement | null;
+            isOpen?: () => boolean;
+            position?: (anchor?: { x: number; y: number; w: number; h: number } | null) => void;
+          };
+        };
+      })
+    | null;
+
+  const ud = native?.userDrawings;
+  if (!ud) return () => {};
+
+  const origEmit = typeof ud.emit === 'function' ? ud.emit.bind(ud) : null;
+  const origEditTextInline = typeof ud.editTextInline === 'function' ? ud.editTextInline.bind(ud) : null;
+  const origFinishTextEditor = typeof ud.finishTextEditor === 'function' ? ud.finishTextEditor.bind(ud) : null;
+  const origPopupPosition =
+    ud.popup && typeof ud.popup.position === 'function' ? ud.popup.position.bind(ud.popup) : null;
+  const interaction = ud.interaction;
+  const origInteractionMove =
+    interaction && typeof interaction.move === 'function' ? interaction.move.bind(interaction) : null;
+
+  let editorOpenedAt = 0;
+
+  // On mobile/coarse pointers, ignore micro finger jitter (<= 12px) on initial press so taps
+  // always resolve as selection + floating settings popup (.vela-dpop) instead of micro-drags.
+  if (interaction && origInteractionMove) {
+    interaction.move = (x: number, y: number, snap?: string, shift2?: boolean) => {
+      const st = interaction.state;
+      if (
+        isCoarseTouchViewport() &&
+        st?.kind === 'pressed' &&
+        !st.moved &&
+        typeof st.px === 'number' &&
+        typeof st.py === 'number' &&
+        Math.hypot(x - st.px, y - st.py) <= 12
+      ) {
+        return;
+      }
+      origInteractionMove(x, y, snap, shift2);
+    };
+  }
+
+  // Keep mobile floating settings toolbar (.vela-dpop) cleanly inside viewport and below top OHLC HUD
+  if (ud.popup && origPopupPosition) {
+    ud.popup.position = (anchor) => {
+      origPopupPosition(anchor);
+      const el = ud.popup?.el;
+      if (!el || typeof window === 'undefined') return;
+      if (window.innerWidth < 1024) {
+        const hostW = el.parentElement?.clientWidth ?? window.innerWidth;
+        const hostH = el.parentElement?.clientHeight ?? window.innerHeight;
+        const w = el.offsetWidth;
+        const h = el.offsetHeight;
+        const curTop = parseFloat(el.style.top) || 44;
+        const maxTop = Math.max(42, hostH - h - 8);
+        el.style.top = `${Math.max(42, Math.min(curTop, maxTop))}px`;
+        const curLeft = parseFloat(el.style.left) || 8;
+        el.style.left = `${Math.max(8, Math.min(curLeft, Math.max(8, hostW - w - 8)))}px`;
+      }
+    };
+  }
+
+  // Seed default "Text" value on newly created empty 'text' drawings AND auto-open floating
+  // settings toolbar on mobile right after placing any non-text drawing (Fib, Trendline, Position, etc.).
+  if (origEmit) {
+    ud.emit = (intent: Record<string, unknown>) => {
+      if (intent && intent.kind === 'create' && intent.doc && typeof intent.doc === 'object') {
+        const doc = intent.doc as {
+          id?: string;
+          type?: string;
+          text?: { value?: string; color?: string; size?: string };
+        };
+        if (doc.type === 'text') {
+          const curVal = typeof doc.text?.value === 'string' ? doc.text.value : '';
+          if (curVal.trim() === '') {
+            doc.text = {
+              ...(doc.text ?? {}),
+              value: 'Text',
+              color: doc.text?.color || '#f8fafc',
+              size: doc.text?.size || 'normal',
+            };
+          }
+        }
+        origEmit(intent);
+        if (
+          isCoarseTouchViewport() &&
+          typeof doc.id === 'string' &&
+          doc.type !== 'text' &&
+          doc.type !== 'callout'
+        ) {
+          const createdId = doc.id;
+          window.setTimeout(() => {
+            try {
+              const c = chart as { drawings?: { stayMode?: () => boolean } };
+              const stayOn = Boolean(c?.drawings?.stayMode?.());
+              if (!stayOn && !ud.popup?.isOpen?.() && !ud.interaction?.isPlacing?.()) {
+                ud.openSettings?.(createdId);
+              }
+            } catch {
+              // Safe guard
+            }
+          }, 40);
+        }
+        return;
+      }
+      origEmit(intent);
+    };
+  }
+
+  // Guard against immediate blur closing the text editor during the tap/click release frame
+  if (origFinishTextEditor) {
+    ud.finishTextEditor = (commit: boolean) => {
+      const ed = ud.textEditor;
+      if (ed && commit && Date.now() - editorOpenedAt < 360) {
+        // Re-focus instead of prematurely closing on pointerup/canvas focus race
+        requestAnimationFrame(() => {
+          try {
+            if (ud.textEditor?.el === ed.el && document.contains(ed.el)) {
+              ed.el.focus();
+            }
+          } catch {
+            // Safe guard
+          }
+        });
+        return;
+      }
+      origFinishTextEditor(commit);
+    };
+  }
+
+  // Enhance inline textarea visibility, mobile usability, and keyboard/touch event isolation
+  if (origEditTextInline) {
+    ud.editTextInline = (id: string) => {
+      editorOpenedAt = Date.now();
+      origEditTextInline(id);
+      const ed = ud.textEditor;
+      if (!ed || !ed.el) return;
+      const ta = ed.el;
+      ta.classList.add('sentinel-vela-text-editor');
+      ta.style.zIndex = '42';
+      ta.style.minWidth = '112px';
+      ta.style.minHeight = '32px';
+      ta.style.padding = '5px 8px';
+      ta.style.background = 'rgba(12, 19, 38, 0.96)';
+      ta.style.border = '1.5px solid #00c8ff';
+      ta.style.borderRadius = '6px';
+      ta.style.boxShadow = '0 8px 24px rgba(0, 0, 0, 0.6)';
+      ta.style.color = ta.style.color || '#f8fafc';
+      if (isCoarseTouchViewport()) {
+        // Prevent iOS Safari zoom on input focus while remaining crisp
+        const curPx = parseFloat(ta.style.fontSize) || 14;
+        if (curPx < 16) ta.style.fontSize = '16px';
+      }
+
+      const stopOnly = (ev: Event) => ev.stopPropagation();
+      ta.addEventListener('mousedown', stopOnly);
+      ta.addEventListener('touchstart', stopOnly, { passive: true });
+      ta.addEventListener('click', stopOnly);
+      ta.addEventListener('keyup', stopOnly);
+      ta.addEventListener('keypress', stopOnly);
+
+      // Persist immediately on input so even if mobile keyboard dismisses suddenly, text is saved
+      ta.addEventListener('input', () => {
+        try {
+          ud.storeText?.(ta.value);
+        } catch {
+          // Safe guard
+        }
+      });
+
+      // Re-focus on next animation frame and select placeholder "Text" so typing immediately replaces it
+      requestAnimationFrame(() => {
+        try {
+          if (ud.textEditor?.el === ta && document.contains(ta)) {
+            ta.focus();
+            if (ta.value === 'Text') {
+              ta.select();
+            } else {
+              ta.setSelectionRange(ta.value.length, ta.value.length);
+            }
+          }
+        } catch {
+          // Safe guard
+        }
+      });
+    };
+  }
+
+  return () => {
+    try {
+      if (origEmit) ud.emit = origEmit;
+      if (origEditTextInline) ud.editTextInline = origEditTextInline;
+      if (origFinishTextEditor) ud.finishTextEditor = origFinishTextEditor;
+      if (ud.popup && origPopupPosition) ud.popup.position = origPopupPosition;
+      if (interaction && origInteractionMove) interaction.move = origInteractionMove;
+    } catch {
+      // Safe guard
+    }
   };
 }
 

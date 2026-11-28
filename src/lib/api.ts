@@ -392,6 +392,17 @@ export async function cancelBybitOrder(
   });
 }
 
+export async function updateBybitTradingStop(input: {
+  symbol: string;
+  takeProfit?: number | null;
+  stopLoss?: number | null;
+}): Promise<{ ok: boolean }> {
+  return apiFetch('/api/trade/position/trading-stop', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
 // --- Phase 5: Sentinel AI Chart Bot (Server-Side Gemini 4) ---
 export async function askAiChartBot(payload: AiChartBotRequest): Promise<AiChartBotResponse> {
   return apiFetch('/api/ai/chart-bot', {

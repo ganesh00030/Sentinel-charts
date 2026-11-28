@@ -8,50 +8,12 @@ interface IconProps {
  */
 export function SentinelBotLogo({ className = 'w-6 h-6' }: IconProps) {
   return (
-    <svg
-      viewBox="0 0 32 32"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      className={className}
-      aria-hidden="true"
-    >
-      <defs>
-        <linearGradient id="smc-sentinel-grad" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#00e0ff" />
-          <stop offset="100%" stopColor="#8b5cf6" />
-        </linearGradient>
-      </defs>
-      {/* Obsidian hexagonal sentinel shield */}
-      <path
-        d="M16 2L28 7.5V16.8C28 23.1 22.9 27.9 16 30C9.1 27.9 4 23.1 4 16.8V7.5L16 2Z"
-        fill="#090f1e"
-        stroke="url(#smc-sentinel-grad)"
-        strokeWidth="1.8"
-      />
-      {/* Inner SMC radar ring */}
-      <path
-        d="M16 6.2L24 9.9V16.3C24 20.6 20.6 24.1 16 25.8C11.4 24.1 8 20.6 8 16.3V9.9L16 6.2Z"
-        fill="#00e0ff"
-        fillOpacity="0.09"
-      />
-      {/* SMC BOS/CHoCH structural breakout polyline */}
-      <path
-        d="M9.5 19.5L13.2 15.2L16.3 17.6L22.5 11.2"
-        stroke="#00e0ff"
-        strokeWidth="2.1"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      {/* Breakout arrowhead + sentinel eye dot */}
-      <path
-        d="M18.8 11.2H22.5V14.9"
-        stroke="#8b5cf6"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <circle cx="16" cy="21.8" r="1.7" fill="#00ff9d" />
-    </svg>
+    <img
+      src="/assets/aistudio/icon-192x192_d791df8e.png"
+      alt="Sentinel Charts"
+      draggable={false}
+      className={`${className} rounded-[22%] object-cover select-none`}
+    />
   );
 }
 

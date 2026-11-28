@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Pause,
   Play,
@@ -9,6 +9,8 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
+import type { BybitKline } from '../../shared/types';
+import { REPLAY_START_PRESETS, type ReplayStartPreset } from '../chart/replay';
 import { formatPrice } from '../lib/format';
 
 interface ReplayControlBarProps {
@@ -17,6 +19,8 @@ interface ReplayControlBarProps {
   currentPrice: number | null;
   visibleCount: number;
   totalCount: number;
+  klines?: BybitKline[];
+  startPreset: ReplayStartPreset;
   playing: boolean;
   speedMs: number;
   equity: number;
@@ -25,6 +29,7 @@ interface ReplayControlBarProps {
   onStepForward: () => void;
   onStepBack: () => void;
   onSeek: (barCount: number) => void;
+  onSelectStartPreset: (preset: ReplayStartPreset) => void;
   onChangeSpeed: (ms: number) => void;
   onResetReplay: () => void;
   onOpenTrade: (input: {
@@ -43,12 +48,24 @@ const SPEEDS = [
   { label: '5x', ms: 180 },
 ] as const;
 
+function formatCandleTimestamp(timeSec: number): string {
+  const ms = timeSec > 1e12 ? timeSec : timeSec * 1000;
+  const d = new Date(ms);
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${mm}/${dd} ${hh}:${mi}`;
+}
+
 export function ReplayControlBar({
   symbol,
   priceScale,
   currentPrice,
   visibleCount,
   totalCount,
+  klines,
+  startPreset,
   playing,
   speedMs,
   equity,
@@ -57,6 +74,7 @@ export function ReplayControlBar({
   onStepForward,
   onStepBack,
   onSeek,
+  onSelectStartPreset,
   onChangeSpeed,
   onResetReplay,
   onOpenTrade,
@@ -65,6 +83,35 @@ export function ReplayControlBar({
   const [sizeText, setSizeText] = useState('1000');
   const [slText, setSlText] = useState('');
   const [tpText, setTpText] = useState('');
+
+  const candleOptions = useMemo(() => {
+    if (!klines || klines.length < 20) return [];
+    const total = klines.length;
+    const step = total > 140 ? Math.ceil((total - 20) / 90) : 1;
+    const indices = new Set<number>();
+    for (let count = 20; count <= total; count += step) {
+      indices.add(count);
+    }
+    indices.add(total);
+    // Include last 10 bars individually for fine selection near live market
+    for (let c = Math.max(20, total - 10); c <= total; c += 1) {
+      indices.add(c);
+    }
+    if (visibleCount >= 20 && visibleCount <= total) {
+      indices.add(visibleCount);
+    }
+    return Array.from(indices)
+      .sort((a, b) => a - b)
+      .map((count) => {
+        const bar = klines[count - 1];
+        return {
+          count,
+          label: bar
+            ? `#${count} · ${formatCandleTimestamp(bar.time)} (${formatPrice(bar.close, priceScale)})`
+            : `#${count}`,
+        };
+      });
+  }, [klines, visibleCount, priceScale]);
 
   const submitTrade = (side: 'long' | 'short') => {
     const sizeUsdt = Number(sizeText);
@@ -84,7 +131,7 @@ export function ReplayControlBar({
       aria-label="Bar Replay and Paper Trading Controls"
       className="border-b sentinel-bar px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 shrink-0 z-20"
     >
-      {/* Left: Playback Transport */}
+      {/* Left: Playback Transport & Start Candle Selection */}
       <div className="flex items-center gap-1.5 flex-wrap">
         <span className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#f5bf35] px-1.5 py-0.5 rounded bg-[#f5bf35]/12 border border-[#f5bf35]/35">
           Replay · {symbol}
@@ -143,6 +190,36 @@ export function ReplayControlBar({
           ))}
         </select>
 
+        <select
+          aria-label="Default starting candle preset"
+          title="Default start candle offset"
+          value={startPreset}
+          onChange={(e) => onSelectStartPreset(e.target.value as ReplayStartPreset)}
+          className="bg-[#040914] border border-[rgba(110,150,215,0.26)] rounded px-1.5 py-1.5 text-xs font-mono-tabular text-[#00e0ff] cursor-pointer"
+        >
+          {REPLAY_START_PRESETS.map((p) => (
+            <option key={p.id} value={p.id}>
+              Start: {p.label}
+            </option>
+          ))}
+        </select>
+
+        {candleOptions.length > 0 && (
+          <select
+            aria-label="Jump to starting candle"
+            title="Select starting candle"
+            value={visibleCount}
+            onChange={(e) => onSeek(Number(e.target.value))}
+            className="max-w-[168px] bg-[#040914] border border-[rgba(110,150,215,0.26)] rounded px-1.5 py-1.5 text-xs font-mono-tabular text-[#e6eefc] cursor-pointer"
+          >
+            {candleOptions.map((opt) => (
+              <option key={opt.count} value={opt.count}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        )}
+
         <div className="flex items-center gap-1.5 ml-0.5">
           <input
             type="range"
@@ -161,7 +238,7 @@ export function ReplayControlBar({
         <button
           type="button"
           onClick={onResetReplay}
-          title="Restart replay from halfway mark"
+          title="Restart replay from selected default start bar"
           aria-label="Reset replay position"
           className="p-1.5 rounded text-[#93a7c8] hover:text-[#00e0ff] cursor-pointer"
         >

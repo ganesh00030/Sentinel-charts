@@ -40,6 +40,7 @@ import {
   SmcAlertsIcon,
   TradingViewIndicatorsIcon,
 } from './SentinelLogoIcon';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface WorkstationTopToolbarProps {
   symbol: string;
@@ -629,6 +630,8 @@ export function WorkstationTopToolbar({
         >
           <Maximize2 className="w-4 h-4" aria-hidden="true" />
         </button>
+
+        <PWAInstallButton compact />
 
         <button
           type="button"

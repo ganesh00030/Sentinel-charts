@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   Code2,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
@@ -64,6 +65,14 @@ interface BottomWorkstationDrawerProps {
   onCancelAllPaperOrders?: () => void;
   onClosePaperPosition?: (posId: string) => void;
   onReversePaperPosition?: (posId: string) => void;
+  onUpdatePaperPositionLevels?: (
+    posId: string,
+    patch: { takeProfit?: number | null; stopLoss?: number | null }
+  ) => void;
+  onUpdatePaperOrderLevels?: (
+    orderId: string,
+    patch: { takeProfit?: number | null; stopLoss?: number | null }
+  ) => void;
   onResetPaperAccount?: () => void;
 }
 
@@ -91,6 +100,8 @@ export function BottomWorkstationDrawer({
   onCancelAllPaperOrders,
   onClosePaperPosition,
   onReversePaperPosition,
+  onUpdatePaperPositionLevels,
+  onUpdatePaperOrderLevels,
   onResetPaperAccount,
 }: BottomWorkstationDrawerProps) {
   const [selectedId, setSelectedId] = useState<string | null>(scripts[0]?.id ?? null);
@@ -100,6 +111,13 @@ export function BottomWorkstationDrawer({
   const [runError, setRunError] = useState<string | null>(null);
   const [paperSubTab, setPaperSubTab] = useState<'positions' | 'orders' | 'history'>('positions');
   const [confirmResetPaper, setConfirmResetPaper] = useState(false);
+  const [editingPaperTarget, setEditingPaperTarget] = useState<{
+    kind: 'position' | 'order';
+    id: string;
+  } | null>(null);
+  const [paperTpInput, setPaperTpInput] = useState('');
+  const [paperSlInput, setPaperSlInput] = useState('');
+  const [paperTpSlError, setPaperTpSlError] = useState<string | null>(null);
 
   // Drag-resizable bottom drawer height
   const [drawerHeight, setDrawerHeight] = useState<number>(() => {
@@ -494,6 +512,8 @@ export function BottomWorkstationDrawer({
                       const margin = notional / Math.max(1, pos.leverage);
                       const pnlPct = margin > 0 ? (pnl / margin) * 100 : 0;
                       const precision = pos.entryPrice < 1 ? 5 : pos.entryPrice < 100 ? 3 : 2;
+                      const isEditingPos =
+                        editingPaperTarget?.kind === 'position' && editingPaperTarget.id === pos.id;
                       return (
                         <tr key={pos.id} className="hover:bg-[#090f1e]/80">
                           <td className="py-2 px-3.5">
@@ -527,10 +547,44 @@ export function BottomWorkstationDrawer({
                             {formatPrice(mark, precision)}
                           </td>
                           <td className="py-2 px-2 text-right text-[#00ff9d]">
-                            {pos.takeProfit ? formatPrice(pos.takeProfit, precision) : '—'}
+                            {isEditingPos ? (
+                              <input
+                                type="number"
+                                step="any"
+                                value={paperTpInput}
+                                onChange={(e) => {
+                                  setPaperTpInput(e.target.value);
+                                  setPaperTpSlError(null);
+                                }}
+                                placeholder="TP"
+                                aria-label={`Take profit for ${pos.symbol} position`}
+                                className="w-24 bg-[#04060d] border border-[#00ff9d]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#00ff9d] focus:outline-none"
+                              />
+                            ) : pos.takeProfit ? (
+                              formatPrice(pos.takeProfit, precision)
+                            ) : (
+                              '—'
+                            )}
                           </td>
                           <td className="py-2 px-2 text-right text-[#ff4d6d]">
-                            {pos.stopLoss ? formatPrice(pos.stopLoss, precision) : '—'}
+                            {isEditingPos ? (
+                              <input
+                                type="number"
+                                step="any"
+                                value={paperSlInput}
+                                onChange={(e) => {
+                                  setPaperSlInput(e.target.value);
+                                  setPaperTpSlError(null);
+                                }}
+                                placeholder="SL"
+                                aria-label={`Stop loss for ${pos.symbol} position`}
+                                className="w-24 bg-[#04060d] border border-[#ff4d6d]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#ff4d6d] focus:outline-none"
+                              />
+                            ) : pos.stopLoss ? (
+                              formatPrice(pos.stopLoss, precision)
+                            ) : (
+                              '—'
+                            )}
                           </td>
                           <td
                             className={`py-2 px-2 text-right font-semibold ${
@@ -542,9 +596,95 @@ export function BottomWorkstationDrawer({
                               ({pnlPct >= 0 ? '+' : ''}
                               {pnlPct.toFixed(2)}%)
                             </span>
+                            {isEditingPos && paperTpSlError && (
+                              <div className="text-[10px] text-[#ff4d6d] mt-0.5">{paperTpSlError}</div>
+                            )}
                           </td>
                           <td className="py-2 px-3.5 text-right">
                             <div className="inline-flex items-center gap-1.5">
+                              {onUpdatePaperPositionLevels &&
+                                (isEditingPos ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const rawTp = paperTpInput.trim();
+                                        const rawSl = paperSlInput.trim();
+                                        const nextTp = rawTp === '' ? null : Number(rawTp);
+                                        const nextSl = rawSl === '' ? null : Number(rawSl);
+                                        if (nextTp !== null) {
+                                          if (!Number.isFinite(nextTp) || nextTp <= 0) {
+                                            setPaperTpSlError('Invalid TP price');
+                                            return;
+                                          }
+                                          if (
+                                            (pos.side === 'Buy' && nextTp <= pos.entryPrice) ||
+                                            (pos.side === 'Sell' && nextTp >= pos.entryPrice)
+                                          ) {
+                                            setPaperTpSlError(
+                                              `TP must be ${pos.side === 'Buy' ? '>' : '<'} entry`
+                                            );
+                                            return;
+                                          }
+                                        }
+                                        if (nextSl !== null) {
+                                          if (!Number.isFinite(nextSl) || nextSl <= 0) {
+                                            setPaperTpSlError('Invalid SL price');
+                                            return;
+                                          }
+                                          if (
+                                            (pos.side === 'Buy' && nextSl >= pos.entryPrice) ||
+                                            (pos.side === 'Sell' && nextSl <= pos.entryPrice)
+                                          ) {
+                                            setPaperTpSlError(
+                                              `SL must be ${pos.side === 'Buy' ? '<' : '>'} entry`
+                                            );
+                                            return;
+                                          }
+                                        }
+                                        onUpdatePaperPositionLevels(pos.id, {
+                                          takeProfit: nextTp,
+                                          stopLoss: nextSl,
+                                        });
+                                        setEditingPaperTarget(null);
+                                        setPaperTpSlError(null);
+                                      }}
+                                      className="px-2 py-0.5 rounded bg-[#00e0ff] text-[#04060d] text-[11px] font-bold cursor-pointer"
+                                    >
+                                      Save
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingPaperTarget(null);
+                                        setPaperTpSlError(null);
+                                      }}
+                                      className="px-1.5 py-0.5 rounded border border-[rgba(110,150,215,0.28)] text-[#93a7c8] text-[11px] cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingPaperTarget({ kind: 'position', id: pos.id });
+                                      setPaperTpInput(
+                                        pos.takeProfit !== null ? pos.takeProfit.toFixed(precision) : ''
+                                      );
+                                      setPaperSlInput(
+                                        pos.stopLoss !== null ? pos.stopLoss.toFixed(precision) : ''
+                                      );
+                                      setPaperTpSlError(null);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/12 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
+                                    <span>
+                                      {pos.takeProfit !== null || pos.stopLoss !== null ? 'TP/SL' : '+TP/SL'}
+                                    </span>
+                                  </button>
+                                ))}
                               {onReversePaperPosition && (
                                 <button
                                   type="button"
@@ -598,6 +738,8 @@ export function BottomWorkstationDrawer({
                     {paperAccount.orders.map((ord) => {
                       const mark = currentPricesBySymbol[ord.symbol];
                       const precision = ord.price < 1 ? 5 : ord.price < 100 ? 3 : 2;
+                      const isEditingOrd =
+                        editingPaperTarget?.kind === 'order' && editingPaperTarget.id === ord.id;
                       return (
                         <tr key={ord.id} className="hover:bg-[#090f1e]/80">
                           <td className="py-2 px-3.5">
@@ -630,22 +772,144 @@ export function BottomWorkstationDrawer({
                             {mark ? formatPrice(mark, precision) : '—'}
                           </td>
                           <td className="py-2 px-2 text-right text-[#00ff9d]">
-                            {ord.takeProfit ? formatPrice(ord.takeProfit, precision) : '—'}
+                            {isEditingOrd ? (
+                              <input
+                                type="number"
+                                step="any"
+                                value={paperTpInput}
+                                onChange={(e) => {
+                                  setPaperTpInput(e.target.value);
+                                  setPaperTpSlError(null);
+                                }}
+                                placeholder="TP"
+                                aria-label={`Take profit for ${ord.symbol} order`}
+                                className="w-24 bg-[#04060d] border border-[#00ff9d]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#00ff9d] focus:outline-none"
+                              />
+                            ) : ord.takeProfit ? (
+                              formatPrice(ord.takeProfit, precision)
+                            ) : (
+                              '—'
+                            )}
                           </td>
                           <td className="py-2 px-2 text-right text-[#ff4d6d]">
-                            {ord.stopLoss ? formatPrice(ord.stopLoss, precision) : '—'}
+                            {isEditingOrd ? (
+                              <input
+                                type="number"
+                                step="any"
+                                value={paperSlInput}
+                                onChange={(e) => {
+                                  setPaperSlInput(e.target.value);
+                                  setPaperTpSlError(null);
+                                }}
+                                placeholder="SL"
+                                aria-label={`Stop loss for ${ord.symbol} order`}
+                                className="w-24 bg-[#04060d] border border-[#ff4d6d]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#ff4d6d] focus:outline-none"
+                              />
+                            ) : ord.stopLoss ? (
+                              formatPrice(ord.stopLoss, precision)
+                            ) : (
+                              '—'
+                            )}
+                            {isEditingOrd && paperTpSlError && (
+                              <div className="text-[10px] text-[#ff4d6d] mt-0.5">{paperTpSlError}</div>
+                            )}
                           </td>
                           <td className="py-2 px-3.5 text-right">
-                            {onCancelPaperOrder && (
-                              <button
-                                type="button"
-                                onClick={() => onCancelPaperOrder(ord.id)}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/15 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white text-[11px] font-semibold cursor-pointer"
-                              >
-                                <X className="w-3 h-3" aria-hidden="true" />
-                                <span>Cancel</span>
-                              </button>
-                            )}
+                            <div className="inline-flex items-center gap-1.5">
+                              {onUpdatePaperOrderLevels &&
+                                (isEditingOrd ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const rawTp = paperTpInput.trim();
+                                        const rawSl = paperSlInput.trim();
+                                        const nextTp = rawTp === '' ? null : Number(rawTp);
+                                        const nextSl = rawSl === '' ? null : Number(rawSl);
+                                        if (nextTp !== null) {
+                                          if (!Number.isFinite(nextTp) || nextTp <= 0) {
+                                            setPaperTpSlError('Invalid TP price');
+                                            return;
+                                          }
+                                          if (
+                                            (ord.side === 'Buy' && nextTp <= ord.price) ||
+                                            (ord.side === 'Sell' && nextTp >= ord.price)
+                                          ) {
+                                            setPaperTpSlError(
+                                              `TP must be ${ord.side === 'Buy' ? '>' : '<'} order price`
+                                            );
+                                            return;
+                                          }
+                                        }
+                                        if (nextSl !== null) {
+                                          if (!Number.isFinite(nextSl) || nextSl <= 0) {
+                                            setPaperTpSlError('Invalid SL price');
+                                            return;
+                                          }
+                                          if (
+                                            (ord.side === 'Buy' && nextSl >= ord.price) ||
+                                            (ord.side === 'Sell' && nextSl <= ord.price)
+                                          ) {
+                                            setPaperTpSlError(
+                                              `SL must be ${ord.side === 'Buy' ? '<' : '>'} order price`
+                                            );
+                                            return;
+                                          }
+                                        }
+                                        onUpdatePaperOrderLevels(ord.id, {
+                                          takeProfit: nextTp,
+                                          stopLoss: nextSl,
+                                        });
+                                        setEditingPaperTarget(null);
+                                        setPaperTpSlError(null);
+                                      }}
+                                      className="px-2 py-0.5 rounded bg-[#00e0ff] text-[#04060d] text-[11px] font-bold cursor-pointer"
+                                    >
+                                      Save
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingPaperTarget(null);
+                                        setPaperTpSlError(null);
+                                      }}
+                                      className="px-1.5 py-0.5 rounded border border-[rgba(110,150,215,0.28)] text-[#93a7c8] text-[11px] cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingPaperTarget({ kind: 'order', id: ord.id });
+                                      setPaperTpInput(
+                                        ord.takeProfit !== null ? ord.takeProfit.toFixed(precision) : ''
+                                      );
+                                      setPaperSlInput(
+                                        ord.stopLoss !== null ? ord.stopLoss.toFixed(precision) : ''
+                                      );
+                                      setPaperTpSlError(null);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/12 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
+                                    <span>
+                                      {ord.takeProfit !== null || ord.stopLoss !== null ? 'TP/SL' : '+TP/SL'}
+                                    </span>
+                                  </button>
+                                ))}
+                              {onCancelPaperOrder && (
+                                <button
+                                  type="button"
+                                  onClick={() => onCancelPaperOrder(ord.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/15 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" aria-hidden="true" />
+                                  <span>Cancel</span>
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );

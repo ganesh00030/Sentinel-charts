@@ -231,5 +231,64 @@ export function createTradeRouter(db: AppDatabase): Router {
     }
   });
 
+  router.post('/position/trading-stop', async (req: AuthenticatedRequest, res) => {
+    const { creds, status } = resolveCredentials(db, req.user!.id);
+    if (!status.connected) {
+      res.status(400).json({ error: 'Connect your Bybit API Key & API Secret first.' });
+      return;
+    }
+
+    const symbol = typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : '';
+    if (!SYMBOL_RE.test(symbol)) {
+      res.status(400).json({ error: 'Valid linear perpetual symbol is required (e.g. BTCUSDT).' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const hasTp = Object.prototype.hasOwnProperty.call(body, 'takeProfit');
+    const hasSl = Object.prototype.hasOwnProperty.call(body, 'stopLoss');
+    if (!hasTp && !hasSl) {
+      res.status(400).json({ error: 'Provide takeProfit and/or stopLoss.' });
+      return;
+    }
+
+    let takeProfit: number | null | undefined;
+    if (hasTp) {
+      if (body.takeProfit === null || body.takeProfit === '') {
+        takeProfit = null;
+      } else {
+        const parsed = Number(body.takeProfit);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          res.status(400).json({ error: 'Take Profit must be a positive number or null.' });
+          return;
+        }
+        takeProfit = parsed;
+      }
+    }
+
+    let stopLoss: number | null | undefined;
+    if (hasSl) {
+      if (body.stopLoss === null || body.stopLoss === '') {
+        stopLoss = null;
+      } else {
+        const parsed = Number(body.stopLoss);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          res.status(400).json({ error: 'Stop Loss must be a positive number or null.' });
+          return;
+        }
+        stopLoss = parsed;
+      }
+    }
+
+    try {
+      const client = new BybitPrivateClient(creds);
+      const result = await client.setTradingStop({ symbol, takeProfit, stopLoss });
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to update Bybit position TP/SL';
+      res.status(502).json({ error: message });
+    }
+  });
+
   return router;
 }

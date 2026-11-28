@@ -1164,9 +1164,10 @@ export function renderChartOverlay(
         if (right - left < 4) continue;
 
         const isStrong = sw.strength === 'strong';
-        const baseColor = sw.side === 'high' ? smcConfig.bearColor : smcConfig.bullColor;
+        const lineColor = '#d4dae3';
+        const labelColor = '#e5e7eb';
 
-        ctx.strokeStyle = hexToRgba(baseColor, isStrong ? 0.9 : 0.68);
+        ctx.strokeStyle = hexToRgba(lineColor, isStrong ? 0.92 : 0.72);
         ctx.lineWidth = isStrong ? 1.3 : 1;
         ctx.setLineDash(isStrong ? [] : [4, 3]);
         ctx.beginPath();
@@ -1180,7 +1181,7 @@ export function renderChartOverlay(
         const labelY = sw.side === 'high' ? Math.max(10, y - 3) : Math.min(height - 3, y + 10);
         ctx.fillStyle = 'rgba(7, 9, 14, 0.86)';
         ctx.fillRect(labelX - 2, labelY - 8, tw + 4, 10);
-        ctx.fillStyle = hexToRgba(baseColor, isStrong ? 0.98 : 0.85);
+        ctx.fillStyle = hexToRgba(labelColor, isStrong ? 0.98 : 0.86);
         ctx.fillText(sw.label, labelX, labelY);
       }
       ctx.restore();

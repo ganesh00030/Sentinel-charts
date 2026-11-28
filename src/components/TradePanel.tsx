@@ -3,6 +3,7 @@ import {
   ChevronDown,
   KeyRound,
   Lock,
+  Pencil,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -29,6 +30,7 @@ import {
   fetchTradeStatus,
   placeBybitOrder,
   saveTradeCredentials,
+  updateBybitTradingStop,
 } from '../lib/api';
 import { formatPrice } from '../lib/format';
 import { calculateTradeRisk } from '../lib/riskCalculator';
@@ -42,6 +44,8 @@ import {
   loadPaperAccount,
   placePaperOrder,
   savePaperAccount,
+  updatePaperOrderLevels,
+  updatePaperPositionLevels,
 } from '../lib/paperTrading';
 import { BybitLogoIcon, SentinelBotLogo } from './SentinelLogoIcon';
 
@@ -188,6 +192,16 @@ export function TradePanel({
       ? tradeDraft.stopLoss.toFixed(priceScale)
       : ''
   );
+
+  // Inline TP/SL editor state for existing Paper & Bybit Positions and Paper Open Orders (even if TP/SL weren't set initially)
+  const [editingTpSlTarget, setEditingTpSlTarget] = useState<{
+    kind: 'position' | 'order' | 'bybit_position';
+    id: string;
+  } | null>(null);
+  const [editTpInput, setEditTpInput] = useState('');
+  const [editSlInput, setEditSlInput] = useState('');
+  const [editTpSlError, setEditTpSlError] = useState<string | null>(null);
+  const [savingBybitTpSl, setSavingBybitTpSl] = useState(false);
   const [customRrInput, setCustomRrInput] = useState('');
   const [editingRr, setEditingRr] = useState(false);
   const [reduceOnly, setReduceOnly] = useState(false);
@@ -1239,7 +1253,22 @@ export function TradePanel({
                 role="switch"
                 aria-checked={tpEnabled}
                 aria-label="Enable take profit"
-                onClick={() => setTpEnabled((v) => !v)}
+                onClick={() => {
+                  const next = !tpEnabled;
+                  setTpEnabled(next);
+                  if (next && !tpStr.trim() && effectiveEntry > 0) {
+                    const parsedSlNum = slEnabled && slStr.trim() ? Number(slStr) : NaN;
+                    const riskDist =
+                      Number.isFinite(parsedSlNum) && parsedSlNum > 0
+                        ? Math.abs(effectiveEntry - parsedSlNum)
+                        : effectiveEntry * 0.015;
+                    const defaultTp =
+                      side === 'Buy'
+                        ? effectiveEntry + riskDist * 2
+                        : Math.max(tickSize, effectiveEntry - riskDist * 2);
+                    setTpStr(defaultTp.toFixed(priceScale));
+                  }
+                }}
                 className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors cursor-pointer ${
                   tpEnabled ? 'bg-[#f1f5f9]' : 'bg-[#2a2e39]'
                 }`}
@@ -1458,10 +1487,12 @@ export function TradePanel({
                   const mark =
                     pos.symbol === symbol && liveMarkPrice > 0 ? liveMarkPrice : pos.entryPrice;
                   const pnl = computePaperPositionPnl(pos, mark);
+                  const isEditingThis =
+                    editingTpSlTarget?.kind === 'position' && editingTpSlTarget.id === pos.id;
                   return (
                     <div
                       key={pos.id}
-                      className="bg-[#0d1118] border border-[#242a38] rounded p-2 text-[11px] font-mono-tabular"
+                      className="bg-[#0d1118] border border-[#242a38] rounded p-2 text-[11px] font-mono-tabular space-y-1.5"
                     >
                       <div className="flex justify-between">
                         <span className="font-bold">
@@ -1471,23 +1502,170 @@ export function TradePanel({
                           {pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}
                         </span>
                       </div>
-                      <div className="flex justify-between text-[10px] text-[#787b86] mt-0.5">
+                      <div className="flex justify-between items-center text-[10px] text-[#787b86]">
                         <span>
                           {pos.qty} @ {formatPrice(pos.entryPrice, priceScale)}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPaperAccount((prev) =>
-                              closePaperPosition(prev, pos.id, mark, 'manual')
-                            );
-                            setNotice(`Closed paper ${pos.symbol} position.`);
-                          }}
-                          className="text-[#f43f5e] hover:underline cursor-pointer"
-                        >
-                          Close Mkt
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isEditingThis) {
+                                setEditingTpSlTarget(null);
+                                setEditTpSlError(null);
+                              } else {
+                                setEditingTpSlTarget({ kind: 'position', id: pos.id });
+                                setEditTpInput(
+                                  pos.takeProfit !== null ? pos.takeProfit.toFixed(priceScale) : ''
+                                );
+                                setEditSlInput(
+                                  pos.stopLoss !== null ? pos.stopLoss.toFixed(priceScale) : ''
+                                );
+                                setEditTpSlError(null);
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 text-[#00e0ff] hover:underline cursor-pointer"
+                          >
+                            <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
+                            <span>
+                              {pos.takeProfit !== null || pos.stopLoss !== null
+                                ? 'Edit TP/SL'
+                                : '+ TP/SL'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isEditingThis) setEditingTpSlTarget(null);
+                              setPaperAccount((prev) =>
+                                closePaperPosition(prev, pos.id, mark, 'manual')
+                              );
+                              setNotice(`Closed paper ${pos.symbol} position.`);
+                            }}
+                            className="text-[#f43f5e] hover:underline cursor-pointer"
+                          >
+                            Close Mkt
+                          </button>
+                        </div>
                       </div>
+                      <div className="flex items-center justify-between text-[10px] text-[#94a3b8]">
+                        <span>
+                          TP:{' '}
+                          <strong className={pos.takeProfit !== null ? 'text-[#10b981]' : 'text-[#64748b]'}>
+                            {pos.takeProfit !== null ? formatPrice(pos.takeProfit, priceScale) : 'Not set'}
+                          </strong>
+                        </span>
+                        <span>
+                          SL:{' '}
+                          <strong className={pos.stopLoss !== null ? 'text-[#f59e0b]' : 'text-[#64748b]'}>
+                            {pos.stopLoss !== null ? formatPrice(pos.stopLoss, priceScale) : 'Not set'}
+                          </strong>
+                        </span>
+                      </div>
+                      {isEditingThis && (
+                        <div className="pt-1.5 border-t border-[#1e2636] space-y-1.5">
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <label className="space-y-0.5">
+                              <span className="block text-[9.5px] text-[#10b981]">
+                                Take Profit ({pos.side === 'Buy' ? '>' : '<'} {formatPrice(pos.entryPrice, priceScale)})
+                              </span>
+                              <input
+                                type="number"
+                                step="any"
+                                value={editTpInput}
+                                onChange={(e) => {
+                                  setEditTpInput(e.target.value);
+                                  setEditTpSlError(null);
+                                }}
+                                placeholder="None"
+                                className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#10b981] rounded px-1.5 py-1 text-[11px] text-[#10b981] focus:outline-none"
+                              />
+                            </label>
+                            <label className="space-y-0.5">
+                              <span className="block text-[9.5px] text-[#f59e0b]">
+                                Stop Loss ({pos.side === 'Buy' ? '<' : '>'} {formatPrice(pos.entryPrice, priceScale)})
+                              </span>
+                              <input
+                                type="number"
+                                step="any"
+                                value={editSlInput}
+                                onChange={(e) => {
+                                  setEditSlInput(e.target.value);
+                                  setEditTpSlError(null);
+                                }}
+                                placeholder="None"
+                                className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#f43f5e] rounded px-1.5 py-1 text-[11px] text-[#f59e0b] focus:outline-none"
+                              />
+                            </label>
+                          </div>
+                          {editTpSlError && (
+                            <div className="text-[10px] text-[#f43f5e]">{editTpSlError}</div>
+                          )}
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingTpSlTarget(null);
+                                setEditTpSlError(null);
+                              }}
+                              className="px-2 py-0.5 rounded text-[10px] text-[#94a3b8] hover:text-white border border-[#2a2e39] cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const rawTp = editTpInput.trim();
+                                const rawSl = editSlInput.trim();
+                                const nextTp = rawTp === '' ? null : Number(rawTp);
+                                const nextSl = rawSl === '' ? null : Number(rawSl);
+                                if (nextTp !== null) {
+                                  if (!Number.isFinite(nextTp) || nextTp <= 0) {
+                                    setEditTpSlError('Enter a valid Take Profit price.');
+                                    return;
+                                  }
+                                  if (
+                                    (pos.side === 'Buy' && nextTp <= pos.entryPrice) ||
+                                    (pos.side === 'Sell' && nextTp >= pos.entryPrice)
+                                  ) {
+                                    setEditTpSlError(
+                                      `TP must be ${pos.side === 'Buy' ? 'above' : 'below'} entry (${formatPrice(pos.entryPrice, priceScale)}).`
+                                    );
+                                    return;
+                                  }
+                                }
+                                if (nextSl !== null) {
+                                  if (!Number.isFinite(nextSl) || nextSl <= 0) {
+                                    setEditTpSlError('Enter a valid Stop Loss price.');
+                                    return;
+                                  }
+                                  if (
+                                    (pos.side === 'Buy' && nextSl >= pos.entryPrice) ||
+                                    (pos.side === 'Sell' && nextSl <= pos.entryPrice)
+                                  ) {
+                                    setEditTpSlError(
+                                      `SL must be ${pos.side === 'Buy' ? 'below' : 'above'} entry (${formatPrice(pos.entryPrice, priceScale)}).`
+                                    );
+                                    return;
+                                  }
+                                }
+                                setPaperAccount((prev) =>
+                                  updatePaperPositionLevels(prev, pos.id, {
+                                    takeProfit: nextTp,
+                                    stopLoss: nextSl,
+                                  })
+                                );
+                                setEditingTpSlTarget(null);
+                                setEditTpSlError(null);
+                                setNotice(`Updated TP/SL for ${pos.symbol} position.`);
+                              }}
+                              className="px-2.5 py-0.5 rounded text-[10px] font-semibold bg-[#00c8ff] text-[#04060d] hover:bg-[#38bdf8] cursor-pointer"
+                            >
+                              Save TP/SL
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1511,24 +1689,178 @@ export function TradePanel({
                     </button>
                   )}
                 </div>
-                {paperAccount.orders.map((ord) => (
-                  <div
-                    key={ord.id}
-                    className="bg-[#0d1118] border border-[#242a38] rounded p-2 flex items-center justify-between text-[11px] font-mono-tabular"
-                  >
-                    <span className="truncate pr-2">
-                      {ord.symbol} {ord.side} {ord.orderType} {ord.qty} @ {formatPrice(ord.price, priceScale)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setPaperAccount((prev) => cancelPaperOrder(prev, ord.id))}
-                      aria-label={`Cancel paper order ${ord.id}`}
-                      className="text-[#8b96a8] hover:text-[#f43f5e] cursor-pointer shrink-0"
+                {paperAccount.orders.map((ord) => {
+                  const isEditingOrd =
+                    editingTpSlTarget?.kind === 'order' && editingTpSlTarget.id === ord.id;
+                  return (
+                    <div
+                      key={ord.id}
+                      className="bg-[#0d1118] border border-[#242a38] rounded p-2 text-[11px] font-mono-tabular space-y-1"
                     >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                ))}
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="truncate">
+                          {ord.symbol} {ord.side} {ord.orderType} {ord.qty} @{' '}
+                          {formatPrice(ord.price, priceScale)}
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isEditingOrd) {
+                                setEditingTpSlTarget(null);
+                                setEditTpSlError(null);
+                              } else {
+                                setEditingTpSlTarget({ kind: 'order', id: ord.id });
+                                setEditTpInput(
+                                  ord.takeProfit !== null ? ord.takeProfit.toFixed(priceScale) : ''
+                                );
+                                setEditSlInput(
+                                  ord.stopLoss !== null ? ord.stopLoss.toFixed(priceScale) : ''
+                                );
+                                setEditTpSlError(null);
+                              }
+                            }}
+                            className="inline-flex items-center gap-0.5 text-[10px] text-[#00e0ff] hover:underline cursor-pointer"
+                          >
+                            <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
+                            <span>
+                              {ord.takeProfit !== null || ord.stopLoss !== null ? 'TP/SL' : '+TP/SL'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isEditingOrd) setEditingTpSlTarget(null);
+                              setPaperAccount((prev) => cancelPaperOrder(prev, ord.id));
+                            }}
+                            aria-label={`Cancel paper order ${ord.id}`}
+                            className="text-[#8b96a8] hover:text-[#f43f5e] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-[#94a3b8]">
+                        <span>
+                          TP:{' '}
+                          <strong className={ord.takeProfit !== null ? 'text-[#10b981]' : 'text-[#64748b]'}>
+                            {ord.takeProfit !== null ? formatPrice(ord.takeProfit, priceScale) : 'Not set'}
+                          </strong>
+                        </span>
+                        <span>
+                          SL:{' '}
+                          <strong className={ord.stopLoss !== null ? 'text-[#f59e0b]' : 'text-[#64748b]'}>
+                            {ord.stopLoss !== null ? formatPrice(ord.stopLoss, priceScale) : 'Not set'}
+                          </strong>
+                        </span>
+                      </div>
+                      {isEditingOrd && (
+                        <div className="pt-1.5 border-t border-[#1e2636] space-y-1.5">
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <label className="space-y-0.5">
+                              <span className="block text-[9.5px] text-[#10b981]">
+                                Take Profit ({ord.side === 'Buy' ? '>' : '<'} {formatPrice(ord.price, priceScale)})
+                              </span>
+                              <input
+                                type="number"
+                                step="any"
+                                value={editTpInput}
+                                onChange={(e) => {
+                                  setEditTpInput(e.target.value);
+                                  setEditTpSlError(null);
+                                }}
+                                placeholder="None"
+                                className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#10b981] rounded px-1.5 py-1 text-[11px] text-[#10b981] focus:outline-none"
+                              />
+                            </label>
+                            <label className="space-y-0.5">
+                              <span className="block text-[9.5px] text-[#f59e0b]">
+                                Stop Loss ({ord.side === 'Buy' ? '<' : '>'} {formatPrice(ord.price, priceScale)})
+                              </span>
+                              <input
+                                type="number"
+                                step="any"
+                                value={editSlInput}
+                                onChange={(e) => {
+                                  setEditSlInput(e.target.value);
+                                  setEditTpSlError(null);
+                                }}
+                                placeholder="None"
+                                className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#f43f5e] rounded px-1.5 py-1 text-[11px] text-[#f59e0b] focus:outline-none"
+                              />
+                            </label>
+                          </div>
+                          {editTpSlError && (
+                            <div className="text-[10px] text-[#f43f5e]">{editTpSlError}</div>
+                          )}
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingTpSlTarget(null);
+                                setEditTpSlError(null);
+                              }}
+                              className="px-2 py-0.5 rounded text-[10px] text-[#94a3b8] hover:text-white border border-[#2a2e39] cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const rawTp = editTpInput.trim();
+                                const rawSl = editSlInput.trim();
+                                const nextTp = rawTp === '' ? null : Number(rawTp);
+                                const nextSl = rawSl === '' ? null : Number(rawSl);
+                                if (nextTp !== null) {
+                                  if (!Number.isFinite(nextTp) || nextTp <= 0) {
+                                    setEditTpSlError('Enter a valid Take Profit price.');
+                                    return;
+                                  }
+                                  if (
+                                    (ord.side === 'Buy' && nextTp <= ord.price) ||
+                                    (ord.side === 'Sell' && nextTp >= ord.price)
+                                  ) {
+                                    setEditTpSlError(
+                                      `TP must be ${ord.side === 'Buy' ? 'above' : 'below'} order price (${formatPrice(ord.price, priceScale)}).`
+                                    );
+                                    return;
+                                  }
+                                }
+                                if (nextSl !== null) {
+                                  if (!Number.isFinite(nextSl) || nextSl <= 0) {
+                                    setEditTpSlError('Enter a valid Stop Loss price.');
+                                    return;
+                                  }
+                                  if (
+                                    (ord.side === 'Buy' && nextSl >= ord.price) ||
+                                    (ord.side === 'Sell' && nextSl <= ord.price)
+                                  ) {
+                                    setEditTpSlError(
+                                      `SL must be ${ord.side === 'Buy' ? 'below' : 'above'} order price (${formatPrice(ord.price, priceScale)}).`
+                                    );
+                                    return;
+                                  }
+                                }
+                                setPaperAccount((prev) =>
+                                  updatePaperOrderLevels(prev, ord.id, {
+                                    takeProfit: nextTp,
+                                    stopLoss: nextSl,
+                                  })
+                                );
+                                setEditingTpSlTarget(null);
+                                setEditTpSlError(null);
+                                setNotice(`Updated TP/SL for ${ord.symbol} order.`);
+                              }}
+                              className="px-2.5 py-0.5 rounded text-[10px] font-semibold bg-[#00c8ff] text-[#04060d] hover:bg-[#38bdf8] cursor-pointer"
+                            >
+                              Save TP/SL
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
 
@@ -1639,39 +1971,205 @@ export function TradePanel({
                     <div className="text-[10px] font-semibold uppercase text-[#787b86]">
                       Open Positions ({dashboard.positions.length})
                     </div>
-                    {dashboard.positions.map((pos) => (
-                      <div
-                        key={`${pos.symbol}-${pos.side}`}
-                        className="bg-[#0d1118] border border-[#242a38] rounded p-2 text-[11px] font-mono-tabular"
-                      >
-                        <div className="flex justify-between">
-                          <span className="font-bold">
-                            {pos.symbol} {pos.side === 'Buy' ? 'LONG' : 'SHORT'}
-                          </span>
-                          <span
-                            className={
-                              pos.unrealisedPnl >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'
-                            }
-                          >
-                            {pos.unrealisedPnl >= 0 ? '+' : ''}${pos.unrealisedPnl.toFixed(2)}
-                          </span>
+                    {dashboard.positions.map((pos) => {
+                      const posKey = `${pos.symbol}-${pos.side}`;
+                      const posScale = pos.avgPrice < 1 ? 5 : pos.avgPrice < 100 ? 3 : 2;
+                      const isEditingBybit =
+                        editingTpSlTarget?.kind === 'bybit_position' &&
+                        editingTpSlTarget.id === posKey;
+                      return (
+                        <div
+                          key={posKey}
+                          className="bg-[#0d1118] border border-[#242a38] rounded p-2 text-[11px] font-mono-tabular space-y-1"
+                        >
+                          <div className="flex justify-between">
+                            <span className="font-bold">
+                              {pos.symbol} {pos.side === 'Buy' ? 'LONG' : 'SHORT'}
+                            </span>
+                            <span
+                              className={
+                                pos.unrealisedPnl >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'
+                              }
+                            >
+                              {pos.unrealisedPnl >= 0 ? '+' : ''}${pos.unrealisedPnl.toFixed(2)}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] text-[#787b86]">
+                            <span>
+                              {pos.size} @ {pos.avgPrice}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isEditingBybit) {
+                                    setEditingTpSlTarget(null);
+                                    setEditTpSlError(null);
+                                  } else {
+                                    setEditingTpSlTarget({ kind: 'bybit_position', id: posKey });
+                                    setEditTpInput(
+                                      pos.takeProfit !== null ? pos.takeProfit.toFixed(posScale) : ''
+                                    );
+                                    setEditSlInput(
+                                      pos.stopLoss !== null ? pos.stopLoss.toFixed(posScale) : ''
+                                    );
+                                    setEditTpSlError(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-0.5 text-[#00e0ff] hover:underline cursor-pointer"
+                              >
+                                <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
+                                <span>
+                                  {pos.takeProfit !== null || pos.stopLoss !== null
+                                    ? 'Edit TP/SL'
+                                    : '+ TP/SL'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleClosePositionMarket(pos.symbol, pos.side, pos.size)
+                                }
+                                className="text-[#f43f5e] hover:underline cursor-pointer"
+                              >
+                                Close Mkt
+                              </button>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] text-[#94a3b8]">
+                            <span>
+                              TP:{' '}
+                              <strong className={pos.takeProfit !== null ? 'text-[#10b981]' : 'text-[#64748b]'}>
+                                {pos.takeProfit !== null ? formatPrice(pos.takeProfit, posScale) : 'Not set'}
+                              </strong>
+                            </span>
+                            <span>
+                              SL:{' '}
+                              <strong className={pos.stopLoss !== null ? 'text-[#f59e0b]' : 'text-[#64748b]'}>
+                                {pos.stopLoss !== null ? formatPrice(pos.stopLoss, posScale) : 'Not set'}
+                              </strong>
+                            </span>
+                          </div>
+                          {isEditingBybit && (
+                            <div className="pt-1.5 border-t border-[#1e2636] space-y-1.5">
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <label className="space-y-0.5">
+                                  <span className="block text-[9.5px] text-[#10b981]">
+                                    Take Profit ({pos.side === 'Buy' ? '>' : '<'} {formatPrice(pos.avgPrice, posScale)})
+                                  </span>
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={editTpInput}
+                                    onChange={(e) => {
+                                      setEditTpInput(e.target.value);
+                                      setEditTpSlError(null);
+                                    }}
+                                    placeholder="None"
+                                    className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#10b981] rounded px-1.5 py-1 text-[11px] text-[#10b981] focus:outline-none"
+                                  />
+                                </label>
+                                <label className="space-y-0.5">
+                                  <span className="block text-[9.5px] text-[#f59e0b]">
+                                    Stop Loss ({pos.side === 'Buy' ? '<' : '>'} {formatPrice(pos.avgPrice, posScale)})
+                                  </span>
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={editSlInput}
+                                    onChange={(e) => {
+                                      setEditSlInput(e.target.value);
+                                      setEditTpSlError(null);
+                                    }}
+                                    placeholder="None"
+                                    className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#f43f5e] rounded px-1.5 py-1 text-[11px] text-[#f59e0b] focus:outline-none"
+                                  />
+                                </label>
+                              </div>
+                              {editTpSlError && (
+                                <div className="text-[10px] text-[#f43f5e]">{editTpSlError}</div>
+                              )}
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={savingBybitTpSl}
+                                  onClick={() => {
+                                    setEditingTpSlTarget(null);
+                                    setEditTpSlError(null);
+                                  }}
+                                  className="px-2 py-0.5 rounded text-[10px] text-[#94a3b8] hover:text-white border border-[#2a2e39] cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingBybitTpSl}
+                                  onClick={() => {
+                                    void (async () => {
+                                      const rawTp = editTpInput.trim();
+                                      const rawSl = editSlInput.trim();
+                                      const nextTp = rawTp === '' ? null : Number(rawTp);
+                                      const nextSl = rawSl === '' ? null : Number(rawSl);
+                                      if (nextTp !== null) {
+                                        if (!Number.isFinite(nextTp) || nextTp <= 0) {
+                                          setEditTpSlError('Enter a valid Take Profit price.');
+                                          return;
+                                        }
+                                        if (
+                                          (pos.side === 'Buy' && nextTp <= pos.avgPrice) ||
+                                          (pos.side === 'Sell' && nextTp >= pos.avgPrice)
+                                        ) {
+                                          setEditTpSlError(
+                                            `TP must be ${pos.side === 'Buy' ? 'above' : 'below'} entry (${formatPrice(pos.avgPrice, posScale)}).`
+                                          );
+                                          return;
+                                        }
+                                      }
+                                      if (nextSl !== null) {
+                                        if (!Number.isFinite(nextSl) || nextSl <= 0) {
+                                          setEditTpSlError('Enter a valid Stop Loss price.');
+                                          return;
+                                        }
+                                        if (
+                                          (pos.side === 'Buy' && nextSl >= pos.avgPrice) ||
+                                          (pos.side === 'Sell' && nextSl <= pos.avgPrice)
+                                        ) {
+                                          setEditTpSlError(
+                                            `SL must be ${pos.side === 'Buy' ? 'below' : 'above'} entry (${formatPrice(pos.avgPrice, posScale)}).`
+                                          );
+                                          return;
+                                        }
+                                      }
+                                      setSavingBybitTpSl(true);
+                                      try {
+                                        await updateBybitTradingStop({
+                                          symbol: pos.symbol,
+                                          takeProfit: nextTp,
+                                          stopLoss: nextSl,
+                                        });
+                                        setEditingTpSlTarget(null);
+                                        setEditTpSlError(null);
+                                        setNotice(`Updated Bybit TP/SL for ${pos.symbol}.`);
+                                        await loadDashboard();
+                                      } catch (err) {
+                                        setEditTpSlError(
+                                          err instanceof Error ? err.message : 'Failed to update Bybit TP/SL'
+                                        );
+                                      } finally {
+                                        setSavingBybitTpSl(false);
+                                      }
+                                    })();
+                                  }}
+                                  className="px-2.5 py-0.5 rounded text-[10px] font-semibold bg-[#00c8ff] text-[#04060d] hover:bg-[#38bdf8] disabled:opacity-50 cursor-pointer"
+                                >
+                                  {savingBybitTpSl ? 'Saving...' : 'Save TP/SL'}
+                                </button>
+                              </div>
+                            </div>
+                          )}
                         </div>
-                        <div className="flex justify-between text-[10px] text-[#787b86] mt-0.5">
-                          <span>
-                            {pos.size} @ {pos.avgPrice}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleClosePositionMarket(pos.symbol, pos.side, pos.size)
-                            }
-                            className="text-[#f43f5e] hover:underline cursor-pointer"
-                          >
-                            Close Mkt
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
