@@ -3,13 +3,17 @@ import assert from 'node:assert/strict';
 import type { SerializedDrawing } from '@luxalgo/vela';
 import type { TradeChartPreview } from '../../shared/types.ts';
 import {
+  buildDrawingPatchFromTemplate,
   computePriceScaleHoverLabel,
   computeVelaPlusButtonState,
+  extractDrawingTemplateSettings,
   findPositionDrawingAtPoint,
   formatPositionBadges,
+  removeDrawingTemplate,
   resolveSelectedPositionAxisLevels,
   resolveVisibleTradePreview,
   stepSmoothedCrosshair,
+  upsertDrawingTemplate,
 } from '../../src/chart/velaDrawings.ts';
 
 function makePositionDrawing(
@@ -376,3 +380,49 @@ test('installVelaPositionPainter paints Long/Short zones, lines, and badges usin
   assert.ok(ops.some((o) => o.startsWith('text:38.45')), 'Expected target badge text to be painted');
   assert.ok(ops.some((o) => o.startsWith('text:18.31')), 'Expected stop badge text to be painted');
 });
+
+test('drawing templates extract, upsert, apply (preserving target text), and delete cleanly', () => {
+  const sourceFib: SerializedDrawing = {
+    id: 'fib-1',
+    type: 'fibretracement',
+    paneId: 'price',
+    anchors: [
+      { time: 1_700_000_000_000, price: 100 },
+      { time: 1_700_003_600_000, price: 200 },
+    ],
+    style: { lineColor: '#00e0ff', lineWidth: 2, lineStyle: 'dashed' },
+    text: { value: 'OTE Zone', size: 'large', hAlign: 'left', vAlign: 'top' },
+    props: { levels: [0, 0.5, 0.618, 0.786, 1] },
+    locked: false,
+    visible: true,
+    zIndex: 1,
+    createdAt: 1_700_000_000_000,
+  };
+
+  const settings = extractDrawingTemplateSettings(sourceFib);
+  assert.equal(settings.style?.lineColor, '#00e0ff');
+  assert.equal(settings.text?.size, 'large');
+  assert.equal((settings.text as Record<string, unknown>)?.value, undefined);
+  assert.deepEqual(settings.props?.levels, [0, 0.5, 0.618, 0.786, 1]);
+
+  let map = upsertDrawingTemplate({}, 'fibretracement', 'SMC OTE', settings);
+  assert.equal(map.fibretracement?.length, 1);
+  assert.equal(map.fibretracement?.[0].name, 'SMC OTE');
+
+  const targetFib: SerializedDrawing = {
+    ...sourceFib,
+    id: 'fib-2',
+    style: { lineColor: '#ffffff', lineWidth: 1, lineStyle: 'solid' },
+    text: { value: 'Keep My Label', size: 'small', hAlign: 'center', vAlign: 'bottom' },
+    props: { levels: [0, 1] },
+  };
+  const patch = buildDrawingPatchFromTemplate(targetFib, map.fibretracement[0].settings);
+  assert.equal(patch.style?.lineColor, '#00e0ff');
+  assert.equal(patch.text?.value, 'Keep My Label');
+  assert.equal(patch.text?.size, 'large');
+  assert.deepEqual(patch.props?.levels, [0, 0.5, 0.618, 0.786, 1]);
+
+  map = removeDrawingTemplate(map, 'fibretracement', 'SMC OTE');
+  assert.equal(map.fibretracement, undefined);
+});
+

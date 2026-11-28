@@ -130,6 +130,13 @@ export function registerSentinelDrawingIcons(): void {
         '<path d="M8 2a4 4 0 0 1 4 4v3l1.3 2H2.7L4 9V6a4 4 0 0 1 4-4z"/><path d="M6.5 13a1.5 1.5 0 0 0 3 0"/>'
       )
     );
+    // Template / bookmark icon for "Drawing Templates" on Vela floating drawing toolbar
+    registerIcon(
+      'sentinel.template',
+      svg16(
+        '<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M2.5 6h11"/><path d="M6.5 6v7.5"/>'
+      )
+    );
   } catch {
     // Ignore duplicate icon registration
   }
@@ -354,13 +361,160 @@ export function saveVelaToolDefaults(defaults: unknown): void {
   }
 }
 
-export function loadVelaToolTemplates(): Record<string, unknown> | null {
+export interface VelaToolTemplateSettings {
+  style?: Record<string, unknown>;
+  text?: Record<string, unknown>;
+  props?: Record<string, unknown>;
+}
+
+export interface VelaToolTemplateEntry {
+  name: string;
+  settings: VelaToolTemplateSettings;
+}
+
+export type VelaToolTemplatesMap = Record<string, VelaToolTemplateEntry[]>;
+
+function cloneJsonPlain<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/**
+ * Extracts a Vela-compatible tool template settings snapshot (`style`, `text` styling without
+ * text content, and tool-specific `props`) from a serialized drawing.
+ */
+export function extractDrawingTemplateSettings(
+  drawing: SerializedDrawing
+): VelaToolTemplateSettings {
+  const out: VelaToolTemplateSettings = {};
+  if (drawing.style && typeof drawing.style === 'object') {
+    out.style = cloneJsonPlain(drawing.style as unknown as Record<string, unknown>);
+  }
+  if (drawing.text && typeof drawing.text === 'object') {
+    const { value: _ignoredValue, ...textStyling } = drawing.text as unknown as Record<
+      string,
+      unknown
+    >;
+    if (Object.keys(textStyling).length > 0) {
+      out.text = cloneJsonPlain(textStyling);
+    }
+  }
+  if (drawing.props && typeof drawing.props === 'object') {
+    out.props = cloneJsonPlain(drawing.props);
+  }
+  return out;
+}
+
+/**
+ * Normalizes an unknown templates map from Vela or localStorage into a clean `VelaToolTemplatesMap`.
+ */
+export function normalizeVelaToolTemplatesMap(raw: unknown): VelaToolTemplatesMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: VelaToolTemplatesMap = {};
+  for (const [type, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(list)) continue;
+    const cleaned: VelaToolTemplateEntry[] = [];
+    const seen = new Set<string>();
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as { name?: unknown; settings?: unknown };
+      const name = typeof rec.name === 'string' ? rec.name.trim().slice(0, 60) : '';
+      if (!name || seen.has(name)) continue;
+      if (!rec.settings || typeof rec.settings !== 'object' || Array.isArray(rec.settings)) continue;
+      seen.add(name);
+      cleaned.push({
+        name,
+        settings: cloneJsonPlain(rec.settings as VelaToolTemplateSettings),
+      });
+    }
+    if (cleaned.length > 0) {
+      result[type] = cleaned;
+    }
+  }
+  return result;
+}
+
+/**
+ * Inserts or updates a named drawing template for `type` (replacing any existing same-named entry).
+ */
+export function upsertDrawingTemplate(
+  map: VelaToolTemplatesMap,
+  type: string,
+  name: string,
+  settings: VelaToolTemplateSettings
+): VelaToolTemplatesMap {
+  const trimmedName = name.trim().slice(0, 60);
+  if (!type || !trimmedName) return map;
+  const existing = (map[type] ?? []).filter((t) => t.name !== trimmedName);
+  return {
+    ...map,
+    [type]: [...existing, { name: trimmedName, settings: cloneJsonPlain(settings) }],
+  };
+}
+
+/**
+ * Removes a named drawing template for `type`.
+ */
+export function removeDrawingTemplate(
+  map: VelaToolTemplatesMap,
+  type: string,
+  name: string
+): VelaToolTemplatesMap {
+  const existing = map[type];
+  if (!existing) return map;
+  const rest = existing.filter((t) => t.name !== name);
+  const next = { ...map };
+  if (rest.length > 0) {
+    next[type] = rest;
+  } else {
+    delete next[type];
+  }
+  return next;
+}
+
+/**
+ * Builds a `chart.drawings.update(id, patch)` payload from a saved template, preserving the
+ * target drawing's existing text content (`text.value`) and anchors.
+ */
+export function buildDrawingPatchFromTemplate(
+  drawing: SerializedDrawing,
+  settings: VelaToolTemplateSettings
+): {
+  style?: Record<string, unknown>;
+  text?: Record<string, unknown>;
+  props?: Record<string, unknown>;
+} {
+  const patch: {
+    style?: Record<string, unknown>;
+    text?: Record<string, unknown>;
+    props?: Record<string, unknown>;
+  } = {};
+  if (settings.style && typeof settings.style === 'object') {
+    patch.style = {
+      ...((drawing.style as unknown as Record<string, unknown>) ?? {}),
+      ...cloneJsonPlain(settings.style),
+    };
+  }
+  if (settings.text && typeof settings.text === 'object') {
+    const existingText = (drawing.text as unknown as Record<string, unknown>) ?? {};
+    patch.text = {
+      ...existingText,
+      ...cloneJsonPlain(settings.text),
+      value: typeof existingText.value === 'string' ? existingText.value : '',
+    };
+  }
+  if (settings.props && typeof settings.props === 'object') {
+    patch.props = cloneJsonPlain(settings.props);
+  }
+  return patch;
+}
+
+export function loadVelaToolTemplates(): VelaToolTemplatesMap | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(TEMPLATES_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    const normalized = normalizeVelaToolTemplatesMap(JSON.parse(raw));
+    return Object.keys(normalized).length > 0 ? normalized : null;
   } catch {
     return null;
   }
@@ -369,7 +523,8 @@ export function loadVelaToolTemplates(): Record<string, unknown> | null {
 export function saveVelaToolTemplates(templates: unknown): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(TEMPLATES_STORAGE_KEY, JSON.stringify(templates));
+    const normalized = normalizeVelaToolTemplatesMap(templates);
+    window.localStorage.setItem(TEMPLATES_STORAGE_KEY, JSON.stringify(normalized));
   } catch {
     // Ignore
   }

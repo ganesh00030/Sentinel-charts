@@ -291,6 +291,7 @@ export async function fetchNotificationSettings(): Promise<NotificationSettings>
 export async function saveNotificationSettings(input: {
   telegramChatId: string;
   fcmToken: string;
+  telegramAutoTopics?: boolean;
   platform?: 'web' | 'android';
 }): Promise<NotificationSettings> {
   return apiFetch('/api/user/notifications', {
@@ -299,16 +300,48 @@ export async function saveNotificationSettings(input: {
   });
 }
 
-export async function verifyTelegramWebhook(telegramChatId: string): Promise<{
+export async function verifyTelegramWebhook(
+  telegramChatId: string,
+  telegramAutoTopics = true
+): Promise<{
   ok: boolean;
   verified: boolean;
   serverConfigured?: boolean;
+  isForum?: boolean;
+  chatTitle?: string;
+  botUsername?: string;
+  telegramTopics?: Record<string, { threadId: number; topicName: string }>;
   message?: string;
   error?: string;
 }> {
   return apiFetch('/api/user/notifications/verify-telegram', {
     method: 'POST',
-    body: JSON.stringify({ telegramChatId }),
+    body: JSON.stringify({ telegramChatId, telegramAutoTopics }),
+  });
+}
+
+export async function setupTelegramTopics(input: {
+  telegramChatId?: string;
+  timeframes?: string[];
+  includePrice?: boolean;
+  sendTestPings?: boolean;
+}): Promise<{
+  ok: boolean;
+  serverConfigured?: boolean;
+  isForum?: boolean;
+  chatTitle?: string;
+  botUsername?: string;
+  createdCount?: number;
+  reusedCount?: number;
+  failed?: Array<{ key: string; name: string; error: string }>;
+  telegramTopics?: Record<string, { threadId: number; topicName: string }>;
+  envTopicsJson?: string;
+  message?: string;
+  error?: string;
+}> {
+  return apiFetch('/api/user/notifications/setup-topics', {
+    method: 'POST',
+    body: JSON.stringify(input),
   });
 }
 

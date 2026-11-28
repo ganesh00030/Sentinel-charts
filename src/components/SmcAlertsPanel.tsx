@@ -55,6 +55,25 @@ export interface TelegramVerifyResult {
   ok: boolean;
   verified: boolean;
   serverConfigured?: boolean;
+  isForum?: boolean;
+  chatTitle?: string;
+  botUsername?: string;
+  telegramTopics?: Record<string, { threadId: number; topicName: string }>;
+  message?: string;
+  error?: string;
+}
+
+export interface TelegramTopicsSetupResult {
+  ok: boolean;
+  serverConfigured?: boolean;
+  isForum?: boolean;
+  chatTitle?: string;
+  botUsername?: string;
+  createdCount?: number;
+  reusedCount?: number;
+  failed?: Array<{ key: string; name: string; error: string }>;
+  telegramTopics?: Record<string, { threadId: number; topicName: string }>;
+  envTopicsJson?: string;
   message?: string;
   error?: string;
 }
@@ -84,8 +103,17 @@ interface SmcAlertsPanelProps {
   onSaveNotificationSettings: (input: {
     telegramChatId: string;
     fcmToken: string;
+    telegramAutoTopics?: boolean;
   }) => Promise<void> | void;
-  onVerifyTelegram: (telegramChatId: string) => Promise<TelegramVerifyResult>;
+  onVerifyTelegram: (
+    telegramChatId: string,
+    telegramAutoTopics?: boolean
+  ) => Promise<TelegramVerifyResult>;
+  onSetupTelegramTopics?: (input: {
+    telegramChatId: string;
+    timeframes: string[];
+    includePrice?: boolean;
+  }) => Promise<TelegramTopicsSetupResult>;
   onOpenAuth: () => void;
 }
 
@@ -179,6 +207,7 @@ export function SmcAlertsPanel({
   onTestAlert,
   onSaveNotificationSettings,
   onVerifyTelegram,
+  onSetupTelegramTopics,
   onOpenAuth,
 }: SmcAlertsPanelProps) {
   const [subTab, setSubTab] = useState<PanelSubTab>('alerts');
@@ -215,8 +244,12 @@ export function SmcAlertsPanel({
 
   const [telegramOpen, setTelegramOpen] = useState(false);
   const [telegramChatId, setTelegramChatId] = useState(notificationSettings.telegramChatId);
+  const [telegramAutoTopics, setTelegramAutoTopics] = useState(
+    notificationSettings.telegramAutoTopics !== false
+  );
   const [fcmToken, setFcmToken] = useState(notificationSettings.fcmToken);
   const [verifyingTg, setVerifyingTg] = useState(false);
+  const [settingUpTopics, setSettingUpTopics] = useState(false);
   const [tgStatus, setTgStatus] = useState<{
     tone: 'success' | 'warn' | 'error';
     text: string;
@@ -228,8 +261,13 @@ export function SmcAlertsPanel({
 
   useEffect(() => {
     setTelegramChatId(notificationSettings.telegramChatId);
+    setTelegramAutoTopics(notificationSettings.telegramAutoTopics !== false);
     setFcmToken(notificationSettings.fcmToken);
-  }, [notificationSettings.telegramChatId, notificationSettings.fcmToken]);
+  }, [
+    notificationSettings.telegramChatId,
+    notificationSettings.telegramAutoTopics,
+    notificationSettings.fcmToken,
+  ]);
 
   useEffect(() => {
     if (!testToast) return;
@@ -479,6 +517,7 @@ export function SmcAlertsPanel({
       await onSaveNotificationSettings({
         telegramChatId: trimmedChat,
         fcmToken: trimmedFcm,
+        telegramAutoTopics,
       });
       if (!trimmedChat) {
         setTgStatus({
@@ -487,11 +526,11 @@ export function SmcAlertsPanel({
         });
         return;
       }
-      const res = await onVerifyTelegram(trimmedChat);
+      const res = await onVerifyTelegram(trimmedChat, telegramAutoTopics);
       if (res.verified) {
         setTgStatus({
           tone: 'success',
-          text: res.message || 'Verified! Test message delivered to Telegram.',
+          text: res.message || 'Verified! Sentinel Chart Bot Connected message delivered.',
         });
       } else if (res.serverConfigured === false) {
         setTgStatus({
@@ -508,6 +547,55 @@ export function SmcAlertsPanel({
       }
     } finally {
       setVerifyingTg(false);
+    }
+  };
+
+  const handleSetupTelegramTopicsClick = async () => {
+    const trimmedChat = telegramChatId.trim();
+    if (!onSetupTelegramTopics) return;
+    if (!trimmedChat) {
+      setTgStatus({
+        tone: 'warn',
+        text: 'Enter a Telegram Supergroup Chat ID (starts with -100) with Topics enabled.',
+      });
+      return;
+    }
+    setSettingUpTopics(true);
+    setTgStatus(null);
+    try {
+      await onSaveNotificationSettings({
+        telegramChatId: trimmedChat,
+        fcmToken: fcmToken.trim(),
+        telegramAutoTopics: true,
+      });
+      setTelegramAutoTopics(true);
+      const tfSet = new Set<string>(['15m', '1H', '4H', '1D']);
+      for (const rule of smcRules) {
+        for (const tf of rule.timeframes) tfSet.add(tf);
+      }
+      for (const al of alerts) {
+        if (al.timeframe) tfSet.add(al.timeframe);
+      }
+      const res = await onSetupTelegramTopics({
+        telegramChatId: trimmedChat,
+        timeframes: Array.from(tfSet),
+        includePrice: true,
+      });
+      if (res.ok) {
+        setTgStatus({
+          tone: 'success',
+          text:
+            res.message ||
+            `Topics ready (${res.createdCount ?? 0} created, ${res.reusedCount ?? 0} existing).`,
+        });
+      } else {
+        setTgStatus({
+          tone: res.serverConfigured === false ? 'warn' : 'error',
+          text: res.error || res.message || 'Could not create Telegram forum topics.',
+        });
+      }
+    } finally {
+      setSettingUpTopics(false);
     }
   };
 
@@ -1512,15 +1600,38 @@ export function SmcAlertsPanel({
                 )}
 
                 <div className="space-y-1">
-                  <label className="text-[10.5px] text-[#93a7c8] block">Telegram Chat ID</label>
+                  <label className="text-[10.5px] text-[#93a7c8] block">
+                    Telegram Chat / Supergroup ID
+                  </label>
                   <input
                     type="text"
                     value={telegramChatId}
                     onChange={(e) => setTelegramChatId(e.target.value)}
-                    placeholder="e.g. 123456789"
+                    placeholder="e.g. -1001234567890 (Supergroup) or 123456789"
                     className="w-full h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
                   />
+                  <p className="text-[10px] text-[#64779a] leading-snug">
+                    For auto-sorted topics, add your bot as Admin (with Manage Topics) in a Supergroup with Topics ON.
+                  </p>
                 </div>
+
+                {/* Auto-Create & Sort Telegram Forum Topics Toggle */}
+                <label className="flex items-start justify-between gap-2 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.2)] px-2.5 py-2 cursor-pointer">
+                  <span className="min-w-0">
+                    <span className="block text-[11px] font-semibold text-[#e6eefc]">
+                      Auto-Create & Sort Forum Topics
+                    </span>
+                    <span className="block text-[10px] text-[#64779a] leading-snug mt-0.5">
+                      Routes SMC alerts into &lt;TF&gt; Bullish / Bearish topics &amp; price alerts into Price Alerts.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={telegramAutoTopics}
+                    onChange={(e) => setTelegramAutoTopics(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[#00e0ff] shrink-0 cursor-pointer"
+                  />
+                </label>
 
                 <div className="space-y-1">
                   <label className="text-[10.5px] text-[#93a7c8] flex items-center gap-1">
@@ -1536,19 +1647,70 @@ export function SmcAlertsPanel({
                   />
                 </div>
 
-                <button
-                  type="button"
-                  disabled={verifyingTg}
-                  onClick={() => void handleSaveTelegramAndTest()}
-                  className="w-full min-h-[40px] rounded-lg bg-[#00e0ff]/14 border border-[#00e0ff]/55 text-[#00e0ff] hover:bg-[#00e0ff]/24 font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  {verifyingTg ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={verifyingTg || settingUpTopics}
+                    onClick={() => void handleSaveTelegramAndTest()}
+                    className="min-h-[38px] px-2.5 rounded-lg bg-[#00e0ff]/14 border border-[#00e0ff]/55 text-[#00e0ff] hover:bg-[#00e0ff]/24 font-semibold text-[11px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {verifyingTg ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>Save &amp; Verify</span>
+                  </button>
+
+                  {onSetupTelegramTopics && (
+                    <button
+                      type="button"
+                      disabled={settingUpTopics || verifyingTg}
+                      onClick={() => void handleSetupTelegramTopicsClick()}
+                      className="min-h-[38px] px-2.5 rounded-lg bg-[#8b5cf6]/16 border border-[#8b5cf6]/55 text-[#c4b5fd] hover:bg-[#8b5cf6]/26 font-semibold text-[11px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {settingUpTopics ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>Setup Topics</span>
+                    </button>
                   )}
-                  <span>Save & Verify Telegram</span>
-                </button>
+                </div>
+
+                {/* Live Synced Telegram Forum Topics */}
+                {notificationSettings.telegramTopics &&
+                  Object.keys(notificationSettings.telegramTopics).length > 0 && (
+                    <div className="rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.2)] p-2 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px] font-mono-tabular uppercase tracking-wider text-[#93a7c8]">
+                        <span>Synced Forum Topics</span>
+                        <span className="text-[#00ff9d]">
+                          {Object.keys(notificationSettings.telegramTopics).length}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {Object.entries(notificationSettings.telegramTopics).map(([key, info]) => {
+                          const isPrice = key === 'price';
+                          const isBull = key.endsWith('_bullish') || key.endsWith('_bull');
+                          const badgeTone = isPrice
+                            ? 'bg-[#f5bf35]/12 border-[#f5bf35]/40 text-[#f5bf35]'
+                            : isBull
+                              ? 'bg-[#00ff9d]/12 border-[#00ff9d]/40 text-[#00ff9d]'
+                              : 'bg-[#ff4d6d]/12 border-[#ff4d6d]/40 text-[#ff4d6d]';
+                          return (
+                            <span
+                              key={key}
+                              title={`Topic ID: ${info.threadId}`}
+                              className={`px-1.5 py-0.5 rounded border font-mono-tabular text-[10px] font-semibold ${badgeTone}`}
+                            >
+                              {info.topicName}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                 {tgStatus && (
                   <div

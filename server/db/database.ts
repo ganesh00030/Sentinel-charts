@@ -132,7 +132,17 @@ export class AppDatabase {
         platform TEXT NOT NULL,
         fcm_token TEXT NOT NULL UNIQUE,
         telegram_chat_id TEXT,
+        telegram_auto_topics INTEGER NOT NULL DEFAULT 1,
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS telegram_topics (
+        chat_id TEXT NOT NULL,
+        topic_key TEXT NOT NULL,
+        thread_id INTEGER NOT NULL,
+        topic_name TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (chat_id, topic_key)
       );
 
       CREATE TABLE IF NOT EXISTS bybit_trade_credentials (
@@ -144,6 +154,12 @@ export class AppDatabase {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
     `);
+
+    // Non-destructive column migration for existing SQLite databases
+    const pushCols = this.db.prepare('PRAGMA table_info(push_devices)').all() as Array<{ name: string }>;
+    if (!pushCols.some((c) => c.name === 'telegram_auto_topics')) {
+      this.db.exec('ALTER TABLE push_devices ADD COLUMN telegram_auto_topics INTEGER NOT NULL DEFAULT 1');
+    }
   }
 
   public createUser(email: string, displayName: string, passwordHash: string): UserProfile {
@@ -729,41 +745,117 @@ export class AppDatabase {
 
   public upsertPushConfig(
     userId: string,
-    input: { platform?: string; fcmToken: string; telegramChatId: string }
-  ): { fcmToken: string; telegramChatId: string } {
+    input: { platform?: string; fcmToken?: string; telegramChatId?: string; telegramAutoTopics?: boolean }
+  ): { fcmToken: string; telegramChatId: string; telegramAutoTopics: boolean } {
     const now = new Date().toISOString();
     const id = `device-${userId}`;
-    const safeToken = input.fcmToken.trim() || `web-session-${userId}`;
-    const safeChat = input.telegramChatId.trim() || null;
+    const safeToken = (input.fcmToken ?? '').trim() || `web-session-${userId}`;
+    const safeChat = (input.telegramChatId ?? '').trim() || null;
+    const autoTopics = input.telegramAutoTopics !== false;
 
     this.db
       .prepare(
-        `INSERT INTO push_devices (id, user_id, platform, fcm_token, telegram_chat_id, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO push_devices (id, user_id, platform, fcm_token, telegram_chat_id, telegram_auto_topics, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            platform = excluded.platform,
            fcm_token = excluded.fcm_token,
            telegram_chat_id = excluded.telegram_chat_id,
+           telegram_auto_topics = excluded.telegram_auto_topics,
            updated_at = excluded.updated_at`
       )
-      .run(id, userId, input.platform ?? 'web', safeToken, safeChat, now);
+      .run(id, userId, input.platform ?? 'web', safeToken, safeChat, autoTopics ? 1 : 0, now);
 
     return {
       fcmToken: safeToken.startsWith('web-session-') ? '' : safeToken,
       telegramChatId: safeChat ?? '',
+      telegramAutoTopics: autoTopics,
     };
   }
 
-  public getUserPushConfig(userId: string): { fcmToken: string; telegramChatId: string } {
+  public getUserPushConfig(userId: string): {
+    fcmToken: string;
+    telegramChatId: string;
+    telegramAutoTopics: boolean;
+  } {
     const row = this.db
-      .prepare('SELECT fcm_token, telegram_chat_id FROM push_devices WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1')
-      .get(userId) as { fcm_token?: string; telegram_chat_id?: string | null } | undefined;
+      .prepare(
+        'SELECT fcm_token, telegram_chat_id, telegram_auto_topics FROM push_devices WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1'
+      )
+      .get(userId) as
+      | { fcm_token?: string; telegram_chat_id?: string | null; telegram_auto_topics?: number | null }
+      | undefined;
 
     const rawToken = row?.fcm_token ?? '';
     return {
       fcmToken: rawToken.startsWith('web-session-') ? '' : rawToken,
       telegramChatId: row?.telegram_chat_id ?? '',
+      telegramAutoTopics: row?.telegram_auto_topics !== 0,
     };
+  }
+
+  public listConfiguredTelegramChats(): Array<{
+    userId: string;
+    telegramChatId: string;
+    autoTopics: boolean;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT user_id, telegram_chat_id, telegram_auto_topics
+         FROM push_devices
+         WHERE telegram_chat_id IS NOT NULL AND TRIM(telegram_chat_id) != ''`
+      )
+      .all() as Array<{
+      user_id: string;
+      telegram_chat_id: string;
+      telegram_auto_topics?: number | null;
+    }>;
+
+    return rows.map((r) => ({
+      userId: String(r.user_id),
+      telegramChatId: String(r.telegram_chat_id).trim(),
+      autoTopics: r.telegram_auto_topics !== 0,
+    }));
+  }
+
+  public getTelegramTopics(chatId: string): Record<string, { threadId: number; topicName: string }> {
+    const rows = this.db
+      .prepare('SELECT topic_key, thread_id, topic_name FROM telegram_topics WHERE chat_id = ?')
+      .all(chatId.trim()) as Array<{ topic_key: string; thread_id: number; topic_name: string }>;
+
+    const out: Record<string, { threadId: number; topicName: string }> = {};
+    for (const r of rows) {
+      out[String(r.topic_key)] = {
+        threadId: Number(r.thread_id),
+        topicName: String(r.topic_name),
+      };
+    }
+    return out;
+  }
+
+  public upsertTelegramTopic(
+    chatId: string,
+    topicKey: string,
+    threadId: number,
+    topicName: string
+  ): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO telegram_topics (chat_id, topic_key, thread_id, topic_name, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(chat_id, topic_key) DO UPDATE SET
+           thread_id = excluded.thread_id,
+           topic_name = excluded.topic_name,
+           updated_at = excluded.updated_at`
+      )
+      .run(chatId.trim(), topicKey.trim(), threadId, topicName.trim(), now);
+  }
+
+  public deleteTelegramTopic(chatId: string, topicKey: string): void {
+    this.db
+      .prepare('DELETE FROM telegram_topics WHERE chat_id = ? AND topic_key = ?')
+      .run(chatId.trim(), topicKey.trim());
   }
 
   public upsertTradeCredentials(

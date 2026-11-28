@@ -194,11 +194,18 @@ export interface AlertLogRecord {
   triggeredAt: string;
 }
 
+export interface TelegramTopicRecord {
+  threadId: number;
+  topicName: string;
+}
+
 export interface NotificationSettings {
   telegramChatId: string;
   fcmToken: string;
+  telegramAutoTopics?: boolean;
   telegramServerConfigured: boolean;
   fcmServerConfigured: boolean;
+  telegramTopics?: Record<string, TelegramTopicRecord>;
 }
 
 export interface ReplayPosition {

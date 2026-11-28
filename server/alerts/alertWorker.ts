@@ -10,6 +10,7 @@ import type { BybitRestClient } from '../bybit/restClient.ts';
 import type { BybitWsHub } from '../bybit/wsHub.ts';
 import { isValidInterval } from '../bybit/parser.ts';
 import { evaluateCandleAlert, evaluatePriceAlert } from './evaluator.ts';
+import { TelegramService, isSupergroupChatId } from './telegramService.ts';
 
 const ALERT_COOLDOWN_MS = 60_000;
 const MAX_CACHED_CANDLES = 220;
@@ -20,6 +21,7 @@ export class AlertWorker {
   private readonly db: AppDatabase;
   private readonly bybitRest: BybitRestClient;
   private readonly wsHub: BybitWsHub;
+  public readonly telegram: TelegramService;
 
   private activeRules: Array<AlertRuleRecord & { userId: string }> = [];
   private readonly lastPriceBySymbol = new Map<string, number>();
@@ -30,10 +32,16 @@ export class AlertWorker {
   private unsubTicker: (() => void) | null = null;
   private unsubKline: (() => void) | null = null;
 
-  constructor(db: AppDatabase, bybitRest: BybitRestClient, wsHub: BybitWsHub) {
+  constructor(
+    db: AppDatabase,
+    bybitRest: BybitRestClient,
+    wsHub: BybitWsHub,
+    telegram?: TelegramService
+  ) {
     this.db = db;
     this.bybitRest = bybitRest;
     this.wsHub = wsHub;
+    this.telegram = telegram ?? new TelegramService(db);
   }
 
   public start(): void {
@@ -43,7 +51,11 @@ export class AlertWorker {
     this.unsubKline = this.wsHub.onKline((symbol, interval, kline) => {
       this.handleKline(symbol, interval, kline);
     });
-    this.refresh();
+    this.refresh(false);
+    // Notify Telegram on every server boot / deploy / restart & auto-sync forum topics
+    void this.telegram.notifyStartup(this.activeRules).catch((err) => {
+      console.warn('[AlertWorker] Startup Telegram notification error:', err);
+    });
   }
 
   public stop(): void {
@@ -58,7 +70,7 @@ export class AlertWorker {
     return this.activeRules.length;
   }
 
-  public refresh(): void {
+  public refresh(syncTopics = true): void {
     this.activeRules = this.db.listAllActiveAlerts();
     const topics = new Set<string>();
 
@@ -72,6 +84,37 @@ export class AlertWorker {
     }
 
     this.wsHub.pinServerTopics('alert-worker', Array.from(topics));
+
+    if (syncTopics && this.telegram.isServerConfigured()) {
+      void this.syncTelegramTopicsForActiveRules();
+    }
+  }
+
+  private async syncTelegramTopicsForActiveRules(): Promise<void> {
+    const byChat = new Map<string, { autoTopics: boolean; rules: AlertRuleRecord[] }>();
+    const defaultChat = this.telegram.getDefaultChatId();
+    if (defaultChat && isSupergroupChatId(defaultChat) && this.telegram.isEnvAutoTopicsEnabled()) {
+      byChat.set(defaultChat, { autoTopics: true, rules: this.activeRules });
+    }
+
+    for (const entry of this.db.listConfiguredTelegramChats()) {
+      if (!entry.autoTopics || !isSupergroupChatId(entry.telegramChatId)) continue;
+      const userRules = this.activeRules.filter((r) => r.userId === entry.userId);
+      if (userRules.length === 0) continue;
+      const prev = byChat.get(entry.telegramChatId);
+      if (prev) {
+        prev.rules.push(...userRules);
+      } else {
+        byChat.set(entry.telegramChatId, { autoTopics: true, rules: userRules });
+      }
+    }
+
+    for (const [chatId, item] of byChat.entries()) {
+      const specs = this.telegram.collectTopicSpecsFromRules(item.rules);
+      if (specs.length > 0) {
+        await this.telegram.ensureTopics(chatId, specs, { allowAuto: item.autoTopics }).catch(() => {});
+      }
+    }
   }
 
   private async ensureCandleBuffer(symbol: string, interval: BybitInterval): Promise<void> {
@@ -203,7 +246,14 @@ export class AlertWorker {
     const pushConfig = this.db.getUserPushConfig(rule.userId);
 
     if (requestedChannels.includes('telegram')) {
-      const ok = await this.sendTelegramAlert(pushConfig.telegramChatId, message, triggerPrice);
+      const ok = await this.telegram.sendAlert({
+        chatId: pushConfig.telegramChatId,
+        autoTopics: pushConfig.telegramAutoTopics,
+        rule,
+        triggerPrice,
+        message,
+        isTest: skipCooldown,
+      });
       if (ok) deliveredChannels.push('telegram');
     }
 
@@ -227,24 +277,6 @@ export class AlertWorker {
     });
 
     return log;
-  }
-
-  private async sendTelegramAlert(chatId: string, message: string, price: number): Promise<boolean> {
-    const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
-    if (!botToken || !chatId.trim()) return false;
-    try {
-      const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId.trim(),
-          text: `⚡ SENTINEL CHARTS\n${message}\nBybit Linear Perp Price: ${price}`,
-        }),
-      });
-      return res.ok;
-    } catch {
-      return false;
-    }
   }
 
   private async sendFcmAlert(fcmToken: string, symbol: string, message: string): Promise<boolean> {

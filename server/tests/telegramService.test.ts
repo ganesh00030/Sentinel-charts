@@ -1,0 +1,155 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  TELEGRAM_PRICE_TOPIC_COLOR,
+  TELEGRAM_TOPIC_COLORS,
+  cleanTelegramToken,
+  escapeTelegramHtml,
+  formatTelegramAlertHtml,
+  formatTelegramTfLabel,
+  isSupergroupChatId,
+  isValidTelegramChatId,
+  normalizeTelegramTf,
+  parseTelegramTopicsEnv,
+  resolveAlertTopicSpec,
+} from '../alerts/telegramService.ts';
+import { AppDatabase } from '../db/database.ts';
+import type { AlertRuleRecord } from '../../shared/types.ts';
+
+test('cleanTelegramToken strips quotes, whitespace, and leading bot prefix', () => {
+  assert.equal(cleanTelegramToken(' "bot123456:ABC-def " '), '123456:ABC-def');
+  assert.equal(cleanTelegramToken("'987654:XYZ_123'"), '987654:XYZ_123');
+  assert.equal(cleanTelegramToken(''), '');
+});
+
+test('normalizeTelegramTf & formatTelegramTfLabel map Bybit intervals to bot topic labels', () => {
+  assert.equal(normalizeTelegramTf('15'), '15m');
+  assert.equal(normalizeTelegramTf('60'), '1h');
+  assert.equal(normalizeTelegramTf('240'), '4h');
+  assert.equal(normalizeTelegramTf('D'), '1d');
+  assert.equal(normalizeTelegramTf('W'), '1w');
+
+  assert.equal(formatTelegramTfLabel('15'), '15m');
+  assert.equal(formatTelegramTfLabel('60'), 'H1');
+  assert.equal(formatTelegramTfLabel('240'), 'H4');
+  assert.equal(formatTelegramTfLabel('D'), 'D');
+});
+
+test('isValidTelegramChatId and isSupergroupChatId validate Telegram chat IDs safely', () => {
+  assert.equal(isValidTelegramChatId('-1001234567890'), true);
+  assert.equal(isValidTelegramChatId('123456789'), true);
+  assert.equal(isValidTelegramChatId('not-a-chat-id'), false);
+  assert.equal(isValidTelegramChatId('12345; DROP TABLE'), false);
+
+  assert.equal(isSupergroupChatId('-1001234567890'), true);
+  assert.equal(isSupergroupChatId('123456789'), false);
+});
+
+test('parseTelegramTopicsEnv parses valid topic mappings and ignores invalid values', () => {
+  const parsed = parseTelegramTopicsEnv(
+    JSON.stringify({
+      price: 42,
+      '15m_bullish': 101,
+      '60_bear': 202,
+      bad: 'abc',
+      zero: 0,
+    })
+  );
+  assert.equal(parsed.price, 42);
+  assert.equal(parsed['15m_bullish'], 101);
+  assert.equal(parsed['1h_bearish'], 202);
+  assert.equal(parsed.bad, undefined);
+  assert.equal(parsed.zero, undefined);
+});
+
+test('resolveAlertTopicSpec routes price alerts to Price Alerts and SMC alerts to <TF> Bullish/Bearish', () => {
+  const priceSpec = resolveAlertTopicSpec('price_above', '60', 'BTCUSDT Price Cross Above 100000');
+  assert.equal(priceSpec.kind, 'price');
+  assert.equal(priceSpec.key, 'price');
+  assert.equal(priceSpec.name, 'Price Alerts');
+  assert.equal(priceSpec.color, TELEGRAM_PRICE_TOPIC_COLOR);
+
+  const bullSpec = resolveAlertTopicSpec('smc_bos_bull', '60', 'BTCUSDT (1H) SMC Bullish BOS');
+  assert.equal(bullSpec.kind, 'tf_dir');
+  assert.equal(bullSpec.key, '1h_bullish');
+  assert.equal(bullSpec.name, 'H1 Bullish');
+  assert.equal(bullSpec.color, TELEGRAM_TOPIC_COLORS.bullish);
+
+  const bearSpec = resolveAlertTopicSpec('smc_choch_bear', '240', 'ETHUSDT (4H) SMC Bearish CHoCH');
+  assert.equal(bearSpec.kind, 'tf_dir');
+  assert.equal(bearSpec.key, '4h_bearish');
+  assert.equal(bearSpec.name, 'H4 Bearish');
+  assert.equal(bearSpec.color, TELEGRAM_TOPIC_COLORS.bearish);
+
+  const obBearSpec = resolveAlertTopicSpec('smc_ob_tap', '15', 'SOLUSDT (15m) tapped Bearish OB');
+  assert.equal(obBearSpec.key, '15m_bearish');
+  assert.equal(obBearSpec.name, '15m Bearish');
+});
+
+test('formatTelegramAlertHtml safely escapes HTML special characters', () => {
+  assert.equal(escapeTelegramHtml('<script>&test</script>'), '&lt;script&gt;&amp;test&lt;/script&gt;');
+  const rule: AlertRuleRecord = {
+    id: 'r2',
+    userId: 'u1',
+    symbol: 'BTCUSDT',
+    timeframe: '15',
+    conditionType: 'smc_bos_bull',
+    thresholdValue: 75000,
+    channelsJson: '["telegram"]',
+    active: true,
+    triggeredCount: 0,
+    lastTriggeredAt: null,
+    createdAt: new Date().toISOString(),
+  };
+  const spec = resolveAlertTopicSpec(rule.conditionType, rule.timeframe, 'Price > 75000 <alert>');
+  const html = formatTelegramAlertHtml({
+    rule,
+    triggerPrice: 75010.5,
+    message: 'Price > 75000 <alert>',
+    spec,
+  });
+  assert.ok(html.includes('BTCUSDT.P'));
+  assert.ok(html.includes('Price &gt; 75000 &lt;alert&gt;'));
+  assert.ok(!html.includes('<alert>'));
+});
+
+test('AppDatabase persists telegram_topics and telegramAutoTopics cleanly', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-test-'));
+  const dbPath = path.join(tmpDir, 'test.sqlite');
+  const db = new AppDatabase(dbPath);
+  try {
+    const user = db.createUser('tg@test.local', 'hash', 'TG Tester');
+    db.upsertPushConfig(user.id, {
+      telegramChatId: '-100999888777',
+      telegramAutoTopics: true,
+      platform: 'web',
+    });
+
+    const cfg = db.getUserPushConfig(user.id);
+    assert.equal(cfg.telegramChatId, '-100999888777');
+    assert.equal(cfg.telegramAutoTopics, true);
+
+    db.upsertTelegramTopic('-100999888777', 'price', 11, 'Price Alerts');
+    db.upsertTelegramTopic('-100999888777', '1h_bullish', 22, 'H1 Bullish');
+
+    const topics = db.getTelegramTopics('-100999888777');
+    assert.deepEqual(topics.price, { threadId: 11, topicName: 'Price Alerts' });
+    assert.deepEqual(topics['1h_bullish'], { threadId: 22, topicName: 'H1 Bullish' });
+
+    const chats = db.listConfiguredTelegramChats();
+    assert.equal(chats.length, 1);
+    assert.equal(chats[0].telegramChatId, '-100999888777');
+    assert.equal(chats[0].autoTopics, true);
+
+    db.deleteTelegramTopic('-100999888777', '1h_bullish');
+    const afterDelete = db.getTelegramTopics('-100999888777');
+    assert.equal(afterDelete['1h_bullish'], undefined);
+    assert.equal(afterDelete.price?.threadId, 11);
+  } finally {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

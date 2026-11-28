@@ -2,6 +2,13 @@ import { Router } from 'express';
 import type { AppDatabase } from '../db/database.ts';
 import type { BybitRestClient } from '../bybit/restClient.ts';
 import type { AlertWorker } from '../alerts/alertWorker.ts';
+import {
+  TelegramService,
+  escapeTelegramHtml,
+  formatDisplayTime,
+  isSupergroupChatId,
+  isValidTelegramChatId,
+} from '../alerts/telegramService.ts';
 import { createAuthMiddleware, type AuthenticatedRequest } from '../auth/authService.ts';
 import { isValidInterval, normalizeSymbol } from '../bybit/parser.ts';
 import type { AlertConditionType } from '../../shared/types.ts';
@@ -29,10 +36,12 @@ const MAX_SNAPSHOT_BYTES = 2_000_000;
 export function createUserRouter(
   db: AppDatabase,
   bybitRest: BybitRestClient,
-  alertWorker?: AlertWorker
+  alertWorker?: AlertWorker,
+  telegramService?: TelegramService
 ): Router {
   const router = Router();
   const requireAuth = createAuthMiddleware(db);
+  const tg = telegramService ?? alertWorker?.telegram ?? new TelegramService(db);
 
   router.use(requireAuth);
 
@@ -381,13 +390,16 @@ export function createUserRouter(
     res.json({ log });
   });
 
-  // --- Notification Delivery Settings (Telegram Chat ID & Android FCM Token) ---
+  // --- Notification Delivery Settings (Telegram Chat ID, Forum Topics & Android FCM Token) ---
   router.get('/notifications', (req: AuthenticatedRequest, res) => {
     const cfg = db.getUserPushConfig(req.user!.id);
+    const effectiveChatId = cfg.telegramChatId || tg.getDefaultChatId();
     res.json({
       telegramChatId: cfg.telegramChatId,
+      telegramAutoTopics: cfg.telegramAutoTopics,
+      telegramTopics: effectiveChatId ? tg.getMergedTopics(effectiveChatId) : {},
       fcmToken: cfg.fcmToken,
-      telegramServerConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
+      telegramServerConfigured: tg.isServerConfigured(),
       fcmServerConfigured: Boolean(process.env.FCM_SERVER_KEY?.trim()),
     });
   });
@@ -395,20 +407,41 @@ export function createUserRouter(
   router.put('/notifications', (req: AuthenticatedRequest, res) => {
     const telegramChatId =
       typeof req.body?.telegramChatId === 'string' ? req.body.telegramChatId.trim().slice(0, 64) : '';
+    const telegramAutoTopics =
+      typeof req.body?.telegramAutoTopics === 'boolean' ? req.body.telegramAutoTopics : true;
     const fcmToken =
       typeof req.body?.fcmToken === 'string' ? req.body.fcmToken.trim().slice(0, 512) : '';
     const platform = req.body?.platform === 'android' ? 'android' : 'web';
+
+    if (telegramChatId && !isValidTelegramChatId(telegramChatId)) {
+      res.status(400).json({
+        error: 'Invalid Telegram Chat ID format. Use a numeric ID (e.g. -1001234567890) or @channel.',
+      });
+      return;
+    }
 
     const saved = db.upsertPushConfig(req.user!.id, {
       platform,
       fcmToken,
       telegramChatId,
+      telegramAutoTopics,
     });
 
+    if (saved.telegramChatId && saved.telegramAutoTopics && isSupergroupChatId(saved.telegramChatId)) {
+      const userRules = db.listAlerts(req.user!.id).filter((a) => a.active);
+      const specs = tg.collectTopicSpecsFromRules(userRules);
+      if (specs.length > 0) {
+        void tg.ensureTopics(saved.telegramChatId, specs, { allowAuto: true });
+      }
+    }
+
+    const effectiveChatId = saved.telegramChatId || tg.getDefaultChatId();
     res.json({
       telegramChatId: saved.telegramChatId,
+      telegramAutoTopics: saved.telegramAutoTopics,
+      telegramTopics: effectiveChatId ? tg.getMergedTopics(effectiveChatId) : {},
       fcmToken: saved.fcmToken,
-      telegramServerConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
+      telegramServerConfigured: tg.isServerConfigured(),
       fcmServerConfigured: Boolean(process.env.FCM_SERVER_KEY?.trim()),
     });
   });
@@ -417,23 +450,26 @@ export function createUserRouter(
     const incomingChatId =
       typeof req.body?.telegramChatId === 'string' ? req.body.telegramChatId.trim().slice(0, 64) : '';
     const existing = db.getUserPushConfig(req.user!.id);
-    const chatId = incomingChatId || existing.telegramChatId;
+    const telegramAutoTopics =
+      typeof req.body?.telegramAutoTopics === 'boolean'
+        ? req.body.telegramAutoTopics
+        : existing.telegramAutoTopics;
+    const chatId = incomingChatId || existing.telegramChatId || tg.getDefaultChatId();
 
     if (!chatId) {
       res.status(400).json({
         ok: false,
         verified: false,
-        error: 'Enter a valid Telegram Chat ID first.',
+        error: 'Enter a valid Telegram Chat ID first (e.g. -1001234567890 for a Forum Supergroup).',
       });
       return;
     }
 
-    // Validate Telegram chat ID format (numeric ID like -100123456 or @channel_name)
-    if (!/^(-?\d{4,20}|@[A-Za-z0-9_]{5,32})$/.test(chatId)) {
+    if (!isValidTelegramChatId(chatId)) {
       res.status(400).json({
         ok: false,
         verified: false,
-        error: 'Invalid Telegram Chat ID format. Use a numeric chat ID (e.g. 123456789) or @channel.',
+        error: 'Invalid Telegram Chat ID format. Use a numeric chat ID (e.g. -1001234567890) or @channel.',
       });
       return;
     }
@@ -443,10 +479,10 @@ export function createUserRouter(
       platform: 'web',
       fcmToken: existing.fcmToken,
       telegramChatId: chatId,
+      telegramAutoTopics,
     });
 
-    const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
-    if (!botToken) {
+    if (!tg.isServerConfigured()) {
       res.json({
         ok: false,
         verified: false,
@@ -458,51 +494,149 @@ export function createUserRouter(
       return;
     }
 
-    try {
-      const tgRes = await fetch(
-        `https://api.telegram.org/bot${encodeURIComponent(botToken)}/sendMessage`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: chatId,
-            text: `✅ SENTINEL CHARTS · Telegram Bot Connected\nAccount: ${req.user!.displayName}\nFeed: Bybit V5 Linear Perpetuals (24/7 SMC Alert Engine)`,
-          }),
-        }
-      );
-
-      const tgData = (await tgRes.json().catch(() => ({}))) as {
-        ok?: boolean;
-        description?: string;
-      };
-
-      if (!tgRes.ok || tgData.ok === false) {
-        res.status(502).json({
-          ok: false,
-          verified: false,
-          serverConfigured: true,
-          telegramChatId: chatId,
-          error: tgData.description ?? `Telegram API rejected ping (HTTP ${tgRes.status}). Make sure you started a chat with your bot first.`,
-        });
-        return;
-      }
-
-      res.json({
-        ok: true,
-        verified: true,
-        serverConfigured: true,
-        telegramChatId: chatId,
-        message: `Verified! Ping delivered to Telegram chat ${chatId}.`,
-      });
-    } catch (err) {
+    const diag = await tg.diagnose(chatId);
+    if (!diag.ok) {
       res.status(502).json({
         ok: false,
         verified: false,
         serverConfigured: true,
         telegramChatId: chatId,
-        error: err instanceof Error ? err.message : 'Failed to reach Telegram Bot API.',
+        error: diag.hint ? `${diag.error} ${diag.hint}` : diag.error ?? 'Failed to reach Telegram chat.',
       });
+      return;
     }
+
+    let topics = tg.getMergedTopics(chatId);
+    let topicWarning = '';
+    if (telegramAutoTopics && isSupergroupChatId(chatId) && diag.isForum) {
+      const userRules = db.listAlerts(req.user!.id).filter((a) => a.active);
+      const specs = tg.collectTopicSpecsFromRules(userRules);
+      if (!specs.some((s) => s.key === 'price')) {
+        specs.push(...tg.buildSetupTopicSpecs([], true).filter((s) => s.key === 'price'));
+      }
+      const ensured = await tg.ensureTopics(chatId, specs, { allowAuto: true, forceRetry: true });
+      topics = ensured.topics;
+      if (ensured.error) {
+        topicWarning = ensured.hint ? ` (${ensured.hint})` : ` (${ensured.error})`;
+      }
+    }
+
+    const topicCount = Object.keys(topics).length;
+    const html = [
+      '✅ <u><b>Sentinel Chart Bot Connected</b></u>',
+      '',
+      `Account: <b>${escapeTelegramHtml(req.user!.displayName)}</b>`,
+      `Feed: Bybit V5 Linear Perpetuals (24/7 SMC & Price Alert Engine)`,
+      diag.chatType === 'supergroup'
+        ? `Topics: <b>${diag.isForum ? `ON (${topicCount} ready)` : 'OFF'}</b>`
+        : 'Mode: Direct Chat / Channel',
+      '',
+      `🕒 ${escapeTelegramHtml(formatDisplayTime())}`,
+    ].join('\n');
+
+    const sent = await tg.sendMessage(chatId, html);
+    if (!sent.ok) {
+      res.status(502).json({
+        ok: false,
+        verified: false,
+        serverConfigured: true,
+        telegramChatId: chatId,
+        error: sent.error ?? 'Telegram API rejected ping.',
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      verified: true,
+      serverConfigured: true,
+      telegramChatId: chatId,
+      botUsername: diag.botUsername,
+      chatTitle: diag.chatTitle,
+      isForum: diag.isForum,
+      telegramTopics: topics,
+      message: `Connected @${diag.botUsername ?? 'bot'} to ${diag.chatTitle ?? chatId}${
+        diag.isForum ? ` · Topics ON (${topicCount} ready)` : ''
+      }.${topicWarning}`,
+    });
+  });
+
+  // One-click Telegram Forum Topics setup (equivalent to smc_bot/bot.py --setup-topics)
+  router.post('/notifications/setup-topics', async (req: AuthenticatedRequest, res) => {
+    const incomingChatId =
+      typeof req.body?.telegramChatId === 'string' ? req.body.telegramChatId.trim().slice(0, 64) : '';
+    const existing = db.getUserPushConfig(req.user!.id);
+    const chatId = incomingChatId || existing.telegramChatId || tg.getDefaultChatId();
+
+    if (!chatId || !isSupergroupChatId(chatId)) {
+      res.status(400).json({
+        ok: false,
+        error:
+          'Topics require a Telegram Supergroup Chat ID starting with -100 (enable Group Settings -> Topics and make the bot an Admin with "Manage Topics").',
+      });
+      return;
+    }
+
+    if (!tg.isServerConfigured()) {
+      res.status(400).json({
+        ok: false,
+        error: 'Set TELEGRAM_BOT_TOKEN in your Render environment variables first.',
+      });
+      return;
+    }
+
+    db.upsertPushConfig(req.user!.id, {
+      platform: 'web',
+      fcmToken: existing.fcmToken,
+      telegramChatId: chatId,
+      telegramAutoTopics: true,
+    });
+
+    const rawTfs = Array.isArray(req.body?.timeframes)
+      ? req.body.timeframes.filter((t: unknown): t is string => typeof t === 'string').slice(0, 14)
+      : undefined;
+    const includePrice = req.body?.includePrice !== false;
+    const sendWelcomePings = req.body?.sendTestPings === true;
+
+    const specs = tg.buildSetupTopicSpecs(rawTfs, includePrice);
+    const result = await tg.ensureTopics(chatId, specs, { allowAuto: true, forceRetry: true });
+
+    if (result.error && result.created.length === 0) {
+      res.status(502).json({
+        ok: false,
+        error: result.hint ? `${result.error} — ${result.hint}` : result.error,
+        telegramTopics: result.topics,
+      });
+      return;
+    }
+
+    if (sendWelcomePings) {
+      for (const spec of specs) {
+        const rec = result.topics[spec.key];
+        if (!rec) continue;
+        const msg =
+          spec.key === 'price'
+            ? '✅ <b>Sentinel Chart Bot Connected</b>: Price alerts arrive here.'
+            : `✅ <b>Sentinel Chart Bot Connected</b>: ${escapeTelegramHtml(spec.name)} alerts arrive here.`;
+        await tg.sendMessage(chatId, msg, { topicId: rec.threadId, topicKey: spec.key });
+      }
+    }
+
+    const envJsonMap: Record<string, number> = {};
+    for (const [key, val] of Object.entries(result.topics)) {
+      envJsonMap[key] = val.threadId;
+    }
+
+    res.json({
+      ok: true,
+      created: result.created,
+      telegramTopics: result.topics,
+      envTopicsJson: JSON.stringify(envJsonMap),
+      message:
+        result.created.length > 0
+          ? `Created ${result.created.length} Telegram topic(s): ${result.created.join(', ')}.`
+          : `All ${Object.keys(result.topics).length} Telegram topics are already set up and synced.`,
+    });
   });
 
   router.get('/workspace', (req: AuthenticatedRequest, res) => {

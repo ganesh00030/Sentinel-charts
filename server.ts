@@ -12,6 +12,7 @@ import { createUserRouter } from './server/routes/userRoutes.ts';
 import { createTradeRouter } from './server/routes/tradeRoutes.ts';
 import { createAiRouter } from './server/routes/aiRoutes.ts';
 import { AlertWorker } from './server/alerts/alertWorker.ts';
+import { TelegramService } from './server/alerts/telegramService.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -59,7 +60,8 @@ async function startServer(): Promise<void> {
   const db = new AppDatabase(SQLITE_DB_PATH);
   const bybitRest = new BybitRestClient();
   const wsHub = new BybitWsHub();
-  const alertWorker = new AlertWorker(db, bybitRest, wsHub);
+  const telegramService = new TelegramService(db);
+  const alertWorker = new AlertWorker(db, bybitRest, wsHub, telegramService);
 
   app.get('/api/health', (_req, res) => {
     const wsStatus = wsHub.getStatus();
@@ -79,7 +81,7 @@ async function startServer(): Promise<void> {
 
   app.use('/api/auth', createAuthRouter(db));
   app.use('/api/market', createMarketRouter(bybitRest, wsHub));
-  app.use('/api/user', createUserRouter(db, bybitRest, alertWorker));
+  app.use('/api/user', createUserRouter(db, bybitRest, alertWorker, telegramService));
   app.use('/api/trade', createTradeRouter(db));
   app.use('/api/ai', createAiRouter());
 

@@ -150,3 +150,80 @@
     pointer-events: none !important;
   }
 }
+
+/* Guarantee opaque Sentinel dark surfaces & high-contrast controls on all Vela drawing dialogs,
+   floating toolbars, style/template menus, and popovers (prevents transparent overlay bleed-through) */
+[data-vela-ui],
+.vela-ui-layer,
+.vela-dialog,
+.vela-dpop {
+  --vela-surface: #0c1326;
+  --vela-surface-elev: #0f172d;
+  --vela-surface-overlay: #101930;
+  --vela-surface-sunken: #060a14;
+  --vela-bg: #0c1326;
+  --vela-fg: #e6eefc;
+  --vela-fg-bright: #f8fafc;
+  --vela-fg-muted: #93a7c8;
+  --vela-border: rgba(110, 150, 215, 0.24);
+  --vela-border-strong: rgba(122, 163, 226, 0.4);
+  --vela-hover: rgba(148, 163, 184, 0.14);
+  --vela-hover-strong: rgba(148, 163, 184, 0.22);
+  --vela-active: rgba(0, 224, 255, 0.18);
+  --vela-accent: #00c8ff;
+  --vela-accent-fg: #04060d;
+}
+
+.vela-dialog,
+.vela-dialog.vela-dsp,
+[data-slot='dialog-content'] {
+  background-color: #0c1326 !important;
+  color: #e6eefc !important;
+  border: 1px solid rgba(122, 163, 226, 0.36) !important;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(0, 224, 255, 0.08) !important;
+}
+
+.vela-dsp-menu,
+.vela-dpop,
+[data-slot='popover'],
+[data-slot='popover-content'],
+[data-slot='menu'],
+[data-slot='menu-content'],
+[data-slot='select-content'],
+[data-slot='color-popover'] {
+  background-color: #0c1326 !important;
+  color: #e6eefc !important;
+  border-color: rgba(122, 163, 226, 0.34) !important;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.68) !important;
+}
+
+.vela-dialog input[type='text'],
+.vela-dialog input[type='number'],
+.vela-dialog select,
+.vela-dialog textarea {
+  background-color: #050912 !important;
+  color: #e6eefc !important;
+  border-color: rgba(110, 150, 215, 0.34) !important;
+}
+
+.vela-dialog [data-slot='checkbox'][data-state='checked'],
+.vela-dialog [role='checkbox'][aria-checked='true'] {
+  background-color: #00c8ff !important;
+  border-color: #00c8ff !important;
+  color: #04060d !important;
+}
+
+.vela-dialog [data-slot='button'][data-variant='primary'],
+.vela-dialog [data-slot='dialog-footer'] button[data-variant='primary'],
+.vela-dialog.vela-dsp .vela-dialog-footer button:last-child {
+  background-color: #00c8ff !important;
+  border-color: #00c8ff !important;
+  color: #04060d !important;
+  font-weight: 700 !important;
+}
+
+.vela-dialog [data-slot='button'][data-variant='primary']:hover,
+.vela-dialog.vela-dsp .vela-dialog-footer button:last-child:hover {
+  background-color: #38bdf8 !important;
+}
+

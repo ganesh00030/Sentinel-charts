@@ -65,6 +65,7 @@ import {
   saveUserScript,
   saveUserWatchlist,
   setAccessToken,
+  setupTelegramTopics,
   testUserAlert,
   toggleUserAlert,
   verifyTelegramWebhook,
@@ -103,7 +104,12 @@ import { WorkstationTopToolbar } from './components/WorkstationTopToolbar';
 import { WatchlistPanel } from './components/WatchlistPanel';
 import { ObjectTreePanel } from './components/ObjectTreePanel';
 import { OrderbookAndLiqPanel } from './components/OrderbookAndLiqPanel';
-import { SmcAlertsPanel, getConditionMeta, type TelegramVerifyResult } from './components/SmcAlertsPanel';
+import {
+  SmcAlertsPanel,
+  getConditionMeta,
+  type TelegramTopicsSetupResult,
+  type TelegramVerifyResult,
+} from './components/SmcAlertsPanel';
 import { AnalysisNotesPanel } from './components/AnalysisNotesPanel';
 import { ReplayControlBar } from './components/ReplayControlBar';
 import {
@@ -369,8 +375,10 @@ export default function App() {
   const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>({
     telegramChatId: '',
     fcmToken: '',
+    telegramAutoTopics: true,
     telegramServerConfigured: false,
     fcmServerConfigured: false,
+    telegramTopics: {},
   });
 
   // Phase 3: Historical Bar Replay & Paper Trading Simulator
@@ -1027,6 +1035,7 @@ export default function App() {
   const handleSaveNotificationSettings = async (input: {
     telegramChatId: string;
     fcmToken: string;
+    telegramAutoTopics?: boolean;
   }) => {
     if (user) {
       const updated = await saveNotificationSettings({
@@ -1040,10 +1049,14 @@ export default function App() {
       ...prev,
       telegramChatId: input.telegramChatId,
       fcmToken: input.fcmToken,
+      telegramAutoTopics: input.telegramAutoTopics ?? prev.telegramAutoTopics ?? true,
     }));
   };
 
-  const handleVerifyTelegram = async (telegramChatId: string): Promise<TelegramVerifyResult> => {
+  const handleVerifyTelegram = async (
+    telegramChatId: string,
+    telegramAutoTopics = true
+  ): Promise<TelegramVerifyResult> => {
     if (!user) {
       return {
         ok: false,
@@ -1051,13 +1064,45 @@ export default function App() {
         error: 'Sign in first so SENTINEL CHARTS can save your Chat ID and send a server ping.',
       };
     }
-    const result = await verifyTelegramWebhook(telegramChatId);
+    const result = await verifyTelegramWebhook(telegramChatId, telegramAutoTopics);
     setNotificationSettings((prev) => ({
       ...prev,
       telegramChatId,
+      telegramAutoTopics,
       telegramServerConfigured: result.serverConfigured ?? prev.telegramServerConfigured,
+      telegramTopics: result.telegramTopics ?? prev.telegramTopics,
     }));
     void triggerHaptic(result.verified ? 'medium' : 'light');
+    return result;
+  };
+
+  const handleSetupTelegramTopics = async (input: {
+    telegramChatId: string;
+    timeframes: string[];
+    includePrice?: boolean;
+  }): Promise<TelegramTopicsSetupResult> => {
+    if (!user) {
+      return {
+        ok: false,
+        error: 'Sign in first so SENTINEL CHARTS can create and save your Telegram forum topics.',
+      };
+    }
+    const result = await setupTelegramTopics({
+      telegramChatId: input.telegramChatId,
+      timeframes: input.timeframes,
+      includePrice: input.includePrice ?? true,
+      sendTestPings: false,
+    });
+    if (result.telegramTopics) {
+      setNotificationSettings((prev) => ({
+        ...prev,
+        telegramChatId: input.telegramChatId || prev.telegramChatId,
+        telegramAutoTopics: true,
+        telegramServerConfigured: result.serverConfigured ?? prev.telegramServerConfigured,
+        telegramTopics: result.telegramTopics,
+      }));
+    }
+    void triggerHaptic(result.ok ? 'medium' : 'light');
     return result;
   };
 
@@ -2327,6 +2372,7 @@ export default function App() {
               onTestAlert={handleTestAlert}
               onSaveNotificationSettings={handleSaveNotificationSettings}
               onVerifyTelegram={handleVerifyTelegram}
+              onSetupTelegramTopics={handleSetupTelegramTopics}
               onOpenAuth={() => setAuthModalOpen(true)}
             />
           </div>
@@ -2433,6 +2479,7 @@ export default function App() {
                 onTestAlert={handleTestAlert}
                 onSaveNotificationSettings={handleSaveNotificationSettings}
                 onVerifyTelegram={handleVerifyTelegram}
+                onSetupTelegramTopics={handleSetupTelegramTopics}
                 onOpenAuth={() => setAuthModalOpen(true)}
               />
             )}

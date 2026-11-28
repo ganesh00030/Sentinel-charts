@@ -1,0 +1,898 @@
+import type { AlertConditionType, AlertRuleRecord } from '../../shared/types.ts';
+import type { AppDatabase } from '../db/database.ts';
+
+export const TELEGRAM_PRICE_TOPIC_COLOR = 16766590; // yellow
+export const TELEGRAM_TOPIC_COLORS = {
+  bullish: 9367192, // green
+  bearish: 16478047, // red
+} as const;
+
+export type TelegramDirection = 'bullish' | 'bearish';
+
+export interface TelegramTopicSpec {
+  kind: 'price' | 'tf_dir';
+  key: string;
+  name: string;
+  color: number;
+  tf?: string;
+  direction?: TelegramDirection;
+}
+
+export interface TelegramTopicRecord {
+  threadId: number;
+  topicName: string;
+}
+
+export interface TelegramDiagnostics {
+  ok: boolean;
+  botUsername?: string;
+  chatTitle?: string;
+  chatType?: string;
+  isForum?: boolean;
+  error?: string;
+  hint?: string;
+}
+
+const BYBIT_TO_BOT_TF: Record<string, string> = {
+  '1': '1m',
+  '1m': '1m',
+  '3': '3m',
+  '3m': '3m',
+  '5': '5m',
+  '5m': '5m',
+  '15': '15m',
+  '15m': '15m',
+  '30': '30m',
+  '30m': '30m',
+  '60': '1h',
+  '1h': '1h',
+  h1: '1h',
+  '120': '2h',
+  '2h': '2h',
+  h2: '2h',
+  '240': '4h',
+  '4h': '4h',
+  h4: '4h',
+  '360': '6h',
+  '6h': '6h',
+  h6: '6h',
+  '720': '12h',
+  '12h': '12h',
+  h12: '12h',
+  d: '1d',
+  '1d': '1d',
+  w: '1w',
+  '1w': '1w',
+  m: 'M',
+  '1m_month': 'M',
+};
+
+const TF_SORT_MS: Record<string, number> = {
+  '1m': 60_000,
+  '3m': 180_000,
+  '5m': 300_000,
+  '15m': 900_000,
+  '30m': 1_800_000,
+  '1h': 3_600_000,
+  '2h': 7_200_000,
+  '4h': 14_400_000,
+  '6h': 21_600_000,
+  '12h': 43_200_000,
+  '1d': 86_400_000,
+  '1w': 604_800_000,
+  M: 2_592_000_000,
+};
+
+const TF_LABEL: Record<string, string> = {
+  '1m': '1m',
+  '3m': '3m',
+  '5m': '5m',
+  '15m': '15m',
+  '30m': '30m',
+  '1h': 'H1',
+  '2h': 'H2',
+  '4h': 'H4',
+  '6h': 'H6',
+  '12h': 'H12',
+  '1d': 'D',
+  '1w': 'W',
+  M: 'M',
+};
+
+export const DEFAULT_SETUP_TIMEFRAMES = ['15m', '1h', '4h', '1d'] as const;
+
+const PRICE_CONDITIONS = new Set<AlertConditionType>(['price_above', 'price_below']);
+const BULLISH_CONDITIONS = new Set<AlertConditionType>([
+  'smc_bos_bull',
+  'smc_choch_bull',
+  'ema_cross_bull',
+  'rsi_above',
+  'candle_close_above',
+]);
+const BEARISH_CONDITIONS = new Set<AlertConditionType>([
+  'smc_bos_bear',
+  'smc_choch_bear',
+  'ema_cross_bear',
+  'rsi_below',
+  'candle_close_below',
+]);
+
+const CONDITION_LABELS: Record<string, string> = {
+  price_above: 'Price Cross Above',
+  price_below: 'Price Cross Below',
+  candle_close_above: 'Candle Close Above',
+  candle_close_below: 'Candle Close Below',
+  rsi_above: 'RSI-14 Above',
+  rsi_below: 'RSI-14 Below',
+  ema_cross_bull: 'EMA 20/50 Bullish Cross',
+  ema_cross_bear: 'EMA 20/50 Bearish Cross',
+  smc_bos_bull: 'SMC Bullish BOS',
+  smc_bos_bear: 'SMC Bearish BOS',
+  smc_choch_bull: 'SMC Bullish CHoCH',
+  smc_choch_bear: 'SMC Bearish CHoCH',
+  smc_ob_tap: 'SMC Order Block Tap',
+};
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function cleanTelegramToken(raw: string | undefined | null): string {
+  let t = String(raw ?? '').replace(/\s+/g, '').replace(/^['"]|['"]$/g, '');
+  if (t.toLowerCase().startsWith('bot') && t.includes(':')) {
+    t = t.slice(3);
+  }
+  return t;
+}
+
+export function normalizeTelegramTf(tf: string | undefined | null): string {
+  const trimmed = String(tf ?? '').trim();
+  if (trimmed === 'M' || trimmed === '1M') return 'M';
+  const mapped = BYBIT_TO_BOT_TF[trimmed.toLowerCase()];
+  return mapped ?? '15m';
+}
+
+export function formatTelegramTfLabel(tf: string): string {
+  const norm = normalizeTelegramTf(tf);
+  return TF_LABEL[norm] ?? norm;
+}
+
+export function buildTopicKey(tf: string, direction: TelegramDirection): string {
+  return `${normalizeTelegramTf(tf)}_${direction}`;
+}
+
+export function buildTopicName(tf: string, direction: TelegramDirection): string {
+  const label = formatTelegramTfLabel(tf);
+  return `${label} ${direction === 'bullish' ? 'Bullish' : 'Bearish'}`;
+}
+
+export function escapeTelegramHtml(text: string): string {
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export function parseTelegramTopicsEnv(raw: string | undefined | null): Record<string, number> {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return {};
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const threadId = Number(v);
+      if (!Number.isInteger(threadId) || threadId <= 0) continue;
+      const cleanKey = k.trim().replace(/[|\s]+/g, '_');
+      if (cleanKey.toLowerCase() === 'price') {
+        out.price = threadId;
+        continue;
+      }
+      const sepIdx = cleanKey.lastIndexOf('_');
+      if (sepIdx <= 0) continue;
+      const rawTf = cleanKey.slice(0, sepIdx);
+      const rawDirRaw = cleanKey.slice(sepIdx + 1).toLowerCase();
+      const rawDir: TelegramDirection | null =
+        rawDirRaw === 'bullish' || rawDirRaw === 'bull'
+          ? 'bullish'
+          : rawDirRaw === 'bearish' || rawDirRaw === 'bear'
+            ? 'bearish'
+            : null;
+      if (!rawDir) continue;
+      const normTf = normalizeTelegramTf(rawTf);
+      out[buildTopicKey(normTf, rawDir)] = threadId;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function topicErrorHint(errText: string): string {
+  const low = errText.toLowerCase();
+  if (low.includes('not enough rights') || low.includes('administrator') || low.includes('rights')) {
+    return 'Make the bot an admin of the supergroup with the "Manage Topics" permission enabled.';
+  }
+  if (low.includes('forum') || low.includes('topic')) {
+    return 'Enable Group Settings -> Topics in your Telegram supergroup (chat ID starts with -100).';
+  }
+  return '';
+}
+
+export function isSupergroupChatId(chatId: string): boolean {
+  return /^-100\d{5,}$/.test(chatId.trim());
+}
+
+export function isValidTelegramChatId(chatId: string): boolean {
+  return /^(-?\d{4,20}|@[A-Za-z0-9_]{5,32})$/.test(chatId.trim());
+}
+
+export function resolveAlertTopicSpec(
+  conditionType: AlertConditionType,
+  timeframe: string,
+  message?: string
+): TelegramTopicSpec {
+  if (PRICE_CONDITIONS.has(conditionType)) {
+    return {
+      kind: 'price',
+      key: 'price',
+      name: 'Price Alerts',
+      color: TELEGRAM_PRICE_TOPIC_COLOR,
+    };
+  }
+
+  let direction: TelegramDirection = 'bullish';
+  if (BEARISH_CONDITIONS.has(conditionType)) {
+    direction = 'bearish';
+  } else if (BULLISH_CONDITIONS.has(conditionType)) {
+    direction = 'bullish';
+  } else if (conditionType === 'smc_ob_tap') {
+    direction = message && /\bbearish\b/i.test(message) ? 'bearish' : 'bullish';
+  }
+
+  const normTf = normalizeTelegramTf(timeframe);
+  return {
+    kind: 'tf_dir',
+    tf: normTf,
+    direction,
+    key: buildTopicKey(normTf, direction),
+    name: buildTopicName(normTf, direction),
+    color: TELEGRAM_TOPIC_COLORS[direction],
+  };
+}
+
+export function formatDisplayTime(ms = Date.now()): string {
+  const raw = (process.env.DISPLAY_TIMEZONE ?? '+05:30').trim();
+  let offsetMin = 330; // Default +05:30 IST (matching smc_bot)
+  const match = /^([+-]?)(\d{1,2})(?::?(\d{2}))?$/.exec(raw);
+  if (match) {
+    const sign = match[1] === '-' ? -1 : 1;
+    const hh = Number(match[2] ?? 0);
+    const mm = Number(match[3] ?? 0);
+    if (hh <= 14 && mm < 60) {
+      offsetMin = sign * (hh * 60 + mm);
+    }
+  }
+  const shifted = new Date(ms + offsetMin * 60_000);
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const dd = String(shifted.getUTCDate()).padStart(2, '0');
+  const mon = months[shifted.getUTCMonth()];
+  const yyyy = shifted.getUTCFullYear();
+  const h24 = shifted.getUTCHours();
+  const ampm = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = String(h24 % 12 || 12).padStart(2, '0');
+  const min = String(shifted.getUTCMinutes()).padStart(2, '0');
+  const label =
+    offsetMin === 330
+      ? 'IST'
+      : offsetMin === 0
+        ? 'UTC'
+        : `UTC${raw.startsWith('+') || raw.startsWith('-') ? raw : `+${raw}`}`;
+  return `${dd} ${mon} ${yyyy}, ${h12}:${min} ${ampm} ${label}`;
+}
+
+function formatPriceNum(val: number): string {
+  if (!Number.isFinite(val)) return '0';
+  if (Math.abs(val) >= 1000) return val.toLocaleString('en-US', { maximumFractionDigits: 4 });
+  return val.toLocaleString('en-US', { maximumFractionDigits: 8 });
+}
+
+export function formatTelegramAlertHtml(params: {
+  rule: Pick<AlertRuleRecord, 'symbol' | 'timeframe' | 'conditionType' | 'thresholdValue'>;
+  triggerPrice: number;
+  message: string;
+  spec: TelegramTopicSpec;
+  isTest?: boolean;
+}): string {
+  const { rule, triggerPrice, message, spec, isTest } = params;
+  const pairLabel = `${escapeTelegramHtml(rule.symbol)}.P`;
+  const testTag = isTest ? ' [TEST]' : '';
+
+  if (spec.kind === 'price') {
+    const word = rule.conditionType === 'price_above' ? 'rose to/above' : 'fell to/below';
+    const targetStr = formatPriceNum(rule.thresholdValue);
+    const hitStr = formatPriceNum(triggerPrice);
+    return [
+      `🔔 <u><b>Price alert${testTag}: ${pairLabel}</b></u>`,
+      '',
+      `Price ${word} <b>${escapeTelegramHtml(targetStr)}</b>`,
+      `Triggered at: <b>${escapeTelegramHtml(hitStr)}</b>`,
+      '',
+      `🕒 ${escapeTelegramHtml(formatDisplayTime())}`,
+    ].join('\n');
+  }
+
+  const dir = spec.direction ?? 'bullish';
+  const icon = dir === 'bullish' ? '🟢' : '🔴';
+  const tfLabel = formatTelegramTfLabel(rule.timeframe);
+  const condLabel = CONDITION_LABELS[rule.conditionType] ?? rule.conditionType;
+  const tfShort = tfLabel.toUpperCase();
+
+  return [
+    `${icon} <u><b># ${escapeTelegramHtml(tfLabel)} ${escapeTelegramHtml(condLabel)}${testTag}:</b></u>`,
+    '',
+    `▶️ <b>${pairLabel}</b> - ${escapeTelegramHtml(tfShort)}`,
+    `Details: ${escapeTelegramHtml(message)}`,
+    `Price: <b>${escapeTelegramHtml(formatPriceNum(triggerPrice))}</b>`,
+    '',
+    `🕒 ${escapeTelegramHtml(formatDisplayTime())}`,
+  ].join('\n');
+}
+
+export class TelegramService {
+  private readonly db: AppDatabase;
+  private readonly disabledAutoChats = new Set<string>();
+  private readonly ensureLocks = new Map<string, Promise<Record<string, TelegramTopicRecord>>>();
+
+  constructor(db: AppDatabase) {
+    this.db = db;
+  }
+
+  public getBotToken(): string {
+    return cleanTelegramToken(process.env.TELEGRAM_BOT_TOKEN);
+  }
+
+  public isServerConfigured(): boolean {
+    return Boolean(this.getBotToken());
+  }
+
+  public getDefaultChatId(): string {
+    return (process.env.TELEGRAM_CHAT_ID ?? '').trim().replace(/^['"]|['"]$/g, '');
+  }
+
+  public isEnvAutoTopicsEnabled(): boolean {
+    const raw = process.env.TELEGRAM_AUTO_TOPICS;
+    if (raw === undefined) return true;
+    return ['1', 'true', 'yes', 'on'].includes(raw.trim().toLowerCase());
+  }
+
+  public getEnvTopics(): Record<string, number> {
+    return parseTelegramTopicsEnv(process.env.TELEGRAM_TOPICS);
+  }
+
+  public getMergedTopics(chatId: string): Record<string, TelegramTopicRecord> {
+    const trimmed = chatId.trim();
+    if (!trimmed) return {};
+    const stored = this.db.getTelegramTopics(trimmed);
+    const merged: Record<string, TelegramTopicRecord> = { ...stored };
+    // TELEGRAM_TOPICS env overrides always win (same precedence as smc_bot/bot.py)
+    for (const [key, threadId] of Object.entries(this.getEnvTopics())) {
+      const name =
+        key === 'price'
+          ? 'Price Alerts'
+          : (() => {
+              const idx = key.lastIndexOf('_');
+              const tf = key.slice(0, idx);
+              const dir = key.slice(idx + 1) === 'bearish' ? 'bearish' : 'bullish';
+              return buildTopicName(tf, dir);
+            })();
+      merged[key] = { threadId, topicName: name };
+    }
+    return merged;
+  }
+
+  private redact(text: string): string {
+    const tok = this.getBotToken();
+    return tok ? text.split(tok).join('***') : text;
+  }
+
+  public async diagnose(chatId: string): Promise<TelegramDiagnostics> {
+    const tok = this.getBotToken();
+    if (!tok) {
+      return { ok: false, error: 'TELEGRAM_BOT_TOKEN is not configured on the server.' };
+    }
+
+    const base = `https://api.telegram.org/bot${encodeURIComponent(tok)}`;
+    let botUsername: string | undefined;
+    try {
+      const meRes = await fetch(`${base}/getMe`, { method: 'GET' });
+      const meJson = (await meRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        description?: string;
+        result?: { username?: string };
+      };
+      if (!meRes.ok || meJson.ok === false) {
+        return {
+          ok: false,
+          error: meJson.description || `Telegram rejected TELEGRAM_BOT_TOKEN (HTTP ${meRes.status}).`,
+        };
+      }
+      botUsername = meJson.result?.username;
+    } catch (err) {
+      return {
+        ok: false,
+        error: this.redact(err instanceof Error ? err.message : 'Cannot reach api.telegram.org'),
+      };
+    }
+
+    const trimmedChat = chatId.trim();
+    if (!trimmedChat) {
+      return { ok: true, botUsername };
+    }
+
+    try {
+      const chatRes = await fetch(`${base}/getChat?chat_id=${encodeURIComponent(trimmedChat)}`, {
+        method: 'GET',
+      });
+      const chatJson = (await chatRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        description?: string;
+        result?: { title?: string; first_name?: string; type?: string; is_forum?: boolean };
+      };
+      if (!chatRes.ok || chatJson.ok === false) {
+        const desc = chatJson.description || `HTTP ${chatRes.status}`;
+        return {
+          ok: false,
+          botUsername,
+          error: `Telegram chat ${trimmedChat} is not reachable (${desc}).`,
+          hint: 'Confirm the Chat ID (supergroups start with -100) and that the bot is an admin in the group/channel.',
+        };
+      }
+      const c = chatJson.result ?? {};
+      return {
+        ok: true,
+        botUsername,
+        chatTitle: c.title || c.first_name || trimmedChat,
+        chatType: c.type,
+        isForum: Boolean(c.is_forum),
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        botUsername,
+        error: this.redact(err instanceof Error ? err.message : 'getChat request failed'),
+      };
+    }
+  }
+
+  public async createForumTopic(
+    chatId: string,
+    name: string,
+    iconColor: number
+  ): Promise<{ threadId: number | null; error?: string }> {
+    const tok = this.getBotToken();
+    if (!tok) return { threadId: null, error: 'TELEGRAM_BOT_TOKEN not configured' };
+
+    const url = `https://api.telegram.org/bot${encodeURIComponent(tok)}/createForumTopic`;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId.trim(),
+            name,
+            icon_color: iconColor,
+          }),
+        });
+      } catch (err) {
+        return {
+          threadId: null,
+          error: this.redact(err instanceof Error ? err.message : 'createForumTopic request failed'),
+        };
+      }
+
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        description?: string;
+        parameters?: { retry_after?: number };
+        result?: { message_thread_id?: number };
+      };
+
+      if (res.status === 429) {
+        const waitSec = Math.min(Number(data.parameters?.retry_after ?? 5) + 1, 30);
+        await sleep(waitSec * 1000);
+        continue;
+      }
+
+      if (!res.ok || data.ok === false || !data.result?.message_thread_id) {
+        return {
+          threadId: null,
+          error: data.description || `HTTP ${res.status}`,
+        };
+      }
+
+      return { threadId: Number(data.result.message_thread_id) };
+    }
+    return { threadId: null, error: 'Rate-limited while creating Telegram topic' };
+  }
+
+  public async ensureTopics(
+    chatId: string,
+    specs: TelegramTopicSpec[],
+    options?: { allowAuto?: boolean; forceRetry?: boolean }
+  ): Promise<{
+    topics: Record<string, TelegramTopicRecord>;
+    created: string[];
+    error?: string;
+    hint?: string;
+  }> {
+    const trimmed = chatId.trim();
+    const existing = this.getMergedTopics(trimmed);
+    const allowAuto = options?.allowAuto ?? this.isEnvAutoTopicsEnabled();
+
+    if (!this.isServerConfigured() || !allowAuto || !isSupergroupChatId(trimmed)) {
+      return { topics: existing, created: [] };
+    }
+
+    if (options?.forceRetry) {
+      this.disabledAutoChats.delete(trimmed);
+    }
+    if (this.disabledAutoChats.has(trimmed)) {
+      return { topics: existing, created: [] };
+    }
+
+    // Serialize topic creation per chatId so concurrent alert saves never duplicate topics
+    const prevLock = this.ensureLocks.get(trimmed);
+    if (prevLock) {
+      await prevLock.catch(() => {});
+    }
+
+    const created: string[] = [];
+    let lastErr: string | undefined;
+    let lastHint: string | undefined;
+
+    const work = (async () => {
+      const current = this.getMergedTopics(trimmed);
+      const uniqueSpecs = new Map<string, TelegramTopicSpec>();
+      for (const spec of specs) {
+        if (!current[spec.key] && !uniqueSpecs.has(spec.key)) {
+          uniqueSpecs.set(spec.key, spec);
+        }
+      }
+
+      const ordered = Array.from(uniqueSpecs.values()).sort((a, b) => {
+        if (a.kind === 'price' && b.kind !== 'price') return 1;
+        if (b.kind === 'price' && a.kind !== 'price') return -1;
+        const msA = TF_SORT_MS[a.tf ?? '15m'] ?? 900_000;
+        const msB = TF_SORT_MS[b.tf ?? '15m'] ?? 900_000;
+        if (msA !== msB) return msA - msB;
+        return (a.direction === 'bearish' ? 1 : 0) - (b.direction === 'bearish' ? 1 : 0);
+      });
+
+      for (const spec of ordered) {
+        const res = await this.createForumTopic(trimmed, spec.name, spec.color);
+        if (res.threadId === null) {
+          lastErr = res.error;
+          lastHint = res.error ? topicErrorHint(res.error) : undefined;
+          // Stop trying for this chat until next restart or explicit Setup Topics click
+          this.disabledAutoChats.add(trimmed);
+          console.warn(
+            `[Telegram] Could not create topic '${spec.name}' in ${trimmed}: ${res.error}${
+              lastHint ? ` -> ${lastHint}` : ''
+            }`
+          );
+          break;
+        }
+        this.db.upsertTelegramTopic(trimmed, spec.key, res.threadId, spec.name);
+        current[spec.key] = { threadId: res.threadId, topicName: spec.name };
+        created.push(spec.name);
+        console.log(`[Telegram] Created forum topic '${spec.name}' (thread ${res.threadId}) in ${trimmed}`);
+        if (ordered.length > 1) {
+          await sleep(1100);
+        }
+      }
+      return current;
+    })();
+
+    this.ensureLocks.set(trimmed, work);
+    try {
+      const topics = await work;
+      return { topics, created, error: lastErr, hint: lastHint };
+    } finally {
+      if (this.ensureLocks.get(trimmed) === work) {
+        this.ensureLocks.delete(trimmed);
+      }
+    }
+  }
+
+  public collectTopicSpecsFromRules(rules: AlertRuleRecord[]): TelegramTopicSpec[] {
+    const specs: TelegramTopicSpec[] = [];
+    const seen = new Set<string>();
+
+    for (const rule of rules) {
+      if (PRICE_CONDITIONS.has(rule.conditionType)) {
+        if (!seen.has('price')) {
+          seen.add('price');
+          specs.push({
+            kind: 'price',
+            key: 'price',
+            name: 'Price Alerts',
+            color: TELEGRAM_PRICE_TOPIC_COLOR,
+          });
+        }
+        continue;
+      }
+
+      if (rule.conditionType === 'smc_ob_tap') {
+        // Order Block taps can fire in either Bullish or Bearish direction
+        for (const dir of ['bullish', 'bearish'] as const) {
+          const normTf = normalizeTelegramTf(rule.timeframe);
+          const key = buildTopicKey(normTf, dir);
+          if (!seen.has(key)) {
+            seen.add(key);
+            specs.push({
+              kind: 'tf_dir',
+              tf: normTf,
+              direction: dir,
+              key,
+              name: buildTopicName(normTf, dir),
+              color: TELEGRAM_TOPIC_COLORS[dir],
+            });
+          }
+        }
+        continue;
+      }
+
+      const spec = resolveAlertTopicSpec(rule.conditionType, rule.timeframe);
+      if (!seen.has(spec.key)) {
+        seen.add(spec.key);
+        specs.push(spec);
+      }
+    }
+
+    return specs;
+  }
+
+  public buildSetupTopicSpecs(timeframes?: string[], includePrice = true): TelegramTopicSpec[] {
+    const tfs =
+      timeframes && timeframes.length > 0
+        ? Array.from(new Set(timeframes.map((t) => normalizeTelegramTf(t))))
+        : [...DEFAULT_SETUP_TIMEFRAMES];
+
+    const specs: TelegramTopicSpec[] = [];
+    for (const tf of tfs) {
+      for (const dir of ['bullish', 'bearish'] as const) {
+        specs.push({
+          kind: 'tf_dir',
+          tf,
+          direction: dir,
+          key: buildTopicKey(tf, dir),
+          name: buildTopicName(tf, dir),
+          color: TELEGRAM_TOPIC_COLORS[dir],
+        });
+      }
+    }
+    if (includePrice) {
+      specs.push({
+        kind: 'price',
+        key: 'price',
+        name: 'Price Alerts',
+        color: TELEGRAM_PRICE_TOPIC_COLOR,
+      });
+    }
+    return specs;
+  }
+
+  public async sendMessage(
+    chatId: string,
+    htmlText: string,
+    options?: { topicId?: number | null; topicKey?: string }
+  ): Promise<{ ok: boolean; fellBackToMain?: boolean; error?: string }> {
+    const tok = this.getBotToken();
+    const trimmedChat = chatId.trim();
+    if (!tok || !trimmedChat) {
+      return { ok: false, error: 'Telegram bot token or chat ID is not configured.' };
+    }
+
+    let topicId = options?.topicId ?? null;
+    let fellBackToMain = false;
+
+    const url = `https://api.telegram.org/bot${encodeURIComponent(tok)}/sendMessage`;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const payload: Record<string, unknown> = {
+        chat_id: trimmedChat,
+        text: htmlText,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+      };
+      if (topicId && Number.isInteger(topicId) && topicId > 0) {
+        payload.message_thread_id = topicId;
+      }
+
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          error: this.redact(err instanceof Error ? err.message : 'Telegram request failed'),
+        };
+      }
+
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        description?: string;
+        parameters?: { retry_after?: number };
+      };
+
+      if (res.status === 429) {
+        const waitSec = Math.min(Number(data.parameters?.retry_after ?? 5) + 1, 30);
+        await sleep(waitSec * 1000);
+        continue;
+      }
+
+      if (!res.ok || data.ok === false) {
+        const desc = data.description || `HTTP ${res.status}`;
+        // Deleted or invalid forum topic -> drop stale topic ID and retry in main chat so alert is never lost
+        if (topicId && desc.toLowerCase().includes('thread')) {
+          console.warn(
+            `[Telegram] Topic ${topicId} unusable in ${trimmedChat} (${desc}) — falling back to main chat`
+          );
+          if (options?.topicKey) {
+            this.db.deleteTelegramTopic(trimmedChat, options.topicKey);
+            this.disabledAutoChats.delete(trimmedChat);
+          }
+          topicId = null;
+          fellBackToMain = true;
+          continue;
+        }
+        return { ok: false, error: desc };
+      }
+
+      return { ok: true, fellBackToMain };
+    }
+
+    return { ok: false, error: 'Telegram sendMessage exhausted retries' };
+  }
+
+  public async sendAlert(params: {
+    chatId: string;
+    autoTopics: boolean;
+    rule: Pick<AlertRuleRecord, 'symbol' | 'timeframe' | 'conditionType' | 'thresholdValue'>;
+    triggerPrice: number;
+    message: string;
+    isTest?: boolean;
+  }): Promise<boolean> {
+    const trimmedChat = (params.chatId || this.getDefaultChatId()).trim();
+    if (!this.isServerConfigured() || !trimmedChat) return false;
+
+    const spec = resolveAlertTopicSpec(params.rule.conditionType, params.rule.timeframe, params.message);
+    let topics = this.getMergedTopics(trimmedChat);
+
+    if (!topics[spec.key] && params.autoTopics && isSupergroupChatId(trimmedChat)) {
+      const ensured = await this.ensureTopics(trimmedChat, [spec], { allowAuto: true });
+      topics = ensured.topics;
+    }
+
+    const threadId = topics[spec.key]?.threadId ?? null;
+    const html = formatTelegramAlertHtml({
+      rule: params.rule,
+      triggerPrice: params.triggerPrice,
+      message: params.message,
+      spec,
+      isTest: params.isTest,
+    });
+
+    const sent = await this.sendMessage(trimmedChat, html, {
+      topicId: threadId,
+      topicKey: spec.key,
+    });
+
+    // If a topic was deleted in Telegram and we fell back to main chat, re-create it for the next alert
+    if (sent.fellBackToMain && params.autoTopics && isSupergroupChatId(trimmedChat)) {
+      void this.ensureTopics(trimmedChat, [spec], { allowAuto: true, forceRetry: true });
+    }
+
+    return sent.ok;
+  }
+
+  /**
+   * Runs on every server boot / deploy / restart:
+   * - Validates bot token & target chat(s)
+   * - Ensures required <TF> Bullish/Bearish + Price Alerts forum topics exist
+   * - Sends "Sentinel Chart Bot Connected" message to Telegram
+   */
+  public async notifyStartup(activeRules: Array<AlertRuleRecord & { userId: string }>): Promise<void> {
+    if (!this.isServerConfigured()) {
+      console.log('[Telegram] TELEGRAM_BOT_TOKEN not set — skipping startup Telegram notification');
+      return;
+    }
+
+    const chatTargets = new Map<string, { autoTopics: boolean; rules: AlertRuleRecord[] }>();
+    const defaultChat = this.getDefaultChatId();
+    if (defaultChat && isValidTelegramChatId(defaultChat)) {
+      chatTargets.set(defaultChat, {
+        autoTopics: this.isEnvAutoTopicsEnabled(),
+        rules: activeRules,
+      });
+    }
+
+    const userChats = this.db.listConfiguredTelegramChats();
+    for (const item of userChats) {
+      if (!item.telegramChatId || !isValidTelegramChatId(item.telegramChatId)) continue;
+      const userRules = activeRules.filter((r) => r.userId === item.userId);
+      const existing = chatTargets.get(item.telegramChatId);
+      if (existing) {
+        existing.autoTopics = existing.autoTopics || item.autoTopics;
+      } else {
+        chatTargets.set(item.telegramChatId, {
+          autoTopics: item.autoTopics && this.isEnvAutoTopicsEnabled(),
+          rules: userRules,
+        });
+      }
+    }
+
+    if (chatTargets.size === 0) {
+      const diag = await this.diagnose('');
+      if (diag.ok) {
+        console.log(
+          `[Telegram] Bot @${diag.botUsername} OK (no TELEGRAM_CHAT_ID or user Chat ID configured yet)`
+        );
+      } else {
+        console.warn(`[Telegram] Bot token check failed: ${diag.error}`);
+      }
+      return;
+    }
+
+    for (const [chatId, target] of chatTargets.entries()) {
+      const diag = await this.diagnose(chatId);
+      if (!diag.ok) {
+        console.warn(`[Telegram] Startup check failed for ${chatId}: ${diag.error}`);
+        continue;
+      }
+
+      console.log(
+        `[Telegram] Bot @${diag.botUsername} connected to ${diag.chatTitle ?? chatId} (${diag.chatType ?? 'chat'}${
+          diag.chatType === 'supergroup' ? (diag.isForum ? ' · Topics ON' : ' · Topics OFF') : ''
+        })`
+      );
+
+      let topics = this.getMergedTopics(chatId);
+      if (target.autoTopics && isSupergroupChatId(chatId) && diag.isForum) {
+        const specs = this.collectTopicSpecsFromRules(target.rules);
+        // Always ensure Price Alerts topic is ready in forum supergroups
+        if (!specs.some((s) => s.key === 'price')) {
+          specs.push({
+            kind: 'price',
+            key: 'price',
+            name: 'Price Alerts',
+            color: TELEGRAM_PRICE_TOPIC_COLOR,
+          });
+        }
+        const ensured = await this.ensureTopics(chatId, specs, { allowAuto: true });
+        topics = ensured.topics;
+      }
+
+      const topicCount = Object.keys(topics).length;
+      const html = [
+        '✅ <u><b>Sentinel Chart Bot Connected</b></u>',
+        '',
+        `Feed: Bybit V5 Linear Perpetuals`,
+        `Active alerts: <b>${target.rules.length}</b>${topicCount > 0 ? ` · <b>${topicCount}</b> topic(s) ready` : ''}`,
+        '',
+        `🕒 ${escapeTelegramHtml(formatDisplayTime())}`,
+      ].join('\n');
+
+      const res = await this.sendMessage(chatId, html);
+      if (!res.ok) {
+        console.warn(`[Telegram] Startup message failed for ${chatId}: ${res.error}`);
+      }
+    }
+  }
+}
