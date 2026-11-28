@@ -429,11 +429,12 @@ export const DEFAULT_ALERTS_WATCHLIST: string[] = [
   'API3USDT',
   '1000FLOKIUSDT',
   'WLDUSDT',
+  'XAUUSDT',
 ];
 
 export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
   {
-    id: 'smc-rule-fvg-htf',
+    id: 'c5c0af6e',
     name: 'FVG taps on HTFs',
     enabled: true,
     timeframes: ['4H', '1D', '1W', 'M'],
@@ -442,11 +443,11 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
-    updatedAt: Date.now() - 3600_000,
+    updatedAt: 1795896314689,
   },
   {
-    id: 'smc-rule-15m-cb-rsi',
-    name: '15m C/B wt Rsi',
+    id: 'f2cqr8vy',
+    name: '15m C/B vt Rsi',
     enabled: true,
     timeframes: ['15m'],
     events: ['internal_choch', 'internal_bos_first', 'rsi_up', 'rsi_down'],
@@ -454,33 +455,313 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
-    updatedAt: Date.now() - 7200_000,
+    updatedAt: 1795896314688,
   },
   {
-    id: 'smc-rule-wd41-cb-rsi',
+    id: '6dc7fef7',
     name: 'WD41 C/B + Rsi',
     enabled: true,
     timeframes: ['1H', '4H', '1D', '1W'],
-    events: ['internal_choch', 'internal_bos', 'rsi_up', 'rsi_down'],
+    events: ['internal_choch', 'internal_bos', 'internal_bos_first', 'rsi_up', 'rsi_down'],
     combine: 'all',
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
-    updatedAt: Date.now() - 10800_000,
+    updatedAt: 1795896314687,
   },
   {
-    id: 'smc-rule-htf-fvg-dtap',
-    name: 'HTF FVG D-Tap (MTF)',
+    id: '6r392a4o',
+    name: '3 Drive 4115',
+    enabled: true,
+    timeframes: ['1H', '4H', '1D'],
+    events: ['three_drive', 'three_drive_rsi'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: 1795896314686,
+  },
+  {
+    id: '1127wuhz',
+    name: 'FIB D4115 C/B',
     enabled: true,
     timeframes: ['15m', '1H', '4H', '1D'],
-    events: ['htf_fvg_dtap'],
-    combine: 'any',
+    events: ['internal_choch', 'internal_bos_first', 'fib_zone'],
+    combine: 'all',
     directions: ['bullish', 'bearish'],
-    trendFilter: 'htf_aligned',
+    trendFilter: 'any',
     symbols: [],
-    updatedAt: Date.now() - 14400_000,
+    updatedAt: 1795896314685,
+  },
+  {
+    id: '4jxbizwm',
+    name: 'OB Tap WD41',
+    enabled: true,
+    timeframes: ['1H', '4H', '1D', '1W'],
+    events: ['internal_ob_tap'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: 1795896314684,
+  },
+  {
+    id: 'fbmibhbd',
+    name: '15m 1st bos only',
+    enabled: true,
+    timeframes: ['15m'],
+    events: ['internal_bos_first'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: 1795896314683,
+  },
+  {
+    id: 'mxauoet1',
+    name: 'WD4115 3drv',
+    enabled: true,
+    timeframes: ['15m', '1H', '4H', '1D', '1W'],
+    events: ['three_drive', 'three_drive_rsi'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: 1795896314682,
+  },
+  {
+    id: 'al_mwp6sdrv',
+    name: 'WD41 C/B',
+    enabled: true,
+    timeframes: ['1H', '4H', '1D', '1W'],
+    events: ['internal_choch', 'internal_bos', 'internal_bos_first'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: 1795896314681,
+  },
+  {
+    id: 'al_mwpz4uyg',
+    name: 'P-DWM swp',
+    enabled: true,
+    timeframes: ['1D', '1W', 'M'],
+    events: ['mtf_pd_sweep', 'mtf_pw_sweep', 'mtf_pm_sweep'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: 1795896314680,
+  },
+  {
+    id: 'al_mwpz6ii5',
+    name: 'HTF fvg D-tap',
+    enabled: true,
+    timeframes: ['4H', '1D', '1W', 'M'],
+    events: ['htf_fvg_dtap'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: 1795896314679,
+  },
+  {
+    id: 'al_mwpz7az0',
+    name: 'MTF core',
+    enabled: true,
+    timeframes: ['4H', '1D', '1W', 'M'],
+    events: ['mtf_event_1'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: 1795896314678,
+  },
+  {
+    id: 'al_mwpz86kd',
+    name: 'MTF OTE',
+    enabled: true,
+    timeframes: ['4H', '1D', '1W', 'M'],
+    events: ['mtf_ote'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: 1795896314677,
+  },
+  {
+    id: 'al_mwtpkael',
+    name: 'HTF gap tap',
+    enabled: true,
+    timeframes: ['4H', '1D', '1W', 'M'],
+    events: ['htf_gap_dtap'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: 1795896314676,
   },
 ];
+
+const LEGACY_DEFAULT_RULE_IDS = new Set([
+  'smc-rule-fvg-htf',
+  'smc-rule-15m-cb-rsi',
+  'smc-rule-wd41-cb-rsi',
+  'smc-rule-htf-fvg-dtap',
+]);
+
+const EVENT_LOOKUP_BY_TEXT: Record<string, string> = (() => {
+  const map: Record<string, string> = {};
+  for (const grp of SMC_EVENT_GROUPS) {
+    for (const ev of grp.events) {
+      map[ev.id.toLowerCase()] = ev.id;
+      map[ev.label.toLowerCase()] = ev.id;
+      map[ev.shortLabel.toLowerCase()] = ev.id;
+    }
+  }
+  return map;
+})();
+
+const VALID_TIMEFRAME_SET = new Set<SmcSentinelTimeframe>(SMC_SENTINEL_TIMEFRAMES);
+
+export function normalizeSmcSentinelRule(raw: unknown): SmcSentinelAlertRule | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === 'string' && r.id.trim() ? r.id.trim() : `smc-rule-${Date.now()}`;
+  const name = typeof r.name === 'string' && r.name.trim() ? r.name.trim() : 'SMC Alert';
+
+  const timeframes = Array.isArray(r.timeframes)
+    ? Array.from(
+        new Set(
+          r.timeframes
+            .map((t) => String(t).trim())
+            .filter((t): t is SmcSentinelTimeframe => VALID_TIMEFRAME_SET.has(t as SmcSentinelTimeframe))
+        )
+      )
+    : [];
+  if (timeframes.length === 0) timeframes.push('1H');
+
+  const events = Array.isArray(r.events)
+    ? Array.from(
+        new Set(
+          r.events
+            .map((e) => {
+              const s = String(e).trim();
+              return EVENT_LOOKUP_BY_TEXT[s.toLowerCase()] ?? s;
+            })
+            .filter(Boolean)
+        )
+      )
+    : [];
+
+  const directions = Array.isArray(r.directions)
+    ? Array.from(
+        new Set(
+          r.directions
+            .map((d) => String(d).trim().toLowerCase())
+            .filter((d): d is SmcDirection => d === 'bullish' || d === 'bearish')
+        )
+      )
+    : [];
+  if (directions.length === 0) directions.push('bullish', 'bearish');
+
+  const combine: SmcCombineMode = r.combine === 'any' ? 'any' : 'all';
+  const trendFilter: SmcTrendFilter =
+    r.trendFilter === 'strong_65' || r.trendFilter === 'htf_aligned' ? r.trendFilter : 'any';
+
+  const symbols = Array.isArray(r.symbols)
+    ? Array.from(
+        new Set(
+          r.symbols
+            .map((s) => String(s).trim().toUpperCase())
+            .filter(Boolean)
+        )
+      )
+    : [];
+
+  const updatedAt =
+    typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? r.updatedAt : Date.now();
+
+  return {
+    id,
+    name,
+    enabled: r.enabled !== false,
+    timeframes,
+    events,
+    combine,
+    directions,
+    trendFilter,
+    symbols,
+    updatedAt,
+  };
+}
+
+export function upgradeDefaultSmcRulesIfNeeded(rules: SmcSentinelAlertRule[]): {
+  rules: SmcSentinelAlertRule[];
+  upgraded: boolean;
+} {
+  if (
+    rules.length === LEGACY_DEFAULT_RULE_IDS.size &&
+    rules.every((r) => LEGACY_DEFAULT_RULE_IDS.has(r.id))
+  ) {
+    return { rules: DEFAULT_SMC_SENTINEL_RULES.map((r) => ({ ...r })), upgraded: true };
+  }
+  return { rules, upgraded: false };
+}
+
+export function upgradeDefaultAlertsWatchlistIfNeeded(watchlist: string[]): {
+  watchlist: string[];
+  upgraded: boolean;
+} {
+  if (watchlist.length === 72 && !watchlist.includes('XAUUSDT') && watchlist.includes('BTCUSDT')) {
+    return { watchlist: [...watchlist, 'XAUUSDT'], upgraded: true };
+  }
+  return { watchlist, upgraded: false };
+}
+
+export function parseSmcSentinelBackupJson(rawText: string): {
+  smcRules: SmcSentinelAlertRule[] | null;
+  alertsWatchlist: string[] | null;
+} {
+  const parsed = JSON.parse(rawText) as Record<string, unknown>;
+  const v2Data =
+    parsed.data && typeof parsed.data === 'object'
+      ? (parsed.data as Record<string, unknown>)
+      : null;
+
+  const rawRules = Array.isArray(parsed.smcRules)
+    ? parsed.smcRules
+    : Array.isArray(v2Data?.smcSavedAlertsV2)
+      ? v2Data.smcSavedAlertsV2
+      : null;
+
+  const smcRules = rawRules
+    ? rawRules
+        .map((r) => normalizeSmcSentinelRule(r))
+        .filter((r): r is SmcSentinelAlertRule => r !== null)
+    : null;
+
+  const rawWatchlist = Array.isArray(parsed.alertsWatchlist)
+    ? parsed.alertsWatchlist
+    : Array.isArray(v2Data?.smcWatchPairs)
+      ? v2Data.smcWatchPairs
+      : null;
+
+  const alertsWatchlist = rawWatchlist
+    ? Array.from(
+        new Set(
+          rawWatchlist
+            .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+            .map((s) => s.trim().toUpperCase())
+        )
+      )
+    : null;
+
+  return {
+    smcRules: smcRules && smcRules.length > 0 ? smcRules : null,
+    alertsWatchlist: alertsWatchlist && alertsWatchlist.length > 0 ? alertsWatchlist : null,
+  };
+}
 
 const RULES_STORAGE_KEY = 'sentinel_smc_event_rules_v1';
 const ALERTS_WATCHLIST_STORAGE_KEY = 'sentinel_smc_alerts_watchlist_v1';
@@ -491,7 +772,14 @@ export function loadSmcSentinelRules(): SmcSentinelAlertRule[] {
     if (!raw) return DEFAULT_SMC_SENTINEL_RULES;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed;
+      const normalized = parsed
+        .map((r) => normalizeSmcSentinelRule(r))
+        .filter((r): r is SmcSentinelAlertRule => r !== null);
+      if (normalized.length > 0) {
+        const { rules, upgraded } = upgradeDefaultSmcRulesIfNeeded(normalized);
+        if (upgraded) saveSmcSentinelRules(rules);
+        return rules;
+      }
     }
   } catch {
     // Ignore storage errors
@@ -516,7 +804,12 @@ export function loadAlertsWatchlist(): string[] {
       const cleaned = parsed
         .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
         .map((s) => s.trim().toUpperCase());
-      return cleaned.length > 0 ? Array.from(new Set(cleaned)) : [...DEFAULT_ALERTS_WATCHLIST];
+      if (cleaned.length > 0) {
+        const deduped = Array.from(new Set(cleaned));
+        const { watchlist, upgraded } = upgradeDefaultAlertsWatchlistIfNeeded(deduped);
+        if (upgraded) saveAlertsWatchlist(watchlist);
+        return watchlist;
+      }
     }
   } catch {
     // Ignore storage errors

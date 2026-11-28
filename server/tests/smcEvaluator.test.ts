@@ -9,6 +9,13 @@ import {
   mapSmcTfToBybitInterval,
 } from '../alerts/smcEvaluator.ts';
 import { AppDatabase } from '../db/database.ts';
+import {
+  ALL_SMC_EVENTS_MAP,
+  DEFAULT_ALERTS_WATCHLIST,
+  DEFAULT_SMC_SENTINEL_RULES,
+  parseSmcSentinelBackupJson,
+  upgradeDefaultSmcRulesIfNeeded,
+} from '../../src/lib/smcSentinelConfig.ts';
 
 function makeCandles(count: number, fn: (i: number) => { o: number; h: number; l: number; c: number }): BybitKline[] {
   const baseSec = 1_700_000_000;
@@ -134,4 +141,57 @@ test('AppDatabase stores and retrieves smc_event_configs and merges smc_event_lo
     db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('DEFAULT_SMC_SENTINEL_RULES includes all 14 backup rules and 73 watchlist pairs with valid event IDs', () => {
+  assert.equal(DEFAULT_SMC_SENTINEL_RULES.length, 14);
+  assert.equal(DEFAULT_ALERTS_WATCHLIST.length, 73);
+  assert.ok(DEFAULT_ALERTS_WATCHLIST.includes('XAUUSDT'));
+
+  for (const rule of DEFAULT_SMC_SENTINEL_RULES) {
+    assert.ok(rule.events.length > 0, `Rule ${rule.name} should have events`);
+    for (const evId of rule.events) {
+      assert.ok(ALL_SMC_EVENTS_MAP[evId], `Unknown event ID ${evId} in ${rule.name}`);
+    }
+  }
+
+  const parsedV2 = parseSmcSentinelBackupJson(
+    JSON.stringify({
+      version: 2,
+      data: {
+        smcSavedAlertsV2: [
+          {
+            id: 'f2cqr8vy',
+            name: '15m C/B vt Rsi',
+            enabled: true,
+            timeframes: ['15m'],
+            events: ['Internal CHoCH', 'Internal 1st BOS', 'RSI Up', 'RSI Down'],
+            directions: ['Bullish', 'Bearish'],
+            combine: 'all',
+            symbols: [],
+            trendFilter: 'any',
+          },
+        ],
+        smcWatchPairs: ['btcusdt', 'XAUUSDT'],
+      },
+    })
+  );
+  assert.equal(parsedV2.smcRules?.length, 1);
+  assert.deepEqual(parsedV2.smcRules?.[0].events, [
+    'internal_choch',
+    'internal_bos_first',
+    'rsi_up',
+    'rsi_down',
+  ]);
+  assert.deepEqual(parsedV2.smcRules?.[0].directions, ['bullish', 'bearish']);
+  assert.deepEqual(parsedV2.alertsWatchlist, ['BTCUSDT', 'XAUUSDT']);
+
+  const upgraded = upgradeDefaultSmcRulesIfNeeded([
+    { ...DEFAULT_SMC_SENTINEL_RULES[0], id: 'smc-rule-fvg-htf' },
+    { ...DEFAULT_SMC_SENTINEL_RULES[1], id: 'smc-rule-15m-cb-rsi' },
+    { ...DEFAULT_SMC_SENTINEL_RULES[2], id: 'smc-rule-wd41-cb-rsi' },
+    { ...DEFAULT_SMC_SENTINEL_RULES[3], id: 'smc-rule-htf-fvg-dtap' },
+  ]);
+  assert.equal(upgraded.upgraded, true);
+  assert.equal(upgraded.rules.length, 14);
 });

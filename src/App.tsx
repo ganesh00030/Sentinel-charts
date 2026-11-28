@@ -78,6 +78,8 @@ import {
   loadSmcSentinelRules,
   saveAlertsWatchlist,
   saveSmcSentinelRules,
+  upgradeDefaultAlertsWatchlistIfNeeded,
+  upgradeDefaultSmcRulesIfNeeded,
   type SmcSentinelAlertRule,
 } from './lib/smcSentinelConfig';
 import {
@@ -2215,13 +2217,29 @@ export default function App() {
         ws?.smcEventConfig &&
         (ws.smcEventConfig.rules.length > 0 || ws.smcEventConfig.watchlist.length > 0)
       ) {
-        if (ws.smcEventConfig.rules.length > 0) {
-          saveSmcSentinelRules(ws.smcEventConfig.rules);
-        }
-        if (ws.smcEventConfig.watchlist.length > 0) {
-          saveAlertsWatchlist(ws.smcEventConfig.watchlist);
-        }
+        const rawRules =
+          ws.smcEventConfig.rules.length > 0
+            ? ws.smcEventConfig.rules
+            : loadSmcSentinelRules();
+        const rawWl =
+          ws.smcEventConfig.watchlist.length > 0
+            ? ws.smcEventConfig.watchlist
+            : loadAlertsWatchlist();
+        const { rules: finalRules, upgraded: rulesUpgraded } =
+          upgradeDefaultSmcRulesIfNeeded(rawRules);
+        const { watchlist: finalWl, upgraded: wlUpgraded } =
+          upgradeDefaultAlertsWatchlistIfNeeded(rawWl);
+
+        saveSmcSentinelRules(finalRules);
+        saveAlertsWatchlist(finalWl);
         setSmcConfigSyncVersion((v) => v + 1);
+
+        if (rulesUpgraded || wlUpgraded) {
+          void saveSmcEventConfig({
+            rules: finalRules,
+            watchlist: finalWl,
+          }).catch(() => {});
+        }
       } else {
         // First cloud sync for this account: upload local SMC Sentinel rules & alerts watchlist so 24/7 worker activates immediately
         void saveSmcEventConfig({

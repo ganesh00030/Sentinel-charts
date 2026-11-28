@@ -41,6 +41,7 @@ import {
   describeSmcRule,
   loadAlertsWatchlist,
   loadSmcSentinelRules,
+  parseSmcSentinelBackupJson,
   saveAlertsWatchlist,
   saveSmcSentinelRules,
   SMC_EVENT_GROUPS,
@@ -460,28 +461,27 @@ export function SmcAlertsPanel({
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const parsed = JSON.parse(String(reader.result ?? '{}'));
+        const { smcRules: importedRules, alertsWatchlist: importedWatchlist } =
+          parseSmcSentinelBackupJson(String(reader.result ?? '{}'));
         let nextWatchlist = alertsWatchlist;
-        if (Array.isArray(parsed.alertsWatchlist) && parsed.alertsWatchlist.length > 0) {
-          const rawStrings: string[] = parsed.alertsWatchlist
-            .filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0)
-            .map((s: string) => s.trim().toUpperCase());
-          const cleaned: string[] = Array.from(new Set(rawStrings));
-          if (cleaned.length > 0) {
-            nextWatchlist = cleaned;
-            setAlertsWatchlist(cleaned);
-            saveAlertsWatchlist(cleaned);
-          }
+        if (importedWatchlist && importedWatchlist.length > 0) {
+          nextWatchlist = importedWatchlist;
+          setAlertsWatchlist(importedWatchlist);
+          saveAlertsWatchlist(importedWatchlist);
         }
-        if (Array.isArray(parsed.smcRules) && parsed.smcRules.length > 0) {
-          setSmcRules(parsed.smcRules);
-          saveSmcSentinelRules(parsed.smcRules);
-          syncSmcToCloud(parsed.smcRules, nextWatchlist);
-          setSmcSavedNotice('Imported SMC Sentinel backup');
+        if (importedRules && importedRules.length > 0) {
+          setSmcRules(importedRules);
+          saveSmcSentinelRules(importedRules);
+          syncSmcToCloud(importedRules, nextWatchlist);
+          setSmcSavedNotice(`Imported ${importedRules.length} SMC rules & ${nextWatchlist.length} pairs`);
           setTimeout(() => setSmcSavedNotice(null), 2600);
-          setSelectedRuleId(parsed.smcRules[0]?.id ?? null);
-        } else {
+          setSelectedRuleId(importedRules[0]?.id ?? null);
+        } else if (importedWatchlist && importedWatchlist.length > 0) {
           syncSmcToCloud(smcRules, nextWatchlist);
+          setSmcSavedNotice(`Imported ${nextWatchlist.length} alert watchlist pairs`);
+          setTimeout(() => setSmcSavedNotice(null), 2600);
+        } else {
+          setSmcSavedNotice('No SMC rules found in backup JSON');
         }
       } catch {
         setSmcSavedNotice('Invalid JSON backup file');

@@ -6,7 +6,7 @@ import type {
   SmcSentinelTimeframe,
 } from '../../shared/types.ts';
 import { computeEMA, computeRSI } from '../../src/chart/indicators.ts';
-import { computeSmcAnalysis } from '../../src/chart/smc.ts';
+import { computeSmcAnalysis, extractPeriodLevels } from '../../src/chart/smc.ts';
 
 export const SMC_TF_TO_BYBIT: Record<SmcSentinelTimeframe, BybitInterval> = {
   '15m': '15',
@@ -139,7 +139,11 @@ interface MatchedBarSignals {
   ema200AboveClose: boolean | null;
 }
 
-function detectBarSignals(klines: BybitKline[], isConfirmedClose: boolean): MatchedBarSignals {
+function detectBarSignals(
+  klines: BybitKline[],
+  isConfirmedClose: boolean,
+  timeframeLabel: SmcSentinelTimeframe
+): MatchedBarSignals {
   const bullish = new Set<string>();
   const bearish = new Set<string>();
   const n = klines.length;
@@ -147,7 +151,12 @@ function detectBarSignals(klines: BybitKline[], isConfirmedClose: boolean): Matc
   const latest = klines[lastIdx];
   const prev = klines[lastIdx - 1];
 
-  const smc = computeSmcAnalysis(klines, [], { mode: 'historical' });
+  const derivedPeriodLevels = extractPeriodLevels({
+    daily: timeframeLabel === '1D' ? klines : undefined,
+    weekly: timeframeLabel === '1W' ? klines : undefined,
+    monthly: timeframeLabel === 'M' ? klines : undefined,
+  });
+  const smc = computeSmcAnalysis(klines, derivedPeriodLevels, { mode: 'historical' });
   const latestSmcEvents = smc.events.filter((ev) => ev.barIndex === lastIdx);
 
   const recordDir = (evId: string, dir: 'bullish' | 'bearish') => {
@@ -335,7 +344,7 @@ export function evaluateSmcEventRulesForBar(params: {
   const { rules, symbol, timeframeLabel, klines, isConfirmedClose } = params;
   if (rules.length === 0 || klines.length < 15) return [];
 
-  const signals = detectBarSignals(klines, isConfirmedClose);
+  const signals = detectBarSignals(klines, isConfirmedClose, timeframeLabel);
   if (signals.bullish.size === 0 && signals.bearish.size === 0) return [];
 
   const latest = klines[klines.length - 1];
