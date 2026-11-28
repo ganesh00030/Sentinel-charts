@@ -5685,7 +5685,7 @@ export function TradingChartPane({
               </button>
             )}
             <span className="text-[11px] font-medium text-[#475569] tracking-wide">
-              Sentinel Charts
+              Sentinel Chart Terminal
             </span>
           </div>
 

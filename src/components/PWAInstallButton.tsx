@@ -74,8 +74,8 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
       <button
         type="button"
         onClick={() => void handleInstallClick()}
-        aria-label="Install Sentinel Charts App"
-        title="Install Sentinel Charts App"
+        aria-label="Install Sentinel Chart Terminal App"
+        title="Install Sentinel Chart Terminal App"
         className={`inline-flex items-center gap-1.5 rounded border border-[#00e0ff]/35 bg-[#00e0ff]/10 text-[#00e0ff] hover:bg-[#00e0ff]/20 transition-colors cursor-pointer whitespace-nowrap ${
           compact ? 'px-2 py-1 text-[11px] font-semibold' : 'px-2.5 py-1.5 text-xs font-semibold'
         }`}
@@ -95,7 +95,7 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
           className="absolute right-0 top-full mt-2 w-64 rounded-lg border border-[#1e293b] bg-[#0c1326] p-3 text-xs text-[#e6eefc] shadow-2xl z-50"
         >
           <div className="flex items-center justify-between mb-1.5">
-            <span className="font-semibold text-[#00e0ff]">Install Sentinel Charts</span>
+            <span className="font-semibold text-[#00e0ff]">Install Sentinel Chart Terminal</span>
             <button
               type="button"
               onClick={() => setShowIosGuide(false)}

@@ -1019,7 +1019,7 @@ export const DEFAULT_CHART_SETTINGS: ChartSettings = {
 export interface WorkspaceBackupPayload {
   version: 1;
   exportedAt: string;
-  brand: 'SENTINEL CHARTS' | 'SENTINEL CHART';
+  brand: 'SENTINEL CHART TERMINAL' | 'SENTINEL CHARTS' | 'SENTINEL CHART';
   layoutType: MultiChartLayoutType;
   panes: ChartPaneConfig[];
   syncConfig: LayoutSyncConfig;

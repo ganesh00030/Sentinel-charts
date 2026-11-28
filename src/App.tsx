@@ -1255,7 +1255,7 @@ export default function App() {
       return {
         ok: false,
         verified: false,
-        error: 'Sign in first so SENTINEL CHARTS can save your Chat ID and send a server ping.',
+        error: 'Sign in first so Sentinel Chart Terminal can save your Chat ID and send a server ping.',
       };
     }
     const result = await verifyTelegramWebhook(telegramChatId, telegramAutoTopics);
@@ -1278,7 +1278,7 @@ export default function App() {
     if (!user) {
       return {
         ok: false,
-        error: 'Sign in first so SENTINEL CHARTS can create and save your Telegram forum topics.',
+        error: 'Sign in first so Sentinel Chart Terminal can create and save your Telegram forum topics.',
       };
     }
     const result = await setupTelegramTopics({
@@ -1815,7 +1815,7 @@ export default function App() {
     return {
       version: 1,
       exportedAt: new Date().toISOString(),
-      brand: 'SENTINEL CHARTS',
+      brand: 'SENTINEL CHART TERMINAL',
       layoutType,
       panes,
       syncConfig,

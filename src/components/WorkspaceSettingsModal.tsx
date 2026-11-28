@@ -51,7 +51,7 @@ export function WorkspaceSettingsModal({
         !Array.isArray(parsed.panes) ||
         !parsed.indicators
       ) {
-        throw new Error('Invalid SENTINEL CHARTS backup JSON file.');
+        throw new Error('Invalid Sentinel Chart Terminal backup JSON file.');
       }
       onRestoreBackup(parsed);
       setStatus(`Restored workspace backup from ${file.name}.`);

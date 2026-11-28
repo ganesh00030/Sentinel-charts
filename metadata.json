@@ -1,5 +1,5 @@
 {
-  "name": "PerpView — Bybit Perpetual Terminal",
+  "name": "Sentinel Chart Terminal",
   "description": "Full-stack TradingView-class crypto futures terminal powered exclusively by Bybit V5 Linear Perpetual market data for Desktop Web and Android.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

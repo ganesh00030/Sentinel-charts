@@ -28,7 +28,7 @@ export function TopBar({
         }}
         className="text-base font-bold tracking-tight text-[#e6edf3] whitespace-nowrap shrink-0"
       >
-        SENTINEL CHARTS
+        SENTINEL CHART TERMINAL
       </a>
 
       <nav aria-label="Primary workspace views" className="hidden md:flex items-center gap-6 text-sm font-medium">

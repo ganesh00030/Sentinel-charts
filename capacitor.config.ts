@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'io.sentinelchart.perpview',
-  appName: 'SENTINEL CHARTS',
+  appName: 'Sentinel Chart Terminal',
   webDir: 'dist',
   backgroundColor: '#07090e',
   android: {

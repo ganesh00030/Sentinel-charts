@@ -60,7 +60,7 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
               id="auth-modal-title"
               className="font-sentinel text-base font-bold tracking-wider uppercase text-[#e6edf3]"
             >
-              {mode === 'register' ? 'Create SENTINEL CHARTS Account' : 'Sign In to SENTINEL CHARTS'}
+              {mode === 'register' ? 'Create Sentinel Chart Terminal Account' : 'Sign In to Sentinel Chart Terminal'}
             </h2>
           </div>
           <button

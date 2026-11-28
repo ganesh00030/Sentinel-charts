@@ -57,8 +57,8 @@ export function SnapshotModal({
 
       if (typeof nav.share === 'function' && (!nav.canShare || nav.canShare({ files: [file] }))) {
         await nav.share({
-          title: `SENTINEL CHARTS · ${symbol} (${INTERVAL_LABELS[interval]})`,
-          text: `${symbol} ${INTERVAL_LABELS[interval]} Bybit Linear Perpetual snapshot from SENTINEL CHARTS`,
+          title: `Sentinel Chart Terminal · ${symbol} (${INTERVAL_LABELS[interval]})`,
+          text: `${symbol} ${INTERVAL_LABELS[interval]} Bybit Linear Perpetual snapshot from Sentinel Chart Terminal`,
           files: [file],
         });
         setStatus('Shared snapshot to selected app.');

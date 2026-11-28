@@ -178,7 +178,7 @@ export function WorkstationTopToolbar({
 
   return (
     <header className="h-11 lg:h-12 border-b border-[#1a2232] bg-[#0d1118] px-2 lg:px-2.5 flex items-center justify-between gap-2 shrink-0 select-none z-30">
-      {/* Left: Top-Left Sentinel Icon = Sign In / Sentinel Charts Account + Seamless Ghost Dropdown Controls */}
+      {/* Left: Top-Left Sentinel Icon = Sign In / Sentinel Chart Terminal Account + Seamless Ghost Dropdown Controls */}
       <div className="flex items-center gap-1 min-w-0 flex-1">
         <div ref={accountMenuRef} className="relative shrink-0">
           <button
@@ -196,13 +196,13 @@ export function WorkstationTopToolbar({
             }}
             aria-label={
               user
-                ? `Sentinel Charts account: ${user.displayName}`
-                : 'Sign in to Sentinel Charts account'
+                ? `Sentinel Chart Terminal account: ${user.displayName}`
+                : 'Sign in to Sentinel Chart Terminal account'
             }
             title={
               user
                 ? `Signed in as ${user.displayName} — Click for account`
-                : 'Sign In / Sentinel Charts Account'
+                : 'Sign In / Sentinel Chart Terminal Account'
             }
             className="relative flex items-center gap-1.5 px-1.5 py-1 rounded-md hover:bg-[#141c2b] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
@@ -216,7 +216,7 @@ export function WorkstationTopToolbar({
               />
             </span>
             <span className="hidden xl:inline font-sentinel-brand text-[13.5px] font-bold tracking-[0.12em] uppercase text-[#f1f5f9]">
-              SENTINEL CHARTS
+              SENTINEL CHART TERMINAL
             </span>
           </button>
 

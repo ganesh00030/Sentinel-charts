@@ -10,7 +10,7 @@ export function SentinelBotLogo({ className = 'w-6 h-6' }: IconProps) {
   return (
     <img
       src="/assets/aistudio/icon-192x192_d791df8e.png"
-      alt="Sentinel Charts"
+      alt="Sentinel Chart Terminal"
       draggable={false}
       className={`${className} rounded-[22%] object-cover select-none`}
     />
