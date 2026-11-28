@@ -1,7 +1,24 @@
-import { Router } from 'express';
-import type { BybitRestClient } from '../bybit/restClient.ts';
+import { Router, type Response } from 'express';
+import { BybitRateLimitError, type BybitRestClient } from '../bybit/restClient.ts';
 import type { BybitWsHub } from '../bybit/wsHub.ts';
 import { isValidInterval, normalizeSymbol } from '../bybit/parser.ts';
+
+function sendMarketError(res: Response, err: unknown, fallbackMessage: string): void {
+  const message = err instanceof Error ? err.message : fallbackMessage;
+  if (
+    err instanceof BybitRateLimitError ||
+    message.includes('(10006)') ||
+    message.includes('HTTP 429')
+  ) {
+    res.setHeader('Retry-After', '3');
+    res.status(429).json({
+      error: 'Bybit API rate limit reached briefly — retrying automatically…',
+      code: 10006,
+    });
+    return;
+  }
+  res.status(502).json({ error: message });
+}
 
 export function createMarketRouter(bybitRest: BybitRestClient, wsHub: BybitWsHub): Router {
   const router = Router();
@@ -27,8 +44,7 @@ export function createMarketRouter(bybitRest: BybitRestClient, wsHub: BybitWsHub
         instruments: list,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to load Bybit instruments';
-      res.status(502).json({ error: message });
+      sendMarketError(res, err, 'Failed to load Bybit instruments');
     }
   });
 
@@ -46,8 +62,7 @@ export function createMarketRouter(bybitRest: BybitRestClient, wsHub: BybitWsHub
       const tickers = await bybitRest.getTickers(symbols);
       res.json({ count: tickers.length, tickers });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to load Bybit tickers';
-      res.status(502).json({ error: message });
+      sendMarketError(res, err, 'Failed to load Bybit tickers');
     }
   });
 
@@ -77,8 +92,7 @@ export function createMarketRouter(bybitRest: BybitRestClient, wsHub: BybitWsHub
       const data = await bybitRest.getKlines({ symbol, interval, limit, start, end });
       res.json(data);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to fetch Bybit klines';
-      res.status(502).json({ error: message });
+      sendMarketError(res, err, 'Failed to fetch Bybit klines');
     }
   });
 
@@ -95,8 +109,7 @@ export function createMarketRouter(bybitRest: BybitRestClient, wsHub: BybitWsHub
       const snapshot = await bybitRest.getOrderbook(symbol, limit);
       res.json(snapshot);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to fetch Bybit orderbook';
-      res.status(502).json({ error: message });
+      sendMarketError(res, err, 'Failed to fetch Bybit orderbook');
     }
   });
 

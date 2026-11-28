@@ -971,7 +971,12 @@ export function TradingChartPane({
         null,
         { enabled: !hideAll && showSessionBoxesRef.current, klines: klinesRef.current },
         {
-          enabled: !hideAll && cfg.events.showSessionBreaks,
+          enabled:
+            !hideAll &&
+            cfg.events.showSessionBreaks &&
+            intervalRef.current !== 'D' &&
+            intervalRef.current !== 'W' &&
+            intervalRef.current !== 'M',
           color: cfg.events.sessionBreaksColor || '#38bdf8',
           klines: klinesRef.current,
         },
@@ -2356,25 +2361,41 @@ export function TradingChartPane({
       lastTime: 0,
     };
 
-    fetchKlines({ symbol, interval, limit: 250 })
-      .then((res) => {
-        if (cancelled) return;
-        setKlineState({ symbol, interval, items: res.klines });
-        writeCachedKlines(symbol, interval, res.klines);
-        nextEndMsRef.current = res.nextEndMs;
-        hasMoreRef.current = res.hasMore;
-        setLoading(false);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        if (!cached || cached.length === 0) {
-          setError(err instanceof Error ? err.message : 'Failed to load Bybit perpetual klines');
-        }
-        setLoading(false);
-      });
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const maxRetries = 4;
+
+    const loadInitialKlines = (attempt: number) => {
+      fetchKlines({ symbol, interval, limit: 250 })
+        .then((res) => {
+          if (cancelled) return;
+          setError(null);
+          setKlineState({ symbol, interval, items: res.klines });
+          writeCachedKlines(symbol, interval, res.klines);
+          nextEndMsRef.current = res.nextEndMs;
+          hasMoreRef.current = res.hasMore;
+          setLoading(false);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          if (attempt < maxRetries) {
+            const delayMs = [2_000, 4_000, 7_000, 12_000][attempt] ?? 5_000;
+            retryTimer = setTimeout(() => {
+              if (!cancelled) loadInitialKlines(attempt + 1);
+            }, delayMs);
+            return;
+          }
+          if (!cached || cached.length === 0) {
+            setError(err instanceof Error ? err.message : 'Failed to load Bybit perpetual klines');
+          }
+          setLoading(false);
+        });
+    };
+
+    loadInitialKlines(0);
 
     return () => {
       cancelled = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
     };
   }, [symbol, interval]);
 
@@ -2452,20 +2473,23 @@ export function TradingChartPane({
     };
   }, [wsClient, symbol, interval]);
 
-  // 4. Fetch real Bybit D/W/M period levels + MTF SMC trend biases when SMC is enabled
+  // 4. Fetch real Bybit D/W/M period levels + MTF SMC trend biases when SMC is enabled (staggered to avoid Bybit 10006 rate-limit bursts)
   useEffect(() => {
     if (!indicators.smc.enabled) return;
     let cancelled = false;
 
-    Promise.all([
-      fetchKlines({ symbol, interval: 'D', limit: 40 }).catch(() => null),
-      fetchKlines({ symbol, interval: 'W', limit: 5 }).catch(() => null),
-      fetchKlines({ symbol, interval: 'M', limit: 5 }).catch(() => null),
-      fetchKlines({ symbol, interval: '15', limit: 60 }).catch(() => null),
-      fetchKlines({ symbol, interval: '60', limit: 60 }).catch(() => null),
-      fetchKlines({ symbol, interval: '240', limit: 60 }).catch(() => null),
-    ]).then(([dRes, wRes, mRes, m15Res, h1Res, h4Res]) => {
+    const loadStaggered = async () => {
+      const dRes = await fetchKlines({ symbol, interval: 'D', limit: 40 }).catch(() => null);
       if (cancelled) return;
+
+      const [wRes, mRes] = indicators.smc.showPeriodLevels
+        ? await Promise.all([
+            fetchKlines({ symbol, interval: 'W', limit: 5 }).catch(() => null),
+            fetchKlines({ symbol, interval: 'M', limit: 5 }).catch(() => null),
+          ])
+        : [null, null];
+      if (cancelled) return;
+
       setPeriodLevels(
         extractPeriodLevels({
           daily: dRes?.klines,
@@ -2474,18 +2498,27 @@ export function TradingChartPane({
         })
       );
 
+      const m15Res = await fetchKlines({ symbol, interval: '15', limit: 60 }).catch(() => null);
+      if (cancelled) return;
+      const h1Res = await fetchKlines({ symbol, interval: '60', limit: 60 }).catch(() => null);
+      if (cancelled) return;
+      const h4Res = await fetchKlines({ symbol, interval: '240', limit: 60 }).catch(() => null);
+      if (cancelled) return;
+
       setMtfBias({
         '15': m15Res ? computeSmcAnalysis(m15Res.klines).bias : 'Neutral',
         '60': h1Res ? computeSmcAnalysis(h1Res.klines).bias : 'Neutral',
         '240': h4Res ? computeSmcAnalysis(h4Res.klines).bias : 'Neutral',
         D: dRes ? computeSmcAnalysis(dRes.klines).bias : 'Neutral',
       });
-    });
+    };
+
+    void loadStaggered();
 
     return () => {
       cancelled = true;
     };
-  }, [symbol, indicators.smc.enabled]);
+  }, [symbol, indicators.smc.enabled, indicators.smc.showPeriodLevels]);
 
   // Stable key for enabled custom scripts so native indicator syncs cleanly when scripts change
   const enabledScriptsKey = useMemo(
@@ -4393,16 +4426,16 @@ export function TradingChartPane({
               : {
                   price: cur.price,
                   y: cur.y,
-                  rightOffset: cur.rightScaleWidth + 26,
+                  rightOffset: cur.rightScaleWidth + 22,
                 }
           );
           void triggerHaptic('light');
         }}
         aria-label="Add price alert, order, or horizontal line at hovered price"
         title="Click for price alert & order menu · Shift+Click to add instant price alert"
-        className="absolute z-30 w-5 h-5 rounded-full bg-[#1e293b] hover:bg-[#2962ff] border border-[#475569] hover:border-[#60a5fa] text-[#f8fafc] flex items-center justify-center shadow-md transition-colors cursor-pointer"
+        className="absolute z-30 w-4 h-4 rounded-full bg-[#1e293b] hover:bg-[#2962ff] border border-[#475569] hover:border-[#60a5fa] text-[#f8fafc] flex items-center justify-center shadow-sm transition-colors cursor-pointer"
       >
-        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+        <Plus className="w-2.5 h-2.5" strokeWidth={2.5} aria-hidden="true" />
       </button>
 
       {/* Mobile Long-Press Crosshair HUD */}

@@ -496,6 +496,16 @@ function renderSessionBreaks(
   color: string
 ): void {
   if (klines.length < 2) return;
+
+  // UTC daily session dividers only apply to intraday timeframes (< 1D / 86400s per bar)
+  const sampleCount = Math.min(klines.length - 1, 10);
+  let minStepSec = Infinity;
+  for (let i = 1; i <= sampleCount; i += 1) {
+    const dt = klines[i].time - klines[i - 1].time;
+    if (dt > 0 && dt < minStepSec) minStepSec = dt;
+  }
+  if (!Number.isFinite(minStepSec) || minStepSec >= 86400) return;
+
   const { width, height, timeToX } = mapper;
   ctx.save();
   ctx.strokeStyle = hexToRgba(color || '#38bdf8', 0.35);

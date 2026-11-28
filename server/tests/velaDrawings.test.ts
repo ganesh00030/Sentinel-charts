@@ -242,7 +242,7 @@ test('computeVelaPlusButtonState tracks across plot & price scale and locks when
   assert.equal(inPlot.visible, true);
   assert.equal(inPlot.locked, false);
   assert.equal(inPlot.price, 68500);
-  assert.equal(inPlot.translateY, 140);
+  assert.equal(inPlot.translateY, 142);
   assert.equal(inPlot.rightPx, 71);
 
   // 2. Tracks over the right price scale as well
@@ -261,7 +261,7 @@ test('computeVelaPlusButtonState tracks across plot & price scale and locks when
   assert.ok(onScale);
   assert.equal(onScale.locked, false);
   assert.equal(onScale.price, 68000);
-  assert.equal(onScale.translateY, 190);
+  assert.equal(onScale.translateY, 192);
 
   // 3. Locks position and price when hovering the (+) button or while the (+) menu is open
   const hoveredBtn = computeVelaPlusButtonState({
@@ -279,7 +279,7 @@ test('computeVelaPlusButtonState tracks across plot & price scale and locks when
   assert.ok(hoveredBtn);
   assert.equal(hoveredBtn.locked, true);
   assert.equal(hoveredBtn.price, 68000);
-  assert.equal(hoveredBtn.translateY, 190);
+  assert.equal(hoveredBtn.translateY, 192);
 
   // 4. Returns null when a drawing tool is armed (isIdle = false)
   const armedTool = computeVelaPlusButtonState({
@@ -295,4 +295,84 @@ test('computeVelaPlusButtonState tracks across plot & price scale and locks when
     yToPrice,
   });
   assert.equal(armedTool, null);
+});
+
+test('installVelaPositionPainter paints Long/Short zones, lines, and badges using Vela layout(proj) and paneRect API', async () => {
+  const { installVelaPositionPainter } = await import('../../src/chart/velaDrawings.ts');
+
+  const ops: string[] = [];
+  const fakeCtx = {
+    globalAlpha: 1,
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    font: '',
+    textBaseline: 'alphabetic',
+    textAlign: 'left',
+    save: () => ops.push('save'),
+    restore: () => ops.push('restore'),
+    fillRect: (_x: number, _y: number, w: number, h: number) => ops.push(`fillRect:${w}x${h}`),
+    beginPath: () => ops.push('beginPath'),
+    moveTo: () => {},
+    lineTo: () => {},
+    quadraticCurveTo: () => {},
+    closePath: () => {},
+    stroke: () => ops.push('stroke'),
+    fill: () => ops.push('fill'),
+    setLineDash: () => {},
+    measureText: (txt: string) => ({ width: txt.length * 7 }),
+    fillText: (txt: string) => ops.push(`text:${txt}`),
+  } as unknown as CanvasRenderingContext2D;
+
+  const painter: { paintPosition: (...args: unknown[]) => void } = {
+    paintPosition: () => {},
+  };
+  const fakeChart = {
+    rendererPort: {
+      userDrawings: {
+        painter,
+        render: () => {},
+      },
+    },
+  };
+
+  installVelaPositionPainter(fakeChart, () => ({
+    priceScale: 2,
+    tickSize: 0.01,
+    livePrice: 1652.9,
+  }));
+
+  // Simulate Vela's real PositionTool + Projection object (no anchor/priceToY/plotRect methods)
+  const fakeDrawing = {
+    id: 'pos-live-1',
+    type: 'position',
+    paneId: 'price',
+    anchors: [
+      { time: 1_700_000_000_000, price: 1682.91 },
+      { time: 1_700_003_600_000, price: 1701.22 },
+      { time: 1_700_003_600_000, price: 1644.46 },
+    ],
+    profitColor: '#2962FF',
+    lossColor: '#787B86',
+    style: { lineColor: '#787B86', lineWidth: 1, lineStyle: 'solid' },
+    showText: true,
+    layout: () => ({ x1: 220, x2: 360, ey: 200, sy: 140, ty: 320 }),
+    prices: () => ({ entry: 1682.91, stop: 1701.22, target: 1644.46 }),
+  };
+
+  const fakeVelaProj = {
+    width: 900,
+    height: 600,
+    xOf: (t: number) => (t === 1_700_000_000_000 ? 220 : 360),
+    yOf: (p: number) => (p === 1682.91 ? 200 : p === 1701.22 ? 140 : 320),
+    paneRect: () => ({ left: 0, top: 0, width: 900, height: 600 }),
+  };
+
+  painter.paintPosition(fakeCtx, fakeDrawing, fakeVelaProj, {});
+
+  assert.ok(ops.includes('fillRect:140x120'), 'Expected profit zone fillRect to be painted');
+  assert.ok(ops.includes('fillRect:140x60'), 'Expected loss zone fillRect to be painted');
+  assert.ok(ops.filter((o) => o === 'stroke').length >= 4, 'Expected TP, SL, diagonal, and entry lines to be stroked');
+  assert.ok(ops.some((o) => o.startsWith('text:38.45')), 'Expected target badge text to be painted');
+  assert.ok(ops.some((o) => o.startsWith('text:18.31')), 'Expected stop badge text to be painted');
 });

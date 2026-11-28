@@ -710,26 +710,6 @@ export function resolveSelectedPositionAxisLevels(
   return null;
 }
 
-function hexToRgbaSafe(hex: string, alpha: number): string {
-  const clean = hex.trim().replace(/^#/, '');
-  if (clean.length === 3) {
-    const r = Number.parseInt(clean[0] + clean[0], 16);
-    const g = Number.parseInt(clean[1] + clean[1], 16);
-    const b = Number.parseInt(clean[2] + clean[2], 16);
-    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
-      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-    }
-  } else if (clean.length >= 6) {
-    const r = Number.parseInt(clean.slice(0, 2), 16);
-    const g = Number.parseInt(clean.slice(2, 4), 16);
-    const b = Number.parseInt(clean.slice(4, 6), 16);
-    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
-      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-    }
-  }
-  return `rgba(41, 98, 255, ${alpha})`;
-}
-
 function drawRoundRectPath(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -758,6 +738,18 @@ export interface VelaPositionPaintContext {
   livePrice: number | null;
 }
 
+interface VelaProjectionLike {
+  width?: number;
+  height?: number;
+  xOf?: (time: number) => number;
+  yOf?: (price: number, paneId?: string) => number | null;
+  paneRect?: (paneId?: string) => { left?: number; x?: number; top?: number; y?: number; width: number; height: number } | null;
+  // Legacy / mock fallbacks
+  anchor?: (a: { time: number; price: number }) => [number, number] | null;
+  priceToY?: (p: number) => number;
+  plotRect?: () => { left: number; top: number; width: number; height: number };
+}
+
 interface VelaNativeRendererLike {
   plot?: HTMLElement | null;
   crosshairLayer?: {
@@ -777,12 +769,8 @@ interface VelaNativeRendererLike {
       paintPosition?: (
         ctx: CanvasRenderingContext2D,
         d: Record<string, unknown>,
-        proj: {
-          anchor: (a: { time: number; price: number }) => [number, number] | null;
-          priceToY: (p: number) => number;
-          plotRect: () => { left: number; top: number; width: number; height: number };
-        },
-        theme: Record<string, unknown>
+        proj: VelaProjectionLike,
+        theme?: Record<string, unknown>
       ) => void;
     };
     render?: () => void;
@@ -1062,75 +1050,184 @@ export function installVelaPositionPainter(
   const painter = userDrawings.painter;
   if (!painter || typeof painter.paintPosition !== 'function') return;
 
-  painter.paintPosition = (ctx, d, proj) => {
-    const anchors = d.anchors as Array<{ time: number; price: number }> | undefined;
-    if (!Array.isArray(anchors) || anchors.length < 3) return;
+  painter.paintPosition = (ctx, d, proj, _theme) => {
+    const paneId = typeof d.paneId === 'string' ? d.paneId : 'price';
+    const layoutFn = d.layout as
+      | ((p: VelaProjectionLike) => { x1: number; x2: number; ey: number; sy: number; ty: number } | null)
+      | undefined;
 
-    const a0 = proj.anchor(anchors[0]);
-    const a1 = proj.anchor(anchors[1]);
-    const a2 = proj.anchor(anchors[2]);
-    if (!a0 || !a1 || !a2) return;
+    let x1: number;
+    let x2: number;
+    let ey: number;
+    let sy: number;
+    let ty: number;
 
-    const pricesFn = d.prices as (() => { entry: number; stop: number; target: number }) | undefined;
+    const layout = typeof layoutFn === 'function' ? layoutFn.call(d, proj) : null;
+    if (
+      layout &&
+      Number.isFinite(layout.x1) &&
+      Number.isFinite(layout.x2) &&
+      Number.isFinite(layout.ey) &&
+      Number.isFinite(layout.sy) &&
+      Number.isFinite(layout.ty)
+    ) {
+      x1 = layout.x1;
+      x2 = layout.x2;
+      ey = layout.ey;
+      sy = layout.sy;
+      ty = layout.ty;
+    } else {
+      // Fallback projection using proj.xOf/proj.yOf or legacy proj.anchor/proj.priceToY
+      const resolvedFn = d.resolved as (() => Array<{ time: number; price: number }> | null) | undefined;
+      const rawAnchors =
+        typeof resolvedFn === 'function'
+          ? resolvedFn.call(d)
+          : (d.anchors as Array<{ time: number; price: number }> | undefined);
+      if (!Array.isArray(rawAnchors) || rawAnchors.length < 3) return;
+
+      const projectPt = (a: { time: number; price: number }): [number, number] | null => {
+        if (typeof proj.xOf === 'function' && typeof proj.yOf === 'function') {
+          const px = proj.xOf(a.time);
+          const py = proj.yOf(a.price, paneId);
+          if (Number.isFinite(px) && py !== null && Number.isFinite(py)) return [px, py];
+          return null;
+        }
+        if (typeof proj.anchor === 'function') {
+          return proj.anchor(a);
+        }
+        return null;
+      };
+
+      const p0 = projectPt(rawAnchors[0]);
+      const p1 = projectPt(rawAnchors[1]);
+      const p2 = projectPt(rawAnchors[2]);
+      if (!p0 || !p1 || !p2) return;
+      x1 = Math.min(p0[0], p1[0], p2[0]);
+      x2 = Math.max(p0[0], p1[0], p2[0]);
+      ey = p0[1];
+      sy = p1[1];
+      ty = p2[1];
+    }
+
+    const pricesFn = d.prices as (() => { entry: number; stop: number; target: number } | null) | undefined;
+    const rawAnchors = d.anchors as Array<{ time: number; price: number }> | undefined;
     const p =
       typeof pricesFn === 'function'
         ? pricesFn.call(d)
-        : {
-            entry: anchors[0].price,
-            stop: anchors[1].price,
-            target: anchors[2].price,
-          };
+        : Array.isArray(rawAnchors) && rawAnchors.length >= 3
+          ? {
+              entry: rawAnchors[0].price,
+              stop: rawAnchors[1].price,
+              target: rawAnchors[2].price,
+            }
+          : null;
+    if (!p || !Number.isFinite(p.entry) || !Number.isFinite(p.stop) || !Number.isFinite(p.target)) {
+      return;
+    }
 
-    const ey = proj.priceToY(p.entry);
-    const sy = proj.priceToY(p.stop);
-    const ty = proj.priceToY(p.target);
-    if (!Number.isFinite(ey) || !Number.isFinite(sy) || !Number.isFinite(ty)) return;
+    const paneRectRaw: {
+      left?: number;
+      x?: number;
+      top?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+    } | null =
+      typeof proj.paneRect === 'function'
+        ? proj.paneRect(paneId)
+        : typeof proj.plotRect === 'function'
+          ? proj.plotRect()
+          : null;
+    const rect = {
+      left: Number.isFinite(paneRectRaw?.left)
+        ? Number(paneRectRaw?.left)
+        : Number.isFinite(paneRectRaw?.x)
+          ? Number(paneRectRaw?.x)
+          : 0,
+      top: Number.isFinite(paneRectRaw?.top)
+        ? Number(paneRectRaw?.top)
+        : Number.isFinite(paneRectRaw?.y)
+          ? Number(paneRectRaw?.y)
+          : 0,
+      width:
+        typeof paneRectRaw?.width === 'number' && Number.isFinite(paneRectRaw.width)
+          ? paneRectRaw.width
+          : typeof proj.width === 'number' && Number.isFinite(proj.width)
+            ? proj.width
+            : Math.max(x2 + 80, 600),
+      height:
+        typeof paneRectRaw?.height === 'number' && Number.isFinite(paneRectRaw.height)
+          ? paneRectRaw.height
+          : typeof proj.height === 'number' && Number.isFinite(proj.height)
+            ? proj.height
+            : Math.max(ey, sy, ty) + 80,
+    };
 
-    const rect = proj.plotRect();
-    let x1 = Math.min(a0[0], a1[0], a2[0]);
-    let x2 = Math.max(a0[0], a1[0], a2[0]);
     if (d.extendLeft === true) x1 = rect.left;
     if (d.extendRight === true) x2 = rect.left + rect.width;
     if (x2 - x1 < 4) x2 = x1 + 60;
     const boxW = Math.max(24, x2 - x1);
 
+    const styleObj = (d.style && typeof d.style === 'object' ? d.style : {}) as {
+      lineColor?: string;
+      lineWidth?: number;
+      lineStyle?: string;
+    };
     const profitColor =
       typeof d.profitColor === 'string' && d.profitColor.trim() ? d.profitColor.trim() : '#2962FF';
     const lossColor =
       typeof d.lossColor === 'string' && d.lossColor.trim() ? d.lossColor.trim() : '#787B86';
+    const entryLineColor =
+      typeof styleObj.lineColor === 'string' && styleObj.lineColor.trim()
+        ? styleObj.lineColor.trim()
+        : '#787B86';
     const fillOpacity =
       typeof d.fillOpacity === 'number' && Number.isFinite(d.fillOpacity) ? d.fillOpacity : 0.16;
     const strokeW =
-      typeof d.strokeWidth === 'number' && Number.isFinite(d.strokeWidth) ? d.strokeWidth : 1;
+      typeof styleObj.lineWidth === 'number' && Number.isFinite(styleObj.lineWidth)
+        ? Math.max(1, styleObj.lineWidth)
+        : typeof d.strokeWidth === 'number' && Number.isFinite(d.strokeWidth)
+          ? Math.max(1, d.strokeWidth)
+          : 1;
 
     ctx.save();
+    const baseAlpha = typeof ctx.globalAlpha === 'number' ? ctx.globalAlpha : 1;
 
     // Profit zone (entry -> target)
     const pTop = Math.min(ey, ty);
     const pH = Math.max(1, Math.abs(ty - ey));
-    ctx.fillStyle = hexToRgbaSafe(profitColor, fillOpacity);
+    ctx.save();
+    ctx.globalAlpha = baseAlpha * fillOpacity;
+    ctx.fillStyle = profitColor;
     ctx.fillRect(x1, pTop, boxW, pH);
+    ctx.restore();
 
     // Loss zone (entry -> stop)
     const lTop = Math.min(ey, sy);
     const lH = Math.max(1, Math.abs(sy - ey));
-    ctx.fillStyle = hexToRgbaSafe(lossColor, Math.min(0.45, fillOpacity + 0.02));
+    ctx.save();
+    ctx.globalAlpha = baseAlpha * Math.min(0.45, fillOpacity + 0.02);
+    ctx.fillStyle = lossColor;
     ctx.fillRect(x1, lTop, boxW, lH);
+    ctx.restore();
 
     // Top & bottom level lines (TP & SL outer bounds)
     ctx.lineWidth = strokeW;
     ctx.setLineDash([]);
-    ctx.strokeStyle = hexToRgbaSafe(profitColor, 0.55);
+    ctx.save();
+    ctx.globalAlpha = baseAlpha * 0.65;
+    ctx.strokeStyle = profitColor;
     ctx.beginPath();
     ctx.moveTo(x1, ty);
     ctx.lineTo(x1 + boxW, ty);
     ctx.stroke();
 
-    ctx.strokeStyle = hexToRgbaSafe(lossColor, 0.55);
+    ctx.strokeStyle = lossColor;
     ctx.beginPath();
     ctx.moveTo(x1, sy);
     ctx.lineTo(x1 + boxW, sy);
     ctx.stroke();
+    ctx.restore();
 
     // Subtle diagonal dashed projection line from (x1, ey) to (x2, ty)
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
@@ -1143,7 +1240,7 @@ export function installVelaPositionPainter(
 
     // Crisp horizontal Entry line
     ctx.setLineDash([]);
-    ctx.strokeStyle = '#787B86';
+    ctx.strokeStyle = entryLineColor;
     ctx.lineWidth = Math.max(1.2, strokeW);
     ctx.beginPath();
     ctx.moveTo(x1, ey);
@@ -1163,10 +1260,15 @@ export function installVelaPositionPainter(
         riskPercent: typeof d.riskPercent === 'number' ? d.riskPercent : 1,
       });
 
+      const textObj = (d.text && typeof d.text === 'object' ? d.text : null) as {
+        size?: string;
+      } | null;
+      const namedSize =
+        textObj?.size === 'small' ? 10 : textObj?.size === 'large' ? 13 : 11;
       const fontSize =
         typeof d.fontSize === 'number' && Number.isFinite(d.fontSize)
           ? Math.max(10, Math.min(14, d.fontSize))
-          : 11;
+          : namedSize;
       const fontFamily = "'JetBrains Mono', monospace";
       ctx.font = `700 ${fontSize}px ${fontFamily}`;
       ctx.textBaseline = 'middle';
@@ -1367,16 +1469,17 @@ export function computeVelaPlusButtonState(
   }
 
   const rightPx = Math.round(rightScaleWidth + 3);
+  const halfBtnPx = 8; // compact 16x16 desktop (+) button
 
   // If the pointer is directly hovering the (+) button or the (+) menu is open, lock its Y and price
   if ((isButtonHovered || isMenuOpen) && previous !== null && Number.isFinite(previous.price)) {
-    const lockedY = Math.max(12, Math.min(plotHeight - 12, previous.y));
+    const lockedY = Math.max(10, Math.min(plotHeight - 10, previous.y));
     return {
       visible: true,
       locked: true,
       price: previous.price,
       y: lockedY,
-      translateY: Math.round(lockedY - 10),
+      translateY: Math.round(lockedY - halfBtnPx),
       rightPx,
       rightScaleWidth,
     };
@@ -1388,28 +1491,28 @@ export function computeVelaPlusButtonState(
     !Number.isFinite(y) ||
     x < 0 ||
     x > plotWidth + rightScaleWidth ||
-    y < 12 ||
-    y > plotHeight - 12
+    y < 10 ||
+    y > plotHeight - 10
   ) {
     return null;
   }
 
-  // Micro hit-box lock ONLY when the pointer is physically inside the 20x20 (+) button circle
-  // (button sits at [plotWidth - 23, plotWidth - 3] horizontally and [previous.y - 10, previous.y + 10] vertically)
+  // Micro hit-box lock ONLY when the pointer is physically inside the 16x16 (+) button circle
+  // (button sits at [plotWidth - 19, plotWidth - 3] horizontally and [previous.y - 8, previous.y + 8] vertically)
   if (
     previous !== null &&
     Number.isFinite(previous.price) &&
-    x >= plotWidth - 24 &&
+    x >= plotWidth - 20 &&
     x <= plotWidth - 2 &&
-    Math.abs(y - previous.y) <= 10
+    Math.abs(y - previous.y) <= halfBtnPx
   ) {
-    const lockedY = Math.max(12, Math.min(plotHeight - 12, previous.y));
+    const lockedY = Math.max(10, Math.min(plotHeight - 10, previous.y));
     return {
       visible: true,
       locked: true,
       price: previous.price,
       y: lockedY,
-      translateY: Math.round(lockedY - 10),
+      translateY: Math.round(lockedY - halfBtnPx),
       rightPx,
       rightScaleWidth,
     };
@@ -1425,7 +1528,7 @@ export function computeVelaPlusButtonState(
     locked: false,
     price,
     y,
-    translateY: Math.round(y - 10),
+    translateY: Math.round(y - halfBtnPx),
     rightPx,
     rightScaleWidth,
   };
