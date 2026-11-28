@@ -153,3 +153,69 @@ test('AppDatabase persists telegram_topics and telegramAutoTopics cleanly', () =
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('notifyStartup sends connected message on deploy without creating duplicate forum topics', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-startup-'));
+  const dbPath = path.join(tmpDir, 'test.sqlite');
+  const db = new AppDatabase(dbPath);
+
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevChat = process.env.TELEGRAM_CHAT_ID;
+  const prevAuto = process.env.TELEGRAM_AUTO_TOPICS;
+  const prevFetch = globalThis.fetch;
+
+  const calledUrls: string[] = [];
+  let sentText = '';
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_VALUE';
+    process.env.TELEGRAM_CHAT_ID = '-1001234567890';
+    process.env.TELEGRAM_AUTO_TOPICS = 'true';
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      calledUrls.push(url);
+      if (url.endsWith('/getMe')) {
+        return new Response(JSON.stringify({ ok: true, result: { username: 'sentinel_test_bot' } }), {
+          status: 200,
+        });
+      }
+      if (url.includes('/getChat')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: { id: -1001234567890, type: 'supergroup', title: 'Sentinel Group', is_forum: true },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/sendMessage')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { text?: string };
+        sentText = body.text ?? '';
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+      }
+      throw new Error(`Unexpected Telegram API call during deploy startup: ${url}`);
+    }) as typeof fetch;
+
+    const { TelegramService } = await import('../alerts/telegramService.ts');
+    const tg = new TelegramService(db);
+    await tg.notifyStartup([]);
+
+    assert.equal(
+      calledUrls.some((u) => u.includes('createForumTopic')),
+      false,
+      'notifyStartup must never call createForumTopic on deploy'
+    );
+    assert.ok(sentText.includes('Sentinel Chart Bot Connected'));
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    if (prevChat === undefined) delete process.env.TELEGRAM_CHAT_ID;
+    else process.env.TELEGRAM_CHAT_ID = prevChat;
+    if (prevAuto === undefined) delete process.env.TELEGRAM_AUTO_TOPICS;
+    else process.env.TELEGRAM_AUTO_TOPICS = prevAuto;
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

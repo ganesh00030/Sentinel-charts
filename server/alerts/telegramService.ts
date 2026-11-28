@@ -805,7 +805,7 @@ export class TelegramService {
   /**
    * Runs on every server boot / deploy / restart:
    * - Validates bot token & target chat(s)
-   * - Ensures required <TF> Bullish/Bearish + Price Alerts forum topics exist
+   * - Reads already-synced topics from DB / TELEGRAM_TOPICS without creating duplicates
    * - Sends "Sentinel Chart Bot Connected" message to Telegram
    */
   public async notifyStartup(activeRules: Array<AlertRuleRecord & { userId: string }>): Promise<void> {
@@ -863,22 +863,11 @@ export class TelegramService {
         })`
       );
 
-      let topics = this.getMergedTopics(chatId);
-      if (target.autoTopics && isSupergroupChatId(chatId) && diag.isForum) {
-        const specs = this.collectTopicSpecsFromRules(target.rules);
-        // Always ensure Price Alerts topic is ready in forum supergroups
-        if (!specs.some((s) => s.key === 'price')) {
-          specs.push({
-            kind: 'price',
-            key: 'price',
-            name: 'Price Alerts',
-            color: TELEGRAM_PRICE_TOPIC_COLOR,
-          });
-        }
-        const ensured = await this.ensureTopics(chatId, specs, { allowAuto: true });
-        topics = ensured.topics;
-      }
-
+      // Never auto-create forum topics on deploy/restart (Telegram has no listForumTopics API,
+      // so creating on startup duplicates topics whenever ephemeral disk resets).
+      // Existing topics from SQLite/Gist or TELEGRAM_TOPICS are reused, and missing topics
+      // are only created on explicit Setup Topics or when an alert is actually triggered.
+      const topics = this.getMergedTopics(chatId);
       const topicCount = Object.keys(topics).length;
       const html = [
         '✅ <u><b>Sentinel Chart Bot Connected</b></u>',

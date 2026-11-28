@@ -507,19 +507,7 @@ export function createUserRouter(
     }
 
     let topics = tg.getMergedTopics(chatId);
-    let topicWarning = '';
-    if (telegramAutoTopics && isSupergroupChatId(chatId) && diag.isForum) {
-      const userRules = db.listAlerts(req.user!.id).filter((a) => a.active);
-      const specs = tg.collectTopicSpecsFromRules(userRules);
-      if (!specs.some((s) => s.key === 'price')) {
-        specs.push(...tg.buildSetupTopicSpecs([], true).filter((s) => s.key === 'price'));
-      }
-      const ensured = await tg.ensureTopics(chatId, specs, { allowAuto: true, forceRetry: true });
-      topics = ensured.topics;
-      if (ensured.error) {
-        topicWarning = ensured.hint ? ` (${ensured.hint})` : ` (${ensured.error})`;
-      }
-    }
+    const topicWarning = '';
 
     const topicCount = Object.keys(topics).length;
     const html = [
