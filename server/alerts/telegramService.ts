@@ -145,6 +145,15 @@ export function cleanTelegramToken(raw: string | undefined | null): string {
   return t;
 }
 
+const VALID_BOT_TOKEN_RE = /^[0-9]{5,20}:[A-Za-z0-9_-]{10,120}$/;
+
+function buildTelegramApiBase(rawToken: string | undefined | null): string | null {
+  const tok = cleanTelegramToken(rawToken);
+  if (!VALID_BOT_TOKEN_RE.test(tok)) return null;
+  // Telegram's HTTP router requires a literal ':' between bot ID and secret (never %3A).
+  return `https://api.telegram.org/bot${tok}`;
+}
+
 export function normalizeTelegramTf(tf: string | undefined | null): string {
   const trimmed = String(tf ?? '').trim();
   if (trimmed === 'M' || trimmed === '1M') return 'M';
@@ -402,7 +411,13 @@ export class TelegramService {
       return { ok: false, error: 'TELEGRAM_BOT_TOKEN is not configured on the server.' };
     }
 
-    const base = `https://api.telegram.org/bot${encodeURIComponent(tok)}`;
+    const base = buildTelegramApiBase(tok);
+    if (!base) {
+      return {
+        ok: false,
+        error: 'TELEGRAM_BOT_TOKEN has an invalid format (expected <digits>:<secret> from @BotFather).',
+      };
+    }
     let botUsername: string | undefined;
     try {
       const meRes = await fetch(`${base}/getMe`, { method: 'GET' });
@@ -470,10 +485,10 @@ export class TelegramService {
     name: string,
     iconColor: number
   ): Promise<{ threadId: number | null; error?: string }> {
-    const tok = this.getBotToken();
-    if (!tok) return { threadId: null, error: 'TELEGRAM_BOT_TOKEN not configured' };
+    const base = buildTelegramApiBase(this.getBotToken());
+    if (!base) return { threadId: null, error: 'TELEGRAM_BOT_TOKEN not configured or invalid format' };
 
-    const url = `https://api.telegram.org/bot${encodeURIComponent(tok)}/createForumTopic`;
+    const url = `${base}/createForumTopic`;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       let res: Response;
       try {
@@ -690,16 +705,16 @@ export class TelegramService {
     htmlText: string,
     options?: { topicId?: number | null; topicKey?: string }
   ): Promise<{ ok: boolean; fellBackToMain?: boolean; error?: string }> {
-    const tok = this.getBotToken();
+    const base = buildTelegramApiBase(this.getBotToken());
     const trimmedChat = chatId.trim();
-    if (!tok || !trimmedChat) {
+    if (!base || !trimmedChat) {
       return { ok: false, error: 'Telegram bot token or chat ID is not configured.' };
     }
 
     let topicId = options?.topicId ?? null;
     let fellBackToMain = false;
 
-    const url = `https://api.telegram.org/bot${encodeURIComponent(tok)}/sendMessage`;
+    const url = `${base}/sendMessage`;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const payload: Record<string, unknown> = {
         chat_id: trimmedChat,
@@ -853,7 +868,7 @@ export class TelegramService {
     for (const [chatId, target] of chatTargets.entries()) {
       const diag = await this.diagnose(chatId);
       if (!diag.ok) {
-        console.warn(`[Telegram] Startup check failed for ${chatId}: ${diag.error}`);
+        console.log(`[Telegram] Startup check skipped for ${chatId}: ${diag.error}`);
         continue;
       }
 

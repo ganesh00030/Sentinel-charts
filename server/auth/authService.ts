@@ -9,10 +9,27 @@ const JWT_EXPIRY = '7d';
 
 // Runtime-generated fallback ensures zero hardcoded signing keys if JWT_SECRET is not set.
 const FALLBACK_EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
+let warnedShortJwtSecret = false;
 
 function getJwtSecret(): string {
-  const configured = process.env.JWT_SECRET?.trim();
-  return configured && configured.length >= 16 ? configured : FALLBACK_EPHEMERAL_SECRET;
+  let configured = process.env.JWT_SECRET?.trim() ?? '';
+  if (
+    (configured.startsWith('"') && configured.endsWith('"')) ||
+    (configured.startsWith("'") && configured.endsWith("'"))
+  ) {
+    configured = configured.slice(1, -1).trim();
+  }
+  if (!configured) {
+    return FALLBACK_EPHEMERAL_SECRET;
+  }
+  if (configured.length < 16) {
+    if (!warnedShortJwtSecret) {
+      warnedShortJwtSecret = true;
+      console.warn('[Auth] JWT_SECRET is shorter than 16 chars; deriving a 256-bit key. Recommend setting a 32+ char JWT_SECRET.');
+    }
+    return crypto.createHash('sha256').update(configured).digest('hex');
+  }
+  return configured;
 }
 
 export function hashPassword(password: string): string {

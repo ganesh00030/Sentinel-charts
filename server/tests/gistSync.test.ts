@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import express from 'express';
+import http from 'node:http';
 import { AppDatabase } from '../db/database.ts';
-import { GistSyncService, isValidGistId } from '../db/gistSync.ts';
+import { extractGistId, GistSyncService, isValidGistId } from '../db/gistSync.ts';
+import { createAuthRouter } from '../routes/authRoutes.ts';
 
 function makeTempDb(): { db: AppDatabase; cleanup: () => void } {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-gist-test-'));
@@ -19,16 +22,20 @@ function makeTempDb(): { db: AppDatabase; cleanup: () => void } {
   };
 }
 
-test('isValidGistId enforces strict hex Gist IDs and rejects path traversal / URLs', () => {
+test('extractGistId / isValidGistId accepts hex IDs, quoted IDs, and gist.github.com URLs while blocking untrusted hosts/paths', () => {
   assert.equal(isValidGistId('a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6'), true);
-  assert.equal(isValidGistId('deadbeef1234'), true);
+  assert.equal(isValidGistId('"deadbeef1234"'), true);
+  assert.equal(
+    extractGistId('https://gist.github.com/myuser/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6'),
+    'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6'
+  );
   assert.equal(isValidGistId('../evil/path'), false);
-  assert.equal(isValidGistId('https://evil.example/gist'), false);
+  assert.equal(isValidGistId('https://evil.example/user/a1b2c3d4e5f6a7b8c9d0'), false);
   assert.equal(isValidGistId('short'), false);
   assert.equal(isValidGistId(''), false);
 });
 
-test('AppDatabase exportSnapshot/importSnapshot preserves accounts and user workspace across fresh restarts', () => {
+test('AppDatabase exportSnapshot/importSnapshot preserves accounts and reconciles duplicate email UUIDs cleanly', () => {
   const first = makeTempDb();
   const second = makeTempDb();
 
@@ -52,11 +59,10 @@ test('AppDatabase exportSnapshot/importSnapshot preserves accounts and user work
       telegramAutoTopics: true,
     });
 
-    const snapshot = first.db.exportSnapshot();
-    assert.equal(snapshot.users.length, 1);
-    assert.equal(snapshot.users[0].email, 'trader@example.com');
-    assert.equal(snapshot.users[0].password_hash, '$2a$10$mockhashedpasswordvalue');
+    // Pre-seed a conflicting local user with the same email under a different UUID on second DB
+    second.db.createUser('trader@example.com', 'Stale Local', '$2a$10$stalehash');
 
+    const snapshot = first.db.exportSnapshot();
     const imported = second.db.importSnapshot(snapshot);
     assert.equal(imported.usersImported, 1);
 
@@ -103,6 +109,7 @@ test('GistSyncService hydrates from remote Gist and refuses to push if startup f
     const failedHydrate = await failingService.hydrateFromGist();
     assert.equal(failedHydrate.ok, false);
     assert.equal(failingService.getStatus().canPush, false);
+    assert.ok(failingService.getStatus().lastError?.includes('503'));
     await failingService.flushNow();
     assert.equal(patchCalled, false);
 
@@ -139,5 +146,87 @@ test('GistSyncService hydrates from remote Gist and refuses to push if startup f
   } finally {
     src.cleanup();
     target.cleanup();
+  }
+});
+
+test('Register on mobile instance immediately persists to Gist and PC instance logs in via on-demand Gist hydration', async () => {
+  const mobileDb = makeTempDb();
+  const pcDb = makeTempDb();
+
+  // Simulated shared GitHub Gist storage
+  let remoteContent = '{}';
+  const sharedFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    if (init?.method === 'PATCH') {
+      const body = JSON.parse(String(init.body ?? '{}')) as {
+        files?: Record<string, { content?: string }>;
+      };
+      remoteContent = body.files?.['sentinel-charts-state.json']?.content ?? remoteContent;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({
+        files: {
+          'sentinel-charts-state.json': { content: remoteContent },
+        },
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  const mobileGist = new GistSyncService(mobileDb.db, {
+    token: 'ghp_shared_token',
+    gistId: 'a1b2c3d4e5f6a7b8c9d0',
+    fetchImpl: sharedFetch,
+  });
+  const pcGist = new GistSyncService(pcDb.db, {
+    token: 'ghp_shared_token',
+    gistId: 'a1b2c3d4e5f6a7b8c9d0',
+    fetchImpl: sharedFetch,
+  });
+
+  await mobileGist.hydrateFromGist();
+  await pcGist.hydrateFromGist();
+
+  const app = express();
+  app.use(express.json());
+  app.use('/mobile/auth', createAuthRouter(mobileDb.db, mobileGist));
+  app.use('/pc/auth', createAuthRouter(pcDb.db, pcGist));
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // 1. User registers on Mobile
+    const regRes = await fetch(`${baseUrl}/mobile/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'MobileUser@Example.com',
+        password: 'StrongPassword123!',
+        displayName: 'Ganesh',
+      }),
+    });
+    assert.equal(regRes.status, 201);
+
+    // 2. PC instance (whose SQLite has 0 users locally) logs in with the exact same credentials
+    assert.equal(pcDb.db.countUsers(), 0);
+    const loginRes = await fetch(`${baseUrl}/pc/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'mobileuser@example.com',
+        password: 'StrongPassword123!',
+      }),
+    });
+    assert.equal(loginRes.status, 200);
+    const loginJson = (await loginRes.json()) as { token?: string; user?: { email: string } };
+    assert.ok(loginJson.token);
+    assert.equal(loginJson.user?.email, 'mobileuser@example.com');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    mobileDb.cleanup();
+    pcDb.cleanup();
   }
 });

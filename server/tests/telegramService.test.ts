@@ -202,6 +202,16 @@ test('notifyStartup sends connected message on deploy without creating duplicate
     await tg.notifyStartup([]);
 
     assert.equal(
+      calledUrls.some((u) => u.includes('%3A')),
+      false,
+      'Telegram API URL must never percent-encode the colon in bot tokens'
+    );
+    assert.equal(
+      calledUrls.some((u) => u.includes('/bot123456:TEST_TOKEN_VALUE/')),
+      true,
+      'Telegram API URL must contain literal colon in /bot<id>:<secret>/'
+    );
+    assert.equal(
       calledUrls.some((u) => u.includes('createForumTopic')),
       false,
       'notifyStartup must never call createForumTopic on deploy'

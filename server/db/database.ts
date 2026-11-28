@@ -1117,12 +1117,21 @@ export class AppDatabase {
     };
   }
 
+  public countUsers(): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS count FROM users').get() as
+      | { count?: number }
+      | undefined;
+    return Number(row?.count ?? 0);
+  }
+
   public importSnapshot(snapshot: Partial<PersistedDbSnapshot>): { usersImported: number } {
     this.suppressMutationEvents = true;
     try {
       let usersImported = 0;
       const tx = this.db.transaction(() => {
         const users = Array.isArray(snapshot.users) ? snapshot.users : [];
+        const findByEmail = this.db.prepare('SELECT id FROM users WHERE email = ?');
+        const deleteById = this.db.prepare('DELETE FROM users WHERE id = ?');
         const insertUser = this.db.prepare(
           `INSERT INTO users (id, email, display_name, password_hash, created_at)
            VALUES (?, ?, ?, ?, ?)
@@ -1133,9 +1142,18 @@ export class AppDatabase {
         );
         for (const u of users) {
           if (!u?.id || !u?.email || !u?.password_hash) continue;
+          const uid = String(u.id);
+          const normalizedEmail = String(u.email).trim().toLowerCase();
+          // If a duplicate local account was created with the same email under a different UUID
+          // before Gist sync completed, remove the conflicting local row so the canonical Gist
+          // user ID & password hash import cleanly without throwing UNIQUE constraint failed.
+          const existingByEmail = findByEmail.get(normalizedEmail) as { id: string } | undefined;
+          if (existingByEmail && existingByEmail.id !== uid) {
+            deleteById.run(existingByEmail.id);
+          }
           insertUser.run(
-            String(u.id),
-            String(u.email).trim().toLowerCase(),
+            uid,
+            normalizedEmail,
             String(u.display_name ?? 'Trader'),
             String(u.password_hash),
             String(u.created_at ?? new Date().toISOString())

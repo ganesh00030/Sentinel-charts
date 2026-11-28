@@ -85,12 +85,15 @@ async function startServer(): Promise<void> {
       activeAlertRules: alertWorker.getActiveCount(),
       gistSyncConfigured: gistStatus.configured,
       gistHydrated: gistStatus.hydrated,
+      gistCanPush: gistStatus.canPush,
       gistLastSyncedAt: gistStatus.lastSyncedAt,
+      gistLastError: gistStatus.lastError,
+      hasRegisteredAccounts: db.hasAnyUsers(),
       timestamp: new Date().toISOString(),
     });
   });
 
-  app.use('/api/auth', createAuthRouter(db));
+  app.use('/api/auth', createAuthRouter(db, gistSync));
   app.use('/api/market', createMarketRouter(bybitRest, wsHub));
   app.use('/api/user', createUserRouter(db, bybitRest, alertWorker, telegramService));
   app.use('/api/trade', createTradeRouter(db));

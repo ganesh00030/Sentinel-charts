@@ -11,11 +11,25 @@ const RECV_WINDOW = '5000';
 const MAINNET_BASE = 'https://api.bybit.com';
 const TESTNET_BASE = 'https://api-testnet.bybit.com';
 
+const FALLBACK_EPHEMERAL_VAULT_SEED = crypto.randomBytes(32).toString('hex');
+
+function cleanKeyEnv(raw: string | undefined): string {
+  if (!raw) return '';
+  let val = raw.trim();
+  if (
+    (val.startsWith('"') && val.endsWith('"')) ||
+    (val.startsWith("'") && val.endsWith("'"))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
+}
+
 function getVaultKey(): Buffer {
   const seed =
-    process.env.TRADE_ENCRYPTION_KEY?.trim() ||
-    process.env.JWT_SECRET?.trim() ||
-    'sentinel-chart-dev-vault-key-change-in-production';
+    cleanKeyEnv(process.env.TRADE_ENCRYPTION_KEY) ||
+    cleanKeyEnv(process.env.JWT_SECRET) ||
+    FALLBACK_EPHEMERAL_VAULT_SEED;
   return crypto.scryptSync(seed, 'sentinel-bybit-vault-salt-v1', 32);
 }
 
