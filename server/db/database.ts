@@ -19,8 +19,112 @@ export interface DbUserRow {
   created_at: string;
 }
 
+export interface PersistedDbSnapshot {
+  version: 1;
+  exportedAt: string;
+  users: DbUserRow[];
+  user_watchlists: Array<{ user_id: string; symbols_json: string; updated_at: string }>;
+  chart_layouts: Array<{
+    id: string;
+    user_id: string;
+    name: string;
+    layout_type: string;
+    config_json: string;
+    updated_at: string;
+  }>;
+  chart_drawings: Array<{
+    id: string;
+    user_id: string;
+    symbol: string;
+    timeframe: string;
+    tool_type: string;
+    payload_json: string;
+    visible: number;
+    locked: number;
+    updated_at: string;
+  }>;
+  analysis_notes: Array<{
+    id: string;
+    user_id: string;
+    symbol: string;
+    timeframe: string;
+    title: string;
+    content: string;
+    snapshot_data_url: string | null;
+    created_at: string;
+    updated_at: string;
+  }>;
+  indicator_scripts: Array<{
+    id: string;
+    user_id: string;
+    name: string;
+    source_code: string;
+    enabled: number;
+    updated_at: string;
+  }>;
+  alert_rules: Array<{
+    id: string;
+    user_id: string;
+    symbol: string;
+    timeframe: string;
+    condition_type: string;
+    threshold_value: number;
+    channels_json: string;
+    active: number;
+    triggered_count: number;
+    last_triggered_at: string | null;
+    created_at: string;
+  }>;
+  push_devices: Array<{
+    id: string;
+    user_id: string;
+    platform: string;
+    fcm_token: string;
+    telegram_chat_id: string | null;
+    telegram_auto_topics: number;
+    updated_at: string;
+  }>;
+  telegram_topics: Array<{
+    chat_id: string;
+    topic_key: string;
+    thread_id: number;
+    topic_name: string;
+    updated_at: string;
+  }>;
+  bybit_trade_credentials: Array<{
+    user_id: string;
+    api_key_enc: string;
+    api_secret_enc: string;
+    api_key_mask: string;
+    testnet: number;
+    updated_at: string;
+  }>;
+}
+
+const MAX_GIST_NOTE_SNAPSHOT_CHARS = 150_000;
+
 export class AppDatabase {
   public readonly db: Database.Database;
+  private readonly mutationListeners = new Set<() => void>();
+  private suppressMutationEvents = false;
+
+  public onMutate(listener: () => void): () => void {
+    this.mutationListeners.add(listener);
+    return () => {
+      this.mutationListeners.delete(listener);
+    };
+  }
+
+  private notifyMutated(): void {
+    if (this.suppressMutationEvents) return;
+    for (const listener of this.mutationListeners) {
+      try {
+        listener();
+      } catch {
+        // Keep DB operations resilient to listener errors
+      }
+    }
+  }
 
   constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
@@ -181,6 +285,7 @@ export class AppDatabase {
         .run(id, JSON.stringify([...DEFAULT_WATCHLIST_SYMBOLS]), now);
     });
     tx();
+    this.notifyMutated();
 
     return {
       id,
@@ -239,6 +344,7 @@ export class AppDatabase {
          ON CONFLICT(user_id) DO UPDATE SET symbols_json = excluded.symbols_json, updated_at = excluded.updated_at`
       )
       .run(userId, JSON.stringify(deduped), now);
+    this.notifyMutated();
     return { symbols: deduped, updatedAt: now };
   }
 
@@ -285,6 +391,7 @@ export class AppDatabase {
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, layout_type = excluded.layout_type, config_json = excluded.config_json, updated_at = excluded.updated_at`
       )
       .run(id, userId, input.name, input.layoutType, input.configJson, now);
+    this.notifyMutated();
 
     return {
       id,
@@ -365,6 +472,7 @@ export class AppDatabase {
         input.locked ? 1 : 0,
         now
       );
+    this.notifyMutated();
 
     return {
       id,
@@ -382,6 +490,7 @@ export class AppDatabase {
     const result = this.db
       .prepare('DELETE FROM chart_drawings WHERE id = ? AND user_id = ?')
       .run(drawingId, userId);
+    if (result.changes > 0) this.notifyMutated();
     return result.changes > 0;
   }
 
@@ -389,6 +498,7 @@ export class AppDatabase {
     const result = this.db
       .prepare('DELETE FROM chart_layouts WHERE id = ? AND user_id = ?')
       .run(layoutId, userId);
+    if (result.changes > 0) this.notifyMutated();
     return result.changes > 0;
   }
 
@@ -439,6 +549,7 @@ export class AppDatabase {
            updated_at = excluded.updated_at`
       )
       .run(id, userId, input.name, input.sourceCode, input.enabled ? 1 : 0, now);
+    this.notifyMutated();
 
     return {
       id,
@@ -453,6 +564,7 @@ export class AppDatabase {
     const result = this.db
       .prepare('DELETE FROM indicator_scripts WHERE id = ? AND user_id = ?')
       .run(scriptId, userId);
+    if (result.changes > 0) this.notifyMutated();
     return result.changes > 0;
   }
 
@@ -525,6 +637,7 @@ export class AppDatabase {
         createdAt,
         now
       );
+    this.notifyMutated();
 
     return {
       id,
@@ -542,6 +655,7 @@ export class AppDatabase {
     const result = this.db
       .prepare('DELETE FROM analysis_notes WHERE id = ? AND user_id = ?')
       .run(noteId, userId);
+    if (result.changes > 0) this.notifyMutated();
     return result.changes > 0;
   }
 
@@ -619,6 +733,7 @@ export class AppDatabase {
         channelsJson,
         now
       );
+    this.notifyMutated();
 
     return {
       id,
@@ -640,6 +755,7 @@ export class AppDatabase {
       .prepare('UPDATE alert_rules SET active = ? WHERE id = ? AND user_id = ?')
       .run(active ? 1 : 0, alertId, userId);
     if (res.changes === 0) return null;
+    this.notifyMutated();
     return this.findAlertById(userId, alertId) ?? null;
   }
 
@@ -647,6 +763,7 @@ export class AppDatabase {
     const res = this.db
       .prepare('DELETE FROM alert_rules WHERE id = ? AND user_id = ?')
       .run(alertId, userId);
+    if (res.changes > 0) this.notifyMutated();
     return res.changes > 0;
   }
 
@@ -765,6 +882,7 @@ export class AppDatabase {
            updated_at = excluded.updated_at`
       )
       .run(id, userId, input.platform ?? 'web', safeToken, safeChat, autoTopics ? 1 : 0, now);
+    this.notifyMutated();
 
     return {
       fcmToken: safeToken.startsWith('web-session-') ? '' : safeToken,
@@ -850,12 +968,14 @@ export class AppDatabase {
            updated_at = excluded.updated_at`
       )
       .run(chatId.trim(), topicKey.trim(), threadId, topicName.trim(), now);
+    this.notifyMutated();
   }
 
   public deleteTelegramTopic(chatId: string, topicKey: string): void {
-    this.db
+    const res = this.db
       .prepare('DELETE FROM telegram_topics WHERE chat_id = ? AND topic_key = ?')
       .run(chatId.trim(), topicKey.trim());
+    if (res.changes > 0) this.notifyMutated();
   }
 
   public upsertTradeCredentials(
@@ -887,6 +1007,7 @@ export class AppDatabase {
         input.testnet ? 1 : 0,
         now
       );
+    this.notifyMutated();
 
     return {
       apiKeyMask: input.apiKeyMask,
@@ -930,7 +1051,302 @@ export class AppDatabase {
     const res = this.db
       .prepare('DELETE FROM bybit_trade_credentials WHERE user_id = ?')
       .run(userId);
+    if (res.changes > 0) this.notifyMutated();
     return res.changes > 0;
+  }
+
+  public hasAnyUsers(): boolean {
+    const row = this.db.prepare('SELECT 1 AS found FROM users LIMIT 1').get() as
+      | { found?: number }
+      | undefined;
+    return Boolean(row?.found);
+  }
+
+  public exportSnapshot(): PersistedDbSnapshot {
+    const users = this.db
+      .prepare('SELECT id, email, display_name, password_hash, created_at FROM users ORDER BY created_at ASC')
+      .all() as DbUserRow[];
+    const user_watchlists = this.db
+      .prepare('SELECT user_id, symbols_json, updated_at FROM user_watchlists')
+      .all() as PersistedDbSnapshot['user_watchlists'];
+    const chart_layouts = this.db
+      .prepare('SELECT id, user_id, name, layout_type, config_json, updated_at FROM chart_layouts')
+      .all() as PersistedDbSnapshot['chart_layouts'];
+    const chart_drawings = this.db
+      .prepare('SELECT id, user_id, symbol, timeframe, tool_type, payload_json, visible, locked, updated_at FROM chart_drawings')
+      .all() as PersistedDbSnapshot['chart_drawings'];
+    const rawNotes = this.db
+      .prepare('SELECT id, user_id, symbol, timeframe, title, content, snapshot_data_url, created_at, updated_at FROM analysis_notes')
+      .all() as PersistedDbSnapshot['analysis_notes'];
+    const analysis_notes = rawNotes.map((n) => ({
+      ...n,
+      snapshot_data_url:
+        n.snapshot_data_url && n.snapshot_data_url.length <= MAX_GIST_NOTE_SNAPSHOT_CHARS
+          ? n.snapshot_data_url
+          : null,
+    }));
+    const indicator_scripts = this.db
+      .prepare('SELECT id, user_id, name, source_code, enabled, updated_at FROM indicator_scripts')
+      .all() as PersistedDbSnapshot['indicator_scripts'];
+    const alert_rules = this.db
+      .prepare('SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, active, triggered_count, last_triggered_at, created_at FROM alert_rules')
+      .all() as PersistedDbSnapshot['alert_rules'];
+    const push_devices = this.db
+      .prepare('SELECT id, user_id, platform, fcm_token, telegram_chat_id, telegram_auto_topics, updated_at FROM push_devices')
+      .all() as PersistedDbSnapshot['push_devices'];
+    const telegram_topics = this.db
+      .prepare('SELECT chat_id, topic_key, thread_id, topic_name, updated_at FROM telegram_topics')
+      .all() as PersistedDbSnapshot['telegram_topics'];
+    const bybit_trade_credentials = this.db
+      .prepare('SELECT user_id, api_key_enc, api_secret_enc, api_key_mask, testnet, updated_at FROM bybit_trade_credentials')
+      .all() as PersistedDbSnapshot['bybit_trade_credentials'];
+
+    return {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      users,
+      user_watchlists,
+      chart_layouts,
+      chart_drawings,
+      analysis_notes,
+      indicator_scripts,
+      alert_rules,
+      push_devices,
+      telegram_topics,
+      bybit_trade_credentials,
+    };
+  }
+
+  public importSnapshot(snapshot: Partial<PersistedDbSnapshot>): { usersImported: number } {
+    this.suppressMutationEvents = true;
+    try {
+      let usersImported = 0;
+      const tx = this.db.transaction(() => {
+        const users = Array.isArray(snapshot.users) ? snapshot.users : [];
+        const insertUser = this.db.prepare(
+          `INSERT INTO users (id, email, display_name, password_hash, created_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             email = excluded.email,
+             display_name = excluded.display_name,
+             password_hash = excluded.password_hash`
+        );
+        for (const u of users) {
+          if (!u?.id || !u?.email || !u?.password_hash) continue;
+          insertUser.run(
+            String(u.id),
+            String(u.email).trim().toLowerCase(),
+            String(u.display_name ?? 'Trader'),
+            String(u.password_hash),
+            String(u.created_at ?? new Date().toISOString())
+          );
+          usersImported += 1;
+        }
+
+        const validUserIds = new Set(
+          (this.db.prepare('SELECT id FROM users').all() as Array<{ id: string }>).map((r) => r.id)
+        );
+
+        const insertWl = this.db.prepare(
+          `INSERT INTO user_watchlists (user_id, symbols_json, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             symbols_json = excluded.symbols_json,
+             updated_at = excluded.updated_at`
+        );
+        for (const w of Array.isArray(snapshot.user_watchlists) ? snapshot.user_watchlists : []) {
+          if (!w?.user_id || !validUserIds.has(w.user_id)) continue;
+          insertWl.run(String(w.user_id), String(w.symbols_json ?? '[]'), String(w.updated_at ?? new Date().toISOString()));
+        }
+
+        const insertLayout = this.db.prepare(
+          `INSERT INTO chart_layouts (id, user_id, name, layout_type, config_json, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             layout_type = excluded.layout_type,
+             config_json = excluded.config_json,
+             updated_at = excluded.updated_at`
+        );
+        for (const l of Array.isArray(snapshot.chart_layouts) ? snapshot.chart_layouts : []) {
+          if (!l?.id || !l?.user_id || !validUserIds.has(l.user_id)) continue;
+          insertLayout.run(
+            String(l.id),
+            String(l.user_id),
+            String(l.name ?? 'Layout'),
+            String(l.layout_type ?? '1x1'),
+            String(l.config_json ?? '{}'),
+            String(l.updated_at ?? new Date().toISOString())
+          );
+        }
+
+        const insertDrawing = this.db.prepare(
+          `INSERT INTO chart_drawings (id, user_id, symbol, timeframe, tool_type, payload_json, visible, locked, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             timeframe = excluded.timeframe,
+             tool_type = excluded.tool_type,
+             payload_json = excluded.payload_json,
+             visible = excluded.visible,
+             locked = excluded.locked,
+             updated_at = excluded.updated_at`
+        );
+        for (const d of Array.isArray(snapshot.chart_drawings) ? snapshot.chart_drawings : []) {
+          if (!d?.id || !d?.user_id || !validUserIds.has(d.user_id)) continue;
+          insertDrawing.run(
+            String(d.id),
+            String(d.user_id),
+            String(d.symbol),
+            String(d.timeframe ?? '15'),
+            String(d.tool_type ?? 'trendline'),
+            String(d.payload_json ?? '{}'),
+            d.visible ? 1 : 0,
+            d.locked ? 1 : 0,
+            String(d.updated_at ?? new Date().toISOString())
+          );
+        }
+
+        const insertNote = this.db.prepare(
+          `INSERT INTO analysis_notes (id, user_id, symbol, timeframe, title, content, snapshot_data_url, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             title = excluded.title,
+             content = excluded.content,
+             snapshot_data_url = excluded.snapshot_data_url,
+             updated_at = excluded.updated_at`
+        );
+        for (const n of Array.isArray(snapshot.analysis_notes) ? snapshot.analysis_notes : []) {
+          if (!n?.id || !n?.user_id || !validUserIds.has(n.user_id)) continue;
+          insertNote.run(
+            String(n.id),
+            String(n.user_id),
+            String(n.symbol),
+            String(n.timeframe ?? '15'),
+            String(n.title ?? ''),
+            String(n.content ?? ''),
+            n.snapshot_data_url ? String(n.snapshot_data_url) : null,
+            String(n.created_at ?? new Date().toISOString()),
+            String(n.updated_at ?? new Date().toISOString())
+          );
+        }
+
+        const insertScript = this.db.prepare(
+          `INSERT INTO indicator_scripts (id, user_id, name, source_code, enabled, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             source_code = excluded.source_code,
+             enabled = excluded.enabled,
+             updated_at = excluded.updated_at`
+        );
+        for (const s of Array.isArray(snapshot.indicator_scripts) ? snapshot.indicator_scripts : []) {
+          if (!s?.id || !s?.user_id || !validUserIds.has(s.user_id)) continue;
+          insertScript.run(
+            String(s.id),
+            String(s.user_id),
+            String(s.name ?? 'Script'),
+            String(s.source_code ?? ''),
+            s.enabled ? 1 : 0,
+            String(s.updated_at ?? new Date().toISOString())
+          );
+        }
+
+        const insertAlert = this.db.prepare(
+          `INSERT INTO alert_rules (id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, active, triggered_count, last_triggered_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             active = excluded.active,
+             threshold_value = excluded.threshold_value,
+             channels_json = excluded.channels_json,
+             triggered_count = excluded.triggered_count,
+             last_triggered_at = excluded.last_triggered_at`
+        );
+        for (const a of Array.isArray(snapshot.alert_rules) ? snapshot.alert_rules : []) {
+          if (!a?.id || !a?.user_id || !validUserIds.has(a.user_id)) continue;
+          insertAlert.run(
+            String(a.id),
+            String(a.user_id),
+            String(a.symbol),
+            String(a.timeframe ?? '15'),
+            String(a.condition_type),
+            Number(a.threshold_value ?? 0),
+            String(a.channels_json ?? '["in_app"]'),
+            a.active ? 1 : 0,
+            Number(a.triggered_count ?? 0),
+            a.last_triggered_at ? String(a.last_triggered_at) : null,
+            String(a.created_at ?? new Date().toISOString())
+          );
+        }
+
+        const insertPush = this.db.prepare(
+          `INSERT INTO push_devices (id, user_id, platform, fcm_token, telegram_chat_id, telegram_auto_topics, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             platform = excluded.platform,
+             fcm_token = excluded.fcm_token,
+             telegram_chat_id = excluded.telegram_chat_id,
+             telegram_auto_topics = excluded.telegram_auto_topics,
+             updated_at = excluded.updated_at`
+        );
+        for (const p of Array.isArray(snapshot.push_devices) ? snapshot.push_devices : []) {
+          if (!p?.id || !p?.user_id || !validUserIds.has(p.user_id)) continue;
+          insertPush.run(
+            String(p.id),
+            String(p.user_id),
+            String(p.platform ?? 'web'),
+            String(p.fcm_token || `web-session-${p.user_id}`),
+            p.telegram_chat_id ? String(p.telegram_chat_id) : null,
+            p.telegram_auto_topics === 0 ? 0 : 1,
+            String(p.updated_at ?? new Date().toISOString())
+          );
+        }
+
+        const insertTopic = this.db.prepare(
+          `INSERT INTO telegram_topics (chat_id, topic_key, thread_id, topic_name, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(chat_id, topic_key) DO UPDATE SET
+             thread_id = excluded.thread_id,
+             topic_name = excluded.topic_name,
+             updated_at = excluded.updated_at`
+        );
+        for (const t of Array.isArray(snapshot.telegram_topics) ? snapshot.telegram_topics : []) {
+          if (!t?.chat_id || !t?.topic_key || !Number.isFinite(Number(t.thread_id))) continue;
+          insertTopic.run(
+            String(t.chat_id),
+            String(t.topic_key),
+            Number(t.thread_id),
+            String(t.topic_name ?? t.topic_key),
+            String(t.updated_at ?? new Date().toISOString())
+          );
+        }
+
+        const insertCreds = this.db.prepare(
+          `INSERT INTO bybit_trade_credentials (user_id, api_key_enc, api_secret_enc, api_key_mask, testnet, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             api_key_enc = excluded.api_key_enc,
+             api_secret_enc = excluded.api_secret_enc,
+             api_key_mask = excluded.api_key_mask,
+             testnet = excluded.testnet,
+             updated_at = excluded.updated_at`
+        );
+        for (const c of Array.isArray(snapshot.bybit_trade_credentials) ? snapshot.bybit_trade_credentials : []) {
+          if (!c?.user_id || !validUserIds.has(c.user_id) || !c?.api_key_enc || !c?.api_secret_enc) continue;
+          insertCreds.run(
+            String(c.user_id),
+            String(c.api_key_enc),
+            String(c.api_secret_enc),
+            String(c.api_key_mask ?? '****'),
+            c.testnet ? 1 : 0,
+            String(c.updated_at ?? new Date().toISOString())
+          );
+        }
+      });
+      tx();
+      return { usersImported };
+    } finally {
+      this.suppressMutationEvents = false;
+    }
   }
 
   public close(): void {

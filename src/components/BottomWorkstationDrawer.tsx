@@ -1,27 +1,38 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Activity,
+  ArrowLeftRight,
   Bell,
   ChevronDown,
   ChevronUp,
   Code2,
   Play,
   Plus,
+  RotateCcw,
+  ShieldAlert,
   Trash2,
+  Wallet,
   X,
 } from 'lucide-react';
 import type {
   AlertLogRecord,
   BybitKline,
   CustomIndicatorScript,
+  PaperAccountState,
   ReplayClosedTrade,
   ReplayPosition,
 } from '../../shared/types';
 import { DEFAULT_CUSTOM_SCRIPT_CODE, evaluateCustomIndicator } from '../chart/indicators';
 import { computeUnrealizedPnl } from '../chart/replay';
 import { formatPrice } from '../lib/format';
+import { computePaperPositionPnl } from '../lib/paperTrading';
 
-export type BottomDrawerTab = 'replay' | 'alert_logs' | 'scripts';
+export type BottomDrawerTab = 'paper' | 'alerts' | 'replay' | 'alert_logs' | 'scripts';
+
+const BOTTOM_DRAWER_HEIGHT_KEY = 'sentinel_bottom_drawer_height_v1';
+const DEFAULT_BOTTOM_DRAWER_HEIGHT = 310;
+const MIN_BOTTOM_DRAWER_HEIGHT = 200;
+const MAX_BOTTOM_DRAWER_HEIGHT = 580;
 
 interface BottomWorkstationDrawerProps {
   open: boolean;
@@ -29,6 +40,9 @@ interface BottomWorkstationDrawerProps {
   scripts: CustomIndicatorScript[];
   activeKlines: BybitKline[];
   alertLogs: AlertLogRecord[];
+  activeAlertCount?: number;
+  alertsPanelNode?: ReactNode;
+  paperAccount?: PaperAccountState;
   positions: ReplayPosition[];
   closedTrades: ReplayClosedTrade[];
   currentPricesBySymbol: Record<string, number>;
@@ -41,10 +55,16 @@ interface BottomWorkstationDrawerProps {
   };
   onChangeTab: (tab: BottomDrawerTab) => void;
   onToggleOpen: () => void;
+  onSelectSymbol?: (symbol: string) => void;
   onSaveScript: (script: { id?: string; name: string; sourceCode: string; enabled: boolean }) => void;
   onToggleScript: (id: string) => void;
   onDeleteScript: (id: string) => void;
   onClosePosition: (id: string) => void;
+  onCancelPaperOrder?: (orderId: string) => void;
+  onCancelAllPaperOrders?: () => void;
+  onClosePaperPosition?: (posId: string) => void;
+  onReversePaperPosition?: (posId: string) => void;
+  onResetPaperAccount?: () => void;
 }
 
 export function BottomWorkstationDrawer({
@@ -53,22 +73,101 @@ export function BottomWorkstationDrawer({
   scripts,
   activeKlines,
   alertLogs,
+  activeAlertCount = 0,
+  alertsPanelNode,
+  paperAccount,
   positions,
   closedTrades,
   currentPricesBySymbol,
   replayStats,
   onChangeTab,
   onToggleOpen,
+  onSelectSymbol,
   onSaveScript,
   onToggleScript,
   onDeleteScript,
   onClosePosition,
+  onCancelPaperOrder,
+  onCancelAllPaperOrders,
+  onClosePaperPosition,
+  onReversePaperPosition,
+  onResetPaperAccount,
 }: BottomWorkstationDrawerProps) {
   const [selectedId, setSelectedId] = useState<string | null>(scripts[0]?.id ?? null);
   const [name, setName] = useState(scripts[0]?.name ?? 'EMA 9/21 Midline');
   const [code, setCode] = useState(scripts[0]?.sourceCode ?? DEFAULT_CUSTOM_SCRIPT_CODE);
   const [runFeedback, setRunFeedback] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  const [paperSubTab, setPaperSubTab] = useState<'positions' | 'orders' | 'history'>('positions');
+  const [confirmResetPaper, setConfirmResetPaper] = useState(false);
+
+  // Drag-resizable bottom drawer height
+  const [drawerHeight, setDrawerHeight] = useState<number>(() => {
+    try {
+      const raw = Number(window.localStorage.getItem(BOTTOM_DRAWER_HEIGHT_KEY));
+      if (Number.isFinite(raw) && raw >= MIN_BOTTOM_DRAWER_HEIGHT && raw <= MAX_BOTTOM_DRAWER_HEIGHT) {
+        return raw;
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_BOTTOM_DRAWER_HEIGHT;
+  });
+  const [isResizing, setIsResizing] = useState(false);
+  const resizeStartRef = useRef<{ startY: number; startHeight: number } | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(BOTTOM_DRAWER_HEIGHT_KEY, String(Math.round(drawerHeight)));
+    } catch {
+      // ignore
+    }
+  }, [drawerHeight]);
+
+  useEffect(() => {
+    if (!isResizing) return;
+    const handleMove = (e: PointerEvent) => {
+      if (!resizeStartRef.current) return;
+      const dy = resizeStartRef.current.startY - e.clientY;
+      const maxAllowed = Math.min(MAX_BOTTOM_DRAWER_HEIGHT, Math.max(260, window.innerHeight - 200));
+      const next = Math.max(
+        MIN_BOTTOM_DRAWER_HEIGHT,
+        Math.min(maxAllowed, resizeStartRef.current.startHeight + dy)
+      );
+      setDrawerHeight(next);
+    };
+    const handleUp = () => {
+      setIsResizing(false);
+      resizeStartRef.current = null;
+    };
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+  }, [isResizing]);
+
+  const paperEquity = useMemo(() => {
+    if (!paperAccount) return { equity: 10000, unrealizedPnl: 0 };
+    const unrealizedPnl = paperAccount.positions.reduce((sum, pos) => {
+      const mark = currentPricesBySymbol[pos.symbol] ?? pos.entryPrice;
+      return sum + computePaperPositionPnl(pos, mark);
+    }, 0);
+    return {
+      equity: paperAccount.balanceUsd + unrealizedPnl,
+      unrealizedPnl,
+    };
+  }, [paperAccount, currentPricesBySymbol]);
+
+  const paperRealizedPnl = useMemo(() => {
+    if (!paperAccount) return 0;
+    return paperAccount.history.reduce((sum, h) => sum + h.pnlUsd, 0);
+  }, [paperAccount]);
+
+  const paperPositionsCount = paperAccount?.positions.length ?? 0;
+  const paperOrdersCount = paperAccount?.orders.length ?? 0;
+  const paperTotalActive = paperPositionsCount + paperOrdersCount;
 
   const selectScript = (s: CustomIndicatorScript) => {
     setSelectedId(s.id);
@@ -115,11 +214,89 @@ export function BottomWorkstationDrawer({
   return (
     <section
       aria-label="Bottom workstation drawer"
-      className="border-t sentinel-bar shrink-0"
+      className="relative border-t sentinel-bar shrink-0 flex flex-col"
     >
+      {/* Vertical Top-Edge Resize Handle when Drawer is Open */}
+      {open && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize bottom panel height"
+          title="Drag to resize panel height (double-click to reset)"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            resizeStartRef.current = { startY: e.clientY, startHeight: drawerHeight };
+            setIsResizing(true);
+          }}
+          onDoubleClick={() => setDrawerHeight(DEFAULT_BOTTOM_DRAWER_HEIGHT)}
+          className={`absolute -top-1 left-0 right-0 h-2.5 z-20 cursor-row-resize flex items-center justify-center group ${
+            isResizing ? 'bg-[#00e0ff]/20' : ''
+          }`}
+        >
+          <span
+            className={`h-[2px] w-14 rounded-full transition-colors ${
+              isResizing
+                ? 'bg-[#00e0ff]'
+                : 'bg-transparent group-hover:bg-[#00e0ff]/75'
+            }`}
+          />
+        </div>
+      )}
+
       {/* Tab Bar */}
-      <div className="h-9 px-3 flex items-center justify-between gap-2">
-        <div role="tablist" aria-label="Bottom workstation panels" className="flex items-center gap-1">
+      <div className="h-9 px-3 flex items-center justify-between gap-2 shrink-0">
+        <div
+          role="tablist"
+          aria-label="Bottom workstation panels"
+          className="flex items-center gap-1 overflow-x-auto no-scrollbar"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={open && activeTab === 'paper'}
+            onClick={() => handleTabClick('paper')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+              open && activeTab === 'paper'
+                ? 'bg-[#00e0ff]/12 text-[#00e0ff] ring-1 ring-[#00e0ff]/35'
+                : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/55'
+            }`}
+          >
+            <Wallet className="w-3.5 h-3.5 text-[#00e0ff]" aria-hidden="true" />
+            <span>Paper Trading</span>
+            <span className="font-mono-tabular text-[11px] text-[#64779a]">
+              ({paperTotalActive})
+            </span>
+            {paperPositionsCount > 0 && (
+              <span
+                className={`font-mono-tabular text-[10.5px] font-semibold ${
+                  paperEquity.unrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                }`}
+              >
+                {paperEquity.unrealizedPnl >= 0 ? '+' : ''}${paperEquity.unrealizedPnl.toFixed(2)}
+              </span>
+            )}
+          </button>
+
+          {alertsPanelNode && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={open && activeTab === 'alerts'}
+              onClick={() => handleTabClick('alerts')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                open && activeTab === 'alerts'
+                  ? 'bg-[#00e0ff]/12 text-[#00e0ff] ring-1 ring-[#00e0ff]/35'
+                  : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/55'
+              }`}
+            >
+              <ShieldAlert className="w-3.5 h-3.5 text-[#f59e0b]" aria-hidden="true" />
+              <span>Alerts</span>
+              <span className="font-mono-tabular text-[11px] text-[#64779a]">
+                ({activeAlertCount})
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             role="tab"
@@ -173,7 +350,7 @@ export function BottomWorkstationDrawer({
           onClick={onToggleOpen}
           aria-expanded={open}
           aria-label={open ? 'Collapse bottom drawer' : 'Expand bottom drawer'}
-          className="text-[#93a7c8] hover:text-[#00e0ff] p-1 cursor-pointer"
+          className="text-[#93a7c8] hover:text-[#00e0ff] p-1 cursor-pointer shrink-0"
         >
           {open ? (
             <ChevronDown className="w-4 h-4" aria-hidden="true" />
@@ -183,9 +360,382 @@ export function BottomWorkstationDrawer({
         </button>
       </div>
 
-      {/* Tab Body */}
+      {/* ==================== TAB: PAPER TRADING (VELA BROKER PANEL) ==================== */}
+      {open && activeTab === 'paper' && paperAccount && (
+        <div
+          style={{ height: `${drawerHeight}px` }}
+          className="border-t border-[rgba(110,150,215,0.22)] flex flex-col min-h-0 bg-[#04060d]"
+        >
+          {/* Broker Account Summary & Sub-Tabs Strip */}
+          <div className="px-3.5 py-1.5 border-b border-[rgba(110,150,215,0.22)] bg-[#090f1e]/95 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { id: 'positions', label: 'Positions', count: paperAccount.positions.length },
+                  { id: 'orders', label: 'Orders', count: paperAccount.orders.length },
+                  { id: 'history', label: 'History', count: paperAccount.history.length },
+                ] as const
+              ).map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => setPaperSubTab(sub.id)}
+                  className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                    paperSubTab === sub.id
+                      ? 'bg-[#00e0ff]/16 text-[#00e0ff] border border-[#00e0ff]/45'
+                      : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/60 border border-transparent'
+                  }`}
+                >
+                  {sub.label}{' '}
+                  <span className="font-mono-tabular opacity-80">({sub.count})</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] font-mono-tabular">
+              <span className="text-[#93a7c8]">
+                Balance <strong className="text-[#e6eefc]">${paperAccount.balanceUsd.toFixed(2)}</strong>
+              </span>
+              <span className="text-[#93a7c8]">
+                Equity <strong className="text-[#e6eefc]">${paperEquity.equity.toFixed(2)}</strong>
+              </span>
+              <span className="text-[#93a7c8]">
+                Open P&amp;L{' '}
+                <strong
+                  className={
+                    paperEquity.unrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                  }
+                >
+                  {paperEquity.unrealizedPnl >= 0 ? '+' : ''}$
+                  {paperEquity.unrealizedPnl.toFixed(2)}
+                </strong>
+              </span>
+              <span className="text-[#93a7c8]">
+                Realized{' '}
+                <strong
+                  className={paperRealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}
+                >
+                  {paperRealizedPnl >= 0 ? '+' : ''}${paperRealizedPnl.toFixed(2)}
+                </strong>
+              </span>
+
+              {paperAccount.orders.length > 0 && onCancelAllPaperOrders && (
+                <button
+                  type="button"
+                  onClick={onCancelAllPaperOrders}
+                  className="px-2 py-0.5 rounded bg-[#ff4d6d]/12 border border-[#ff4d6d]/40 text-[#ff4d6d] hover:bg-[#ff4d6d]/22 text-[10.5px] font-semibold cursor-pointer"
+                >
+                  Cancel All Orders
+                </button>
+              )}
+
+              {onResetPaperAccount &&
+                (confirmResetPaper ? (
+                  <span className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResetPaperAccount();
+                        setConfirmResetPaper(false);
+                      }}
+                      className="px-2 py-0.5 rounded bg-[#ff4d6d] text-white text-[10.5px] font-bold cursor-pointer"
+                    >
+                      Confirm Reset
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetPaper(false)}
+                      className="px-1.5 py-0.5 rounded bg-[#162442] text-[#cbd5e1] text-[10.5px] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetPaper(true)}
+                    title="Reset paper account to $10,000"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#e6eefc] hover:border-[#00e0ff]/45 text-[10.5px] cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                    <span>Reset $10k</span>
+                  </button>
+                ))}
+            </div>
+          </div>
+
+          {/* Paper Trading Table Body */}
+          <div className="flex-1 overflow-auto min-h-0">
+            {paperSubTab === 'positions' &&
+              (paperAccount.positions.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[#64779a]">
+                  No open paper positions. Open the Trade panel on the right to place a Market, Limit, or Stop paper trade — lines and draggable TP/SL handles will appear directly on the chart.
+                </div>
+              ) : (
+                <table className="w-full text-left border-collapse text-xs font-mono-tabular">
+                  <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                    <tr>
+                      <th className="py-2 px-3.5">Symbol</th>
+                      <th className="py-2 px-2">Side</th>
+                      <th className="py-2 px-2 text-right">Qty</th>
+                      <th className="py-2 px-2 text-right">Entry</th>
+                      <th className="py-2 px-2 text-right">Mark</th>
+                      <th className="py-2 px-2 text-right">TP</th>
+                      <th className="py-2 px-2 text-right">SL</th>
+                      <th className="py-2 px-2 text-right">Unrealized P&amp;L</th>
+                      <th className="py-2 px-3.5 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                    {paperAccount.positions.map((pos) => {
+                      const mark = currentPricesBySymbol[pos.symbol] ?? pos.entryPrice;
+                      const pnl = computePaperPositionPnl(pos, mark);
+                      const notional = pos.entryPrice * pos.qty;
+                      const margin = notional / Math.max(1, pos.leverage);
+                      const pnlPct = margin > 0 ? (pnl / margin) * 100 : 0;
+                      const precision = pos.entryPrice < 1 ? 5 : pos.entryPrice < 100 ? 3 : 2;
+                      return (
+                        <tr key={pos.id} className="hover:bg-[#090f1e]/80">
+                          <td className="py-2 px-3.5">
+                            <button
+                              type="button"
+                              onClick={() => onSelectSymbol?.(pos.symbol)}
+                              className="font-bold text-[#e6eefc] hover:text-[#00e0ff] cursor-pointer"
+                            >
+                              {pos.symbol}
+                            </button>
+                            <span className="ml-1.5 text-[10px] text-[#64779a]">{pos.leverage}x</span>
+                          </td>
+                          <td className="py-2 px-2">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                pos.side === 'Buy'
+                                  ? 'bg-[#00ff9d]/12 text-[#00ff9d]'
+                                  : 'bg-[#ff4d6d]/12 text-[#ff4d6d]'
+                              }`}
+                            >
+                              {pos.side === 'Buy' ? 'LONG' : 'SHORT'}
+                            </span>
+                          </td>
+                          <td className="py-2 px-2 text-right text-[#e6eefc]">
+                            {pos.qty.toFixed(pos.qty >= 100 ? 1 : 4)}
+                          </td>
+                          <td className="py-2 px-2 text-right text-[#cbd5e1]">
+                            {formatPrice(pos.entryPrice, precision)}
+                          </td>
+                          <td className="py-2 px-2 text-right text-[#e6eefc]">
+                            {formatPrice(mark, precision)}
+                          </td>
+                          <td className="py-2 px-2 text-right text-[#00ff9d]">
+                            {pos.takeProfit ? formatPrice(pos.takeProfit, precision) : '—'}
+                          </td>
+                          <td className="py-2 px-2 text-right text-[#ff4d6d]">
+                            {pos.stopLoss ? formatPrice(pos.stopLoss, precision) : '—'}
+                          </td>
+                          <td
+                            className={`py-2 px-2 text-right font-semibold ${
+                              pnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                            }`}
+                          >
+                            {pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}{' '}
+                            <span className="opacity-80">
+                              ({pnlPct >= 0 ? '+' : ''}
+                              {pnlPct.toFixed(2)}%)
+                            </span>
+                          </td>
+                          <td className="py-2 px-3.5 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              {onReversePaperPosition && (
+                                <button
+                                  type="button"
+                                  onClick={() => onReversePaperPosition(pos.id)}
+                                  title="Reverse position at live price"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#162442] text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
+                                  <span>Reverse</span>
+                                </button>
+                              )}
+                              {onClosePaperPosition && (
+                                <button
+                                  type="button"
+                                  onClick={() => onClosePaperPosition(pos.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/18 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" aria-hidden="true" />
+                                  <span>Close</span>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              ))}
+
+            {paperSubTab === 'orders' &&
+              (paperAccount.orders.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[#64779a]">
+                  No pending paper orders. Place a Limit or Stop order in the Trade panel to see draggable order lines on the chart.
+                </div>
+              ) : (
+                <table className="w-full text-left border-collapse text-xs font-mono-tabular">
+                  <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                    <tr>
+                      <th className="py-2 px-3.5">Symbol</th>
+                      <th className="py-2 px-2">Type</th>
+                      <th className="py-2 px-2 text-right">Qty</th>
+                      <th className="py-2 px-2 text-right">Order Price</th>
+                      <th className="py-2 px-2 text-right">Mark</th>
+                      <th className="py-2 px-2 text-right">TP</th>
+                      <th className="py-2 px-2 text-right">SL</th>
+                      <th className="py-2 px-3.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                    {paperAccount.orders.map((ord) => {
+                      const mark = currentPricesBySymbol[ord.symbol];
+                      const precision = ord.price < 1 ? 5 : ord.price < 100 ? 3 : 2;
+                      return (
+                        <tr key={ord.id} className="hover:bg-[#090f1e]/80">
+                          <td className="py-2 px-3.5">
+                            <button
+                              type="button"
+                              onClick={() => onSelectSymbol?.(ord.symbol)}
+                              className="font-bold text-[#e6eefc] hover:text-[#00e0ff] cursor-pointer"
+                            >
+                              {ord.symbol}
+                            </button>
+                          </td>
+                          <td className="py-2 px-2">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                ord.side === 'Buy'
+                                  ? 'bg-[#00ff9d]/12 text-[#00ff9d]'
+                                  : 'bg-[#ff4d6d]/12 text-[#ff4d6d]'
+                              }`}
+                            >
+                              {ord.side} {ord.orderType}
+                            </span>
+                          </td>
+                          <td className="py-2 px-2 text-right text-[#e6eefc]">
+                            {ord.qty.toFixed(ord.qty >= 100 ? 1 : 4)}
+                          </td>
+                          <td className="py-2 px-2 text-right text-[#e6eefc]">
+                            {formatPrice(ord.price, precision)}
+                          </td>
+                          <td className="py-2 px-2 text-right text-[#93a7c8]">
+                            {mark ? formatPrice(mark, precision) : '—'}
+                          </td>
+                          <td className="py-2 px-2 text-right text-[#00ff9d]">
+                            {ord.takeProfit ? formatPrice(ord.takeProfit, precision) : '—'}
+                          </td>
+                          <td className="py-2 px-2 text-right text-[#ff4d6d]">
+                            {ord.stopLoss ? formatPrice(ord.stopLoss, precision) : '—'}
+                          </td>
+                          <td className="py-2 px-3.5 text-right">
+                            {onCancelPaperOrder && (
+                              <button
+                                type="button"
+                                onClick={() => onCancelPaperOrder(ord.id)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/15 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                <X className="w-3 h-3" aria-hidden="true" />
+                                <span>Cancel</span>
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              ))}
+
+            {paperSubTab === 'history' &&
+              (paperAccount.history.length === 0 ? (
+                <div className="p-6 text-center text-xs text-[#64779a]">
+                  Closed paper trades and TP/SL executions will be logged here.
+                </div>
+              ) : (
+                <table className="w-full text-left border-collapse text-xs font-mono-tabular">
+                  <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                    <tr>
+                      <th className="py-2 px-3.5">Symbol</th>
+                      <th className="py-2 px-2">Side</th>
+                      <th className="py-2 px-2 text-right">Qty</th>
+                      <th className="py-2 px-2 text-right">Entry</th>
+                      <th className="py-2 px-2 text-right">Exit</th>
+                      <th className="py-2 px-2">Reason</th>
+                      <th className="py-2 px-3.5 text-right">Realized P&amp;L</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                    {paperAccount.history.map((item) => {
+                      const precision = item.entryPrice < 1 ? 5 : item.entryPrice < 100 ? 3 : 2;
+                      const notional = item.entryPrice * item.qty;
+                      const pnlPct = notional > 0 ? (item.pnlUsd / notional) * 100 : 0;
+                      return (
+                        <tr key={item.id} className="hover:bg-[#090f1e]/80">
+                          <td className="py-2 px-3.5 font-bold text-[#e6eefc]">{item.symbol}</td>
+                          <td className="py-2 px-2">
+                            <span
+                              className={`text-[10px] font-bold uppercase ${
+                                item.side === 'Buy' ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                              }`}
+                            >
+                              {item.side === 'Buy' ? 'LONG' : 'SHORT'}
+                            </span>
+                          </td>
+                          <td className="py-2 px-2 text-right text-[#cbd5e1]">
+                            {item.qty.toFixed(item.qty >= 100 ? 1 : 4)}
+                          </td>
+                          <td className="py-2 px-2 text-right text-[#93a7c8]">
+                            {formatPrice(item.entryPrice, precision)}
+                          </td>
+                          <td className="py-2 px-2 text-right text-[#e6eefc]">
+                            {formatPrice(item.exitPrice, precision)}
+                          </td>
+                          <td className="py-2 px-2 text-[10.5px] uppercase text-[#7c90b0]">
+                            {item.reason.replace('_', ' ')}
+                          </td>
+                          <td
+                            className={`py-2 px-3.5 text-right font-semibold ${
+                              item.pnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                            }`}
+                          >
+                            {item.pnlUsd >= 0 ? '+' : ''}${item.pnlUsd.toFixed(2)} (
+                            {pnlPct >= 0 ? '+' : ''}
+                            {pnlPct.toFixed(2)}%)
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              ))}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB: HORIZONTAL ALERTS PANEL ==================== */}
+      {open && activeTab === 'alerts' && alertsPanelNode && (
+        <div
+          style={{ height: `${drawerHeight}px` }}
+          className="border-t border-[rgba(110,150,215,0.22)] flex flex-col min-h-0 overflow-hidden bg-[#04060d]"
+        >
+          {alertsPanelNode}
+        </div>
+      )}
+
+      {/* ==================== TAB: REPLAY POSITIONS ==================== */}
       {open && activeTab === 'replay' && (
-        <div className="h-56 border-t border-[rgba(110,150,215,0.22)] flex flex-col min-h-0 bg-[#04060d]">
+        <div
+          style={{ height: `${drawerHeight}px` }}
+          className="border-t border-[rgba(110,150,215,0.22)] flex flex-col min-h-0 bg-[#04060d]"
+        >
           {/* Paper Account Summary Strip */}
           <div className="px-3 py-1.5 border-b border-[rgba(110,150,215,0.22)] bg-[#090f1e]/90 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-mono-tabular">
             <span className="text-[#93a7c8]">
@@ -212,7 +762,7 @@ export function BottomWorkstationDrawer({
             {/* Open Positions */}
             <div className="overflow-y-auto p-2.5">
               <div className="font-sentinel text-[11px] font-bold uppercase tracking-wider text-[#93a7c8] mb-1.5">
-                Open Paper Positions ({positions.length})
+                Open Replay Positions ({positions.length})
               </div>
               {positions.length === 0 ? (
                 <div className="text-xs text-[#64779a] py-4">
@@ -269,7 +819,7 @@ export function BottomWorkstationDrawer({
               </div>
               {closedTrades.length === 0 ? (
                 <div className="text-xs text-[#64779a] py-4">
-                  Closed paper trades and SL/TP executions will appear here.
+                  Closed replay trades and SL/TP executions will appear here.
                 </div>
               ) : (
                 <div className="space-y-1.5">
@@ -302,8 +852,12 @@ export function BottomWorkstationDrawer({
         </div>
       )}
 
+      {/* ==================== TAB: ALERT LOG ==================== */}
       {open && activeTab === 'alert_logs' && (
-        <div className="h-56 border-t border-[rgba(110,150,215,0.22)] overflow-y-auto bg-[#04060d] divide-y divide-[rgba(110,150,215,0.14)]">
+        <div
+          style={{ height: `${drawerHeight}px` }}
+          className="border-t border-[rgba(110,150,215,0.22)] overflow-y-auto bg-[#04060d] divide-y divide-[rgba(110,150,215,0.14)]"
+        >
           {alertLogs.length === 0 ? (
             <div className="p-6 text-center text-xs text-[#64779a]">
               No triggered alerts yet. Create an SMC Sentinel or Price alert and click Play to test live delivery.
@@ -337,8 +891,12 @@ export function BottomWorkstationDrawer({
         </div>
       )}
 
+      {/* ==================== TAB: SCRIPT EDITOR ==================== */}
       {open && activeTab === 'scripts' && (
-        <div className="h-56 border-t border-[rgba(110,150,215,0.22)] grid grid-cols-1 md:grid-cols-[220px_1fr] min-h-0">
+        <div
+          style={{ height: `${drawerHeight}px` }}
+          className="border-t border-[rgba(110,150,215,0.22)] grid grid-cols-1 md:grid-cols-[220px_1fr] min-h-0"
+        >
           <div className="border-b md:border-b-0 md:border-r border-[rgba(110,150,215,0.22)] flex flex-col min-h-0 bg-[#090f1e]/90">
             <div className="px-3 py-2 border-b border-[rgba(110,150,215,0.22)] flex items-center justify-between">
               <span className="text-[11px] font-medium text-[#93a7c8]">Saved Scripts</span>

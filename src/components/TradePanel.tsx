@@ -57,6 +57,8 @@ interface TradePanelProps {
   ticker?: BybitTicker;
   instrument?: BybitPerpInstrument;
   user: UserProfile | null;
+  paperAccount?: PaperAccountState;
+  onPaperAccountChange?: (updater: (prev: PaperAccountState) => PaperAccountState) => void;
   tradeDraft?: TradeSetupDraft | null;
   tradeLevelPatch?: TradeLevelDragPatch | null;
   onPreviewChange?: (preview: TradeChartPreview | null) => void;
@@ -96,13 +98,15 @@ export function TradePanel({
   ticker,
   instrument,
   user,
+  paperAccount: externalPaperAccount,
+  onPaperAccountChange,
   tradeDraft,
   tradeLevelPatch,
   onPreviewChange,
   onOpenAuth,
   onClose,
 }: TradePanelProps) {
-  // Broker Switcher: Sentinel Paper Trading (Sentinel icon) vs Bybit Live/Testnet API (Bybit icon)
+  // Broker Switcher: Vela Paper Trading vs Bybit Live/Testnet API
   const [brokerMode, setBrokerMode] = useState<TradeBrokerMode>(() => {
     try {
       const saved = window.localStorage.getItem(BROKER_MODE_STORAGE_KEY);
@@ -113,7 +117,21 @@ export function TradePanel({
     return 'paper';
   });
   const [brokerMenuOpen, setBrokerMenuOpen] = useState(false);
-  const [paperAccount, setPaperAccount] = useState<PaperAccountState>(() => loadPaperAccount());
+  const [localPaperAccount, setLocalPaperAccount] = useState<PaperAccountState>(() =>
+    loadPaperAccount()
+  );
+  const paperAccount = externalPaperAccount ?? localPaperAccount;
+  const setPaperAccount = useCallback(
+    (updater: PaperAccountState | ((prev: PaperAccountState) => PaperAccountState)) => {
+      const fn = typeof updater === 'function' ? updater : () => updater;
+      if (onPaperAccountChange) {
+        onPaperAccountChange(fn);
+      } else {
+        setLocalPaperAccount(fn);
+      }
+    },
+    [onPaperAccountChange]
+  );
 
   const [status, setStatus] = useState<BybitTradeStatus | null>(null);
   const [dashboard, setDashboard] = useState<BybitTradeDashboard | null>(null);
@@ -134,9 +152,12 @@ export function TradePanel({
 
   // TradingView-style Order Ticket + Risk Calculator + Freely Editable R:R state
   // Hydrate immediately on mount if tradeDraft was already dispatched when opening the panel
+  const hasDraftSl = Boolean(
+    tradeDraft && tradeDraft.stopLoss !== null && Number.isFinite(tradeDraft.stopLoss)
+  );
   const [side, setSide] = useState<'Buy' | 'Sell'>(() => tradeDraft?.side ?? 'Buy');
   const [orderType, setOrderType] = useState<'Market' | 'Limit' | 'Stop'>(
-    () => tradeDraft?.orderType ?? 'Limit'
+    () => tradeDraft?.orderType ?? 'Market'
   );
   const [entryPriceStr, setEntryPriceStr] = useState(() =>
     tradeDraft && Number.isFinite(tradeDraft.entryPrice) && tradeDraft.entryPrice > 0
@@ -144,34 +165,26 @@ export function TradePanel({
       : ''
   );
   const [sizingMode, setSizingMode] = useState<TradeSizingMode>(() =>
-    tradeDraft && (tradeDraft.stopLoss === null || !Number.isFinite(tradeDraft.stopLoss))
-      ? 'pct_balance'
-      : 'risk_pct_balance'
+    hasDraftSl ? 'risk_pct_balance' : 'pct_balance'
   );
   const [sizingMenuOpen, setSizingMenuOpen] = useState(false);
-  const [sizingValueStr, setSizingValueStr] = useState(() =>
-    tradeDraft && (tradeDraft.stopLoss === null || !Number.isFinite(tradeDraft.stopLoss))
-      ? '5'
-      : '1'
-  );
+  const [sizingValueStr, setSizingValueStr] = useState(() => (hasDraftSl ? '1' : '5'));
   const [balanceStr, setBalanceStr] = useState(() => {
-    const bal = loadPaperAccount().balanceUsd;
+    const bal = (externalPaperAccount ?? loadPaperAccount()).balanceUsd;
     return (Number.isFinite(bal) && bal > 0 ? bal : DEFAULT_PAPER_BALANCE_USD).toFixed(2);
   });
   const [leverage, setLeverage] = useState(10);
   const [tpEnabled, setTpEnabled] = useState(() =>
-    tradeDraft ? tradeDraft.takeProfit !== null && Number.isFinite(tradeDraft.takeProfit) : true
+    tradeDraft ? tradeDraft.takeProfit !== null && Number.isFinite(tradeDraft.takeProfit) : false
   );
   const [tpStr, setTpStr] = useState(() =>
     tradeDraft && tradeDraft.takeProfit !== null && Number.isFinite(tradeDraft.takeProfit)
       ? tradeDraft.takeProfit.toFixed(priceScale)
       : ''
   );
-  const [slEnabled, setSlEnabled] = useState(() =>
-    tradeDraft ? tradeDraft.stopLoss !== null && Number.isFinite(tradeDraft.stopLoss) : true
-  );
+  const [slEnabled, setSlEnabled] = useState(() => hasDraftSl);
   const [slStr, setSlStr] = useState(() =>
-    tradeDraft && tradeDraft.stopLoss !== null && Number.isFinite(tradeDraft.stopLoss)
+    hasDraftSl && tradeDraft?.stopLoss !== null && tradeDraft?.stopLoss !== undefined
       ? tradeDraft.stopLoss.toFixed(priceScale)
       : ''
   );
@@ -205,20 +218,23 @@ export function TradePanel({
     }
   }, [brokerMode]);
 
-  // Persist paper trading account state
+  // Persist local paper trading account only when running standalone (App.tsx persists when lifted)
   useEffect(() => {
-    savePaperAccount(paperAccount);
-  }, [paperAccount]);
+    if (!externalPaperAccount) {
+      savePaperAccount(localPaperAccount);
+    }
+  }, [externalPaperAccount, localPaperAccount]);
 
-  // Auto-evaluate paper trading Limit/Stop fills & TP/SL exits on real Bybit live price ticks
+  // Fallback price evaluation only when standalone (App.tsx evaluates all symbols continuously when lifted)
   useEffect(() => {
+    if (externalPaperAccount) return;
     if (!liveMarkPrice || liveMarkPrice <= 0) return;
-    setPaperAccount((prev) => {
+    setLocalPaperAccount((prev) => {
       if (prev.orders.length === 0 && prev.positions.length === 0) return prev;
       const res = evaluatePaperAccountOnPrice(prev, symbol, liveMarkPrice);
       return res.changed ? res.next : prev;
     });
-  }, [symbol, liveMarkPrice]);
+  }, [externalPaperAccount, symbol, liveMarkPrice]);
 
   // Sync balance automatically based on selected broker (Sentinel Paper vs Bybit API)
   useEffect(() => {
@@ -553,19 +569,43 @@ export function TradePanel({
     if (!Number.isFinite(riskCalc.units) || riskCalc.units <= 0) {
       setError(
         sizingMode === 'risk_usd' || sizingMode === 'risk_pct_balance'
-          ? 'Set a valid Stop Loss price so Units can be calculated from your Risk.'
+          ? 'Set a valid Stop Loss price (or switch sizing mode to % Balance / USD Margin) to calculate Units.'
           : 'Enter a valid positive position size.'
       );
       return;
     }
 
-    // --- Sentinel Paper Trading Execution (Instant, Local-Persisted, Live Bybit Price Driven) ---
+    if (tpEnabled && parsedTp !== null && !riskCalc.tpValid) {
+      setError(
+        `Take Profit must be ${side === 'Buy' ? 'above' : 'below'} entry price (${formatPrice(effectiveEntry, priceScale)}).`
+      );
+      return;
+    }
+
+    if (slEnabled && parsedSl !== null && !riskCalc.slValid) {
+      setError(
+        `Stop Loss must be ${side === 'Buy' ? 'below' : 'above'} entry price (${formatPrice(effectiveEntry, priceScale)}).`
+      );
+      return;
+    }
+
+    // --- Vela Paper Trading Execution (Instant Market, Marketable Limit/Stop, Live Chart Lines) ---
     if (brokerMode === 'paper') {
-      if (!effectiveEntry || effectiveEntry <= 0) {
-        setError('Waiting for valid entry price.');
+      const execEntry =
+        orderType === 'Market'
+          ? (side === 'Buy' ? askPrice : bidPrice) || liveMarkPrice
+          : effectiveEntry;
+      if (!execEntry || !Number.isFinite(execEntry) || execEntry <= 0) {
+        setError('Waiting for live Bybit market price...');
         return;
       }
       const orderId = `pp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const liveRef = liveMarkPrice > 0 ? liveMarkPrice : execEntry;
+      const fillsImmediately =
+        orderType === 'Market' ||
+        (orderType === 'Limit' && (side === 'Buy' ? execEntry >= liveRef : execEntry <= liveRef)) ||
+        (orderType === 'Stop' && (side === 'Buy' ? liveRef >= execEntry : liveRef <= execEntry));
+
       setPaperAccount((prev) =>
         placePaperOrder(prev, {
           id: orderId,
@@ -573,7 +613,8 @@ export function TradePanel({
           side,
           orderType,
           qty: riskCalc.units,
-          entryPrice: effectiveEntry,
+          entryPrice: execEntry,
+          livePrice: liveRef,
           leverage,
           takeProfit: parsedTp,
           stopLoss: parsedSl,
@@ -581,7 +622,9 @@ export function TradePanel({
       );
       setError(null);
       setNotice(
-        `[PAPER] ${side === 'Buy' ? 'Long' : 'Short'} ${riskCalc.units} ${symbol} ${orderType} @ ${formatPrice(effectiveEntry, priceScale)}`
+        fillsImmediately
+          ? `[VELA PAPER] Filled ${side === 'Buy' ? 'LONG' : 'SHORT'} ${riskCalc.units} ${symbol} @ ${formatPrice(liveRef, priceScale)}`
+          : `[VELA PAPER] Placed ${side === 'Buy' ? 'Buy' : 'Sell'} ${orderType} ${riskCalc.units} ${symbol} @ ${formatPrice(execEntry, priceScale)}`
       );
       return;
     }
@@ -757,8 +800,8 @@ export function TradePanel({
               >
                 <SentinelBotLogo className="w-5 h-5 shrink-0" />
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold">Sentinel Paper Trading</div>
-                  <div className="text-[10px] text-[#8b96a8]">Simulated · Real Bybit Prices</div>
+                  <div className="text-xs font-semibold">Vela Paper Trading</div>
+                  <div className="text-[10px] text-[#8b96a8]">Chart Order Lines · Live Bybit Feed</div>
                 </div>
               </button>
 
@@ -893,7 +936,37 @@ export function TradePanel({
             <button
               key={t}
               type="button"
-              onClick={() => setOrderType(t)}
+              onClick={() => {
+                setOrderType(t);
+                setError(null);
+                if (t === 'Market') {
+                  const mkt = (side === 'Buy' ? askPrice : bidPrice) || liveMarkPrice;
+                  if (mkt > 0) {
+                    const oldEntry = Number(entryPriceStr) || mkt;
+                    // Recalibrate TP/SL cleanly around live market price if old Limit levels are now inverted
+                    if (tpEnabled && tpStr.trim()) {
+                      const oldTp = Number(tpStr);
+                      const valid = side === 'Buy' ? oldTp > mkt : oldTp < mkt;
+                      if (!valid && Number.isFinite(oldTp) && oldEntry > 0) {
+                        const pct = Math.max(0.005, Math.min(0.25, Math.abs(oldTp - oldEntry) / oldEntry));
+                        const nextTp = side === 'Buy' ? mkt * (1 + pct) : Math.max(tickSize, mkt * (1 - pct));
+                        setTpStr(nextTp.toFixed(priceScale));
+                      }
+                    }
+                    if (slEnabled && slStr.trim()) {
+                      const oldSl = Number(slStr);
+                      const valid = side === 'Buy' ? oldSl < mkt : oldSl > mkt;
+                      if (!valid && Number.isFinite(oldSl) && oldEntry > 0) {
+                        const pct = Math.max(0.003, Math.min(0.15, Math.abs(oldSl - oldEntry) / oldEntry));
+                        const nextSl = side === 'Buy' ? Math.max(tickSize, mkt * (1 - pct)) : mkt * (1 + pct);
+                        setSlStr(nextSl.toFixed(priceScale));
+                      }
+                    }
+                  }
+                } else if (!entryPriceStr && liveMarkPrice > 0) {
+                  setEntryPriceStr(liveMarkPrice.toFixed(priceScale));
+                }
+              }}
               className={`py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
                 orderType === t
                   ? 'border-[#f1f5f9] text-[#f1f5f9]'
@@ -1229,7 +1302,20 @@ export function TradePanel({
                 role="switch"
                 aria-checked={slEnabled}
                 aria-label="Enable stop loss"
-                onClick={() => setSlEnabled((v) => !v)}
+                onClick={() => {
+                  const next = !slEnabled;
+                  setSlEnabled(next);
+                  if (!next && (sizingMode === 'risk_usd' || sizingMode === 'risk_pct_balance')) {
+                    setSizingMode('pct_balance');
+                    setSizingValueStr('5');
+                  } else if (next && !slStr.trim() && effectiveEntry > 0) {
+                    const defaultSl =
+                      side === 'Buy'
+                        ? Math.max(tickSize, effectiveEntry * 0.985)
+                        : effectiveEntry * 1.015;
+                    setSlStr(defaultSl.toFixed(priceScale));
+                  }
+                }}
                 className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors cursor-pointer ${
                   slEnabled ? 'bg-[#f1f5f9]' : 'bg-[#2a2e39]'
                 }`}
@@ -1410,22 +1496,34 @@ export function TradePanel({
 
             {paperAccount.orders.length > 0 && (
               <div className="space-y-1">
-                <div className="text-[10px] font-semibold uppercase text-[#787b86]">
-                  Paper Open Orders ({paperAccount.orders.length})
+                <div className="flex items-center justify-between text-[10px] font-semibold uppercase text-[#787b86]">
+                  <span>Paper Open Orders ({paperAccount.orders.length})</span>
+                  {paperAccount.orders.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaperAccount((prev) => ({ ...prev, orders: [] }));
+                        setNotice('Canceled all open paper orders.');
+                      }}
+                      className="text-[#f43f5e] hover:underline cursor-pointer normal-case"
+                    >
+                      Cancel all
+                    </button>
+                  )}
                 </div>
                 {paperAccount.orders.map((ord) => (
                   <div
                     key={ord.id}
                     className="bg-[#0d1118] border border-[#242a38] rounded p-2 flex items-center justify-between text-[11px] font-mono-tabular"
                   >
-                    <span>
-                      {ord.symbol} {ord.side} {ord.orderType} {ord.qty} @ {ord.price}
+                    <span className="truncate pr-2">
+                      {ord.symbol} {ord.side} {ord.orderType} {ord.qty} @ {formatPrice(ord.price, priceScale)}
                     </span>
                     <button
                       type="button"
                       onClick={() => setPaperAccount((prev) => cancelPaperOrder(prev, ord.id))}
                       aria-label={`Cancel paper order ${ord.id}`}
-                      className="text-[#8b96a8] hover:text-[#f43f5e] cursor-pointer"
+                      className="text-[#8b96a8] hover:text-[#f43f5e] cursor-pointer shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
@@ -1607,23 +1705,23 @@ export function TradePanel({
           </div>
         )}
 
+      </div>
+
+      {/* Bottom Sticky Feedback + Submit Action Button (errors & confirmations always visible) */}
+      <div className="p-3 border-t border-[#242a38] bg-[#131722] shrink-0 space-y-2">
         {error && (
           <div
             role="alert"
-            className="text-xs text-[#f43f5e] bg-[#f43f5e]/10 border border-[#f43f5e]/40 rounded-md px-2.5 py-2"
+            className="text-[11px] text-[#f43f5e] bg-[#f43f5e]/10 border border-[#f43f5e]/40 rounded-md px-2.5 py-1.5"
           >
             {error}
           </div>
         )}
-        {notice && (
-          <div className="text-xs text-[#10b981] bg-[#10b981]/10 border border-[#10b981]/40 rounded-md px-2.5 py-2">
+        {notice && !error && (
+          <div className="text-[11px] text-[#10b981] bg-[#10b981]/10 border border-[#10b981]/40 rounded-md px-2.5 py-1.5">
             {notice}
           </div>
         )}
-      </div>
-
-      {/* Bottom Sticky Submit Action Button */}
-      <div className="p-3 border-t border-[#242a38] bg-[#131722] shrink-0">
         <button
           type="button"
           data-testid="trade-submit-btn"

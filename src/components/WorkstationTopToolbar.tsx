@@ -530,20 +530,6 @@ export function WorkstationTopToolbar({
           <span className="hidden min-[1200px]:inline">Replay</span>
         </button>
 
-        {/* Quick SMC Alert Trigger */}
-        <button
-          type="button"
-          onClick={onOpenAlerts}
-          title="SMC & Price Alerts"
-          className="hidden lg:inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium text-[#cbd5e1] hover:text-[#10b981] hover:bg-[#141c2b] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer h-8"
-        >
-          <SmcAlertsIcon className="w-4 h-4 text-[#f59e0b]" />
-          <span className="hidden min-[1200px]:inline">Alerts</span>
-          {activeAlertCount > 0 && (
-            <span className="text-[10px] font-mono-tabular text-[#10b981]">({activeAlertCount})</span>
-          )}
-        </button>
-
         {/* AI Chart Bot Trigger */}
         <button
           type="button"

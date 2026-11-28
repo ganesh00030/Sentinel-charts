@@ -55,6 +55,31 @@ export function computePaperPositionPnl(pos: PaperPosition, markPrice: number): 
   return diff * pos.qty;
 }
 
+export function sanitizeBracketLevels(
+  side: 'Buy' | 'Sell',
+  entryPrice: number,
+  takeProfit: number | null,
+  stopLoss: number | null
+): { takeProfit: number | null; stopLoss: number | null } {
+  const validTp =
+    takeProfit !== null &&
+    Number.isFinite(takeProfit) &&
+    takeProfit > 0 &&
+    (side === 'Buy' ? takeProfit > entryPrice : takeProfit < entryPrice)
+      ? takeProfit
+      : null;
+
+  const validSl =
+    stopLoss !== null &&
+    Number.isFinite(stopLoss) &&
+    stopLoss > 0 &&
+    (side === 'Buy' ? stopLoss < entryPrice : stopLoss > entryPrice)
+      ? stopLoss
+      : null;
+
+  return { takeProfit: validTp, stopLoss: validSl };
+}
+
 export function placePaperOrder(
   account: PaperAccountState,
   input: {
@@ -64,6 +89,7 @@ export function placePaperOrder(
     orderType: 'Market' | 'Limit' | 'Stop';
     qty: number;
     entryPrice: number;
+    livePrice?: number;
     leverage: number;
     takeProfit: number | null;
     stopLoss: number | null;
@@ -71,16 +97,39 @@ export function placePaperOrder(
   }
 ): PaperAccountState {
   const now = input.nowMs ?? Date.now();
-  if (input.orderType === 'Market') {
+  const hasLive =
+    typeof input.livePrice === 'number' &&
+    Number.isFinite(input.livePrice) &&
+    input.livePrice > 0;
+  const live = hasLive ? input.livePrice! : input.entryPrice;
+
+  // Determine whether this order fills immediately (Market, or already-marketable Limit/Stop)
+  const isMarketableLimit =
+    input.orderType === 'Limit' &&
+    hasLive &&
+    (input.side === 'Buy' ? input.entryPrice >= live : input.entryPrice <= live);
+  const isMarketableStop =
+    input.orderType === 'Stop' &&
+    hasLive &&
+    (input.side === 'Buy' ? live >= input.entryPrice : live <= input.entryPrice);
+
+  if (input.orderType === 'Market' || isMarketableLimit || isMarketableStop) {
+    const fillPrice = input.orderType === 'Market' ? live : live;
+    const { takeProfit, stopLoss } = sanitizeBracketLevels(
+      input.side,
+      fillPrice,
+      input.takeProfit,
+      input.stopLoss
+    );
     const pos: PaperPosition = {
       id: input.id,
       symbol: input.symbol,
       side: input.side,
       qty: input.qty,
-      entryPrice: input.entryPrice,
+      entryPrice: fillPrice,
       leverage: input.leverage,
-      takeProfit: input.takeProfit,
-      stopLoss: input.stopLoss,
+      takeProfit,
+      stopLoss,
       openedAt: now,
     };
     return {
@@ -88,6 +137,13 @@ export function placePaperOrder(
       positions: [pos, ...account.positions],
     };
   }
+
+  const { takeProfit, stopLoss } = sanitizeBracketLevels(
+    input.side,
+    input.entryPrice,
+    input.takeProfit,
+    input.stopLoss
+  );
 
   const order: PaperOrder = {
     id: input.id,
@@ -97,8 +153,8 @@ export function placePaperOrder(
     qty: input.qty,
     price: input.entryPrice,
     leverage: input.leverage,
-    takeProfit: input.takeProfit,
-    stopLoss: input.stopLoss,
+    takeProfit,
+    stopLoss,
     createdAt: now,
   };
   return {
@@ -116,14 +172,15 @@ export function closePaperPosition(
 ): PaperAccountState {
   const target = account.positions.find((p) => p.id === positionId);
   if (!target) return account;
-  const pnlUsd = computePaperPositionPnl(target, exitPrice);
+  const safeExit = Number.isFinite(exitPrice) && exitPrice > 0 ? exitPrice : target.entryPrice;
+  const pnlUsd = computePaperPositionPnl(target, safeExit);
   const closed: PaperClosedTrade = {
     id: target.id,
     symbol: target.symbol,
     side: target.side,
     qty: target.qty,
     entryPrice: target.entryPrice,
-    exitPrice,
+    exitPrice: safeExit,
     pnlUsd,
     reason,
     closedAt: nowMs,
@@ -132,8 +189,34 @@ export function closePaperPosition(
     ...account,
     balanceUsd: Math.max(0, account.balanceUsd + pnlUsd),
     positions: account.positions.filter((p) => p.id !== positionId),
-    history: [closed, ...account.history].slice(0, 60),
+    history: [closed, ...account.history].slice(0, 80),
   };
+}
+
+export function reversePaperPosition(
+  account: PaperAccountState,
+  positionId: string,
+  marketPrice: number,
+  nowMs = Date.now()
+): PaperAccountState {
+  const target = account.positions.find((p) => p.id === positionId);
+  if (!target) return account;
+  const safePrice = Number.isFinite(marketPrice) && marketPrice > 0 ? marketPrice : target.entryPrice;
+  const afterClose = closePaperPosition(account, positionId, safePrice, 'manual', nowMs);
+  const nextSide: 'Buy' | 'Sell' = target.side === 'Buy' ? 'Sell' : 'Buy';
+  return placePaperOrder(afterClose, {
+    id: `pp-rev-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+    symbol: target.symbol,
+    side: nextSide,
+    orderType: 'Market',
+    qty: target.qty,
+    entryPrice: safePrice,
+    livePrice: safePrice,
+    leverage: target.leverage,
+    takeProfit: null,
+    stopLoss: null,
+    nowMs,
+  });
 }
 
 export function cancelPaperOrder(account: PaperAccountState, orderId: string): PaperAccountState {
@@ -143,18 +226,65 @@ export function cancelPaperOrder(account: PaperAccountState, orderId: string): P
   };
 }
 
+export function updatePaperOrderLevels(
+  account: PaperAccountState,
+  orderId: string,
+  patch: { price?: number; takeProfit?: number | null; stopLoss?: number | null }
+): PaperAccountState {
+  let updated = false;
+  const nextOrders = account.orders.map((ord) => {
+    if (ord.id !== orderId) return ord;
+    updated = true;
+    const nextPrice =
+      typeof patch.price === 'number' && Number.isFinite(patch.price) && patch.price > 0
+        ? patch.price
+        : ord.price;
+    const rawTp = patch.takeProfit !== undefined ? patch.takeProfit : ord.takeProfit;
+    const rawSl = patch.stopLoss !== undefined ? patch.stopLoss : ord.stopLoss;
+    const sanitized = sanitizeBracketLevels(ord.side, nextPrice, rawTp, rawSl);
+    return {
+      ...ord,
+      price: nextPrice,
+      takeProfit: sanitized.takeProfit,
+      stopLoss: sanitized.stopLoss,
+    };
+  });
+  return updated ? { ...account, orders: nextOrders } : account;
+}
+
+export function updatePaperPositionLevels(
+  account: PaperAccountState,
+  positionId: string,
+  patch: { takeProfit?: number | null; stopLoss?: number | null }
+): PaperAccountState {
+  let updated = false;
+  const nextPositions = account.positions.map((pos) => {
+    if (pos.id !== positionId) return pos;
+    updated = true;
+    const rawTp = patch.takeProfit !== undefined ? patch.takeProfit : pos.takeProfit;
+    const rawSl = patch.stopLoss !== undefined ? patch.stopLoss : pos.stopLoss;
+    const sanitized = sanitizeBracketLevels(pos.side, pos.entryPrice, rawTp, rawSl);
+    return {
+      ...pos,
+      takeProfit: sanitized.takeProfit,
+      stopLoss: sanitized.stopLoss,
+    };
+  });
+  return updated ? { ...account, positions: nextPositions } : account;
+}
+
 /**
- * Evaluates live Bybit market price against open Sentinel Paper Trading pending orders
- * (Limit/Stop fills) and active positions (TP/SL exits).
+ * Evaluates live Bybit market price against open Vela Paper Trading pending orders
+ * (Limit/Stop fills) and active positions (TP/SL exits) for a single symbol.
  */
 export function evaluatePaperAccountOnPrice(
   account: PaperAccountState,
   symbol: string,
   livePrice: number,
   nowMs = Date.now()
-): { next: PaperAccountState; changed: boolean } {
+): { next: PaperAccountState; changed: boolean; filledOrderIds: string[]; closedPositionIds: string[] } {
   if (!Number.isFinite(livePrice) || livePrice <= 0) {
-    return { next: account, changed: false };
+    return { next: account, changed: false, filledOrderIds: [], closedPositionIds: [] };
   }
 
   let changed = false;
@@ -162,6 +292,8 @@ export function evaluatePaperAccountOnPrice(
   const remainingOrders: PaperOrder[] = [];
   const nextPositions: PaperPosition[] = [...account.positions];
   const nextHistory: PaperClosedTrade[] = [...account.history];
+  const filledOrderIds: string[] = [];
+  const closedPositionIds: string[] = [];
 
   // 1. Check pending Limit / Stop orders for fill
   for (const ord of account.orders) {
@@ -180,6 +312,13 @@ export function evaluatePaperAccountOnPrice(
 
     if (shouldFill) {
       changed = true;
+      filledOrderIds.push(ord.id);
+      const { takeProfit, stopLoss } = sanitizeBracketLevels(
+        ord.side,
+        ord.price,
+        ord.takeProfit,
+        ord.stopLoss
+      );
       nextPositions.unshift({
         id: ord.id,
         symbol: ord.symbol,
@@ -187,8 +326,8 @@ export function evaluatePaperAccountOnPrice(
         qty: ord.qty,
         entryPrice: ord.price,
         leverage: ord.leverage,
-        takeProfit: ord.takeProfit,
-        stopLoss: ord.stopLoss,
+        takeProfit,
+        stopLoss,
         openedAt: nowMs,
       });
     } else {
@@ -212,6 +351,7 @@ export function evaluatePaperAccountOnPrice(
 
     if (hitTp || hitSl) {
       changed = true;
+      closedPositionIds.push(pos.id);
       const exitPrice = hitTp ? pos.takeProfit! : pos.stopLoss!;
       const pnlUsd = computePaperPositionPnl(pos, exitPrice);
       balanceUsd = Math.max(0, balanceUsd + pnlUsd);
@@ -231,16 +371,50 @@ export function evaluatePaperAccountOnPrice(
     }
   }
 
-  if (!changed) return { next: account, changed: false };
+  if (!changed) {
+    return { next: account, changed: false, filledOrderIds: [], closedPositionIds: [] };
+  }
 
   return {
     changed: true,
+    filledOrderIds,
+    closedPositionIds,
     next: {
       ...account,
       balanceUsd,
       positions: survivingPositions,
       orders: remainingOrders,
-      history: nextHistory.slice(0, 60),
+      history: nextHistory.slice(0, 80),
     },
   };
+}
+
+/**
+ * Evaluates ALL open paper orders and positions across every symbol present in `pricesBySymbol`.
+ */
+export function evaluatePaperAccountOnPrices(
+  account: PaperAccountState,
+  pricesBySymbol: Record<string, number>,
+  nowMs = Date.now()
+): { next: PaperAccountState; changed: boolean } {
+  if (account.orders.length === 0 && account.positions.length === 0) {
+    return { next: account, changed: false };
+  }
+
+  const symbols = new Set<string>();
+  for (const o of account.orders) symbols.add(o.symbol);
+  for (const p of account.positions) symbols.add(p.symbol);
+
+  let current = account;
+  let anyChanged = false;
+  for (const sym of symbols) {
+    const price = pricesBySymbol[sym];
+    if (!Number.isFinite(price) || price <= 0) continue;
+    const res = evaluatePaperAccountOnPrice(current, sym, price, nowMs);
+    if (res.changed) {
+      current = res.next;
+      anyChanged = true;
+    }
+  }
+  return { next: current, changed: anyChanged };
 }

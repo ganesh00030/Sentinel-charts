@@ -13,6 +13,7 @@ import { createTradeRouter } from './server/routes/tradeRoutes.ts';
 import { createAiRouter } from './server/routes/aiRoutes.ts';
 import { AlertWorker } from './server/alerts/alertWorker.ts';
 import { TelegramService } from './server/alerts/telegramService.ts';
+import { GistSyncService } from './server/db/gistSync.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,6 +59,12 @@ async function startServer(): Promise<void> {
   });
 
   const db = new AppDatabase(SQLITE_DB_PATH);
+  const gistSync = new GistSyncService(db);
+  if (gistSync.isConfigured()) {
+    await gistSync.hydrateFromGist();
+    db.onMutate(() => gistSync.schedulePush());
+  }
+
   const bybitRest = new BybitRestClient();
   const wsHub = new BybitWsHub();
   const telegramService = new TelegramService(db);
@@ -65,6 +72,7 @@ async function startServer(): Promise<void> {
 
   app.get('/api/health', (_req, res) => {
     const wsStatus = wsHub.getStatus();
+    const gistStatus = gistSync.getStatus();
     res.json({
       ok: true,
       service: 'sentinel-chart-bybit-backend',
@@ -75,6 +83,9 @@ async function startServer(): Promise<void> {
       bybitStreamConnected: wsStatus.upstreamConnected,
       subscribedTopics: wsStatus.subscribedTopics.length,
       activeAlertRules: alertWorker.getActiveCount(),
+      gistSyncConfigured: gistStatus.configured,
+      gistHydrated: gistStatus.hydrated,
+      gistLastSyncedAt: gistStatus.lastSyncedAt,
       timestamp: new Date().toISOString(),
     });
   });
@@ -113,15 +124,30 @@ async function startServer(): Promise<void> {
     console.log(`[PerpView] Server listening on http://0.0.0.0:${PORT} (${NODE_ENV})`);
   });
 
-  const shutdown = () => {
+  let shuttingDown = false;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     alertWorker.stop();
     wsHub.close();
+    try {
+      await Promise.race([
+        gistSync.flushNow(),
+        new Promise((resolve) => setTimeout(resolve, 4000)),
+      ]);
+    } catch {
+      // ignore flush errors during shutdown
+    }
     db.close();
     httpServer.close(() => process.exit(0));
   };
 
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', () => {
+    void shutdown();
+  });
+  process.on('SIGTERM', () => {
+    void shutdown();
+  });
 }
 
 startServer().catch((err) => {

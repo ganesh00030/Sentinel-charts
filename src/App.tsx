@@ -40,6 +40,7 @@ import {
   type MultiChartLayoutType,
   type NotificationSettings,
   type OrderbookLevel,
+  type PaperAccountState,
   type ReplayClosedTrade,
   type ReplayPosition,
   type TradeChartPreview,
@@ -132,6 +133,17 @@ import { TimeframePickerModal } from './components/TimeframePickerModal';
 import { IntervalQuickInputModal } from './components/IntervalQuickInputModal';
 import { MobileAllSettingsSheet } from './components/MobileAllSettingsSheet';
 import { FloatingFavoritesBar } from './components/FloatingFavoritesBar';
+import {
+  cancelPaperOrder,
+  closePaperPosition,
+  createDefaultPaperAccount,
+  evaluatePaperAccountOnPrices,
+  loadPaperAccount,
+  reversePaperPosition,
+  savePaperAccount,
+  updatePaperOrderLevels,
+  updatePaperPositionLevels,
+} from './lib/paperTrading';
 
 type RightTab = 'watchlist' | 'trade' | 'alerts' | 'notes' | 'objects' | 'depth';
 
@@ -143,6 +155,9 @@ const CHART_SETTINGS_STORAGE_KEY = 'sentinel_chart_settings_v1';
 const FAVORITE_TIMEFRAMES_STORAGE_KEY = 'sentinel_favorite_timeframes_v1';
 const SHOW_FLOATING_FAVS_DESKTOP_KEY = 'sentinel_show_floating_favs_desktop_v1';
 const SHOW_FLOATING_FAVS_MOBILE_KEY = 'sentinel_show_floating_favs_mobile_v1';
+const RIGHT_SIDEBAR_WIDTH_STORAGE_KEY = 'sentinel_right_sidebar_width_v1';
+const DEFAULT_RIGHT_SIDEBAR_WIDTH = 364;
+const MIN_RIGHT_SIDEBAR_WIDTH = 260;
 const DEFAULT_FAVORITE_TIMEFRAMES: BybitInterval[] = ['1', '5', '15', '60', '240', 'D'];
 const AUTOSAVE_INTERVAL_MS = 15 * 60 * 1000;
 
@@ -398,8 +413,22 @@ export default function App() {
   // Responsive Chrome Panels & Modals (Desktop right panel starts collapsed/hidden by default)
   const [rightSidebarOpen, setRightSidebarOpen] = useState(false);
   const [rightTab, setRightTab] = useState<RightTab>('watchlist');
+  const [rightSidebarWidth, setRightSidebarWidth] = useState<number>(() => {
+    try {
+      const raw = Number(window.localStorage.getItem(RIGHT_SIDEBAR_WIDTH_STORAGE_KEY));
+      if (Number.isFinite(raw) && raw >= MIN_RIGHT_SIDEBAR_WIDTH && raw <= 900) {
+        return raw;
+      }
+    } catch {
+      // ignore
+    }
+    return DEFAULT_RIGHT_SIDEBAR_WIDTH;
+  });
+  const [isResizingRightSidebar, setIsResizingRightSidebar] = useState(false);
+  const rightResizeStartRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [bottomDrawerOpen, setBottomDrawerOpen] = useState(false);
-  const [bottomTab, setBottomTab] = useState<BottomDrawerTab>('replay');
+  const [bottomTab, setBottomTab] = useState<BottomDrawerTab>('paper');
+  const [paperAccount, setPaperAccount] = useState<PaperAccountState>(() => loadPaperAccount());
   const [mobileTab, setMobileTab] = useState<MobileViewTab>('chart');
   const [indicatorsModalOpen, setIndicatorsModalOpen] = useState(false);
   const [symbolSearchOpen, setSymbolSearchOpen] = useState(false);
@@ -844,6 +873,129 @@ export default function App() {
       ),
     [replayPositions, replayClosedTrades, currentPricesBySymbol]
   );
+
+  // Persist right sidebar width & handle drag-resize between chart and right sidebar
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        RIGHT_SIDEBAR_WIDTH_STORAGE_KEY,
+        String(Math.round(rightSidebarWidth))
+      );
+    } catch {
+      // ignore
+    }
+  }, [rightSidebarWidth]);
+
+  useEffect(() => {
+    if (!isResizingRightSidebar) return;
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!rightResizeStartRef.current) return;
+      const dx = rightResizeStartRef.current.startX - e.clientX;
+      const maxWidth = Math.max(360, window.innerWidth - 360);
+      const nextWidth = Math.max(
+        MIN_RIGHT_SIDEBAR_WIDTH,
+        Math.min(maxWidth, rightResizeStartRef.current.startWidth + dx)
+      );
+      setRightSidebarWidth(nextWidth);
+    };
+    const handlePointerUp = () => {
+      setIsResizingRightSidebar(false);
+      rightResizeStartRef.current = null;
+    };
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+    };
+  }, [isResizingRightSidebar]);
+
+  // Persist global Vela Paper Trading account & continuously evaluate fills/TP/SL across all symbols
+  useEffect(() => {
+    savePaperAccount(paperAccount);
+  }, [paperAccount]);
+
+  useEffect(() => {
+    if (paperAccount.orders.length === 0 && paperAccount.positions.length === 0) return;
+    if (Object.keys(currentPricesBySymbol).length === 0) return;
+    setPaperAccount((prev) => {
+      const res = evaluatePaperAccountOnPrices(prev, currentPricesBySymbol);
+      return res.changed ? res.next : prev;
+    });
+  }, [currentPricesBySymbol, paperAccount.orders.length, paperAccount.positions.length]);
+
+  const handleCancelPaperOrder = useCallback((orderId: string) => {
+    setPaperAccount((prev) => cancelPaperOrder(prev, orderId));
+  }, []);
+
+  const handleCancelAllPaperOrders = useCallback(() => {
+    setPaperAccount((prev) =>
+      prev.orders.length === 0 ? prev : { ...prev, orders: [] }
+    );
+  }, []);
+
+  const handleClosePaperPosition = useCallback(
+    (posId: string, markPrice?: number) => {
+      setPaperAccount((prev) => {
+        const target = prev.positions.find((p) => p.id === posId);
+        if (!target) return prev;
+        const exitPrice =
+          typeof markPrice === 'number' && Number.isFinite(markPrice) && markPrice > 0
+            ? markPrice
+            : currentPricesBySymbol[target.symbol] ?? target.entryPrice;
+        return closePaperPosition(prev, posId, exitPrice, 'manual');
+      });
+    },
+    [currentPricesBySymbol]
+  );
+
+  const handleReversePaperPosition = useCallback(
+    (posId: string, markPrice?: number) => {
+      setPaperAccount((prev) => {
+        const target = prev.positions.find((p) => p.id === posId);
+        if (!target) return prev;
+        const execPrice =
+          typeof markPrice === 'number' && Number.isFinite(markPrice) && markPrice > 0
+            ? markPrice
+            : currentPricesBySymbol[target.symbol] ?? target.entryPrice;
+        return reversePaperPosition(prev, posId, execPrice);
+      });
+    },
+    [currentPricesBySymbol]
+  );
+
+  const handleUpdatePaperOrderLevel = useCallback(
+    (orderId: string, level: 'price' | 'tp' | 'sl', nextPrice: number | null) => {
+      setPaperAccount((prev) => {
+        if (level === 'price') {
+          return nextPrice !== null ? updatePaperOrderLevels(prev, orderId, { price: nextPrice }) : prev;
+        }
+        return updatePaperOrderLevels(
+          prev,
+          orderId,
+          level === 'tp' ? { takeProfit: nextPrice } : { stopLoss: nextPrice }
+        );
+      });
+    },
+    []
+  );
+
+  const handleUpdatePaperPositionLevel = useCallback(
+    (posId: string, level: 'tp' | 'sl', nextPrice: number | null) => {
+      setPaperAccount((prev) =>
+        updatePaperPositionLevels(
+          prev,
+          posId,
+          level === 'tp' ? { takeProfit: nextPrice } : { stopLoss: nextPrice }
+        )
+      );
+    },
+    []
+  );
+
+  const handleResetPaperAccount = useCallback(() => {
+    setPaperAccount(createDefaultPaperAccount());
+  }, []);
 
   const toggleReplayMode = useCallback(() => {
     setReplayActive((prev) => {
@@ -2153,9 +2305,12 @@ export default function App() {
           onToggleSync={(key) => setSyncConfig((prev) => ({ ...prev, [key]: !prev[key] }))}
           onToggleReplay={toggleReplayMode}
           onOpenAlerts={() => {
-            setRightSidebarOpen(true);
-            setRightTab('alerts');
-            setMobileTab('alerts');
+            if (isDesktopViewport) {
+              setBottomTab('alerts');
+              setBottomDrawerOpen(true);
+            } else {
+              setMobileTab('alerts');
+            }
           }}
           onOpenAiBot={() => setAiBotOpen(true)}
           onOpenTradePanel={() => {
@@ -2246,6 +2401,8 @@ export default function App() {
                   replayActive={replayActive && pane.id === activePaneId}
                   replayVisibleCount={replayVisibleCount}
                   replayPositions={replayPositions}
+                  paperOrders={paperAccount.orders}
+                  paperPositions={paperAccount.positions}
                   alerts={alerts}
                   chartSettings={chartSettings}
                   tradePreview={tradePreview}
@@ -2278,6 +2435,11 @@ export default function App() {
                   onCreateAlert={handleCreateAlert}
                   onDeleteAlert={handleDeleteAlert}
                   onAdjustTradeLevel={handleAdjustTradeLevel}
+                  onCancelPaperOrder={handleCancelPaperOrder}
+                  onClosePaperPosition={handleClosePaperPosition}
+                  onReversePaperPosition={handleReversePaperPosition}
+                  onUpdatePaperOrderLevel={handleUpdatePaperOrderLevel}
+                  onUpdatePaperPositionLevel={handleUpdatePaperPositionLevel}
                   onCrosshairBroadcast={setSyncedCrosshair}
                   onKlinesChange={pane.id === activePaneId ? setActiveKlines : undefined}
                   onRegisterSnapshotter={
@@ -2310,16 +2472,48 @@ export default function App() {
                 scripts={customScripts}
                 activeKlines={activeKlines}
                 alertLogs={alertLogs}
+                activeAlertCount={activeAlertCount}
+                paperAccount={paperAccount}
+                alertsPanelNode={
+                  <SmcAlertsPanel
+                    layout="horizontal"
+                    symbol={activeSymbol}
+                    interval={activePane.interval}
+                    currentPrice={tickers[activeSymbol]?.lastPrice}
+                    priceScale={activePriceScale}
+                    user={user}
+                    alerts={alerts}
+                    alertLogs={alertLogs}
+                    notificationSettings={notificationSettings}
+                    instruments={instruments}
+                    tickers={tickers}
+                    onSelectSymbol={handleSelectSymbol}
+                    onCreateAlert={handleCreateAlert}
+                    onToggleAlert={handleToggleAlert}
+                    onDeleteAlert={handleDeleteAlert}
+                    onTestAlert={handleTestAlert}
+                    onSaveNotificationSettings={handleSaveNotificationSettings}
+                    onVerifyTelegram={handleVerifyTelegram}
+                    onSetupTelegramTopics={handleSetupTelegramTopics}
+                    onOpenAuth={() => setAuthModalOpen(true)}
+                  />
+                }
                 positions={replayPositions}
                 closedTrades={replayClosedTrades}
                 currentPricesBySymbol={currentPricesBySymbol}
                 replayStats={replayStats}
                 onChangeTab={setBottomTab}
                 onToggleOpen={() => setBottomDrawerOpen((v) => !v)}
+                onSelectSymbol={handleSelectSymbol}
                 onSaveScript={(s) => void handleSaveScript(s)}
                 onToggleScript={handleToggleScript}
                 onDeleteScript={handleDeleteScript}
                 onClosePosition={handleCloseReplayPosition}
+                onCancelPaperOrder={handleCancelPaperOrder}
+                onCancelAllPaperOrders={handleCancelAllPaperOrders}
+                onClosePaperPosition={handleClosePaperPosition}
+                onReversePaperPosition={handleReversePaperPosition}
+                onResetPaperAccount={handleResetPaperAccount}
               />
             </div>
           )}
@@ -2394,11 +2588,44 @@ export default function App() {
           </div>
         )}
 
+        {/* Desktop Drag-Resizable Chart / Right Sidebar Splitter */}
+        {rightSidebarOpen && !chartFullscreen && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize chart and right sidebar width"
+            title="Drag to resize sidebar width (double-click to reset)"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              rightResizeStartRef.current = {
+                startX: e.clientX,
+                startWidth: rightSidebarWidth,
+              };
+              setIsResizingRightSidebar(true);
+            }}
+            onDoubleClick={() => setRightSidebarWidth(DEFAULT_RIGHT_SIDEBAR_WIDTH)}
+            className={`hidden lg:flex w-1.5 -ml-[3px] z-30 cursor-col-resize items-center justify-center shrink-0 select-none group transition-colors ${
+              isResizingRightSidebar
+                ? 'bg-[#00e0ff]/35'
+                : 'bg-transparent hover:bg-[#00e0ff]/20'
+            }`}
+          >
+            <span
+              className={`w-[2px] h-14 rounded-full transition-colors ${
+                isResizingRightSidebar
+                  ? 'bg-[#00e0ff]'
+                  : 'bg-[rgba(110,150,215,0.28)] group-hover:bg-[#00e0ff]'
+              }`}
+            />
+          </div>
+        )}
+
         {/* Desktop Right Collapsible Panel Drawer (starts hidden/collapsed by default) */}
         {rightSidebarOpen && !chartFullscreen && (
           <aside
             aria-label="Right terminal sidebar"
-            className="hidden lg:flex w-[364px] border-l border-[rgba(110,150,215,0.22)] bg-[#04060d] flex-col min-h-0 shrink-0"
+            style={{ width: `${rightSidebarWidth}px` }}
+            className="hidden lg:flex border-l border-[rgba(110,150,215,0.22)] bg-[#04060d] flex-col min-h-0 min-w-0 shrink-0 overflow-x-hidden"
           >
             <div className="px-3.5 py-2 border-b border-[rgba(110,150,215,0.22)] bg-[#090f1e] flex items-center justify-between shrink-0">
               <span className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#e6eefc]">
@@ -2455,6 +2682,8 @@ export default function App() {
                 user={user}
                 tradeDraft={tradeDraft}
                 tradeLevelPatch={tradeLevelPatch}
+                paperAccount={paperAccount}
+                onPaperAccountChange={setPaperAccount}
                 onPreviewChange={handleTradePreviewChange}
                 onOpenAuth={() => setAuthModalOpen(true)}
               />
@@ -2555,7 +2784,10 @@ export default function App() {
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
-              const isSelected = rightSidebarOpen && rightTab === tab.id;
+              const isSelected =
+                tab.id === 'alerts'
+                  ? bottomDrawerOpen && bottomTab === 'alerts'
+                  : rightSidebarOpen && rightTab === tab.id;
               return (
                 <button
                   key={tab.id}
@@ -2564,6 +2796,15 @@ export default function App() {
                   aria-selected={isSelected}
                   title={isSelected ? `Hide ${tab.label}` : `Open ${tab.label}`}
                   onClick={() => {
+                    if (tab.id === 'alerts') {
+                      if (bottomDrawerOpen && bottomTab === 'alerts') {
+                        setBottomDrawerOpen(false);
+                      } else {
+                        setBottomTab('alerts');
+                        setBottomDrawerOpen(true);
+                      }
+                      return;
+                    }
                     if (isSelected) {
                       setRightSidebarOpen(false);
                     } else {
@@ -2623,9 +2864,12 @@ export default function App() {
           onOpenIndicators={() => setIndicatorsModalOpen(true)}
           onOpenAlerts={() => {
             setChartFullscreen(false);
-            setMobileTab('alerts');
-            setRightSidebarOpen(true);
-            setRightTab('alerts');
+            if (isDesktopViewport) {
+              setBottomTab('alerts');
+              setBottomDrawerOpen(true);
+            } else {
+              setMobileTab('alerts');
+            }
           }}
           onOpenSymbolSearch={() => {
             setSymbolSearchInitialQuery('');
@@ -2647,14 +2891,17 @@ export default function App() {
         />
       )}
 
-      {/* In-App Live Alert Notification Toasts (clear of top bar & right vertical rail/sidebar) */}
+      {/* In-App Live Alert Notification Toasts (clear of top bar & resized right vertical rail/sidebar) */}
       {toasts.length > 0 && (
         <div
           aria-live="polite"
           aria-label="Triggered alert notifications"
-          className={`fixed bottom-16 right-3 lg:bottom-12 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-24px)] ${
-            rightSidebarOpen ? 'lg:right-[396px]' : 'lg:right-16'
-          }`}
+          style={
+            isDesktopViewport
+              ? { right: rightSidebarOpen ? `${rightSidebarWidth + 60}px` : '64px' }
+              : undefined
+          }
+          className="fixed bottom-16 right-3 lg:bottom-12 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-24px)]"
         >
           {toasts.map((t) => (
             <div
@@ -2737,9 +2984,12 @@ export default function App() {
         onToggleFullscreen={() => setChartFullscreen((v) => !v)}
         onOpenAlerts={() => {
           setChartFullscreen(false);
-          setMobileTab('alerts');
-          setRightSidebarOpen(true);
-          setRightTab('alerts');
+          if (isDesktopViewport) {
+            setBottomTab('alerts');
+            setBottomDrawerOpen(true);
+          } else {
+            setMobileTab('alerts');
+          }
         }}
         onOpenNotes={() => {
           setChartFullscreen(false);
@@ -2838,6 +3088,8 @@ export default function App() {
               user={user}
               tradeDraft={tradeDraft}
               tradeLevelPatch={tradeLevelPatch}
+              paperAccount={paperAccount}
+              onPaperAccountChange={setPaperAccount}
               onPreviewChange={handleTradePreviewChange}
               onOpenAuth={() => {
                 setTradeModalOpen(false);

@@ -100,12 +100,15 @@ import {
   type CustomIndicatorScript,
   type GoToDateRequest,
   type IndicatorSettings,
+  type PaperOrder,
+  type PaperPosition,
   type ReplayPosition,
   type RsiConfig,
   type RsiSource,
   type TradeChartPreview,
   type TradeSetupDraft,
 } from '../../shared/types';
+import { computePaperPositionPnl } from '../lib/paperTrading';
 import { fetchKlines } from '../lib/api';
 import { readCachedKlines, writeCachedKlines } from '../lib/offlineCache';
 import { triggerHaptic } from '../lib/nativeBridge';
@@ -192,6 +195,21 @@ interface TradingChartPaneProps {
   replayActive?: boolean;
   replayVisibleCount?: number;
   replayPositions?: ReplayPosition[];
+  paperOrders?: PaperOrder[];
+  paperPositions?: PaperPosition[];
+  onCancelPaperOrder?: (orderId: string) => void;
+  onClosePaperPosition?: (positionId: string, markPrice: number) => void;
+  onReversePaperPosition?: (positionId: string, markPrice: number) => void;
+  onUpdatePaperOrderLevel?: (
+    orderId: string,
+    level: 'price' | 'tp' | 'sl',
+    nextPrice: number | null
+  ) => void;
+  onUpdatePaperPositionLevel?: (
+    positionId: string,
+    level: 'tp' | 'sl',
+    nextPrice: number | null
+  ) => void;
   alerts?: AlertRuleRecord[];
   chartSettings?: ChartSettings;
   tradePreview?: TradeChartPreview | null;
@@ -252,6 +270,13 @@ export function TradingChartPane({
   replayActive = false,
   replayVisibleCount,
   replayPositions = [],
+  paperOrders = [],
+  paperPositions = [],
+  onCancelPaperOrder,
+  onClosePaperPosition,
+  onReversePaperPosition,
+  onUpdatePaperOrderLevel,
+  onUpdatePaperPositionLevel,
   alerts = [],
   chartSettings = DEFAULT_CHART_SETTINGS,
   tradePreview = null,
@@ -285,6 +310,7 @@ export function TradingChartPane({
   const overlayVersionRef = useRef(0);
   const indicatorVersionRef = useRef(0);
   const replayGuideLinesRef = useRef<VelaGuideLine[]>([]);
+  const paperGuideLinesRef = useRef<VelaGuideLine[]>([]);
   const alertGuideLinesRef = useRef<VelaGuideLine[]>([]);
   const tradePreviewGuideLinesRef = useRef<VelaGuideLine[]>([]);
   const scaleGuideLinesRef = useRef<VelaGuideLine[]>([]);
@@ -398,6 +424,11 @@ export function TradingChartPane({
   const [templateNameInput, setTemplateNameInput] = useState('');
   const [templateNotice, setTemplateNotice] = useState<string | null>(null);
   const [templatesVersion, setTemplatesVersion] = useState(0);
+  const [draggingPaperTarget, setDraggingPaperTarget] = useState<{
+    kind: 'order' | 'position';
+    id: string;
+    level: 'price' | 'tp' | 'sl';
+  } | null>(null);
 
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
@@ -1286,6 +1317,7 @@ export function TradingChartPane({
         ...scaleGuideLinesRef.current,
         ...alertGuideLinesRef.current,
         ...replayGuideLinesRef.current,
+        ...paperGuideLinesRef.current,
         ...tradePreviewGuideLinesRef.current,
       ],
       onAfterOverlayRender: (vp) => syncDomOverlaysAfterRender(vp),
@@ -2945,6 +2977,76 @@ export function TradingChartPane({
     scheduleOverlayDraw();
   }, [replayPositions, symbol, seriesVersion, scheduleOverlayDraw]);
 
+  // 5C-2. Sync Vela Paper Trading Order & Position Lines (Entry, Limit/Stop, TP, SL) onto chart canvas
+  const symbolPaperPositions = useMemo(
+    () => paperPositions.filter((p) => p.symbol === symbol),
+    [paperPositions, symbol]
+  );
+  const symbolPaperOrders = useMemo(
+    () => paperOrders.filter((o) => o.symbol === symbol),
+    [paperOrders, symbol]
+  );
+
+  useEffect(() => {
+    const nextLines: VelaGuideLine[] = [];
+    for (const pos of symbolPaperPositions) {
+      nextLines.push({
+        id: `paper-pos-${pos.id}`,
+        price: pos.entryPrice,
+        color: pos.side === 'Buy' ? '#10b981' : '#ef4444',
+        width: 2,
+        lineStyle: 'solid',
+      });
+      if (pos.takeProfit !== null && Number.isFinite(pos.takeProfit) && pos.takeProfit > 0) {
+        nextLines.push({
+          id: `paper-pos-tp-${pos.id}`,
+          price: pos.takeProfit,
+          color: '#10b981',
+          width: 1.5,
+          lineStyle: 'dashed',
+        });
+      }
+      if (pos.stopLoss !== null && Number.isFinite(pos.stopLoss) && pos.stopLoss > 0) {
+        nextLines.push({
+          id: `paper-pos-sl-${pos.id}`,
+          price: pos.stopLoss,
+          color: '#f59e0b',
+          width: 1.5,
+          lineStyle: 'dashed',
+        });
+      }
+    }
+    for (const ord of symbolPaperOrders) {
+      nextLines.push({
+        id: `paper-ord-${ord.id}`,
+        price: ord.price,
+        color: ord.side === 'Buy' ? '#2962ff' : '#ef4444',
+        width: 1.5,
+        lineStyle: 'dashed',
+      });
+      if (ord.takeProfit !== null && Number.isFinite(ord.takeProfit) && ord.takeProfit > 0) {
+        nextLines.push({
+          id: `paper-ord-tp-${ord.id}`,
+          price: ord.takeProfit,
+          color: 'rgba(16, 185, 129, 0.72)',
+          width: 1,
+          lineStyle: 'dotted',
+        });
+      }
+      if (ord.stopLoss !== null && Number.isFinite(ord.stopLoss) && ord.stopLoss > 0) {
+        nextLines.push({
+          id: `paper-ord-sl-${ord.id}`,
+          price: ord.stopLoss,
+          color: 'rgba(245, 158, 11, 0.75)',
+          width: 1,
+          lineStyle: 'dotted',
+        });
+      }
+    }
+    paperGuideLinesRef.current = nextLines;
+    scheduleOverlayDraw();
+  }, [symbolPaperPositions, symbolPaperOrders, symbol, seriesVersion, scheduleOverlayDraw]);
+
   // 5D. Sync active SMC / Price Alert horizontal lines onto Vela overlay
   const symbolPriceAlerts = useMemo(
     () =>
@@ -3423,6 +3525,220 @@ export function TradingChartPane({
 
     return handles;
   }, [activeTradePreview, onAdjustTradeLevel, displayedKlines, seriesVersion, viewportTick]);
+
+  // Interactive vertical drag handler for Vela Paper Trading Order / TP / SL chart lines
+  useEffect(() => {
+    if (!draggingPaperTarget) return;
+
+    const handleMove = (e: PointerEvent) => {
+      const container = containerRef.current;
+      const vp = bridgeRef.current?.viewport;
+      if (!container || !vp) return;
+      const rect = container.getBoundingClientRect();
+      const y = Math.max(8, Math.min(rect.height - 28, e.clientY - rect.top));
+      const rawPrice = vp.coords.yToPrice(y + vp.bounds.top, vp.scale, vp.bounds);
+      if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
+      const snapped = Number(
+        Math.max(tickSize, Math.round(rawPrice / tickSize) * tickSize).toFixed(priceScale)
+      );
+      if (draggingPaperTarget.kind === 'order') {
+        onUpdatePaperOrderLevel?.(draggingPaperTarget.id, draggingPaperTarget.level, snapped);
+      } else if (draggingPaperTarget.level === 'tp' || draggingPaperTarget.level === 'sl') {
+        onUpdatePaperPositionLevel?.(draggingPaperTarget.id, draggingPaperTarget.level, snapped);
+      }
+    };
+
+    const handleUp = () => {
+      setDraggingPaperTarget(null);
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+  }, [
+    draggingPaperTarget,
+    onUpdatePaperOrderLevel,
+    onUpdatePaperPositionLevel,
+    tickSize,
+    priceScale,
+  ]);
+
+  // Compute screen coordinates for Vela Paper Trading interactive chart pills (Positions, Orders, TP/SL)
+  const paperChartOverlays = useMemo(() => {
+    void viewportTick;
+    if (symbolPaperPositions.length === 0 && symbolPaperOrders.length === 0) return [];
+    const vp = bridgeRef.current?.viewport;
+    const container = containerRef.current;
+    if (!vp || !container) return [];
+    const h = vp.height || container.clientHeight;
+    const rightScaleWidth = vp.rightScaleWidth || 68;
+    const priceToY = (p: number) => vp.coords.priceToY(p, vp.scale, vp.bounds) - vp.bounds.top;
+    const liveMark =
+      ticker?.lastPrice ?? klinesRef.current[klinesRef.current.length - 1]?.close ?? 0;
+
+    type PaperOverlayItem = {
+      key: string;
+      kind: 'position' | 'position_tp' | 'position_sl' | 'order' | 'order_tp' | 'order_sl';
+      id: string;
+      side: 'Buy' | 'Sell';
+      y: number;
+      price: number;
+      label: string;
+      subLabel?: string;
+      pnlUsd?: number;
+      draggable: boolean;
+      dragTarget?: { kind: 'order' | 'position'; id: string; level: 'price' | 'tp' | 'sl' };
+      rightScaleWidth: number;
+    };
+
+    const items: PaperOverlayItem[] = [];
+
+    for (const pos of symbolPaperPositions) {
+      const yEntry = priceToY(pos.entryPrice);
+      const mark = liveMark > 0 ? liveMark : pos.entryPrice;
+      const pnl = computePaperPositionPnl(pos, mark);
+      if (Number.isFinite(yEntry) && yEntry > 8 && yEntry < h - 8) {
+        items.push({
+          key: `pos-${pos.id}`,
+          kind: 'position',
+          id: pos.id,
+          side: pos.side,
+          y: yEntry,
+          price: pos.entryPrice,
+          label: `${pos.side === 'Buy' ? 'LONG' : 'SHORT'} ${pos.qty}`,
+          subLabel: `${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`,
+          pnlUsd: pnl,
+          draggable: false,
+          rightScaleWidth,
+        });
+      }
+      if (pos.takeProfit !== null && Number.isFinite(pos.takeProfit) && pos.takeProfit > 0) {
+        const yTp = priceToY(pos.takeProfit);
+        if (Number.isFinite(yTp) && yTp > 8 && yTp < h - 8) {
+          const tpPnl = computePaperPositionPnl(pos, pos.takeProfit);
+          items.push({
+            key: `pos-tp-${pos.id}`,
+            kind: 'position_tp',
+            id: pos.id,
+            side: pos.side,
+            y: yTp,
+            price: pos.takeProfit,
+            label: `TP ${formatPrice(pos.takeProfit, priceScale)}`,
+            subLabel: `${tpPnl >= 0 ? '+' : ''}$${tpPnl.toFixed(1)}`,
+            pnlUsd: tpPnl,
+            draggable: Boolean(onUpdatePaperPositionLevel),
+            dragTarget: { kind: 'position', id: pos.id, level: 'tp' },
+            rightScaleWidth,
+          });
+        }
+      }
+      if (pos.stopLoss !== null && Number.isFinite(pos.stopLoss) && pos.stopLoss > 0) {
+        const ySl = priceToY(pos.stopLoss);
+        if (Number.isFinite(ySl) && ySl > 8 && ySl < h - 8) {
+          const slPnl = computePaperPositionPnl(pos, pos.stopLoss);
+          items.push({
+            key: `pos-sl-${pos.id}`,
+            kind: 'position_sl',
+            id: pos.id,
+            side: pos.side,
+            y: ySl,
+            price: pos.stopLoss,
+            label: `SL ${formatPrice(pos.stopLoss, priceScale)}`,
+            subLabel: `${slPnl >= 0 ? '+' : ''}$${slPnl.toFixed(1)}`,
+            pnlUsd: slPnl,
+            draggable: Boolean(onUpdatePaperPositionLevel),
+            dragTarget: { kind: 'position', id: pos.id, level: 'sl' },
+            rightScaleWidth,
+          });
+        }
+      }
+    }
+
+    for (const ord of symbolPaperOrders) {
+      const yOrd = priceToY(ord.price);
+      if (Number.isFinite(yOrd) && yOrd > 8 && yOrd < h - 8) {
+        items.push({
+          key: `ord-${ord.id}`,
+          kind: 'order',
+          id: ord.id,
+          side: ord.side,
+          y: yOrd,
+          price: ord.price,
+          label: `${ord.side.toUpperCase()} ${ord.orderType.toUpperCase()} · ${ord.qty}`,
+          subLabel: `@ ${formatPrice(ord.price, priceScale)}`,
+          draggable: Boolean(onUpdatePaperOrderLevel),
+          dragTarget: { kind: 'order', id: ord.id, level: 'price' },
+          rightScaleWidth,
+        });
+      }
+      if (ord.takeProfit !== null && Number.isFinite(ord.takeProfit) && ord.takeProfit > 0) {
+        const yTp = priceToY(ord.takeProfit);
+        if (Number.isFinite(yTp) && yTp > 8 && yTp < h - 8) {
+          items.push({
+            key: `ord-tp-${ord.id}`,
+            kind: 'order_tp',
+            id: ord.id,
+            side: ord.side,
+            y: yTp,
+            price: ord.takeProfit,
+            label: `ORDER TP`,
+            subLabel: formatPrice(ord.takeProfit, priceScale),
+            draggable: Boolean(onUpdatePaperOrderLevel),
+            dragTarget: { kind: 'order', id: ord.id, level: 'tp' },
+            rightScaleWidth,
+          });
+        }
+      }
+      if (ord.stopLoss !== null && Number.isFinite(ord.stopLoss) && ord.stopLoss > 0) {
+        const ySl = priceToY(ord.stopLoss);
+        if (Number.isFinite(ySl) && ySl > 8 && ySl < h - 8) {
+          items.push({
+            key: `ord-sl-${ord.id}`,
+            kind: 'order_sl',
+            id: ord.id,
+            side: ord.side,
+            y: ySl,
+            price: ord.stopLoss,
+            label: `ORDER SL`,
+            subLabel: formatPrice(ord.stopLoss, priceScale),
+            draggable: Boolean(onUpdatePaperOrderLevel),
+            dragTarget: { kind: 'order', id: ord.id, level: 'sl' },
+            rightScaleWidth,
+          });
+        }
+      }
+    }
+
+    // Offset colliding pills vertically by small stagger if multiple orders share the exact same price
+    const placedY: number[] = [];
+    return items.map((item) => {
+      let rightOffset = item.rightScaleWidth + 14;
+      let collisionCount = 0;
+      for (const prevY of placedY) {
+        if (Math.abs(prevY - item.y) < 18) collisionCount += 1;
+      }
+      if (collisionCount > 0) {
+        rightOffset += collisionCount * 8;
+      }
+      placedY.push(item.y);
+      return { ...item, rightOffset };
+    });
+  }, [
+    symbolPaperPositions,
+    symbolPaperOrders,
+    ticker?.lastPrice,
+    priceScale,
+    onUpdatePaperOrderLevel,
+    onUpdatePaperPositionLevel,
+    displayedKlines,
+    seriesVersion,
+    viewportTick,
+  ]);
 
   // Price Alert Line placement handlers (independent of Vela's native drawing tools)
   const handlePriceAlertPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -4366,6 +4682,141 @@ export function TradingChartPane({
           >
             <GripVertical className="w-3 h-3 opacity-80 shrink-0" aria-hidden="true" />
             <span>{handle.label}</span>
+          </div>
+        );
+      })}
+
+      {/* Vela Paper Trading Live Order, Position, TP & SL Interactive Chart Pills */}
+      {paperChartOverlays.map((item) => {
+        const isDragging =
+          draggingPaperTarget !== null &&
+          item.dragTarget !== undefined &&
+          draggingPaperTarget.kind === item.dragTarget.kind &&
+          draggingPaperTarget.id === item.dragTarget.id &&
+          draggingPaperTarget.level === item.dragTarget.level;
+
+        const pillTone =
+          item.kind === 'position'
+            ? item.side === 'Buy'
+              ? 'bg-[#064e3b]/95 border-[#10b981] text-[#ecfdf5]'
+              : 'bg-[#7f1d1d]/95 border-[#ef4444] text-[#fef2f2]'
+            : item.kind === 'order'
+              ? item.side === 'Buy'
+                ? 'bg-[#172554]/95 border-[#3b82f6] text-[#eff6ff]'
+                : 'bg-[#7f1d1d]/95 border-[#f87171] text-[#fef2f2]'
+              : item.kind === 'position_tp' || item.kind === 'order_tp'
+                ? 'bg-[#064e3b]/92 border-[#10b981]/80 text-[#a7f3d0]'
+                : 'bg-[#78350f]/92 border-[#f59e0b]/85 text-[#fde68a]';
+
+        const liveMark =
+          ticker?.lastPrice ?? klinesRef.current[klinesRef.current.length - 1]?.close ?? item.price;
+
+        return (
+          <div
+            key={item.key}
+            data-testid={`paper-chart-pill-${item.kind}-${item.id}`}
+            style={{
+              top: Math.round(item.y - 11),
+              right: Math.round(item.rightOffset),
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className={`absolute z-[29] inline-flex items-center rounded border text-[10px] font-mono-tabular font-bold shadow-lg select-none overflow-hidden ${pillTone} ${
+              isDragging ? 'ring-2 ring-white/85 scale-105' : ''
+            }`}
+          >
+            <div
+              onPointerDown={(e) => {
+                if (!item.draggable || !item.dragTarget) return;
+                e.stopPropagation();
+                e.preventDefault();
+                void triggerHaptic('light');
+                setDraggingPaperTarget(item.dragTarget);
+              }}
+              title={
+                item.draggable
+                  ? 'Drag vertically on chart to modify price level'
+                  : 'Live Vela Paper Trading position'
+              }
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 ${
+                item.draggable ? 'cursor-ns-resize touch-none' : ''
+              }`}
+            >
+              {item.draggable && (
+                <GripVertical className="w-2.5 h-2.5 opacity-80 shrink-0" aria-hidden="true" />
+              )}
+              <span>{item.label}</span>
+              {item.subLabel && (
+                <span
+                  className={
+                    item.pnlUsd !== undefined
+                      ? item.pnlUsd >= 0
+                        ? 'text-[#6ee7b7]'
+                        : 'text-[#fda4af]'
+                      : 'opacity-85'
+                  }
+                >
+                  {item.subLabel}
+                </span>
+              )}
+            </div>
+
+            {item.kind === 'position' && onReversePaperPosition && (
+              <button
+                type="button"
+                title="Reverse position at market"
+                aria-label="Reverse paper position"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onReversePaperPosition(item.id, liveMark);
+                }}
+                className="px-1.5 py-0.5 border-l border-white/20 hover:bg-white/15 text-[9.5px] cursor-pointer"
+              >
+                ⇄
+              </button>
+            )}
+
+            {(item.kind === 'position' && onClosePaperPosition) ||
+            (item.kind === 'order' && onCancelPaperOrder) ||
+            ((item.kind === 'position_tp' || item.kind === 'position_sl') &&
+              onUpdatePaperPositionLevel) ||
+            ((item.kind === 'order_tp' || item.kind === 'order_sl') && onUpdatePaperOrderLevel) ? (
+              <button
+                type="button"
+                title={
+                  item.kind === 'position'
+                    ? 'Close position at market'
+                    : item.kind === 'order'
+                      ? 'Cancel pending paper order'
+                      : 'Remove TP/SL level'
+                }
+                aria-label={
+                  item.kind === 'position'
+                    ? 'Close paper position'
+                    : item.kind === 'order'
+                      ? 'Cancel paper order'
+                      : 'Remove bracket level'
+                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (item.kind === 'position') {
+                    onClosePaperPosition?.(item.id, liveMark);
+                  } else if (item.kind === 'order') {
+                    onCancelPaperOrder?.(item.id);
+                  } else if (item.kind === 'position_tp') {
+                    onUpdatePaperPositionLevel?.(item.id, 'tp', null);
+                  } else if (item.kind === 'position_sl') {
+                    onUpdatePaperPositionLevel?.(item.id, 'sl', null);
+                  } else if (item.kind === 'order_tp') {
+                    onUpdatePaperOrderLevel?.(item.id, 'tp', null);
+                  } else if (item.kind === 'order_sl') {
+                    onUpdatePaperOrderLevel?.(item.id, 'sl', null);
+                  }
+                }}
+                className="px-1.5 py-0.5 border-l border-white/20 hover:bg-black/30 cursor-pointer inline-flex items-center justify-center"
+              >
+                <X className="w-2.5 h-2.5" aria-hidden="true" />
+              </button>
+            ) : null}
           </div>
         );
       })}
