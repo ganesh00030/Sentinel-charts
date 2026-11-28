@@ -155,20 +155,20 @@ function mergeChartSettings(raw?: Partial<ChartSettings> | null): ChartSettings 
 }
 
 const INITIAL_INDICATORS: IndicatorSettings = {
-  ema20: true,
-  ema50: true,
+  ema20: false,
+  ema50: false,
   ema200: false,
   sma50: false,
   vwap: false,
   bb: false,
-  volume: true,
-  volumeProfile: true,
+  volume: false,
+  volumeProfile: false,
   priceHeatmap: false,
   rsi: false,
   rsiConfig: { ...DEFAULT_RSI_CONFIG },
   macd: false,
   atr: false,
-  smc: { ...DEFAULT_SMC_CONFIG },
+  smc: { ...DEFAULT_SMC_CONFIG, enabled: false },
 };
 
 const INITIAL_PANES: ChartPaneConfig[] = [
@@ -936,9 +936,13 @@ export default function App() {
     channels: string[];
   }) => {
     if (user) {
-      const res = await createUserAlert(input);
-      setAlerts((prev) => [res.alert, ...prev]);
-      return;
+      try {
+        const res = await createUserAlert(input);
+        setAlerts((prev) => [res.alert, ...prev]);
+        return;
+      } catch {
+        // Fall back to local alert record if session expired or offline
+      }
     }
 
     const localAlert: AlertRuleRecord = {
@@ -958,16 +962,24 @@ export default function App() {
 
   const handleToggleAlert = async (id: string, active: boolean) => {
     if (user) {
-      const res = await toggleUserAlert(id, active);
-      setAlerts((prev) => prev.map((a) => (a.id === id ? res.alert : a)));
-      return;
+      try {
+        const res = await toggleUserAlert(id, active);
+        setAlerts((prev) => prev.map((a) => (a.id === id ? res.alert : a)));
+        return;
+      } catch {
+        // Fall back to local state update
+      }
     }
     setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, active } : a)));
   };
 
   const handleDeleteAlert = async (id: string) => {
     if (user) {
-      await deleteUserAlert(id);
+      try {
+        await deleteUserAlert(id);
+      } catch {
+        // Fall back to local removal
+      }
     }
     setAlerts((prev) => prev.filter((a) => a.id !== id));
   };

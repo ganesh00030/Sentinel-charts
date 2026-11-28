@@ -280,31 +280,35 @@ function renderVolumeProfile(
     const barY = bandTop + 0.5;
     const barH = Math.max(1, bandH - 1);
 
-    // Split Buy (emerald/cyan) & Sell (rose/slate) histogram flush against right axis
-    const buyAlpha = bin.isPoc ? 0.88 : bin.isHvn ? 0.68 : bin.inValueArea ? 0.42 : 0.18;
-    const sellAlpha = bin.isPoc ? 0.88 : bin.isHvn ? 0.68 : bin.inValueArea ? 0.42 : 0.18;
+    // Split Buy (lighter silver-grey) & Sell (deeper charcoal-grey) histogram in multiple shades of grey
+    const buyAlpha = bin.isPoc ? 0.9 : bin.isHvn ? 0.72 : bin.inValueArea ? 0.48 : 0.24;
+    const sellAlpha = bin.isPoc ? 0.88 : bin.isHvn ? 0.68 : bin.inValueArea ? 0.44 : 0.22;
 
     if (buyW > 0.3) {
-      ctx.fillStyle = bin.inValueArea
-        ? `rgba(16, 185, 129, ${buyAlpha})`
-        : `rgba(56, 189, 248, ${buyAlpha})`;
+      ctx.fillStyle = bin.isPoc
+        ? `rgba(229, 231, 235, ${buyAlpha})`
+        : bin.inValueArea
+          ? `rgba(192, 198, 208, ${buyAlpha})`
+          : `rgba(128, 136, 148, ${buyAlpha})`;
       ctx.fillRect(barLeft, barY, buyW, barH);
     }
     if (sellW > 0.3) {
-      ctx.fillStyle = bin.inValueArea
-        ? `rgba(244, 63, 94, ${sellAlpha})`
-        : `rgba(100, 116, 139, ${sellAlpha})`;
+      ctx.fillStyle = bin.isPoc
+        ? `rgba(166, 173, 184, ${sellAlpha})`
+        : bin.inValueArea
+          ? `rgba(132, 140, 152, ${sellAlpha})`
+          : `rgba(82, 89, 100, ${sellAlpha})`;
       ctx.fillRect(barLeft + buyW, barY, sellW, barH);
     }
 
-    // Crisp luminous rim on High-Volume Nodes (HVN) so high-volume clusters stand out cleanly
+    // Crisp silver-grey rim on High-Volume Nodes (HVN) so high-volume clusters stand out cleanly
     if (bin.isHvn) {
-      ctx.fillStyle = bin.isPoc ? '#f5bf35' : '#00e0ff';
+      ctx.fillStyle = bin.isPoc ? '#f3f4f6' : '#c4cad4';
       ctx.fillRect(barLeft, barY, 2, barH);
     }
   }
 
-  // Value Area High (VAH) & Value Area Low (VAL) subtle dotted guides extending from right edge
+  // Value Area High (VAH) & Value Area Low (VAL) subtle dotted grey guides extending from right edge
   const vahY = priceToY(profile.vah);
   const valY = priceToY(profile.val);
   ctx.font = `600 8.5px ${SENTINEL_HUD_FONT}`;
@@ -314,7 +318,7 @@ function renderVolumeProfile(
   ]) {
     if (va.y === null || va.y < 10 || va.y > height - 10) continue;
     const lineY = Math.round(va.y) + 0.5;
-    ctx.strokeStyle = 'rgba(0, 224, 255, 0.38)';
+    ctx.strokeStyle = 'rgba(156, 163, 175, 0.44)';
     ctx.lineWidth = 1;
     ctx.setLineDash([2, 3]);
     ctx.beginPath();
@@ -322,15 +326,15 @@ function renderVolumeProfile(
     ctx.lineTo(width, lineY);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle = 'rgba(0, 224, 255, 0.72)';
+    ctx.fillStyle = 'rgba(209, 213, 219, 0.82)';
     ctx.fillText(va.label, Math.max(4, width - maxBarW - 24), va.y - 2);
   }
 
-  // Highlight Point of Control (POC — Peak High-Volume Node)
+  // Highlight Point of Control (POC — Peak High-Volume Node) in bright silver-grey
   const pocY = priceToY(profile.pocPrice);
   if (pocY !== null && pocY >= 10 && pocY <= height - 10) {
     const yLine = Math.round(pocY) + 0.5;
-    ctx.strokeStyle = 'rgba(245, 191, 53, 0.78)';
+    ctx.strokeStyle = 'rgba(229, 231, 235, 0.8)';
     ctx.lineWidth = 1.25;
     ctx.setLineDash([4, 3]);
     ctx.beginPath();
@@ -343,13 +347,13 @@ function renderVolumeProfile(
     const tw = ctx.measureText(label).width;
     const bx = width - tw - 12;
     const by = pocY - 13;
-    ctx.fillStyle = 'rgba(245, 191, 53, 0.94)';
+    ctx.fillStyle = 'rgba(209, 213, 219, 0.94)';
     ctx.fillRect(bx, by, tw + 8, 12);
-    ctx.fillStyle = '#07090e';
+    ctx.fillStyle = '#0b0e14';
     ctx.fillText(label, bx + 4, pocY - 3.5);
   }
 
-  // Mark secondary High-Volume Nodes (HVN) peaks on right edge without colliding with POC
+  // Mark secondary High-Volume Nodes (HVN) peaks on right edge in medium grey without colliding with POC
   const placedYs: number[] = pocY !== null ? [pocY] : [];
   const secondaryHvns = profile.bins
     .filter((b) => b.isHvn && !b.isPoc)
@@ -363,7 +367,7 @@ function renderVolumeProfile(
     placedYs.push(hy);
 
     const hvnLineY = Math.round(hy) + 0.5;
-    ctx.strokeStyle = 'rgba(0, 224, 255, 0.32)';
+    ctx.strokeStyle = 'rgba(156, 163, 175, 0.36)';
     ctx.lineWidth = 1;
     ctx.setLineDash([2, 3]);
     ctx.beginPath();
@@ -375,12 +379,12 @@ function renderVolumeProfile(
     const tag = 'HVN';
     const tw = ctx.measureText(tag).width;
     const tx = width - tw - 8;
-    ctx.fillStyle = 'rgba(7, 9, 14, 0.86)';
-    ctx.strokeStyle = 'rgba(0, 224, 255, 0.55)';
+    ctx.fillStyle = 'rgba(17, 20, 26, 0.88)';
+    ctx.strokeStyle = 'rgba(156, 163, 175, 0.55)';
     ctx.lineWidth = 1;
     ctx.fillRect(tx - 3, hy - 11, tw + 6, 10.5);
     ctx.strokeRect(tx - 2.5, hy - 10.5, tw + 5, 9.5);
-    ctx.fillStyle = '#00e0ff';
+    ctx.fillStyle = '#d1d5db';
     ctx.fillText(tag, tx, hy - 3);
   }
 

@@ -248,7 +248,7 @@ export function IndicatorsModal({
                   { key: 'vwap', label: 'Session VWAP', color: '#06b6d4' },
                   { key: 'bb', label: 'Bollinger (20, 2)', color: '#94a3b8' },
                   { key: 'volume', label: 'Volume Bars', color: '#22c55e' },
-                  { key: 'volumeProfile', label: 'Volume Profile (VPVR)', color: '#00e0ff' },
+                  { key: 'volumeProfile', label: 'Volume Profile (VPVR)', color: '#9ca3af' },
                   { key: 'priceHeatmap', label: 'Price Heatmap', color: '#f97316' },
                   { key: 'rsi', label: `RSI 1 (${rsiCfg.rsi1Length}) & RSI 2 (${rsiCfg.rsi2Length})`, color: rsiCfg.rsi1Color },
                   { key: 'macd', label: 'MACD 12/26/9 (Pane)', color: '#38bdf8' },

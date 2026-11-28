@@ -458,7 +458,7 @@ export interface SmcConfig {
 }
 
 export const DEFAULT_SMC_CONFIG: SmcConfig = {
-  enabled: true,
+  enabled: false,
   mode: 'historical',
   style: 'colored',
   colorCandles: false,

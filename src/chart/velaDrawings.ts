@@ -903,6 +903,7 @@ export function installVelaCrosshairSmoothing(
   options?: {
     tauMs?: number;
     onSmoothedPosition?: (pos: { x: number; y: number } | null) => void;
+    getPinnedCrosshair?: () => { x?: number; y: number } | null;
   }
 ): () => void {
   const native = getVelaNativeRenderer(chart);
@@ -915,6 +916,7 @@ export function installVelaCrosshairSmoothing(
   const origRender = crosshairLayer.render.bind(crosshairLayer);
 
   let smoothed: { x: number; y: number } | null = null;
+  let lastValidX: number | null = null;
   let lastFrameTs = 0;
   let rafId: number | null = null;
   let disposed = false;
@@ -940,19 +942,32 @@ export function installVelaCrosshairSmoothing(
   };
 
   crosshairLayer.render = (scene, coords, theme, separatorHoverY = null, external = null) => {
-    const ch = scene?.crosshair as { x: number; y: number } | null | undefined;
+    const rawCh = scene?.crosshair as { x: number; y: number } | null | undefined;
     const dataW = Number(coords?.width);
     const dataH = Number(coords?.height);
-    const isVisible =
-      Boolean(ch) &&
-      Number.isFinite(ch!.x) &&
-      Number.isFinite(ch!.y) &&
-      ch!.x >= 0 &&
-      ch!.x <= dataW &&
-      ch!.y >= 0 &&
-      ch!.y <= dataH;
+    const pinned = options?.getPinnedCrosshair?.() ?? null;
+    const ch =
+      rawCh &&
+      Number.isFinite(rawCh.x) &&
+      Number.isFinite(rawCh.y) &&
+      rawCh.x >= 0 &&
+      rawCh.x <= dataW &&
+      rawCh.y >= 0 &&
+      rawCh.y <= dataH
+        ? rawCh
+        : pinned && Number.isFinite(pinned.y) && pinned.y >= 0 && pinned.y <= dataH
+          ? {
+              x:
+                typeof pinned.x === 'number' && Number.isFinite(pinned.x)
+                  ? Math.max(0, Math.min(dataW, pinned.x))
+                  : lastValidX !== null
+                    ? Math.max(0, Math.min(dataW, lastValidX))
+                    : Math.max(0, dataW - 1),
+              y: pinned.y,
+            }
+          : null;
 
-    if (!isVisible || !ch) {
+    if (!ch) {
       stopLoop();
       smoothed = null;
       lastFrameTs = 0;
@@ -960,6 +975,8 @@ export function installVelaCrosshairSmoothing(
       origRender(scene, coords, theme, separatorHoverY, external);
       return;
     }
+
+    lastValidX = ch.x;
 
     const xToLogical = coords.xToLogical as ((px: number) => number) | undefined;
     const logicalToX = coords.logicalToX as ((logical: number) => number) | undefined;
@@ -1243,3 +1260,173 @@ export function installVelaPositionPainter(
   };
 }
 
+export interface PriceScaleHoverLabelInput {
+  x: number;
+  y: number;
+  plotWidth: number;
+  plotHeight: number;
+  rightScaleWidth: number;
+  priceScale: number;
+  yToPrice: (y: number) => number;
+}
+
+export interface PriceScaleHoverLabelResult {
+  price: number;
+  formattedPrice: string;
+  translateY: number;
+  widthPx: number;
+}
+
+/**
+ * Resolves the floating price label state when the cursor is hovering over the right price scale
+ * ("price level panel"). Returns null when the cursor is outside the price scale bounds.
+ */
+export function computePriceScaleHoverLabel(
+  input: PriceScaleHoverLabelInput
+): PriceScaleHoverLabelResult | null {
+  const { x, y, plotWidth, plotHeight, rightScaleWidth, priceScale, yToPrice } = input;
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    rightScaleWidth <= 0 ||
+    plotHeight <= 16 ||
+    x <= plotWidth ||
+    x > plotWidth + rightScaleWidth ||
+    y < 6 ||
+    y > plotHeight - 6
+  ) {
+    return null;
+  }
+
+  const price = yToPrice(y);
+  if (!Number.isFinite(price)) return null;
+
+  const formattedPrice = formatPrice(price, priceScale);
+  const translateY = Math.round(Math.max(4, Math.min(plotHeight - 22, y - 10)));
+  const widthPx = Math.max(58, Math.floor(rightScaleWidth));
+
+  return {
+    price,
+    formattedPrice,
+    translateY,
+    widthPx,
+  };
+}
+
+export interface VelaPlusButtonComputeInput {
+  x: number;
+  y: number;
+  plotWidth: number;
+  plotHeight: number;
+  rightScaleWidth: number;
+  isIdle: boolean;
+  isButtonHovered: boolean;
+  isMenuOpen: boolean;
+  previous: {
+    price: number;
+    y: number;
+    rightScaleWidth: number;
+  } | null;
+  yToPrice: (y: number) => number;
+}
+
+export interface VelaPlusButtonState {
+  visible: boolean;
+  locked: boolean;
+  price: number;
+  y: number;
+  translateY: number;
+  rightPx: number;
+  rightScaleWidth: number;
+}
+
+/**
+ * Computes the Vela-style right price-axis (+) quick alert/order button position and price.
+ * - Tracks smoothly when the cursor moves across either the candle plot or the right price scale.
+ * - Locks position & price ONLY when the pointer is directly over the 20x20 (+) button itself
+ *   or while the (+) action menu is open, so moving vertically along the price scale never freezes.
+ */
+export function computeVelaPlusButtonState(
+  input: VelaPlusButtonComputeInput
+): VelaPlusButtonState | null {
+  const {
+    x,
+    y,
+    plotWidth,
+    plotHeight,
+    rightScaleWidth,
+    isIdle,
+    isButtonHovered,
+    isMenuOpen,
+    previous,
+    yToPrice,
+  } = input;
+
+  if (!isIdle || rightScaleWidth <= 0 || plotHeight <= 24 || plotWidth <= 24) {
+    return null;
+  }
+
+  const rightPx = Math.round(rightScaleWidth + 3);
+
+  // If the pointer is directly hovering the (+) button or the (+) menu is open, lock its Y and price
+  if ((isButtonHovered || isMenuOpen) && previous !== null && Number.isFinite(previous.price)) {
+    const lockedY = Math.max(12, Math.min(plotHeight - 12, previous.y));
+    return {
+      visible: true,
+      locked: true,
+      price: previous.price,
+      y: lockedY,
+      translateY: Math.round(lockedY - 10),
+      rightPx,
+      rightScaleWidth,
+    };
+  }
+
+  // Visible when the cursor is inside the main price pane (candle plot OR right price scale)
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    x < 0 ||
+    x > plotWidth + rightScaleWidth ||
+    y < 12 ||
+    y > plotHeight - 12
+  ) {
+    return null;
+  }
+
+  // Micro hit-box lock ONLY when the pointer is physically inside the 20x20 (+) button circle
+  // (button sits at [plotWidth - 23, plotWidth - 3] horizontally and [previous.y - 10, previous.y + 10] vertically)
+  if (
+    previous !== null &&
+    Number.isFinite(previous.price) &&
+    x >= plotWidth - 24 &&
+    x <= plotWidth - 2 &&
+    Math.abs(y - previous.y) <= 10
+  ) {
+    const lockedY = Math.max(12, Math.min(plotHeight - 12, previous.y));
+    return {
+      visible: true,
+      locked: true,
+      price: previous.price,
+      y: lockedY,
+      translateY: Math.round(lockedY - 10),
+      rightPx,
+      rightScaleWidth,
+    };
+  }
+
+  const price = yToPrice(y);
+  if (!Number.isFinite(price) || price <= 0) {
+    return null;
+  }
+
+  return {
+    visible: true,
+    locked: false,
+    price,
+    y,
+    translateY: Math.round(y - 10),
+    rightPx,
+    rightScaleWidth,
+  };
+}

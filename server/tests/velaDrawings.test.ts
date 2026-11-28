@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import type { SerializedDrawing } from '@luxalgo/vela';
 import type { TradeChartPreview } from '../../shared/types.ts';
 import {
+  computePriceScaleHoverLabel,
+  computeVelaPlusButtonState,
   findPositionDrawingAtPoint,
   formatPositionBadges,
   resolveSelectedPositionAxisLevels,
@@ -176,3 +178,121 @@ test('stepSmoothedCrosshair jumps on first entry, eases smoothly toward cursor, 
   assert.deepEqual(cur, { x: 340, y: 280 });
 });
 
+test('computePriceScaleHoverLabel returns formatted floating price label only when hovering over the price scale', () => {
+  const yToPrice = (py: number) => 70000 - py * 10;
+
+  // Hovering inside the candle plot (x <= plotWidth) returns null
+  const insidePlot = computePriceScaleHoverLabel({
+    x: 400,
+    y: 120,
+    plotWidth: 800,
+    plotHeight: 500,
+    rightScaleWidth: 68,
+    priceScale: 2,
+    yToPrice,
+  });
+  assert.equal(insidePlot, null);
+
+  // Hovering over the right price scale (plotWidth < x <= plotWidth + rightScaleWidth) returns floating label
+  const overPriceScale = computePriceScaleHoverLabel({
+    x: 830,
+    y: 125,
+    plotWidth: 800,
+    plotHeight: 500,
+    rightScaleWidth: 68,
+    priceScale: 2,
+    yToPrice,
+  });
+  assert.ok(overPriceScale);
+  assert.equal(overPriceScale.price, 68750);
+  assert.equal(overPriceScale.formattedPrice, '68,750.00');
+  assert.equal(overPriceScale.translateY, 115);
+  assert.equal(overPriceScale.widthPx, 68);
+
+  // Outside right edge returns null
+  const outsideRight = computePriceScaleHoverLabel({
+    x: 880,
+    y: 125,
+    plotWidth: 800,
+    plotHeight: 500,
+    rightScaleWidth: 68,
+    priceScale: 2,
+    yToPrice,
+  });
+  assert.equal(outsideRight, null);
+});
+
+test('computeVelaPlusButtonState tracks across plot & price scale and locks when button is hovered or menu is open', () => {
+  const yToPrice = (py: number) => 70000 - py * 10;
+
+  // 1. Tracks inside the candle plot
+  const inPlot = computeVelaPlusButtonState({
+    x: 450,
+    y: 150,
+    plotWidth: 800,
+    plotHeight: 500,
+    rightScaleWidth: 68,
+    isIdle: true,
+    isButtonHovered: false,
+    isMenuOpen: false,
+    previous: null,
+    yToPrice,
+  });
+  assert.ok(inPlot);
+  assert.equal(inPlot.visible, true);
+  assert.equal(inPlot.locked, false);
+  assert.equal(inPlot.price, 68500);
+  assert.equal(inPlot.translateY, 140);
+  assert.equal(inPlot.rightPx, 71);
+
+  // 2. Tracks over the right price scale as well
+  const onScale = computeVelaPlusButtonState({
+    x: 835,
+    y: 200,
+    plotWidth: 800,
+    plotHeight: 500,
+    rightScaleWidth: 68,
+    isIdle: true,
+    isButtonHovered: false,
+    isMenuOpen: false,
+    previous: inPlot,
+    yToPrice,
+  });
+  assert.ok(onScale);
+  assert.equal(onScale.locked, false);
+  assert.equal(onScale.price, 68000);
+  assert.equal(onScale.translateY, 190);
+
+  // 3. Locks position and price when hovering the (+) button or while the (+) menu is open
+  const hoveredBtn = computeVelaPlusButtonState({
+    x: 790,
+    y: 204,
+    plotWidth: 800,
+    plotHeight: 500,
+    rightScaleWidth: 68,
+    isIdle: true,
+    isButtonHovered: true,
+    isMenuOpen: false,
+    previous: onScale,
+    yToPrice,
+  });
+  assert.ok(hoveredBtn);
+  assert.equal(hoveredBtn.locked, true);
+  assert.equal(hoveredBtn.price, 68000);
+  assert.equal(hoveredBtn.translateY, 190);
+
+  // 4. Returns null when a drawing tool is armed (isIdle = false)
+  const armedTool = computeVelaPlusButtonState({
+    x: 450,
+    y: 150,
+    plotWidth: 800,
+    plotHeight: 500,
+    rightScaleWidth: 68,
+    isIdle: false,
+    isButtonHovered: false,
+    isMenuOpen: false,
+    previous: onScale,
+    yToPrice,
+  });
+  assert.equal(armedTool, null);
+});

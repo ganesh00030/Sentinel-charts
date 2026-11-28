@@ -25,8 +25,11 @@ import {
 } from './velaPlugins';
 import {
   VELA_TOOL_SHORTCUTS,
+  computePriceScaleHoverLabel,
+  computeVelaPlusButtonState,
   extractVelaPositionSetup,
   findPositionDrawingAtPoint,
+  getVelaNativeRenderer,
   installVelaCrosshairSmoothing,
   installVelaPositionPainter,
   loadVelaDrawingsDoc,
@@ -418,6 +421,15 @@ export function TradingChartPane({
   const posTpAxisTagRef = useRef<HTMLDivElement | null>(null);
   const posEntryAxisTagRef = useRef<HTMLDivElement | null>(null);
   const posSlAxisTagRef = useRef<HTMLDivElement | null>(null);
+  const priceScalePanelRef = useRef<HTMLDivElement | null>(null);
+  const priceScaleHoverLabelRef = useRef<HTMLDivElement | null>(null);
+  const pointerScrollRafRef = useRef<number | null>(null);
+  const lastPointerEventRef = useRef<{
+    clientX: number;
+    clientY: number;
+    target: EventTarget | null;
+  } | null>(null);
+  const priceScaleScrollOffsetRef = useRef<number>(0);
   const futureTimeElRef = useRef<HTMLDivElement | null>(null);
   const desktopPlusBtnRef = useRef<HTMLButtonElement | null>(null);
   const isHoveringPlusBtnRef = useRef(false);
@@ -1040,7 +1052,8 @@ export function TradingChartPane({
       if (y !== null && y >= 6 && y <= h - 8) {
         el.textContent = formatPrice(price, curPriceScale);
         el.style.display = 'flex';
-        el.style.top = `${Math.round(y - 9)}px`;
+        el.style.top = '0px';
+        el.style.transform = `translate3d(0, ${Math.round(y - 9)}px, 0)`;
         el.style.width = tagWidth;
         el.style.backgroundColor = bgColor;
         el.style.color = textColor;
@@ -1060,6 +1073,15 @@ export function TradingChartPane({
       const h = vp.height;
       const rightScaleWidth = vp.rightScaleWidth;
       const curPriceScale = priceScaleRef.current;
+
+      const panelEl = priceScalePanelRef.current;
+      if (panelEl) {
+        panelEl.style.width = `${Math.max(58, Math.floor(rightScaleWidth))}px`;
+        if (priceScaleScrollOffsetRef.current !== 0) {
+          priceScaleScrollOffsetRef.current = 0;
+          panelEl.style.transform = 'translate3d(0, 0px, 0)';
+        }
+      }
 
       const priceToY = (price: number): number | null => {
         const py = vp.coords.priceToY(price, vp.scale, vp.bounds) - vp.bounds.top;
@@ -1095,7 +1117,8 @@ export function TradingChartPane({
               countdownPriceTextRef.current.textContent = formatPrice(latest.close, curPriceScale);
             }
             badgeEl.style.display = 'flex';
-            badgeEl.style.top = `${Math.round(y - 14)}px`;
+            badgeEl.style.top = '0px';
+            badgeEl.style.transform = `translate3d(0, ${Math.round(y - 14)}px, 0)`;
             badgeEl.style.width = `${Math.max(58, Math.floor(rightScaleWidth))}px`;
           } else {
             badgeEl.style.display = 'none';
@@ -1219,6 +1242,7 @@ export function TradingChartPane({
     if (posTpAxisTagRef.current) posTpAxisTagRef.current.style.display = 'none';
     if (posEntryAxisTagRef.current) posEntryAxisTagRef.current.style.display = 'none';
     if (posSlAxisTagRef.current) posSlAxisTagRef.current.style.display = 'none';
+    if (priceScaleHoverLabelRef.current) priceScaleHoverLabelRef.current.style.display = 'none';
     if (futureTimeElRef.current) futureTimeElRef.current.style.display = 'none';
     if (desktopPlusBtnRef.current) desktopPlusBtnRef.current.style.display = 'none';
     if (rsi1AxisTagRef.current) rsi1AxisTagRef.current.style.display = 'none';
@@ -1412,24 +1436,17 @@ export function TradingChartPane({
     );
 
     // Install silky exponential transition ease on Vela's native crosshair movement
-    // and smoothly glide the desktop (+) quick-action button along with the horizontal crosshair line
+    // and pin the horizontal crosshair line & right-axis chip whenever the pointer hovers the (+) button or opens the (+) menu
     const uninstallCrosshairSmoothing = installVelaCrosshairSmoothing(chart, {
       tauMs: 42,
-      onSmoothedPosition: (pos) => {
-        const plusBtnEl = desktopPlusBtnRef.current;
+      getPinnedCrosshair: () => {
         if (
-          !pos ||
-          !plusBtnEl ||
-          plusBtnEl.style.display === 'none' ||
-          isHoveringPlusBtnRef.current ||
-          isNearPlusBtnRef.current ||
-          plusMenuOpenRef.current
+          (isHoveringPlusBtnRef.current || plusMenuOpenRef.current) &&
+          crosshairHoverRef.current !== null
         ) {
-          return;
+          return { y: crosshairHoverRef.current.y };
         }
-        const vp = bridgeRef.current?.viewport;
-        if (!vp || pos.y <= 14 || pos.y >= vp.height - 14) return;
-        plusBtnEl.style.top = `${Math.round(pos.y - 10)}px`;
+        return null;
       },
     });
 
@@ -1709,46 +1726,127 @@ export function TradingChartPane({
 
     container.addEventListener('pointerup', syncAutoScaleState, { passive: true });
     container.addEventListener('dblclick', syncAutoScaleState, { passive: true });
-    container.addEventListener('wheel', syncAutoScaleState, { passive: true });
 
-    // Lightweight Vela-style plot-scoped pointer tracking for desktop (+) alert button, alert hover proximity, and future-whitespace crosshair pill.
-    // Attached to paneRoot (parent of both container and desktopPlusBtnRef) so hovering onto the (+) button bubbles cleanly without firing pointerleave flicker.
+    // Unified requestAnimationFrame-throttled update pipeline shared by pointermove, scroll, and wheel events.
+    // Updates the price level panel's transform offset, the floating exact-price cursor hover label on the price scale,
+    // desktop (+) quick-action button, and future-whitespace crosshair timestamp directly via DOM refs (`will-change: transform`)
+    // without triggering full React component re-renders.
     const pointerHost = paneRootRef.current ?? container;
 
-    const onContainerPointerMove = (e: PointerEvent) => {
+    const flushPriceScaleAndPointerSync = () => {
+      pointerScrollRafRef.current = null;
       const vp = bridge.viewport;
       if (!vp) return;
+
+      const panelEl = priceScalePanelRef.current;
+      if (panelEl) {
+        panelEl.style.width = `${Math.max(58, Math.floor(vp.rightScaleWidth))}px`;
+        panelEl.style.transform = `translate3d(0, ${Math.round(priceScaleScrollOffsetRef.current)}px, 0)`;
+      }
+
+      // Sync existing price level panel badges directly on the DOM during scroll/wheel without full React re-render
+      syncDomOverlaysAfterRender(vp);
+
+      const ev = lastPointerEventRef.current;
+      if (!ev) return;
+
       const rect = container.getBoundingClientRect();
       const gutter = toolbarGutterRef.current;
-      const x = e.clientX - rect.left - gutter;
-      const y = e.clientY - rect.top;
+      const x = ev.clientX - rect.left - gutter;
+      const y = ev.clientY - rect.top;
       const rightW = vp.rightScaleWidth;
       const pane0H = vp.height;
       const futureEl = futureTimeElRef.current;
       const plusBtnEl = desktopPlusBtnRef.current;
+      const priceHoverEl = priceScaleHoverLabelRef.current;
 
-      const targetNode = e.target as Node | null;
+      const targetNode = ev.target as Node | null;
       const pointerOverPlusBtn = Boolean(
-        plusBtnEl && targetNode && (targetNode === plusBtnEl || plusBtnEl.contains(targetNode))
+        plusBtnEl &&
+          ((targetNode && (targetNode === plusBtnEl || plusBtnEl.contains(targetNode))) ||
+            (typeof plusBtnEl.matches === 'function' && plusBtnEl.matches(':hover')))
       );
-      if (pointerOverPlusBtn) {
-        isHoveringPlusBtnRef.current = true;
+      isHoveringPlusBtnRef.current = pointerOverPlusBtn;
+
+      const isIdleForPlus =
+        !priceAlertToolActiveRef.current &&
+        activeVelaToolRef.current === null &&
+        activeVelaModeRef.current === null;
+
+      const yToPriceAt = (py: number) =>
+        vp.coords.yToPrice(py + vp.bounds.top, vp.scale, vp.bounds);
+
+      // Compute Vela-native right price-axis (+) button state across both the candle plot and the right price scale
+      const plusState = computeVelaPlusButtonState({
+        x,
+        y,
+        plotWidth: vp.width,
+        plotHeight: pane0H,
+        rightScaleWidth: rightW,
+        isIdle: isIdleForPlus,
+        isButtonHovered: pointerOverPlusBtn,
+        isMenuOpen: plusMenuOpenRef.current,
+        previous: crosshairHoverRef.current,
+        yToPrice: yToPriceAt,
+      });
+
+      if (plusBtnEl) {
+        if (plusState) {
+          crosshairHoverRef.current = {
+            price: plusState.price,
+            y: plusState.y,
+            rightScaleWidth: plusState.rightScaleWidth,
+          };
+          isNearPlusBtnRef.current = plusState.locked;
+          plusBtnEl.style.display = 'flex';
+          plusBtnEl.style.top = '0px';
+          plusBtnEl.style.right = `${plusState.rightPx}px`;
+          plusBtnEl.style.transform = `translate3d(0, ${plusState.translateY}px, 0)`;
+          if (pointerOverPlusBtn) {
+            getVelaNativeRenderer(chart)?.renderCrosshairLayer?.();
+          }
+        } else {
+          isNearPlusBtnRef.current = false;
+          plusBtnEl.style.display = 'none';
+          crosshairHoverRef.current = null;
+        }
+      }
+
+      // Check if cursor is hovering over the right price scale ("price level panel")
+      const hoverLabel = computePriceScaleHoverLabel({
+        x,
+        y,
+        plotWidth: vp.width,
+        plotHeight: pane0H,
+        rightScaleWidth: rightW,
+        priceScale: priceScaleRef.current,
+        yToPrice: yToPriceAt,
+      });
+
+      if (hoverLabel !== null) {
+        if (priceHoverEl) {
+          priceHoverEl.textContent = hoverLabel.formattedPrice;
+          priceHoverEl.style.display = 'flex';
+          priceHoverEl.style.width = `${hoverLabel.widthPx}px`;
+          priceHoverEl.style.transform = `translate3d(0, ${hoverLabel.translateY}px, 0)`;
+        }
+        if (futureEl) futureEl.style.display = 'none';
+        return;
+      }
+
+      if (priceHoverEl) {
+        priceHoverEl.style.display = 'none';
       }
 
       if (x < 0 || y < 0 || x > vp.width) {
         if (futureEl) futureEl.style.display = 'none';
-        isNearPlusBtnRef.current = false;
-        if (plusBtnEl && !isHoveringPlusBtnRef.current && !pointerOverPlusBtn && !plusMenuOpenRef.current) {
-          plusBtnEl.style.display = 'none';
-          crosshairHoverRef.current = null;
-        }
         if (!isHoveringAlertPillRef.current) {
           setHoveredAlertId((prev) => (prev === null ? prev : null));
         }
         return;
       }
 
-      const hoveredPrice = vp.coords.yToPrice(y + vp.bounds.top, vp.scale, vp.bounds);
+      const hoveredPrice = yToPriceAt(y);
       const hasValidPrice = Number.isFinite(hoveredPrice) && y <= pane0H;
 
       // Desktop proximity hover detection for Price Alert lines
@@ -1766,43 +1864,6 @@ export function TradingChartPane({
           }
         }
         setHoveredAlertId((prev) => (prev === nearAlertId ? prev : nearAlertId));
-      }
-
-      const isIdleForPlus =
-        !priceAlertToolActiveRef.current &&
-        activeVelaToolRef.current === null &&
-        activeVelaModeRef.current === null;
-
-      // Vela-style proximity lock: once the pointer moves onto or right beside the (+) button,
-      // freeze its vertical position & price so it never dodges the cursor or flickers.
-      const prevHover = crosshairHoverRef.current;
-      const inPlusProximity =
-        pointerOverPlusBtn ||
-        isHoveringPlusBtnRef.current ||
-        plusMenuOpenRef.current ||
-        (prevHover !== null &&
-          plusBtnEl !== null &&
-          plusBtnEl.style.display !== 'none' &&
-          x >= vp.width - 30 &&
-          Math.abs(y - prevHover.y) <= 14);
-      isNearPlusBtnRef.current = inPlusProximity;
-
-      if (plusBtnEl && isIdleForPlus && hasValidPrice && y > 14 && y < pane0H - 14) {
-        if (!inPlusProximity) {
-          crosshairHoverRef.current = {
-            price: hoveredPrice,
-            y,
-            rightScaleWidth: rightW,
-          };
-          plusBtnEl.style.display = 'flex';
-          plusBtnEl.style.top = `${Math.round(y - 10)}px`;
-          plusBtnEl.style.right = `${Math.round(rightW + 2)}px`;
-        } else if (plusBtnEl.style.display === 'none') {
-          plusBtnEl.style.display = 'flex';
-        }
-      } else if (plusBtnEl && !inPlusProximity) {
-        plusBtnEl.style.display = 'none';
-        crosshairHoverRef.current = null;
       }
 
       // Project future crosshair timestamp when hovering right of the latest candle
@@ -1843,12 +1904,48 @@ export function TradingChartPane({
       }
     };
 
+    const schedulePriceScaleAndPointerSync = () => {
+      if (pointerScrollRafRef.current !== null) return;
+      pointerScrollRafRef.current = requestAnimationFrame(flushPriceScaleAndPointerSync);
+    };
+
+    const onContainerPointerMove = (e: PointerEvent) => {
+      lastPointerEventRef.current = {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        target: e.target,
+      };
+      schedulePriceScaleAndPointerSync();
+    };
+
+    const onContainerWheelOrScroll = (e: Event) => {
+      if (e instanceof WheelEvent) {
+        lastPointerEventRef.current = {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          target: e.target,
+        };
+        priceScaleScrollOffsetRef.current = Math.max(
+          -24,
+          Math.min(24, priceScaleScrollOffsetRef.current - e.deltaY * 0.08)
+        );
+      } else {
+        const scrollTop = (e.target as HTMLElement | null)?.scrollTop ?? container.scrollTop ?? 0;
+        priceScaleScrollOffsetRef.current = -scrollTop;
+      }
+      syncAutoScaleState();
+      schedulePriceScaleAndPointerSync();
+    };
+
     const onContainerPointerLeave = () => {
+      lastPointerEventRef.current = null;
       const futureEl = futureTimeElRef.current;
       const plusBtnEl = desktopPlusBtnRef.current;
+      const priceHoverEl = priceScaleHoverLabelRef.current;
       isHoveringPlusBtnRef.current = false;
       isNearPlusBtnRef.current = false;
       if (futureEl) futureEl.style.display = 'none';
+      if (priceHoverEl) priceHoverEl.style.display = 'none';
       if (plusBtnEl && !plusMenuOpenRef.current) {
         plusBtnEl.style.display = 'none';
         crosshairHoverRef.current = null;
@@ -1858,6 +1955,9 @@ export function TradingChartPane({
       }
     };
 
+    container.addEventListener('wheel', onContainerWheelOrScroll, { passive: true });
+    container.addEventListener('scroll', onContainerWheelOrScroll, { passive: true });
+    pointerHost.addEventListener('scroll', onContainerWheelOrScroll, { passive: true });
     pointerHost.addEventListener('pointermove', onContainerPointerMove, { passive: true });
     pointerHost.addEventListener('pointerleave', onContainerPointerLeave, { passive: true });
 
@@ -1962,6 +2062,10 @@ export function TradingChartPane({
         cancelAnimationFrame(viewportTickRafRef.current);
         viewportTickRafRef.current = null;
       }
+      if (pointerScrollRafRef.current !== null) {
+        cancelAnimationFrame(pointerScrollRafRef.current);
+        pointerScrollRafRef.current = null;
+      }
       if (longPressTimerRef.current) {
         clearTimeout(longPressTimerRef.current);
         longPressTimerRef.current = null;
@@ -1970,7 +2074,9 @@ export function TradingChartPane({
       gutterObserver.disconnect();
       container.removeEventListener('pointerup', syncAutoScaleState);
       container.removeEventListener('dblclick', syncAutoScaleState);
-      container.removeEventListener('wheel', syncAutoScaleState);
+      container.removeEventListener('wheel', onContainerWheelOrScroll);
+      container.removeEventListener('scroll', onContainerWheelOrScroll);
+      pointerHost.removeEventListener('scroll', onContainerWheelOrScroll);
       pointerHost.removeEventListener('pointermove', onContainerPointerMove);
       pointerHost.removeEventListener('pointerleave', onContainerPointerLeave);
       scheduleViewportTickRef.current = () => {};
@@ -4001,45 +4107,62 @@ export function TradingChartPane({
         className="pointer-events-none absolute right-0 z-20 h-4 px-1 items-center justify-center text-[#07090e] font-mono-tabular text-[10px] font-bold rounded-l-[2px] leading-none shadow"
       />
 
-      {/* Unified 2-Row Right Price Axis Live Price + Bar Countdown Badge */}
+      {/* Right Price Level Panel (GPU-accelerated container with will-change: transform for zero-re-render scroll & hover labels) */}
       <div
-        ref={countdownElRef}
-        data-testid={`bar-countdown-axis-${paneId}`}
-        aria-label={barCountdownText ? `Bar closes in ${barCountdownText}` : undefined}
-        className={`pointer-events-none absolute right-0 z-20 flex-col items-center justify-center px-1 py-[2px] text-center font-mono-tabular rounded-[2px] shadow-sm ${
-          latestBull
-            ? 'bg-[#10b981] text-[#04140e]'
-            : 'bg-[#f43f5e] text-white'
-        }`}
+        ref={priceScalePanelRef}
+        data-testid={`price-level-panel-${paneId}`}
+        style={{ willChange: 'transform', transform: 'translate3d(0, 0px, 0)' }}
+        className="pointer-events-none absolute top-0 right-0 bottom-0 z-20 overflow-visible"
       >
+        {/* Unified 2-Row Right Price Axis Live Price + Bar Countdown Badge */}
         <div
-          ref={countdownPriceTextRef}
-          className="text-[11px] font-bold leading-[13px] tracking-tight whitespace-nowrap"
-        />
-        <div className="text-[9.5px] font-semibold leading-[11px] opacity-90 whitespace-nowrap">
-          {barCountdownText ?? ''}
+          ref={countdownElRef}
+          data-testid={`bar-countdown-axis-${paneId}`}
+          aria-label={barCountdownText ? `Bar closes in ${barCountdownText}` : undefined}
+          style={{ willChange: 'transform', top: 0 }}
+          className={`pointer-events-none absolute right-0 z-20 flex-col items-center justify-center px-1 py-[2px] text-center font-mono-tabular rounded-[2px] shadow-sm ${
+            latestBull
+              ? 'bg-[#10b981] text-[#04140e]'
+              : 'bg-[#f43f5e] text-white'
+          }`}
+        >
+          <div
+            ref={countdownPriceTextRef}
+            className="text-[11px] font-bold leading-[13px] tracking-tight whitespace-nowrap"
+          />
+          <div className="text-[9.5px] font-semibold leading-[11px] opacity-90 whitespace-nowrap">
+            {barCountdownText ?? ''}
+          </div>
         </div>
-      </div>
 
-      {/* Selected Long/Short (`position`) Drawing TP, Entry, and SL Badges on Right Price Level Bar */}
-      <div
-        ref={posTpAxisTagRef}
-        data-testid={`position-tp-axis-tag-${paneId}`}
-        style={{ display: 'none' }}
-        className="pointer-events-none absolute right-0 z-[25] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
-      />
-      <div
-        ref={posEntryAxisTagRef}
-        data-testid={`position-entry-axis-tag-${paneId}`}
-        style={{ display: 'none' }}
-        className="pointer-events-none absolute right-0 z-[25] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
-      />
-      <div
-        ref={posSlAxisTagRef}
-        data-testid={`position-sl-axis-tag-${paneId}`}
-        style={{ display: 'none' }}
-        className="pointer-events-none absolute right-0 z-[25] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
-      />
+        {/* Selected Long/Short (`position`) Drawing TP, Entry, and SL Badges on Right Price Level Bar */}
+        <div
+          ref={posTpAxisTagRef}
+          data-testid={`position-tp-axis-tag-${paneId}`}
+          style={{ display: 'none', willChange: 'transform', top: 0 }}
+          className="pointer-events-none absolute right-0 z-[25] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
+        />
+        <div
+          ref={posEntryAxisTagRef}
+          data-testid={`position-entry-axis-tag-${paneId}`}
+          style={{ display: 'none', willChange: 'transform', top: 0 }}
+          className="pointer-events-none absolute right-0 z-[25] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
+        />
+        <div
+          ref={posSlAxisTagRef}
+          data-testid={`position-sl-axis-tag-${paneId}`}
+          style={{ display: 'none', willChange: 'transform', top: 0 }}
+          className="pointer-events-none absolute right-0 z-[25] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
+        />
+
+        {/* Floating Exact-Price Cursor Label when hovering over the Right Price Scale */}
+        <div
+          ref={priceScaleHoverLabelRef}
+          data-testid={`price-scale-hover-label-${paneId}`}
+          style={{ display: 'none', willChange: 'transform', top: 0 }}
+          className="pointer-events-none absolute right-0 z-[28] h-[19px] px-1.5 items-center justify-center bg-[#2962ff] text-white border border-[#60a5fa]/60 font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-md whitespace-nowrap"
+        />
+      </div>
 
       {/* Price Alert Lines: clean `>` side-arrow indicator + hover/tap pill with Trash delete trigger */}
       {priceAlertOverlayMarkers.map(({ rule, y, rightScaleWidth }) => {
@@ -4213,43 +4336,74 @@ export function TradingChartPane({
         className="pointer-events-none absolute bottom-[3px] lg:bottom-[35px] z-30 px-2 py-0.5 rounded bg-[#161e2e] border border-[#334155] text-[#f1f5f9] font-mono-tabular text-[10px] font-semibold whitespace-nowrap shadow-lg"
       />
 
-      {/* Desktop Hover (+) Quick Alert / Order / H-Line Button beside Price Axis */}
-      <div className="hidden lg:block">
-        <button
-          ref={desktopPlusBtnRef}
-          type="button"
-          data-testid={`crosshair-plus-btn-${paneId}`}
-          onPointerEnter={() => {
-            isHoveringPlusBtnRef.current = true;
-            isNearPlusBtnRef.current = true;
-          }}
-          onPointerLeave={(e) => {
-            isHoveringPlusBtnRef.current = false;
-            const related = e.relatedTarget as Node | null;
-            const stayedInsidePane = Boolean(related && paneRootRef.current?.contains(related));
-            if (!stayedInsidePane && desktopPlusBtnRef.current && !plusMenuOpenRef.current) {
-              isNearPlusBtnRef.current = false;
-              desktopPlusBtnRef.current.style.display = 'none';
-              crosshairHoverRef.current = null;
-            }
-          }}
-          onClick={(e) => {
-            e.stopPropagation();
-            const cur = crosshairHoverRef.current;
-            if (!cur) return;
-            setPlusMenu({
-              price: cur.price,
-              y: cur.y,
-              rightOffset: cur.rightScaleWidth + 24,
+      {/* Vela-Replenished Hover (+) Quick Alert / Order / H-Line Button beside Right Price Axis */}
+      <button
+        ref={desktopPlusBtnRef}
+        type="button"
+        data-testid={`crosshair-plus-btn-${paneId}`}
+        style={{ display: 'none', willChange: 'transform', top: 0 }}
+        onPointerDown={(e) => {
+          e.stopPropagation();
+        }}
+        onPointerEnter={() => {
+          isHoveringPlusBtnRef.current = true;
+          isNearPlusBtnRef.current = true;
+          if (chartRef.current) {
+            getVelaNativeRenderer(chartRef.current)?.renderCrosshairLayer?.();
+          }
+        }}
+        onPointerLeave={(e) => {
+          isHoveringPlusBtnRef.current = false;
+          const related = e.relatedTarget as Node | null;
+          const stayedInsidePane = Boolean(related && paneRootRef.current?.contains(related));
+          if (!stayedInsidePane && desktopPlusBtnRef.current && !plusMenuOpenRef.current) {
+            isNearPlusBtnRef.current = false;
+            desktopPlusBtnRef.current.style.display = 'none';
+            crosshairHoverRef.current = null;
+          }
+          if (chartRef.current) {
+            getVelaNativeRenderer(chartRef.current)?.renderCrosshairLayer?.();
+          }
+        }}
+        onClick={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          const cur = crosshairHoverRef.current;
+          if (!cur || !Number.isFinite(cur.price) || cur.price <= 0) return;
+
+          // Shift+Click: instant 1-click price alert creation at hovered level
+          if (e.shiftKey) {
+            const cond: AlertConditionType =
+              cur.price >= liveRefPrice ? 'price_above' : 'price_below';
+            void onCreateAlert?.({
+              symbol,
+              timeframe: interval,
+              conditionType: cond,
+              thresholdValue: Number(cur.price.toFixed(priceScale)),
+              channels: ['in_app', 'telegram'],
             });
-          }}
-          aria-label="Add price alert, order, or horizontal line at hovered price"
-          title="Add alert, order, or horizontal line at this price"
-          className="absolute z-30 w-5 h-5 rounded-full bg-[#1e293b] hover:bg-[#2962ff] border border-[#475569] text-[#f1f5f9] items-center justify-center shadow-md transition-colors cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-        </button>
-      </div>
+            void triggerHaptic('medium');
+            setPlusMenu(null);
+            return;
+          }
+
+          setPlusMenu((prev) =>
+            prev && Math.abs(prev.price - cur.price) < 1e-9
+              ? null
+              : {
+                  price: cur.price,
+                  y: cur.y,
+                  rightOffset: cur.rightScaleWidth + 26,
+                }
+          );
+          void triggerHaptic('light');
+        }}
+        aria-label="Add price alert, order, or horizontal line at hovered price"
+        title="Click for price alert & order menu · Shift+Click to add instant price alert"
+        className="absolute z-30 w-5 h-5 rounded-full bg-[#1e293b] hover:bg-[#2962ff] border border-[#475569] hover:border-[#60a5fa] text-[#f8fafc] flex items-center justify-center shadow-md transition-colors cursor-pointer"
+      >
+        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+      </button>
 
       {/* Mobile Long-Press Crosshair HUD */}
       {mobileCrosshair && (
@@ -4321,19 +4475,21 @@ export function TradingChartPane({
           ref={plusMenuRef}
           role="menu"
           data-testid={`price-plus-menu-${paneId}`}
+          onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
           style={{
             top: Math.max(
               38,
-              Math.min((containerRef.current?.clientHeight ?? 420) - 240, plusMenu.y - 24)
+              Math.min((containerRef.current?.clientHeight ?? 420) - 260, plusMenu.y - 24)
             ),
             right: Math.min((containerRef.current?.clientWidth ?? 380) - 286, plusMenu.rightOffset),
           }}
-          className="absolute z-40 w-[276px] max-w-[calc(100%-16px)] bg-[#1b1f2a]/98 backdrop-blur-md border border-[#303647] rounded-lg shadow-2xl py-1 text-xs text-[#e2e8f0]"
+          className="absolute z-40 w-[282px] max-w-[calc(100%-16px)] bg-[#1b1f2a]/98 backdrop-blur-md border border-[#303647] rounded-lg shadow-2xl py-1 text-xs text-[#e2e8f0]"
         >
           <button
             type="button"
             role="menuitem"
+            data-testid={`plus-menu-instant-alert-${paneId}`}
             onClick={() => {
               const cond: AlertConditionType =
                 plusMenu.price >= liveRefPrice ? 'price_above' : 'price_below';
@@ -4362,6 +4518,38 @@ export function TradingChartPane({
           <button
             type="button"
             role="menuitem"
+            data-testid={`plus-menu-configure-alert-${paneId}`}
+            onClick={() => {
+              const rect = containerRef.current?.getBoundingClientRect();
+              const w = rect?.width ?? 420;
+              const h = rect?.height ?? 320;
+              const cond = plusMenu.price >= liveRefPrice ? 'price_above' : 'price_below';
+              setAlertDraft({
+                x: Math.max(12 + toolbarGutterRef.current, Math.min(w - 272, w - plusMenu.rightOffset - 268)),
+                y: Math.max(44, Math.min(h - 190, plusMenu.y - 40)),
+                priceStr: plusMenu.price.toFixed(priceScale),
+                conditionType: cond,
+                channels: ['in_app', 'telegram'],
+                saving: false,
+              });
+              void triggerHaptic('light');
+              setPlusMenu(null);
+              setMobileCrosshair(null);
+            }}
+            className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center justify-between gap-2 cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2 min-w-0 truncate">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                Configure alert at {formatPrice(plusMenu.price, priceScale)}...
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid={`plus-menu-smc-alert-${paneId}`}
             onClick={() => {
               const cond: AlertConditionType =
                 plusMenu.price >= liveRefPrice ? 'candle_close_above' : 'candle_close_below';
