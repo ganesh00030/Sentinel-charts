@@ -490,6 +490,12 @@ export function TradingChartPane({
   const priceScaleScrollOffsetRef = useRef<number>(0);
   const futureTimeElRef = useRef<HTMLDivElement | null>(null);
   const desktopPlusBtnRef = useRef<HTMLButtonElement | null>(null);
+  const mobilePlusBtnRef = useRef<HTMLButtonElement | null>(null);
+  const pressedPlusTargetRef = useRef<{
+    price: number;
+    y: number;
+    rightScaleWidth: number;
+  } | null>(null);
   const isHoveringPlusBtnRef = useRef(false);
   const isNearPlusBtnRef = useRef(false);
   const plusMenuOpenRef = useRef(false);
@@ -590,7 +596,9 @@ export function TradingChartPane({
         plusMenuRef.current &&
         !plusMenuRef.current.contains(target) &&
         desktopPlusBtnRef.current !== target &&
-        !desktopPlusBtnRef.current?.contains(target)
+        !desktopPlusBtnRef.current?.contains(target) &&
+        mobilePlusBtnRef.current !== target &&
+        !mobilePlusBtnRef.current?.contains(target)
       ) {
         setPlusMenu(null);
       }
@@ -1907,6 +1915,7 @@ export function TradingChartPane({
       isHoveringPlusBtnRef.current = pointerOverPlusBtn;
 
       const isIdleForPlus =
+        !mobileCrosshairRef.current &&
         !priceAlertToolActiveRef.current &&
         activeVelaToolRef.current === null &&
         activeVelaModeRef.current === null;
@@ -2075,7 +2084,10 @@ export function TradingChartPane({
       schedulePriceScaleAndPointerSync();
     };
 
-    const onContainerPointerLeave = () => {
+    const onContainerPointerLeave = (e: PointerEvent) => {
+      if (e.pointerType === 'touch' && pressedPlusTargetRef.current) {
+        return;
+      }
       lastPointerEventRef.current = null;
       const futureEl = futureTimeElRef.current;
       const plusBtnEl = desktopPlusBtnRef.current;
@@ -3972,12 +3984,20 @@ export function TradingChartPane({
       return;
     }
     onActivatePane();
-    if (mobileCrosshairRef.current) {
+    if (
+      mobileCrosshairRef.current &&
+      !plusMenuOpenRef.current &&
+      !targetEl?.closest(
+        'button, [role="menu"], [role="menuitem"], [data-testid^="price-plus-menu-"], [data-testid^="mobile-crosshair-plus-"], [data-testid^="crosshair-plus-btn-"], [aria-label="Set Price Alert on Chart"]'
+      )
+    ) {
       cursorTapCandidateRef.current = {
         clientX: e.clientX,
         clientY: e.clientY,
         time: Date.now(),
       };
+    } else {
+      cursorTapCandidateRef.current = null;
     }
   };
 
@@ -4988,6 +5008,9 @@ export function TradingChartPane({
         style={{ display: 'none', willChange: 'transform', top: 0 }}
         onPointerDown={(e) => {
           e.stopPropagation();
+          if (crosshairHoverRef.current) {
+            pressedPlusTargetRef.current = crosshairHoverRef.current;
+          }
         }}
         onPointerEnter={() => {
           isHoveringPlusBtnRef.current = true;
@@ -4998,6 +5021,9 @@ export function TradingChartPane({
         }}
         onPointerLeave={(e) => {
           isHoveringPlusBtnRef.current = false;
+          if (e.pointerType === 'touch') {
+            return;
+          }
           const related = e.relatedTarget as Node | null;
           const stayedInsidePane = Boolean(related && paneRootRef.current?.contains(related));
           if (!stayedInsidePane && desktopPlusBtnRef.current && !plusMenuOpenRef.current) {
@@ -5012,7 +5038,8 @@ export function TradingChartPane({
         onClick={(e) => {
           e.stopPropagation();
           e.preventDefault();
-          const cur = crosshairHoverRef.current;
+          const cur = crosshairHoverRef.current ?? pressedPlusTargetRef.current;
+          pressedPlusTargetRef.current = null;
           if (!cur || !Number.isFinite(cur.price) || cur.price <= 0) return;
 
           // Shift+Click: instant 1-click price alert creation at hovered level
@@ -5060,22 +5087,35 @@ export function TradingChartPane({
           </div>
 
           <button
+            ref={mobilePlusBtnRef}
             type="button"
             data-testid={`mobile-crosshair-plus-${paneId}`}
             style={{
               top: Math.max(8, mobileCrosshair.y - 12),
               right: mobileCrosshair.rightScaleWidth + 4,
             }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+            }}
+            onTouchStart={(e) => {
+              e.stopPropagation();
+            }}
             onClick={(e) => {
               e.stopPropagation();
-              setPlusMenu({
-                price: mobileCrosshair.price,
-                y: mobileCrosshair.y,
-                rightOffset: mobileCrosshair.rightScaleWidth + 32,
-              });
+              e.preventDefault();
+              setPlusMenu((prev) =>
+                prev && Math.abs(prev.price - mobileCrosshair.price) < 1e-9
+                  ? null
+                  : {
+                      price: mobileCrosshair.price,
+                      y: mobileCrosshair.y,
+                      rightOffset: mobileCrosshair.rightScaleWidth + 32,
+                    }
+              );
+              void triggerHaptic('light');
             }}
             aria-label="Open quick price alert and order actions"
-            className="absolute z-30 w-6 h-6 rounded-full bg-[#2962ff] hover:bg-[#1e53e5] border border-white/40 text-white flex items-center justify-center shadow-lg cursor-pointer"
+            className="absolute z-[32] w-7 h-7 rounded-full bg-[#2962ff] hover:bg-[#1e53e5] border border-white/40 text-white flex items-center justify-center shadow-lg cursor-pointer touch-manipulation"
           >
             <Plus className="w-4 h-4" aria-hidden="true" />
           </button>
@@ -5099,6 +5139,7 @@ export function TradingChartPane({
 
           <button
             type="button"
+            onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
               setMobileCrosshair(null);
@@ -5124,11 +5165,17 @@ export function TradingChartPane({
           style={{
             top: Math.max(
               38,
-              Math.min((containerRef.current?.clientHeight ?? 420) - 260, plusMenu.y - 24)
+              Math.min(
+                Math.max(38, (containerRef.current?.clientHeight ?? 420) - 260),
+                plusMenu.y - 24
+              )
             ),
-            right: Math.min((containerRef.current?.clientWidth ?? 380) - 286, plusMenu.rightOffset),
+            right: Math.max(
+              8,
+              Math.min((containerRef.current?.clientWidth ?? 380) - 290, plusMenu.rightOffset)
+            ),
           }}
-          className="absolute z-40 w-[282px] max-w-[calc(100%-16px)] bg-[#1b1f2a]/98 backdrop-blur-md border border-[#303647] rounded-lg shadow-2xl py-1 text-xs text-[#e2e8f0]"
+          className="absolute z-40 w-[282px] max-w-[calc(100%-16px)] max-h-[calc(100%-46px)] overflow-y-auto bg-[#1b1f2a]/98 backdrop-blur-md border border-[#303647] rounded-lg shadow-2xl py-1 text-xs text-[#e2e8f0]"
         >
           <button
             type="button"

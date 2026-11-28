@@ -1,14 +1,18 @@
-export type SmcSentinelTimeframe =
-  | '15m'
-  | '30m'
-  | '1H'
-  | '2H'
-  | '4H'
-  | '6H'
-  | '12H'
-  | '1D'
-  | '1W'
-  | 'M';
+import type {
+  SmcCombineMode,
+  SmcDirection,
+  SmcSentinelAlertRule,
+  SmcSentinelTimeframe,
+  SmcTrendFilter,
+} from '../../shared/types';
+
+export type {
+  SmcCombineMode,
+  SmcDirection,
+  SmcSentinelAlertRule,
+  SmcSentinelTimeframe,
+  SmcTrendFilter,
+};
 
 export const SMC_SENTINEL_TIMEFRAMES: readonly SmcSentinelTimeframe[] = [
   '15m',
@@ -350,24 +354,6 @@ export const SMC_EVENT_GROUPS: readonly SmcEventGroupDefinition[] = [
 export const ALL_SMC_EVENTS_MAP: Record<string, SmcEventDefinition> = Object.fromEntries(
   SMC_EVENT_GROUPS.flatMap((g) => g.events.map((ev) => [ev.id, ev]))
 );
-
-export type SmcCombineMode = 'all' | 'any';
-export type SmcTrendFilter = 'any' | 'strong_65' | 'htf_aligned';
-export type SmcDirection = 'bullish' | 'bearish';
-
-export interface SmcSentinelAlertRule {
-  id: string;
-  name: string;
-  enabled: boolean;
-  timeframes: SmcSentinelTimeframe[];
-  events: string[];
-  combine: SmcCombineMode;
-  directions: SmcDirection[];
-  trendFilter: SmcTrendFilter;
-  /** Empty array = all pairs on the Separate Alerts Watchlist */
-  symbols: string[];
-  updatedAt: number;
-}
 
 /** Exact 72 Bybit USDT linear perpetual pairs from user's config.yaml (SEPARATE from Charts Watchlist) */
 export const DEFAULT_ALERTS_WATCHLIST: string[] = [
