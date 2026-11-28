@@ -1742,7 +1742,7 @@ export default function App() {
     setSaveStatus('Saving...');
     try {
       await saveUserLayout({
-        id: 'default-workstation',
+        id: `default-workstation:${user.id}`,
         name: 'SMC Sentinel Workstation',
         layoutType,
         configJson: JSON.stringify({
@@ -1757,11 +1757,14 @@ export default function App() {
           chartSettings,
         }),
       });
+      void saveUserWatchlist(watchlist).catch(() => {});
       setSaveStatus('Saved');
+      setSyncNotice('Settings & layout saved to cloud');
       setTimeout(() => setSaveStatus(null), 2500);
-    } catch {
+    } catch (err) {
       setSaveStatus('Error');
-      setTimeout(() => setSaveStatus(null), 2500);
+      setSyncNotice(err instanceof Error ? err.message : 'Failed to save settings');
+      setTimeout(() => setSaveStatus(null), 3000);
     }
   };
 
@@ -1829,7 +1832,7 @@ export default function App() {
 
     if (user) {
       void saveUserLayout({
-        id: 'default-workstation',
+        id: `default-workstation:${user.id}`,
         name: 'SMC Sentinel Workstation',
         layoutType,
         configJson: JSON.stringify({

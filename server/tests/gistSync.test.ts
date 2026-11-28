@@ -230,3 +230,67 @@ test('Register on mobile instance immediately persists to Gist and PC instance l
     pcDb.cleanup();
   }
 });
+
+test('Multiple accounts can save default workstation layouts & starter scripts without 403 collisions while custom IDs stay strictly isolated', () => {
+  const { db, cleanup } = makeTempDb();
+  try {
+    const user1 = db.createUser('first@example.com', 'User One', '$2a$10$hash1');
+    const user2 = db.createUser('second@example.com', 'User Two', '$2a$10$hash2');
+
+    // Legacy shared 'default-workstation' ID saved by both users
+    const saved1 = db.upsertLayout(user1.id, {
+      id: 'default-workstation',
+      name: 'SMC Sentinel Workstation',
+      layoutType: '1x1',
+      configJson: JSON.stringify({ owner: 'u1' }),
+    });
+    const saved2 = db.upsertLayout(user2.id, {
+      id: 'default-workstation',
+      name: 'SMC Sentinel Workstation',
+      layoutType: '2x2',
+      configJson: JSON.stringify({ owner: 'u2' }),
+    });
+
+    assert.notEqual(saved1.id, saved2.id);
+    assert.equal(db.listLayouts(user1.id).length, 1);
+    assert.equal(db.listLayouts(user2.id).length, 1);
+    assert.equal(db.listLayouts(user1.id)[0].layoutType, '1x1');
+    assert.equal(db.listLayouts(user2.id)[0].layoutType, '2x2');
+
+    // Starter script ID saved by both users
+    const s1 = db.upsertIndicatorScript(user1.id, {
+      id: 'starter-ema-midline',
+      name: 'EMA 9/21',
+      sourceCode: 'return [];',
+      enabled: true,
+    });
+    const s2 = db.upsertIndicatorScript(user2.id, {
+      id: 'starter-ema-midline',
+      name: 'EMA 9/21',
+      sourceCode: 'return [];',
+      enabled: false,
+    });
+    assert.notEqual(s1.id, s2.id);
+
+    // Strict ownership enforcement: User 2 MUST still be blocked from overwriting User 1's custom layout ID
+    const custom1 = db.upsertLayout(user1.id, {
+      id: 'custom-private-layout-1',
+      name: 'Private Setup',
+      layoutType: '1x2',
+      configJson: '{}',
+    });
+    assert.throws(
+      () =>
+        db.upsertLayout(user2.id, {
+          id: custom1.id,
+          name: 'Hijacked',
+          layoutType: '1x1',
+          configJson: '{}',
+        }),
+      /FORBIDDEN_RESOURCE/
+    );
+  } finally {
+    cleanup();
+  }
+});
+

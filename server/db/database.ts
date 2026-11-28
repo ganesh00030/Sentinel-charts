@@ -374,11 +374,21 @@ export class AppDatabase {
     userId: string,
     input: { id?: string; name: string; layoutType: ChartLayoutRecord['layoutType']; configJson: string }
   ): ChartLayoutRecord {
-    const id = input.id ?? randomUUID();
+    let id = input.id ?? randomUUID();
     const now = new Date().toISOString();
-    const existing = this.db
+    let existing = this.db
       .prepare('SELECT user_id FROM chart_layouts WHERE id = ?')
       .get(id) as { user_id: string } | undefined;
+
+    // Legacy clients sent a shared literal 'default-workstation' ID for every user.
+    // Namespace it per user whenever it doesn't already belong to this user so multiple
+    // accounts can each save their own default layout without hitting a 403 collision.
+    if (id === 'default-workstation' && (!existing || existing.user_id !== userId)) {
+      id = `default-workstation:${userId}`;
+      existing = this.db
+        .prepare('SELECT user_id FROM chart_layouts WHERE id = ?')
+        .get(id) as { user_id: string } | undefined;
+    }
 
     if (existing && existing.user_id !== userId) {
       throw new Error('FORBIDDEN_RESOURCE');
@@ -528,11 +538,19 @@ export class AppDatabase {
     userId: string,
     input: { id?: string; name: string; sourceCode: string; enabled: boolean }
   ): { id: string; name: string; sourceCode: string; enabled: boolean; updatedAt: string } {
-    const id = input.id ?? randomUUID();
+    let id = input.id ?? randomUUID();
     const now = new Date().toISOString();
-    const existing = this.db
+    let existing = this.db
       .prepare('SELECT user_id FROM indicator_scripts WHERE id = ?')
       .get(id) as { user_id: string } | undefined;
+
+    // Namespace the built-in starter template ID per user so multiple accounts can toggle/save it safely.
+    if (id === 'starter-ema-midline' && (!existing || existing.user_id !== userId)) {
+      id = `starter-ema-midline:${userId}`;
+      existing = this.db
+        .prepare('SELECT user_id FROM indicator_scripts WHERE id = ?')
+        .get(id) as { user_id: string } | undefined;
+    }
 
     if (existing && existing.user_id !== userId) {
       throw new Error('FORBIDDEN_RESOURCE');
@@ -869,6 +887,18 @@ export class AppDatabase {
     const safeToken = (input.fcmToken ?? '').trim() || `web-session-${userId}`;
     const safeChat = (input.telegramChatId ?? '').trim() || null;
     const autoTopics = input.telegramAutoTopics !== false;
+
+    // If the same physical device switches accounts with an identical FCM token,
+    // reset the previous row's token placeholder so the UNIQUE constraint never throws.
+    if (!safeToken.startsWith('web-session-')) {
+      this.db
+        .prepare(
+          `UPDATE push_devices
+           SET fcm_token = 'web-session-' || user_id
+           WHERE fcm_token = ? AND id != ?`
+        )
+        .run(safeToken, id);
+    }
 
     this.db
       .prepare(

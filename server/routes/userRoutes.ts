@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import type { AppDatabase } from '../db/database.ts';
+import type { GistSyncService } from '../db/gistSync.ts';
 import type { BybitRestClient } from '../bybit/restClient.ts';
 import type { AlertWorker } from '../alerts/alertWorker.ts';
 import {
@@ -37,7 +38,8 @@ export function createUserRouter(
   db: AppDatabase,
   bybitRest: BybitRestClient,
   alertWorker?: AlertWorker,
-  telegramService?: TelegramService
+  telegramService?: TelegramService,
+  gistSync?: GistSyncService
 ): Router {
   const router = Router();
   const requireAuth = createAuthMiddleware(db);
@@ -86,7 +88,7 @@ export function createUserRouter(
     res.json({ layouts: db.listLayouts(req.user!.id) });
   });
 
-  router.post('/layouts', (req: AuthenticatedRequest, res) => {
+  router.post('/layouts', async (req: AuthenticatedRequest, res) => {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const layoutType = req.body?.layoutType;
     const configJson =
@@ -102,6 +104,10 @@ export function createUserRouter(
       res.status(400).json({ error: 'layoutType must be 1x1, 1x2, 2x1, or 2x2.' });
       return;
     }
+    if (configJson.length > 2_000_000) {
+      res.status(400).json({ error: 'Layout configuration exceeds 2MB limit.' });
+      return;
+    }
 
     try {
       const saved = db.upsertLayout(req.user!.id, {
@@ -110,6 +116,9 @@ export function createUserRouter(
         layoutType,
         configJson,
       });
+      if (gistSync?.isConfigured()) {
+        await gistSync.pushSnapshotNow().catch(() => false);
+      }
       res.status(201).json({ layout: saved });
     } catch (err) {
       if (err instanceof Error && err.message === 'FORBIDDEN_RESOURCE') {
