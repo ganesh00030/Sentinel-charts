@@ -5,7 +5,7 @@ services:
     runtime: node
     plan: starter
     region: singapore
-    buildCommand: npm ci --include=dev && npm run build
+    buildCommand: if [ -f package-lock.json ]; then npm ci --include=dev || npm install --include=dev; else npm install --include=dev; fi && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
     autoDeploy: true

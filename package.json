@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
-    "build": "vite build",
+    "install:deps": "if [ -f package-lock.json ]; then npm ci --include=dev || npm install --include=dev; else npm install --include=dev; fi",
+    "build": "([ -d node_modules/vite ] || if [ -f package-lock.json ]; then npm ci --include=dev || npm install --include=dev; else npm install --include=dev; fi) && vite build",
     "preview": "vite preview",
     "android:sync": "vite build && npx cap sync android",
     "android:open": "npx cap open android",

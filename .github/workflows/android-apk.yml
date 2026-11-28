@@ -21,7 +21,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Set up Java 21 (Gradle Android toolchain)
         uses: actions/setup-java@v4
@@ -30,7 +29,12 @@ jobs:
           java-version: '21'
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --include=dev || npm install --include=dev
+          else
+            npm install --include=dev
+          fi
 
       - name: Build web assets & sync Capacitor Android
         env:
