@@ -18,6 +18,8 @@ const SentinelDevice = registerPlugin<SentinelDevicePlugin>('SentinelDevice');
  * On Capacitor Android APK, routes API & WebSocket traffic to VITE_API_BASE_URL (Render Web Service).
  */
 
+const DEFAULT_ANDROID_API_BASE_URL = 'https://sentinel-charts.onrender.com';
+
 export function isNativeAndroid(): boolean {
   try {
     return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
@@ -30,6 +32,9 @@ export function getApiBaseUrl(): string {
   const configured = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
   if (configured) {
     return configured.replace(/\/+$/, '');
+  }
+  if (isNativeAndroid()) {
+    return DEFAULT_ANDROID_API_BASE_URL;
   }
   return '';
 }
