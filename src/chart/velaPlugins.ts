@@ -5,8 +5,6 @@ import {
   type InputValue,
   type LineLikeSeries,
   type LineStyle,
-  type MarkerPoint,
-  type MarkerSeries,
   type NativeIndicator,
   type NativeIndicatorContext,
   type NativeIndicatorOutput,
@@ -521,15 +519,20 @@ function createDualRsiLayerInstance(): RendererLayerInstance {
       const rightScaleWidth = Math.max(56, Math.round(plotWidth - width));
       bridge.rsiPaneTopPx = args.bounds.top;
 
-      // Paint Regular-only divergence trend segments directly inside RSI study pane
-      // (no text labels, no hidden divergence)
-      if (rsiData.divergences.length > 0 && width > 0 && height > 0) {
+      // Paint Regular-only divergence trend segments & 60/40 cross triangles directly inside RSI study pane
+      if (
+        (rsiData.divergences.length > 0 || rsiData.rsi1CrossSignals.length > 0) &&
+        width > 0 &&
+        height > 0
+      ) {
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.beginPath();
         ctx.rect(0, args.bounds.top, width, height);
         ctx.clip();
 
+        // 1. Regular-only RSI divergence lines (matches TradingView official RSI divergence style)
+        ctx.lineCap = 'round';
         for (let i = 0; i < rsiData.divergences.length; i++) {
           const d = rsiData.divergences[i];
           const x1 = args.coords.timeToX(d.startTime * 1000);
@@ -544,19 +547,49 @@ function createDualRsiLayerInstance(): RendererLayerInstance {
           ) {
             continue;
           }
-          const color = d.kind === 'bullish' ? '#22c55e' : '#ef4444';
-          ctx.strokeStyle = color;
+          ctx.strokeStyle = d.kind === 'bullish' ? '#22c55e' : '#ef4444';
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.moveTo(x1, y1);
           ctx.lineTo(x2, y2);
           ctx.stroke();
+        }
 
-          ctx.fillStyle = color;
+        // 2. RSI 1 60/40 1st-Cross Triangle Arrows (TradingView blue ▲ at 60 & red ▼ at 40)
+        const minY = args.bounds.top + 8;
+        const maxY = args.bounds.top + height - 8;
+        const halfW = 5.5;
+        const halfH = 5;
+        for (let i = 0; i < rsiData.rsi1CrossSignals.length; i++) {
+          const sig = rsiData.rsi1CrossSignals[i];
+          const x = args.coords.timeToX(sig.time * 1000);
+          const levelValue =
+            typeof sig.level === 'number' && Number.isFinite(sig.level)
+              ? sig.level
+              : sig.direction === 'up'
+                ? rsiData.cfg.upperLevel
+                : rsiData.cfg.lowerLevel;
+          const rawY = args.coords.priceToY(levelValue, args.scale, args.bounds);
+          if (!Number.isFinite(x) || !Number.isFinite(rawY)) continue;
+          if (x < -halfW || x > width + halfW) continue;
+
+          const cy = Math.max(minY, Math.min(maxY, rawY));
           ctx.beginPath();
-          ctx.arc(x1, y1, 2.5, 0, Math.PI * 2);
-          ctx.arc(x2, y2, 2.5, 0, Math.PI * 2);
+          if (sig.direction === 'up') {
+            ctx.moveTo(x, cy - halfH);
+            ctx.lineTo(x + halfW, cy + halfH);
+            ctx.lineTo(x - halfW, cy + halfH);
+          } else {
+            ctx.moveTo(x, cy + halfH);
+            ctx.lineTo(x + halfW, cy - halfH);
+            ctx.lineTo(x - halfW, cy - halfH);
+          }
+          ctx.closePath();
+          ctx.fillStyle = sig.direction === 'up' ? '#2962ff' : '#f23645';
           ctx.fill();
+          ctx.strokeStyle = 'rgba(7, 9, 14, 0.9)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
         }
         ctx.restore();
       }
@@ -779,36 +812,6 @@ export function registerSentinelVelaPlugins(): void {
         };
 
         const series: SeriesSpec[] = [rsi1Series, rsi2Series];
-
-        if (rsi.rsi1CrossSignals.length > 0) {
-          const markers: MarkerPoint[] = rsi.rsi1CrossSignals.map((sig) => ({
-            time: sig.time * 1000,
-            position: sig.direction === 'up' ? 'belowBar' : 'aboveBar',
-            shape: sig.direction === 'up' ? 'arrowUp' : 'arrowDown',
-            color: sig.direction === 'up' ? '#10b981' : '#f43f5e',
-            text:
-              sig.level !== undefined
-                ? sig.direction === 'up'
-                  ? `${sig.level}↑`
-                  : `${sig.level}↓`
-                : undefined,
-            size: 'small',
-          }));
-          const markerSeries: MarkerSeries = {
-            id: stableSeriesId({
-              instanceId: ctx.id,
-              kind: 'markers',
-              title: 'rsi-cross',
-              ordinal: 2,
-            }),
-            title: 'rsi-cross',
-            paneId: '',
-            kind: 'markers',
-            markers,
-            display: NO_AXIS_DISPLAY,
-          };
-          series.push(markerSeries);
-        }
 
         const priceLines: PriceLine[] = [
           {

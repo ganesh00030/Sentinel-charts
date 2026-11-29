@@ -753,7 +753,7 @@ export function TradingChartPane({
             displayedKlines,
             rsi1,
             rsiCfg.divLookback ?? 5,
-            rsiCfg.divSensitivity ?? 2
+            rsiCfg.divSensitivity ?? 0
           )
         : [];
     const rsi1CrossSignals =
@@ -4089,11 +4089,18 @@ export function TradingChartPane({
       className={`relative flex flex-col bg-[#07090e] overflow-hidden min-h-0 min-w-0 ${
         isMultiPane
           ? isActive
-            ? 'ring-1 ring-inset ring-[#10b981]'
+            ? 'ring-1 ring-inset ring-[#00e0ff]/75'
             : 'ring-1 ring-inset ring-[#1a2232]'
           : ''
       }`}
     >
+      {isMultiPane && isActive && (
+        <div
+          aria-hidden="true"
+          data-testid={`active-pane-pulse-border-${paneId}`}
+          className="pointer-events-none absolute inset-0 z-30 border border-[#00e0ff]/80 animate-active-pane-pulse"
+        />
+      )}
       {/* Compact OHLCV Legend Bar (automatically clears Vela's left drawing toolbar gutter) */}
       <div
         style={{ left: leftHudOffsetPx }}
@@ -4601,14 +4608,14 @@ export function TradingChartPane({
                     <span>Sens</span>
                     <input
                       type="number"
-                      min={0.5}
+                      min={0}
                       max={15}
                       step={0.5}
-                      value={rsiCfg.divSensitivity ?? 2}
+                      value={rsiCfg.divSensitivity ?? 0}
                       onChange={(e) => {
                         const val = Number(e.target.value);
                         if (Number.isFinite(val)) {
-                          updateRsiConfig({ divSensitivity: Math.max(0.5, Math.min(15, Number(val.toFixed(1)))) });
+                          updateRsiConfig({ divSensitivity: Math.max(0, Math.min(15, Number(val.toFixed(1)))) });
                         }
                       }}
                       className="w-12 bg-[#07090e] border border-[#242e40] rounded px-1 py-0.5 text-[10px] font-mono-tabular text-[#e6edf3]"

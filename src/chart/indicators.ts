@@ -161,101 +161,150 @@ export interface Rsi1CrossSignal {
 }
 
 /**
- * Detects Regular RSI Divergences directly on RSI 1 pivots using smc.py's
- * lookback pivot structure & RSI point sensitivity threshold.
+ * Detects strictly Regular RSI Divergences using TradingView's official RSI Divergence rules:
+ * - Pivots (`ta.pivothigh` / `ta.pivotlow`) are detected on RSI 1 (`lbL = lbR = lookback`, default 5)
+ * - Only consecutive RSI pivots are compared (`pivots[i - 1]` vs `pivots[i]`, matching `ta.valuewhen(..., 1)`)
+ * - Bar separation between consecutive RSI pivots must be within `[rangeLower, 60]` (`rangeLower = max(2, lb)`)
+ * - Regular Bullish: Price Lower Low (`currLow < prevLow`) & RSI Higher Low (`currRsi > prevRsi + sensitivity`)
+ * - Regular Bearish: Price Higher High (`currHigh > prevHigh`) & RSI Lower High (`currRsi < prevRsi - sensitivity`)
  */
 export function computeRsiDivergences(
   klines: BybitKline[],
   rsiPoints: TimeValuePoint[],
   lookback = 5,
-  sensitivity = 2.0
+  sensitivity = 0
 ): RsiDivergence[] {
   const n = klines.length;
   if (n < 12 || rsiPoints.length < 10) return [];
 
   const lb = Math.max(2, Math.min(20, Math.round(lookback)));
-  const sens = Math.max(0.2, sensitivity);
-  const rsiByTime = new Map<number, number>();
-  for (const pt of rsiPoints) rsiByTime.set(pt.time, pt.value);
+  const minDelta = Number.isFinite(sensitivity) ? Math.max(0, sensitivity) : 0;
 
-  const highPivots: Array<{ idx: number; time: number; price: number; rsi: number }> = [];
-  const lowPivots: Array<{ idx: number; time: number; price: number; rsi: number }> = [];
+  const klineIdxByTime = new Map<number, number>();
+  for (let i = 0; i < n; i += 1) {
+    klineIdxByTime.set(klines[i].time, i);
+  }
 
-  for (let i = lb; i < n - lb; i += 1) {
-    const r = rsiByTime.get(klines[i].time);
-    if (r === undefined) continue;
+  const aligned: Array<{
+    barIdx: number;
+    time: number;
+    high: number;
+    low: number;
+    rsi: number;
+  }> = [];
 
-    let isHigh = true;
-    let isLow = true;
+  for (let i = 0; i < rsiPoints.length; i += 1) {
+    const pt = rsiPoints[i];
+    if (!Number.isFinite(pt.value)) continue;
+    const barIdx = klineIdxByTime.get(pt.time);
+    if (barIdx === undefined) continue;
+    const bar = klines[barIdx];
+    aligned.push({
+      barIdx,
+      time: pt.time,
+      high: bar.high,
+      low: bar.low,
+      rsi: pt.value,
+    });
+  }
+
+  const m = aligned.length;
+  if (m < lb * 2 + 3) return [];
+
+  const highPivots: Array<{
+    barIdx: number;
+    time: number;
+    price: number;
+    rsi: number;
+  }> = [];
+  const lowPivots: Array<{
+    barIdx: number;
+    time: number;
+    price: number;
+    rsi: number;
+  }> = [];
+
+  for (let i = lb; i < m - lb; i += 1) {
+    const curRsi = aligned[i].rsi;
+    let isRsiHigh = true;
+    let isRsiLow = true;
+
     for (let j = i - lb; j <= i + lb; j += 1) {
       if (j === i) continue;
+      const cmp = aligned[j].rsi;
       if (j < i) {
-        if (klines[j].high >= klines[i].high) isHigh = false;
-        if (klines[j].low <= klines[i].low) isLow = false;
+        if (cmp >= curRsi) isRsiHigh = false;
+        if (cmp <= curRsi) isRsiLow = false;
       } else {
-        if (klines[j].high > klines[i].high) isHigh = false;
-        if (klines[j].low < klines[i].low) isLow = false;
+        if (cmp > curRsi) isRsiHigh = false;
+        if (cmp < curRsi) isRsiLow = false;
       }
-      if (!isHigh && !isLow) break;
+      if (!isRsiHigh && !isRsiLow) break;
     }
 
-    if (isHigh) {
-      highPivots.push({ idx: i, time: klines[i].time, price: klines[i].high, rsi: r });
+    if (isRsiHigh) {
+      highPivots.push({
+        barIdx: aligned[i].barIdx,
+        time: aligned[i].time,
+        price: aligned[i].high,
+        rsi: curRsi,
+      });
     }
-    if (isLow) {
-      lowPivots.push({ idx: i, time: klines[i].time, price: klines[i].low, rsi: r });
+    if (isRsiLow) {
+      lowPivots.push({
+        barIdx: aligned[i].barIdx,
+        time: aligned[i].time,
+        price: aligned[i].low,
+        rsi: curRsi,
+      });
     }
   }
 
-  const minSpan = Math.max(2, lb);
-  const maxSpan = Math.max(40, lb * 14);
+  const rangeLower = Math.max(2, lb);
+  const rangeUpper = Math.max(60, lb * 12);
   const divergences: RsiDivergence[] = [];
 
+  // Compare ONLY consecutive RSI pivot highs (TradingView `ta.valuewhen(phFound, ..., 1)`)
   for (let i = 1; i < highPivots.length; i += 1) {
+    const prev = highPivots[i - 1];
     const curr = highPivots[i];
-    for (let p = i - 1; p >= Math.max(0, i - 4); p -= 1) {
-      const prev = highPivots[p];
-      const span = curr.idx - prev.idx;
-      if (span < minSpan || span > maxSpan) continue;
+    const span = curr.barIdx - prev.barIdx;
+    if (span < rangeLower || span > rangeUpper) continue;
 
-      if (curr.price > prev.price && curr.rsi <= prev.rsi - sens) {
-        divergences.push({
-          id: `rsi-div-reg-bear-${prev.time}-${curr.time}`,
-          kind: 'regular_bear',
-          direction: 'bear',
-          startTime: prev.time,
-          endTime: curr.time,
-          startRsi: prev.rsi,
-          endRsi: curr.rsi,
-          startPrice: prev.price,
-          endPrice: curr.price,
-        });
-        break;
-      }
+    if (curr.price > prev.price && curr.rsi < prev.rsi - minDelta) {
+      divergences.push({
+        id: `rsi-div-reg-bear-${prev.time}-${curr.time}`,
+        kind: 'regular_bear',
+        direction: 'bear',
+        startTime: prev.time,
+        endTime: curr.time,
+        startRsi: prev.rsi,
+        endRsi: curr.rsi,
+        startPrice: prev.price,
+        endPrice: curr.price,
+      });
     }
   }
 
+  // Compare ONLY consecutive RSI pivot lows (TradingView `ta.valuewhen(plFound, ..., 1)`)
   for (let i = 1; i < lowPivots.length; i += 1) {
+    const prev = lowPivots[i - 1];
     const curr = lowPivots[i];
-    for (let p = i - 1; p >= Math.max(0, i - 4); p -= 1) {
-      const prev = lowPivots[p];
-      const span = curr.idx - prev.idx;
-      if (span < minSpan || span > maxSpan) continue;
+    const span = curr.barIdx - prev.barIdx;
+    if (span < rangeLower || span > rangeUpper) continue;
 
-      if (curr.price < prev.price && curr.rsi >= prev.rsi + sens) {
-        divergences.push({
-          id: `rsi-div-reg-bull-${prev.time}-${curr.time}`,
-          kind: 'regular_bull',
-          direction: 'bull',
-          startTime: prev.time,
-          endTime: curr.time,
-          startRsi: prev.rsi,
-          endRsi: curr.rsi,
-          startPrice: prev.price,
-          endPrice: curr.price,
-        });
-        break;
-      }
+    if (curr.price < prev.price && curr.rsi > prev.rsi + minDelta) {
+      divergences.push({
+        id: `rsi-div-reg-bull-${prev.time}-${curr.time}`,
+        kind: 'regular_bull',
+        direction: 'bull',
+        startTime: prev.time,
+        endTime: curr.time,
+        startRsi: prev.rsi,
+        endRsi: curr.rsi,
+        startPrice: prev.price,
+        endPrice: curr.price,
+      });
     }
   }
 

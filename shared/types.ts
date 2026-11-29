@@ -615,7 +615,7 @@ export const DEFAULT_RSI_CONFIG: RsiConfig = {
   showCrossLine: true,
   showDivergence: true,
   divLookback: 5,
-  divSensitivity: 2,
+  divSensitivity: 0,
   showCrossSignals: true,
 };
 

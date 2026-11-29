@@ -377,6 +377,45 @@ test('RSI panel detects strictly Regular-only RSI 1 divergences and strict 1st-c
   );
 });
 
+test('computeRsiDivergences follows TradingView official RSI-pivot consecutive Regular-only rule', () => {
+  assert.equal(DEFAULT_RSI_CONFIG.divSensitivity, 0);
+
+  // Build 40 bars with 3 consecutive RSI pivot lows (lookback = 3) at indices 8, 18, 28:
+  // Pivot 1 (idx 8): low=100, rsi=28
+  // Pivot 2 (idx 18): low=104 (Higher Low -> Hidden Bull candidate, MUST NOT emit!), rsi=24
+  // Pivot 3 (idx 28): low=96 (Lower Low vs Pivot 2=104, and vs Pivot 1=100), rsi=34 (Higher Low vs Pivot 2=24)
+  // Official TV only compares Pivot 3 vs Pivot 2 (consecutive), NEVER skipping back to Pivot 1!
+  const start = 1700000000;
+  const klines: BybitKline[] = Array.from({ length: 40 }, (_, i) => ({
+    time: start + i * 900,
+    startTimeMs: (start + i * 900) * 1000,
+    open: 110,
+    high: 112,
+    low: i === 8 ? 100 : i === 18 ? 104 : i === 28 ? 96 : 108,
+    close: 110,
+    volume: 100,
+    turnover: 1000,
+  }));
+
+  const rsiValues = Array.from({ length: 40 }, (_, i) => {
+    // Smooth curve with distinct RSI troughs strictly at 8 (28), 18 (24), 28 (34) and high peaks between
+    let val = 55;
+    if (i >= 5 && i <= 11) val = 28 + Math.abs(i - 8) * 5;
+    else if (i >= 15 && i <= 21) val = 24 + Math.abs(i - 18) * 5;
+    else if (i >= 25 && i <= 31) val = 34 + Math.abs(i - 28) * 5;
+    else if (i === 13 || i === 23) val = 68;
+    return { time: start + i * 900, value: val };
+  });
+
+  const divs = computeRsiDivergences(klines, rsiValues, 3, 0);
+  const bullDivs = divs.filter((d) => d.kind === 'regular_bull');
+  assert.equal(bullDivs.length, 1, 'Expected exactly 1 consecutive regular bullish divergence');
+  assert.equal(bullDivs[0].startTime, klines[18].time);
+  assert.equal(bullDivs[0].endTime, klines[28].time);
+  assert.equal(bullDivs[0].startRsi, 24);
+  assert.equal(bullDivs[0].endRsi, 34);
+});
+
 test('SMC engine detects Bullish and Bearish Liquidity Sweeps (LS) on long-wick immediate reversals only', () => {
   const start = 1700000000;
   // Build candles with internalLen=3 so local high at bar 4 and local low at bar 10 confirm cleanly

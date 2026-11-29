@@ -461,14 +461,14 @@ export function IndicatorsModal({
                   <span>Div Sens</span>
                   <input
                     type="number"
-                    min={0.5}
+                    min={0}
                     max={15}
                     step={0.5}
-                    value={rsiCfg.divSensitivity ?? 2}
+                    value={rsiCfg.divSensitivity ?? 0}
                     onChange={(e) => {
                       const val = Number(e.target.value);
                       if (Number.isFinite(val)) {
-                        updateRsi({ divSensitivity: Math.max(0.5, Math.min(15, Number(val.toFixed(1)))) });
+                        updateRsi({ divSensitivity: Math.max(0, Math.min(15, Number(val.toFixed(1)))) });
                       }
                     }}
                     className="w-16 bg-[#11161f] border border-[#242e40] rounded px-1.5 py-0.5 text-xs font-mono-tabular text-[#e6edf3]"
