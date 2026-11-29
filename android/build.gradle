@@ -17,21 +17,13 @@ buildscript {
 
 apply from: "variables.gradle"
 
-def localAppData = System.getenv('LOCALAPPDATA')
-def isOneDriveCheckout = localAppData != null && rootProject.projectDir.absolutePath.contains('OneDrive')
-
 allprojects {
     repositories {
         google()
         mavenCentral()
     }
-    if (isOneDriveCheckout) {
-        // Keep Gradle build outputs outside OneDrive so OneDrive.Sync.Service cannot lock APK/zip-cache files.
-        def buildFolderName = project == rootProject ? 'root' : project.path.replace(':', '_').replaceAll('^_+', '')
-        layout.buildDirectory.set(new File(localAppData, "GradleBuild/Sentinel-charts/${buildFolderName}"))
-    }
 }
 
 task clean(type: Delete) {
-    delete rootProject.layout.buildDirectory
+    delete rootProject.buildDir
 }

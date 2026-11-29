@@ -5,7 +5,6 @@ import type { BybitRestClient } from '../bybit/restClient.ts';
 import type { AlertWorker } from '../alerts/alertWorker.ts';
 import {
   TelegramService,
-  TELEGRAM_PRICE_TOPIC_COLOR,
   escapeTelegramHtml,
   formatDisplayTime,
   isSupergroupChatId,
@@ -13,136 +12,7 @@ import {
 } from '../alerts/telegramService.ts';
 import { createAuthMiddleware, type AuthenticatedRequest } from '../auth/authService.ts';
 import { isValidInterval, normalizeSymbol } from '../bybit/parser.ts';
-import type {
-  AlertChannel,
-  AlertConditionType,
-  SmcCombineMode,
-  SmcDirection,
-  SmcSentinelAlertRule,
-  SmcSentinelTimeframe,
-  SmcTrendFilter,
-} from '../../shared/types.ts';
-
-const ALLOWED_SMC_TIMEFRAMES = new Set<SmcSentinelTimeframe>([
-  '15m',
-  '30m',
-  '1H',
-  '2H',
-  '4H',
-  '6H',
-  '12H',
-  '1D',
-  '1W',
-  'M',
-]);
-const ALLOWED_SMC_COMBINE = new Set<SmcCombineMode>(['all', 'any']);
-const ALLOWED_SMC_TREND = new Set<SmcTrendFilter>(['any', 'strong_65', 'htf_aligned']);
-const ALLOWED_SMC_DIRECTIONS = new Set<SmcDirection>(['bullish', 'bearish']);
-
-function sanitizeSmcRule(raw: unknown): SmcSentinelAlertRule | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const r = raw as Record<string, unknown>;
-  const id = typeof r.id === 'string' && r.id.trim() ? r.id.trim().slice(0, 80) : '';
-  const name = typeof r.name === 'string' && r.name.trim() ? r.name.trim().slice(0, 80) : '';
-  if (!id || !name) return null;
-
-  const timeframes = Array.isArray(r.timeframes)
-    ? Array.from(
-        new Set(
-          r.timeframes.filter(
-            (t): t is SmcSentinelTimeframe =>
-              typeof t === 'string' && ALLOWED_SMC_TIMEFRAMES.has(t as SmcSentinelTimeframe)
-          )
-        )
-      )
-    : [];
-  if (timeframes.length === 0) timeframes.push('1H');
-
-  const events = Array.isArray(r.events)
-    ? Array.from(
-        new Set(
-          r.events
-            .filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
-            .map((e) => e.trim().slice(0, 64))
-        )
-      ).slice(0, 40)
-    : [];
-
-  const combine: SmcCombineMode =
-    typeof r.combine === 'string' && ALLOWED_SMC_COMBINE.has(r.combine as SmcCombineMode)
-      ? (r.combine as SmcCombineMode)
-      : 'all';
-
-  const directions = Array.isArray(r.directions)
-    ? Array.from(
-        new Set(
-          r.directions.filter(
-            (d): d is SmcDirection =>
-              typeof d === 'string' && ALLOWED_SMC_DIRECTIONS.has(d as SmcDirection)
-          )
-        )
-      )
-    : [];
-  if (directions.length === 0) directions.push('bullish', 'bearish');
-
-  const trendFilter: SmcTrendFilter =
-    typeof r.trendFilter === 'string' && ALLOWED_SMC_TREND.has(r.trendFilter as SmcTrendFilter)
-      ? (r.trendFilter as SmcTrendFilter)
-      : 'any';
-
-  const symbols = Array.isArray(r.symbols)
-    ? Array.from(
-        new Set(
-          r.symbols
-            .map((s) => normalizeSymbol(s))
-            .filter((s): s is string => Boolean(s))
-        )
-      ).slice(0, 200)
-    : [];
-
-  const channels = Array.isArray(r.channels)
-    ? Array.from(
-        new Set(
-          r.channels.filter(
-            (c): c is AlertChannel =>
-              typeof c === 'string' && ALLOWED_CHANNELS.has(c)
-          )
-        )
-      )
-    : undefined;
-
-  const updatedAt =
-    typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? r.updatedAt : Date.now();
-
-  return {
-    id,
-    name,
-    enabled: r.enabled !== false,
-    timeframes,
-    events,
-    combine,
-    directions,
-    trendFilter,
-    symbols,
-    ...(channels && channels.length > 0 ? { channels } : {}),
-    updatedAt,
-  };
-}
-
-function sanitizeSmcWatchlist(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const item of raw) {
-    const sym = normalizeSymbol(item);
-    if (sym && !seen.has(sym)) {
-      seen.add(sym);
-      out.push(sym);
-      if (out.length >= 200) break;
-    }
-  }
-  return out;
-}
+import type { AlertConditionType } from '../../shared/types.ts';
 
 const ALLOWED_ALERT_CONDITIONS = new Set<AlertConditionType>([
   'price_above',
@@ -529,44 +399,6 @@ export function createUserRouter(
     res.json({ log });
   });
 
-  // --- 24/7 Server-Side SMC Events Alert Manager Config & Test ---
-  router.get('/smc-alerts', (req: AuthenticatedRequest, res) => {
-    res.json({ smcEventConfig: db.getSmcEventConfig(req.user!.id) });
-  });
-
-  router.put('/smc-alerts', (req: AuthenticatedRequest, res) => {
-    if (!Array.isArray(req.body?.rules) || !Array.isArray(req.body?.watchlist)) {
-      res.status(400).json({ error: 'Both rules and watchlist arrays are required.' });
-      return;
-    }
-
-    const rules: SmcSentinelAlertRule[] = [];
-    for (const rawRule of req.body.rules.slice(0, 50)) {
-      const cleaned = sanitizeSmcRule(rawRule);
-      if (cleaned) rules.push(cleaned);
-    }
-    const watchlist = sanitizeSmcWatchlist(req.body.watchlist);
-
-    const saved = db.upsertSmcEventConfig(req.user!.id, rules, watchlist);
-    alertWorker?.refresh();
-    res.json({ smcEventConfig: saved });
-  });
-
-  router.post('/smc-alerts/test', async (req: AuthenticatedRequest, res) => {
-    if (!alertWorker) {
-      res.status(503).json({ error: 'Alert worker unavailable' });
-      return;
-    }
-    const rule = sanitizeSmcRule(req.body?.rule);
-    if (!rule) {
-      res.status(400).json({ error: 'Valid SMC alert rule is required.' });
-      return;
-    }
-    const symbol = normalizeSymbol(req.body?.symbol) ?? undefined;
-    const log = await alertWorker.triggerTestSmcRule(req.user!.id, rule, symbol);
-    res.json({ log });
-  });
-
   // --- Notification Delivery Settings (Telegram Chat ID, Forum Topics & Android FCM Token) ---
   router.get('/notifications', (req: AuthenticatedRequest, res) => {
     const cfg = db.getUserPushConfig(req.user!.id);
@@ -607,15 +439,9 @@ export function createUserRouter(
     if (saved.telegramChatId && saved.telegramAutoTopics && isSupergroupChatId(saved.telegramChatId)) {
       const userRules = db.listAlerts(req.user!.id).filter((a) => a.active);
       const specs = tg.collectTopicSpecsFromRules(userRules);
-      if (!specs.some((s) => s.key === 'price')) {
-        specs.push({
-          kind: 'price',
-          key: 'price',
-          name: 'Price Alerts',
-          color: TELEGRAM_PRICE_TOPIC_COLOR,
-        });
+      if (specs.length > 0) {
+        void tg.ensureTopics(saved.telegramChatId, specs, { allowAuto: true });
       }
-      void tg.ensureTopics(saved.telegramChatId, specs, { allowAuto: true, forceRetry: true });
     }
 
     const effectiveChatId = saved.telegramChatId || tg.getDefaultChatId();
@@ -690,25 +516,7 @@ export function createUserRouter(
     }
 
     let topics = tg.getMergedTopics(chatId);
-    let topicWarning = '';
-    if (diag.isForum && telegramAutoTopics && isSupergroupChatId(chatId) && !topics.price) {
-      const ensured = await tg.ensureTopics(
-        chatId,
-        [
-          {
-            kind: 'price',
-            key: 'price',
-            name: 'Price Alerts',
-            color: TELEGRAM_PRICE_TOPIC_COLOR,
-          },
-        ],
-        { allowAuto: true, forceRetry: true }
-      );
-      topics = ensured.topics;
-      if (ensured.error && !topics.price) {
-        topicWarning = ` Note: could not auto-create Price Alerts topic (${ensured.error}).`;
-      }
-    }
+    const topicWarning = '';
 
     const topicCount = Object.keys(topics).length;
     const html = [
@@ -839,7 +647,6 @@ export function createUserRouter(
       notes: db.listNotes(userId, symbol),
       alerts: db.listAlerts(userId),
       alertLogs: db.listAlertLogs(userId, 50),
-      smcEventConfig: db.getSmcEventConfig(userId),
     });
   });
 

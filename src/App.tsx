@@ -61,27 +61,16 @@ import {
   fetchTickers,
   fetchUserWorkspace,
   saveNotificationSettings,
-  saveSmcEventConfig,
   saveUserLayout,
   saveUserNote,
   saveUserScript,
   saveUserWatchlist,
   setAccessToken,
   setupTelegramTopics,
-  testSmcEventRule,
   testUserAlert,
   toggleUserAlert,
   verifyTelegramWebhook,
 } from './lib/api';
-import {
-  loadAlertsWatchlist,
-  loadSmcSentinelRules,
-  saveAlertsWatchlist,
-  saveSmcSentinelRules,
-  upgradeDefaultAlertsWatchlistIfNeeded,
-  upgradeDefaultSmcRulesIfNeeded,
-  type SmcSentinelAlertRule,
-} from './lib/smcSentinelConfig';
 import {
   readCachedInstruments,
   readCachedTickers,
@@ -414,7 +403,6 @@ export default function App() {
   });
   const [alertLogs, setAlertLogs] = useState<AlertLogRecord[]>([]);
   const [toasts, setToasts] = useState<AlertLogRecord[]>([]);
-  const [smcConfigSyncVersion, setSmcConfigSyncVersion] = useState(0);
   const [notes, setNotes] = useState<AnalysisNoteRecord[]>([]);
   const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>({
     telegramChatId: '',
@@ -1257,37 +1245,6 @@ export default function App() {
           : a
       )
     );
-  };
-
-  const handleTestSmcRule = async (
-    rule: SmcSentinelAlertRule,
-    sampleSymbol?: string
-  ): Promise<AlertLogRecord | null> => {
-    const sym = (sampleSymbol || rule.symbols[0] || activeSymbol || 'BTCUSDT').trim().toUpperCase();
-    if (user) {
-      try {
-        const res = await testSmcEventRule({ rule, symbol: sym });
-        pushAlertToast(res.log);
-        return res.log;
-      } catch {
-        // Fallback to local toast if offline
-      }
-    }
-    const price = tickers[sym]?.lastPrice ?? 0;
-    const tfSample = rule.timeframes[0] ?? '1H';
-    const dir = rule.directions[0] ?? 'bullish';
-    const evText = rule.events.slice(0, 2).join(' + ') || 'SMC Event';
-    const localLog: AlertLogRecord = {
-      id: makeId('log'),
-      alertId: rule.id,
-      symbol: sym,
-      triggerPrice: price,
-      message: `[TEST] ${sym} (${tfSample}) ${dir === 'bullish' ? 'Bullish' : 'Bearish'} · ${evText} [${rule.name}]`,
-      deliveredChannels: ['in_app'],
-      triggeredAt: new Date().toISOString(),
-    };
-    pushAlertToast(localLog);
-    return localLog;
   };
 
   const handleSaveNotificationSettings = async (input: {
@@ -2213,40 +2170,6 @@ export default function App() {
       if (Array.isArray(ws?.notes)) setNotes(ws.notes);
       if (Array.isArray(ws?.alerts)) setAlerts(ws.alerts);
       if (Array.isArray(ws?.alertLogs)) setAlertLogs(ws.alertLogs);
-      if (
-        ws?.smcEventConfig &&
-        (ws.smcEventConfig.rules.length > 0 || ws.smcEventConfig.watchlist.length > 0)
-      ) {
-        const rawRules =
-          ws.smcEventConfig.rules.length > 0
-            ? ws.smcEventConfig.rules
-            : loadSmcSentinelRules();
-        const rawWl =
-          ws.smcEventConfig.watchlist.length > 0
-            ? ws.smcEventConfig.watchlist
-            : loadAlertsWatchlist();
-        const { rules: finalRules, upgraded: rulesUpgraded } =
-          upgradeDefaultSmcRulesIfNeeded(rawRules);
-        const { watchlist: finalWl, upgraded: wlUpgraded } =
-          upgradeDefaultAlertsWatchlistIfNeeded(rawWl);
-
-        saveSmcSentinelRules(finalRules);
-        saveAlertsWatchlist(finalWl);
-        setSmcConfigSyncVersion((v) => v + 1);
-
-        if (rulesUpgraded || wlUpgraded) {
-          void saveSmcEventConfig({
-            rules: finalRules,
-            watchlist: finalWl,
-          }).catch(() => {});
-        }
-      } else {
-        // First cloud sync for this account: upload local SMC Sentinel rules & alerts watchlist so 24/7 worker activates immediately
-        void saveSmcEventConfig({
-          rules: loadSmcSentinelRules(),
-          watchlist: loadAlertsWatchlist(),
-        }).catch(() => {});
-      }
       setSyncNotice('Signed in · Cloud workspace & 24/7 alerts synced');
     } catch {
       setSyncNotice('Signed in');
@@ -2653,8 +2576,6 @@ export default function App() {
                     onToggleAlert={handleToggleAlert}
                     onDeleteAlert={handleDeleteAlert}
                     onTestAlert={handleTestAlert}
-                    onTestSmcRule={handleTestSmcRule}
-                    smcSyncVersion={smcConfigSyncVersion}
                     onSaveNotificationSettings={handleSaveNotificationSettings}
                     onVerifyTelegram={handleVerifyTelegram}
                     onSetupTelegramTopics={handleSetupTelegramTopics}
@@ -2769,8 +2690,6 @@ export default function App() {
               onToggleAlert={handleToggleAlert}
               onDeleteAlert={handleDeleteAlert}
               onTestAlert={handleTestAlert}
-              onTestSmcRule={handleTestSmcRule}
-              smcSyncVersion={smcConfigSyncVersion}
               onSaveNotificationSettings={handleSaveNotificationSettings}
               onVerifyTelegram={handleVerifyTelegram}
               onSetupTelegramTopics={handleSetupTelegramTopics}
@@ -2913,8 +2832,6 @@ export default function App() {
                 onToggleAlert={handleToggleAlert}
                 onDeleteAlert={handleDeleteAlert}
                 onTestAlert={handleTestAlert}
-                onTestSmcRule={handleTestSmcRule}
-                smcSyncVersion={smcConfigSyncVersion}
                 onSaveNotificationSettings={handleSaveNotificationSettings}
                 onVerifyTelegram={handleVerifyTelegram}
                 onSetupTelegramTopics={handleSetupTelegramTopics}
@@ -3121,18 +3038,16 @@ export default function App() {
             <div
               key={t.id}
               role="status"
-              className="bg-[#e2e8f0] border border-[#94a3b8] text-[#0f172a] shadow-2xl rounded-lg px-3 py-2.5 flex items-start justify-between gap-2.5"
+              className="sentinel-panel border-[#00e0ff]/60 rounded-lg px-3 py-2.5 flex items-start justify-between gap-2.5"
             >
               <div className="flex items-start gap-2 min-w-0">
-                <Bell className="w-4 h-4 text-[#0284c7] shrink-0 mt-0.5" aria-hidden="true" />
+                <Bell className="w-4 h-4 text-[#00e0ff] shrink-0 mt-0.5" aria-hidden="true" />
                 <div className="min-w-0">
-                  <div className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#0369a1]">
+                  <div className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#00e0ff]">
                     SMC Sentinel Alert · {t.symbol}
                   </div>
-                  <div className="text-xs font-medium text-[#0f172a] mt-0.5 leading-snug">
-                    {t.message}
-                  </div>
-                  <div className="text-[10px] font-mono-tabular text-[#475569] mt-1">
+                  <div className="text-xs text-[#e6eefc] mt-0.5 leading-snug">{t.message}</div>
+                  <div className="text-[10px] font-mono-tabular text-[#93a7c8] mt-1">
                     Delivered: {t.deliveredChannels.join(', ')}
                   </div>
                 </div>
@@ -3141,7 +3056,7 @@ export default function App() {
                 type="button"
                 onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
                 aria-label="Dismiss alert toast"
-                className="text-[#475569] hover:text-[#0f172a] p-0.5 cursor-pointer"
+                className="text-[#93a7c8] hover:text-[#e6eefc] p-0.5 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>

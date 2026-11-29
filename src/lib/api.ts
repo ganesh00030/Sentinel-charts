@@ -15,8 +15,6 @@ import type {
   BybitTradeStatus,
   NotificationSettings,
   PlaceBybitOrderRequest,
-  SmcEventConfigPayload,
-  SmcSentinelAlertRule,
   UserProfile,
   WatchlistResponse,
 } from '../../shared/types';
@@ -165,7 +163,6 @@ export async function fetchUserWorkspace(symbol?: string): Promise<{
   notes: AnalysisNoteRecord[];
   alerts: AlertRuleRecord[];
   alertLogs: AlertLogRecord[];
-  smcEventConfig?: SmcEventConfigPayload | null;
 }> {
   const qs = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
   return apiFetch(`/api/user/workspace${qs}`);
@@ -288,32 +285,6 @@ export async function fetchUserAlertLogs(limit = 50): Promise<{ logs: AlertLogRe
 export async function testUserAlert(id: string): Promise<{ log: AlertLogRecord }> {
   return apiFetch(`/api/user/alerts/${encodeURIComponent(id)}/test`, {
     method: 'POST',
-  });
-}
-
-export async function fetchSmcEventConfig(): Promise<{
-  smcEventConfig: SmcEventConfigPayload | null;
-}> {
-  return apiFetch('/api/user/smc-alerts');
-}
-
-export async function saveSmcEventConfig(input: {
-  rules: SmcSentinelAlertRule[];
-  watchlist: string[];
-}): Promise<{ smcEventConfig: SmcEventConfigPayload }> {
-  return apiFetch('/api/user/smc-alerts', {
-    method: 'PUT',
-    body: JSON.stringify(input),
-  });
-}
-
-export async function testSmcEventRule(input: {
-  rule: SmcSentinelAlertRule;
-  symbol?: string;
-}): Promise<{ log: AlertLogRecord }> {
-  return apiFetch('/api/user/smc-alerts/test', {
-    method: 'POST',
-    body: JSON.stringify(input),
   });
 }
 

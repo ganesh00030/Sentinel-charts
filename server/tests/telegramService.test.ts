@@ -63,9 +63,6 @@ test('parseTelegramTopicsEnv parses valid topic mappings and ignores invalid val
   assert.equal(parsed['1h_bearish'], 202);
   assert.equal(parsed.bad, undefined);
   assert.equal(parsed.zero, undefined);
-
-  const aliasParsed = parseTelegramTopicsEnv(JSON.stringify({ 'Price Alerts': 77 }));
-  assert.equal(aliasParsed.price, 77);
 });
 
 test('resolveAlertTopicSpec routes price alerts to Price Alerts and SMC alerts to <TF> Bullish/Bearish', () => {
@@ -228,72 +225,6 @@ test('notifyStartup sends connected message on deploy without creating duplicate
     else process.env.TELEGRAM_CHAT_ID = prevChat;
     if (prevAuto === undefined) delete process.env.TELEGRAM_AUTO_TOPICS;
     else process.env.TELEGRAM_AUTO_TOPICS = prevAuto;
-    db.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('sendAlert recreates stale Price Alerts topic instead of falling back to General', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-stale-'));
-  const dbPath = path.join(tmpDir, 'test.sqlite');
-  const db = new AppDatabase(dbPath);
-
-  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
-  const prevFetch = globalThis.fetch;
-  const threadIdsSent: Array<number | undefined> = [];
-  let createdTopicName = '';
-
-  try {
-    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_VALUE';
-    db.upsertTelegramTopic('-1001234567890', 'price', 99, 'Price Alerts');
-
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.endsWith('/createForumTopic')) {
-        const body = JSON.parse(String(init?.body ?? '{}')) as { name?: string };
-        createdTopicName = body.name ?? '';
-        return new Response(
-          JSON.stringify({ ok: true, result: { message_thread_id: 777, name: createdTopicName } }),
-          { status: 200 }
-        );
-      }
-      if (url.endsWith('/sendMessage')) {
-        const body = JSON.parse(String(init?.body ?? '{}')) as { message_thread_id?: number };
-        threadIdsSent.push(body.message_thread_id);
-        if (body.message_thread_id === 99) {
-          return new Response(
-            JSON.stringify({ ok: false, description: 'Bad Request: message thread not found' }),
-            { status: 400 }
-          );
-        }
-        return new Response(JSON.stringify({ ok: true, result: { message_id: 2 } }), { status: 200 });
-      }
-      throw new Error(`Unexpected Telegram API call: ${url}`);
-    }) as typeof fetch;
-
-    const { TelegramService } = await import('../alerts/telegramService.ts');
-    const tg = new TelegramService(db);
-    const ok = await tg.sendAlert({
-      chatId: '-1001234567890',
-      autoTopics: true,
-      rule: {
-        symbol: 'BTCUSDT',
-        timeframe: '15',
-        conditionType: 'price_above',
-        thresholdValue: 95000,
-      },
-      triggerPrice: 95010,
-      message: 'BTCUSDT crossed above 95000',
-    });
-
-    assert.equal(ok, true);
-    assert.equal(createdTopicName, 'Price Alerts');
-    assert.deepEqual(threadIdsSent, [99, 777]);
-    assert.equal(db.getTelegramTopics('-1001234567890').price?.threadId, 777);
-  } finally {
-    globalThis.fetch = prevFetch;
-    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
-    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
     db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

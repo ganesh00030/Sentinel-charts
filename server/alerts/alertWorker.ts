@@ -4,41 +4,18 @@ import type {
   BybitInterval,
   BybitKline,
   BybitTicker,
-  SmcDirection,
-  SmcSentinelAlertRule,
-  SmcSentinelTimeframe,
 } from '../../shared/types.ts';
 import type { AppDatabase } from '../db/database.ts';
 import type { BybitRestClient } from '../bybit/restClient.ts';
 import type { BybitWsHub } from '../bybit/wsHub.ts';
 import { isValidInterval } from '../bybit/parser.ts';
 import { evaluateCandleAlert, evaluatePriceAlert } from './evaluator.ts';
-import {
-  BYBIT_TO_SMC_TF,
-  evaluateSmcEventRulesForBar,
-  mapSmcTfToBybitInterval,
-} from './smcEvaluator.ts';
-import {
-  TelegramService,
-  buildTopicKey,
-  buildTopicName,
-  isSupergroupChatId,
-  normalizeTelegramTf,
-  TELEGRAM_TOPIC_COLORS,
-  type TelegramTopicSpec,
-} from './telegramService.ts';
+import { TelegramService, isSupergroupChatId } from './telegramService.ts';
 
 const ALERT_COOLDOWN_MS = 60_000;
 const MAX_CACHED_CANDLES = 220;
-const BUFFER_PRELOAD_CONCURRENCY = 4;
 
 const PRICE_CONDITIONS = new Set(['price_above', 'price_below']);
-
-interface IndexedSmcRule {
-  userId: string;
-  rule: SmcSentinelAlertRule;
-  symbolSet: Set<string>;
-}
 
 export class AlertWorker {
   private readonly db: AppDatabase;
@@ -47,15 +24,10 @@ export class AlertWorker {
   public readonly telegram: TelegramService;
 
   private activeRules: Array<AlertRuleRecord & { userId: string }> = [];
-  private smcConfigs: Array<{ userId: string; rules: SmcSentinelAlertRule[]; watchlist: string[] }> = [];
-  private smcIndexByKey = new Map<string, IndexedSmcRule[]>();
   private readonly lastPriceBySymbol = new Map<string, number>();
   private readonly candleBuffers = new Map<string, BybitKline[]>();
   private readonly loadingKeys = new Set<string>();
-  private readonly pendingPreloadKeys: Array<{ symbol: string; interval: BybitInterval }> = [];
-  private activePreloadWorkers = 0;
   private readonly cooldowns = new Map<string, number>();
-  private readonly firedSmcBarKeys = new Map<string, number>();
 
   private unsubTicker: (() => void) | null = null;
   private unsubKline: (() => void) | null = null;
@@ -95,158 +67,53 @@ export class AlertWorker {
   }
 
   public getActiveCount(): number {
-    let smcCount = 0;
-    for (const cfg of this.smcConfigs) {
-      smcCount += cfg.rules.filter((r) => r.enabled).length;
-    }
-    return this.activeRules.length + smcCount;
+    return this.activeRules.length;
   }
 
   public refresh(syncTopics = true): void {
     this.activeRules = this.db.listAllActiveAlerts();
-    this.smcConfigs = this.db.listAllSmcEventConfigs();
-    this.smcIndexByKey.clear();
-    this.pendingPreloadKeys.length = 0;
-
     const topics = new Set<string>();
-    const preloadSeen = new Set<string>();
-    const queuePreload = (symbol: string, interval: BybitInterval) => {
-      const key = `${symbol}:${interval}`;
-      if (this.candleBuffers.has(key) || this.loadingKeys.has(key) || preloadSeen.has(key)) return;
-      preloadSeen.add(key);
-      this.pendingPreloadKeys.push({ symbol, interval });
-    };
 
     for (const rule of this.activeRules) {
       if (PRICE_CONDITIONS.has(rule.conditionType)) {
         topics.add(`tickers.${rule.symbol}`);
       } else if (isValidInterval(rule.timeframe)) {
         topics.add(`kline.${rule.timeframe}.${rule.symbol}`);
-        queuePreload(rule.symbol, rule.timeframe);
-      }
-    }
-
-    for (const cfg of this.smcConfigs) {
-      const enabledRules = cfg.rules.filter((r) => r.enabled && r.events.length > 0);
-      if (enabledRules.length === 0) continue;
-
-      for (const rule of enabledRules) {
-        const targetSymbols =
-          rule.symbols.length > 0
-            ? rule.symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)
-            : cfg.watchlist.map((s) => s.trim().toUpperCase()).filter(Boolean);
-        if (targetSymbols.length === 0) continue;
-        const symbolSet = new Set(targetSymbols);
-
-        for (const tfLabel of rule.timeframes) {
-          const bybitTf = mapSmcTfToBybitInterval(tfLabel);
-          if (!isValidInterval(bybitTf)) continue;
-
-          for (const sym of symbolSet) {
-            topics.add(`kline.${bybitTf}.${sym}`);
-            queuePreload(sym, bybitTf);
-            const idxKey = `${sym}:${bybitTf}`;
-            const bucket = this.smcIndexByKey.get(idxKey);
-            if (bucket) {
-              // Add per (userId, rule.id) once
-              if (!bucket.some((entry) => entry.userId === cfg.userId && entry.rule.id === rule.id)) {
-                bucket.push({ userId: cfg.userId, rule, symbolSet });
-              }
-            } else {
-              this.smcIndexByKey.set(idxKey, [{ userId: cfg.userId, rule, symbolSet }]);
-            }
-          }
-        }
+        void this.ensureCandleBuffer(rule.symbol, rule.timeframe);
       }
     }
 
     this.wsHub.pinServerTopics('alert-worker', Array.from(topics));
-    this.drainPreloadQueue();
 
     if (syncTopics && this.telegram.isServerConfigured()) {
       void this.syncTelegramTopicsForActiveRules();
     }
   }
 
-  private collectSmcTopicSpecs(rules: SmcSentinelAlertRule[]): TelegramTopicSpec[] {
-    const specs: TelegramTopicSpec[] = [];
-    const seen = new Set<string>();
-    for (const rule of rules) {
-      if (!rule.enabled) continue;
-      for (const tf of rule.timeframes) {
-        const bybitTf = mapSmcTfToBybitInterval(tf);
-        const normTf = normalizeTelegramTf(bybitTf);
-        for (const dir of rule.directions) {
-          const key = buildTopicKey(normTf, dir);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          specs.push({
-            kind: 'tf_dir',
-            tf: normTf,
-            direction: dir,
-            key,
-            name: buildTopicName(normTf, dir),
-            color: TELEGRAM_TOPIC_COLORS[dir],
-          });
-        }
-      }
-    }
-    return specs;
-  }
-
   private async syncTelegramTopicsForActiveRules(): Promise<void> {
-    const byChat = new Map<string, { autoTopics: boolean; specs: TelegramTopicSpec[] }>();
-    const addSpecs = (chatId: string, autoTopics: boolean, nextSpecs: TelegramTopicSpec[]) => {
-      if (nextSpecs.length === 0) return;
-      const existing = byChat.get(chatId);
-      if (!existing) {
-        byChat.set(chatId, { autoTopics, specs: [...nextSpecs] });
-        return;
-      }
-      const seen = new Set(existing.specs.map((s) => s.key));
-      for (const s of nextSpecs) {
-        if (!seen.has(s.key)) {
-          seen.add(s.key);
-          existing.specs.push(s);
-        }
-      }
-    };
-
+    const byChat = new Map<string, { autoTopics: boolean; rules: AlertRuleRecord[] }>();
     const defaultChat = this.telegram.getDefaultChatId();
     if (defaultChat && isSupergroupChatId(defaultChat) && this.telegram.isEnvAutoTopicsEnabled()) {
-      const ruleSpecs = this.telegram.collectTopicSpecsFromRules(this.activeRules);
-      const smcSpecs = this.collectSmcTopicSpecs(this.smcConfigs.flatMap((c) => c.rules));
-      addSpecs(defaultChat, true, [...ruleSpecs, ...smcSpecs]);
+      byChat.set(defaultChat, { autoTopics: true, rules: this.activeRules });
     }
 
     for (const entry of this.db.listConfiguredTelegramChats()) {
       if (!entry.autoTopics || !isSupergroupChatId(entry.telegramChatId)) continue;
       const userRules = this.activeRules.filter((r) => r.userId === entry.userId);
-      const userSmcRules =
-        this.smcConfigs.find((c) => c.userId === entry.userId)?.rules ?? [];
-      const specs = [
-        ...this.telegram.collectTopicSpecsFromRules(userRules),
-        ...this.collectSmcTopicSpecs(userSmcRules),
-      ];
-      addSpecs(entry.telegramChatId, true, specs);
+      if (userRules.length === 0) continue;
+      const prev = byChat.get(entry.telegramChatId);
+      if (prev) {
+        prev.rules.push(...userRules);
+      } else {
+        byChat.set(entry.telegramChatId, { autoTopics: true, rules: userRules });
+      }
     }
 
     for (const [chatId, item] of byChat.entries()) {
-      if (item.specs.length > 0) {
-        await this.telegram.ensureTopics(chatId, item.specs, { allowAuto: item.autoTopics }).catch(() => {});
+      const specs = this.telegram.collectTopicSpecsFromRules(item.rules);
+      if (specs.length > 0) {
+        await this.telegram.ensureTopics(chatId, specs, { allowAuto: item.autoTopics }).catch(() => {});
       }
-    }
-  }
-
-  private drainPreloadQueue(): void {
-    while (this.activePreloadWorkers < BUFFER_PRELOAD_CONCURRENCY && this.pendingPreloadKeys.length > 0) {
-      const next = this.pendingPreloadKeys.shift();
-      if (!next) break;
-      this.activePreloadWorkers += 1;
-      void this.ensureCandleBuffer(next.symbol, next.interval).finally(() => {
-        this.activePreloadWorkers = Math.max(0, this.activePreloadWorkers - 1);
-        this.drainPreloadQueue();
-      });
     }
   }
 
@@ -289,8 +156,7 @@ export class AlertWorker {
     const rules = this.activeRules.filter(
       (r) => r.symbol === symbol && r.timeframe === interval && !PRICE_CONDITIONS.has(r.conditionType)
     );
-    const smcEntries = this.smcIndexByKey.get(key) ?? [];
-    if (rules.length === 0 && smcEntries.length === 0) return;
+    if (rules.length === 0) return;
 
     let buf = this.candleBuffers.get(key);
     if (!buf) {
@@ -324,46 +190,6 @@ export class AlertWorker {
         void this.dispatchAlert(rule, result.triggerPrice, result.message);
       }
     }
-
-    if (smcEntries.length > 0 && buf.length >= 15) {
-      const tfLabel = (BYBIT_TO_SMC_TF[interval] ?? '15m') as SmcSentinelTimeframe;
-      const entriesByUser = new Map<string, SmcSentinelAlertRule[]>();
-      for (const entry of smcEntries) {
-        const list = entriesByUser.get(entry.userId);
-        if (list) list.push(entry.rule);
-        else entriesByUser.set(entry.userId, [entry.rule]);
-      }
-
-      for (const [userId, userRules] of entriesByUser.entries()) {
-        const hits = evaluateSmcEventRulesForBar({
-          rules: userRules,
-          symbol,
-          timeframeLabel: tfLabel,
-          klines: buf,
-          isConfirmedClose,
-        });
-        for (const hit of hits) {
-          const dedupeKey = `${userId}:${hit.rule.id}:${symbol}:${interval}:${hit.barTime}:${hit.direction}`;
-          if (this.firedSmcBarKeys.has(dedupeKey)) continue;
-          this.firedSmcBarKeys.set(dedupeKey, Date.now());
-          if (this.firedSmcBarKeys.size > 4000) {
-            const cutoff = Date.now() - 3_600_000;
-            for (const [k, ts] of this.firedSmcBarKeys.entries()) {
-              if (ts < cutoff) this.firedSmcBarKeys.delete(k);
-            }
-          }
-          void this.dispatchSmcEventAlert({
-            userId,
-            rule: hit.rule,
-            symbol,
-            bybitInterval: interval,
-            direction: hit.direction,
-            triggerPrice: hit.triggerPrice,
-            message: hit.message,
-          });
-        }
-      }
-    }
   }
 
   private isOnCooldown(ruleId: string): boolean {
@@ -390,101 +216,6 @@ export class AlertWorker {
     }`;
 
     return this.dispatchAlert({ ...rule, userId }, price, message, true);
-  }
-
-  public async triggerTestSmcRule(
-    userId: string,
-    rule: SmcSentinelAlertRule,
-    sampleSymbol?: string
-  ): Promise<AlertLogRecord> {
-    const sym = (sampleSymbol || rule.symbols[0] || 'BTCUSDT').trim().toUpperCase();
-    const tfLabel = rule.timeframes[0] ?? '1H';
-    const bybitTf = mapSmcTfToBybitInterval(tfLabel);
-    const dir: SmcDirection = rule.directions[0] ?? 'bullish';
-
-    let price = this.lastPriceBySymbol.get(sym) ?? 0;
-    if (!Number.isFinite(price) || price <= 0) {
-      try {
-        const tickers = await this.bybitRest.getTickers([sym]);
-        price = tickers[0]?.lastPrice ?? 0;
-      } catch {
-        price = 0;
-      }
-    }
-
-    const evText = rule.events.slice(0, 2).join(' + ') || 'SMC Event';
-    const message = `[TEST] ${sym} (${tfLabel}) ${dir === 'bullish' ? 'Bullish' : 'Bearish'} · ${evText} [${rule.name}]`;
-
-    return this.dispatchSmcEventAlert({
-      userId,
-      rule,
-      symbol: sym,
-      bybitInterval: bybitTf,
-      direction: dir,
-      triggerPrice: price,
-      message,
-      isTest: true,
-    });
-  }
-
-  private async dispatchSmcEventAlert(params: {
-    userId: string;
-    rule: SmcSentinelAlertRule;
-    symbol: string;
-    bybitInterval: BybitInterval;
-    direction: SmcDirection;
-    triggerPrice: number;
-    message: string;
-    isTest?: boolean;
-  }): Promise<AlertLogRecord> {
-    const requestedChannels =
-      Array.isArray(params.rule.channels) && params.rule.channels.length > 0
-        ? params.rule.channels
-        : ['in_app', 'telegram', 'fcm'];
-
-    const deliveredChannels: string[] = [];
-    if (requestedChannels.includes('in_app')) {
-      deliveredChannels.push('in_app');
-    }
-
-    const pushConfig = this.db.getUserPushConfig(params.userId);
-    if (requestedChannels.includes('telegram')) {
-      const ok = await this.telegram.sendAlert({
-        chatId: pushConfig.telegramChatId,
-        autoTopics: pushConfig.telegramAutoTopics,
-        rule: {
-          symbol: params.symbol,
-          timeframe: params.bybitInterval,
-          conditionType: params.direction === 'bullish' ? 'smc_bos_bull' : 'smc_bos_bear',
-          thresholdValue: params.triggerPrice,
-        },
-        triggerPrice: params.triggerPrice,
-        message: params.message,
-        isTest: params.isTest,
-      });
-      if (ok) deliveredChannels.push('telegram');
-    }
-
-    if (requestedChannels.includes('fcm')) {
-      const ok = await this.sendFcmAlert(pushConfig.fcmToken, params.symbol, params.message);
-      if (ok) deliveredChannels.push('fcm');
-    }
-
-    const log = this.db.recordSmcEventTrigger({
-      ruleId: params.rule.id,
-      userId: params.userId,
-      symbol: params.symbol,
-      triggerPrice: params.triggerPrice,
-      message: params.message,
-      deliveredChannels: deliveredChannels.length > 0 ? deliveredChannels : ['in_app'],
-    });
-
-    this.wsHub.sendToUser(params.userId, {
-      type: 'alert_triggered',
-      log,
-    });
-
-    return log;
   }
 
   private async dispatchAlert(

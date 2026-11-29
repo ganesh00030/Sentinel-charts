@@ -4,12 +4,10 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_WATCHLIST_SYMBOLS,
-  type AlertLogRecord,
   type AlertRuleRecord,
   type AnalysisNoteRecord,
   type ChartLayoutRecord,
   type DrawingRecord,
-  type SmcSentinelAlertRule,
   type UserProfile,
 } from '../../shared/types.ts';
 
@@ -99,12 +97,6 @@ export interface PersistedDbSnapshot {
     api_secret_enc: string;
     api_key_mask: string;
     testnet: number;
-    updated_at: string;
-  }>;
-  smc_event_configs?: Array<{
-    user_id: string;
-    rules_json: string;
-    watchlist_json: string;
     updated_at: string;
   }>;
 }
@@ -256,25 +248,6 @@ export class AppDatabase {
         updated_at TEXT NOT NULL DEFAULT (datetime('now')),
         PRIMARY KEY (chat_id, topic_key)
       );
-
-      CREATE TABLE IF NOT EXISTS smc_event_configs (
-        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-        rules_json TEXT NOT NULL,
-        watchlist_json TEXT NOT NULL,
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-
-      CREATE TABLE IF NOT EXISTS smc_event_logs (
-        id TEXT PRIMARY KEY,
-        rule_id TEXT NOT NULL,
-        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        symbol TEXT NOT NULL,
-        trigger_price REAL NOT NULL,
-        message TEXT NOT NULL,
-        delivered_channels_json TEXT NOT NULL,
-        triggered_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-      CREATE INDEX IF NOT EXISTS idx_smc_event_logs_user ON smc_event_logs(user_id, triggered_at DESC);
 
       CREATE TABLE IF NOT EXISTS bybit_trade_credentials (
         user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -870,137 +843,6 @@ export class AppDatabase {
     };
   }
 
-  public recordSmcEventTrigger(input: {
-    ruleId: string;
-    userId: string;
-    symbol: string;
-    triggerPrice: number;
-    message: string;
-    deliveredChannels: string[];
-  }): AlertLogRecord {
-    const id = randomUUID();
-    const now = new Date().toISOString();
-    const channelsJson = JSON.stringify(input.deliveredChannels);
-
-    this.db
-      .prepare(
-        `INSERT INTO smc_event_logs (id, rule_id, user_id, symbol, trigger_price, message, delivered_channels_json, triggered_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        input.ruleId,
-        input.userId,
-        input.symbol,
-        input.triggerPrice,
-        input.message,
-        channelsJson,
-        now
-      );
-
-    return {
-      id,
-      alertId: input.ruleId,
-      symbol: input.symbol,
-      triggerPrice: input.triggerPrice,
-      message: input.message,
-      deliveredChannels: input.deliveredChannels,
-      triggeredAt: now,
-    };
-  }
-
-  public getSmcEventConfig(userId: string): {
-    rules: SmcSentinelAlertRule[];
-    watchlist: string[];
-    updatedAt: string;
-  } | null {
-    const row = this.db
-      .prepare('SELECT rules_json, watchlist_json, updated_at FROM smc_event_configs WHERE user_id = ?')
-      .get(userId) as
-      | { rules_json: string; watchlist_json: string; updated_at: string }
-      | undefined;
-    if (!row) return null;
-
-    let rules: SmcSentinelAlertRule[] = [];
-    let watchlist: string[] = [];
-    try {
-      const parsedRules = JSON.parse(row.rules_json);
-      if (Array.isArray(parsedRules)) rules = parsedRules as SmcSentinelAlertRule[];
-    } catch {
-      rules = [];
-    }
-    try {
-      const parsedWl = JSON.parse(row.watchlist_json);
-      if (Array.isArray(parsedWl)) {
-        watchlist = parsedWl.map((s) => String(s).trim().toUpperCase()).filter(Boolean);
-      }
-    } catch {
-      watchlist = [];
-    }
-    return { rules, watchlist, updatedAt: String(row.updated_at) };
-  }
-
-  public upsertSmcEventConfig(
-    userId: string,
-    rules: SmcSentinelAlertRule[],
-    watchlist: string[]
-  ): {
-    rules: SmcSentinelAlertRule[];
-    watchlist: string[];
-    updatedAt: string;
-  } {
-    const now = new Date().toISOString();
-    const cleanWl = Array.from(
-      new Set(watchlist.map((s) => String(s).trim().toUpperCase()).filter(Boolean))
-    );
-    this.db
-      .prepare(
-        `INSERT INTO smc_event_configs (user_id, rules_json, watchlist_json, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET
-           rules_json = excluded.rules_json,
-           watchlist_json = excluded.watchlist_json,
-           updated_at = excluded.updated_at`
-      )
-      .run(userId, JSON.stringify(rules), JSON.stringify(cleanWl), now);
-    this.notifyMutated();
-    return { rules, watchlist: cleanWl, updatedAt: now };
-  }
-
-  public listAllSmcEventConfigs(): Array<{
-    userId: string;
-    rules: SmcSentinelAlertRule[];
-    watchlist: string[];
-  }> {
-    const rows = this.db
-      .prepare('SELECT user_id, rules_json, watchlist_json FROM smc_event_configs')
-      .all() as Array<{ user_id: string; rules_json: string; watchlist_json: string }>;
-
-    return rows.map((row) => {
-      let rules: SmcSentinelAlertRule[] = [];
-      let watchlist: string[] = [];
-      try {
-        const parsedRules = JSON.parse(row.rules_json);
-        if (Array.isArray(parsedRules)) rules = parsedRules as SmcSentinelAlertRule[];
-      } catch {
-        rules = [];
-      }
-      try {
-        const parsedWl = JSON.parse(row.watchlist_json);
-        if (Array.isArray(parsedWl)) {
-          watchlist = parsedWl.map((s) => String(s).trim().toUpperCase()).filter(Boolean);
-        }
-      } catch {
-        watchlist = [];
-      }
-      return {
-        userId: String(row.user_id),
-        rules,
-        watchlist,
-      };
-    });
-  }
-
   public listAlertLogs(userId: string, limit = 50): Array<{
     id: string;
     alertId: string;
@@ -1012,20 +854,9 @@ export class AppDatabase {
   }> {
     const rows = this.db
       .prepare(
-        `SELECT id, alert_id, symbol, trigger_price, message, delivered_channels_json, triggered_at
-         FROM (
-           SELECT id, alert_id, symbol, trigger_price, message, delivered_channels_json, triggered_at
-           FROM alert_logs
-           WHERE user_id = ?
-           UNION ALL
-           SELECT id, rule_id AS alert_id, symbol, trigger_price, message, delivered_channels_json, triggered_at
-           FROM smc_event_logs
-           WHERE user_id = ?
-         )
-         ORDER BY triggered_at DESC
-         LIMIT ?`
+        'SELECT id, alert_id, symbol, trigger_price, message, delivered_channels_json, triggered_at FROM alert_logs WHERE user_id = ? ORDER BY triggered_at DESC LIMIT ?'
       )
-      .all(userId, userId, Math.max(1, Math.min(200, limit))) as Array<Record<string, unknown>>;
+      .all(userId, Math.max(1, Math.min(200, limit))) as Array<Record<string, unknown>>;
 
     return rows.map((r) => {
       let deliveredChannels: string[] = ['in_app'];
@@ -1299,9 +1130,6 @@ export class AppDatabase {
     const bybit_trade_credentials = this.db
       .prepare('SELECT user_id, api_key_enc, api_secret_enc, api_key_mask, testnet, updated_at FROM bybit_trade_credentials')
       .all() as PersistedDbSnapshot['bybit_trade_credentials'];
-    const smc_event_configs = this.db
-      .prepare('SELECT user_id, rules_json, watchlist_json, updated_at FROM smc_event_configs')
-      .all() as NonNullable<PersistedDbSnapshot['smc_event_configs']>;
 
     return {
       version: 1,
@@ -1316,7 +1144,6 @@ export class AppDatabase {
       push_devices,
       telegram_topics,
       bybit_trade_credentials,
-      smc_event_configs,
     };
   }
 
@@ -1560,24 +1387,6 @@ export class AppDatabase {
             String(c.api_key_mask ?? '****'),
             c.testnet ? 1 : 0,
             String(c.updated_at ?? new Date().toISOString())
-          );
-        }
-
-        const insertSmcConfig = this.db.prepare(
-          `INSERT INTO smc_event_configs (user_id, rules_json, watchlist_json, updated_at)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT(user_id) DO UPDATE SET
-             rules_json = excluded.rules_json,
-             watchlist_json = excluded.watchlist_json,
-             updated_at = excluded.updated_at`
-        );
-        for (const cfg of Array.isArray(snapshot.smc_event_configs) ? snapshot.smc_event_configs : []) {
-          if (!cfg?.user_id || !validUserIds.has(cfg.user_id)) continue;
-          insertSmcConfig.run(
-            String(cfg.user_id),
-            String(cfg.rules_json ?? '[]'),
-            String(cfg.watchlist_json ?? '[]'),
-            String(cfg.updated_at ?? new Date().toISOString())
           );
         }
       });
