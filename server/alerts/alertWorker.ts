@@ -4,18 +4,62 @@ import type {
   BybitInterval,
   BybitKline,
   BybitTicker,
+  SmcDirection,
+  SmcSentinelAlertRule,
+  SmcSentinelTimeframe,
 } from '../../shared/types.ts';
 import type { AppDatabase } from '../db/database.ts';
 import type { BybitRestClient } from '../bybit/restClient.ts';
 import type { BybitWsHub } from '../bybit/wsHub.ts';
 import { isValidInterval } from '../bybit/parser.ts';
+import {
+  DEFAULT_ALERTS_WATCHLIST,
+  DEFAULT_SMC_SENTINEL_RULES,
+} from '../../src/lib/smcSentinelConfig.ts';
 import { evaluateCandleAlert, evaluatePriceAlert } from './evaluator.ts';
-import { TelegramService, isSupergroupChatId } from './telegramService.ts';
+import {
+  BYBIT_TO_SMC_TF,
+  evaluateSmcEventRulesForBar,
+  mapSmcTfToBybitInterval,
+} from './smcEvaluator.ts';
+import {
+  TelegramService,
+  buildTopicKey,
+  buildTopicName,
+  isSupergroupChatId,
+  isValidTelegramChatId,
+  normalizeTelegramTf,
+  TELEGRAM_TOPIC_COLORS,
+  type TelegramTopicSpec,
+} from './telegramService.ts';
 
 const ALERT_COOLDOWN_MS = 60_000;
-const MAX_CACHED_CANDLES = 220;
+const MAX_CACHED_CANDLES = 250;
+const PRELOAD_CANDLE_LIMIT = 250;
+const BUFFER_PRELOAD_CONCURRENCY = 4;
+const PRELOAD_RETRY_BACKOFF_MS = 60_000;
+const ENV_DEFAULT_USER_ID = '__env_default__';
 
 const PRICE_CONDITIONS = new Set(['price_above', 'price_below']);
+
+interface IndexedSmcRule {
+  userId: string;
+  rule: SmcSentinelAlertRule;
+  symbolSet: Set<string>;
+}
+
+export interface AlertWorkerDiagnostics {
+  priceAndIndicatorRules: number;
+  smcEventRules: number;
+  totalActiveRules: number;
+  envFallbackActive: boolean;
+  candleBuffersTotal: number;
+  hydratedBuffers: number;
+  loadingBuffers: number;
+  queuedPreloads: number;
+  telegramConfigured: boolean;
+  telegramDefaultChatConfigured: boolean;
+}
 
 export class AlertWorker {
   private readonly db: AppDatabase;
@@ -24,10 +68,19 @@ export class AlertWorker {
   public readonly telegram: TelegramService;
 
   private activeRules: Array<AlertRuleRecord & { userId: string }> = [];
+  private smcConfigs: Array<{ userId: string; rules: SmcSentinelAlertRule[]; watchlist: string[] }> = [];
+  private smcIndexByKey = new Map<string, IndexedSmcRule[]>();
+  private envFallbackActive = false;
+
   private readonly lastPriceBySymbol = new Map<string, number>();
   private readonly candleBuffers = new Map<string, BybitKline[]>();
+  private readonly hydratedBufferKeys = new Set<string>();
   private readonly loadingKeys = new Set<string>();
+  private readonly failedPreloadUntil = new Map<string, number>();
+  private readonly pendingPreloadKeys: Array<{ symbol: string; interval: BybitInterval }> = [];
+  private activePreloadWorkers = 0;
   private readonly cooldowns = new Map<string, number>();
+  private readonly firedSmcBarKeys = new Map<string, number>();
 
   private unsubTicker: (() => void) | null = null;
   private unsubKline: (() => void) | null = null;
@@ -52,10 +105,30 @@ export class AlertWorker {
       this.handleKline(symbol, interval, kline);
     });
     this.refresh(false);
-    // Notify Telegram on every server boot / deploy / restart & auto-sync forum topics
-    void this.telegram.notifyStartup(this.activeRules).catch((err) => {
-      console.warn('[AlertWorker] Startup Telegram notification error:', err);
-    });
+
+    const byUser = new Map<string, number>();
+    let defaultChatExtra = 0;
+    for (const cfg of this.smcConfigs) {
+      const enabledCount = cfg.rules.filter((r) => r.enabled && r.events.length > 0).length;
+      if (enabledCount === 0) continue;
+      if (cfg.userId === ENV_DEFAULT_USER_ID) {
+        defaultChatExtra += enabledCount;
+      } else {
+        byUser.set(cfg.userId, (byUser.get(cfg.userId) ?? 0) + enabledCount);
+        const pushCfg = this.db.getUserPushConfig(cfg.userId);
+        const defaultChat = this.telegram.getDefaultChatId();
+        if (!pushCfg.telegramChatId || pushCfg.telegramChatId === defaultChat) {
+          defaultChatExtra += enabledCount;
+        }
+      }
+    }
+
+    // Notify Telegram on every server boot / deploy / restart without creating duplicate topics
+    void this.telegram
+      .notifyStartup(this.activeRules, { defaultChat: defaultChatExtra, byUser })
+      .catch((err) => {
+        console.warn('[AlertWorker] Startup Telegram notification error:', err);
+      });
   }
 
   public stop(): void {
@@ -67,71 +140,253 @@ export class AlertWorker {
   }
 
   public getActiveCount(): number {
-    return this.activeRules.length;
+    let smcCount = 0;
+    for (const cfg of this.smcConfigs) {
+      smcCount += cfg.rules.filter((r) => r.enabled && r.events.length > 0).length;
+    }
+    return this.activeRules.length + smcCount;
+  }
+
+  public getDiagnostics(): AlertWorkerDiagnostics {
+    let smcEventRules = 0;
+    for (const cfg of this.smcConfigs) {
+      smcEventRules += cfg.rules.filter((r) => r.enabled && r.events.length > 0).length;
+    }
+    return {
+      priceAndIndicatorRules: this.activeRules.length,
+      smcEventRules,
+      totalActiveRules: this.activeRules.length + smcEventRules,
+      envFallbackActive: this.envFallbackActive,
+      candleBuffersTotal: this.candleBuffers.size,
+      hydratedBuffers: this.hydratedBufferKeys.size,
+      loadingBuffers: this.loadingKeys.size,
+      queuedPreloads: this.pendingPreloadKeys.length,
+      telegramConfigured: this.telegram.isServerConfigured(),
+      telegramDefaultChatConfigured: isValidTelegramChatId(this.telegram.getDefaultChatId()),
+    };
   }
 
   public refresh(syncTopics = true): void {
     this.activeRules = this.db.listAllActiveAlerts();
+    const dbConfigs = this.db.listAllSmcEventConfigs();
+    this.smcConfigs = [...dbConfigs];
+    this.envFallbackActive = false;
+
+    // 24/7 Env-Only Fallback: when Render has TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID configured,
+    // automatically run the default SMC Sentinel rules + watchlist even before any user logs in
+    // or if no synced user config currently delivers to that default chat.
+    const defaultChat = this.telegram.getDefaultChatId();
+    const envFallbackAllowed = process.env.SMC_ENV_FALLBACK !== 'false';
+    if (
+      envFallbackAllowed &&
+      this.telegram.isServerConfigured() &&
+      defaultChat &&
+      isValidTelegramChatId(defaultChat)
+    ) {
+      const hasUserCoveringDefaultChat = dbConfigs.some((cfg) => {
+        if (!cfg.rules.some((r) => r.enabled && r.events.length > 0)) return false;
+        const pushCfg = this.db.getUserPushConfig(cfg.userId);
+        const effectiveChat = (pushCfg.telegramChatId || defaultChat).trim();
+        return effectiveChat === defaultChat;
+      });
+      if (!hasUserCoveringDefaultChat) {
+        this.smcConfigs.push({
+          userId: ENV_DEFAULT_USER_ID,
+          rules: DEFAULT_SMC_SENTINEL_RULES,
+          watchlist: [...DEFAULT_ALERTS_WATCHLIST],
+        });
+        this.envFallbackActive = true;
+      }
+    }
+
+    this.smcIndexByKey.clear();
+    this.pendingPreloadKeys.length = 0;
+
     const topics = new Set<string>();
+    const preloadSeen = new Set<string>();
+    const now = Date.now();
+    const queuePreload = (symbol: string, interval: BybitInterval) => {
+      const key = `${symbol}:${interval}`;
+      if (
+        this.hydratedBufferKeys.has(key) ||
+        this.loadingKeys.has(key) ||
+        preloadSeen.has(key)
+      ) {
+        return;
+      }
+      const retryAt = this.failedPreloadUntil.get(key) ?? 0;
+      if (now < retryAt) return;
+      preloadSeen.add(key);
+      this.pendingPreloadKeys.push({ symbol, interval });
+    };
 
     for (const rule of this.activeRules) {
       if (PRICE_CONDITIONS.has(rule.conditionType)) {
         topics.add(`tickers.${rule.symbol}`);
       } else if (isValidInterval(rule.timeframe)) {
         topics.add(`kline.${rule.timeframe}.${rule.symbol}`);
-        void this.ensureCandleBuffer(rule.symbol, rule.timeframe);
+        queuePreload(rule.symbol, rule.timeframe);
+      }
+    }
+
+    for (const cfg of this.smcConfigs) {
+      const enabledRules = cfg.rules.filter((r) => r.enabled && r.events.length > 0);
+      if (enabledRules.length === 0) continue;
+
+      for (const rule of enabledRules) {
+        const targetSymbols =
+          rule.symbols.length > 0
+            ? rule.symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)
+            : cfg.watchlist.map((s) => s.trim().toUpperCase()).filter(Boolean);
+        if (targetSymbols.length === 0) continue;
+        const symbolSet = new Set(targetSymbols);
+
+        for (const tfLabel of rule.timeframes) {
+          const bybitTf = mapSmcTfToBybitInterval(tfLabel);
+          if (!isValidInterval(bybitTf)) continue;
+
+          for (const sym of symbolSet) {
+            topics.add(`kline.${bybitTf}.${sym}`);
+            queuePreload(sym, bybitTf);
+            const idxKey = `${sym}:${bybitTf}`;
+            const bucket = this.smcIndexByKey.get(idxKey);
+            if (bucket) {
+              if (!bucket.some((entry) => entry.userId === cfg.userId && entry.rule.id === rule.id)) {
+                bucket.push({ userId: cfg.userId, rule, symbolSet });
+              }
+            } else {
+              this.smcIndexByKey.set(idxKey, [{ userId: cfg.userId, rule, symbolSet }]);
+            }
+          }
+        }
       }
     }
 
     this.wsHub.pinServerTopics('alert-worker', Array.from(topics));
+    this.drainPreloadQueue();
 
     if (syncTopics && this.telegram.isServerConfigured()) {
       void this.syncTelegramTopicsForActiveRules();
     }
   }
 
+  private collectSmcTopicSpecs(rules: SmcSentinelAlertRule[]): TelegramTopicSpec[] {
+    const specs: TelegramTopicSpec[] = [];
+    const seen = new Set<string>();
+    for (const rule of rules) {
+      if (!rule.enabled) continue;
+      for (const tf of rule.timeframes) {
+        const bybitTf = mapSmcTfToBybitInterval(tf);
+        const normTf = normalizeTelegramTf(bybitTf);
+        for (const dir of rule.directions) {
+          const key = buildTopicKey(normTf, dir);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          specs.push({
+            kind: 'tf_dir',
+            tf: normTf,
+            direction: dir,
+            key,
+            name: buildTopicName(normTf, dir),
+            color: TELEGRAM_TOPIC_COLORS[dir],
+          });
+        }
+      }
+    }
+    return specs;
+  }
+
   private async syncTelegramTopicsForActiveRules(): Promise<void> {
-    const byChat = new Map<string, { autoTopics: boolean; rules: AlertRuleRecord[] }>();
+    const byChat = new Map<string, { autoTopics: boolean; specs: TelegramTopicSpec[] }>();
+    const addSpecs = (chatId: string, autoTopics: boolean, nextSpecs: TelegramTopicSpec[]) => {
+      if (nextSpecs.length === 0) return;
+      const existing = byChat.get(chatId);
+      if (!existing) {
+        byChat.set(chatId, { autoTopics, specs: [...nextSpecs] });
+        return;
+      }
+      const seen = new Set(existing.specs.map((s) => s.key));
+      for (const s of nextSpecs) {
+        if (!seen.has(s.key)) {
+          seen.add(s.key);
+          existing.specs.push(s);
+        }
+      }
+    };
+
     const defaultChat = this.telegram.getDefaultChatId();
     if (defaultChat && isSupergroupChatId(defaultChat) && this.telegram.isEnvAutoTopicsEnabled()) {
-      byChat.set(defaultChat, { autoTopics: true, rules: this.activeRules });
+      const ruleSpecs = this.telegram.collectTopicSpecsFromRules(this.activeRules);
+      const smcSpecs = this.collectSmcTopicSpecs(this.smcConfigs.flatMap((c) => c.rules));
+      addSpecs(defaultChat, true, [...ruleSpecs, ...smcSpecs]);
     }
 
     for (const entry of this.db.listConfiguredTelegramChats()) {
       if (!entry.autoTopics || !isSupergroupChatId(entry.telegramChatId)) continue;
       const userRules = this.activeRules.filter((r) => r.userId === entry.userId);
-      if (userRules.length === 0) continue;
-      const prev = byChat.get(entry.telegramChatId);
-      if (prev) {
-        prev.rules.push(...userRules);
-      } else {
-        byChat.set(entry.telegramChatId, { autoTopics: true, rules: userRules });
-      }
+      const userSmcRules =
+        this.smcConfigs.find((c) => c.userId === entry.userId)?.rules ?? [];
+      const specs = [
+        ...this.telegram.collectTopicSpecsFromRules(userRules),
+        ...this.collectSmcTopicSpecs(userSmcRules),
+      ];
+      addSpecs(entry.telegramChatId, true, specs);
     }
 
     for (const [chatId, item] of byChat.entries()) {
-      const specs = this.telegram.collectTopicSpecsFromRules(item.rules);
-      if (specs.length > 0) {
-        await this.telegram.ensureTopics(chatId, specs, { allowAuto: item.autoTopics }).catch(() => {});
+      if (item.specs.length > 0) {
+        await this.telegram.ensureTopics(chatId, item.specs, { allowAuto: item.autoTopics }).catch(() => {});
       }
     }
   }
 
-  private async ensureCandleBuffer(symbol: string, interval: BybitInterval): Promise<void> {
+  private drainPreloadQueue(): void {
+    while (this.activePreloadWorkers < BUFFER_PRELOAD_CONCURRENCY && this.pendingPreloadKeys.length > 0) {
+      const next = this.pendingPreloadKeys.shift();
+      if (!next) break;
+      this.activePreloadWorkers += 1;
+      void this.ensureCandleBuffer(next.symbol, next.interval).finally(() => {
+        this.activePreloadWorkers = Math.max(0, this.activePreloadWorkers - 1);
+        this.drainPreloadQueue();
+      });
+    }
+  }
+
+  public async ensureCandleBuffer(symbol: string, interval: BybitInterval): Promise<void> {
     const key = `${symbol}:${interval}`;
-    if (this.candleBuffers.has(key) || this.loadingKeys.has(key)) return;
+    if (this.hydratedBufferKeys.has(key) || this.loadingKeys.has(key)) return;
     this.loadingKeys.add(key);
     try {
-      const result = await this.bybitRest.getKlines({ symbol, interval, limit: 160 });
-      this.candleBuffers.set(key, result.klines.slice(-MAX_CACHED_CANDLES));
+      const result = await this.bybitRest.getKlines({
+        symbol,
+        interval,
+        limit: PRELOAD_CANDLE_LIMIT,
+      });
+      const mergedByTime = new Map<number, BybitKline>();
+      for (const k of result.klines) {
+        mergedByTime.set(k.time, k);
+      }
+      // Preserve any live WS klines that arrived while REST preload was in flight
+      const liveExisting = this.candleBuffers.get(key) ?? [];
+      for (const k of liveExisting) {
+        mergedByTime.set(k.time, k);
+      }
+      const merged = Array.from(mergedByTime.values())
+        .sort((a, b) => a.time - b.time)
+        .slice(-MAX_CACHED_CANDLES);
+      this.candleBuffers.set(key, merged);
+      if (merged.length > 0) {
+        this.hydratedBufferKeys.add(key);
+        this.failedPreloadUntil.delete(key);
+      }
     } catch {
-      // Next live kline or refresh will retry
+      this.failedPreloadUntil.set(key, Date.now() + PRELOAD_RETRY_BACKOFF_MS);
     } finally {
       this.loadingKeys.delete(key);
     }
   }
 
-  private handleTicker(symbol: string, delta: Partial<BybitTicker>): void {
+  public handleTicker(symbol: string, delta: Partial<BybitTicker>): void {
     const price = delta.lastPrice;
     if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) return;
     const prev = this.lastPriceBySymbol.get(symbol) ?? null;
@@ -151,18 +406,18 @@ export class AlertWorker {
     }
   }
 
-  private handleKline(symbol: string, interval: BybitInterval, kline: BybitKline): void {
+  public handleKline(symbol: string, interval: BybitInterval, kline: BybitKline): void {
     const key = `${symbol}:${interval}`;
     const rules = this.activeRules.filter(
       (r) => r.symbol === symbol && r.timeframe === interval && !PRICE_CONDITIONS.has(r.conditionType)
     );
-    if (rules.length === 0) return;
+    const smcEntries = this.smcIndexByKey.get(key) ?? [];
+    if (rules.length === 0 && smcEntries.length === 0) return;
 
     let buf = this.candleBuffers.get(key);
     if (!buf) {
       buf = [kline];
       this.candleBuffers.set(key, buf);
-      void this.ensureCandleBuffer(symbol, interval);
     } else {
       const last = buf[buf.length - 1];
       if (last && last.time === kline.time) {
@@ -172,6 +427,14 @@ export class AlertWorker {
         if (buf.length > MAX_CACHED_CANDLES) {
           buf.splice(0, buf.length - MAX_CACHED_CANDLES);
         }
+      }
+    }
+
+    // Never let an early live WS kline block historical REST preload
+    if (!this.hydratedBufferKeys.has(key) && !this.loadingKeys.has(key)) {
+      const retryAt = this.failedPreloadUntil.get(key) ?? 0;
+      if (Date.now() >= retryAt) {
+        void this.ensureCandleBuffer(symbol, interval);
       }
     }
 
@@ -188,6 +451,46 @@ export class AlertWorker {
       );
       if (result?.triggered) {
         void this.dispatchAlert(rule, result.triggerPrice, result.message);
+      }
+    }
+
+    if (smcEntries.length > 0 && buf.length >= 15) {
+      const tfLabel = (BYBIT_TO_SMC_TF[interval] ?? '15m') as SmcSentinelTimeframe;
+      const entriesByUser = new Map<string, SmcSentinelAlertRule[]>();
+      for (const entry of smcEntries) {
+        const list = entriesByUser.get(entry.userId);
+        if (list) list.push(entry.rule);
+        else entriesByUser.set(entry.userId, [entry.rule]);
+      }
+
+      for (const [userId, userRules] of entriesByUser.entries()) {
+        const hits = evaluateSmcEventRulesForBar({
+          rules: userRules,
+          symbol,
+          timeframeLabel: tfLabel,
+          klines: buf,
+          isConfirmedClose,
+        });
+        for (const hit of hits) {
+          const dedupeKey = `${userId}:${hit.rule.id}:${symbol}:${interval}:${hit.barTime}:${hit.direction}`;
+          if (this.firedSmcBarKeys.has(dedupeKey)) continue;
+          this.firedSmcBarKeys.set(dedupeKey, Date.now());
+          if (this.firedSmcBarKeys.size > 4000) {
+            const cutoff = Date.now() - 3_600_000;
+            for (const [k, ts] of this.firedSmcBarKeys.entries()) {
+              if (ts < cutoff) this.firedSmcBarKeys.delete(k);
+            }
+          }
+          void this.dispatchSmcEventAlert({
+            userId,
+            rule: hit.rule,
+            symbol,
+            bybitInterval: interval,
+            direction: hit.direction,
+            triggerPrice: hit.triggerPrice,
+            message: hit.message,
+          });
+        }
       }
     }
   }
@@ -216,6 +519,121 @@ export class AlertWorker {
     }`;
 
     return this.dispatchAlert({ ...rule, userId }, price, message, true);
+  }
+
+  public async triggerTestSmcRule(
+    userId: string,
+    rule: SmcSentinelAlertRule,
+    sampleSymbol?: string
+  ): Promise<AlertLogRecord> {
+    const sym = (sampleSymbol || rule.symbols[0] || 'BTCUSDT').trim().toUpperCase();
+    const tfLabel = rule.timeframes[0] ?? '1H';
+    const bybitTf = mapSmcTfToBybitInterval(tfLabel);
+    const dir: SmcDirection = rule.directions[0] ?? 'bullish';
+
+    let price = this.lastPriceBySymbol.get(sym) ?? 0;
+    if (!Number.isFinite(price) || price <= 0) {
+      try {
+        const tickers = await this.bybitRest.getTickers([sym]);
+        price = tickers[0]?.lastPrice ?? 0;
+      } catch {
+        price = 0;
+      }
+    }
+
+    const evText = rule.events.slice(0, 2).join(' + ') || 'SMC Event';
+    const message = `[TEST] ${sym} (${tfLabel}) ${dir === 'bullish' ? 'Bullish' : 'Bearish'} · ${evText} [${rule.name}]`;
+
+    return this.dispatchSmcEventAlert({
+      userId,
+      rule,
+      symbol: sym,
+      bybitInterval: bybitTf,
+      direction: dir,
+      triggerPrice: price,
+      message,
+      isTest: true,
+    });
+  }
+
+  private async dispatchSmcEventAlert(params: {
+    userId: string;
+    rule: SmcSentinelAlertRule;
+    symbol: string;
+    bybitInterval: BybitInterval;
+    direction: SmcDirection;
+    triggerPrice: number;
+    message: string;
+    isTest?: boolean;
+  }): Promise<AlertLogRecord> {
+    const requestedChannels =
+      Array.isArray(params.rule.channels) && params.rule.channels.length > 0
+        ? params.rule.channels
+        : ['in_app', 'telegram', 'fcm'];
+
+    const isEnvFallbackUser = params.userId === ENV_DEFAULT_USER_ID;
+    const deliveredChannels: string[] = [];
+    if (!isEnvFallbackUser && requestedChannels.includes('in_app')) {
+      deliveredChannels.push('in_app');
+    }
+
+    const pushConfig = isEnvFallbackUser
+      ? {
+          fcmToken: '',
+          telegramChatId: this.telegram.getDefaultChatId(),
+          telegramAutoTopics: this.telegram.isEnvAutoTopicsEnabled(),
+        }
+      : this.db.getUserPushConfig(params.userId);
+
+    if (requestedChannels.includes('telegram')) {
+      const ok = await this.telegram.sendAlert({
+        chatId: pushConfig.telegramChatId,
+        autoTopics: pushConfig.telegramAutoTopics,
+        rule: {
+          symbol: params.symbol,
+          timeframe: params.bybitInterval,
+          conditionType: params.direction === 'bullish' ? 'smc_bos_bull' : 'smc_bos_bear',
+          thresholdValue: params.triggerPrice,
+        },
+        triggerPrice: params.triggerPrice,
+        message: params.message,
+        isTest: params.isTest,
+      });
+      if (ok) deliveredChannels.push('telegram');
+    }
+
+    if (!isEnvFallbackUser && requestedChannels.includes('fcm')) {
+      const ok = await this.sendFcmAlert(pushConfig.fcmToken, params.symbol, params.message);
+      if (ok) deliveredChannels.push('fcm');
+    }
+
+    if (isEnvFallbackUser) {
+      return {
+        id: `env-${Date.now()}`,
+        alertId: params.rule.id,
+        symbol: params.symbol,
+        triggerPrice: params.triggerPrice,
+        message: params.message,
+        deliveredChannels: deliveredChannels.length > 0 ? deliveredChannels : ['telegram'],
+        triggeredAt: new Date().toISOString(),
+      };
+    }
+
+    const log = this.db.recordSmcEventTrigger({
+      ruleId: params.rule.id,
+      userId: params.userId,
+      symbol: params.symbol,
+      triggerPrice: params.triggerPrice,
+      message: params.message,
+      deliveredChannels: deliveredChannels.length > 0 ? deliveredChannels : ['in_app'],
+    });
+
+    this.wsHub.sendToUser(params.userId, {
+      type: 'alert_triggered',
+      log,
+    });
+
+    return log;
   }
 
   private async dispatchAlert(

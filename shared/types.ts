@@ -208,6 +208,43 @@ export interface NotificationSettings {
   telegramTopics?: Record<string, TelegramTopicRecord>;
 }
 
+export type SmcSentinelTimeframe =
+  | '15m'
+  | '30m'
+  | '1H'
+  | '2H'
+  | '4H'
+  | '6H'
+  | '12H'
+  | '1D'
+  | '1W'
+  | 'M';
+
+export type SmcCombineMode = 'all' | 'any';
+export type SmcTrendFilter = 'any' | 'strong_65' | 'htf_aligned';
+export type SmcDirection = 'bullish' | 'bearish';
+
+export interface SmcSentinelAlertRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  timeframes: SmcSentinelTimeframe[];
+  events: string[];
+  combine: SmcCombineMode;
+  directions: SmcDirection[];
+  trendFilter: SmcTrendFilter;
+  /** Empty array = all pairs on the Separate Alerts Watchlist */
+  symbols: string[];
+  channels?: AlertChannel[];
+  updatedAt: number;
+}
+
+export interface SmcEventConfigPayload {
+  rules: SmcSentinelAlertRule[];
+  watchlist: string[];
+  updatedAt?: string;
+}
+
 export interface ReplayPosition {
   id: string;
   symbol: string;

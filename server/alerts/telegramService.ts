@@ -193,7 +193,14 @@ export function parseTelegramTopicsEnv(raw: string | undefined | null): Record<s
       const threadId = Number(v);
       if (!Number.isInteger(threadId) || threadId <= 0) continue;
       const cleanKey = k.trim().replace(/[|\s]+/g, '_');
-      if (cleanKey.toLowerCase() === 'price') {
+      const lowerKey = cleanKey.toLowerCase();
+      if (
+        lowerKey === 'price' ||
+        lowerKey === 'price_alerts' ||
+        lowerKey === 'pricealerts' ||
+        lowerKey === 'price_alert' ||
+        lowerKey === 'pricealert'
+      ) {
         out.price = threadId;
         continue;
       }
@@ -350,7 +357,7 @@ export function formatTelegramAlertHtml(params: {
 
 export class TelegramService {
   private readonly db: AppDatabase;
-  private readonly disabledAutoChats = new Set<string>();
+  private readonly disabledAutoChats = new Map<string, number>();
   private readonly ensureLocks = new Map<string, Promise<Record<string, TelegramTopicRecord>>>();
 
   constructor(db: AppDatabase) {
@@ -554,8 +561,12 @@ export class TelegramService {
     if (options?.forceRetry) {
       this.disabledAutoChats.delete(trimmed);
     }
-    if (this.disabledAutoChats.has(trimmed)) {
+    const disabledUntil = this.disabledAutoChats.get(trimmed);
+    if (disabledUntil !== undefined && Date.now() < disabledUntil) {
       return { topics: existing, created: [] };
+    }
+    if (disabledUntil !== undefined) {
+      this.disabledAutoChats.delete(trimmed);
     }
 
     // Serialize topic creation per chatId so concurrent alert saves never duplicate topics
@@ -591,8 +602,8 @@ export class TelegramService {
         if (res.threadId === null) {
           lastErr = res.error;
           lastHint = res.error ? topicErrorHint(res.error) : undefined;
-          // Stop trying for this chat until next restart or explicit Setup Topics click
-          this.disabledAutoChats.add(trimmed);
+          // Short cooldown (30s) so transient errors recover without permanently blocking topic routing
+          this.disabledAutoChats.set(trimmed, Date.now() + 30_000);
           console.warn(
             `[Telegram] Could not create topic '${spec.name}' in ${trimmed}: ${res.error}${
               lastHint ? ` -> ${lastHint}` : ''
@@ -703,8 +714,8 @@ export class TelegramService {
   public async sendMessage(
     chatId: string,
     htmlText: string,
-    options?: { topicId?: number | null; topicKey?: string }
-  ): Promise<{ ok: boolean; fellBackToMain?: boolean; error?: string }> {
+    options?: { topicId?: number | null; topicKey?: string; allowFallbackToMain?: boolean }
+  ): Promise<{ ok: boolean; fellBackToMain?: boolean; staleTopic?: boolean; error?: string }> {
     const base = buildTelegramApiBase(this.getBotToken());
     const trimmedChat = chatId.trim();
     if (!base || !trimmedChat) {
@@ -713,6 +724,7 @@ export class TelegramService {
 
     let topicId = options?.topicId ?? null;
     let fellBackToMain = false;
+    const allowFallbackToMain = options?.allowFallbackToMain !== false;
 
     const url = `${base}/sendMessage`;
     for (let attempt = 0; attempt < 4; attempt += 1) {
@@ -754,15 +766,17 @@ export class TelegramService {
 
       if (!res.ok || data.ok === false) {
         const desc = data.description || `HTTP ${res.status}`;
-        // Deleted or invalid forum topic -> drop stale topic ID and retry in main chat so alert is never lost
         if (topicId && desc.toLowerCase().includes('thread')) {
-          console.warn(
-            `[Telegram] Topic ${topicId} unusable in ${trimmedChat} (${desc}) — falling back to main chat`
-          );
           if (options?.topicKey) {
             this.db.deleteTelegramTopic(trimmedChat, options.topicKey);
             this.disabledAutoChats.delete(trimmedChat);
           }
+          if (!allowFallbackToMain) {
+            return { ok: false, staleTopic: true, error: desc };
+          }
+          console.warn(
+            `[Telegram] Topic ${topicId} unusable in ${trimmedChat} (${desc}) — falling back to main chat`
+          );
           topicId = null;
           fellBackToMain = true;
           continue;
@@ -788,14 +802,18 @@ export class TelegramService {
     if (!this.isServerConfigured() || !trimmedChat) return false;
 
     const spec = resolveAlertTopicSpec(params.rule.conditionType, params.rule.timeframe, params.message);
+    const canUseTopics = params.autoTopics && isSupergroupChatId(trimmedChat);
     let topics = this.getMergedTopics(trimmedChat);
 
-    if (!topics[spec.key] && params.autoTopics && isSupergroupChatId(trimmedChat)) {
-      const ensured = await this.ensureTopics(trimmedChat, [spec], { allowAuto: true });
+    if (!topics[spec.key] && canUseTopics) {
+      const ensured = await this.ensureTopics(trimmedChat, [spec], {
+        allowAuto: true,
+        forceRetry: true,
+      });
       topics = ensured.topics;
     }
 
-    const threadId = topics[spec.key]?.threadId ?? null;
+    let threadId = topics[spec.key]?.threadId ?? null;
     const html = formatTelegramAlertHtml({
       rule: params.rule,
       triggerPrice: params.triggerPrice,
@@ -804,13 +822,38 @@ export class TelegramService {
       isTest: params.isTest,
     });
 
+    // When a forum topic is expected, attempt to recreate a stale/deleted topic BEFORE falling back to General
+    if (threadId && canUseTopics) {
+      const firstTry = await this.sendMessage(trimmedChat, html, {
+        topicId: threadId,
+        topicKey: spec.key,
+        allowFallbackToMain: false,
+      });
+      if (firstTry.ok) return true;
+      if (firstTry.staleTopic) {
+        const recreated = await this.ensureTopics(trimmedChat, [spec], {
+          allowAuto: true,
+          forceRetry: true,
+        });
+        threadId = recreated.topics[spec.key]?.threadId ?? null;
+        if (threadId) {
+          const secondTry = await this.sendMessage(trimmedChat, html, {
+            topicId: threadId,
+            topicKey: spec.key,
+            allowFallbackToMain: true,
+          });
+          return secondTry.ok;
+        }
+      }
+    }
+
     const sent = await this.sendMessage(trimmedChat, html, {
       topicId: threadId,
       topicKey: spec.key,
+      allowFallbackToMain: true,
     });
 
-    // If a topic was deleted in Telegram and we fell back to main chat, re-create it for the next alert
-    if (sent.fellBackToMain && params.autoTopics && isSupergroupChatId(trimmedChat)) {
+    if (sent.fellBackToMain && canUseTopics) {
       void this.ensureTopics(trimmedChat, [spec], { allowAuto: true, forceRetry: true });
     }
 
@@ -823,32 +866,37 @@ export class TelegramService {
    * - Reads already-synced topics from DB / TELEGRAM_TOPICS without creating duplicates
    * - Sends "Sentinel Chart Bot Connected" message to Telegram
    */
-  public async notifyStartup(activeRules: Array<AlertRuleRecord & { userId: string }>): Promise<void> {
+  public async notifyStartup(
+    activeRules: Array<AlertRuleRecord & { userId: string }>,
+    extraActiveCountByChat?: { defaultChat?: number; byUser?: Map<string, number> }
+  ): Promise<void> {
     if (!this.isServerConfigured()) {
       console.log('[Telegram] TELEGRAM_BOT_TOKEN not set — skipping startup Telegram notification');
       return;
     }
 
-    const chatTargets = new Map<string, { autoTopics: boolean; rules: AlertRuleRecord[] }>();
+    const chatTargets = new Map<string, { autoTopics: boolean; count: number }>();
     const defaultChat = this.getDefaultChatId();
     if (defaultChat && isValidTelegramChatId(defaultChat)) {
       chatTargets.set(defaultChat, {
         autoTopics: this.isEnvAutoTopicsEnabled(),
-        rules: activeRules,
+        count: activeRules.length + (extraActiveCountByChat?.defaultChat ?? 0),
       });
     }
 
     const userChats = this.db.listConfiguredTelegramChats();
     for (const item of userChats) {
       if (!item.telegramChatId || !isValidTelegramChatId(item.telegramChatId)) continue;
-      const userRules = activeRules.filter((r) => r.userId === item.userId);
+      const userRulesCount =
+        activeRules.filter((r) => r.userId === item.userId).length +
+        (extraActiveCountByChat?.byUser?.get(item.userId) ?? 0);
       const existing = chatTargets.get(item.telegramChatId);
       if (existing) {
         existing.autoTopics = existing.autoTopics || item.autoTopics;
       } else {
         chatTargets.set(item.telegramChatId, {
           autoTopics: item.autoTopics && this.isEnvAutoTopicsEnabled(),
-          rules: userRules,
+          count: userRulesCount,
         });
       }
     }
@@ -888,7 +936,7 @@ export class TelegramService {
         '✅ <u><b>Sentinel Chart Bot Connected</b></u>',
         '',
         `Feed: Bybit V5 Linear Perpetuals`,
-        `Active alerts: <b>${target.rules.length}</b>${topicCount > 0 ? ` · <b>${topicCount}</b> topic(s) ready` : ''}`,
+        `Active alerts: <b>${target.count}</b>${topicCount > 0 ? ` · <b>${topicCount}</b> topic(s) ready` : ''}`,
         '',
         `🕒 ${escapeTelegramHtml(formatDisplayTime())}`,
       ].join('\n');

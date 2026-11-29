@@ -74,6 +74,7 @@ async function startServer(): Promise<void> {
   app.get('/api/health', (_req, res) => {
     const wsStatus = wsHub.getStatus();
     const gistStatus = gistSync.getStatus();
+    const alertDiag = alertWorker.getDiagnostics();
     res.json({
       ok: true,
       service: 'sentinel-chart-bybit-backend',
@@ -84,6 +85,7 @@ async function startServer(): Promise<void> {
       bybitStreamConnected: wsStatus.upstreamConnected,
       subscribedTopics: wsStatus.subscribedTopics.length,
       activeAlertRules: alertWorker.getActiveCount(),
+      ...alertDiag,
       gistSyncConfigured: gistStatus.configured,
       gistHydrated: gistStatus.hydrated,
       gistCanPush: gistStatus.canPush,

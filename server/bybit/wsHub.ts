@@ -34,6 +34,8 @@ export class BybitWsHub {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectAttempt = 0;
   private disposed = false;
+  private upstreamOpTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly upstreamOpQueue: Array<{ op: 'subscribe' | 'unsubscribe'; args: string[] }> = [];
 
   // Map<topic, Set<downstreamClient>>
   private readonly topicSubscribers = new Map<string, Set<WebSocket>>();
@@ -354,10 +356,42 @@ export class BybitWsHub {
   }
 
   private sendUpstreamOp(op: 'subscribe' | 'unsubscribe', topics: string[]): void {
-    if (!this.upstream || this.upstream.readyState !== WebSocket.OPEN) return;
+    if (!this.upstream || this.upstream.readyState !== WebSocket.OPEN || topics.length === 0) return;
+
+    const chunks: string[][] = [];
     for (let i = 0; i < topics.length; i += BYBIT_SUBSCRIBE_CHUNK_SIZE) {
-      const chunk = topics.slice(i, i + BYBIT_SUBSCRIBE_CHUNK_SIZE);
-      this.upstream.send(JSON.stringify({ op, args: chunk }));
+      chunks.push(topics.slice(i, i + BYBIT_SUBSCRIBE_CHUNK_SIZE));
+    }
+
+    // Send small bursts synchronously; pace large initial/SMC topic sets (e.g. 400+ klines)
+    // so Bybit V5 public WS never drops frames due to per-second rate limits.
+    if (chunks.length <= 4 && this.upstreamOpQueue.length === 0) {
+      for (const chunk of chunks) {
+        this.upstream.send(JSON.stringify({ op, args: chunk }));
+      }
+      return;
+    }
+
+    for (const chunk of chunks) {
+      this.upstreamOpQueue.push({ op, args: chunk });
+    }
+    this.flushUpstreamOpQueue();
+  }
+
+  private flushUpstreamOpQueue(): void {
+    if (this.upstreamOpTimer || this.disposed) return;
+    if (!this.upstream || this.upstream.readyState !== WebSocket.OPEN) {
+      this.upstreamOpQueue.length = 0;
+      return;
+    }
+    const next = this.upstreamOpQueue.shift();
+    if (!next) return;
+    this.upstream.send(JSON.stringify({ op: next.op, args: next.args }));
+    if (this.upstreamOpQueue.length > 0) {
+      this.upstreamOpTimer = setTimeout(() => {
+        this.upstreamOpTimer = null;
+        this.flushUpstreamOpQueue();
+      }, 35);
     }
   }
 
@@ -370,6 +404,11 @@ export class BybitWsHub {
     }
 
     if (msg.op === 'pong' || msg.op === 'ping' || msg.ret_msg === 'pong') {
+      return;
+    }
+
+    if ((msg.op === 'subscribe' || msg.op === 'unsubscribe') && msg.success === false) {
+      console.warn('[BybitWsHub] Upstream op rejected:', msg.op, msg.ret_msg ?? rawText.slice(0, 200));
       return;
     }
 
@@ -487,6 +526,8 @@ export class BybitWsHub {
     this.disposed = true;
     this.stopHeartbeat();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.upstreamOpTimer) clearTimeout(this.upstreamOpTimer);
+    this.upstreamOpQueue.length = 0;
     this.upstream?.close();
     this.wss?.close();
   }
