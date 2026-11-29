@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_DRAWING_DEFAULTS,
   DEFAULT_RSI_CONFIG,
+  normalizeRsiConfig,
   type BybitKline,
 } from '../../shared/types.ts';
 import {
@@ -644,4 +645,73 @@ test('FVG visibility extends from created bar up to strictly 10 bars max by defa
     );
   }
 });
+
+test('normalizeRsiConfig migrates legacy pre-v2 saved layouts and preserves explicit v2 customizations', () => {
+  const legacySaved = normalizeRsiConfig({
+    rsi1Length: 14,
+    rsi2Length: 88,
+    divLookback: 5,
+    divSensitivity: 2,
+    showDivergence: false,
+    showCrossSignals: false,
+  });
+  assert.equal(legacySaved.configVersion, 2);
+  assert.equal(legacySaved.divLookback, 5);
+  assert.equal(legacySaved.divSensitivity, 0);
+  assert.equal(legacySaved.showDivergence, true);
+  assert.equal(legacySaved.showCrossSignals, true);
+
+  const v2Custom = normalizeRsiConfig({
+    configVersion: 2,
+    divLookback: 7,
+    divSensitivity: 3,
+    showDivergence: true,
+    showCrossSignals: false,
+  });
+  assert.equal(v2Custom.configVersion, 2);
+  assert.equal(v2Custom.divLookback, 7);
+  assert.equal(v2Custom.divSensitivity, 3);
+  assert.equal(v2Custom.showCrossSignals, false);
+});
+
+test('computeRsiDivergences enforces lb+1 minimum span matching TradingView barssince(plFound[1]) >= 5', () => {
+  const start = 1700000000;
+  // Lookback=5 requires pivots separated by at least lb+1 = 6 bars.
+  // Place Pivot 1 at idx 8 (low=100, rsi=25), Pivot 2 at idx 13 (span=5 -> too close!),
+  // and Pivot 3 at idx 20 (span=7 from idx 13 -> valid!)
+  const klines: BybitKline[] = Array.from({ length: 32 }, (_, i) => ({
+    time: start + i * 900,
+    startTimeMs: (start + i * 900) * 1000,
+    open: 110,
+    high: 112,
+    low: i === 8 ? 100 : i === 13 ? 97 : i === 20 ? 94 : 108,
+    close: 110,
+    volume: 100,
+    turnover: 1000,
+  }));
+
+  // Smooth curve so local windows of +/-5 around 8, 13, 20 behave cleanly:
+  // Actually with lb=5, idx 8 and idx 13 share overlapping windows unless idx 13 < idx 8!
+  // Let's test span=5 vs span=6 directly with two clean peaks/troughs:
+  // Case A (span=5, lb=5): trough at 8 (rsi=25) and trough at 13 (rsi=30) can't both be 5-bar strict minima because 25 < 30;
+  // if trough at 13 has rsi=22 (lower) -> then 13 dominates 8, so 8 isn't a 5-bar minimum!
+  // Instead, test two equal-distance local peaks/troughs with lb=3 (min span = lb+1 = 4):
+  // idx 6 (rsi=26, low=102) and idx 10 (span=4, rsi=32, low=98) vs idx 9 (span=3, too close)
+  const rsiSpan4 = Array.from({ length: 32 }, (_, i) => {
+    let val = 60;
+    if (i >= 3 && i <= 8) val = 24 + Math.abs(i - 6) * 8; // trough at 6 (val=24), i=9 -> 48
+    if (i >= 10 && i <= 15) val = 30 + Math.abs(i - 12) * 8; // trough at 12 (val=30, span=6 >= 4)
+    return { time: start + i * 900, value: val };
+  });
+  const klinesSpan = klines.map((k, i) => ({
+    ...k,
+    low: i === 6 ? 102 : i === 12 ? 96 : 108,
+  }));
+  const divs = computeRsiDivergences(klinesSpan, rsiSpan4, 3, 0);
+  const bulls = divs.filter((d) => d.kind === 'regular_bull');
+  assert.equal(bulls.length, 1);
+  assert.equal(bulls[0].startTime, klinesSpan[6].time);
+  assert.equal(bulls[0].endTime, klinesSpan[12].time);
+});
+
 

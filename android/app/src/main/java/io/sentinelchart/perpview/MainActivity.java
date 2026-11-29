@@ -1,6 +1,7 @@
 package io.sentinelchart.perpview;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.JSObject;
@@ -18,6 +19,9 @@ public class MainActivity extends BridgeActivity {
 
     @CapacitorPlugin(name = "SentinelDevice")
     public static class SentinelDevicePlugin extends Plugin {
+        private static final String AUTH_PREFS = "sentinel_auth_store";
+        private static final String AUTH_TOKEN_KEY = "jwt_token";
+
         @PluginMethod
         public void isFcmConfigured(PluginCall call) {
             boolean configured = false;
@@ -42,6 +46,67 @@ public class MainActivity extends BridgeActivity {
             }
             JSObject result = new JSObject();
             result.put("configured", configured);
+            call.resolve(result);
+        }
+
+        @PluginMethod
+        public void saveAuthToken(PluginCall call) {
+            boolean saved = false;
+            try {
+                Context ctx = getContext();
+                String token = call.getString("token");
+                if (ctx != null) {
+                    SharedPreferences prefs = ctx.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE);
+                    SharedPreferences.Editor editor = prefs.edit();
+                    if (token == null || token.trim().isEmpty()) {
+                        editor.remove(AUTH_TOKEN_KEY);
+                    } else {
+                        editor.putString(AUTH_TOKEN_KEY, token.trim());
+                    }
+                    saved = editor.commit();
+                }
+            } catch (Throwable ignored) {
+                saved = false;
+            }
+            JSObject result = new JSObject();
+            result.put("saved", saved);
+            call.resolve(result);
+        }
+
+        @PluginMethod
+        public void getAuthToken(PluginCall call) {
+            String token = null;
+            try {
+                Context ctx = getContext();
+                if (ctx != null) {
+                    SharedPreferences prefs = ctx.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE);
+                    String raw = prefs.getString(AUTH_TOKEN_KEY, null);
+                    if (raw != null && !raw.trim().isEmpty()) {
+                        token = raw.trim();
+                    }
+                }
+            } catch (Throwable ignored) {
+                token = null;
+            }
+            JSObject result = new JSObject();
+            result.put("token", token);
+            call.resolve(result);
+        }
+
+        @PluginMethod
+        public void clearAuthToken(PluginCall call) {
+            boolean cleared = false;
+            try {
+                Context ctx = getContext();
+                if (ctx != null) {
+                    SharedPreferences prefs = ctx.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE);
+                    cleared = prefs.edit().remove(AUTH_TOKEN_KEY).commit();
+                }
+            } catch (Throwable ignored) {
+                cleared = false;
+            }
+            JSObject result = new JSObject();
+            result.put("cleared", cleared);
             call.resolve(result);
         }
     }

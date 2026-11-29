@@ -95,6 +95,7 @@ import {
 import {
   DEFAULT_CHART_SETTINGS,
   DEFAULT_RSI_CONFIG,
+  normalizeRsiConfig,
   type AlertConditionType,
   type AlertRuleRecord,
   type BybitInterval,
@@ -703,10 +704,7 @@ export function TradingChartPane({
   );
 
   const rsiCfg: RsiConfig = useMemo(
-    () => ({
-      ...DEFAULT_RSI_CONFIG,
-      ...(indicators.rsiConfig ?? {}),
-    }),
+    () => normalizeRsiConfig(indicators.rsiConfig),
     [indicators.rsiConfig]
   );
 
@@ -716,9 +714,9 @@ export function TradingChartPane({
       onChangeIndicators({
         ...indicators,
         rsiConfig: {
-          ...DEFAULT_RSI_CONFIG,
-          ...(indicators.rsiConfig ?? {}),
+          ...normalizeRsiConfig(indicators.rsiConfig),
           ...patch,
+          configVersion: 2,
         },
       });
     },
@@ -2501,7 +2499,7 @@ export function TradingChartPane({
     const maxRetries = 4;
 
     const loadInitialKlines = (attempt: number) => {
-      fetchKlines({ symbol, interval, limit: 250 })
+      fetchKlines({ symbol, interval, limit: 500 })
         .then((res) => {
           if (cancelled) return;
           setError(null);

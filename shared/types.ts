@@ -562,6 +562,8 @@ export interface RsiConfig {
   divSensitivity: number;
   /** Show up/down triangle arrows when RSI 1 crosses 60 from 40 or 40 from 60 */
   showCrossSignals: boolean;
+  /** Internal defaults schema version for migrating legacy saved divSensitivity=2 */
+  configVersion?: number;
 }
 
 export const DEFAULT_RSI_CONFIG: RsiConfig = {
@@ -580,7 +582,24 @@ export const DEFAULT_RSI_CONFIG: RsiConfig = {
   divLookback: 5,
   divSensitivity: 0,
   showCrossSignals: true,
+  configVersion: 2,
 };
+
+export function normalizeRsiConfig(raw?: Partial<RsiConfig> | null): RsiConfig {
+  if (!raw) return { ...DEFAULT_RSI_CONFIG };
+  const merged: RsiConfig = {
+    ...DEFAULT_RSI_CONFIG,
+    ...raw,
+  };
+  if ((raw.configVersion ?? 1) < 2) {
+    merged.divLookback = DEFAULT_RSI_CONFIG.divLookback;
+    merged.divSensitivity = DEFAULT_RSI_CONFIG.divSensitivity;
+    merged.showDivergence = true;
+    merged.showCrossSignals = true;
+  }
+  merged.configVersion = 2;
+  return merged;
+}
 
 export interface IndicatorSettings {
   ema20: boolean;

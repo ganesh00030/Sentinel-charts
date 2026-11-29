@@ -260,8 +260,8 @@ export function computeRsiDivergences(
     }
   }
 
-  const rangeLower = Math.max(2, lb);
-  const rangeUpper = Math.max(60, lb * 12);
+  const rangeLower = Math.max(3, lb + 1);
+  const rangeUpper = Math.max(61, lb * 12 + 1);
   const divergences: RsiDivergence[] = [];
 
   // Compare ONLY consecutive RSI pivot highs (TradingView `ta.valuewhen(phFound, ..., 1)`)
@@ -308,7 +308,7 @@ export function computeRsiDivergences(
     }
   }
 
-  return divergences.sort((a, b) => a.endTime - b.endTime).slice(-16);
+  return divergences.sort((a, b) => a.endTime - b.endTime).slice(-32);
 }
 
 /**

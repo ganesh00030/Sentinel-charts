@@ -5,6 +5,9 @@ import { PushNotifications } from '@capacitor/push-notifications';
 
 interface SentinelDevicePlugin {
   isFcmConfigured(): Promise<{ configured: boolean }>;
+  saveAuthToken(options: { token: string }): Promise<{ saved: boolean }>;
+  getAuthToken(): Promise<{ token: string | null }>;
+  clearAuthToken(): Promise<{ cleared: boolean }>;
 }
 
 const SentinelDevice = registerPlugin<SentinelDevicePlugin>('SentinelDevice');
@@ -86,6 +89,34 @@ export async function isAndroidFcmConfigured(): Promise<boolean> {
     return Boolean(res?.configured);
   } catch {
     return false;
+  }
+}
+
+export async function saveNativeAuthToken(token: string): Promise<void> {
+  if (!isNativeAndroid() || !token) return;
+  try {
+    await SentinelDevice.saveAuthToken({ token });
+  } catch {
+    // Non-fatal if plugin unavailable
+  }
+}
+
+export async function getNativeAuthToken(): Promise<string | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    const res = await SentinelDevice.getAuthToken();
+    return typeof res?.token === 'string' && res.token.trim() ? res.token.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function clearNativeAuthToken(): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await SentinelDevice.clearAuthToken();
+  } catch {
+    // Non-fatal if plugin unavailable
   }
 }
 

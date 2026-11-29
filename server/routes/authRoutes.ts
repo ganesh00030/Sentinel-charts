@@ -1,10 +1,11 @@
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import type { AppDatabase } from '../db/database.ts';
 import type { GistSyncService } from '../db/gistSync.ts';
 import {
   createAuthMiddleware,
   hashPassword,
   signAccessToken,
+  verifyAccessToken,
   verifyPassword,
   type AuthenticatedRequest,
 } from '../auth/authService.ts';
@@ -12,6 +13,77 @@ import {
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const AUTH_WINDOW_MS = 15 * 60 * 1000;
 const AUTH_MAX_ATTEMPTS = 30;
+const SESSION_COOKIE_NAME = 'sentinel_session';
+const SESSION_COOKIE_MAX_AGE_SEC = 30 * 24 * 60 * 60;
+
+const ALLOWED_COOKIE_ORIGINS = new Set(
+  (process.env.CORS_ORIGINS ?? 'https://localhost,capacitor://localhost')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean)
+);
+
+function isSecureRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = req.headers['x-forwarded-proto'];
+  if (typeof proto === 'string') {
+    return proto.split(',')[0].trim().toLowerCase() === 'https';
+  }
+  return false;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const encoded = encodeURIComponent(token);
+  const attrs = isSecureRequest(req)
+    ? `HttpOnly; Secure; SameSite=None; Partitioned; Path=/api/auth; Max-Age=${SESSION_COOKIE_MAX_AGE_SEC}`
+    : `HttpOnly; SameSite=Lax; Path=/api/auth; Max-Age=${SESSION_COOKIE_MAX_AGE_SEC}`;
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE_NAME}=${encoded}; ${attrs}`);
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const attrs = isSecureRequest(req)
+    ? 'HttpOnly; Secure; SameSite=None; Partitioned; Path=/api/auth; Max-Age=0'
+    : 'HttpOnly; SameSite=Lax; Path=/api/auth; Max-Age=0';
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE_NAME}=; ${attrs}`);
+}
+
+function readCookieToken(req: Request): string | null {
+  const raw = req.headers.cookie;
+  if (!raw) return null;
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    if (key === SESSION_COOKIE_NAME) {
+      const val = part.slice(eq + 1).trim();
+      if (!val) return null;
+      try {
+        return decodeURIComponent(val);
+      } catch {
+        return val;
+      }
+    }
+  }
+  return null;
+}
+
+function isTrustedCookiePostOrigin(req: Request): boolean {
+  const customHeader = req.headers['x-requested-with'];
+  if (typeof customHeader === 'string' && customHeader.trim() === 'SentinelChart') {
+    return true;
+  }
+  const origin = req.headers.origin;
+  const host = req.headers['x-forwarded-host'] ?? req.headers.host;
+  if (typeof origin === 'string') {
+    if (typeof host === 'string' && (origin === `https://${host}` || origin === `http://${host}`)) {
+      return true;
+    }
+    if (ALLOWED_COOKIE_ORIGINS.has(origin)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function createAuthRouter(db: AppDatabase, gistSync?: GistSyncService): Router {
   const router = Router();
@@ -79,6 +151,7 @@ export function createAuthRouter(db: AppDatabase, gistSync?: GistSyncService): R
     }
 
     const token = signAccessToken(user);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user });
   });
 
@@ -121,7 +194,57 @@ export function createAuthRouter(db: AppDatabase, gistSync?: GistSyncService): R
       createdAt: userRow.created_at,
     };
     const token = signAccessToken(user);
+    setSessionCookie(req, res, token);
     res.json({ token, user });
+  });
+
+  router.get('/session', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    const bearer =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : '';
+    const cookieToken = readCookieToken(req);
+    const candidateToken = bearer || cookieToken;
+
+    if (!candidateToken) {
+      res.json({ authenticated: false, token: null, user: null });
+      return;
+    }
+
+    const claims = verifyAccessToken(candidateToken);
+    if (!claims) {
+      if (cookieToken) clearSessionCookie(req, res);
+      res.json({ authenticated: false, token: null, user: null });
+      return;
+    }
+
+    let user = db.findUserById(claims.sub);
+    if (!user && gistSync?.isConfigured()) {
+      const synced = await gistSync.hydrateIfStale(0);
+      if (synced.ok) {
+        user = db.findUserById(claims.sub);
+      }
+    }
+
+    if (!user) {
+      if (cookieToken) clearSessionCookie(req, res);
+      res.json({ authenticated: false, token: null, user: null });
+      return;
+    }
+
+    const refreshedToken = signAccessToken(user);
+    setSessionCookie(req, res, refreshedToken);
+    res.json({ authenticated: true, token: refreshedToken, user });
+  });
+
+  router.post('/logout', (req, res) => {
+    if (!isTrustedCookiePostOrigin(req)) {
+      res.status(403).json({ error: 'Invalid logout request origin.' });
+      return;
+    }
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
   router.get('/me', requireAuth, (req: AuthenticatedRequest, res) => {

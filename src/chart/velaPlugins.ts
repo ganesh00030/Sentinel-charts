@@ -555,11 +555,11 @@ function createDualRsiLayerInstance(): RendererLayerInstance {
           ctx.stroke();
         }
 
-        // 2. RSI 1 60/40 1st-Cross Triangle Arrows (TradingView blue ▲ at 60 & red ▼ at 40)
-        const minY = args.bounds.top + 8;
-        const maxY = args.bounds.top + height - 8;
-        const halfW = 5.5;
-        const halfH = 5;
+        // 2. RSI 1 60/40 1st-Cross Triangle Arrows (TradingView solid blue ▲ at 60 & red ▼ at 40)
+        const minY = args.bounds.top + 7;
+        const maxY = args.bounds.top + height - 7;
+        const halfW = 6;
+        const halfH = 5.2;
         for (let i = 0; i < rsiData.rsi1CrossSignals.length; i++) {
           const sig = rsiData.rsi1CrossSignals[i];
           const x = args.coords.timeToX(sig.time * 1000);
@@ -587,9 +587,6 @@ function createDualRsiLayerInstance(): RendererLayerInstance {
           ctx.closePath();
           ctx.fillStyle = sig.direction === 'up' ? '#2962ff' : '#f23645';
           ctx.fill();
-          ctx.strokeStyle = 'rgba(7, 9, 14, 0.9)';
-          ctx.lineWidth = 1;
-          ctx.stroke();
         }
         ctx.restore();
       }

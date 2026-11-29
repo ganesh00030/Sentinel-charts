@@ -15,6 +15,7 @@ import {
   DEFAULT_SMC_CONFIG,
   DEFAULT_WATCHLIST_COLLECTIONS,
   DEFAULT_WATCHLIST_SYMBOLS,
+  normalizeRsiConfig,
   type AlertConditionType,
   type AlertLogRecord,
   type AlertRuleRecord,
@@ -60,6 +61,8 @@ import {
   fetchOrderbook,
   fetchTickers,
   fetchUserWorkspace,
+  logoutUser,
+  restoreAuthSession,
   saveNotificationSettings,
   saveUserLayout,
   saveUserNote,
@@ -81,6 +84,7 @@ import {
   initNativeAndroidShell,
   isNativeAndroid,
   registerAndroidFcmPush,
+  saveNativeAuthToken,
   triggerHaptic,
 } from './lib/nativeBridge';
 import { PerpWsClient } from './lib/wsClient';
@@ -325,7 +329,7 @@ export default function App() {
           return {
             ...INITIAL_INDICATORS,
             ...def.indicators,
-            rsiConfig: { ...DEFAULT_RSI_CONFIG, ...(def.indicators.rsiConfig ?? {}) },
+            rsiConfig: normalizeRsiConfig(def.indicators.rsiConfig),
             smc: { ...INITIAL_INDICATORS.smc, ...(def.indicators.smc ?? {}) },
           };
         }
@@ -703,7 +707,7 @@ export default function App() {
         setIndicators({
           ...INITIAL_INDICATORS,
           ...parsed.indicators,
-          rsiConfig: { ...DEFAULT_RSI_CONFIG, ...(parsed.indicators.rsiConfig ?? {}) },
+          rsiConfig: normalizeRsiConfig(parsed.indicators.rsiConfig),
           smc: { ...INITIAL_INDICATORS.smc, ...(parsed.indicators.smc ?? {}) },
         });
       }
@@ -724,6 +728,35 @@ export default function App() {
     } catch {
       // Ignore malformed local auto-save
     }
+  }, []);
+
+  // 0d. Restore signed-in session across Android APK restarts & web page reloads
+  useEffect(() => {
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const retryDelays = [2500, 6000];
+
+    const attemptRestore = async (attempt: number) => {
+      try {
+        const restored = await restoreAuthSession();
+        if (cancelled) return;
+        if (restored) {
+          await handleAuthenticatedRef.current(restored, { isRestore: true });
+        }
+      } catch {
+        // Keep stored native token untouched on offline/Render cold-start errors and retry
+        if (cancelled || attempt >= retryDelays.length) return;
+        retryTimer = setTimeout(() => {
+          if (!cancelled) void attemptRestore(attempt + 1);
+        }, retryDelays[attempt]);
+      }
+    };
+
+    void attemptRestore(0);
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
+    };
   }, []);
 
   // 1. Fetch Bybit V5 Linear Perpetual catalog (hydrates & persists public offline cache)
@@ -1680,6 +1713,7 @@ export default function App() {
     setIndicators({
       ...INITIAL_INDICATORS,
       ...preset.indicators,
+      rsiConfig: normalizeRsiConfig(preset.indicators.rsiConfig),
       smc: { ...INITIAL_INDICATORS.smc, ...(preset.indicators.smc ?? {}) },
     });
     if (preset.candleStyle) {
@@ -1961,6 +1995,7 @@ export default function App() {
         setIndicators({
           ...INITIAL_INDICATORS,
           ...payload.indicators,
+          rsiConfig: normalizeRsiConfig(payload.indicators.rsiConfig),
           smc: { ...INITIAL_INDICATORS.smc, ...(payload.indicators.smc ?? {}) },
         });
       }
@@ -2038,9 +2073,10 @@ export default function App() {
   );
 
   // Auth & Full Cloud Workspace Hydration (+ WS session binding for live alert push)
-  const handleAuthenticated = async (auth: AuthResponse) => {
+  const handleAuthenticated = async (auth: AuthResponse, options?: { isRestore?: boolean }) => {
     setAccessToken(auth.token);
     setUser(auth.user);
+    void saveNativeAuthToken(auth.token);
     try {
       wsRef.current?.authenticate(auth.token);
     } catch {
@@ -2097,6 +2133,7 @@ export default function App() {
             setIndicators({
               ...INITIAL_INDICATORS,
               ...parsed.indicators,
+              rsiConfig: normalizeRsiConfig(parsed.indicators.rsiConfig),
               smc: { ...INITIAL_INDICATORS.smc, ...(parsed.indicators.smc ?? {}) },
             });
           }
@@ -2170,14 +2207,21 @@ export default function App() {
       if (Array.isArray(ws?.notes)) setNotes(ws.notes);
       if (Array.isArray(ws?.alerts)) setAlerts(ws.alerts);
       if (Array.isArray(ws?.alertLogs)) setAlertLogs(ws.alertLogs);
-      setSyncNotice('Signed in · Cloud workspace & 24/7 alerts synced');
+      if (!options?.isRestore) {
+        setSyncNotice('Signed in · Cloud workspace & 24/7 alerts synced');
+      }
     } catch {
-      setSyncNotice('Signed in');
+      if (!options?.isRestore) {
+        setSyncNotice('Signed in');
+      }
     }
   };
 
+  const handleAuthenticatedRef = useRef(handleAuthenticated);
+  handleAuthenticatedRef.current = handleAuthenticated;
+
   const handleLogout = () => {
-    setAccessToken(null);
+    void logoutUser();
     wsRef.current?.authenticate(null);
     setUser(null);
     setSyncNotice('Signed out · Local session');

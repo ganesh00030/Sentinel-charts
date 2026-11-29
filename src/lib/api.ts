@@ -19,7 +19,13 @@ import type {
   WatchlistResponse,
 } from '../../shared/types';
 
-import { getApiBaseUrl, isNativeAndroid, resolveApiUrl } from './nativeBridge';
+import {
+  clearNativeAuthToken,
+  getApiBaseUrl,
+  getNativeAuthToken,
+  isNativeAndroid,
+  resolveApiUrl,
+} from './nativeBridge';
 
 // Stored strictly in memory (never localStorage/sessionStorage) for secure Bearer auth.
 let accessToken: string | null = null;
@@ -108,6 +114,8 @@ export async function registerUser(input: {
 }): Promise<AuthResponse> {
   return apiFetch('/api/auth/register', {
     method: 'POST',
+    credentials: 'include',
+    headers: { 'X-Requested-With': 'SentinelChart' },
     body: JSON.stringify(input),
   });
 }
@@ -115,12 +123,63 @@ export async function registerUser(input: {
 export async function loginUser(input: { email: string; password: string }): Promise<AuthResponse> {
   return apiFetch('/api/auth/login', {
     method: 'POST',
+    credentials: 'include',
+    headers: { 'X-Requested-With': 'SentinelChart' },
     body: JSON.stringify(input),
   });
 }
 
 export async function fetchCurrentUser(): Promise<{ user: UserProfile }> {
   return apiFetch('/api/auth/me');
+}
+
+export async function restoreAuthSession(): Promise<AuthResponse | null> {
+  if (isNativeAndroid() && !getApiBaseUrl()) {
+    return null;
+  }
+
+  const storedNativeToken = await getNativeAuthToken();
+  const headers = new Headers();
+  headers.set('X-Requested-With', 'SentinelChart');
+  const candidateToken = accessToken ?? storedNativeToken;
+  if (candidateToken) {
+    headers.set('Authorization', `Bearer ${candidateToken}`);
+  }
+
+  const response = await fetch(resolveApiUrl('/api/auth/session'), {
+    method: 'GET',
+    credentials: 'include',
+    headers,
+  });
+
+  if (!response.ok) {
+    // Throw on 5xx / transient cold-start so callers retry without wiping native saved credentials
+    throw new Error(`Session check failed (${response.status})`);
+  }
+
+  const data = (await response.json().catch(() => null)) as
+    | { authenticated?: boolean; token?: string | null; user?: UserProfile | null }
+    | null;
+
+  if (data?.authenticated && data.token && data.user) {
+    accessToken = data.token;
+    return { token: data.token, user: data.user };
+  }
+
+  accessToken = null;
+  await clearNativeAuthToken();
+  return null;
+}
+
+export async function logoutUser(): Promise<void> {
+  accessToken = null;
+  await clearNativeAuthToken();
+  if (isNativeAndroid() && !getApiBaseUrl()) return;
+  await fetch(resolveApiUrl('/api/auth/logout'), {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'X-Requested-With': 'SentinelChart' },
+  }).catch(() => {});
 }
 
 export async function fetchUserWatchlist(): Promise<WatchlistResponse> {

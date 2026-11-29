@@ -5,7 +5,7 @@ import type { UserProfile } from '../../shared/types.ts';
 import type { AppDatabase } from '../db/database.ts';
 
 const SCRYPT_KEY_LENGTH = 64;
-const JWT_EXPIRY = '7d';
+const JWT_EXPIRY = '30d';
 
 // Runtime-generated fallback ensures zero hardcoded signing keys if JWT_SECRET is not set.
 const FALLBACK_EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
