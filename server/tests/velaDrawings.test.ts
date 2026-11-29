@@ -1155,6 +1155,128 @@ test('installVelaAutoLockSupport auto-locks creates/clones and blocks deleting l
   handle.uninstall();
 });
 
+test('renderChartOverlay renders OB and FVG boxes without drawing text labels on them', async () => {
+  const { DEFAULT_SMC_CONFIG } = await import('../../shared/types.ts');
+  const { renderChartOverlay } = await import('../../src/chart/canvasRenderer.ts');
+
+  const drawnTexts: string[] = [];
+  let fillRectCount = 0;
+  const fakeCtx = {
+    save() {},
+    restore() {},
+    clearRect() {},
+    fillRect() {
+      fillRectCount += 1;
+    },
+    strokeRect() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() {},
+    setLineDash() {},
+    fillText(text: string) {
+      drawnTexts.push(text);
+    },
+    measureText(text: string) {
+      return { width: text.length * 6 };
+    },
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    font: '',
+  } as unknown as CanvasRenderingContext2D;
+
+  const mapper = {
+    width: 800,
+    height: 400,
+    priceScale: 2,
+    timeToX: (t: number) => t,
+    priceToY: (p: number) => 400 - p,
+  };
+
+  const smc = {
+    orderBlocks: [
+      {
+        id: 'ob-bull',
+        tier: 'internal' as const,
+        origin: 'bos' as const,
+        direction: 'bull' as const,
+        top: 160,
+        bottom: 120,
+        startTime: 100,
+        endTime: 300,
+        mitigatedTime: null,
+      },
+    ],
+    invalidatedOrderBlocks: [
+      {
+        id: 'ob-inv',
+        tier: 'internal' as const,
+        origin: 'choch' as const,
+        direction: 'bear' as const,
+        top: 260,
+        bottom: 220,
+        startTime: 100,
+        endTime: 300,
+        mitigatedTime: 250,
+      },
+    ],
+    fvgs: [
+      {
+        id: 'fvg-1',
+        direction: 'bull' as const,
+        top: 200,
+        bottom: 170,
+        startTime: 320,
+        endTime: 460,
+        mitigatedTime: null,
+      },
+    ],
+    structureBreaks: [],
+    cisdLevels: [],
+    oteZone: null,
+    threeDrives: [],
+    equalLevels: [],
+    periodLevels: [],
+    swingLabels: [],
+    strongWeakLevels: [],
+    liquiditySweeps: [],
+    events: [],
+    mtfBias: [],
+    firstBosSignal: null,
+  };
+
+  renderChartOverlay(
+    fakeCtx,
+    mapper,
+    smc as never,
+    {
+      ...DEFAULT_SMC_CONFIG,
+      enabled: true,
+      showOrderBlocks: true,
+      showObInvalidation: true,
+      showFvg: true,
+      showOteZone: false,
+      showPeriodLevels: false,
+      showInternalStructure: false,
+      showSwingStructure: false,
+      showCisd: false,
+      showThreeDrive: false,
+      showEqualHL: false,
+      showSwingLabels: false,
+      showStrongWeak: false,
+      showLiquiditySweeps: false,
+    },
+    [],
+    null,
+    null
+  );
+
+  assert.equal(fillRectCount, 3);
+  assert.deepEqual(drawnTexts, ['® Gani Trades']);
+});
+
+
 
 
 

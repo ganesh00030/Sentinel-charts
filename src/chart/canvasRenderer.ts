@@ -823,12 +823,11 @@ export function renderChartOverlay(
       ctx.restore();
     }
 
-    // Order Blocks — invalidated zones (faded dashed + strikethrough label) followed by active unmitigated zones
+    // Order Blocks — invalidated zones (faded dashed) followed by active unmitigated zones (no text labels)
     if (smcConfig.showOrderBlocks) {
       const obScale = smcBoxStyle.obScale;
       if (smcConfig.showObInvalidation !== false && smc.invalidatedOrderBlocks?.length > 0) {
         ctx.save();
-        ctx.font = `600 9px ${SENTINEL_HUD_FONT}`;
         for (const ob of smc.invalidatedOrderBlocks) {
           if (ob.tier === 'swing' && !smcConfig.showSwingOrderBlocks) continue;
           const x1 = timeToX(ob.startTime);
@@ -857,44 +856,11 @@ export function renderChartOverlay(
           ctx.strokeRect(left + 0.5, boxTop + 0.5, right - left - 1, boxHeight - 1);
           ctx.setLineDash([]);
           drawZoneMidLine(ctx, left, right, boxTop, boxHeight, (ob.top + ob.bottom) / 2, priceToY, 0.24 * obScale);
-
-          // Strikethrough 'Invalidated' label
-          if (right - left >= 10) {
-            const originSuffix = ob.origin === 'choch' ? ' · CH' : ob.origin === 'bos' ? ' · BS' : '';
-            const fullText = `${ob.direction === 'bull' ? 'Bull OB' : 'Bear OB'}${originSuffix} · Invalidated`;
-            const compactText = 'Invalidated';
-            const fullWidth = ctx.measureText(fullText).width;
-            const compactWidth = ctx.measureText(compactText).width;
-            const boxWidth = right - left;
-            const useFull = boxWidth >= fullWidth + 8;
-            const text = useFull ? fullText : compactText;
-            const textWidth = useFull ? fullWidth : compactWidth;
-            const textX = Math.min(width - textWidth - 4, left + 4);
-            const textY = Math.max(10, boxHeight >= 13 ? boxTop + 10 : boxTop - 3);
-
-            // Subtle dark pill backing if box is narrower than label text
-            if (boxWidth < textWidth + 8 || boxHeight < 13) {
-              ctx.fillStyle = 'rgba(7, 9, 14, 0.82)';
-              ctx.fillRect(textX - 2, textY - 8.5, textWidth + 4, 10.5);
-            }
-
-            ctx.fillStyle = hexToRgba(baseColor, 0.62);
-            ctx.fillText(text, textX, textY);
-
-            const strikeY = Math.round(textY - 3) + 0.5;
-            ctx.strokeStyle = hexToRgba(baseColor, 0.78);
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            ctx.moveTo(textX, strikeY);
-            ctx.lineTo(textX + textWidth, strikeY);
-            ctx.stroke();
-          }
         }
         ctx.restore();
       }
 
       ctx.save();
-      ctx.font = `600 9.5px ${SENTINEL_HUD_FONT}`;
       for (const ob of smc.orderBlocks) {
         if (ob.mitigatedTime !== null) continue;
         const x1 = timeToX(ob.startTime);
@@ -922,25 +888,14 @@ export function renderChartOverlay(
         ctx.fillRect(left, boxTop, right - left, boxHeight);
         ctx.strokeRect(left + 0.5, boxTop + 0.5, right - left - 1, boxHeight - 1);
         drawZoneMidLine(ctx, left, right, boxTop, boxHeight, (ob.top + ob.bottom) / 2, priceToY, 0.42 * obScale);
-
-        if (right - left >= 38) {
-          ctx.fillStyle = hexToRgba(baseColor, 0.92);
-          const originSuffix = ob.origin === 'choch' ? ' · CH' : ob.origin === 'bos' ? ' · BS' : '';
-          ctx.fillText(
-            `${ob.direction === 'bull' ? 'Bull OB' : 'Bear OB'}${originSuffix}`,
-            left + 4,
-            boxTop + 10
-          );
-        }
       }
       ctx.restore();
     }
 
-    // Fair Value Gaps (FVG from smc.py — blue inside, green bullish outline / red bearish outline, scaled by fvgBoxOpacity)
+    // Fair Value Gaps (FVG from smc.py — blue inside, green bullish outline / red bearish outline, scaled by fvgBoxOpacity, no text labels)
     if (smcConfig.showFvg !== false && smc.fvgs && smc.fvgs.length > 0) {
       const fvgScale = smcBoxStyle.fvgScale;
       ctx.save();
-      ctx.font = `600 9px ${SENTINEL_HUD_FONT}`;
       for (const fvg of smc.fvgs) {
         const x1 = timeToX(fvg.startTime);
         const x2 = timeToX(fvg.endTime);
@@ -980,10 +935,6 @@ export function renderChartOverlay(
           priceToY,
           (fvg.mitigatedTime ? 0.22 : 0.42) * fvgScale
         );
-        if (right - left >= 28 && boxHeight >= 11) {
-          ctx.fillStyle = hexToRgba(fvgOutlineColor, fvg.mitigatedTime ? 0.48 : 0.82);
-          ctx.fillText('FVG', left + 4, boxTop + 9);
-        }
       }
       ctx.restore();
     }
