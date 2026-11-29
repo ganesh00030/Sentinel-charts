@@ -51,6 +51,7 @@ import {
   normalizeVelaToolTemplatesMap,
   registerSentinelDrawingIcons,
   removeDrawingTemplate,
+  resolveActivePositionCrosshair,
   resolveLiveSelectedPositionAxisLevels,
   resolveVisibleTradePreview,
   saveVelaDrawingsDoc,
@@ -857,6 +858,9 @@ export function TradingChartPane({
     if (!isActive) return;
     const handle: VelaDrawingControllerHandle = {
       setTool: (type) => {
+        if (type !== null) {
+          setMobileCrosshair(null);
+        }
         chartRef.current?.drawings.setTool(type);
         emitDrawingUiState();
       },
@@ -1516,6 +1520,7 @@ export function TradingChartPane({
     // and pin the horizontal crosshair line & right-axis chip whenever the pointer hovers the (+) button or opens the (+) menu
     const uninstallCrosshairSmoothing = installVelaCrosshairSmoothing(chart, {
       tauMs: 42,
+      getOverrideCrosshair: () => resolveActivePositionCrosshair(chart),
       getPinnedCrosshair: () => {
         if (
           (isHoveringPlusBtnRef.current || plusMenuOpenRef.current) &&

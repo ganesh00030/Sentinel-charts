@@ -264,6 +264,10 @@ interface VelaPositionInstanceLike {
   paneId: string;
   anchors: PositionAnchorPoint[];
   _sentinelDirection?: PositionDirection;
+  _ghostResolved?: PositionAnchorPoint[] | null;
+  placementMode?(): string;
+  resolved?(): PositionAnchorPoint[] | null;
+  layout?(proj: unknown): { x1: number; x2: number; ey: number; sy: number; ty: number } | null;
   constrainHandleDrag?(index: number): void;
   applySettings?(patch: Record<string, unknown>): void;
   hitHandle?(px: number, py: number, proj: unknown, tol: number): number;
@@ -440,7 +444,7 @@ export function registerSentinelDrawingIcons(): void {
           }
         }
 
-        // Separate Long Position tool (1-tap placement, strictly locked Long: TP > Entry > SL)
+        // Separate Long Position tool (tap or press-drag with live crosshair, strictly locked Long: TP > Entry > SL)
         if (!getDrawingType(VELA_LONG_POSITION_TYPE)) {
           class LongPositionTool extends PositionBase {
             constructor(init: Record<string, unknown>) {
@@ -454,15 +458,63 @@ export function registerSentinelDrawingIcons(): void {
                 this.anchors[2] = clamped[2];
               }
             }
+            placementMode() {
+              return 'drag';
+            }
             anchorSchema() {
               return { min: 1, max: 1, slots: [{ role: 'entry', free: 'both' }] };
             }
+            resolved() {
+              if (Array.isArray(this.anchors) && this.anchors.length >= 3) {
+                return [this.anchors[0], this.anchors[1], this.anchors[2]];
+              }
+              if (Array.isArray(this._ghostResolved) && this._ghostResolved.length >= 3) {
+                return this._ghostResolved;
+              }
+              const entry =
+                Array.isArray(this.anchors) && this.anchors.length > 0
+                  ? this.anchors[this.anchors.length - 1]
+                  : null;
+              if (!entry) return null;
+              const rr = typeof PositionCtorRef.DEFAULT_RR === 'number' ? PositionCtorRef.DEFAULT_RR : 2.1;
+              return buildOneTapPositionAnchors(entry, 'long', this.paneId || 'price', null, rr);
+            }
+            layout(proj: unknown) {
+              if (Array.isArray(this.anchors) && this.anchors.length >= 3) {
+                return typeof super.layout === 'function' ? super.layout(proj) : null;
+              }
+              const entry =
+                Array.isArray(this.anchors) && this.anchors.length > 0
+                  ? this.anchors[this.anchors.length - 1]
+                  : null;
+              if (!entry) return null;
+              const rr = typeof PositionCtorRef.DEFAULT_RR === 'number' ? PositionCtorRef.DEFAULT_RR : 2.1;
+              const preview = buildOneTapPositionAnchors(entry, 'long', this.paneId || 'price', proj, rr);
+              this._ghostResolved = preview;
+              const p = proj as {
+                xOf?: (time: number) => number;
+                yOf?: (price: number, pane?: string) => number | null;
+              } | null;
+              if (typeof p?.xOf !== 'function' || typeof p?.yOf !== 'function') return null;
+              const pane = this.paneId || 'price';
+              const x1 = p.xOf(preview[0].time);
+              const x2 = p.xOf(preview[1].time);
+              const ey = p.yOf(preview[0].price, pane);
+              const sy = p.yOf(preview[1].price, pane);
+              const ty = p.yOf(preview[2].price, pane);
+              if (!Number.isFinite(x1) || !Number.isFinite(x2) || ey == null || sy == null || ty == null) {
+                return null;
+              }
+              return { x1: Math.min(x1, x2), x2: Math.max(x1, x2), ey, sy, ty };
+            }
             onPlaced(proj: unknown) {
               if (!Array.isArray(this.anchors) || this.anchors.length === 0) return;
+              this._ghostResolved = null;
               if (this.anchors.length < 3) {
+                const entry = this.anchors[this.anchors.length - 1];
                 const rr = typeof PositionCtorRef.DEFAULT_RR === 'number' ? PositionCtorRef.DEFAULT_RR : 2.1;
                 this.anchors = buildOneTapPositionAnchors(
-                  this.anchors[0],
+                  entry,
                   'long',
                   this.paneId || 'price',
                   proj,
@@ -480,12 +532,12 @@ export function registerSentinelDrawingIcons(): void {
             label: 'Long Position',
             icon: LONG_POSITION_ICON,
             defaultStyle: posMeta.defaultStyle,
-            placementHint: 'Tap chart to place Long Position (TP above Entry, SL below)',
+            placementHint: 'Tap or drag crosshair to place Long Position (TP above Entry, SL below)',
             create: (init) => new LongPositionTool(init as unknown as Record<string, unknown>) as never,
           });
         }
 
-        // Separate Short Position tool (1-tap placement, strictly locked Short: SL > Entry > TP)
+        // Separate Short Position tool (tap or press-drag with live crosshair, strictly locked Short: SL > Entry > TP)
         if (!getDrawingType(VELA_SHORT_POSITION_TYPE)) {
           class ShortPositionTool extends PositionBase {
             constructor(init: Record<string, unknown>) {
@@ -499,15 +551,63 @@ export function registerSentinelDrawingIcons(): void {
                 this.anchors[2] = clamped[2];
               }
             }
+            placementMode() {
+              return 'drag';
+            }
             anchorSchema() {
               return { min: 1, max: 1, slots: [{ role: 'entry', free: 'both' }] };
             }
+            resolved() {
+              if (Array.isArray(this.anchors) && this.anchors.length >= 3) {
+                return [this.anchors[0], this.anchors[1], this.anchors[2]];
+              }
+              if (Array.isArray(this._ghostResolved) && this._ghostResolved.length >= 3) {
+                return this._ghostResolved;
+              }
+              const entry =
+                Array.isArray(this.anchors) && this.anchors.length > 0
+                  ? this.anchors[this.anchors.length - 1]
+                  : null;
+              if (!entry) return null;
+              const rr = typeof PositionCtorRef.DEFAULT_RR === 'number' ? PositionCtorRef.DEFAULT_RR : 2.1;
+              return buildOneTapPositionAnchors(entry, 'short', this.paneId || 'price', null, rr);
+            }
+            layout(proj: unknown) {
+              if (Array.isArray(this.anchors) && this.anchors.length >= 3) {
+                return typeof super.layout === 'function' ? super.layout(proj) : null;
+              }
+              const entry =
+                Array.isArray(this.anchors) && this.anchors.length > 0
+                  ? this.anchors[this.anchors.length - 1]
+                  : null;
+              if (!entry) return null;
+              const rr = typeof PositionCtorRef.DEFAULT_RR === 'number' ? PositionCtorRef.DEFAULT_RR : 2.1;
+              const preview = buildOneTapPositionAnchors(entry, 'short', this.paneId || 'price', proj, rr);
+              this._ghostResolved = preview;
+              const p = proj as {
+                xOf?: (time: number) => number;
+                yOf?: (price: number, pane?: string) => number | null;
+              } | null;
+              if (typeof p?.xOf !== 'function' || typeof p?.yOf !== 'function') return null;
+              const pane = this.paneId || 'price';
+              const x1 = p.xOf(preview[0].time);
+              const x2 = p.xOf(preview[1].time);
+              const ey = p.yOf(preview[0].price, pane);
+              const sy = p.yOf(preview[1].price, pane);
+              const ty = p.yOf(preview[2].price, pane);
+              if (!Number.isFinite(x1) || !Number.isFinite(x2) || ey == null || sy == null || ty == null) {
+                return null;
+              }
+              return { x1: Math.min(x1, x2), x2: Math.max(x1, x2), ey, sy, ty };
+            }
             onPlaced(proj: unknown) {
               if (!Array.isArray(this.anchors) || this.anchors.length === 0) return;
+              this._ghostResolved = null;
               if (this.anchors.length < 3) {
+                const entry = this.anchors[this.anchors.length - 1];
                 const rr = typeof PositionCtorRef.DEFAULT_RR === 'number' ? PositionCtorRef.DEFAULT_RR : 2.1;
                 this.anchors = buildOneTapPositionAnchors(
-                  this.anchors[0],
+                  entry,
                   'short',
                   this.paneId || 'price',
                   proj,
@@ -525,7 +625,7 @@ export function registerSentinelDrawingIcons(): void {
             label: 'Short Position',
             icon: SHORT_POSITION_ICON,
             defaultStyle: posMeta.defaultStyle,
-            placementHint: 'Tap chart to place Short Position (SL above Entry, TP below)',
+            placementHint: 'Tap or drag crosshair to place Short Position (SL above Entry, TP below)',
             create: (init) => new ShortPositionTool(init as unknown as Record<string, unknown>) as never,
           });
         }
@@ -1483,8 +1583,38 @@ interface VelaNativeRendererLike {
   };
   renderCrosshairLayer?: () => void;
   userDrawings?: {
+    activeTool?: string | null;
     drawings?: Array<Record<string, unknown>>;
     selectedIds?: Set<string> | string[];
+    deps?: {
+      projector?: () => VelaProjectionLike | null;
+    };
+    interaction?: {
+      state?: {
+        kind?: string;
+        id?: string;
+        handle?: number;
+        moved?: boolean;
+        px?: number;
+        py?: number;
+        draft?: {
+          type?: string;
+          paneId?: string;
+          anchors?: PositionAnchorPoint[];
+        };
+        cursor?: PositionAnchorPoint | null;
+        clones?: Array<{ d?: { paneId?: string; anchors?: PositionAnchorPoint[] } }> | null;
+      };
+      snapAt?: { point: PositionAnchorPoint; paneId?: string } | null;
+      deps?: {
+        projector?: () => VelaProjectionLike | null;
+      };
+      down?: (x: number, y: number, mode?: string, shift2?: boolean, mod?: boolean) => void;
+      move?: (x: number, y: number, snap?: string, shift2?: boolean) => void;
+      up?: (x: number, y: number) => void;
+      cancel?: () => boolean;
+      isPlacing?: () => boolean;
+    };
     painter?: {
       targets?: {
         selected?: ReadonlySet<string> | null;
@@ -1632,6 +1762,90 @@ export function stepSmoothedCrosshair(
 }
 
 /**
+ * Resolves the live crosshair coordinate `(x, y)` whenever the user is:
+ * 1. Placing a Long or Short position drawing (crosshair guides Entry before release),
+ * 2. Moving/dragging Entry (`handle === 0`) or dragging the Position body (`handle < 0`),
+ * 3. Dragging Stop Loss (`handle === 1`) or Take Profit (`handle === 2`), or
+ * 4. Hovering with Long/Short armed while Magnet snaps to a candle OHLC point.
+ *
+ * Drives Vela's native crosshair layer on BOTH touch (Android/mobile) and desktop.
+ */
+export function resolveActivePositionCrosshair(
+  chart: unknown
+): { x: number; y: number; instant: boolean } | null {
+  const native = getVelaNativeRenderer(chart);
+  const ud = native?.userDrawings;
+  const interaction = ud?.interaction;
+  const st = interaction?.state;
+  if (!ud || !interaction || !st) return null;
+
+  const proj = interaction.deps?.projector?.() ?? ud.deps?.projector?.() ?? null;
+  if (!proj || typeof proj.xOf !== 'function' || typeof proj.yOf !== 'function') {
+    return null;
+  }
+
+  const projectAnchor = (
+    anchor: PositionAnchorPoint | null | undefined,
+    paneId: string
+  ): { x: number; y: number; instant: boolean } | null => {
+    if (!anchor || !Number.isFinite(anchor.time) || !Number.isFinite(anchor.price)) return null;
+    const x = proj.xOf?.(anchor.time);
+    const y = proj.yOf?.(anchor.price, paneId);
+    if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) {
+      return null;
+    }
+    return { x, y, instant: true };
+  };
+
+  // 1. Actively placing a Long/Short position drawing
+  if (st.kind === 'placing' && st.draft && isVelaPositionType(st.draft.type)) {
+    const anchors = st.draft.anchors;
+    const target =
+      st.cursor ??
+      (Array.isArray(anchors) && anchors.length > 0 ? anchors[anchors.length - 1] : null);
+    return projectAnchor(target, st.draft.paneId || 'price');
+  }
+
+  // 2. Actively dragging (or grabbing Entry on) a placed Long/Short position drawing
+  if (st.kind === 'pressed' && typeof st.id === 'string') {
+    const d = Array.isArray(ud.drawings)
+      ? ud.drawings.find((item) => item?.id === st.id)
+      : null;
+    if (!d || !isVelaPositionType(typeof d.type === 'string' ? d.type : null) || d.locked === true) {
+      return null;
+    }
+    const handle = typeof st.handle === 'number' ? st.handle : -1;
+    // Show immediately when pressing Entry handle (0), or once dragging Entry/Body/SL/TP
+    if (!st.moved && handle !== 0) {
+      return null;
+    }
+    const cloneDrawing = Array.isArray(st.clones) && st.clones.length > 0 ? st.clones[0]?.d : null;
+    const anchors = (cloneDrawing?.anchors ?? d.anchors) as PositionAnchorPoint[] | undefined;
+    if (!Array.isArray(anchors) || anchors.length === 0) return null;
+    const paneId =
+      typeof cloneDrawing?.paneId === 'string'
+        ? cloneDrawing.paneId
+        : typeof d.paneId === 'string'
+          ? d.paneId
+          : 'price';
+    const anchorIndex = handle === 1 || handle === 2 ? handle : 0;
+    const target = anchors[anchorIndex] ?? anchors[0];
+    return projectAnchor(target, paneId);
+  }
+
+  // 3. Desktop armed Long/Short with Magnet snap active on hover
+  if (
+    st.kind === 'idle' &&
+    isVelaPositionType(ud.activeTool) &&
+    interaction.snapAt?.point
+  ) {
+    return projectAnchor(interaction.snapAt.point, interaction.snapAt.paneId || 'price');
+  }
+
+  return null;
+}
+
+/**
  * Installs a silky exponential transition ease on Vela's native `CrosshairRenderer` so both
  * the vertical bar crosshair and horizontal price crosshair (plus their axis chips) smoothly
  * glide toward the cursor without lag or lingering on pointer leave.
@@ -1642,6 +1856,7 @@ export function installVelaCrosshairSmoothing(
     tauMs?: number;
     onSmoothedPosition?: (pos: { x: number; y: number } | null) => void;
     getPinnedCrosshair?: () => { x?: number; y: number } | null;
+    getOverrideCrosshair?: () => { x: number; y: number; instant?: boolean } | null;
   }
 ): () => void {
   const native = getVelaNativeRenderer(chart);
@@ -1683,15 +1898,31 @@ export function installVelaCrosshairSmoothing(
     const rawCh = scene?.crosshair as { x: number; y: number } | null | undefined;
     const dataW = Number(coords?.width);
     const dataH = Number(coords?.height);
+    const override = options?.getOverrideCrosshair?.() ?? null;
+    const validOverride =
+      override &&
+      Number.isFinite(override.x) &&
+      Number.isFinite(override.y) &&
+      override.x >= -1 &&
+      override.x <= dataW + 1 &&
+      override.y >= -1 &&
+      override.y <= dataH + 1
+        ? {
+            x: Math.max(0, Math.min(dataW, override.x)),
+            y: Math.max(0, Math.min(dataH, override.y)),
+            instant: Boolean(override.instant),
+          }
+        : null;
     const pinned = options?.getPinnedCrosshair?.() ?? null;
-    const ch =
-      rawCh &&
-      Number.isFinite(rawCh.x) &&
-      Number.isFinite(rawCh.y) &&
-      rawCh.x >= 0 &&
-      rawCh.x <= dataW &&
-      rawCh.y >= 0 &&
-      rawCh.y <= dataH
+    const ch = validOverride
+      ? { x: validOverride.x, y: validOverride.y }
+      : rawCh &&
+          Number.isFinite(rawCh.x) &&
+          Number.isFinite(rawCh.y) &&
+          rawCh.x >= 0 &&
+          rawCh.x <= dataW &&
+          rawCh.y >= 0 &&
+          rawCh.y <= dataH
         ? rawCh
         : pinned && Number.isFinite(pinned.y) && pinned.y >= 0 && pinned.y <= dataH
           ? {
@@ -1731,8 +1962,9 @@ export function installVelaCrosshairSmoothing(
     const dtMs = lastFrameTs > 0 ? now - lastFrameTs : 16;
     lastFrameTs = now;
 
-    // First appearance on chart entry: start right under the cursor (no fly-in from corner)
-    if (!smoothed) {
+    // Instant lock when dragging/placing Long/Short Entry or on first appearance
+    if (!smoothed || validOverride?.instant) {
+      stopLoop();
       smoothed = { x: targetX, y: targetY };
     } else {
       const next = stepSmoothedCrosshair(smoothed, { x: targetX, y: targetY }, dtMs, tauMs);
@@ -1777,7 +2009,7 @@ export function installVelaCrosshairSmoothing(
 /**
  * Installs Sentinel's TradingView-style Long/Short (`position`) painter onto Vela's
  * internal `DrawingPainter` and hooks `userDrawings.render` so right price-axis badges
- * (TP, Entry, SL) track at 60fps during click, drag, and viewport changes.
+ * (TP, Entry, SL) and live Entry crosshair track at 60fps during placement, click, drag, and viewport changes.
  */
 export function installVelaPositionPainter(
   chart: unknown,
@@ -1789,11 +2021,28 @@ export function installVelaPositionPainter(
 
   if (!userDrawings) return;
 
-  if (onDrawingsRender && typeof userDrawings.render === 'function') {
+  if (typeof userDrawings.render === 'function') {
     const origRender = userDrawings.render.bind(userDrawings);
+    let hadPositionCrosshair = false;
     userDrawings.render = () => {
       origRender();
-      onDrawingsRender();
+      onDrawingsRender?.();
+      const activeCrosshair = resolveActivePositionCrosshair(chart);
+      if (activeCrosshair) {
+        hadPositionCrosshair = true;
+        try {
+          native.renderCrosshairLayer?.();
+        } catch {
+          // Safe guard
+        }
+      } else if (hadPositionCrosshair) {
+        hadPositionCrosshair = false;
+        try {
+          native.renderCrosshairLayer?.();
+        } catch {
+          // Safe guard
+        }
+      }
     };
   }
 
@@ -2156,27 +2405,103 @@ export function installVelaTextDrawingFix(chart: unknown): () => void {
   const origPopupPosition =
     ud.popup && typeof ud.popup.position === 'function' ? ud.popup.position.bind(ud.popup) : null;
   const interaction = ud.interaction;
+  const origInteractionDown =
+    interaction && typeof interaction.down === 'function' ? interaction.down.bind(interaction) : null;
   const origInteractionMove =
     interaction && typeof interaction.move === 'function' ? interaction.move.bind(interaction) : null;
+  const origInteractionUp =
+    interaction && typeof interaction.up === 'function' ? interaction.up.bind(interaction) : null;
+  const origInteractionCancel =
+    interaction && typeof interaction.cancel === 'function' ? interaction.cancel.bind(interaction) : null;
 
   let editorOpenedAt = 0;
 
-  // On mobile/coarse pointers, ignore micro finger jitter (<= 12px) on initial press so taps
-  // always resolve as selection + floating settings popup (.vela-dpop) instead of micro-drags.
+  // Immediately seed cursor + live Entry crosshair on pointerdown when placing Long/Short
+  // or grabbing the Entry handle on an existing Long/Short drawing.
+  if (interaction && origInteractionDown) {
+    interaction.down = (x: number, y: number, mode?: string, shift2?: boolean, mod?: boolean) => {
+      origInteractionDown(x, y, mode, shift2, mod);
+      const st = interaction.state;
+      if (
+        st?.kind === 'placing' &&
+        st.draft &&
+        isVelaPositionType(st.draft.type) &&
+        Array.isArray(st.draft.anchors) &&
+        st.draft.anchors.length > 0
+      ) {
+        st.cursor = st.draft.anchors[st.draft.anchors.length - 1];
+        try {
+          ud.render?.();
+          native?.renderCrosshairLayer?.();
+        } catch {
+          // Safe guard
+        }
+      } else if (st?.kind === 'pressed' && st.handle === 0) {
+        try {
+          native?.renderCrosshairLayer?.();
+        } catch {
+          // Safe guard
+        }
+      }
+    };
+  }
+
+  // On mobile/coarse pointers, ignore micro finger jitter on body taps (<= 12px) so taps open
+  // settings cleanly, while keeping handle drags (Entry/SL/TP) crisp (<= 4px).
+  // During Long/Short placement, keep draft.anchors[0] synced to the live cursor so the Entry
+  // handle dot and live crosshair move together without leaving a stale touchdown marker.
   if (interaction && origInteractionMove) {
     interaction.move = (x: number, y: number, snap?: string, shift2?: boolean) => {
       const st = interaction.state;
+      const deadzonePx = typeof st?.handle === 'number' && st.handle >= 0 ? 4 : 12;
       if (
         isCoarseTouchViewport() &&
         st?.kind === 'pressed' &&
         !st.moved &&
         typeof st.px === 'number' &&
         typeof st.py === 'number' &&
-        Math.hypot(x - st.px, y - st.py) <= 12
+        Math.hypot(x - st.px, y - st.py) <= deadzonePx
       ) {
         return;
       }
       origInteractionMove(x, y, snap, shift2);
+      const after = interaction.state;
+      if (
+        after?.kind === 'placing' &&
+        after.draft &&
+        isVelaPositionType(after.draft.type) &&
+        after.cursor
+      ) {
+        after.draft.anchors = [after.cursor];
+        try {
+          ud.render?.();
+        } catch {
+          // Safe guard
+        }
+      }
+    };
+  }
+
+  if (interaction && origInteractionUp) {
+    interaction.up = (x: number, y: number) => {
+      origInteractionUp(x, y);
+      try {
+        native?.renderCrosshairLayer?.();
+      } catch {
+        // Safe guard
+      }
+    };
+  }
+
+  if (interaction && origInteractionCancel) {
+    interaction.cancel = () => {
+      const cancelled = origInteractionCancel();
+      try {
+        native?.renderCrosshairLayer?.();
+      } catch {
+        // Safe guard
+      }
+      return cancelled;
     };
   }
 
@@ -2332,7 +2657,10 @@ export function installVelaTextDrawingFix(chart: unknown): () => void {
       if (origEditTextInline) ud.editTextInline = origEditTextInline;
       if (origFinishTextEditor) ud.finishTextEditor = origFinishTextEditor;
       if (ud.popup && origPopupPosition) ud.popup.position = origPopupPosition;
+      if (interaction && origInteractionDown) interaction.down = origInteractionDown;
       if (interaction && origInteractionMove) interaction.move = origInteractionMove;
+      if (interaction && origInteractionUp) interaction.up = origInteractionUp;
+      if (interaction && origInteractionCancel) interaction.cancel = origInteractionCancel;
     } catch {
       // Safe guard
     }

@@ -2,7 +2,11 @@ package io.sentinelchart.perpview;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -107,6 +111,41 @@ public class MainActivity extends BridgeActivity {
             }
             JSObject result = new JSObject();
             result.put("cleared", cleared);
+            call.resolve(result);
+        }
+
+        @SuppressWarnings("deprecation")
+        @PluginMethod
+        public void tickHaptic(PluginCall call) {
+            boolean performed = false;
+            try {
+                Context ctx = getContext();
+                if (ctx != null) {
+                    Vibrator vibrator;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        VibratorManager manager = (VibratorManager) ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                        vibrator = manager != null ? manager.getDefaultVibrator() : null;
+                    } else {
+                        vibrator = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+                    }
+                    if (vibrator != null && vibrator.hasVibrator()) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK));
+                            performed = true;
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            vibrator.vibrate(VibrationEffect.createOneShot(8, 72));
+                            performed = true;
+                        } else {
+                            vibrator.vibrate(8);
+                            performed = true;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+                performed = false;
+            }
+            JSObject result = new JSObject();
+            result.put("performed", performed);
             call.resolve(result);
         }
     }

@@ -8,6 +8,7 @@ interface SentinelDevicePlugin {
   saveAuthToken(options: { token: string }): Promise<{ saved: boolean }>;
   getAuthToken(): Promise<{ token: string | null }>;
   clearAuthToken(): Promise<{ cleared: boolean }>;
+  tickHaptic(): Promise<{ performed: boolean }>;
 }
 
 const SentinelDevice = registerPlugin<SentinelDevicePlugin>('SentinelDevice');
@@ -84,6 +85,42 @@ export async function triggerHaptic(intensity: 'light' | 'medium' = 'light'): Pr
     });
   } catch {
     // Ignore unsupported devices
+  }
+}
+
+let lastScrollTickHapticAt = 0;
+
+/**
+ * Tiny crisp tick vibration for vertical scroll wheel detents (USDT pairs & timeframes).
+ * Uses Android's native VibrationEffect.EFFECT_TICK (with 8ms Capacitor Haptics fallback
+ * for older APK shells) and navigator.vibrate(6) on mobile web/PWA browsers.
+ */
+export async function triggerScrollTickHaptic(): Promise<void> {
+  const now = Date.now();
+  if (now - lastScrollTickHapticAt < 22) return;
+  lastScrollTickHapticAt = now;
+
+  if (isNativeAndroid()) {
+    try {
+      await SentinelDevice.tickHaptic();
+      return;
+    } catch {
+      // Fallback for older native APK builds without tickHaptic()
+    }
+    try {
+      await Haptics.vibrate({ duration: 8 });
+    } catch {
+      // Ignore unsupported devices
+    }
+    return;
+  }
+
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(6);
+    }
+  } catch {
+    // Ignore browsers blocking vibration outside user gesture
   }
 }
 

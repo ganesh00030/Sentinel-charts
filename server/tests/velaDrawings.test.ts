@@ -574,5 +574,117 @@ test('buildPriceAlertGuideLines emits dashed lines and pin badge metadata only f
   );
 });
 
+test('resolveActivePositionCrosshair tracks Entry while placing and moving Long/Short drawings and active SL/TP handles', async () => {
+  const { resolveActivePositionCrosshair, installVelaCrosshairSmoothing } = await import(
+    '../../src/chart/velaDrawings.ts'
+  );
+
+  const projector = () => ({
+    xOf: (time: number) => (time - 1_000) / 10,
+    yOf: (price: number) => 500 - price,
+  });
+
+  const longDrawing = {
+    id: 'pos-long-1',
+    type: 'longposition',
+    paneId: 'price',
+    locked: false,
+    anchors: [
+      { time: 2_000, price: 200 }, // Entry -> (100, 300)
+      { time: 3_000, price: 180 }, // SL -> (200, 320)
+      { time: 3_000, price: 242 }, // TP -> (200, 258)
+    ],
+  };
+
+  let interactionState: Record<string, unknown> = { kind: 'idle' };
+  const fakeChart = {
+    rendererPort: {
+      userDrawings: {
+        activeTool: null as string | null,
+        drawings: [longDrawing],
+        deps: { projector },
+        interaction: {
+          get state() {
+            return interactionState;
+          },
+          snapAt: null as { point: { time: number; price: number }; paneId: string } | null,
+          deps: { projector },
+        },
+      },
+      crosshairLayer: {
+        render: () => {},
+      },
+      renderCrosshairLayer: () => {},
+    },
+  };
+
+  // Idle -> null
+  assert.equal(resolveActivePositionCrosshair(fakeChart), null);
+
+  // Placing Long Position -> locks onto live cursor Entry
+  interactionState = {
+    kind: 'placing',
+    draft: {
+      type: 'longposition',
+      paneId: 'price',
+      anchors: [{ time: 1_500, price: 150 }],
+    },
+    cursor: { time: 2_500, price: 225 },
+  };
+  assert.deepEqual(resolveActivePositionCrosshair(fakeChart), { x: 150, y: 275, instant: true });
+
+  // Pressing Entry handle (handle 0) immediately locks onto Entry even before moved=true
+  interactionState = { kind: 'pressed', id: 'pos-long-1', handle: 0, moved: false };
+  assert.deepEqual(resolveActivePositionCrosshair(fakeChart), { x: 100, y: 300, instant: true });
+
+  // Dragging Position body (handle -1, moved=true) locks crosshair onto Entry
+  interactionState = { kind: 'pressed', id: 'pos-long-1', handle: -1, moved: true };
+  assert.deepEqual(resolveActivePositionCrosshair(fakeChart), { x: 100, y: 300, instant: true });
+
+  // Dragging SL handle (handle 1, moved=true) locks onto SL
+  interactionState = { kind: 'pressed', id: 'pos-long-1', handle: 1, moved: true };
+  assert.deepEqual(resolveActivePositionCrosshair(fakeChart), { x: 200, y: 320, instant: true });
+
+  // Dragging TP handle (handle 2, moved=true) locks onto TP
+  interactionState = { kind: 'pressed', id: 'pos-long-1', handle: 2, moved: true };
+  assert.deepEqual(resolveActivePositionCrosshair(fakeChart), { x: 200, y: 258, instant: true });
+
+  // Verify installVelaCrosshairSmoothing renders override crosshair even when scene.crosshair is null (touch mode)
+  let lastRenderedCrosshair: { x: number; y: number } | null = null;
+  fakeChart.rendererPort.crosshairLayer.render = ((scene: { crosshair?: { x: number; y: number } | null }) => {
+    lastRenderedCrosshair = scene.crosshair ?? null;
+  }) as never;
+
+  const uninstall = installVelaCrosshairSmoothing(fakeChart, {
+    getOverrideCrosshair: () => resolveActivePositionCrosshair(fakeChart),
+  });
+
+  interactionState = { kind: 'pressed', id: 'pos-long-1', handle: 0, moved: true };
+  (fakeChart.rendererPort.crosshairLayer.render as unknown as (
+    s: Record<string, unknown>,
+    c: Record<string, unknown>,
+    t: Record<string, unknown>
+  ) => void)(
+    { crosshair: null },
+    { width: 600, height: 400, xToLogical: (x: number) => x / 10, logicalToX: (l: number) => l * 10 },
+    {}
+  );
+  assert.deepEqual(lastRenderedCrosshair, { x: 100, y: 300 });
+
+  // Release -> returns to idle -> clears crosshair cleanly
+  interactionState = { kind: 'idle' };
+  (fakeChart.rendererPort.crosshairLayer.render as unknown as (
+    s: Record<string, unknown>,
+    c: Record<string, unknown>,
+    t: Record<string, unknown>
+  ) => void)(
+    { crosshair: null },
+    { width: 600, height: 400, xToLogical: (x: number) => x / 10, logicalToX: (l: number) => l * 10 },
+    {}
+  );
+  assert.equal(lastRenderedCrosshair, null);
+  uninstall();
+});
+
 
 
