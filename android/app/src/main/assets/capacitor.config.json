@@ -3,6 +3,15 @@
 	"appName": "Sentinel Chart Terminal",
 	"webDir": "dist",
 	"backgroundColor": "#07090e",
+	"server": {
+		"url": "https://sentinel-charts.onrender.com",
+		"cleartext": false,
+		"androidScheme": "https",
+		"allowNavigation": [
+			"sentinel-charts.onrender.com"
+		],
+		"errorPath": "offline-retry.html"
+	},
 	"android": {
 		"backgroundColor": "#07090e",
 		"allowMixedContent": false,
