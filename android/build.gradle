@@ -22,8 +22,19 @@ allprojects {
         google()
         mavenCentral()
     }
+
+    // OneDrive.Sync.Service on Windows locks files under build/intermediates & outputs during Gradle cleanups.
+    // Relocate Gradle build directories into %LOCALAPPDATA%\GradleBuild\Sentinel-charts when inside OneDrive.
+    def localAppData = System.getenv("LOCALAPPDATA")
+    if (localAppData && rootDir.absolutePath.toLowerCase().contains("onedrive")) {
+        def targetBuildDir = new File(new File(new File(localAppData, "GradleBuild"), "Sentinel-charts"), project.name)
+        layout.buildDirectory.set(targetBuildDir)
+    }
 }
 
-task clean(type: Delete) {
-    delete rootProject.buildDir
+tasks.register('clean', Delete) {
+    delete rootProject.layout.buildDirectory
+    subprojects.each { sub ->
+        delete sub.layout.buildDirectory
+    }
 }
