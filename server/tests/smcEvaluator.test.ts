@@ -270,7 +270,7 @@ test('AlertWorker preloads 250 historical candles and merges early live WS kline
       },
     } as unknown as BybitWsHub;
 
-    const worker = new AlertWorker(db, mockRest, mockWsHub);
+    const worker = new AlertWorker(db, mockRest, mockWsHub, undefined, { batchWindowMs: 10 });
     worker.refresh(false);
 
     // Wait for initial preload queued by refresh(), then simulate an early live kline before hydration on a fresh rule
@@ -324,7 +324,7 @@ test('AlertWorker preloads 250 historical candles and merges early live WS kline
       confirm: true,
     };
     worker.handleKline('ETHUSDT', '15', confirmBar);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await worker.flushPendingSmcBatches();
 
     const dbLogs = db.listAlertLogs(user.id, 10);
     assert.ok(dbLogs.length >= 1, 'Expected SMC rule to trigger once 250-candle buffer hydrated');
@@ -407,7 +407,7 @@ test('AlertWorker enables 24/7 env-only fallback when TELEGRAM_BOT_TOKEN and TEL
     } as unknown as BybitWsHub;
 
     const telegram = new TelegramService(db);
-    const worker = new AlertWorker(db, mockRest, mockWsHub, telegram);
+    const worker = new AlertWorker(db, mockRest, mockWsHub, telegram, { batchWindowMs: 10 });
     worker.refresh(false);
 
     const diag = worker.getDiagnostics();
@@ -431,7 +431,7 @@ test('AlertWorker enables 24/7 env-only fallback when TELEGRAM_BOT_TOKEN and TEL
       confirm: true,
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await worker.flushPendingSmcBatches();
     assert.ok(
       telegramCalls.some(
         (c) => c.url.includes('sendMessage') && c.body.chat_id === '-1001234567890'
@@ -448,6 +448,154 @@ test('AlertWorker enables 24/7 env-only fallback when TELEGRAM_BOT_TOKEN and TEL
     else process.env.TELEGRAM_AUTO_TOPICS = prevAuto;
     if (prevFallback === undefined) delete process.env.SMC_ENV_FALLBACK;
     else process.env.SMC_ENV_FALLBACK = prevFallback;
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AlertWorker groups multiple pairs firing the same SMC event on the same candle into ONE SMC_bot message and deduplicates overlapping rules', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-worker-group-'));
+  const dbPath = path.join(tmpDir, 'test.sqlite');
+  const db = new AppDatabase(dbPath);
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevChat = process.env.TELEGRAM_CHAT_ID;
+  const prevAuto = process.env.TELEGRAM_AUTO_TOPICS;
+  const origFetch = globalThis.fetch;
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_BOT_TOKEN';
+    process.env.TELEGRAM_CHAT_ID = '-1001234567890';
+    process.env.TELEGRAM_AUTO_TOPICS = 'false';
+
+    const user = db.createUser('group@test.local', 'hash', 'Group Tester');
+    db.upsertPushConfig(user.id, {
+      telegramChatId: '-1001234567890',
+      telegramAutoTopics: false,
+      platform: 'web',
+    });
+
+    // Two overlapping rules both matching rsi_up on 1H — must NOT duplicate!
+    const ruleA: SmcSentinelAlertRule = {
+      id: 'rule-overlap-a',
+      name: 'Rule A',
+      enabled: true,
+      timeframes: ['1H'],
+      events: ['rsi_up'],
+      combine: 'all',
+      directions: ['bullish'],
+      trendFilter: 'any',
+      symbols: [],
+      updatedAt: Date.now(),
+    };
+    const ruleB: SmcSentinelAlertRule = {
+      id: 'rule-overlap-b',
+      name: 'Rule B',
+      enabled: true,
+      timeframes: ['1H'],
+      events: ['rsi_up'],
+      combine: 'all',
+      directions: ['bullish'],
+      trendFilter: 'any',
+      symbols: [],
+      updatedAt: Date.now(),
+    };
+    db.upsertSmcEventConfig(user.id, [ruleA, ruleB], ['WLDUSDT', 'LINKUSDT', 'HYPEUSDT']);
+
+    const sentMessages: string[] = [];
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = init?.body ? (JSON.parse(String(init.body)) as { text?: string }) : {};
+      if (body.text) sentMessages.push(body.text);
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 100 } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const histCandles = makeCandles(
+      59,
+      (i) => {
+        if (i <= 38) {
+          const p = 120 - i * 0.9;
+          return { o: p + 0.4, h: p + 0.5, l: p - 0.5, c: p };
+        }
+        const base = 85.8 + (i % 2 === 0 ? 0.4 : -0.3);
+        return { o: base - 0.2, h: base + 0.5, l: base - 0.5, c: base };
+      },
+      3600
+    );
+
+    const mockRest = {
+      getKlines: async (params: { symbol: string; interval: BybitInterval }) => ({
+        symbol: params.symbol,
+        interval: params.interval,
+        klines: histCandles,
+        nextEndMs: null,
+        hasMore: false,
+      }),
+      getTickers: async () => [],
+    } as unknown as BybitRestClient;
+
+    const wsEvents: Array<{ type: string; log: { symbols?: string[]; eventIds?: string[] } }> = [];
+    const mockWsHub = {
+      onTicker: () => () => {},
+      onKline: () => () => {},
+      pinServerTopics: () => {},
+      sendToUser: (_userId: string, payload: unknown) => {
+        wsEvents.push(payload as { type: string; log: { symbols?: string[]; eventIds?: string[] } });
+      },
+    } as unknown as BybitWsHub;
+
+    const telegram = new TelegramService(db);
+    const worker = new AlertWorker(db, mockRest, mockWsHub, telegram, { batchWindowMs: 25 });
+    worker.refresh(false);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const lastHist = histCandles[histCandles.length - 1];
+    const surgeBar: BybitKline = {
+      time: lastHist.time + 3600,
+      startTimeMs: (lastHist.time + 3600) * 1000,
+      open: 85.5,
+      high: 99,
+      low: 85.2,
+      close: 98.5,
+      volume: 4000,
+      turnover: 98.5 * 4000,
+      confirm: true,
+    };
+
+    // Unconfirmed mid-bar candle must NEVER trigger
+    worker.handleKline('HYPEUSDT', '60', { ...surgeBar, confirm: false });
+    await worker.flushPendingSmcBatches();
+    assert.equal(sentMessages.length, 0, 'Unconfirmed candles must not fire SMC alerts');
+
+    // All 3 pairs close on the exact same 1H bar
+    worker.handleKline('WLDUSDT', '60', surgeBar);
+    worker.handleKline('LINKUSDT', '60', surgeBar);
+    worker.handleKline('HYPEUSDT', '60', surgeBar);
+
+    await worker.flushPendingSmcBatches();
+
+    assert.equal(sentMessages.length, 1, 'All 3 pairs must be grouped into ONE Telegram message');
+    const msg = sentMessages[0];
+    assert.ok(msg.includes('🟢 <u><b> # H1 RSI Up:</b></u>'), `Unexpected header: ${msg}`);
+    assert.ok(!msg.includes('SMC Bullish BOS'), 'Must never hardcode SMC Bullish BOS');
+    assert.ok(
+      msg.includes('▶️ HYPEUSDT.P - 1H\n▶️ LINKUSDT.P - 1H\n▶️ WLDUSDT.P - 1H'),
+      `Pairs must be sorted alphabetically in SMC_bot format: ${msg}`
+    );
+    assert.ok(msg.includes('🕒 Candle close:'), 'Must include Candle close footer');
+
+    assert.equal(wsEvents.length, 1, 'In-app WS notification must also be grouped into ONE alert');
+    assert.deepEqual(wsEvents[0].log.symbols, ['HYPEUSDT', 'LINKUSDT', 'WLDUSDT']);
+    assert.deepEqual(wsEvents[0].log.eventIds, ['rsi_up']);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    if (prevChat === undefined) delete process.env.TELEGRAM_CHAT_ID;
+    else process.env.TELEGRAM_CHAT_ID = prevChat;
+    if (prevAuto === undefined) delete process.env.TELEGRAM_AUTO_TOPICS;
+    else process.env.TELEGRAM_AUTO_TOPICS = prevAuto;
     db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

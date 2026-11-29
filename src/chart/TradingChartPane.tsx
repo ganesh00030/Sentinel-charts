@@ -3396,6 +3396,7 @@ export function TradingChartPane({
       if (next) setMobileCrosshair(next);
       return;
     }
+
     touchOriginRef.current = { x: t.clientX, y: t.clientY };
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
     const startX = t.clientX;

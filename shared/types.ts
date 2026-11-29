@@ -192,6 +192,13 @@ export interface AlertLogRecord {
   message: string;
   deliveredChannels: string[];
   triggeredAt: string;
+  ruleName?: string;
+  ruleIds?: string[];
+  eventIds?: string[];
+  timeframe?: string;
+  direction?: SmcDirection;
+  symbols?: string[];
+  closeTimeMs?: number;
 }
 
 export interface TelegramTopicRecord {

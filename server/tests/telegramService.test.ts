@@ -298,3 +298,65 @@ test('sendAlert recreates stale Price Alerts topic instead of falling back to Ge
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('formatTelegramSmcGroupHtml matches smc_bot format_group exactly and chunks >80 symbols', async () => {
+  const { formatTelegramSmcGroupHtml } = await import('../alerts/telegramService.ts');
+  const closeMs = Date.UTC(2026, 10, 29, 6, 0, 0); // 11:30 AM IST
+
+  const single = formatTelegramSmcGroupHtml({
+    timeframe: '60',
+    combo: ['internal_choch'],
+    direction: 'bullish',
+    symbols: ['WLDUSDT', 'HYPEUSDT', 'LINKUSDT', 'LITUSDT', 'TRXUSDT'],
+    closeTimeMs: closeMs,
+  });
+  assert.equal(single.length, 1);
+  assert.ok(single[0].startsWith('🟢 <u><b> # H1 Internal CHoCH Bullish:</b></u>\n\n'));
+  assert.ok(
+    single[0].includes(
+      '▶️ HYPEUSDT.P - 1H\n▶️ LINKUSDT.P - 1H\n▶️ LITUSDT.P - 1H\n▶️ TRXUSDT.P - 1H\n▶️ WLDUSDT.P - 1H'
+    )
+  );
+  assert.ok(single[0].includes('🕒 Candle close: 29 Nov 2026, 11:30 AM IST'));
+
+  const mtf = formatTelegramSmcGroupHtml({
+    timeframe: '15',
+    combo: ['htf_fvg_dtap'],
+    direction: 'bearish',
+    symbols: ['BTCUSDT'],
+    closeTimeMs: closeMs,
+  });
+  assert.ok(mtf[0].startsWith('🔴 <u><b> # 15m HTF FVG D-Tap Bearish [H4→15m]:</b></u>'));
+
+  const fib = formatTelegramSmcGroupHtml({
+    timeframe: '240',
+    combo: ['fib_zone'],
+    direction: 'bullish',
+    symbols: ['ETHUSDT'],
+    closeTimeMs: closeMs,
+  });
+  assert.ok(fib[0].startsWith('🟢 <u><b> # H4 Fib 62–79 zone Bull wave:</b></u>'));
+
+  const fixedDir = formatTelegramSmcGroupHtml({
+    timeframe: '60',
+    combo: ['rsi_up'],
+    direction: 'bullish',
+    symbols: ['SOLUSDT'],
+    closeTimeMs: closeMs,
+  });
+  assert.ok(fixedDir[0].startsWith('🟢 <u><b> # H1 RSI Up:</b></u>'));
+
+  // 85 symbols should chunk into 2 messages (80 + 5)
+  const manySyms = Array.from({ length: 85 }, (_, i) => `SYM${String(i).padStart(3, '0')}USDT`);
+  const chunks = formatTelegramSmcGroupHtml({
+    timeframe: 'W',
+    combo: ['fvg_tap'],
+    direction: 'bearish',
+    symbols: manySyms,
+    closeTimeMs: closeMs,
+  });
+  assert.equal(chunks.length, 2);
+  assert.ok(chunks[0].startsWith('🔴 <u><b> # W FVG tap Bearish:</b></u>'));
+  assert.ok(chunks[1].includes('SYM084USDT.P - 1W'));
+});
+

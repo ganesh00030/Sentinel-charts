@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Sentinel Chart Terminal — Connecting</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #04060d;
+      --card: #0c1326;
+      --border: rgba(110, 150, 215, 0.28);
+      --text: #e6eefc;
+      --muted: #93a7c8;
+      --cyan: #00e0ff;
+      --violet: #7a5cff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .card {
+      width: 100%;
+      max-width: 360px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 24px 20px;
+      text-align: center;
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+    }
+    .spinner {
+      width: 36px;
+      height: 36px;
+      margin: 0 auto 14px;
+      border-radius: 50%;
+      border: 3px solid rgba(0, 224, 255, 0.2);
+      border-top-color: var(--cyan);
+      animation: spin 0.9s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 16px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--cyan);
+    }
+    p {
+      margin: 0 0 18px;
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--muted);
+    }
+    .status {
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 16px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+    }
+    button {
+      width: 100%;
+      min-height: 44px;
+      border: 0;
+      border-radius: 10px;
+      background: linear-gradient(120deg, #00c8ff, var(--violet));
+      color: #04060d;
+      font-weight: 700;
+      font-size: 13px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="spinner" aria-hidden="true"></div>
+    <h1>Sentinel Chart Terminal</h1>
+    <p>Connecting to live server and checking for the latest update. This can take a few seconds if the server is waking up.</p>
+    <div class="status" id="status">Checking https://sentinel-charts.onrender.com ...</div>
+    <button type="button" id="retryBtn">Retry Connection</button>
+  </main>
+  <script>
+    (function () {
+      var targetUrl = 'https://sentinel-charts.onrender.com';
+      var statusEl = document.getElementById('status');
+      var retryBtn = document.getElementById('retryBtn');
+      var checking = false;
+
+      function tryConnect(forceNavigate) {
+        if (checking) return;
+        if (!navigator.onLine) {
+          statusEl.textContent = 'No internet connection. Waiting for network...';
+          return;
+        }
+        checking = true;
+        statusEl.textContent = 'Waking server...';
+        fetch(targetUrl + '/api/health', { cache: 'no-store' })
+          .then(function (res) {
+            if (res.ok) {
+              statusEl.textContent = 'Connected! Loading app...';
+              window.location.replace(targetUrl);
+              return;
+            }
+            statusEl.textContent = 'Server starting (HTTP ' + res.status + '). Retrying...';
+          })
+          .catch(function () {
+            if (forceNavigate) {
+              window.location.replace(targetUrl);
+              return;
+            }
+            statusEl.textContent = 'Unable to reach server. Retrying automatically...';
+          })
+          .finally(function () {
+            checking = false;
+          });
+      }
+
+      retryBtn.addEventListener('click', function () {
+        tryConnect(true);
+      });
+      window.addEventListener('online', function () {
+        tryConnect(false);
+      });
+
+      setTimeout(function () { tryConnect(false); }, 1500);
+      setInterval(function () { tryConnect(false); }, 4000);
+    })();
+  </script>
+</body>
+</html>

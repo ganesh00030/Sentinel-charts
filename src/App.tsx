@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  BellOff,
   BookOpen,
   Briefcase,
   FileText,
+  Filter,
   Layers,
   List,
   X,
@@ -130,6 +132,19 @@ import {
   type TelegramTopicsSetupResult,
   type TelegramVerifyResult,
 } from './components/SmcAlertsPanel';
+import {
+  EMPTY_MUTED_ALERT_FILTERS,
+  formatAlertEventLabel,
+  formatAlertToastDisplay,
+  isAlertLogMuted,
+  loadMutedAlertFilters,
+  muteAlertEvent,
+  muteAlertRule,
+  saveMutedAlertFilters,
+  unmuteAlertEvent,
+  unmuteAlertRule,
+  type MutedAlertFilters,
+} from './lib/alertToastFilters';
 import { AnalysisNotesPanel } from './components/AnalysisNotesPanel';
 import { ReplayControlBar } from './components/ReplayControlBar';
 import {
@@ -418,6 +433,14 @@ export default function App() {
   });
   const [alertLogs, setAlertLogs] = useState<AlertLogRecord[]>([]);
   const [toasts, setToasts] = useState<AlertLogRecord[]>([]);
+  const [mutedAlertFilters, setMutedAlertFilters] = useState<MutedAlertFilters>(() =>
+    loadMutedAlertFilters()
+  );
+  const mutedAlertFiltersRef = useRef<MutedAlertFilters>(mutedAlertFilters);
+  mutedAlertFiltersRef.current = mutedAlertFilters;
+  const [expandedToastFilterId, setExpandedToastFilterId] = useState<string | null>(null);
+  const expandedToastFilterIdRef = useRef<string | null>(null);
+  expandedToastFilterIdRef.current = expandedToastFilterId;
   const [smcConfigSyncVersion, setSmcConfigSyncVersion] = useState(0);
   const [notes, setNotes] = useState<AnalysisNoteRecord[]>([]);
   const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>({
@@ -591,19 +614,87 @@ export default function App() {
     return count;
   }, [indicators, customScripts]);
 
-  const pushAlertToast = useCallback((log: AlertLogRecord) => {
-    setAlertLogs((prev) => {
-      if (prev.some((existing) => existing.id === log.id)) return prev;
-      return [log, ...prev].slice(0, 100);
-    });
-    setToasts((prev) => {
-      if (prev.some((t) => t.id === log.id)) return prev;
-      return [log, ...prev].slice(0, 4);
-    });
+  const updateMutedAlertFilters = useCallback(
+    (updater: (prev: MutedAlertFilters) => MutedAlertFilters) => {
+      setMutedAlertFilters((prev) => {
+        const next = updater(prev);
+        mutedAlertFiltersRef.current = next;
+        saveMutedAlertFilters(next);
+        setToasts((cur) => cur.filter((t) => !isAlertLogMuted(t, next)));
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleMuteAlertRule = useCallback(
+    (ruleIds: string[], label?: string) => {
+      updateMutedAlertFilters((prev) => {
+        let next = prev;
+        for (const id of ruleIds) {
+          next = muteAlertRule(next, id, label);
+        }
+        return next;
+      });
+      setExpandedToastFilterId(null);
+    },
+    [updateMutedAlertFilters]
+  );
+
+  const handleMuteAlertEvent = useCallback(
+    (eventId: string) => {
+      updateMutedAlertFilters((prev) => muteAlertEvent(prev, eventId));
+      setExpandedToastFilterId(null);
+    },
+    [updateMutedAlertFilters]
+  );
+
+  const handleUnmuteAlertRule = useCallback(
+    (ruleId: string) => {
+      updateMutedAlertFilters((prev) => unmuteAlertRule(prev, ruleId));
+    },
+    [updateMutedAlertFilters]
+  );
+
+  const handleUnmuteAlertEvent = useCallback(
+    (eventId: string) => {
+      updateMutedAlertFilters((prev) => unmuteAlertEvent(prev, eventId));
+    },
+    [updateMutedAlertFilters]
+  );
+
+  const handleClearMutedAlertFilters = useCallback(() => {
+    updateMutedAlertFilters(() => ({ ...EMPTY_MUTED_ALERT_FILTERS }));
+  }, [updateMutedAlertFilters]);
+
+  const scheduleToastAutoDismiss = useCallback((logId: string, delayMs = 9000) => {
     setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== log.id));
-    }, 8000);
+      if (expandedToastFilterIdRef.current === logId) {
+        // Keep toast open while user is selecting a mute filter; check again shortly
+        scheduleToastAutoDismiss(logId, 4000);
+        return;
+      }
+      setToasts((prev) => prev.filter((t) => t.id !== logId));
+    }, delayMs);
   }, []);
+
+  const pushAlertToast = useCallback(
+    (log: AlertLogRecord) => {
+      setAlertLogs((prev) => {
+        if (prev.some((existing) => existing.id === log.id)) return prev;
+        return [log, ...prev].slice(0, 100);
+      });
+      if (isAlertLogMuted(log, mutedAlertFiltersRef.current)) {
+        return;
+      }
+      setToasts((prev) => {
+        if (prev.some((t) => t.id === log.id)) return prev;
+        return [log, ...prev].slice(0, 4);
+      });
+      scheduleToastAutoDismiss(log.id, 9000);
+    },
+    [scheduleToastAutoDismiss]
+  );
 
   // 0. Initialize Android native shell (OLED StatusBar + Landscape Edge-to-Edge HUD listener)
   useEffect(() => {
@@ -1309,15 +1400,23 @@ export default function App() {
     const price = tickers[sym]?.lastPrice ?? 0;
     const tfSample = rule.timeframes[0] ?? '1H';
     const dir = rule.directions[0] ?? 'bullish';
-    const evText = rule.events.slice(0, 2).join(' + ') || 'SMC Event';
+    const combo = rule.events.length > 0 ? [rule.events[0]] : ['internal_choch'];
+    const evText = combo.map((id) => formatAlertEventLabel(id)).join(' + ');
     const localLog: AlertLogRecord = {
       id: makeId('log'),
       alertId: rule.id,
       symbol: sym,
       triggerPrice: price,
-      message: `[TEST] ${sym} (${tfSample}) ${dir === 'bullish' ? 'Bullish' : 'Bearish'} · ${evText} [${rule.name}]`,
+      message: `[TEST] ${tfSample} ${evText} ${dir === 'bullish' ? 'Bullish' : 'Bearish'} · ${sym} [${rule.name}]`,
       deliveredChannels: ['in_app'],
       triggeredAt: new Date().toISOString(),
+      ruleName: rule.name,
+      ruleIds: [rule.id],
+      eventIds: combo,
+      timeframe: tfSample,
+      direction: dir,
+      symbols: [sym],
+      closeTimeMs: Date.now(),
     };
     pushAlertToast(localLog);
     return localLog;
@@ -2699,6 +2798,10 @@ export default function App() {
                     onTestAlert={handleTestAlert}
                     onTestSmcRule={handleTestSmcRule}
                     smcSyncVersion={smcConfigSyncVersion}
+                    mutedAlertFilters={mutedAlertFilters}
+                    onUnmuteAlertRule={handleUnmuteAlertRule}
+                    onUnmuteAlertEvent={handleUnmuteAlertEvent}
+                    onClearMutedAlertFilters={handleClearMutedAlertFilters}
                     onSaveNotificationSettings={handleSaveNotificationSettings}
                     onVerifyTelegram={handleVerifyTelegram}
                     onSetupTelegramTopics={handleSetupTelegramTopics}
@@ -2815,6 +2918,10 @@ export default function App() {
               onTestAlert={handleTestAlert}
               onTestSmcRule={handleTestSmcRule}
               smcSyncVersion={smcConfigSyncVersion}
+              mutedAlertFilters={mutedAlertFilters}
+              onUnmuteAlertRule={handleUnmuteAlertRule}
+              onUnmuteAlertEvent={handleUnmuteAlertEvent}
+              onClearMutedAlertFilters={handleClearMutedAlertFilters}
               onSaveNotificationSettings={handleSaveNotificationSettings}
               onVerifyTelegram={handleVerifyTelegram}
               onSetupTelegramTopics={handleSetupTelegramTopics}
@@ -2959,6 +3066,10 @@ export default function App() {
                 onTestAlert={handleTestAlert}
                 onTestSmcRule={handleTestSmcRule}
                 smcSyncVersion={smcConfigSyncVersion}
+                mutedAlertFilters={mutedAlertFilters}
+                onUnmuteAlertRule={handleUnmuteAlertRule}
+                onUnmuteAlertEvent={handleUnmuteAlertEvent}
+                onClearMutedAlertFilters={handleClearMutedAlertFilters}
                 onSaveNotificationSettings={handleSaveNotificationSettings}
                 onVerifyTelegram={handleVerifyTelegram}
                 onSetupTelegramTopics={handleSetupTelegramTopics}
@@ -3149,7 +3260,7 @@ export default function App() {
         />
       )}
 
-      {/* In-App Live Alert Notification Toasts (clear of top bar & resized right vertical rail/sidebar) */}
+      {/* In-App Live Alert Notification Toasts (SMC_bot grouped styling + direct Rule/Event mute filter toggle) */}
       {toasts.length > 0 && (
         <div
           aria-live="polite"
@@ -3161,36 +3272,162 @@ export default function App() {
           }
           className="fixed bottom-16 right-3 lg:bottom-12 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-24px)]"
         >
-          {toasts.map((t) => (
-            <div
-              key={t.id}
-              role="status"
-              className="bg-[#e2e8f0] border border-[#94a3b8] text-[#0f172a] shadow-2xl rounded-lg px-3 py-2.5 flex items-start justify-between gap-2.5"
-            >
-              <div className="flex items-start gap-2 min-w-0">
-                <Bell className="w-4 h-4 text-[#0284c7] shrink-0 mt-0.5" aria-hidden="true" />
-                <div className="min-w-0">
-                  <div className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#0369a1]">
-                    SMC Sentinel Alert · {t.symbol}
+          {toasts.map((t) => {
+            const view = formatAlertToastDisplay(t);
+            const filterOpen = expandedToastFilterId === t.id;
+            const accentBorder =
+              view.kind === 'bullish'
+                ? 'border-[#00ff9d]/45 border-l-[#00ff9d]'
+                : view.kind === 'bearish'
+                  ? 'border-[#ff4d6d]/45 border-l-[#ff4d6d]'
+                  : 'border-[#f5bf35]/45 border-l-[#f5bf35]';
+            const headerColor =
+              view.kind === 'bullish'
+                ? 'text-[#00ff9d]'
+                : view.kind === 'bearish'
+                  ? 'text-[#ff4d6d]'
+                  : 'text-[#f5bf35]';
+            const dotClass =
+              view.kind === 'bullish'
+                ? 'bg-[#00ff9d]'
+                : view.kind === 'bearish'
+                  ? 'bg-[#ff4d6d]'
+                  : 'bg-[#f5bf35]';
+
+            return (
+              <div
+                key={t.id}
+                role="status"
+                data-testid={`alert-toast-${t.id}`}
+                className={`bg-[#080e1c]/95 backdrop-blur-md border border-l-[3px] ${accentBorder} text-[#e6eefc] shadow-[0_14px_34px_rgba(0,0,0,0.65)] rounded-lg px-3 py-2.5 space-y-2`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0">
+                    {view.kind === 'price' ? (
+                      <Bell className="w-3.5 h-3.5 text-[#f5bf35] shrink-0 mt-0.5" aria-hidden="true" />
+                    ) : (
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full ${dotClass} shrink-0 mt-1 shadow-[0_0_8px_currentColor]`}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className={`font-sentinel text-xs font-bold underline underline-offset-2 leading-snug ${headerColor}`}>
+                        {view.headerTitle}
+                      </div>
+
+                      {view.pairs.length > 0 && view.kind !== 'price' && (
+                        <div className="mt-1.5 space-y-0.5 font-mono-tabular text-[11.5px] text-[#e2ecff]">
+                          {view.pairs.slice(0, 6).map((sym) => (
+                            <button
+                              key={sym}
+                              type="button"
+                              onClick={() => handleSelectSymbol(sym)}
+                              className="flex items-center gap-1.5 w-full text-left hover:text-[#00e0ff] transition-colors cursor-pointer"
+                            >
+                              <span className="text-[#38bdf8] text-[10px]" aria-hidden="true">
+                                ▶
+                              </span>
+                              <span className="font-semibold">{sym}.P</span>
+                              {view.tfShort && (
+                                <span className="text-[#93a7c8]">- {view.tfShort}</span>
+                              )}
+                            </button>
+                          ))}
+                          {view.pairs.length > 6 && (
+                            <div className="text-[10.5px] text-[#7c90b0] pl-4">
+                              +{view.pairs.length - 6} more pairs
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {view.detailLine && (
+                        <div className="text-[11.5px] text-[#cbd5e1] mt-1 leading-snug break-words">
+                          {view.detailLine}
+                        </div>
+                      )}
+
+                      <div className="text-[10px] font-mono-tabular text-[#7c90b0] mt-1.5 flex items-center gap-1.5 flex-wrap">
+                        <span>{view.timeFooter}</span>
+                        {t.deliveredChannels.length > 0 && (
+                          <span className="text-[#4f6484]">
+                            · {t.deliveredChannels.join(', ')}
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <div className="text-xs font-medium text-[#0f172a] mt-0.5 leading-snug">
-                    {t.message}
-                  </div>
-                  <div className="text-[10px] font-mono-tabular text-[#475569] mt-1">
-                    Delivered: {t.deliveredChannels.join(', ')}
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      data-testid={`toast-filter-toggle-${t.id}`}
+                      aria-expanded={filterOpen}
+                      aria-label="Filter or mute alert"
+                      title="Mute rule or event type"
+                      onClick={() =>
+                        setExpandedToastFilterId((cur) => (cur === t.id ? null : t.id))
+                      }
+                      className={`p-1 rounded transition-colors cursor-pointer ${
+                        filterOpen
+                          ? 'bg-[#00e0ff]/20 text-[#00e0ff]'
+                          : 'text-[#7c90b0] hover:text-[#e6eefc] hover:bg-[#13203b]'
+                      }`}
+                    >
+                      <Filter className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (expandedToastFilterId === t.id) setExpandedToastFilterId(null);
+                        setToasts((prev) => prev.filter((item) => item.id !== t.id));
+                      }}
+                      aria-label="Dismiss alert toast"
+                      className="p-1 rounded text-[#7c90b0] hover:text-[#e6eefc] hover:bg-[#13203b] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
                   </div>
                 </div>
+
+                {filterOpen && (
+                  <div
+                    data-testid={`toast-filter-menu-${t.id}`}
+                    className="pt-2 border-t border-[rgba(110,150,215,0.2)] space-y-1.5"
+                  >
+                    <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-[#7c90b0] flex items-center gap-1">
+                      <BellOff className="w-3 h-3 text-[#f5bf35]" aria-hidden="true" />
+                      <span>Mute Future Toasts</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {view.ruleIds.length > 0 && (
+                        <button
+                          type="button"
+                          data-testid={`toast-mute-rule-${t.id}`}
+                          onClick={() => handleMuteAlertRule(view.ruleIds, view.ruleDisplayName)}
+                          className="px-2 py-1 rounded bg-[#13203b] hover:bg-[#ff4d6d]/20 border border-[rgba(110,150,215,0.28)] hover:border-[#ff4d6d]/55 text-[10.5px] font-medium text-[#e6eefc] transition-colors cursor-pointer"
+                        >
+                          Mute rule: {view.ruleDisplayName}
+                        </button>
+                      )}
+                      {view.eventIds.map((evId) => (
+                        <button
+                          key={evId}
+                          type="button"
+                          data-testid={`toast-mute-event-${evId}`}
+                          onClick={() => handleMuteAlertEvent(evId)}
+                          className="px-2 py-1 rounded bg-[#13203b] hover:bg-[#f5bf35]/20 border border-[rgba(110,150,215,0.28)] hover:border-[#f5bf35]/55 text-[10.5px] font-medium text-[#cbd5e1] hover:text-[#fef3c7] transition-colors cursor-pointer"
+                        >
+                          Mute {formatAlertEventLabel(evId)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
-                aria-label="Dismiss alert toast"
-                className="text-[#475569] hover:text-[#0f172a] p-0.5 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

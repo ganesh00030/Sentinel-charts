@@ -342,17 +342,151 @@ export function formatTelegramAlertHtml(params: {
   const icon = dir === 'bullish' ? '🟢' : '🔴';
   const tfLabel = formatTelegramTfLabel(rule.timeframe);
   const condLabel = CONDITION_LABELS[rule.conditionType] ?? rule.conditionType;
-  const tfShort = tfLabel.toUpperCase();
+  const tfShort = formatTelegramTfShort(rule.timeframe);
 
   return [
-    `${icon} <u><b># ${escapeTelegramHtml(tfLabel)} ${escapeTelegramHtml(condLabel)}${testTag}:</b></u>`,
+    `${icon} <u><b> # ${escapeTelegramHtml(tfLabel)} ${escapeTelegramHtml(condLabel)}${testTag}:</b></u>`,
     '',
-    `▶️ <b>${pairLabel}</b> - ${escapeTelegramHtml(tfShort)}`,
+    `▶️ ${pairLabel} - ${escapeTelegramHtml(tfShort)}`,
     `Details: ${escapeTelegramHtml(message)}`,
     `Price: <b>${escapeTelegramHtml(formatPriceNum(triggerPrice))}</b>`,
     '',
     `🕒 ${escapeTelegramHtml(formatDisplayTime())}`,
   ].join('\n');
+}
+
+export function formatTelegramTfShort(tf: string): string {
+  const norm = normalizeTelegramTf(tf);
+  if (norm === 'M') return 'M';
+  return norm.endsWith('m') ? norm : norm.toUpperCase(); // 1h -> 1H, 4h -> 4H, 1d -> 1D, 1w -> 1W, M -> M
+}
+
+const GROUP_EVENT_LABELS: Record<string, string> = {
+  internal_choch: 'Internal CHoCH',
+  internal_bos: 'Internal BOS',
+  internal_bos_first: 'Internal 1st BOS',
+  swing_choch: 'Swing CHoCH',
+  swing_bos: 'Swing BOS',
+  swing_bos_first: 'Swing 1st BOS',
+  liquidity_sweep: 'Liquidity Sweep',
+  fvg_tap: 'FVG tap',
+  fvg_formed: 'New FVG',
+  htf_fvg_dtap: 'HTF FVG D-Tap',
+  htf_gap_dtap: 'HTF Gap D-Tap',
+  mtf_event_1: 'MTF Event 1 (Core)',
+  mtf_pd_sweep: 'PD Sweep (MTF)',
+  mtf_pw_sweep: 'PW Sweep (MTF)',
+  mtf_pm_sweep: 'PM Sweep (MTF)',
+  mtf_ote: 'MTF OTE',
+  rsi_up: 'RSI Up',
+  rsi_down: 'RSI Down',
+  ema_touch: 'EMA200 Touch',
+  ema_cross_up: 'EMA200 Cross Up',
+  ema_cross_down: 'EMA200 Cross Down',
+  ema_bull: 'EMA Bull (20/200)',
+  ema_bear: 'EMA Bear (20/200)',
+  internal_ob_tap: 'Internal OB tap',
+  internal_ob_tap_choch: 'Internal OB tap · CHoCH',
+  internal_ob_tap_bos: 'Internal OB tap · BOS',
+  fib_tap_50: 'Fib 50 tap',
+  fib_tap_62: 'Fib 62 tap',
+  fib_tap_71: 'Fib 71 tap',
+  fib_tap_79: 'Fib 79 tap',
+  fib_zone: 'Fib 62–79 zone',
+  three_drive: '3 Drive (3 push)',
+  three_drive_rsi: '3 Drive + RSI divergence',
+};
+
+const GROUP_FIXED_DIRECTION = new Set<string>([
+  'rsi_up',
+  'rsi_down',
+  'ema_cross_up',
+  'ema_cross_down',
+  'ema_bull',
+  'ema_bear',
+]);
+
+const GROUP_FIB_EVENTS = new Set<string>([
+  'fib_tap_50',
+  'fib_tap_62',
+  'fib_tap_71',
+  'fib_tap_79',
+  'fib_zone',
+]);
+
+const GROUP_MTF_EVENTS = new Set<string>([
+  'htf_fvg_dtap',
+  'htf_gap_dtap',
+  'mtf_event_1',
+  'mtf_pd_sweep',
+  'mtf_pw_sweep',
+  'mtf_pm_sweep',
+  'mtf_ote',
+]);
+
+const GROUP_MTF_MAP: Record<string, string> = {
+  '15m': '4h',
+  '1h': '1d',
+  '4h': '1w',
+  '1d': 'M',
+};
+
+/**
+ * Exact smc_bot `format_group()` HTML formatter:
+ * Groups all pairs firing the same (timeframe, event combo, direction, candle close) into one message
+ * (chunked into batches of 80 pairs per message).
+ */
+export function formatTelegramSmcGroupHtml(params: {
+  timeframe: string;
+  combo: string[];
+  direction: TelegramDirection;
+  symbols: string[];
+  closeTimeMs: number;
+  isTest?: boolean;
+  rowGap?: boolean;
+}): string[] {
+  const { timeframe, combo, direction, symbols, closeTimeMs, isTest = false, rowGap = false } = params;
+  const normTf = normalizeTelegramTf(timeframe);
+  const tfLabel = TF_LABEL[normTf] ?? normTf;
+  const tfShort = formatTelegramTfShort(normTf);
+  const icon = direction === 'bullish' ? '🟢' : '🔴';
+
+  const cleanCombo = combo.length > 0 ? combo : ['internal_choch'];
+  const name = cleanCombo.map((e) => GROUP_EVENT_LABELS[e] ?? e).join(' + ');
+
+  let word = '';
+  if (cleanCombo.every((e) => GROUP_FIB_EVENTS.has(e))) {
+    word = direction === 'bullish' ? ' Bull wave' : ' Bear wave';
+  } else if (!cleanCombo.every((e) => GROUP_FIXED_DIRECTION.has(e))) {
+    word = direction === 'bullish' ? ' Bullish' : ' Bearish';
+  }
+
+  let mtfTag = '';
+  if (cleanCombo.some((e) => GROUP_MTF_EVENTS.has(e))) {
+    let htf: string | undefined = GROUP_MTF_MAP[normTf];
+    if (cleanCombo.length === 1 && cleanCombo[0] === 'mtf_pd_sweep') htf = '1d';
+    else if (cleanCombo.length === 1 && cleanCombo[0] === 'mtf_pw_sweep') htf = '1w';
+    else if (cleanCombo.length === 1 && cleanCombo[0] === 'mtf_pm_sweep') htf = 'M';
+    if (htf) {
+      const htfLabel = TF_LABEL[htf] ?? htf;
+      mtfTag = ` [${htfLabel}→${tfLabel}]`;
+    }
+  }
+
+  const testTag = isTest ? ' [TEST]' : '';
+  const header = `${icon} <u><b> # ${escapeTelegramHtml(tfLabel)} ${escapeTelegramHtml(name)}${escapeTelegramHtml(word)}${escapeTelegramHtml(mtfTag)}${testTag}:</b></u>`;
+  const footer = `🕒 Candle close: ${escapeTelegramHtml(formatDisplayTime(closeTimeMs))}`;
+
+  const sortedSyms = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))).sort();
+  if (sortedSyms.length === 0) return [];
+
+  const rows = sortedSyms.map((s) => `▶️ ${escapeTelegramHtml(s)}.P - ${escapeTelegramHtml(tfShort)}`);
+  const sep = rowGap ? '\n\n' : '\n';
+  const chunks: string[] = [];
+  for (let k = 0; k < rows.length; k += 80) {
+    chunks.push(`${header}\n\n${rows.slice(k, k + 80).join(sep)}\n\n${footer}`);
+  }
+  return chunks;
 }
 
 export class TelegramService {
@@ -858,6 +992,103 @@ export class TelegramService {
     }
 
     return sent.ok;
+  }
+
+  public async sendSmcGroupAlert(params: {
+    chatId: string;
+    autoTopics: boolean;
+    timeframe: string;
+    direction: TelegramDirection;
+    combo: string[];
+    symbols: string[];
+    closeTimeMs: number;
+    isTest?: boolean;
+  }): Promise<boolean> {
+    const trimmedChat = (params.chatId || this.getDefaultChatId()).trim();
+    if (!this.isServerConfigured() || !trimmedChat) return false;
+
+    const chunks = formatTelegramSmcGroupHtml({
+      timeframe: params.timeframe,
+      combo: params.combo,
+      direction: params.direction,
+      symbols: params.symbols,
+      closeTimeMs: params.closeTimeMs,
+      isTest: params.isTest,
+    });
+    if (chunks.length === 0) return false;
+
+    const normTf = normalizeTelegramTf(params.timeframe);
+    const spec: TelegramTopicSpec = {
+      kind: 'tf_dir',
+      tf: normTf,
+      direction: params.direction,
+      key: buildTopicKey(normTf, params.direction),
+      name: buildTopicName(normTf, params.direction),
+      color: TELEGRAM_TOPIC_COLORS[params.direction],
+    };
+
+    const canUseTopics = params.autoTopics && isSupergroupChatId(trimmedChat);
+    let topics = this.getMergedTopics(trimmedChat);
+
+    if (!topics[spec.key] && canUseTopics) {
+      const ensured = await this.ensureTopics(trimmedChat, [spec], {
+        allowAuto: true,
+        forceRetry: true,
+      });
+      topics = ensured.topics;
+    }
+
+    let threadId = topics[spec.key]?.threadId ?? null;
+    let allOk = true;
+
+    for (let idx = 0; idx < chunks.length; idx += 1) {
+      const html = chunks[idx];
+      let sentOk = false;
+
+      if (threadId && canUseTopics) {
+        const firstTry = await this.sendMessage(trimmedChat, html, {
+          topicId: threadId,
+          topicKey: spec.key,
+          allowFallbackToMain: false,
+        });
+        if (firstTry.ok) {
+          sentOk = true;
+        } else if (firstTry.staleTopic) {
+          const recreated = await this.ensureTopics(trimmedChat, [spec], {
+            allowAuto: true,
+            forceRetry: true,
+          });
+          threadId = recreated.topics[spec.key]?.threadId ?? null;
+          if (threadId) {
+            const secondTry = await this.sendMessage(trimmedChat, html, {
+              topicId: threadId,
+              topicKey: spec.key,
+              allowFallbackToMain: true,
+            });
+            sentOk = secondTry.ok;
+          }
+        }
+      }
+
+      if (!sentOk) {
+        const sent = await this.sendMessage(trimmedChat, html, {
+          topicId: threadId,
+          topicKey: spec.key,
+          allowFallbackToMain: true,
+        });
+        sentOk = sent.ok;
+        if (sent.fellBackToMain && canUseTopics) {
+          void this.ensureTopics(trimmedChat, [spec], { allowAuto: true, forceRetry: true });
+        }
+      }
+
+      if (!sentOk) allOk = false;
+      if (chunks.length > 1 && idx < chunks.length - 1) {
+        await sleep(350);
+      }
+    }
+
+    return allOk;
   }
 
   /**

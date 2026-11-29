@@ -52,6 +52,10 @@ import {
   type SmcSentinelTimeframe,
   type SmcTrendFilter,
 } from '../lib/smcSentinelConfig';
+import {
+  formatAlertEventLabel,
+  type MutedAlertFilters,
+} from '../lib/alertToastFilters';
 
 export interface TelegramVerifyResult {
   ok: boolean;
@@ -108,6 +112,10 @@ interface SmcAlertsPanelProps {
     symbol?: string
   ) => Promise<AlertLogRecord | null> | void;
   smcSyncVersion?: number;
+  mutedAlertFilters?: MutedAlertFilters;
+  onUnmuteAlertRule?: (ruleId: string) => void;
+  onUnmuteAlertEvent?: (eventId: string) => void;
+  onClearMutedAlertFilters?: () => void;
   onSaveNotificationSettings: (input: {
     telegramChatId: string;
     fcmToken: string;
@@ -216,6 +224,10 @@ export function SmcAlertsPanel({
   onTestAlert,
   onTestSmcRule,
   smcSyncVersion = 0,
+  mutedAlertFilters,
+  onUnmuteAlertRule,
+  onUnmuteAlertEvent,
+  onClearMutedAlertFilters,
   onSaveNotificationSettings,
   onVerifyTelegram,
   onSetupTelegramTopics,
@@ -745,18 +757,77 @@ export function SmcAlertsPanel({
           </div>
         )}
 
-        {/* Live Test Dispatch Feedback Banner */}
+        {/* Muted Alert Toast Filters Strip (allows one-click unmuting of rules/event types muted from toasts) */}
+        {mutedAlertFilters &&
+          mutedAlertFilters.ruleIds.length + mutedAlertFilters.eventIds.length > 0 && (
+            <div
+              data-testid="muted-toast-filters-strip"
+              className="w-full rounded-lg border border-[#f5bf35]/35 bg-[#080e1c] px-2.5 py-2 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                <span className="font-mono-tabular font-semibold text-[#f5bf35] inline-flex items-center gap-1.5">
+                  <BellOff className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>
+                    Muted Toasts (
+                    {mutedAlertFilters.ruleIds.length + mutedAlertFilters.eventIds.length})
+                  </span>
+                </span>
+                {onClearMutedAlertFilters && (
+                  <button
+                    type="button"
+                    onClick={onClearMutedAlertFilters}
+                    className="text-[10px] font-semibold text-[#00e0ff] hover:underline cursor-pointer"
+                  >
+                    Unmute all
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {mutedAlertFilters.ruleIds.map((ruleId) => {
+                  const ruleObj = smcRules.find((r) => r.id === ruleId);
+                  const label =
+                    ruleObj?.name ?? mutedAlertFilters.ruleLabels[ruleId] ?? ruleId;
+                  return (
+                    <button
+                      key={`rule-${ruleId}`}
+                      type="button"
+                      onClick={() => onUnmuteAlertRule?.(ruleId)}
+                      title="Click to unmute rule toasts"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#13203b] border border-[#ff4d6d]/40 text-[10.5px] text-[#fecdd3] hover:bg-[#ff4d6d]/20 cursor-pointer"
+                    >
+                      <span>Rule: {label}</span>
+                      <X className="w-2.5 h-2.5" aria-hidden="true" />
+                    </button>
+                  );
+                })}
+                {mutedAlertFilters.eventIds.map((evId) => (
+                  <button
+                    key={`ev-${evId}`}
+                    type="button"
+                    onClick={() => onUnmuteAlertEvent?.(evId)}
+                    title="Click to unmute event toasts"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#13203b] border border-[#f5bf35]/40 text-[10.5px] text-[#fef3c7] hover:bg-[#f5bf35]/20 cursor-pointer"
+                  >
+                    <span>Event: {formatAlertEventLabel(evId)}</span>
+                    <X className="w-2.5 h-2.5" aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+        {/* Live Test Dispatch Feedback Banner (SMC_bot dark styling) */}
         {testToast && (
           <div
             role="status"
-            className="w-full rounded-lg border border-[#94a3b8] bg-[#e2e8f0] text-[#0f172a] shadow-lg px-2.5 py-2 text-[11px] flex items-start justify-between gap-2"
+            className="w-full rounded-lg border border-[#00ff9d]/40 border-l-[3px] border-l-[#00ff9d] bg-[#080e1c] text-[#e6eefc] shadow-lg px-2.5 py-2 text-[11px] flex items-start justify-between gap-2"
           >
             <div className="min-w-0">
-              <div className="font-semibold text-[#047857] flex items-center gap-1">
+              <div className="font-semibold text-[#00ff9d] flex items-center gap-1">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span className="truncate">{testToast.title}</span>
               </div>
-              <p className="text-[10.5px] text-[#1e293b] mt-0.5 leading-snug break-words">
+              <p className="text-[10.5px] text-[#cbd5e1] mt-0.5 leading-snug break-words">
                 {testToast.body}
               </p>
             </div>
@@ -764,7 +835,7 @@ export function SmcAlertsPanel({
               type="button"
               onClick={() => setTestToast(null)}
               aria-label="Dismiss test alert"
-              className="p-1 text-[#475569] hover:text-[#0f172a] cursor-pointer"
+              className="p-1 text-[#7c90b0] hover:text-[#e6eefc] cursor-pointer"
             >
               <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>

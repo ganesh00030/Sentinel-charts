@@ -18,9 +18,16 @@ import {
 } from '../../src/lib/smcSentinelConfig.ts';
 import { evaluateCandleAlert, evaluatePriceAlert } from './evaluator.ts';
 import {
+  BOT_TF_TO_BYBIT,
   BYBIT_TO_SMC_TF,
+  SMC_EVENT_LABELS,
+  SMC_MTF_MAP,
+  computeCandleCloseMs,
   evaluateSmcEventRulesForBar,
+  getRequiredExtraIntervalsForEvents,
   mapSmcTfToBybitInterval,
+  normalizeBotTf,
+  type SmcMtfContext,
 } from './smcEvaluator.ts';
 import {
   TelegramService,
@@ -38,6 +45,7 @@ const MAX_CACHED_CANDLES = 250;
 const PRELOAD_CANDLE_LIMIT = 250;
 const BUFFER_PRELOAD_CONCURRENCY = 4;
 const PRELOAD_RETRY_BACKOFF_MS = 60_000;
+const DEFAULT_SMC_BATCH_WINDOW_MS = 2_500;
 const ENV_DEFAULT_USER_ID = '__env_default__';
 
 const PRICE_CONDITIONS = new Set(['price_above', 'price_below']);
@@ -46,6 +54,27 @@ interface IndexedSmcRule {
   userId: string;
   rule: SmcSentinelAlertRule;
   symbolSet: Set<string>;
+}
+
+interface PendingSmcGroupBatch {
+  key: string;
+  userId: string;
+  bybitInterval: BybitInterval;
+  timeframeLabel: SmcSentinelTimeframe;
+  barTime: number;
+  closeTimeMs: number;
+  direction: SmcDirection;
+  combo: string[];
+  symbols: Map<string, number>; // symbol -> triggerPrice
+  ruleIds: Set<string>;
+  ruleNames: Set<string>;
+  channels: Set<string>;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+export interface AlertWorkerOptions {
+  /** Coalescing window (ms) for grouping same-candle same-event SMC hits across pairs into one message */
+  batchWindowMs?: number;
 }
 
 export interface AlertWorkerDiagnostics {
@@ -66,6 +95,7 @@ export class AlertWorker {
   private readonly bybitRest: BybitRestClient;
   private readonly wsHub: BybitWsHub;
   public readonly telegram: TelegramService;
+  private readonly batchWindowMs: number;
 
   private activeRules: Array<AlertRuleRecord & { userId: string }> = [];
   private smcConfigs: Array<{ userId: string; rules: SmcSentinelAlertRule[]; watchlist: string[] }> = [];
@@ -81,6 +111,7 @@ export class AlertWorker {
   private activePreloadWorkers = 0;
   private readonly cooldowns = new Map<string, number>();
   private readonly firedSmcBarKeys = new Map<string, number>();
+  private readonly pendingSmcBatches = new Map<string, PendingSmcGroupBatch>();
 
   private unsubTicker: (() => void) | null = null;
   private unsubKline: (() => void) | null = null;
@@ -89,12 +120,17 @@ export class AlertWorker {
     db: AppDatabase,
     bybitRest: BybitRestClient,
     wsHub: BybitWsHub,
-    telegram?: TelegramService
+    telegram?: TelegramService,
+    options?: AlertWorkerOptions
   ) {
     this.db = db;
     this.bybitRest = bybitRest;
     this.wsHub = wsHub;
     this.telegram = telegram ?? new TelegramService(db);
+    this.batchWindowMs =
+      typeof options?.batchWindowMs === 'number' && options.batchWindowMs >= 0
+        ? options.batchWindowMs
+        : DEFAULT_SMC_BATCH_WINDOW_MS;
   }
 
   public start(): void {
@@ -136,6 +172,10 @@ export class AlertWorker {
     this.unsubKline?.();
     this.unsubTicker = null;
     this.unsubKline = null;
+    for (const batch of this.pendingSmcBatches.values()) {
+      if (batch.timer) clearTimeout(batch.timer);
+    }
+    this.pendingSmcBatches.clear();
     this.wsHub.pinServerTopics('alert-worker', []);
   }
 
@@ -244,10 +284,15 @@ export class AlertWorker {
         for (const tfLabel of rule.timeframes) {
           const bybitTf = mapSmcTfToBybitInterval(tfLabel);
           if (!isValidInterval(bybitTf)) continue;
+          const extraIntervals = getRequiredExtraIntervalsForEvents(bybitTf, rule.events);
 
           for (const sym of symbolSet) {
             topics.add(`kline.${bybitTf}.${sym}`);
             queuePreload(sym, bybitTf);
+            for (const extraTf of extraIntervals) {
+              topics.add(`kline.${extraTf}.${sym}`);
+              queuePreload(sym, extraTf);
+            }
             const idxKey = `${sym}:${bybitTf}`;
             const bucket = this.smcIndexByKey.get(idxKey);
             if (bucket) {
@@ -406,13 +451,29 @@ export class AlertWorker {
     }
   }
 
+  private buildMtfContext(symbol: string, interval: BybitInterval): SmcMtfContext {
+    const botTf = normalizeBotTf(interval);
+    const htfBot = SMC_MTF_MAP[botTf];
+    const htfInterval = htfBot ? BOT_TF_TO_BYBIT[htfBot] : undefined;
+    return {
+      htfKlines: htfInterval ? this.candleBuffers.get(`${symbol}:${htfInterval}`) : undefined,
+      dailyKlines: this.candleBuffers.get(`${symbol}:D`),
+      weeklyKlines: this.candleBuffers.get(`${symbol}:W`),
+      monthlyKlines: this.candleBuffers.get(`${symbol}:M`),
+    };
+  }
+
   public handleKline(symbol: string, interval: BybitInterval, kline: BybitKline): void {
     const key = `${symbol}:${interval}`;
     const rules = this.activeRules.filter(
       (r) => r.symbol === symbol && r.timeframe === interval && !PRICE_CONDITIONS.has(r.conditionType)
     );
     const smcEntries = this.smcIndexByKey.get(key) ?? [];
-    if (rules.length === 0 && smcEntries.length === 0) return;
+
+    // Always keep HTF/period buffers updated when we already track them for MTF strategies
+    const shouldKeepBuffer =
+      rules.length > 0 || smcEntries.length > 0 || this.candleBuffers.has(key);
+    if (!shouldKeepBuffer) return;
 
     let buf = this.candleBuffers.get(key);
     if (!buf) {
@@ -454,7 +515,8 @@ export class AlertWorker {
       }
     }
 
-    if (smcEntries.length > 0 && buf.length >= 15) {
+    // Strict closed-candle SMC evaluation (matches smc_bot — zero mid-bar repainting)
+    if (isConfirmedClose && smcEntries.length > 0 && buf.length >= 15) {
       const tfLabel = (BYBIT_TO_SMC_TF[interval] ?? '15m') as SmcSentinelTimeframe;
       const entriesByUser = new Map<string, SmcSentinelAlertRule[]>();
       for (const entry of smcEntries) {
@@ -463,36 +525,151 @@ export class AlertWorker {
         else entriesByUser.set(entry.userId, [entry.rule]);
       }
 
+      const mtfContext = this.buildMtfContext(symbol, interval);
+
       for (const [userId, userRules] of entriesByUser.entries()) {
         const hits = evaluateSmcEventRulesForBar({
           rules: userRules,
           symbol,
           timeframeLabel: tfLabel,
           klines: buf,
-          isConfirmedClose,
+          isConfirmedClose: true,
+          mtfContext,
         });
+
         for (const hit of hits) {
-          const dedupeKey = `${userId}:${hit.rule.id}:${symbol}:${interval}:${hit.barTime}:${hit.direction}`;
+          // Deduplicate per (user, symbol, interval, barTime, direction, comboKey) — never per-rule!
+          const dedupeKey = `${userId}:${symbol}:${interval}:${hit.barTime}:${hit.direction}:${hit.comboKey}`;
           if (this.firedSmcBarKeys.has(dedupeKey)) continue;
           this.firedSmcBarKeys.set(dedupeKey, Date.now());
-          if (this.firedSmcBarKeys.size > 4000) {
+          if (this.firedSmcBarKeys.size > 6000) {
             const cutoff = Date.now() - 3_600_000;
             for (const [k, ts] of this.firedSmcBarKeys.entries()) {
               if (ts < cutoff) this.firedSmcBarKeys.delete(k);
             }
           }
-          void this.dispatchSmcEventAlert({
+
+          this.enqueueSmcGroupHit({
             userId,
-            rule: hit.rule,
-            symbol,
             bybitInterval: interval,
+            timeframeLabel: tfLabel,
+            barTime: hit.barTime,
+            closeTimeMs: hit.closeTimeMs,
             direction: hit.direction,
+            combo: hit.matchedEvents,
+            comboKey: hit.comboKey,
+            symbol,
             triggerPrice: hit.triggerPrice,
-            message: hit.message,
+            matchedRules: hit.matchedRules,
           });
         }
       }
     }
+  }
+
+  private enqueueSmcGroupHit(params: {
+    userId: string;
+    bybitInterval: BybitInterval;
+    timeframeLabel: SmcSentinelTimeframe;
+    barTime: number;
+    closeTimeMs: number;
+    direction: SmcDirection;
+    combo: string[];
+    comboKey: string;
+    symbol: string;
+    triggerPrice: number;
+    matchedRules: SmcSentinelAlertRule[];
+  }): void {
+    const batchKey = `${params.userId}:${params.bybitInterval}:${params.barTime}:${params.direction}:${params.comboKey}`;
+    let batch = this.pendingSmcBatches.get(batchKey);
+    if (!batch) {
+      batch = {
+        key: batchKey,
+        userId: params.userId,
+        bybitInterval: params.bybitInterval,
+        timeframeLabel: params.timeframeLabel,
+        barTime: params.barTime,
+        closeTimeMs: params.closeTimeMs,
+        direction: params.direction,
+        combo: params.combo,
+        symbols: new Map<string, number>(),
+        ruleIds: new Set<string>(),
+        ruleNames: new Set<string>(),
+        channels: new Set<string>(),
+        timer: null,
+      };
+      this.pendingSmcBatches.set(batchKey, batch);
+    }
+
+    batch.symbols.set(params.symbol, params.triggerPrice);
+    for (const rule of params.matchedRules) {
+      batch.ruleIds.add(rule.id);
+      batch.ruleNames.add(rule.name);
+      const chs =
+        Array.isArray(rule.channels) && rule.channels.length > 0
+          ? rule.channels
+          : ['in_app', 'telegram', 'fcm'];
+      for (const ch of chs) batch.channels.add(ch);
+    }
+
+    if (!batch.timer) {
+      const targetKey = batchKey;
+      batch.timer = setTimeout(() => {
+        void this.flushSmcBatch(targetKey);
+      }, this.batchWindowMs);
+    }
+  }
+
+  /** Immediately flush all queued SMC group batches (useful for graceful shutdown & deterministic tests) */
+  public async flushPendingSmcBatches(): Promise<void> {
+    const keys = Array.from(this.pendingSmcBatches.keys());
+    for (const key of keys) {
+      await this.flushSmcBatch(key);
+    }
+  }
+
+  private async flushSmcBatch(batchKey: string): Promise<AlertLogRecord | null> {
+    const batch = this.pendingSmcBatches.get(batchKey);
+    if (!batch) return null;
+    if (batch.timer) {
+      clearTimeout(batch.timer);
+      batch.timer = null;
+    }
+    this.pendingSmcBatches.delete(batchKey);
+
+    const sortedSymbols = Array.from(batch.symbols.keys()).sort();
+    if (sortedSymbols.length === 0) return null;
+
+    const primarySymbol = sortedSymbols[0];
+    const primaryPrice = batch.symbols.get(primarySymbol) ?? 0;
+    const ruleIds = Array.from(batch.ruleIds);
+    const ruleNames = Array.from(batch.ruleNames);
+    const primaryRuleId = ruleIds[0] ?? 'smc-group';
+    const primaryRuleName = ruleNames.join(' / ') || 'SMC Alert';
+    const comboLabels = batch.combo.map((id) => SMC_EVENT_LABELS[id] ?? id).join(' + ');
+    const dirWord = batch.direction === 'bullish' ? 'Bullish' : 'Bearish';
+    const symbolsSummary =
+      sortedSymbols.length <= 4
+        ? sortedSymbols.join(', ')
+        : `${sortedSymbols.slice(0, 4).join(', ')} +${sortedSymbols.length - 4}`;
+
+    const message = `${batch.timeframeLabel} ${comboLabels} ${dirWord} · ${symbolsSummary} [${primaryRuleName}]`;
+
+    return this.dispatchSmcGroupAlert({
+      userId: batch.userId,
+      ruleId: primaryRuleId,
+      ruleIds,
+      ruleName: primaryRuleName,
+      bybitInterval: batch.bybitInterval,
+      timeframeLabel: batch.timeframeLabel,
+      direction: batch.direction,
+      combo: batch.combo,
+      symbols: sortedSymbols,
+      triggerPrice: primaryPrice,
+      closeTimeMs: batch.closeTimeMs,
+      requestedChannels: Array.from(batch.channels),
+      message,
+    });
   }
 
   private isOnCooldown(ruleId: string): boolean {
@@ -530,6 +707,8 @@ export class AlertWorker {
     const tfLabel = rule.timeframes[0] ?? '1H';
     const bybitTf = mapSmcTfToBybitInterval(tfLabel);
     const dir: SmcDirection = rule.directions[0] ?? 'bullish';
+    const combo = rule.events.length > 0 ? [rule.events[0]] : ['internal_choch'];
+    const closeTimeMs = Date.now();
 
     let price = this.lastPriceBySymbol.get(sym) ?? 0;
     if (!Number.isFinite(price) || price <= 0) {
@@ -541,34 +720,51 @@ export class AlertWorker {
       }
     }
 
-    const evText = rule.events.slice(0, 2).join(' + ') || 'SMC Event';
-    const message = `[TEST] ${sym} (${tfLabel}) ${dir === 'bullish' ? 'Bullish' : 'Bearish'} · ${evText} [${rule.name}]`;
+    const comboLabel = combo.map((id) => SMC_EVENT_LABELS[id] ?? id).join(' + ');
+    const message = `[TEST] ${tfLabel} ${comboLabel} ${dir === 'bullish' ? 'Bullish' : 'Bearish'} · ${sym} [${rule.name}]`;
 
-    return this.dispatchSmcEventAlert({
+    const requestedChannels =
+      Array.isArray(rule.channels) && rule.channels.length > 0
+        ? rule.channels
+        : ['in_app', 'telegram', 'fcm'];
+
+    return this.dispatchSmcGroupAlert({
       userId,
-      rule,
-      symbol: sym,
+      ruleId: rule.id,
+      ruleIds: [rule.id],
+      ruleName: rule.name,
       bybitInterval: bybitTf,
+      timeframeLabel: tfLabel,
       direction: dir,
+      combo,
+      symbols: [sym],
       triggerPrice: price,
+      closeTimeMs,
+      requestedChannels,
       message,
       isTest: true,
     });
   }
 
-  private async dispatchSmcEventAlert(params: {
+  private async dispatchSmcGroupAlert(params: {
     userId: string;
-    rule: SmcSentinelAlertRule;
-    symbol: string;
+    ruleId: string;
+    ruleIds: string[];
+    ruleName: string;
     bybitInterval: BybitInterval;
+    timeframeLabel: SmcSentinelTimeframe;
     direction: SmcDirection;
+    combo: string[];
+    symbols: string[];
     triggerPrice: number;
+    closeTimeMs: number;
+    requestedChannels: string[];
     message: string;
     isTest?: boolean;
   }): Promise<AlertLogRecord> {
     const requestedChannels =
-      Array.isArray(params.rule.channels) && params.rule.channels.length > 0
-        ? params.rule.channels
+      params.requestedChannels.length > 0
+        ? params.requestedChannels
         : ['in_app', 'telegram', 'fcm'];
 
     const isEnvFallbackUser = params.userId === ENV_DEFAULT_USER_ID;
@@ -586,54 +782,69 @@ export class AlertWorker {
       : this.db.getUserPushConfig(params.userId);
 
     if (requestedChannels.includes('telegram')) {
-      const ok = await this.telegram.sendAlert({
+      const ok = await this.telegram.sendSmcGroupAlert({
         chatId: pushConfig.telegramChatId,
         autoTopics: pushConfig.telegramAutoTopics,
-        rule: {
-          symbol: params.symbol,
-          timeframe: params.bybitInterval,
-          conditionType: params.direction === 'bullish' ? 'smc_bos_bull' : 'smc_bos_bear',
-          thresholdValue: params.triggerPrice,
-        },
-        triggerPrice: params.triggerPrice,
-        message: params.message,
+        timeframe: params.bybitInterval,
+        direction: params.direction,
+        combo: params.combo,
+        symbols: params.symbols,
+        closeTimeMs: params.closeTimeMs,
         isTest: params.isTest,
       });
       if (ok) deliveredChannels.push('telegram');
     }
 
+    const primarySymbol = params.symbols[0] ?? 'BTCUSDT';
+
     if (!isEnvFallbackUser && requestedChannels.includes('fcm')) {
-      const ok = await this.sendFcmAlert(pushConfig.fcmToken, params.symbol, params.message);
+      const ok = await this.sendFcmAlert(pushConfig.fcmToken, primarySymbol, params.message);
       if (ok) deliveredChannels.push('fcm');
     }
+
+    const enrichedMeta = {
+      ruleName: params.ruleName,
+      ruleIds: params.ruleIds,
+      eventIds: params.combo,
+      timeframe: params.timeframeLabel,
+      direction: params.direction,
+      symbols: params.symbols,
+      closeTimeMs: params.closeTimeMs,
+    };
 
     if (isEnvFallbackUser) {
       return {
         id: `env-${Date.now()}`,
-        alertId: params.rule.id,
-        symbol: params.symbol,
+        alertId: params.ruleId,
+        symbol: primarySymbol,
         triggerPrice: params.triggerPrice,
         message: params.message,
         deliveredChannels: deliveredChannels.length > 0 ? deliveredChannels : ['telegram'],
         triggeredAt: new Date().toISOString(),
+        ...enrichedMeta,
       };
     }
 
-    const log = this.db.recordSmcEventTrigger({
-      ruleId: params.rule.id,
+    const baseLog = this.db.recordSmcEventTrigger({
+      ruleId: params.ruleId,
       userId: params.userId,
-      symbol: params.symbol,
+      symbol: primarySymbol,
       triggerPrice: params.triggerPrice,
       message: params.message,
       deliveredChannels: deliveredChannels.length > 0 ? deliveredChannels : ['in_app'],
     });
 
+    const enrichedLog: AlertLogRecord = {
+      ...baseLog,
+      ...enrichedMeta,
+    };
+
     this.wsHub.sendToUser(params.userId, {
       type: 'alert_triggered',
-      log,
+      log: enrichedLog,
     });
 
-    return log;
+    return enrichedLog;
   }
 
   private async dispatchAlert(
@@ -680,7 +891,7 @@ export class AlertWorker {
       if (ok) deliveredChannels.push('fcm');
     }
 
-    const log = this.db.recordAlertTrigger({
+    const baseLog = this.db.recordAlertTrigger({
       alertId: rule.id,
       userId: rule.userId,
       symbol: rule.symbol,
@@ -689,12 +900,22 @@ export class AlertWorker {
       deliveredChannels: deliveredChannels.length > 0 ? deliveredChannels : ['in_app'],
     });
 
+    const isPriceCond = PRICE_CONDITIONS.has(rule.conditionType);
+    const enrichedLog: AlertLogRecord = {
+      ...baseLog,
+      ruleName: `${rule.symbol} ${formatConditionLabel(rule.conditionType)}`,
+      ruleIds: [rule.id],
+      eventIds: [isPriceCond ? rule.conditionType : rule.conditionType],
+      timeframe: rule.timeframe,
+      symbols: [rule.symbol],
+    };
+
     this.wsHub.sendToUser(rule.userId, {
       type: 'alert_triggered',
-      log,
+      log: enrichedLog,
     });
 
-    return log;
+    return enrichedLog;
   }
 
   private async sendFcmAlert(fcmToken: string, symbol: string, message: string): Promise<boolean> {
