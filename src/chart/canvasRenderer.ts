@@ -15,6 +15,31 @@ import { computeSessionBoxes } from '../lib/sessions';
 
 const SENTINEL_HUD_FONT = '"Chakra Petch", "Space Grotesk", "JetBrains Mono", sans-serif';
 
+export function clampSmcBoxOpacity(value: number | undefined, fallback = 50): number {
+  const num = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  return Math.max(0, Math.min(100, num));
+}
+
+export interface ResolvedSmcBoxStyle {
+  obScale: number;
+  fvgScale: number;
+  oteScale: number;
+  fvgFillColor: string;
+  fvgBullOutlineColor: string;
+  fvgBearOutlineColor: string;
+}
+
+export function resolveSmcBoxStyle(smcConfig: SmcConfig): ResolvedSmcBoxStyle {
+  return {
+    obScale: clampSmcBoxOpacity(smcConfig.obBoxOpacity, 50) / 100,
+    fvgScale: clampSmcBoxOpacity(smcConfig.fvgBoxOpacity, 50) / 100,
+    oteScale: clampSmcBoxOpacity(smcConfig.oteBoxOpacity, 50) / 100,
+    fvgFillColor: smcConfig.fvgFillColor || '#2962ff',
+    fvgBullOutlineColor: smcConfig.fvgBullOutlineColor || '#10b981',
+    fvgBearOutlineColor: smcConfig.fvgBearOutlineColor || '#f43f5e',
+  };
+}
+
 export interface CoordMapper {
   timeToX: (time: number) => number | null;
   priceToY: (price: number) => number | null;
@@ -770,6 +795,8 @@ export function renderChartOverlay(
 
   // 1. Render Smart Money Concepts (SMC) Overlay
   if (smc && smcConfig.enabled) {
+    const smcBoxStyle = resolveSmcBoxStyle(smcConfig);
+
     // Period High/Low Reference Levels (PDH/PDL, PWH/PWL, PMH/PML)
     if (smcConfig.showPeriodLevels) {
       ctx.save();
@@ -798,6 +825,7 @@ export function renderChartOverlay(
 
     // Order Blocks — invalidated zones (faded dashed + strikethrough label) followed by active unmitigated zones
     if (smcConfig.showOrderBlocks) {
+      const obScale = smcBoxStyle.obScale;
       if (smcConfig.showObInvalidation !== false && smc.invalidatedOrderBlocks?.length > 0) {
         ctx.save();
         ctx.font = `600 9px ${SENTINEL_HUD_FONT}`;
@@ -820,15 +848,15 @@ export function renderChartOverlay(
 
           const baseColor = ob.direction === 'bull' ? smcConfig.bullColor : smcConfig.bearColor;
 
-          // Faded translucent fill + faded dashed border
-          ctx.fillStyle = hexToRgba(baseColor, 0.055);
-          ctx.strokeStyle = hexToRgba(baseColor, 0.36);
+          // Faded translucent fill + faded dashed border scaled by obBoxOpacity
+          ctx.fillStyle = hexToRgba(baseColor, 0.055 * obScale);
+          ctx.strokeStyle = hexToRgba(baseColor, 0.36 * obScale);
           ctx.lineWidth = 1;
           ctx.setLineDash([4, 3]);
           ctx.fillRect(left, boxTop, right - left, boxHeight);
           ctx.strokeRect(left + 0.5, boxTop + 0.5, right - left - 1, boxHeight - 1);
           ctx.setLineDash([]);
-          drawZoneMidLine(ctx, left, right, boxTop, boxHeight, (ob.top + ob.bottom) / 2, priceToY, 0.24);
+          drawZoneMidLine(ctx, left, right, boxTop, boxHeight, (ob.top + ob.bottom) / 2, priceToY, 0.24 * obScale);
 
           // Strikethrough 'Invalidated' label
           if (right - left >= 10) {
@@ -888,12 +916,12 @@ export function renderChartOverlay(
 
         const baseColor = ob.direction === 'bull' ? smcConfig.bullColor : smcConfig.bearColor;
 
-        ctx.fillStyle = hexToRgba(baseColor, 0.16);
-        ctx.strokeStyle = hexToRgba(baseColor, 0.55);
+        ctx.fillStyle = hexToRgba(baseColor, 0.16 * obScale);
+        ctx.strokeStyle = hexToRgba(baseColor, 0.55 * obScale);
         ctx.lineWidth = 1;
         ctx.fillRect(left, boxTop, right - left, boxHeight);
         ctx.strokeRect(left + 0.5, boxTop + 0.5, right - left - 1, boxHeight - 1);
-        drawZoneMidLine(ctx, left, right, boxTop, boxHeight, (ob.top + ob.bottom) / 2, priceToY, 0.42);
+        drawZoneMidLine(ctx, left, right, boxTop, boxHeight, (ob.top + ob.bottom) / 2, priceToY, 0.42 * obScale);
 
         if (right - left >= 38) {
           ctx.fillStyle = hexToRgba(baseColor, 0.92);
@@ -908,8 +936,9 @@ export function renderChartOverlay(
       ctx.restore();
     }
 
-    // Fair Value Gaps (FVG from smc.py — strictly bounded to 10 candles from creation)
+    // Fair Value Gaps (FVG from smc.py — blue inside, green bullish outline / red bearish outline, scaled by fvgBoxOpacity)
     if (smcConfig.showFvg !== false && smc.fvgs && smc.fvgs.length > 0) {
+      const fvgScale = smcBoxStyle.fvgScale;
       ctx.save();
       ctx.font = `600 9px ${SENTINEL_HUD_FONT}`;
       for (const fvg of smc.fvgs) {
@@ -928,11 +957,16 @@ export function renderChartOverlay(
         const boxHeight = Math.max(3, Math.abs(yBot - yTop));
         if (boxTop + boxHeight < 0 || boxTop > height) continue;
 
-        const fvgColor = fvg.direction === 'bull' ? '#00e0ff' : '#ff4d6d';
-        ctx.fillStyle = hexToRgba(fvgColor, fvg.mitigatedTime ? 0.05 : 0.11);
-        ctx.strokeStyle = hexToRgba(fvgColor, fvg.mitigatedTime ? 0.2 : 0.38);
+        const fvgOutlineColor =
+          fvg.direction === 'bull'
+            ? smcBoxStyle.fvgBullOutlineColor
+            : smcBoxStyle.fvgBearOutlineColor;
+        const fvgInsideColor = smcBoxStyle.fvgFillColor;
+
+        ctx.fillStyle = hexToRgba(fvgInsideColor, (fvg.mitigatedTime ? 0.05 : 0.11) * fvgScale);
+        ctx.strokeStyle = hexToRgba(fvgOutlineColor, (fvg.mitigatedTime ? 0.28 : 0.62) * fvgScale);
         ctx.lineWidth = 1;
-        ctx.setLineDash([2, 2]);
+        ctx.setLineDash(fvg.mitigatedTime ? [2, 2] : []);
         ctx.fillRect(left, boxTop, right - left, boxHeight);
         ctx.strokeRect(left + 0.5, boxTop + 0.5, right - left - 1, boxHeight - 1);
         ctx.setLineDash([]);
@@ -944,18 +978,19 @@ export function renderChartOverlay(
           boxHeight,
           (fvg.top + fvg.bottom) / 2,
           priceToY,
-          fvg.mitigatedTime ? 0.22 : 0.42
+          (fvg.mitigatedTime ? 0.22 : 0.42) * fvgScale
         );
         if (right - left >= 28 && boxHeight >= 11) {
-          ctx.fillStyle = hexToRgba(fvgColor, 0.78);
+          ctx.fillStyle = hexToRgba(fvgOutlineColor, fvg.mitigatedTime ? 0.48 : 0.82);
           ctx.fillText('FVG', left + 4, boxTop + 9);
         }
       }
       ctx.restore();
     }
 
-    // Active Optimal Trade Entry (OTE 61.8%–79% zone from smc.py)
+    // Active Optimal Trade Entry (OTE 61.8%–79% zone from smc.py, scaled by oteBoxOpacity)
     if (smcConfig.showOteZone && smc.oteZone) {
+      const oteScale = smcBoxStyle.oteScale;
       const ote = smc.oteZone;
       const x1 = timeToX(ote.startTime);
       const yTop = priceToY(ote.top);
@@ -968,14 +1003,14 @@ export function renderChartOverlay(
         if (boxTop + boxHeight >= 0 && boxTop <= height && right - left >= 6) {
           const oteColor = ote.direction === 'bull' ? '#f59e0b' : '#c084fc';
           ctx.save();
-          ctx.fillStyle = hexToRgba(oteColor, 0.11);
-          ctx.strokeStyle = hexToRgba(oteColor, 0.52);
+          ctx.fillStyle = hexToRgba(oteColor, 0.11 * oteScale);
+          ctx.strokeStyle = hexToRgba(oteColor, 0.52 * oteScale);
           ctx.lineWidth = 1;
           ctx.setLineDash([5, 3]);
           ctx.fillRect(left, boxTop, right - left, boxHeight);
           ctx.strokeRect(left + 0.5, boxTop + 0.5, right - left - 1, boxHeight - 1);
           ctx.setLineDash([]);
-          drawZoneMidLine(ctx, left, right, boxTop, boxHeight, (ote.top + ote.bottom) / 2, priceToY, 0.45);
+          drawZoneMidLine(ctx, left, right, boxTop, boxHeight, (ote.top + ote.bottom) / 2, priceToY, 0.45 * oteScale);
           ctx.font = `600 9.5px ${SENTINEL_HUD_FONT}`;
           const tag = `OTE 61.8–79% (${ote.direction === 'bull' ? 'Bull' : 'Bear'})`;
           const tw = ctx.measureText(tag).width;
@@ -1378,7 +1413,18 @@ export function renderChartOverlay(
     ctx.restore();
   }
 
-  // 5. Render Mobile Long-Press Crosshair Lines
+  // 5. Render Subtle Brand Signature in Bottom-Right of Main Candle Pane (just above RSI divider, left of price axis)
+  if (width >= 140 && height >= 48) {
+    ctx.save();
+    ctx.font = `500 8.25px ${SENTINEL_HUD_FONT}`;
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.62)';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('® Gani Trades', width - 10, height - 10);
+    ctx.restore();
+  }
+
+  // 6. Render Mobile Long-Press Crosshair Lines
   if (mobileCrosshair) {
     renderMobileCrosshair(ctx, mapper, mobileCrosshair);
   }

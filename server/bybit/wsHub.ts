@@ -20,16 +20,20 @@ import type {
 
 const BYBIT_LINEAR_WS_URL = 'wss://stream.bybit.com/v5/public/linear';
 const BYBIT_HEARTBEAT_MS = 20_000;
+const BYBIT_STALE_TIMEOUT_MS = 45_000;
 const MAX_TOPICS_PER_CLIENT = 64;
 const BYBIT_SUBSCRIBE_CHUNK_SIZE = 10;
 
 export type TickerListener = (symbol: string, delta: Partial<BybitTicker>) => void;
 export type KlineListener = (symbol: string, interval: BybitInterval, kline: BybitKline) => void;
+export type ReconnectListener = () => void;
 
 export class BybitWsHub {
   private wss: WebSocketServer | null = null;
   private upstream: WebSocket | null = null;
   private upstreamConnected = false;
+  private hasConnectedOnce = false;
+  private lastUpstreamActivityAt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectAttempt = 0;
@@ -49,6 +53,7 @@ export class BybitWsHub {
 
   private readonly tickerListeners = new Set<TickerListener>();
   private readonly klineListeners = new Set<KlineListener>();
+  private readonly reconnectListeners = new Set<ReconnectListener>();
 
   public attach(server: http.Server): void {
     this.wss = new WebSocketServer({ server, path: '/ws' });
@@ -67,6 +72,13 @@ export class BybitWsHub {
     this.klineListeners.add(listener);
     return () => {
       this.klineListeners.delete(listener);
+    };
+  }
+
+  public onUpstreamReconnect(listener: ReconnectListener): () => void {
+    this.reconnectListeners.add(listener);
+    return () => {
+      this.reconnectListeners.delete(listener);
     };
   }
 
@@ -301,7 +313,10 @@ export class BybitWsHub {
     this.upstream = ws;
 
     ws.on('open', () => {
+      const isReconnect = this.hasConnectedOnce;
+      this.hasConnectedOnce = true;
       this.upstreamConnected = true;
+      this.lastUpstreamActivityAt = Date.now();
       this.reconnectAttempt = 0;
       this.startHeartbeat();
 
@@ -311,15 +326,34 @@ export class BybitWsHub {
         this.sendUpstreamOp('subscribe', activeTopics);
       }
       this.broadcastStatus();
+      if (isReconnect) {
+        for (const listener of this.reconnectListeners) {
+          try {
+            listener();
+          } catch {
+            // Isolate internal reconnect listener errors
+          }
+        }
+      }
     });
 
     ws.on('message', (raw) => {
+      this.lastUpstreamActivityAt = Date.now();
       this.handleUpstreamMessage(raw.toString());
+    });
+
+    ws.on('pong', () => {
+      this.lastUpstreamActivityAt = Date.now();
     });
 
     ws.on('close', () => {
       this.upstreamConnected = false;
       this.stopHeartbeat();
+      if (this.upstreamOpTimer) {
+        clearTimeout(this.upstreamOpTimer);
+        this.upstreamOpTimer = null;
+      }
+      this.upstreamOpQueue.length = 0;
       this.broadcastStatus();
       this.scheduleReconnect();
     });
@@ -332,10 +366,28 @@ export class BybitWsHub {
   private startHeartbeat(): void {
     this.stopHeartbeat();
     this.heartbeatTimer = setInterval(() => {
-      if (this.upstream && this.upstream.readyState === WebSocket.OPEN) {
+      if (!this.upstream || this.upstream.readyState !== WebSocket.OPEN) return;
+      // Terminate silently half-open zombie sockets so reconnect & close reconciliation fire immediately
+      if (
+        this.lastUpstreamActivityAt > 0 &&
+        Date.now() - this.lastUpstreamActivityAt > BYBIT_STALE_TIMEOUT_MS
+      ) {
+        console.warn('[BybitWsHub] Upstream socket stale (no pong/data for >45s) — terminating to reconnect');
+        this.upstreamConnected = false;
+        try {
+          this.upstream.terminate();
+        } catch {
+          // ignore terminate errors
+        }
+        return;
+      }
+      try {
         this.upstream.send(JSON.stringify({ op: 'ping' }));
+      } catch {
+        // ignore send errors; close handler will reconnect
       }
     }, BYBIT_HEARTBEAT_MS);
+    this.heartbeatTimer.unref?.();
   }
 
   private stopHeartbeat(): void {

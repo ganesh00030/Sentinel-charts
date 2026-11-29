@@ -481,6 +481,16 @@ export interface SmcConfig {
   fvgExtend?: number;
   fvgBullColor?: string;
   fvgBearColor?: string;
+  /** Inside fill color for both bullish & bearish FVG boxes (default blue #2962ff) */
+  fvgFillColor?: string;
+  /** Outline color for bullish FVG boxes (default green #10b981) */
+  fvgBullOutlineColor?: string;
+  /** Outline color for bearish FVG boxes (default red #f43f5e) */
+  fvgBearOutlineColor?: string;
+  /** Box opacity percentages (0..100, default 50 = 50% reduced default opacity) */
+  obBoxOpacity?: number;
+  fvgBoxOpacity?: number;
+  oteBoxOpacity?: number;
   // Highs & Lows MTF
   showPeriodLevels: boolean;
   showDailyLevels?: boolean;
@@ -547,8 +557,14 @@ export const DEFAULT_SMC_CONFIG: SmcConfig = {
   showFvg: true,
   fvgAutoThreshold: false,
   fvgExtend: 10,
-  fvgBullColor: '#5384b3',
-  fvgBearColor: '#ff777c',
+  fvgBullColor: '#10b981',
+  fvgBearColor: '#f43f5e',
+  fvgFillColor: '#2962ff',
+  fvgBullOutlineColor: '#10b981',
+  fvgBearOutlineColor: '#f43f5e',
+  obBoxOpacity: 50,
+  fvgBoxOpacity: 50,
+  oteBoxOpacity: 50,
   showPeriodLevels: true,
   showDailyLevels: true,
   dailyLevelStyle: 'solid',
@@ -606,6 +622,8 @@ export interface RsiConfig {
   divSensitivity: number;
   /** Show up/down triangle arrows when RSI 1 crosses 60 from 40 or 40 from 60 */
   showCrossSignals: boolean;
+  /** Show live RSI1/RSI2 value pill & right-axis value tags (default false = clean "RSI 2.0" label only) */
+  showLabels?: boolean;
   /** Internal defaults schema version for migrating legacy saved divSensitivity=2 */
   configVersion?: number;
 }
@@ -626,6 +644,7 @@ export const DEFAULT_RSI_CONFIG: RsiConfig = {
   divLookback: 5,
   divSensitivity: 0,
   showCrossSignals: true,
+  showLabels: false,
   configVersion: 2,
 };
 

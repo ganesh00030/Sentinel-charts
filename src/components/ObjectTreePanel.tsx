@@ -48,6 +48,7 @@ export function ObjectTreePanel({
   const selectedSet = new Set(selectedIds);
   // Display topmost z-order first (front-to-back)
   const ordered = [...drawings].reverse();
+  const hasUnlocked = drawings.some((d) => !d.locked);
 
   return (
     <div className="flex-1 flex flex-col min-h-0">
@@ -63,9 +64,14 @@ export function ObjectTreePanel({
         {drawings.length > 0 && (
           <button
             type="button"
+            disabled={!hasUnlocked}
             onClick={onClearAll}
-            title="Clear all drawings on symbol"
-            className="text-[10px] font-medium text-[#f43f5e] hover:text-[#fb7185] px-1.5 py-0.5 rounded hover:bg-[#f43f5e]/10 cursor-pointer"
+            title={
+              hasUnlocked
+                ? 'Clear unlocked drawings on symbol'
+                : 'Unlock drawings before clearing'
+            }
+            className="text-[10px] font-medium text-[#f43f5e] hover:text-[#fb7185] px-1.5 py-0.5 rounded hover:bg-[#f43f5e]/10 disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent cursor-pointer"
           >
             Clear All
           </button>
@@ -200,10 +206,15 @@ export function ObjectTreePanel({
 
                     <button
                       type="button"
+                      disabled={isLocked}
                       onClick={() => onDelete(d.id)}
-                      aria-label={`Delete ${toolLabel}`}
-                      title="Delete"
-                      className="p-1 text-[#8b96a8] hover:text-[#ef4444] cursor-pointer"
+                      aria-label={
+                        isLocked
+                          ? `Unlock ${toolLabel} to delete`
+                          : `Delete ${toolLabel}`
+                      }
+                      title={isLocked ? 'Unlock to delete' : 'Delete'}
+                      className="p-1 text-[#8b96a8] hover:text-[#ef4444] disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:text-[#8b96a8] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>

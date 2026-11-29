@@ -325,6 +325,7 @@ export class BybitRestClient {
     limit?: number;
     start?: number;
     end?: number;
+    bypassCache?: boolean;
   }): Promise<KlinesPageResult> {
     const symbol = normalizeSymbol(options.symbol);
     if (!symbol) {
@@ -345,13 +346,14 @@ export class BybitRestClient {
         : undefined;
 
     const cacheKey = `${symbol}:${options.interval}:${limit}:${startVal ?? ''}:${endVal ?? ''}`;
+    const inFlightKey = options.bypassCache ? `${cacheKey}:fresh` : cacheKey;
     const now = Date.now();
     const cached = this.klinesCache.get(cacheKey);
-    if (cached && now - cached.fetchedAt < cached.ttlMs) {
+    if (!options.bypassCache && cached && now - cached.fetchedAt < cached.ttlMs) {
       return cached.data;
     }
 
-    const existingFlight = this.klinesInFlight.get(cacheKey);
+    const existingFlight = this.klinesInFlight.get(inFlightKey);
     if (existingFlight) {
       return existingFlight;
     }
@@ -396,16 +398,16 @@ export class BybitRestClient {
         return page;
       } catch (err) {
         // Stale-while-error fallback prevents blank charts during Bybit 10006 bursts
-        if (cached && cached.data.klines.length > 0) {
+        if (!options.bypassCache && cached && cached.data.klines.length > 0) {
           return cached.data;
         }
         throw err;
       } finally {
-        this.klinesInFlight.delete(cacheKey);
+        this.klinesInFlight.delete(inFlightKey);
       }
     })();
 
-    this.klinesInFlight.set(cacheKey, promise);
+    this.klinesInFlight.set(inFlightKey, promise);
     return promise;
   }
 

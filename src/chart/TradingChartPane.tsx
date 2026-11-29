@@ -30,18 +30,24 @@ import {
   VELA_TOOL_SHORTCUTS,
   buildDrawingPatchFromTemplate,
   buildSentinelVelaToolbarOption,
+  computeAutoLockBulkPatches,
+  computeHandleReadoutPosition,
   computePriceScaleHoverLabel,
   computeVelaPlusButtonState,
+  enforceAutoLockOnDoc,
   extractDrawingTemplateSettings,
   extractVelaPositionSetup,
   findPositionDrawingAtPoint,
   getContrastTextColor,
   getVelaNativeRenderer,
   getVelaToolLabel,
+  installVelaAutoLockSupport,
   installVelaCrosshairSmoothing,
+  installVelaDoubleTapGuard,
   installVelaPositionPainter,
   installVelaTextDrawingFix,
   isVelaPositionType,
+  loadVelaAutoLock,
   loadVelaDrawingsDoc,
   loadVelaFavorites,
   loadVelaSnapMode,
@@ -51,9 +57,11 @@ import {
   normalizeVelaToolTemplatesMap,
   registerSentinelDrawingIcons,
   removeDrawingTemplate,
+  resolveActiveHandleReadout,
   resolveActivePositionCrosshair,
   resolveLiveSelectedPositionAxisLevels,
   resolveVisibleTradePreview,
+  saveVelaAutoLock,
   saveVelaDrawingsDoc,
   saveVelaFavorites,
   saveVelaSnapMode,
@@ -61,6 +69,7 @@ import {
   saveVelaToolDefaults,
   saveVelaToolTemplates,
   upsertDrawingTemplate,
+  type VelaAutoLockControllerHandle,
   type VelaDrawingControllerHandle,
   type VelaDrawingUiState,
   type VelaToolTemplateEntry,
@@ -470,6 +479,8 @@ export function TradingChartPane({
   onKlinesChangeRef.current = onKlinesChange;
   const lastDrawingUiSigRef = useRef<string>('');
   const lastBroadcastCrosshairRef = useRef<{ time: number | null; price: number | null } | null>(null);
+  const autoLockRef = useRef<boolean>(loadVelaAutoLock());
+  const autoLockSupportRef = useRef<VelaAutoLockControllerHandle | null>(null);
 
   // High-frequency DOM refs updated without triggering React re-renders
   const overlayRafRef = useRef<number | null>(null);
@@ -481,6 +492,11 @@ export function TradingChartPane({
   const posTpAxisTagRef = useRef<HTMLDivElement | null>(null);
   const posEntryAxisTagRef = useRef<HTMLDivElement | null>(null);
   const posSlAxisTagRef = useRef<HTMLDivElement | null>(null);
+  const handleReadoutElRef = useRef<HTMLDivElement | null>(null);
+  const handleReadoutTagRef = useRef<HTMLSpanElement | null>(null);
+  const handleReadoutPriceRef = useRef<HTMLSpanElement | null>(null);
+  const handleReadoutDeltaRef = useRef<HTMLSpanElement | null>(null);
+  const handleReadoutTimeRef = useRef<HTMLDivElement | null>(null);
   const priceScalePanelRef = useRef<HTMLDivElement | null>(null);
   const priceScaleHoverLabelRef = useRef<HTMLDivElement | null>(null);
   const pointerScrollRafRef = useRef<number | null>(null);
@@ -545,6 +561,7 @@ export function TradingChartPane({
       activeVelaModeRef.current = activeMode;
       const snapMode = chart.drawings.getSnapMode();
       const stayMode = chart.drawings.getStayMode();
+      const autoLock = autoLockRef.current;
       const favorites = chart.drawings.favorites();
       const drawings = chart.drawings.all();
       const selectedIds = selectedVelaIdsRef.current;
@@ -556,6 +573,7 @@ export function TradingChartPane({
         activeMode,
         snapMode,
         stayMode,
+        autoLock,
         favorites,
         selectedIds,
         canUndo,
@@ -570,6 +588,7 @@ export function TradingChartPane({
         activeMode,
         snapMode,
         stayMode,
+        autoLock,
         favorites,
         drawings,
         selectedIds,
@@ -583,6 +602,54 @@ export function TradingChartPane({
       // Safe guard if chart is tearing down
     }
   }, []);
+
+  const applyAutoLockState = useCallback(
+    (nextOn: boolean, opts?: { broadcast?: boolean; syncDrawings?: boolean }) => {
+      autoLockRef.current = nextOn;
+      saveVelaAutoLock(nextOn);
+      autoLockSupportRef.current?.syncToolbar(nextOn);
+
+      const chart = chartRef.current;
+      if (chart && opts?.syncDrawings !== false) {
+        try {
+          const patches = computeAutoLockBulkPatches(chart.drawings.all(), nextOn);
+          if (patches.length > 0) {
+            chart.drawings.updateMany(patches);
+            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+          }
+          const native = getVelaNativeRenderer(chart) as {
+            userDrawings?: {
+              selectedIds?: Set<string>;
+              popup?: { isOpen?: () => boolean; close?: () => void };
+            };
+          } | null;
+          const ud = native?.userDrawings;
+          if (ud?.popup?.isOpen?.()) {
+            const selIds = Array.from(ud.selectedIds ?? []);
+            ud.popup.close?.();
+            if (selIds.length === 1) {
+              chart.drawings.openSettings(selIds[0]);
+            } else if (selIds.length >= 2) {
+              chart.drawings.select(selIds);
+            }
+          }
+          autoLockSupportRef.current?.syncPopup();
+        } catch {
+          // Safe guard
+        }
+      }
+
+      emitDrawingUiState(true);
+      if (opts?.broadcast !== false && typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('sentinel:vela-autolock-updated', {
+            detail: { paneId, autoLock: nextOn },
+          })
+        );
+      }
+    },
+    [paneId, emitDrawingUiState]
+  );
 
   // Auto-hide timezone popover & (+) price action menu on outside click or Escape
   useEffect(() => {
@@ -878,6 +945,9 @@ export function TradingChartPane({
         saveVelaStayMode(on);
         emitDrawingUiState();
       },
+      setAutoLock: (on) => {
+        applyAutoLockState(on);
+      },
       setFavorite: (type, on) => {
         const chart = chartRef.current;
         if (!chart) return;
@@ -901,6 +971,7 @@ export function TradingChartPane({
       },
       lock: (id, locked) => {
         chartRef.current?.drawings.lock(id, locked);
+        autoLockSupportRef.current?.syncPopup();
         emitDrawingUiState();
       },
       show: (id, visible) => {
@@ -920,7 +991,11 @@ export function TradingChartPane({
         emitDrawingUiState();
       },
       remove: (id) => {
-        chartRef.current?.drawings.remove(id);
+        const chart = chartRef.current;
+        if (!chart) return;
+        const target = chart.drawings.all().find((d) => d.id === id);
+        if (!target || target.locked) return;
+        chart.drawings.remove(id);
         emitDrawingUiState();
       },
       undo: () => {
@@ -934,7 +1009,12 @@ export function TradingChartPane({
       clear: () => {
         const chart = chartRef.current;
         if (!chart) return;
-        chart.drawings.clear();
+        const unlockedIds = chart.drawings
+          .all()
+          .filter((d) => !d.locked)
+          .map((d) => d.id);
+        if (unlockedIds.length === 0) return;
+        chart.drawings.removeMany(unlockedIds);
         saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
         emitDrawingUiState();
       },
@@ -944,7 +1024,8 @@ export function TradingChartPane({
         const chart = chartRef.current;
         if (!chart) return;
         if (doc) {
-          chart.drawings.fromJSON(doc);
+          const docToLoad = autoLockRef.current ? enforceAutoLockOnDoc(doc) : doc;
+          chart.drawings.fromJSON(docToLoad);
           saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
         } else {
           chart.drawings.clear();
@@ -959,7 +1040,7 @@ export function TradingChartPane({
     return () => {
       onRegisterDrawingControllerRef.current?.(null);
     };
-  }, [isActive, emitDrawingUiState]);
+  }, [isActive, emitDrawingUiState, applyAutoLockState]);
 
   // Notify parent when active pane full klines update (for Replay, Custom Scripts & AI Chart Bot)
   useEffect(() => {
@@ -1140,6 +1221,69 @@ export function TradingChartPane({
     applyTag(slEl, levels.stopPrice, levels.slBgColor, levels.slTextColor);
   }, []);
 
+  // Sync floating visual coordinate readout (price + timestamp + role badge) near the crosshair
+  // directly via DOM refs at 60fps whenever a drawing handle is being moved or placed
+  const syncDrawingHandleReadout = useCallback((vp: VelaViewportSnapshot | null) => {
+    const el = handleReadoutElRef.current;
+    if (!el) return;
+
+    if (!vp || magicHiddenRef.current || !chartRef.current) {
+      el.style.display = 'none';
+      return;
+    }
+
+    const readout = resolveActiveHandleReadout(chartRef.current);
+    if (!readout) {
+      el.style.display = 'none';
+      return;
+    }
+
+    const tagEl = handleReadoutTagRef.current;
+    const priceEl = handleReadoutPriceRef.current;
+    const deltaEl = handleReadoutDeltaRef.current;
+    const timeEl = handleReadoutTimeRef.current;
+
+    if (tagEl) {
+      tagEl.textContent = readout.roleLabel;
+      tagEl.style.color = readout.accentColor;
+    }
+    if (priceEl) {
+      priceEl.textContent = formatPrice(readout.price, priceScaleRef.current);
+    }
+    if (deltaEl) {
+      if (readout.deltaPct !== null && Number.isFinite(readout.deltaPct)) {
+        const sign = readout.deltaPct >= 0 ? '+' : '';
+        deltaEl.textContent = `${sign}${readout.deltaPct.toFixed(2)}%`;
+        deltaEl.style.color = readout.deltaPct >= 0 ? '#10b981' : '#f43f5e';
+        deltaEl.style.display = 'inline';
+      } else {
+        deltaEl.style.display = 'none';
+      }
+    }
+    if (timeEl) {
+      const cfg = chartSettingsRef.current;
+      const timeSec = Math.round(readout.timeMs / 1000);
+      timeEl.textContent = formatChartTimestampInTimezone(timeSec, cfg.symbol.timezone, {
+        timeHoursFormat: cfg.scales.timeHoursFormat,
+        dayOfWeek: false,
+      });
+    }
+
+    el.style.display = 'flex';
+    const isTouchViewport = typeof window !== 'undefined' && window.innerWidth < 1024;
+    const pos = computeHandleReadoutPosition({
+      x: readout.x,
+      y: readout.y,
+      plotWidth: vp.width,
+      plotHeight: vp.height,
+      gutterWidth: toolbarGutterRef.current,
+      tooltipWidth: el.offsetWidth || 138,
+      tooltipHeight: el.offsetHeight || 38,
+      isTouch: isTouchViewport,
+    });
+    el.style.transform = `translate3d(${pos.left}px, ${pos.top}px, 0)`;
+  }, []);
+
   // Sync unified 2-row Live Price + Countdown badge and Y-axis price-bounds tracking right after each Vela frame
   const syncDomOverlaysAfterRender = useCallback(
     (vp: VelaViewportSnapshot) => {
@@ -1208,10 +1352,11 @@ export function TradingChartPane({
         }
       }
 
-      // Keep selected Long/Short TP, Entry, SL price-axis badges synchronized at 60fps
+      // Keep selected Long/Short TP, Entry, SL price-axis badges & active handle coordinate tooltip synchronized at 60fps
       syncSelectedPositionAxisTags(vp);
+      syncDrawingHandleReadout(vp);
     },
-    [syncSelectedPositionAxisTags]
+    [syncSelectedPositionAxisTags, syncDrawingHandleReadout]
   );
 
   // Sync Dual RSI pane top offset + integer-only RSI1/RSI2 right-axis tags directly via DOM refs (no decimals, no "rsi1 14"/"rsi2 88", no 60/40 labels)
@@ -1239,8 +1384,11 @@ export function TradingChartPane({
       }
     }
 
+    const showRsiLabels = rsiCfgRef.current.showLabels === true;
+
     if (r1El) {
       if (
+        showRsiLabels &&
         indicatorsRef.current.rsi &&
         state.rsi1Val !== null &&
         y1 !== null &&
@@ -1259,6 +1407,7 @@ export function TradingChartPane({
 
     if (r2El) {
       if (
+        showRsiLabels &&
         indicatorsRef.current.rsi &&
         state.rsi2Val !== null &&
         y2 !== null &&
@@ -1512,7 +1661,9 @@ export function TradingChartPane({
           null,
       }),
       () => {
-        syncSelectedPositionAxisTags(bridgeRef.current?.viewport ?? null);
+        const vp = bridgeRef.current?.viewport ?? null;
+        syncSelectedPositionAxisTags(vp);
+        syncDrawingHandleReadout(vp);
       }
     );
 
@@ -1520,6 +1671,9 @@ export function TradingChartPane({
     // and pin the horizontal crosshair line & right-axis chip whenever the pointer hovers the (+) button or opens the (+) menu
     const uninstallCrosshairSmoothing = installVelaCrosshairSmoothing(chart, {
       tauMs: 42,
+      onSmoothedPosition: () => {
+        syncDrawingHandleReadout(bridgeRef.current?.viewport ?? null);
+      },
       getOverrideCrosshair: () => resolveActivePositionCrosshair(chart),
       getPinnedCrosshair: () => {
         if (
@@ -1534,6 +1688,16 @@ export function TradingChartPane({
 
     // Install Text drawing inline-editor fix & mobile floating toolbar positioning guard
     const uninstallTextDrawingFix = installVelaTextDrawingFix(chart);
+
+    // Install Auto-Lock left-toolbar button, creation auto-lock, and locked-drawing delete protection
+    const autoLockSupport = installVelaAutoLockSupport(chart, {
+      getAutoLock: () => autoLockRef.current,
+      onToggleAutoLock: (nextOn) => applyAutoLockState(nextOn),
+    });
+    autoLockSupportRef.current = autoLockSupport;
+
+    // Guard against Vela's built-in double-tap pane-maximize flicker and touch synthetic dblclick double-fire
+    const uninstallDoubleTapGuard = installVelaDoubleTapGuard(chart);
 
     // Adaptive layout mode: desktop shows Vela's docked left toolbar; mobile uses fullscreen dialogs + MobileDrawingsSheet
     const syncLayoutMode = () => {
@@ -1593,7 +1757,11 @@ export function TradingChartPane({
       // Restore per-symbol drawings immediately on mount
       const initialDoc = loadVelaDrawingsDoc(symbolRef.current);
       if (initialDoc) {
-        chart.drawings.fromJSON(initialDoc);
+        const docToLoad = autoLockRef.current ? enforceAutoLockOnDoc(initialDoc) : initialDoc;
+        chart.drawings.fromJSON(docToLoad);
+        if (docToLoad !== initialDoc) {
+          saveVelaDrawingsDoc(symbolRef.current, docToLoad);
+        }
       }
       restoredDrawingsSymbolRef.current = symbolRef.current;
     } catch {
@@ -1758,7 +1926,13 @@ export function TradingChartPane({
     };
 
     const drawingUnsubs: Array<() => void> = [
-      chart.on('drawing:created', () => {
+      chart.on('drawing:created', (ev) => {
+        if (autoLockRef.current && ev?.id) {
+          const created = chart.drawings.all().find((d) => d.id === ev.id);
+          if (created && !created.locked) {
+            chart.drawings.lock(ev.id, true);
+          }
+        }
         setDrawingsVersion((v) => v + 1);
         persistCurrentDrawings();
         syncSelectedPositionAxisTags(bridgeRef.current?.viewport ?? null);
@@ -1839,6 +2013,15 @@ export function TradingChartPane({
       }
     };
     window.addEventListener('sentinel:vela-templates-updated', onExternalTemplatesSync);
+
+    const onExternalAutoLockSync = (evt: Event) => {
+      const custom = evt as CustomEvent<{ paneId?: string; autoLock?: boolean }>;
+      if (custom.detail?.paneId === paneId || typeof custom.detail?.autoLock !== 'boolean') {
+        return;
+      }
+      applyAutoLockState(custom.detail.autoLock, { broadcast: false, syncDrawings: true });
+    };
+    window.addEventListener('sentinel:vela-autolock-updated', onExternalAutoLockSync);
 
     chartRef.current = chart;
 
@@ -2039,8 +2222,10 @@ export function TradingChartPane({
                 dayOfWeek: true,
               }
             );
+            const snappedFutureX = vp.coords.logicalToX(Math.round(logical));
+            const anchorX = Number.isFinite(snappedFutureX) ? snappedFutureX : x;
             const maxLeft = Math.max(gutter + 8, container.clientWidth - rightW - 150);
-            const pillLeft = Math.max(gutter + 6, Math.min(maxLeft, gutter + x - 68));
+            const pillLeft = Math.max(gutter + 6, Math.min(maxLeft, gutter + anchorX - 68));
             futureEl.style.display = 'block';
             futureEl.style.left = `${Math.round(pillLeft)}px`;
           } else if (futureEl) {
@@ -2237,7 +2422,13 @@ export function TradingChartPane({
       unsubViewport();
       unsubCrosshair();
       window.removeEventListener('sentinel:vela-templates-updated', onExternalTemplatesSync);
+      window.removeEventListener('sentinel:vela-autolock-updated', onExternalAutoLockSync);
       for (const unsub of drawingUnsubs) unsub();
+      uninstallDoubleTapGuard();
+      autoLockSupport.uninstall();
+      if (autoLockSupportRef.current === autoLockSupport) {
+        autoLockSupportRef.current = null;
+      }
       uninstallTextDrawingFix();
       uninstallCrosshairSmoothing();
       chart.destroy();
@@ -2254,7 +2445,9 @@ export function TradingChartPane({
     syncDomOverlaysAfterRender,
     syncRsiOverlayAfterRender,
     syncSelectedPositionAxisTags,
+    syncDrawingHandleReadout,
     emitDrawingUiState,
+    applyAutoLockState,
   ]);
 
   // Show Vela's docked left drawing toolbar ONLY on the active, non-fullscreen pane
@@ -2778,6 +2971,11 @@ export function TradingChartPane({
     scheduleOverlayDraw,
   ]);
 
+  // Repaint SMC canvas overlay immediately whenever SMC visibility, opacity, or color settings change
+  useEffect(() => {
+    scheduleOverlayDraw();
+  }, [indicators.smc, scheduleOverlayDraw]);
+
   // 5B. INCREMENTAL Bybit V5 Data Sync Effect — streams live ticks via feed.pushBar(), restores per-symbol Vela drawings, and keeps autoScale OFF by default after initial price fit
   useEffect(() => {
     const chart = chartRef.current;
@@ -2895,7 +3093,11 @@ export function TradingChartPane({
             const doc = loadVelaDrawingsDoc(targetSymbol);
             if (doc) {
               try {
-                chart.drawings.fromJSON(doc);
+                const docToLoad = autoLockRef.current ? enforceAutoLockOnDoc(doc) : doc;
+                chart.drawings.fromJSON(docToLoad);
+                if (docToLoad !== doc) {
+                  saveVelaDrawingsDoc(targetSymbol, docToLoad);
+                }
                 if (magicHiddenRef.current) {
                   const visIds = chart.drawings
                     .all()
@@ -3277,26 +3479,32 @@ export function TradingChartPane({
     const gutter = toolbarGutterRef.current;
     const rightW = vp.rightScaleWidth || 68;
     const pane0H = vp.height || rect.height;
-    const x = Math.max(2, Math.min(vp.width - 2, clientX - rect.left - gutter));
+    const rawX = Math.max(2, Math.min(vp.width - 2, clientX - rect.left - gutter));
     const y = Math.max(8, Math.min(pane0H - 8, clientY - rect.top));
     const rawPrice = vp.coords.yToPrice(y + vp.bounds.top, vp.scale, vp.bounds);
     if (!Number.isFinite(rawPrice)) return null;
 
     const arr = klinesRef.current;
+    let x = rawX;
     let timeSec: number | null = null;
     if (arr.length > 0) {
-      const logical = vp.coords.xToLogical(x);
+      const logical = vp.coords.xToLogical(rawX);
       if (Number.isFinite(logical)) {
+        const snappedLogical = Math.round(logical);
+        const candleCenterX = vp.coords.logicalToX(snappedLogical);
+        if (Number.isFinite(candleCenterX)) {
+          x = Math.max(2, Math.min(vp.width - 2, candleCenterX));
+        }
         const lastIdx = arr.length - 1;
         const stepSec = Math.max(60, intervalToSeconds(intervalRef.current));
-        if (logical >= lastIdx) {
+        if (snappedLogical >= lastIdx) {
           timeSec =
-            projectFutureCrosshairTime(arr[lastIdx].time, lastIdx, logical, intervalRef.current) ??
-            arr[lastIdx].time + Math.round((logical - lastIdx) * stepSec);
-        } else if (logical <= 0) {
-          timeSec = arr[0].time + Math.round(logical * stepSec);
+            projectFutureCrosshairTime(arr[lastIdx].time, lastIdx, snappedLogical, intervalRef.current) ??
+            arr[lastIdx].time + Math.round((snappedLogical - lastIdx) * stepSec);
+        } else if (snappedLogical <= 0) {
+          timeSec = arr[0].time + Math.round(snappedLogical * stepSec);
         } else {
-          const idx = Math.max(0, Math.min(lastIdx, Math.round(logical)));
+          const idx = Math.max(0, Math.min(lastIdx, snappedLogical));
           timeSec = arr[idx].time;
         }
       }
@@ -4105,10 +4313,14 @@ export function TradingChartPane({
           className="pointer-events-none absolute inset-0 z-30 border border-[#00e0ff]/80 animate-active-pane-pulse"
         />
       )}
-      {/* Compact OHLCV Legend Bar (automatically clears Vela's left drawing toolbar gutter) */}
+      {/* Compact OHLCV Legend Bar (automatically clears Vela's left drawing toolbar gutter & mobile bias box) */}
       <div
         style={{ left: leftHudOffsetPx }}
-        className="pointer-events-none absolute top-1.5 right-16 sm:right-20 z-20 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] sm:text-[11px]"
+        className={`pointer-events-none absolute top-1.5 ${
+          !magicHidden && indicators.smc.enabled && indicators.smc.showMtfTable
+            ? 'right-[104px] sm:right-20'
+            : 'right-16 sm:right-20'
+        } z-20 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] sm:text-[11px]`}
       >
         {chartSettings.statusLine.showTitle && (
           <span
@@ -4273,12 +4485,12 @@ export function TradingChartPane({
         </div>
       )}
 
-      {/* Multi-Timeframe SMC Sentinel Bias — Vertical compact stack on Mobile */}
+      {/* Multi-Timeframe SMC Sentinel Bias — Vertical compact stack flush to top edge of chart panel on Mobile */}
       {!magicHidden && indicators.smc.enabled && indicators.smc.showMtfTable && (
         <div
           data-testid={`mobile-smc-bias-${paneId}`}
           aria-label="SMC Sentinel Bias"
-          className="pointer-events-none sm:hidden absolute top-11 right-[64px] z-20 bg-[#0d1118]/90 border border-[#1a2232] rounded px-1 py-0.5 text-[8px] leading-tight font-mono-tabular shadow-md"
+          className="pointer-events-none sm:hidden absolute top-0.5 right-[62px] z-20 bg-[#0d1118]/90 border border-[#1a2232] rounded px-1 py-0.5 text-[8px] leading-tight font-mono-tabular shadow-md"
         >
           <div className="font-sentinel text-[8px] leading-none tracking-wider uppercase text-[#8b96a8] font-bold mb-0.5 text-center border-b border-[#1a2232] pb-0.5">
             BIAS
@@ -4344,75 +4556,90 @@ export function TradingChartPane({
       {!magicHidden && indicators.rsi && rsiPaneTopPx !== null && (
         <div
           data-testid={`rsi-panel-hud-${paneId}`}
-          style={{ top: rsiPaneTopPx + 4, left: leftHudOffsetPx }}
+          style={{ top: rsiPaneTopPx + 5, left: leftHudOffsetPx }}
           className="pointer-events-none absolute z-20 flex items-center gap-1.5 text-[10px]"
         >
           <div className="pointer-events-auto relative inline-flex items-center">
-            {(() => {
-              const hoveredRsi1 = hoverInfo
-                ? indicatorSeriesData.maps.rsi1.get(hoverInfo.candle.time)?.value ?? null
-                : null;
-              const hoveredRsi2 = hoverInfo
-                ? indicatorSeriesData.maps.rsi2.get(hoverInfo.candle.time)?.value ?? null
-                : null;
-              const activeRsi1 =
-                hoveredRsi1 ??
-                (indicatorSeriesData.rsi1.length > 0
-                  ? indicatorSeriesData.rsi1[indicatorSeriesData.rsi1.length - 1].value
-                  : null);
-              const activeRsi2 =
-                hoveredRsi2 ??
-                (indicatorSeriesData.rsi2.length > 0
-                  ? indicatorSeriesData.rsi2[indicatorSeriesData.rsi2.length - 1].value
-                  : null);
-              const rsi2LiveColor =
-                activeRsi2 !== null && activeRsi2 < rsiCfg.crossLevel
-                  ? rsiCfg.rsi2BelowColor
-                  : rsiCfg.rsi2AboveColor;
-              return (
-                <button
-                  type="button"
-                  data-testid={`rsi-quick-edit-btn-${paneId}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (onChangeIndicators) setRsiEditOpen((v) => !v);
-                  }}
-                  title="Edit RSI 1 & RSI 2 indicator settings"
-                  className="inline-flex items-center gap-1.5 text-[10px] font-mono-tabular bg-[#07090e]/90 border border-[#242e40] hover:border-[#00e0ff]/70 px-1.5 py-0.5 rounded cursor-pointer transition-colors"
-                >
-                  <span className="inline-flex items-center gap-1">
-                    <span
-                      className="w-1.5 h-1.5 rounded-full shrink-0"
-                      style={{ backgroundColor: rsiCfg.rsi1Color }}
-                      aria-hidden="true"
-                    />
-                    <span className="text-[#94a3b8]">RSI1</span>
-                    {activeRsi1 !== null && (
-                      <span className="font-semibold" style={{ color: rsiCfg.rsi1Color }}>
-                        {Math.round(activeRsi1)}
-                      </span>
+            {rsiCfg.showLabels !== true ? (
+              <button
+                type="button"
+                data-testid={`rsi-quick-edit-btn-${paneId}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (onChangeIndicators) setRsiEditOpen((v) => !v);
+                }}
+                title="Edit RSI 2.0 settings"
+                className="text-[11px] font-medium tracking-wide text-[#cbd5e1]/85 hover:text-[#f8fafc] bg-transparent border-0 px-0.5 py-0 leading-none cursor-pointer transition-colors select-none"
+              >
+                RSI 2.0
+              </button>
+            ) : (
+              (() => {
+                const hoveredRsi1 = hoverInfo
+                  ? indicatorSeriesData.maps.rsi1.get(hoverInfo.candle.time)?.value ?? null
+                  : null;
+                const hoveredRsi2 = hoverInfo
+                  ? indicatorSeriesData.maps.rsi2.get(hoverInfo.candle.time)?.value ?? null
+                  : null;
+                const activeRsi1 =
+                  hoveredRsi1 ??
+                  (indicatorSeriesData.rsi1.length > 0
+                    ? indicatorSeriesData.rsi1[indicatorSeriesData.rsi1.length - 1].value
+                    : null);
+                const activeRsi2 =
+                  hoveredRsi2 ??
+                  (indicatorSeriesData.rsi2.length > 0
+                    ? indicatorSeriesData.rsi2[indicatorSeriesData.rsi2.length - 1].value
+                    : null);
+                const rsi2LiveColor =
+                  activeRsi2 !== null && activeRsi2 < rsiCfg.crossLevel
+                    ? rsiCfg.rsi2BelowColor
+                    : rsiCfg.rsi2AboveColor;
+                return (
+                  <button
+                    type="button"
+                    data-testid={`rsi-quick-edit-btn-${paneId}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (onChangeIndicators) setRsiEditOpen((v) => !v);
+                    }}
+                    title="Edit RSI 1 & RSI 2 indicator settings"
+                    className="inline-flex items-center gap-1.5 text-[10px] font-mono-tabular bg-[#07090e]/90 border border-[#242e40] hover:border-[#00e0ff]/70 px-1.5 py-0.5 rounded cursor-pointer transition-colors"
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: rsiCfg.rsi1Color }}
+                        aria-hidden="true"
+                      />
+                      <span className="text-[#94a3b8]">RSI1</span>
+                      {activeRsi1 !== null && (
+                        <span className="font-semibold" style={{ color: rsiCfg.rsi1Color }}>
+                          {Math.round(activeRsi1)}
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-[#334155]">·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: rsi2LiveColor }}
+                        aria-hidden="true"
+                      />
+                      <span className="text-[#94a3b8]">RSI2</span>
+                      {activeRsi2 !== null && (
+                        <span className="font-semibold" style={{ color: rsi2LiveColor }}>
+                          {Math.round(activeRsi2)}
+                        </span>
+                      )}
+                    </span>
+                    {onChangeIndicators && (
+                      <SlidersHorizontal className="w-2.5 h-2.5 text-[#8b96a8]" aria-hidden="true" />
                     )}
-                  </span>
-                  <span className="text-[#334155]">·</span>
-                  <span className="inline-flex items-center gap-1">
-                    <span
-                      className="w-1.5 h-1.5 rounded-full shrink-0"
-                      style={{ backgroundColor: rsi2LiveColor }}
-                      aria-hidden="true"
-                    />
-                    <span className="text-[#94a3b8]">RSI2</span>
-                    {activeRsi2 !== null && (
-                      <span className="font-semibold" style={{ color: rsi2LiveColor }}>
-                        {Math.round(activeRsi2)}
-                      </span>
-                    )}
-                  </span>
-                  {onChangeIndicators && (
-                    <SlidersHorizontal className="w-2.5 h-2.5 text-[#8b96a8]" aria-hidden="true" />
-                  )}
-                </button>
-              );
-            })()}
+                  </button>
+                );
+              })()
+            )}
 
             {rsiEditOpen && onChangeIndicators && (
               <div
@@ -4607,6 +4834,15 @@ export function TradingChartPane({
                       className="accent-[#10b981] cursor-pointer"
                     />
                     <span>60/40 Arrows</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rsiCfg.showLabels === true}
+                      onChange={(e) => updateRsiConfig({ showLabels: e.target.checked })}
+                      className="accent-[#00e0ff] cursor-pointer"
+                    />
+                    <span>Labels</span>
                   </label>
                   <label className="inline-flex items-center gap-1 text-[#94a3b8]">
                     <span>Sens</span>
@@ -5086,6 +5322,35 @@ export function TradingChartPane({
       >
         <Plus className="w-2.5 h-2.5" strokeWidth={2.5} aria-hidden="true" />
       </button>
+
+      {/* Active Drawing Handle Visual Coordinate Readout (60fps DOM-ref tooltip near crosshair) */}
+      <div
+        ref={handleReadoutElRef}
+        data-testid={`handle-coordinate-readout-${paneId}`}
+        aria-hidden="true"
+        style={{ display: 'none', top: 0, left: 0, willChange: 'transform' }}
+        className="pointer-events-none absolute z-[34] flex-col gap-0.5 px-2 py-1 rounded-md bg-[#070d1a]/95 border border-[rgba(0,224,255,0.38)] shadow-[0_6px_18px_rgba(0,0,0,0.65)] backdrop-blur-sm select-none whitespace-nowrap"
+      >
+        <div className="flex items-center gap-1.5 leading-none">
+          <span
+            ref={handleReadoutTagRef}
+            className="text-[9px] font-sentinel font-bold uppercase tracking-wider text-[#00e0ff]"
+          />
+          <span
+            ref={handleReadoutPriceRef}
+            className="text-[11px] font-mono-tabular font-bold text-[#f8fafc]"
+          />
+          <span
+            ref={handleReadoutDeltaRef}
+            style={{ display: 'none' }}
+            className="text-[9px] font-mono-tabular font-semibold"
+          />
+        </div>
+        <div
+          ref={handleReadoutTimeRef}
+          className="text-[9px] font-mono-tabular font-medium text-[#93a7c8] leading-none"
+        />
+      </div>
 
       {/* Mobile Long-Press Crosshair HUD */}
       {mobileCrosshair && (
@@ -5653,17 +5918,20 @@ export function TradingChartPane({
               type="button"
               role="menuitem"
               data-testid="mobile-pos-menu-delete"
+              disabled={isLocked}
+              title={isLocked ? 'Unlock drawing to delete' : 'Delete'}
               onClick={() =>
                 runGuarded(() => {
+                  if (isLocked) return;
                   chart.drawings.remove(targetDrawing.id);
                   setPositionLongPressMenu(null);
                   void triggerHaptic('medium');
                 })
               }
-              className="w-full px-3 py-2 text-left hover:bg-[#f43f5e]/15 active:bg-[#f43f5e]/20 flex items-center gap-2.5 text-[#f43f5e] font-medium cursor-pointer"
+              className="w-full px-3 py-2 text-left hover:bg-[#f43f5e]/15 active:bg-[#f43f5e]/20 disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent flex items-center gap-2.5 text-[#f43f5e] font-medium cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Delete</span>
+              <span>{isLocked ? 'Delete (Locked)' : 'Delete'}</span>
             </button>
           </div>
         );

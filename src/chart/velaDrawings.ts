@@ -179,6 +179,7 @@ export interface VelaDrawingUiState {
   activeMode: VelaToolbarMode;
   snapMode: SnapMode;
   stayMode: boolean;
+  autoLock: boolean;
   favorites: DrawingTypeKey[];
   drawings: SerializedDrawing[];
   selectedIds: string[];
@@ -191,6 +192,7 @@ export interface VelaDrawingControllerHandle {
   setMode: (mode: VelaToolbarMode) => void;
   setSnapMode: (mode: SnapMode) => void;
   setStayMode: (on: boolean) => void;
+  setAutoLock: (on: boolean) => void;
   setFavorite: (type: DrawingTypeKey, on: boolean) => void;
   setFavorites: (types: readonly DrawingTypeKey[]) => void;
   select: (ids: string | readonly string[] | null) => void;
@@ -236,6 +238,7 @@ export const EMPTY_VELA_DRAWING_UI_STATE: VelaDrawingUiState = {
   activeMode: null,
   snapMode: 'weak',
   stayMode: false,
+  autoLock: false,
   favorites: DEFAULT_VELA_FAVORITES,
   drawings: [],
   selectedIds: [],
@@ -249,6 +252,7 @@ const TEMPLATES_STORAGE_KEY = 'sentinel_vela_drawing_templates_v1';
 const FAVORITES_STORAGE_KEY = 'sentinel_vela_drawing_favorites_v1';
 const SNAP_STORAGE_KEY = 'sentinel_vela_drawing_snap_v1';
 const STAY_STORAGE_KEY = 'sentinel_vela_drawing_stay_v1';
+const AUTO_LOCK_STORAGE_KEY = 'sentinel_vela_drawing_autolock_v1';
 const LEGACY_STORAGE_KEY = 'sentinel_drawings_v1';
 
 const LONG_POSITION_ICON =
@@ -1250,6 +1254,81 @@ export function saveVelaStayMode(on: boolean): void {
   }
 }
 
+export function loadVelaAutoLock(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(AUTO_LOCK_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveVelaAutoLock(on: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(AUTO_LOCK_STORAGE_KEY, on ? '1' : '0');
+  } catch {
+    // Ignore
+  }
+}
+
+/**
+ * Returns a DrawingsDocument with `locked: true` enforced on every drawing when Auto-Lock is active.
+ */
+export function enforceAutoLockOnDoc(doc: DrawingsDocument): DrawingsDocument {
+  if (!doc || !Array.isArray(doc.drawings) || doc.drawings.length === 0) return doc;
+  let changed = false;
+  const drawings = doc.drawings.map((d) => {
+    if (d.locked === true) return d;
+    changed = true;
+    return { ...d, locked: true };
+  });
+  return changed ? { ...doc, drawings } : doc;
+}
+
+/**
+ * Filters candidate deletion IDs to ONLY drawings that exist and are NOT locked.
+ */
+export function filterDeletableDrawingIds(
+  ids: readonly string[],
+  drawings: readonly { id: string; locked?: boolean }[]
+): string[] {
+  if (!Array.isArray(ids) || ids.length === 0 || !Array.isArray(drawings)) return [];
+  const byId = new Map<string, { id: string; locked?: boolean }>();
+  for (const d of drawings) {
+    if (d && typeof d.id === 'string') byId.set(d.id, d);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    const d = byId.get(id);
+    if (d && d.locked !== true) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * Builds bulk `updateMany` patches to align all drawings' `locked` state with `lockOn`.
+ */
+export function computeAutoLockBulkPatches(
+  drawings: readonly { id: string; locked?: boolean }[],
+  lockOn: boolean
+): Array<{ id: string; patch: { locked: boolean } }> {
+  if (!Array.isArray(drawings)) return [];
+  const patches: Array<{ id: string; patch: { locked: boolean } }> = [];
+  for (const d of drawings) {
+    if (!d || typeof d.id !== 'string') continue;
+    if (Boolean(d.locked) !== lockOn) {
+      patches.push({ id: d.id, patch: { locked: lockOn } });
+    }
+  }
+  return patches;
+}
+
 /**
  * Extract Entry / Stop / Target / Side from a Vela Long/Short position drawing
  * (Vela PositionTool anchor order: anchors[0]=entry, anchors[1]=stop, anchors[2]=target).
@@ -1572,6 +1651,15 @@ interface VelaProjectionLike {
 
 interface VelaNativeRendererLike {
   plot?: HTMLElement | null;
+  maximizedPaneId?: string | null;
+  dataDblClick?: (x: number, y: number) => void;
+  input?: {
+    deps?: {
+      dataDblClick?: (x: number, y: number) => void;
+    };
+    registerTap?: (t: number, x: number, y: number) => void;
+    doubleActivate?: (x: number, y: number) => void;
+  };
   crosshairLayer?: {
     render?: (
       scene: Record<string, unknown>,
@@ -1761,18 +1849,29 @@ export function stepSmoothedCrosshair(
   return { x: nx, y: ny, settled: false };
 }
 
+export interface ActiveHandleReadout {
+  /** Plot-local X coordinate of the active handle/cursor */
+  x: number;
+  /** Plot-local Y coordinate of the active handle/cursor */
+  y: number;
+  /** Exact anchor price */
+  price: number;
+  /** Exact anchor timestamp in milliseconds */
+  timeMs: number;
+  /** Compact role label (e.g. ENTRY, SL, TP, FIB 1, PT 1, LEVEL) */
+  roleLabel: string;
+  /** Accent hex color for the role badge */
+  accentColor: string;
+  /** Optional % distance from Entry (for Long/Short SL & TP handles) */
+  deltaPct: number | null;
+}
+
 /**
- * Resolves the live crosshair coordinate `(x, y)` whenever the user is:
- * 1. Placing a Long or Short position drawing (crosshair guides Entry before release),
- * 2. Moving/dragging Entry (`handle === 0`) or dragging the Position body (`handle < 0`),
- * 3. Dragging Stop Loss (`handle === 1`) or Take Profit (`handle === 2`), or
- * 4. Hovering with Long/Short armed while Magnet snaps to a candle OHLC point.
- *
- * Drives Vela's native crosshair layer on BOTH touch (Android/mobile) and desktop.
+ * Resolves the live coordinate readout (exact price, timestamp, role label, and plot pixel)
+ * while the user is actively moving any drawing handle (Long/Short Entry/SL/TP, Trendline,
+ * Fib, Box, H-Line, etc.), moving a Long/Short position body, or placing a drawing.
  */
-export function resolveActivePositionCrosshair(
-  chart: unknown
-): { x: number; y: number; instant: boolean } | null {
+export function resolveActiveHandleReadout(chart: unknown): ActiveHandleReadout | null {
   const native = getVelaNativeRenderer(chart);
   const ud = native?.userDrawings;
   const interaction = ud?.interaction;
@@ -1784,62 +1883,205 @@ export function resolveActivePositionCrosshair(
     return null;
   }
 
-  const projectAnchor = (
+  const projectReadout = (
     anchor: PositionAnchorPoint | null | undefined,
-    paneId: string
-  ): { x: number; y: number; instant: boolean } | null => {
+    paneId: string,
+    roleLabel: string,
+    accentColor: string,
+    deltaPct: number | null
+  ): ActiveHandleReadout | null => {
     if (!anchor || !Number.isFinite(anchor.time) || !Number.isFinite(anchor.price)) return null;
     const x = proj.xOf?.(anchor.time);
     const y = proj.yOf?.(anchor.price, paneId);
     if (typeof x !== 'number' || !Number.isFinite(x) || typeof y !== 'number' || !Number.isFinite(y)) {
       return null;
     }
-    return { x, y, instant: true };
+    return {
+      x,
+      y,
+      price: anchor.price,
+      timeMs: anchor.time,
+      roleLabel,
+      accentColor,
+      deltaPct,
+    };
   };
 
-  // 1. Actively placing a Long/Short position drawing
-  if (st.kind === 'placing' && st.draft && isVelaPositionType(st.draft.type)) {
+  // 1. Actively placing a drawing (Long/Short Entry or multi-point drawing handle)
+  if (st.kind === 'placing' && st.draft) {
     const anchors = st.draft.anchors;
     const target =
       st.cursor ??
       (Array.isArray(anchors) && anchors.length > 0 ? anchors[anchors.length - 1] : null);
-    return projectAnchor(target, st.draft.paneId || 'price');
+    if (!target) return null;
+    const dtype = typeof st.draft.type === 'string' ? st.draft.type : '';
+    const isPos = isVelaPositionType(dtype);
+    const roleLabel = isPos
+      ? 'ENTRY'
+      : dtype === 'hline' || dtype === 'hray'
+        ? 'LEVEL'
+        : dtype === 'fibretracement' || dtype === 'fibextension'
+          ? `FIB ${Math.max(1, (Array.isArray(anchors) ? anchors.length : 0) + (st.cursor ? 1 : 0))}`
+          : `PT ${Math.max(1, (Array.isArray(anchors) ? anchors.length : 0) + (st.cursor ? 1 : 0))}`;
+    const accentColor =
+      dtype === VELA_SHORT_POSITION_TYPE
+        ? '#f43f5e'
+        : dtype === VELA_LONG_POSITION_TYPE
+          ? '#10b981'
+          : dtype === 'fibretracement' || dtype === 'fibextension'
+            ? '#f5bf35'
+            : '#00e0ff';
+    return projectReadout(target, st.draft.paneId || 'price', roleLabel, accentColor, null);
   }
 
-  // 2. Actively dragging (or grabbing Entry on) a placed Long/Short position drawing
+  // 2. Actively moving a drawing handle (or Long/Short body / Entry grab)
   if (st.kind === 'pressed' && typeof st.id === 'string') {
     const d = Array.isArray(ud.drawings)
       ? ud.drawings.find((item) => item?.id === st.id)
       : null;
-    if (!d || !isVelaPositionType(typeof d.type === 'string' ? d.type : null) || d.locked === true) {
-      return null;
-    }
+    if (!d || d.locked === true) return null;
+    const dtype = typeof d.type === 'string' ? d.type : '';
+    const isPos = isVelaPositionType(dtype);
     const handle = typeof st.handle === 'number' ? st.handle : -1;
-    // Show immediately when pressing Entry handle (0), or once dragging Entry/Body/SL/TP
-    if (!st.moved && handle !== 0) {
+
+    const activeHandleDrag = st.moved === true && handle >= 0;
+    const activePositionEntryGrab = isPos && handle === 0;
+    const activePositionBodyDrag = isPos && st.moved === true && handle < 0;
+    if (!activeHandleDrag && !activePositionEntryGrab && !activePositionBodyDrag) {
       return null;
     }
+
     const cloneDrawing = Array.isArray(st.clones) && st.clones.length > 0 ? st.clones[0]?.d : null;
     const anchors = (cloneDrawing?.anchors ?? d.anchors) as PositionAnchorPoint[] | undefined;
     if (!Array.isArray(anchors) || anchors.length === 0) return null;
+
     const paneId =
       typeof cloneDrawing?.paneId === 'string'
         ? cloneDrawing.paneId
         : typeof d.paneId === 'string'
           ? d.paneId
           : 'price';
-    const anchorIndex = handle === 1 || handle === 2 ? handle : 0;
+    const anchorIndex = handle >= 0 && handle < anchors.length ? handle : 0;
     const target = anchors[anchorIndex] ?? anchors[0];
-    return projectAnchor(target, paneId);
+
+    let roleLabel = `PT ${anchorIndex + 1}`;
+    let accentColor = '#00e0ff';
+    let deltaPct: number | null = null;
+
+    if (isPos) {
+      const entryPrice = anchors[0]?.price;
+      if (handle === 1) {
+        roleLabel = 'SL';
+        accentColor = '#f43f5e';
+        if (Number.isFinite(entryPrice) && entryPrice > 0) {
+          deltaPct = ((target.price - entryPrice) / entryPrice) * 100;
+        }
+      } else if (handle === 2) {
+        roleLabel = 'TP';
+        accentColor = '#10b981';
+        if (Number.isFinite(entryPrice) && entryPrice > 0) {
+          deltaPct = ((target.price - entryPrice) / entryPrice) * 100;
+        }
+      } else {
+        roleLabel = 'ENTRY';
+        accentColor = '#00e0ff';
+      }
+    } else if (dtype === 'hline' || dtype === 'hray') {
+      roleLabel = 'LEVEL';
+      accentColor = '#00e0ff';
+    } else if (dtype === 'fibretracement' || dtype === 'fibextension') {
+      roleLabel = `FIB ${anchorIndex + 1}`;
+      accentColor = '#f5bf35';
+    }
+
+    return projectReadout(target, paneId, roleLabel, accentColor, deltaPct);
   }
 
-  // 3. Desktop armed Long/Short with Magnet snap active on hover
+  return null;
+}
+
+/**
+ * Computes clamped, ergonomic viewport coordinates for the floating handle coordinate tooltip
+ * so it tracks smoothly beside the crosshair without clipping off-screen or hiding under a fingertip.
+ */
+export function computeHandleReadoutPosition(input: {
+  x: number;
+  y: number;
+  plotWidth: number;
+  plotHeight: number;
+  gutterWidth: number;
+  tooltipWidth: number;
+  tooltipHeight: number;
+  isTouch: boolean;
+}): { left: number; top: number } {
+  const marginX = 6;
+  const topMin = 42;
+  const bottomMargin = 8;
+
+  const w = Math.max(80, input.tooltipWidth);
+  const h = Math.max(28, input.tooltipHeight);
+  const maxLocalLeft = Math.max(marginX, input.plotWidth - w - marginX);
+
+  // Prefer right of crosshair; flip left when approaching the right price axis
+  let localLeft = input.x + 14;
+  if (localLeft > maxLocalLeft) {
+    localLeft = input.x - w - 14;
+  }
+  localLeft = Math.max(marginX, Math.min(maxLocalLeft, localLeft));
+
+  // Prefer above crosshair (extra lift on touch so thumb doesn't cover the readout); flip below if near top HUD
+  const aboveOffset = input.isTouch ? 44 : 14;
+  const belowOffset = input.isTouch ? 28 : 14;
+  const maxTop = Math.max(topMin, input.plotHeight - h - bottomMargin);
+  let top = input.y - h - aboveOffset;
+  if (top < topMin) {
+    top = input.y + belowOffset;
+  }
+  top = Math.max(topMin, Math.min(maxTop, top));
+
+  return {
+    left: Math.round(input.gutterWidth + localLeft),
+    top: Math.round(top),
+  };
+}
+
+/**
+ * Resolves the live crosshair coordinate `(x, y)` whenever the user is:
+ * 1. Placing a Long or Short position drawing (crosshair guides Entry before release),
+ * 2. Moving/dragging any drawing handle (`handle >= 0`) or Long/Short Position body (`handle < 0`), or
+ * 3. Hovering with Long/Short armed while Magnet snaps to a candle OHLC point.
+ *
+ * Drives Vela's native crosshair layer on BOTH touch (Android/mobile) and desktop.
+ */
+export function resolveActivePositionCrosshair(
+  chart: unknown
+): { x: number; y: number; instant: boolean } | null {
+  const readout = resolveActiveHandleReadout(chart);
+  if (readout) {
+    return { x: readout.x, y: readout.y, instant: true };
+  }
+
+  const native = getVelaNativeRenderer(chart);
+  const ud = native?.userDrawings;
+  const interaction = ud?.interaction;
+  const st = interaction?.state;
+  if (!ud || !interaction || !st) return null;
+
+  // Desktop armed Long/Short with Magnet snap active on hover
   if (
     st.kind === 'idle' &&
     isVelaPositionType(ud.activeTool) &&
     interaction.snapAt?.point
   ) {
-    return projectAnchor(interaction.snapAt.point, interaction.snapAt.paneId || 'price');
+    const proj = interaction.deps?.projector?.() ?? ud.deps?.projector?.() ?? null;
+    if (!proj || typeof proj.xOf !== 'function' || typeof proj.yOf !== 'function') {
+      return null;
+    }
+    const x = proj.xOf(interaction.snapAt.point.time);
+    const y = proj.yOf(interaction.snapAt.point.price, interaction.snapAt.paneId || 'price');
+    if (typeof x === 'number' && Number.isFinite(x) && typeof y === 'number' && Number.isFinite(y)) {
+      return { x, y, instant: true };
+    }
   }
 
   return null;
@@ -1962,13 +2204,19 @@ export function installVelaCrosshairSmoothing(
     const dtMs = lastFrameTs > 0 ? now - lastFrameTs : 16;
     lastFrameTs = now;
 
-    // Instant lock when dragging/placing Long/Short Entry or on first appearance
+    // Vertical crosshair axis sticks magnetically to each individual candle center (zero X drift);
+    // horizontal axis eases smoothly unless instant-locked during drawing handle edits.
     if (!smoothed || validOverride?.instant) {
       stopLoop();
       smoothed = { x: targetX, y: targetY };
     } else {
-      const next = stepSmoothedCrosshair(smoothed, { x: targetX, y: targetY }, dtMs, tauMs);
-      smoothed = { x: next.x, y: next.y };
+      const next = stepSmoothedCrosshair(
+        { x: targetX, y: smoothed.y },
+        { x: targetX, y: targetY },
+        dtMs,
+        tauMs
+      );
+      smoothed = { x: targetX, y: next.y };
       if (!next.settled) {
         scheduleStep();
       }
@@ -1976,23 +2224,14 @@ export function installVelaCrosshairSmoothing(
 
     options?.onSmoothedPosition?.(smoothed);
 
-    // Delegate to Vela's native CrosshairRenderer using smoothed (x, y) while keeping
-    // the exact snapped bar timestamp & axis formatting intact.
+    // Delegate directly to Vela's native CrosshairRenderer with unmodified coords so the vertical
+    // crosshair line & time chip snap magnetically to the exact individual candle center.
     const smoothScene = {
       ...scene,
       crosshair: { x: ch.x, y: smoothed.y },
     };
 
-    const smoothCoords = Object.create(coords) as Record<string, unknown>;
-    if (targetLogical !== null && typeof logicalToX === 'function') {
-      const curSmoothedX = smoothed.x;
-      smoothCoords.logicalToX = (l: number) => {
-        if (l === targetLogical) return curSmoothedX;
-        return logicalToX.call(coords, l);
-      };
-    }
-
-    origRender(smoothScene, smoothCoords, theme, separatorHoverY, external);
+    origRender(smoothScene, coords, theme, separatorHoverY, external);
   };
 
   return () => {
@@ -2661,6 +2900,435 @@ export function installVelaTextDrawingFix(chart: unknown): () => void {
       if (interaction && origInteractionMove) interaction.move = origInteractionMove;
       if (interaction && origInteractionUp) interaction.up = origInteractionUp;
       if (interaction && origInteractionCancel) interaction.cancel = origInteractionCancel;
+    } catch {
+      // Safe guard
+    }
+  };
+}
+
+const AUTO_LOCK_ON_SVG =
+  '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="8" width="11" height="7.5" rx="1.6" fill="currentColor" fill-opacity="0.18"/><path d="M5.75 8V5.75a3.25 3.25 0 0 1 6.5 0V8"/><circle cx="9" cy="11.75" r="1" fill="currentColor" stroke="none"/></svg>';
+
+const AUTO_LOCK_OFF_SVG =
+  '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="8" width="11" height="7.5" rx="1.6"/><path d="M5.75 8V5.75a3.25 3.25 0 0 1 6.1-1.55"/></svg>';
+
+export interface VelaAutoLockControllerHandle {
+  syncToolbar: (on: boolean) => void;
+  syncPopup: () => void;
+  uninstall: () => void;
+}
+
+/**
+ * Installs Sentinel Auto-Lock support across Vela's native drawing subsystem:
+ * 1. Injects an Auto-Lock toggle button directly into Vela's left drawing toolbar (right below Stay Mode).
+ * 2. Auto-locks newly created or cloned drawings when Auto-Lock is active.
+ * 3. Blocks deleting locked drawings via Delete/Backspace keys, floating toolbar Trash, Eraser, or Middle-click.
+ * 4. Keeps the floating selection toolbar (.vela-dpop) Trash button visibly disabled while targeted drawings are locked.
+ */
+export function installVelaAutoLockSupport(
+  chart: unknown,
+  options: {
+    getAutoLock: () => boolean;
+    onToggleAutoLock: (nextOn: boolean) => void;
+  }
+): VelaAutoLockControllerHandle {
+  const native = getVelaNativeRenderer(chart) as
+    | (VelaNativeRendererLike & {
+        userDrawings?: VelaNativeRendererLike['userDrawings'] & {
+          drawings?: Array<{ id: string; locked?: boolean }>;
+          selectedIds?: Set<string>;
+          hoveredId?: string | null;
+          emit?: (intent: Record<string, unknown>) => void;
+          handleKey?: (e: KeyboardEvent) => boolean;
+          deletableSelection?: () => string[];
+          toolbar?: {
+            root?: HTMLElement | null;
+            stayBtn?: HTMLElement | null;
+            collapseBtn?: HTMLElement | null;
+            tipText?: WeakMap<HTMLElement, string>;
+            rebuild?: () => void;
+            makeButton?: (iconSvg: string, title: string, onClick: () => void) => HTMLButtonElement;
+          };
+          popup?: {
+            el?: HTMLElement | null;
+            open?: (
+              drawings: Array<{ id: string; locked?: boolean }>,
+              anchor: unknown,
+              actions: {
+                remove?: () => void;
+                setLocked?: (v: boolean) => void;
+                [k: string]: unknown;
+              },
+              onClose?: (e?: unknown) => void
+            ) => void;
+          };
+        };
+      })
+    | null;
+
+  const ud = native?.userDrawings;
+  if (!ud) {
+    return {
+      syncToolbar: () => {},
+      syncPopup: () => {},
+      uninstall: () => {},
+    };
+  }
+
+  let autoLockBtn: HTMLButtonElement | null = null;
+  let activePopupTargets: Array<{ id: string; locked?: boolean }> = [];
+  let activePopupDelBtn: HTMLButtonElement | null = null;
+  let activePopupLockBtn: HTMLButtonElement | null = null;
+
+  const iconHitHtml = (svg: string) => {
+    const sized = svg.replace('<svg ', '<svg width="100%" height="100%" ');
+    return `<span class="vela-dtb-hit"><span style="width:18px;height:18px;display:flex;align-items:center;justify-content:center;">${sized}</span></span>`;
+  };
+
+  const paintToolbarBtn = (on: boolean) => {
+    const btn = autoLockBtn;
+    if (!btn) return;
+    const tip = on
+      ? 'Auto-Lock: ON — Drawings locked (Click to unlock)'
+      : 'Auto-Lock Drawings (Prevent moving or deleting)';
+    btn.dataset.active = on ? '1' : '';
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.setAttribute('aria-label', tip);
+    btn.style.opacity = on ? '1' : '0.5';
+    btn.style.color = on ? '#f5bf35' : '';
+    btn.innerHTML = iconHitHtml(on ? AUTO_LOCK_ON_SVG : AUTO_LOCK_OFF_SVG);
+    ud.toolbar?.tipText?.set(btn, tip);
+  };
+
+  const mountToolbarButton = () => {
+    const tb = ud.toolbar;
+    if (!tb || !tb.root) return;
+    const existing = tb.root.querySelector<HTMLButtonElement>('[data-sentinel-autolock="1"]');
+    if (existing) existing.remove();
+
+    const tip = options.getAutoLock()
+      ? 'Auto-Lock: ON — Drawings locked (Click to unlock)'
+      : 'Auto-Lock Drawings (Prevent moving or deleting)';
+    let btn: HTMLButtonElement;
+    if (typeof tb.makeButton === 'function') {
+      btn = tb.makeButton(AUTO_LOCK_OFF_SVG, tip, () => {
+        options.onToggleAutoLock(!options.getAutoLock());
+      });
+    } else {
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'vela-dtb-btn';
+      btn.addEventListener('click', () => {
+        options.onToggleAutoLock(!options.getAutoLock());
+      });
+    }
+    btn.dataset.sentinelAutolock = '1';
+    btn.dataset.testid = 'vela-toolbar-autolock-btn';
+    autoLockBtn = btn;
+
+    if (tb.stayBtn && tb.stayBtn.parentNode === tb.root) {
+      tb.stayBtn.insertAdjacentElement('afterend', btn);
+    } else if (tb.collapseBtn && tb.collapseBtn.parentNode === tb.root) {
+      tb.root.insertBefore(btn, tb.collapseBtn);
+    } else {
+      tb.root.appendChild(btn);
+    }
+    paintToolbarBtn(options.getAutoLock());
+  };
+
+  const origToolbarRebuild =
+    ud.toolbar && typeof ud.toolbar.rebuild === 'function'
+      ? ud.toolbar.rebuild.bind(ud.toolbar)
+      : null;
+
+  if (ud.toolbar && origToolbarRebuild) {
+    ud.toolbar.rebuild = () => {
+      origToolbarRebuild();
+      mountToolbarButton();
+    };
+    if (ud.toolbar.root && ud.toolbar.root.childElementCount > 0) {
+      mountToolbarButton();
+    }
+  }
+
+  const syncPopupControls = () => {
+    const el = ud.popup?.el;
+    if (!el || activePopupTargets.length === 0) return;
+    const liveById = new Map((ud.drawings ?? []).map((d) => [d.id, d]));
+    const liveTargets = activePopupTargets
+      .map((t) => liveById.get(t.id) ?? t)
+      .filter(Boolean);
+    const unlockedCount = liveTargets.filter((d) => d.locked !== true).length;
+    const allLocked = liveTargets.length > 0 && unlockedCount === 0;
+    const allUnlocked = liveTargets.length > 0 && unlockedCount === liveTargets.length;
+
+    if (activePopupDelBtn) {
+      activePopupDelBtn.disabled = allLocked;
+      activePopupDelBtn.style.opacity = allLocked ? '0.32' : '1';
+      activePopupDelBtn.style.cursor = allLocked ? 'not-allowed' : 'pointer';
+      if (allLocked) {
+        activePopupDelBtn.setAttribute('aria-disabled', 'true');
+        activePopupDelBtn.dataset.tip = 'Unlock drawing to delete';
+      } else {
+        activePopupDelBtn.removeAttribute('aria-disabled');
+        activePopupDelBtn.dataset.tip =
+          activePopupDelBtn.dataset.origTip || 'Delete';
+      }
+    }
+
+    if (activePopupLockBtn) {
+      if (allLocked) {
+        activePopupLockBtn.dataset.active = '1';
+      } else if (allUnlocked) {
+        activePopupLockBtn.dataset.active = '0';
+      } else {
+        activePopupLockBtn.dataset.active = 'mixed';
+      }
+    }
+  };
+
+  const origEmit = typeof ud.emit === 'function' ? ud.emit.bind(ud) : null;
+  if (origEmit) {
+    ud.emit = (intent: Record<string, unknown>) => {
+      if (!intent) return;
+      if (intent.kind === 'create' && intent.doc && typeof intent.doc === 'object') {
+        if (options.getAutoLock()) {
+          (intent.doc as { locked?: boolean }).locked = true;
+        }
+        origEmit(intent);
+        return;
+      }
+      if (intent.kind === 'clone' && Array.isArray(intent.docs)) {
+        if (options.getAutoLock()) {
+          for (const doc of intent.docs) {
+            if (doc && typeof doc === 'object') {
+              (doc as { locked?: boolean }).locked = true;
+            }
+          }
+        }
+        origEmit(intent);
+        return;
+      }
+      if (intent.kind === 'delete' && Array.isArray(intent.ids)) {
+        const deletable = filterDeletableDrawingIds(
+          intent.ids.filter((id): id is string => typeof id === 'string'),
+          ud.drawings ?? []
+        );
+        if (deletable.length === 0) {
+          return;
+        }
+        origEmit({ ...intent, ids: deletable });
+        return;
+      }
+      origEmit(intent);
+    };
+  }
+
+  const origDeletableSelection =
+    typeof ud.deletableSelection === 'function'
+      ? ud.deletableSelection.bind(ud)
+      : null;
+  if (origDeletableSelection) {
+    ud.deletableSelection = () =>
+      filterDeletableDrawingIds(
+        Array.from(ud.selectedIds ?? []),
+        ud.drawings ?? []
+      );
+  }
+
+  const origHandleKey =
+    typeof ud.handleKey === 'function' ? ud.handleKey.bind(ud) : null;
+  if (origHandleKey) {
+    ud.handleKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditable = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.isContentEditable === true)
+      );
+      if (
+        !inEditable &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        (e.key === 'Delete' || e.key === 'Backspace')
+      ) {
+        const candidateIds =
+          ud.selectedIds && ud.selectedIds.size > 0
+            ? Array.from(ud.selectedIds)
+            : ud.hoveredId
+              ? [ud.hoveredId]
+              : [];
+        if (candidateIds.length > 0) {
+          const deletable = filterDeletableDrawingIds(candidateIds, ud.drawings ?? []);
+          if (deletable.length === 0) {
+            return true;
+          }
+        }
+      }
+      return origHandleKey(e);
+    };
+  }
+
+  const origPopupOpen =
+    ud.popup && typeof ud.popup.open === 'function'
+      ? ud.popup.open.bind(ud.popup)
+      : null;
+  if (ud.popup && origPopupOpen) {
+    ud.popup.open = (drawings, anchor, actions, onClose) => {
+      const targetIds = drawings.map((d) => d.id);
+      const wrappedActions = { ...actions };
+      const origRemove = typeof actions.remove === 'function' ? actions.remove : null;
+      const origSetLocked = typeof actions.setLocked === 'function' ? actions.setLocked : null;
+
+      if (origRemove) {
+        wrappedActions.remove = () => {
+          const deletable = filterDeletableDrawingIds(targetIds, ud.drawings ?? []);
+          if (deletable.length === 0) {
+            syncPopupControls();
+            return;
+          }
+          origRemove();
+        };
+      }
+
+      if (origSetLocked) {
+        wrappedActions.setLocked = (v: boolean) => {
+          origSetLocked(v);
+          for (const d of activePopupTargets) {
+            d.locked = v;
+          }
+          syncPopupControls();
+        };
+      }
+
+      origPopupOpen(drawings, anchor, wrappedActions, onClose);
+      activePopupTargets = [...drawings];
+      const popupEl = ud.popup?.el;
+      if (popupEl) {
+        const btns = Array.from(popupEl.querySelectorAll<HTMLButtonElement>('.vela-dpop-btn'));
+        activePopupDelBtn =
+          btns.find(
+            (b) =>
+              b.style.color === 'var(--vela-danger)' ||
+              (b.dataset.tip ?? '').toLowerCase().includes('delete')
+          ) ?? null;
+        if (activePopupDelBtn && !activePopupDelBtn.dataset.origTip) {
+          activePopupDelBtn.dataset.origTip = activePopupDelBtn.dataset.tip || 'Delete';
+        }
+        activePopupLockBtn =
+          btns.find((b) => (b.dataset.tip ?? '').toLowerCase().includes('lock')) ?? null;
+        syncPopupControls();
+      } else {
+        activePopupDelBtn = null;
+        activePopupLockBtn = null;
+      }
+    };
+  }
+
+  return {
+    syncToolbar: (on: boolean) => {
+      paintToolbarBtn(on);
+    },
+    syncPopup: () => {
+      syncPopupControls();
+    },
+    uninstall: () => {
+      try {
+        if (origEmit) ud.emit = origEmit;
+        if (origHandleKey) ud.handleKey = origHandleKey;
+        if (origDeletableSelection) ud.deletableSelection = origDeletableSelection;
+        if (ud.popup && origPopupOpen) ud.popup.open = origPopupOpen;
+        if (ud.toolbar && origToolbarRebuild) ud.toolbar.rebuild = origToolbarRebuild;
+        autoLockBtn?.remove();
+        autoLockBtn = null;
+        activePopupTargets = [];
+        activePopupDelBtn = null;
+        activePopupLockBtn = null;
+      } catch {
+        // Safe guard
+      }
+    },
+  };
+}
+
+/**
+ * Eliminates the double-tap chart flickering glitch in Vela:
+ * 1. Disables Vela's built-in `dataDblClick` pane-maximize toggle, which otherwise collapses
+ *    and re-expands sub-panes (like Dual RSI) on double-tap/double-click in the data area.
+ * 2. Deduplicates Vela's touch `registerTap` against the browser's synthetic `dblclick` event
+ *    on Android/mobile WebView so axis resets and drawing double-taps fire once instead of twice.
+ */
+export function installVelaDoubleTapGuard(chart: unknown): () => void {
+  const native = getVelaNativeRenderer(chart);
+  if (!native) return () => {};
+
+  const origDataDblClick =
+    typeof native.dataDblClick === 'function' ? native.dataDblClick : null;
+  const input = native.input;
+  const origDepsDataDblClick =
+    input?.deps && typeof input.deps.dataDblClick === 'function'
+      ? input.deps.dataDblClick
+      : null;
+  const origRegisterTap =
+    input && typeof input.registerTap === 'function'
+      ? input.registerTap.bind(input)
+      : null;
+  const origDoubleActivate =
+    input && typeof input.doubleActivate === 'function'
+      ? input.doubleActivate.bind(input)
+      : null;
+
+  const noop = () => {};
+  try {
+    native.maximizedPaneId = null;
+    if (origDataDblClick) {
+      native.dataDblClick = noop;
+    }
+    if (input?.deps && origDepsDataDblClick) {
+      input.deps.dataDblClick = noop;
+    }
+  } catch {
+    // Safe guard
+  }
+
+  let insideTouchRegisterTap = false;
+  let lastTouchDoubleActivateMs = 0;
+
+  if (input && origRegisterTap && origDoubleActivate) {
+    input.registerTap = (t: number, x: number, y: number) => {
+      insideTouchRegisterTap = true;
+      try {
+        origRegisterTap(t, x, y);
+      } finally {
+        insideTouchRegisterTap = false;
+      }
+    };
+
+    input.doubleActivate = (x: number, y: number) => {
+      const now = Date.now();
+      if (insideTouchRegisterTap) {
+        lastTouchDoubleActivateMs = now;
+        origDoubleActivate(x, y);
+        return;
+      }
+      // Ignore the browser's synthetic `dblclick` fired right after a touch double-tap
+      if (lastTouchDoubleActivateMs > 0 && now - lastTouchDoubleActivateMs <= 450) {
+        lastTouchDoubleActivateMs = 0;
+        return;
+      }
+      origDoubleActivate(x, y);
+    };
+  }
+
+  return () => {
+    try {
+      if (origDataDblClick) native.dataDblClick = origDataDblClick;
+      if (input?.deps && origDepsDataDblClick) {
+        input.deps.dataDblClick = origDepsDataDblClick;
+      }
+      if (input && origRegisterTap) input.registerTap = origRegisterTap;
+      if (input && origDoubleActivate) input.doubleActivate = origDoubleActivate;
     } catch {
       // Safe guard
     }

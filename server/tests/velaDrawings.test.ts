@@ -1,16 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { SerializedDrawing } from '@luxalgo/vela';
+import type { DrawingsDocument, SerializedDrawing } from '@luxalgo/vela';
 import type { TradeChartPreview } from '../../shared/types.ts';
 import {
   buildDrawingPatchFromTemplate,
   clampPositionAnchors,
+  computeAutoLockBulkPatches,
   computePriceScaleHoverLabel,
   computeVelaPlusButtonState,
+  enforceAutoLockOnDoc,
   extractDrawingTemplateSettings,
+  filterDeletableDrawingIds,
   findPositionDrawingAtPoint,
   formatPositionBadges,
   getContrastTextColor,
+  installVelaAutoLockSupport,
   removeDrawingTemplate,
   resolveSelectedPositionAxisLevels,
   resolveVisibleTradePreview,
@@ -685,6 +689,472 @@ test('resolveActivePositionCrosshair tracks Entry while placing and moving Long/
   assert.equal(lastRenderedCrosshair, null);
   uninstall();
 });
+
+test('resolveActiveHandleReadout and computeHandleReadoutPosition compute exact price/time readouts and clamp near chart edges', async () => {
+  const { resolveActiveHandleReadout, computeHandleReadoutPosition } = await import(
+    '../../src/chart/velaDrawings.ts'
+  );
+
+  const projector = () => ({
+    xOf: (time: number) => (time - 1_000_000) / 1_000,
+    yOf: (price: number) => 400 - price,
+  });
+
+  const longDrawing = {
+    id: 'pos-1',
+    type: 'longposition',
+    paneId: 'price',
+    locked: false,
+    anchors: [
+      { time: 1_100_000, price: 100 }, // Entry -> (100, 300)
+      { time: 1_200_000, price: 95 },  // SL -> (200, 305), -5%
+      { time: 1_200_000, price: 112 }, // TP -> (200, 288), +12%
+    ],
+  };
+  const trendDrawing = {
+    id: 'tl-1',
+    type: 'trendline',
+    paneId: 'price',
+    locked: false,
+    anchors: [
+      { time: 1_050_000, price: 120 },
+      { time: 1_250_000, price: 140 },
+    ],
+  };
+
+  let st: Record<string, unknown> = { kind: 'idle' };
+  const fakeChart = {
+    rendererPort: {
+      userDrawings: {
+        drawings: [longDrawing, trendDrawing],
+        deps: { projector },
+        interaction: {
+          get state() {
+            return st;
+          },
+          deps: { projector },
+        },
+      },
+    },
+  };
+
+  // Dragging SL handle -> shows SL tag, exact price/time, and -5% delta from Entry
+  st = { kind: 'pressed', id: 'pos-1', handle: 1, moved: true };
+  const slReadout = resolveActiveHandleReadout(fakeChart);
+  assert.ok(slReadout);
+  assert.equal(slReadout.roleLabel, 'SL');
+  assert.equal(slReadout.price, 95);
+  assert.equal(slReadout.timeMs, 1_200_000);
+  assert.equal(slReadout.deltaPct, -5);
+
+  // Dragging TP handle -> shows TP tag and +12% delta from Entry
+  st = { kind: 'pressed', id: 'pos-1', handle: 2, moved: true };
+  const tpReadout = resolveActiveHandleReadout(fakeChart);
+  assert.ok(tpReadout);
+  assert.equal(tpReadout.roleLabel, 'TP');
+  assert.equal(tpReadout.deltaPct, 12);
+
+  // Dragging Trendline handle 1 -> shows PT 2 and exact anchor price/time
+  st = { kind: 'pressed', id: 'tl-1', handle: 1, moved: true };
+  const tlReadout = resolveActiveHandleReadout(fakeChart);
+  assert.ok(tlReadout);
+  assert.equal(tlReadout.roleLabel, 'PT 2');
+  assert.equal(tlReadout.price, 140);
+  assert.equal(tlReadout.timeMs, 1_250_000);
+  assert.equal(tlReadout.deltaPct, null);
+
+  // Body drag on non-position drawing -> returns null (no unwanted clutter)
+  st = { kind: 'pressed', id: 'tl-1', handle: -1, moved: true };
+  assert.equal(resolveActiveHandleReadout(fakeChart), null);
+
+  // Positioning: flips left near right edge and flips below near top HUD
+  const nearRightTop = computeHandleReadoutPosition({
+    x: 560,
+    y: 30,
+    plotWidth: 600,
+    plotHeight: 400,
+    gutterWidth: 44,
+    tooltipWidth: 140,
+    tooltipHeight: 38,
+    isTouch: false,
+  });
+  assert.ok(nearRightTop.left < 44 + 560, 'Should flip left when near right price axis');
+  assert.ok(nearRightTop.top >= 42, 'Should stay below top HUD margin');
+
+  // Positioning on touch lifts higher above fingertip
+  const desktopPos = computeHandleReadoutPosition({
+    x: 200,
+    y: 250,
+    plotWidth: 600,
+    plotHeight: 400,
+    gutterWidth: 0,
+    tooltipWidth: 130,
+    tooltipHeight: 38,
+    isTouch: false,
+  });
+  const touchPos = computeHandleReadoutPosition({
+    x: 200,
+    y: 250,
+    plotWidth: 600,
+    plotHeight: 400,
+    gutterWidth: 0,
+    tooltipWidth: 130,
+    tooltipHeight: 38,
+    isTouch: true,
+  });
+  assert.ok(touchPos.top < desktopPos.top, 'Touch readout should sit higher to clear fingertip');
+});
+
+test('installVelaDoubleTapGuard disables pane-maximize flicker and deduplicates touch synthetic dblclick', async () => {
+  const { installVelaDoubleTapGuard } = await import('../../src/chart/velaDrawings.ts');
+
+  let dataDblClickCount = 0;
+  let axisResetCount = 0;
+
+  const nativeRenderer = {
+    maximizedPaneId: 'price' as string | null,
+    dataDblClick(_x: number, _y: number) {
+      dataDblClickCount += 1;
+      this.maximizedPaneId = this.maximizedPaneId === 'price' ? null : 'price';
+    },
+    input: {
+      deps: {
+        dataDblClick(x: number, y: number) {
+          nativeRenderer.dataDblClick(x, y);
+        },
+        resetPriceScale() {
+          axisResetCount += 1;
+        },
+      },
+      lastTapT: 0,
+      registerTap(t: number, x: number, y: number) {
+        if (this.lastTapT > 0 && t - this.lastTapT <= 350) {
+          this.lastTapT = 0;
+          this.doubleActivate(x, y);
+          return;
+        }
+        this.lastTapT = t;
+      },
+      doubleActivate(x: number, y: number) {
+        if (x > 500) {
+          this.deps.resetPriceScale();
+        } else {
+          this.deps.dataDblClick(x, y);
+        }
+      },
+    },
+  };
+
+  const fakeChart = { rendererPort: nativeRenderer };
+  const uninstall = installVelaDoubleTapGuard(fakeChart);
+
+  // Guard immediately clears any stale maximizedPaneId
+  assert.equal(nativeRenderer.maximizedPaneId, null);
+
+  // Double-tap on main chart data area must NOT toggle pane maximize or flicker
+  nativeRenderer.input.registerTap(100, 200, 150);
+  nativeRenderer.input.registerTap(220, 200, 150);
+  // Follow-up synthetic browser dblclick
+  nativeRenderer.input.doubleActivate(200, 150);
+  assert.equal(dataDblClickCount, 0);
+  assert.equal(nativeRenderer.maximizedPaneId, null);
+
+  // Touch double-tap on right price axis fires resetPriceScale ONCE even when followed by synthetic dblclick
+  nativeRenderer.input.registerTap(500, 560, 150);
+  nativeRenderer.input.registerTap(620, 560, 150);
+  assert.equal(axisResetCount, 1);
+  // Synthetic browser dblclick right after touch double-tap is suppressed
+  nativeRenderer.input.doubleActivate(560, 150);
+  assert.equal(axisResetCount, 1);
+
+  // Desktop double-click on price axis still works normally
+  nativeRenderer.input.doubleActivate(560, 150);
+  assert.equal(axisResetCount, 2);
+
+  // Uninstall cleanly restores original behavior
+  uninstall();
+  nativeRenderer.dataDblClick(200, 150);
+  assert.equal(dataDblClickCount, 1);
+});
+
+test('resolveSmcBoxStyle defaults OB/FVG/OTE box opacity to 50% and FVG to blue fill with green/red outlines', async () => {
+  const { DEFAULT_SMC_CONFIG } = await import('../../shared/types.ts');
+  const { resolveSmcBoxStyle } = await import('../../src/chart/canvasRenderer.ts');
+
+  const defaults = resolveSmcBoxStyle(DEFAULT_SMC_CONFIG);
+  assert.equal(defaults.obScale, 0.5);
+  assert.equal(defaults.fvgScale, 0.5);
+  assert.equal(defaults.oteScale, 0.5);
+  assert.equal(defaults.fvgFillColor, '#2962ff');
+  assert.equal(defaults.fvgBullOutlineColor, '#10b981');
+  assert.equal(defaults.fvgBearOutlineColor, '#f43f5e');
+
+  // Legacy saved layouts without opacity/FVG keys also inherit 50% default & new FVG colors
+  const legacy = resolveSmcBoxStyle({
+    ...DEFAULT_SMC_CONFIG,
+    obBoxOpacity: undefined,
+    fvgBoxOpacity: undefined,
+    oteBoxOpacity: undefined,
+    fvgFillColor: undefined,
+    fvgBullOutlineColor: undefined,
+    fvgBearOutlineColor: undefined,
+  });
+  assert.equal(legacy.obScale, 0.5);
+  assert.equal(legacy.fvgScale, 0.5);
+  assert.equal(legacy.oteScale, 0.5);
+  assert.equal(legacy.fvgFillColor, '#2962ff');
+
+  // Custom user settings and clamping
+  const custom = resolveSmcBoxStyle({
+    ...DEFAULT_SMC_CONFIG,
+    obBoxOpacity: 80,
+    fvgBoxOpacity: 120,
+    oteBoxOpacity: -10,
+    fvgFillColor: '#3b82f6',
+    fvgBullOutlineColor: '#22c55e',
+    fvgBearOutlineColor: '#ef4444',
+  });
+  assert.equal(custom.obScale, 0.8);
+  assert.equal(custom.fvgScale, 1);
+  assert.equal(custom.oteScale, 0);
+  assert.equal(custom.fvgFillColor, '#3b82f6');
+  assert.equal(custom.fvgBullOutlineColor, '#22c55e');
+  assert.equal(custom.fvgBearOutlineColor, '#ef4444');
+});
+
+test('installVelaCrosshairSmoothing magnetically sticks vertical crosshair X to individual candle centers', async () => {
+  const { installVelaCrosshairSmoothing } = await import('../../src/chart/velaDrawings.ts');
+
+  const g = globalThis as unknown as {
+    requestAnimationFrame?: (cb: () => void) => number;
+    cancelAnimationFrame?: (id: number) => void;
+  };
+  const prevRaf = g.requestAnimationFrame;
+  const prevCaf = g.cancelAnimationFrame;
+  g.requestAnimationFrame = () => 1;
+  g.cancelAnimationFrame = () => {};
+
+  try {
+    const renderedPositions: Array<{ x: number; y: number } | null> = [];
+    let passedCoordsRef: Record<string, unknown> | null = null;
+    const origCoords = {
+      width: 600,
+      height: 400,
+      xToLogical: (px: number) => px / 20, // candle centers at 0, 20, 40, 60, 80, 100...
+      logicalToX: (logical: number) => logical * 20,
+    };
+
+    const fakeChart = {
+      rendererPort: {
+        crosshairLayer: {
+          render(
+            _scene: Record<string, unknown>,
+            coords: Record<string, unknown>
+          ) {
+            passedCoordsRef = coords;
+          },
+        },
+        renderCrosshairLayer() {},
+      },
+    };
+
+    const uninstall = installVelaCrosshairSmoothing(fakeChart, {
+      tauMs: 42,
+      onSmoothedPosition: (pos) => renderedPositions.push(pos ? { ...pos } : null),
+    });
+
+    // First move near candle 5 (x=100, cursor at x=104)
+    fakeChart.rendererPort.crosshairLayer.render(
+      { crosshair: { x: 104, y: 120 } },
+      origCoords
+    );
+    assert.equal(renderedPositions[0]?.x, 100);
+    assert.equal(passedCoordsRef, origCoords);
+
+    // Immediately move near candle 8 (x=160, cursor at x=156) — vertical X must snap instantly to 160 (zero X drift)
+    fakeChart.rendererPort.crosshairLayer.render(
+      { crosshair: { x: 156, y: 200 } },
+      origCoords
+    );
+    assert.equal(renderedPositions[1]?.x, 160);
+    assert.equal(passedCoordsRef, origCoords);
+
+    uninstall();
+  } finally {
+    g.requestAnimationFrame = prevRaf;
+    g.cancelAnimationFrame = prevCaf;
+  }
+});
+
+test('enforceAutoLockOnDoc locks unlocked drawings without cloning already-locked docs', () => {
+  const lockedPos = {
+    ...makePositionDrawing('pos-locked', [1000, 100], [2000, 95], [2000, 110]),
+    locked: true,
+  };
+  const unlockedPos = makePositionDrawing('pos-open', [1000, 100], [2000, 95], [2000, 110]);
+
+  const mixedDoc: DrawingsDocument = { version: 1, drawings: [lockedPos, unlockedPos] };
+  const enforced = enforceAutoLockOnDoc(mixedDoc);
+  assert.notEqual(enforced, mixedDoc);
+  assert.equal(enforced.drawings[0]?.locked, true);
+  assert.equal(enforced.drawings[1]?.locked, true);
+
+  // Calling again when all drawings are already locked returns the exact same doc reference
+  assert.equal(enforceAutoLockOnDoc(enforced), enforced);
+
+  const emptyDoc: DrawingsDocument = { version: 1, drawings: [] };
+  assert.equal(enforceAutoLockOnDoc(emptyDoc), emptyDoc);
+});
+
+test('filterDeletableDrawingIds blocks single locked, filters mixed selections, and deduplicates', () => {
+  const drawings = [
+    { id: 'd-locked-1', locked: true },
+    { id: 'd-open-1', locked: false },
+    { id: 'd-open-2' },
+    { id: 'd-locked-2', locked: true },
+  ];
+
+  // Single locked drawing MUST be blocked (fixes Vela native single-selection bypass)
+  assert.deepEqual(filterDeletableDrawingIds(['d-locked-1'], drawings), []);
+
+  // Mixed selection only keeps existing unlocked IDs, preserving order and deduplicating
+  assert.deepEqual(
+    filterDeletableDrawingIds(['d-locked-1', 'd-open-1', 'd-open-1', 'missing', 'd-open-2', 'd-locked-2'], drawings),
+    ['d-open-1', 'd-open-2']
+  );
+});
+
+test('computeAutoLockBulkPatches computes minimal patches for toggling Auto-Lock ON and OFF', () => {
+  const drawings = [
+    { id: 'a', locked: true },
+    { id: 'b', locked: false },
+    { id: 'c' },
+  ];
+
+  assert.deepEqual(computeAutoLockBulkPatches(drawings, true), [
+    { id: 'b', patch: { locked: true } },
+    { id: 'c', patch: { locked: true } },
+  ]);
+
+  assert.deepEqual(computeAutoLockBulkPatches(drawings, false), [
+    { id: 'a', patch: { locked: false } },
+  ]);
+});
+
+test('installVelaAutoLockSupport auto-locks creates/clones and blocks deleting locked drawings across emit, deletableSelection, and handleKey', () => {
+  let autoLockOn = true;
+  const emittedIntents: Array<Record<string, unknown>> = [];
+  const baseKeyCalls: string[] = [];
+
+  const drawingsList: Array<{ id: string; locked?: boolean }> = [
+    { id: 'locked-1', locked: true },
+    { id: 'unlocked-1', locked: false },
+  ];
+
+  const ud = {
+    drawings: drawingsList,
+    selectedIds: new Set<string>(['locked-1']),
+    hoveredId: null as string | null,
+    emit(intent: Record<string, unknown>) {
+      emittedIntents.push(intent);
+    },
+    deletableSelection() {
+      // Simulate Vela's buggy native implementation (`if (ids.length < 2) return ids`)
+      const ids = Array.from(this.selectedIds);
+      return ids.length < 2 ? ids : ids.filter((id) => !this.drawings.find((d) => d.id === id)?.locked);
+    },
+    handleKey(e: KeyboardEvent) {
+      baseKeyCalls.push(e.key);
+      return false;
+    },
+  };
+
+  const fakeChart = {
+    rendererPort: {
+      userDrawings: ud,
+    },
+  };
+
+  const handle = installVelaAutoLockSupport(fakeChart, {
+    getAutoLock: () => autoLockOn,
+    onToggleAutoLock: (next) => {
+      autoLockOn = next;
+    },
+  });
+
+  // 1. New drawing & cloned drawings get locked: true when Auto-Lock is ON
+  ud.emit({ kind: 'create', doc: { id: 'new-1', locked: false } });
+  assert.equal((emittedIntents[0]?.doc as { locked?: boolean }).locked, true);
+
+  ud.emit({ kind: 'clone', docs: [{ id: 'c1', locked: false }, { id: 'c2' }] });
+  const clonedDocs = emittedIntents[1]?.docs as Array<{ locked?: boolean }>;
+  assert.equal(clonedDocs[0]?.locked, true);
+  assert.equal(clonedDocs[1]?.locked, true);
+
+  // 2. Single-selected locked drawing is NOT deletable
+  assert.deepEqual(ud.deletableSelection(), []);
+
+  // Delete intent on single locked drawing is dropped cleanly
+  ud.emit({ kind: 'delete', ids: ['locked-1'] });
+  assert.equal(emittedIntents.length, 2);
+
+  // Mixed delete intent strips locked-1 and passes only unlocked-1
+  ud.emit({ kind: 'delete', ids: ['locked-1', 'unlocked-1'] });
+  assert.equal(emittedIntents.length, 3);
+  assert.deepEqual(emittedIntents[2]?.ids, ['unlocked-1']);
+
+  // 3. Delete / Backspace keys are blocked on selected locked drawing without delegating to Vela
+  const consumedSelected = ud.handleKey({
+    key: 'Delete',
+    ctrlKey: false,
+    metaKey: false,
+    target: { tagName: 'DIV', isContentEditable: false },
+  } as unknown as KeyboardEvent);
+  assert.equal(consumedSelected, true);
+  assert.equal(baseKeyCalls.length, 0);
+
+  // Also blocked on hovered locked drawing when nothing is selected
+  ud.selectedIds.clear();
+  ud.hoveredId = 'locked-1';
+  const consumedHovered = ud.handleKey({
+    key: 'Backspace',
+    ctrlKey: false,
+    metaKey: false,
+    target: { tagName: 'DIV', isContentEditable: false },
+  } as unknown as KeyboardEvent);
+  assert.equal(consumedHovered, true);
+  assert.equal(baseKeyCalls.length, 0);
+
+  // Backspace inside <input> is NOT intercepted
+  ud.handleKey({
+    key: 'Backspace',
+    ctrlKey: false,
+    metaKey: false,
+    target: { tagName: 'INPUT', isContentEditable: false },
+  } as unknown as KeyboardEvent);
+  assert.deepEqual(baseKeyCalls, ['Backspace']);
+
+  // 4. Once manually unlocked, deletableSelection & Delete key & emit work normally
+  drawingsList[0].locked = false;
+  ud.selectedIds.add('locked-1');
+  assert.deepEqual(ud.deletableSelection(), ['locked-1']);
+
+  ud.handleKey({
+    key: 'Delete',
+    ctrlKey: false,
+    metaKey: false,
+    target: { tagName: 'DIV', isContentEditable: false },
+  } as unknown as KeyboardEvent);
+  assert.deepEqual(baseKeyCalls, ['Backspace', 'Delete']);
+
+  // 5. With Auto-Lock OFF, new creates remain unlocked
+  autoLockOn = false;
+  ud.emit({ kind: 'create', doc: { id: 'new-2', locked: false } });
+  assert.equal((emittedIntents[3]?.doc as { locked?: boolean }).locked, false);
+
+  handle.uninstall();
+});
+
 
 
 

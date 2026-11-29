@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { BybitInterval, BybitKline, SmcSentinelAlertRule } from '../../shared/types.ts';
-import { AlertWorker } from '../alerts/alertWorker.ts';
+import { AlertWorker, getLastClosedBarBoundary } from '../alerts/alertWorker.ts';
 import {
   evaluateSmcEventRulesForBar,
   mapSmcTfToBybitInterval,
@@ -596,6 +596,283 @@ test('AlertWorker groups multiple pairs firing the same SMC event on the same ca
     else process.env.TELEGRAM_CHAT_ID = prevChat;
     if (prevAuto === undefined) delete process.env.TELEGRAM_AUTO_TOPICS;
     else process.env.TELEGRAM_AUTO_TOPICS = prevAuto;
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * Helper: builds a deterministic 15m candle series ending with a Bullish Internal 1st BOS on the final bar
+ * (rally to swing high -> internal low pivot & break down setting bearish bias -> bounce/pullback ->
+ *  bullish Internal CHoCH -> pullback creating internal high -> final bar closes above internal high).
+ */
+function makeFirstBos15mSeries(firstBosOpenSec: number): BybitKline[] {
+  const pre: number[] = [];
+  for (let i = 0; i < 40; i += 1) pre.push(110 + i);
+  for (let i = 1; i <= 15; i += 1) pre.push(149 - i * 1.9);
+  for (let i = 1; i <= 7; i += 1) pre.push(120.5 + i * 1.1);
+  for (let i = 1; i <= 18; i += 1) pre.push(128 - i * 1.55);
+
+  const tail = [
+    102, 104, 106, 108, 110, 112,
+    110, 108, 107, 106, 105, 104,
+    106, 109, 112, 114, 116, 118,
+    116, 115, 114, 113, 112, 111.5, 111,
+    112, 113, 114, 114.5, 115, 115.5, 116,
+    122,
+  ];
+  const closes = [...pre, ...tail];
+  const startSec = firstBosOpenSec - (closes.length - 1) * 900;
+  return closes.map((close, idx) => {
+    const open = idx === 0 ? close - 0.5 : closes[idx - 1];
+    const t = startSec + idx * 900;
+    return {
+      time: t,
+      startTimeMs: t * 1000,
+      open,
+      high: Math.max(open, close) + 0.3,
+      low: Math.min(open, close) - 0.3,
+      close,
+      volume: 1500,
+      turnover: close * 1500,
+      confirm: true,
+    };
+  });
+}
+
+test('getLastClosedBarBoundary aligns UTC boundaries accurately for 15m, 1H, 1D, 1W, and M', () => {
+  // 2026-11-29 17:00:05 UTC (22:30:05 IST) -> last closed 15m bar opened at 16:45:00 UTC (22:15 IST)
+  const now15 = Date.UTC(2026, 10, 29, 17, 0, 5);
+  const b15 = getLastClosedBarBoundary('15', now15);
+  assert.equal(b15.openSec, Date.UTC(2026, 10, 29, 16, 45, 0) / 1000);
+  assert.equal(b15.closeMs, Date.UTC(2026, 10, 29, 17, 0, 0));
+
+  // Monday 2026-11-30 00:00:10 UTC -> last closed weekly bar opened Monday 2026-11-23 00:00:00 UTC
+  const nowW = Date.UTC(2026, 10, 30, 0, 0, 10);
+  const bW = getLastClosedBarBoundary('W', nowW);
+  assert.equal(bW.openSec, Date.UTC(2026, 10, 23, 0, 0, 0) / 1000);
+  assert.equal(bW.closeMs, Date.UTC(2026, 10, 30, 0, 0, 0));
+
+  // 2026-12-01 00:00:10 UTC -> last closed monthly bar opened 2026-11-01 00:00:00 UTC
+  const nowM = Date.UTC(2026, 11, 1, 0, 0, 10);
+  const bM = getLastClosedBarBoundary('M', nowM);
+  assert.equal(bM.openSec, Date.UTC(2026, 10, 1, 0, 0, 0) / 1000);
+  assert.equal(bM.closeMs, Date.UTC(2026, 11, 1, 0, 0, 0));
+});
+
+test('AlertWorker fires 15m 1st BOS even when confirm:true arrives AFTER the newer open candle is already in buffer', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-1stbos-ooo-'));
+  const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
+  try {
+    const user = db.createUser('ooo@test.local', 'hash', 'OOO User');
+    const rule = DEFAULT_SMC_SENTINEL_RULES.find((r) => r.id === 'fbmibhbd')!;
+    db.upsertSmcEventConfig(user.id, [rule], ['API3USDT']);
+
+    const closeBarOpenSec = Date.UTC(2026, 10, 29, 16, 45, 0) / 1000;
+    const series = makeFirstBos15mSeries(closeBarOpenSec);
+    const histWithoutClose = series.slice(0, -1);
+    const firstBosBar = series[series.length - 1];
+    const nextOpenBar: BybitKline = {
+      time: closeBarOpenSec + 900,
+      startTimeMs: (closeBarOpenSec + 900) * 1000,
+      open: firstBosBar.close,
+      high: firstBosBar.close + 0.1,
+      low: firstBosBar.close - 0.1,
+      close: firstBosBar.close,
+      volume: 10,
+      turnover: 10 * firstBosBar.close,
+      confirm: false,
+    };
+
+    const mockRest = {
+      getKlines: async (params: { symbol: string; interval: BybitInterval }) => ({
+        symbol: params.symbol,
+        interval: params.interval,
+        // REST already contains the unconfirmed 10:15 tick + new 10:30 open candle at the tail
+        klines: [...histWithoutClose, { ...firstBosBar, close: 116.2, confirm: false }, nextOpenBar],
+        nextEndMs: null,
+        hasMore: false,
+      }),
+      getTickers: async () => [],
+    } as unknown as BybitRestClient;
+
+    const wsEvents: Array<{ log: { eventIds?: string[]; symbols?: string[] } }> = [];
+    const mockWsHub = {
+      onTicker: () => () => {},
+      onKline: () => () => {},
+      pinServerTopics: () => {},
+      sendToUser: (_u: string, payload: unknown) => {
+        wsEvents.push(payload as { log: { eventIds?: string[]; symbols?: string[] } });
+      },
+    } as unknown as BybitWsHub;
+
+    const worker = new AlertWorker(db, mockRest, mockWsHub, undefined, { batchWindowMs: 5 });
+    worker.refresh(false);
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Out-of-order confirmed close for 10:15 arrives while 10:30 open candle is already buf[buf.length - 1]
+    worker.handleKline('API3USDT', '15', { ...firstBosBar, confirm: true });
+    await worker.flushPendingSmcBatches();
+
+    assert.equal(wsEvents.length, 1, 'Out-of-order confirm:true must still evaluate 10:15 and fire 1st BOS');
+    assert.deepEqual(wsEvents[0].log.symbols, ['API3USDT']);
+    assert.deepEqual(wsEvents[0].log.eventIds, ['internal_bos_first']);
+  } finally {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AlertWorker recovers missed 15m 1st BOS via UTC boundary sweeper and live rollover without duplicates', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-1stbos-reconcile-'));
+  const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
+  try {
+    const user = db.createUser('reconcile@test.local', 'hash', 'Reconcile User');
+    const rule = DEFAULT_SMC_SENTINEL_RULES.find((r) => r.id === 'fbmibhbd')!;
+    db.upsertSmcEventConfig(user.id, [rule], ['API3USDT']);
+
+    const closeBarOpenSec = Date.UTC(2026, 10, 29, 16, 45, 0) / 1000;
+    const series = makeFirstBos15mSeries(closeBarOpenSec);
+    const nextOpenBar: BybitKline = {
+      time: closeBarOpenSec + 900,
+      startTimeMs: (closeBarOpenSec + 900) * 1000,
+      open: 122,
+      high: 122.2,
+      low: 121.8,
+      close: 122.1,
+      volume: 50,
+      turnover: 50 * 122.1,
+      confirm: false,
+    };
+
+    let bypassCalls = 0;
+    const mockRest = {
+      getKlines: async (params: { symbol: string; interval: BybitInterval; bypassCache?: boolean }) => {
+        if (params.bypassCache) bypassCalls += 1;
+        return {
+          symbol: params.symbol,
+          interval: params.interval,
+          klines: [...series, nextOpenBar],
+          nextEndMs: null,
+          hasMore: false,
+        };
+      },
+      getTickers: async () => [],
+    } as unknown as BybitRestClient;
+
+    const wsEvents: Array<{ log: { eventIds?: string[]; symbols?: string[] } }> = [];
+    const mockWsHub = {
+      onTicker: () => () => {},
+      onKline: () => () => {},
+      pinServerTopics: () => {},
+      sendToUser: (_u: string, payload: unknown) => {
+        wsEvents.push(payload as { log: { eventIds?: string[]; symbols?: string[] } });
+      },
+    } as unknown as BybitWsHub;
+
+    const worker = new AlertWorker(db, mockRest, mockWsHub, undefined, { batchWindowMs: 5 });
+    worker.refresh(false);
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Simulate WS missing the 10:15 confirm:true packet completely; UTC sweeper runs at 10:30:05 IST
+    const reconciledCount = await worker.reconcileMissedCandleCloses(Date.UTC(2026, 10, 29, 17, 0, 5));
+    await worker.flushPendingSmcBatches();
+
+    assert.equal(reconciledCount, 1);
+    assert.ok(bypassCalls >= 1, 'Reconciler must bypass stale REST klines cache');
+    assert.equal(wsEvents.length, 1, 'Missed 1st BOS close must be recovered by UTC boundary sweeper');
+    assert.deepEqual(wsEvents[0].log.symbols, ['API3USDT']);
+    assert.deepEqual(wsEvents[0].log.eventIds, ['internal_bos_first']);
+
+    // Second sweep at 10:30:15 IST must make 0 additional reconciles and emit 0 duplicates
+    const prevBypass = bypassCalls;
+    const secondSweep = await worker.reconcileMissedCandleCloses(Date.UTC(2026, 10, 29, 17, 0, 15));
+    await worker.flushPendingSmcBatches();
+    assert.equal(secondSweep, 0);
+    assert.equal(bypassCalls, prevBypass, 'Already-evaluated close must not make redundant REST calls');
+    assert.equal(wsEvents.length, 1, 'Must never emit duplicate alerts');
+  } finally {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('AlertWorker prioritizes 15m preloads ahead of HTF preloads and replays confirm:true received before hydration', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-1stbos-prio-'));
+  const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
+  try {
+    const user = db.createUser('prio@test.local', 'hash', 'Prio User');
+    const htfRule: SmcSentinelAlertRule = {
+      id: 'htf-first',
+      name: 'HTF First',
+      enabled: true,
+      timeframes: ['4H', '1D', '1W', 'M'],
+      events: ['fvg_tap'],
+      combine: 'all',
+      directions: ['bullish', 'bearish'],
+      trendFilter: 'any',
+      symbols: ['API3USDT'],
+      updatedAt: Date.now(),
+    };
+    const m15Rule = { ...DEFAULT_SMC_SENTINEL_RULES.find((r) => r.id === 'fbmibhbd')!, symbols: ['API3USDT'] };
+    db.upsertSmcEventConfig(user.id, [htfRule, m15Rule], ['API3USDT']);
+
+    const closeBarOpenSec = Date.UTC(2026, 10, 29, 16, 45, 0) / 1000;
+    const series = makeFirstBos15mSeries(closeBarOpenSec);
+    const firstBosBar = series[series.length - 1];
+
+    const callOrder: BybitInterval[] = [];
+    let releaseM15!: () => void;
+    const m15Gate = new Promise<void>((resolve) => {
+      releaseM15 = resolve;
+    });
+
+    const mockRest = {
+      getKlines: async (params: { symbol: string; interval: BybitInterval }) => {
+        callOrder.push(params.interval);
+        if (params.interval === '15') {
+          await m15Gate;
+        }
+        return {
+          symbol: params.symbol,
+          interval: params.interval,
+          klines: series,
+          nextEndMs: null,
+          hasMore: false,
+        };
+      },
+      getTickers: async () => [],
+    } as unknown as BybitRestClient;
+
+    const wsEvents: Array<{ log: { eventIds?: string[]; symbols?: string[] } }> = [];
+    const mockWsHub = {
+      onTicker: () => () => {},
+      onKline: () => () => {},
+      pinServerTopics: () => {},
+      sendToUser: (_u: string, payload: unknown) => {
+        wsEvents.push(payload as { log: { eventIds?: string[]; symbols?: string[] } });
+      },
+    } as unknown as BybitWsHub;
+
+    const worker = new AlertWorker(db, mockRest, mockWsHub, undefined, { batchWindowMs: 5 });
+    worker.refresh(false);
+
+    // Confirm 15m was dequeued first ahead of 4H/1D/1W/M
+    assert.equal(callOrder[0], '15', `Expected 15m preload first, got order: ${callOrder.join(',')}`);
+
+    // Confirmed 1st BOS close arrives while 15m REST preload is still in flight (buf.length === 1 < 15)
+    worker.handleKline('API3USDT', '15', { ...firstBosBar, confirm: true });
+    assert.equal(wsEvents.length, 0);
+
+    // Once hydration resolves, the queued pending close must replay immediately and fire 1st BOS
+    releaseM15();
+    await new Promise((r) => setTimeout(r, 40));
+    await worker.flushPendingSmcBatches();
+
+    assert.equal(wsEvents.length, 1, 'Pending confirmed close must replay immediately once buffer hydrates');
+    assert.deepEqual(wsEvents[0].log.symbols, ['API3USDT']);
+    assert.deepEqual(wsEvents[0].log.eventIds, ['internal_bos_first']);
+  } finally {
     db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -880,9 +880,14 @@ export class TelegramService {
           body: JSON.stringify(payload),
         });
       } catch (err) {
+        const msg = this.redact(err instanceof Error ? err.message : 'Telegram request failed');
+        if (attempt < 3) {
+          await sleep((attempt + 1) * 1000);
+          continue;
+        }
         return {
           ok: false,
-          error: this.redact(err instanceof Error ? err.message : 'Telegram request failed'),
+          error: msg,
         };
       }
 

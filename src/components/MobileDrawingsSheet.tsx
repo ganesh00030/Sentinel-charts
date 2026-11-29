@@ -5,12 +5,14 @@ import {
   Lock,
   Magnet,
   MousePointer2,
+  Pin,
   Redo2,
   Ruler,
   Search,
   Star,
   Trash2,
   Undo2,
+  Unlock,
   X,
 } from 'lucide-react';
 import type { DrawingTypeKey, SnapMode } from '@luxalgo/vela';
@@ -31,6 +33,8 @@ interface MobileDrawingsSheetProps {
   showFloatingFavorites: boolean;
   snapMode: SnapMode;
   stayMode: boolean;
+  autoLock: boolean;
+  allDrawingsLocked?: boolean;
   canUndo: boolean;
   canRedo: boolean;
   drawingCount: number;
@@ -41,6 +45,7 @@ interface MobileDrawingsSheetProps {
   onToggleFloatingFavorites: () => void;
   onCycleSnapMode: () => void;
   onToggleStayMode: () => void;
+  onToggleAutoLock: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onClearAll: () => void;
@@ -56,6 +61,8 @@ export function MobileDrawingsSheet({
   showFloatingFavorites,
   snapMode,
   stayMode,
+  autoLock,
+  allDrawingsLocked = false,
   canUndo,
   canRedo,
   drawingCount,
@@ -66,6 +73,7 @@ export function MobileDrawingsSheet({
   onToggleFloatingFavorites,
   onCycleSnapMode,
   onToggleStayMode,
+  onToggleAutoLock,
   onUndo,
   onRedo,
   onClearAll,
@@ -281,8 +289,32 @@ export function MobileDrawingsSheet({
                   : 'bg-[#07090e] border-[#1e293b] text-[#94a3b8]'
               }`}
             >
-              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+              <Pin className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Stay</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="mobile-autolock-toggle"
+              onClick={onToggleAutoLock}
+              aria-pressed={autoLock}
+              title={
+                autoLock
+                  ? 'Auto-Lock: ON — Drawings locked (Tap to unlock)'
+                  : 'Auto-Lock Drawings (Prevent moving or deleting)'
+              }
+              className={`py-2 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                autoLock
+                  ? 'bg-[#f5bf35]/18 border-[#f5bf35] text-[#f5bf35]'
+                  : 'bg-[#07090e] border-[#1e293b] text-[#94a3b8]'
+              }`}
+            >
+              {autoLock ? (
+                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>Auto-Lock</span>
             </button>
 
             <button
@@ -307,10 +339,19 @@ export function MobileDrawingsSheet({
 
             <button
               type="button"
-              disabled={drawingCount === 0}
+              disabled={drawingCount === 0 || allDrawingsLocked}
               onClick={onClearAll}
-              aria-label="Clear all drawings on symbol"
-              className="px-2.5 py-2 rounded-lg border border-[#1e293b] bg-[#07090e] text-[#f43f5e] hover:bg-[#f43f5e]/10 disabled:opacity-40 cursor-pointer"
+              title={
+                allDrawingsLocked
+                  ? 'Unlock drawings before clearing'
+                  : 'Clear unlocked drawings on symbol'
+              }
+              aria-label={
+                allDrawingsLocked
+                  ? 'Unlock drawings before clearing'
+                  : 'Clear all drawings on symbol'
+              }
+              className="px-2.5 py-2 rounded-lg border border-[#1e293b] bg-[#07090e] text-[#f43f5e] hover:bg-[#f43f5e]/10 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               <Trash2 className="w-4 h-4" aria-hidden="true" />
             </button>

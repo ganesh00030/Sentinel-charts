@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BellPlus, Eraser, GripVertical, Ruler } from 'lucide-react';
+import { BellPlus, Eraser, GripVertical, Lock, Ruler, Unlock } from 'lucide-react';
 import type { DrawingTypeKey } from '@luxalgo/vela';
 import {
   getVelaToolIcon,
@@ -13,9 +13,11 @@ interface FloatingFavoritesBarProps {
   activeTool: DrawingTypeKey | null;
   activeMode: VelaToolbarMode;
   priceAlertActive?: boolean;
+  autoLock?: boolean;
   onSelectTool: (tool: DrawingTypeKey | null) => void;
   onSelectMode?: (mode: VelaToolbarMode) => void;
   onTogglePriceAlert?: () => void;
+  onToggleAutoLock?: () => void;
 }
 
 const POSITION_STORAGE_KEY = 'sentinel_floating_favs_pos_v2';
@@ -25,9 +27,11 @@ export function FloatingFavoritesBar({
   activeTool,
   activeMode,
   priceAlertActive = false,
+  autoLock = false,
   onSelectTool,
   onSelectMode,
   onTogglePriceAlert,
+  onToggleAutoLock,
 }: FloatingFavoritesBarProps) {
   const barRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{
@@ -232,6 +236,36 @@ export function FloatingFavoritesBar({
             <Eraser className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </>
+      )}
+
+      {onToggleAutoLock && (
+        <button
+          type="button"
+          data-testid="floating-fav-autolock-btn"
+          aria-label={
+            autoLock
+              ? 'Auto-Lock: ON (Click to unlock drawings)'
+              : 'Auto-Lock Drawings (Prevent moving or deleting)'
+          }
+          aria-pressed={autoLock}
+          title={
+            autoLock
+              ? 'Auto-Lock: ON — Drawings locked (Click to unlock)'
+              : 'Auto-Lock Drawings (Prevent moving or deleting)'
+          }
+          onClick={onToggleAutoLock}
+          className={`shrink-0 w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+            autoLock
+              ? 'bg-[#f5bf35]/20 text-[#f5bf35] ring-1 ring-[#f5bf35]/60'
+              : 'text-[#93a7c8] hover:text-[#f5bf35] hover:bg-[#162442]/70'
+          }`}
+        >
+          {autoLock ? (
+            <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+          ) : (
+            <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+          )}
+        </button>
       )}
 
       {onTogglePriceAlert && (

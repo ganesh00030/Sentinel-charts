@@ -44,11 +44,76 @@ const ALERT_COOLDOWN_MS = 60_000;
 const MAX_CACHED_CANDLES = 250;
 const PRELOAD_CANDLE_LIMIT = 250;
 const BUFFER_PRELOAD_CONCURRENCY = 4;
-const PRELOAD_RETRY_BACKOFF_MS = 60_000;
+const PRELOAD_RETRY_BACKOFF_MS = 30_000;
 const DEFAULT_SMC_BATCH_WINDOW_MS = 2_500;
+const RECONCILE_POLL_MS = 10_000;
+const RECONCILE_AFTER_CLOSE_DELAY_MS = 4_000;
+const RECONCILE_MAX_AGE_MS = 120_000;
+const RECONCILE_CONCURRENCY = 4;
 const ENV_DEFAULT_USER_ID = '__env_default__';
 
 const PRICE_CONDITIONS = new Set(['price_above', 'price_below']);
+
+const INTERVAL_DURATION_SEC: Record<BybitInterval, number> = {
+  '1': 60,
+  '3': 180,
+  '5': 300,
+  '15': 900,
+  '30': 1_800,
+  '60': 3_600,
+  '120': 7_200,
+  '240': 14_400,
+  '360': 21_600,
+  '720': 43_200,
+  D: 86_400,
+  W: 604_800,
+  M: 2_592_000,
+};
+
+/**
+ * Computes the exact UTC open timestamp (seconds) and close timestamp (ms) of the most recently
+ * closed Bybit Linear Perp candle for the given interval at `nowMs`.
+ */
+export function getLastClosedBarBoundary(
+  interval: BybitInterval,
+  nowMs = Date.now()
+): { openSec: number; closeMs: number } {
+  if (interval === 'M') {
+    const dt = new Date(nowMs);
+    const y = dt.getUTCFullYear();
+    const m = dt.getUTCMonth();
+    const currentMonthOpenMs = Date.UTC(y, m, 1, 0, 0, 0, 0);
+    const prevY = m === 0 ? y - 1 : y;
+    const prevM = m === 0 ? 11 : m - 1;
+    const openSec = Math.floor(Date.UTC(prevY, prevM, 1, 0, 0, 0, 0) / 1000);
+    return { openSec, closeMs: currentMonthOpenMs };
+  }
+  if (interval === 'W') {
+    // Bybit V5 weekly candles align to Monday 00:00:00 UTC
+    const dt = new Date(nowMs);
+    const daysSinceMon = (dt.getUTCDay() + 6) % 7;
+    const currentWeekOpenMs = Date.UTC(
+      dt.getUTCFullYear(),
+      dt.getUTCMonth(),
+      dt.getUTCDate() - daysSinceMon,
+      0,
+      0,
+      0,
+      0
+    );
+    return {
+      openSec: Math.floor((currentWeekOpenMs - 7 * 86_400_000) / 1000),
+      closeMs: currentWeekOpenMs,
+    };
+  }
+  const stepSec = INTERVAL_DURATION_SEC[interval] ?? 900;
+  const nowSec = Math.floor(nowMs / 1000);
+  const currentOpenSec = Math.floor(nowSec / stepSec) * stepSec;
+  return {
+    openSec: currentOpenSec - stepSec,
+    closeMs: currentOpenSec * 1000,
+  };
+}
 
 interface IndexedSmcRule {
   userId: string;
@@ -86,6 +151,7 @@ export interface AlertWorkerDiagnostics {
   hydratedBuffers: number;
   loadingBuffers: number;
   queuedPreloads: number;
+  reconciledMissedCloses: number;
   telegramConfigured: boolean;
   telegramDefaultChatConfigured: boolean;
 }
@@ -106,15 +172,22 @@ export class AlertWorker {
   private readonly candleBuffers = new Map<string, BybitKline[]>();
   private readonly hydratedBufferKeys = new Set<string>();
   private readonly loadingKeys = new Set<string>();
+  private readonly loadingPromises = new Map<string, Promise<void>>();
   private readonly failedPreloadUntil = new Map<string, number>();
   private readonly pendingPreloadKeys: Array<{ symbol: string; interval: BybitInterval }> = [];
   private activePreloadWorkers = 0;
+  private readonly evaluatedClosedBarTimeByKey = new Map<string, number>();
+  private readonly pendingClosedBarByKey = new Map<string, number>();
+  private readonly reconcilingKeys = new Set<string>();
+  private reconciledMissedCloses = 0;
   private readonly cooldowns = new Map<string, number>();
   private readonly firedSmcBarKeys = new Map<string, number>();
   private readonly pendingSmcBatches = new Map<string, PendingSmcGroupBatch>();
 
   private unsubTicker: (() => void) | null = null;
   private unsubKline: (() => void) | null = null;
+  private unsubReconnect: (() => void) | null = null;
+  private reconcileTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     db: AppDatabase,
@@ -140,6 +213,17 @@ export class AlertWorker {
     this.unsubKline = this.wsHub.onKline((symbol, interval, kline) => {
       this.handleKline(symbol, interval, kline);
     });
+    if (typeof this.wsHub.onUpstreamReconnect === 'function') {
+      this.unsubReconnect = this.wsHub.onUpstreamReconnect(() => {
+        void this.reconcileMissedCandleCloses();
+      });
+    }
+    if (this.reconcileTimer) clearInterval(this.reconcileTimer);
+    this.reconcileTimer = setInterval(() => {
+      void this.reconcileMissedCandleCloses();
+    }, RECONCILE_POLL_MS);
+    this.reconcileTimer.unref?.();
+
     this.refresh(false);
 
     const byUser = new Map<string, number>();
@@ -170,8 +254,14 @@ export class AlertWorker {
   public stop(): void {
     this.unsubTicker?.();
     this.unsubKline?.();
+    this.unsubReconnect?.();
     this.unsubTicker = null;
     this.unsubKline = null;
+    this.unsubReconnect = null;
+    if (this.reconcileTimer) {
+      clearInterval(this.reconcileTimer);
+      this.reconcileTimer = null;
+    }
     for (const batch of this.pendingSmcBatches.values()) {
       if (batch.timer) clearTimeout(batch.timer);
     }
@@ -201,6 +291,7 @@ export class AlertWorker {
       hydratedBuffers: this.hydratedBufferKeys.size,
       loadingBuffers: this.loadingKeys.size,
       queuedPreloads: this.pendingPreloadKeys.length,
+      reconciledMissedCloses: this.reconciledMissedCloses,
       telegramConfigured: this.telegram.isServerConfigured(),
       telegramDefaultChatConfigured: isValidTelegramChatId(this.telegram.getDefaultChatId()),
     };
@@ -307,6 +398,12 @@ export class AlertWorker {
       }
     }
 
+    // Hydrate shortest timeframes first (15m before 1H/4H/1D/1W/M) so fast candle closes
+    // like 15m 1st BOS never wait behind hundreds of HTF preloads after server startup/refresh.
+    this.pendingPreloadKeys.sort(
+      (a, b) => (INTERVAL_DURATION_SEC[a.interval] ?? 900) - (INTERVAL_DURATION_SEC[b.interval] ?? 900)
+    );
+
     this.wsHub.pinServerTopics('alert-worker', Array.from(topics));
     this.drainPreloadQueue();
 
@@ -397,38 +494,77 @@ export class AlertWorker {
     }
   }
 
-  public async ensureCandleBuffer(symbol: string, interval: BybitInterval): Promise<void> {
+  public async ensureCandleBuffer(
+    symbol: string,
+    interval: BybitInterval,
+    options?: { force?: boolean; bypassCache?: boolean; preferRestBarTime?: number }
+  ): Promise<void> {
     const key = `${symbol}:${interval}`;
-    if (this.hydratedBufferKeys.has(key) || this.loadingKeys.has(key)) return;
-    this.loadingKeys.add(key);
-    try {
-      const result = await this.bybitRest.getKlines({
-        symbol,
-        interval,
-        limit: PRELOAD_CANDLE_LIMIT,
-      });
-      const mergedByTime = new Map<number, BybitKline>();
-      for (const k of result.klines) {
-        mergedByTime.set(k.time, k);
-      }
-      // Preserve any live WS klines that arrived while REST preload was in flight
-      const liveExisting = this.candleBuffers.get(key) ?? [];
-      for (const k of liveExisting) {
-        mergedByTime.set(k.time, k);
-      }
-      const merged = Array.from(mergedByTime.values())
-        .sort((a, b) => a.time - b.time)
-        .slice(-MAX_CACHED_CANDLES);
-      this.candleBuffers.set(key, merged);
-      if (merged.length > 0) {
-        this.hydratedBufferKeys.add(key);
-        this.failedPreloadUntil.delete(key);
-      }
-    } catch {
-      this.failedPreloadUntil.set(key, Date.now() + PRELOAD_RETRY_BACKOFF_MS);
-    } finally {
-      this.loadingKeys.delete(key);
+    if (!options?.force && this.hydratedBufferKeys.has(key)) return;
+    const inFlight = this.loadingPromises.get(key);
+    if (inFlight) {
+      await inFlight;
+      if (!options?.bypassCache && this.hydratedBufferKeys.has(key)) return;
+      if (this.loadingKeys.has(key)) return;
     }
+    this.loadingKeys.add(key);
+    let work!: Promise<void>;
+    work = (async () => {
+      try {
+        const result = await this.bybitRest.getKlines({
+          symbol,
+          interval,
+          limit: PRELOAD_CANDLE_LIMIT,
+          ...(options?.bypassCache ? { bypassCache: true } : {}),
+        });
+        const mergedByTime = new Map<number, BybitKline>();
+        let latestRestTime = 0;
+        for (const k of result.klines) {
+          mergedByTime.set(k.time, k);
+          if (k.time > latestRestTime) latestRestTime = k.time;
+        }
+        // Preserve live WS klines without letting an older unconfirmed WS tick overwrite a
+        // finalized closed candle returned by fresh REST.
+        const liveExisting = this.candleBuffers.get(key) ?? [];
+        for (const k of liveExisting) {
+          const restBar = mergedByTime.get(k.time);
+          if (!restBar) {
+            mergedByTime.set(k.time, k);
+            continue;
+          }
+          if (options?.preferRestBarTime !== undefined && k.time === options.preferRestBarTime && !k.confirm) {
+            continue;
+          }
+          if (k.confirm || k.time >= latestRestTime) {
+            mergedByTime.set(k.time, k);
+          }
+        }
+        const merged = Array.from(mergedByTime.values())
+          .sort((a, b) => a.time - b.time)
+          .slice(-MAX_CACHED_CANDLES);
+        this.candleBuffers.set(key, merged);
+        if (merged.length > 0) {
+          this.hydratedBufferKeys.add(key);
+          this.failedPreloadUntil.delete(key);
+        }
+
+        // If a confirmed close arrived while this buffer was still hydrating, evaluate it now
+        const pendingClosedBarTime = this.pendingClosedBarByKey.get(key);
+        if (pendingClosedBarTime !== undefined && merged.length >= 15) {
+          this.pendingClosedBarByKey.delete(key);
+          this.evaluateConfirmedClosedBar(symbol, interval, pendingClosedBarTime);
+        }
+      } catch {
+        this.failedPreloadUntil.set(key, Date.now() + PRELOAD_RETRY_BACKOFF_MS);
+      } finally {
+        this.loadingKeys.delete(key);
+        if (this.loadingPromises.get(key) === work) {
+          this.loadingPromises.delete(key);
+        }
+      }
+    })();
+    this.loadingPromises.set(key, work);
+    return work;
   }
 
   public handleTicker(symbol: string, delta: Partial<BybitTicker>): void {
@@ -463,6 +599,282 @@ export class AlertWorker {
     };
   }
 
+  private upsertKlineIntoBuffer(
+    key: string,
+    kline: BybitKline
+  ): { buf: BybitKline[]; prevLast: BybitKline | null } {
+    let buf = this.candleBuffers.get(key);
+    if (!buf || buf.length === 0) {
+      buf = [kline];
+      this.candleBuffers.set(key, buf);
+      return { buf, prevLast: null };
+    }
+
+    const prevLast = buf[buf.length - 1];
+    if (prevLast.time === kline.time) {
+      buf[buf.length - 1] = kline;
+    } else if (kline.time > prevLast.time) {
+      buf.push(kline);
+      if (buf.length > MAX_CACHED_CANDLES) {
+        buf.splice(0, buf.length - MAX_CACHED_CANDLES);
+      }
+    } else {
+      // Preserve out-of-order confirmed closes arriving after a newer open candle or REST preload
+      let inserted = false;
+      for (let i = buf.length - 2; i >= 0; i -= 1) {
+        if (buf[i].time === kline.time) {
+          buf[i] = kline;
+          inserted = true;
+          break;
+        }
+        if (buf[i].time < kline.time) {
+          buf.splice(i + 1, 0, kline);
+          if (buf.length > MAX_CACHED_CANDLES) {
+            buf.splice(0, buf.length - MAX_CACHED_CANDLES);
+          }
+          inserted = true;
+          break;
+        }
+      }
+      if (!inserted && buf.length < MAX_CACHED_CANDLES) {
+        buf.unshift(kline);
+      }
+    }
+
+    return { buf, prevLast };
+  }
+
+  private evaluateConfirmedClosedBar(
+    symbol: string,
+    interval: BybitInterval,
+    closedBarTime: number
+  ): boolean {
+    const key = `${symbol}:${interval}`;
+    const buf = this.candleBuffers.get(key);
+    if (!buf || buf.length === 0) return false;
+
+    let closedIdx = -1;
+    for (let i = buf.length - 1; i >= 0; i -= 1) {
+      if (buf[i].time === closedBarTime) {
+        closedIdx = i;
+        break;
+      }
+      if (buf[i].time < closedBarTime) break;
+    }
+    if (closedIdx < 0) return false;
+
+    // Always evaluate strictly up to the exact closed bar — never let a newer open candle
+    // sitting at buf[buf.length - 1] mask a confirmed close!
+    const closedSlice = closedIdx === buf.length - 1 ? buf : buf.slice(0, closedIdx + 1);
+
+    const rules = this.activeRules.filter(
+      (r) => r.symbol === symbol && r.timeframe === interval && !PRICE_CONDITIONS.has(r.conditionType)
+    );
+    for (const rule of rules) {
+      if (this.isOnCooldown(rule.id)) continue;
+      const result = evaluateCandleAlert(
+        rule.conditionType,
+        rule.thresholdValue,
+        symbol,
+        interval,
+        closedSlice,
+        true
+      );
+      if (result?.triggered) {
+        void this.dispatchAlert(rule, result.triggerPrice, result.message);
+      }
+    }
+
+    const smcEntries = this.smcIndexByKey.get(key) ?? [];
+    if (smcEntries.length === 0) {
+      const prevEval = this.evaluatedClosedBarTimeByKey.get(key) ?? 0;
+      if (closedBarTime > prevEval) this.evaluatedClosedBarTimeByKey.set(key, closedBarTime);
+      return true;
+    }
+
+    if (closedSlice.length < 15) {
+      // Buffer is not hydrated enough yet; queue this close so ensureCandleBuffer replays it
+      const prevPending = this.pendingClosedBarByKey.get(key) ?? 0;
+      if (closedBarTime > prevPending) this.pendingClosedBarByKey.set(key, closedBarTime);
+      return false;
+    }
+
+    const prevEval = this.evaluatedClosedBarTimeByKey.get(key) ?? 0;
+    if (closedBarTime > prevEval) {
+      this.evaluatedClosedBarTimeByKey.set(key, closedBarTime);
+    }
+
+    const tfLabel = (BYBIT_TO_SMC_TF[interval] ?? '15m') as SmcSentinelTimeframe;
+    const entriesByUser = new Map<string, SmcSentinelAlertRule[]>();
+    for (const entry of smcEntries) {
+      const list = entriesByUser.get(entry.userId);
+      if (list) list.push(entry.rule);
+      else entriesByUser.set(entry.userId, [entry.rule]);
+    }
+
+    const mtfContext = this.buildMtfContext(symbol, interval);
+
+    for (const [userId, userRules] of entriesByUser.entries()) {
+      const hits = evaluateSmcEventRulesForBar({
+        rules: userRules,
+        symbol,
+        timeframeLabel: tfLabel,
+        klines: closedSlice,
+        isConfirmedClose: true,
+        mtfContext,
+      });
+
+      for (const hit of hits) {
+        // Deduplicate per (user, symbol, interval, barTime, direction, comboKey) — never per-rule!
+        const dedupeKey = `${userId}:${symbol}:${interval}:${hit.barTime}:${hit.direction}:${hit.comboKey}`;
+        if (this.firedSmcBarKeys.has(dedupeKey)) continue;
+        this.firedSmcBarKeys.set(dedupeKey, Date.now());
+        if (this.firedSmcBarKeys.size > 6000) {
+          const cutoff = Date.now() - 3_600_000;
+          for (const [k, ts] of this.firedSmcBarKeys.entries()) {
+            if (ts < cutoff) this.firedSmcBarKeys.delete(k);
+          }
+        }
+
+        this.enqueueSmcGroupHit({
+          userId,
+          bybitInterval: interval,
+          timeframeLabel: tfLabel,
+          barTime: hit.barTime,
+          closeTimeMs: hit.closeTimeMs,
+          direction: hit.direction,
+          combo: hit.matchedEvents,
+          comboKey: hit.comboKey,
+          symbol,
+          triggerPrice: hit.triggerPrice,
+          matchedRules: hit.matchedRules,
+        });
+      }
+    }
+
+    return true;
+  }
+
+  private async reconcileClosedBar(
+    symbol: string,
+    interval: BybitInterval,
+    closedBarTime: number
+  ): Promise<boolean> {
+    const key = `${symbol}:${interval}`;
+    if ((this.evaluatedClosedBarTimeByKey.get(key) ?? 0) >= closedBarTime) {
+      return false;
+    }
+    const flightKey = `${key}:${closedBarTime}`;
+    if (this.reconcilingKeys.has(flightKey)) return false;
+    this.reconcilingKeys.add(flightKey);
+    try {
+      await this.ensureCandleBuffer(symbol, interval, {
+        force: true,
+        bypassCache: true,
+        preferRestBarTime: closedBarTime,
+      });
+      if ((this.evaluatedClosedBarTimeByKey.get(key) ?? 0) >= closedBarTime) {
+        return false;
+      }
+      const buf = this.candleBuffers.get(key);
+      if (buf) {
+        for (let i = buf.length - 1; i >= 0; i -= 1) {
+          if (buf[i].time === closedBarTime) {
+            buf[i] = { ...buf[i], confirm: true };
+            break;
+          }
+          if (buf[i].time < closedBarTime) break;
+        }
+      }
+      const evaluated = this.evaluateConfirmedClosedBar(symbol, interval, closedBarTime);
+      if (evaluated) {
+        this.reconciledMissedCloses += 1;
+      }
+      return evaluated;
+    } finally {
+      this.reconcilingKeys.delete(flightKey);
+    }
+  }
+
+  /**
+   * Periodic UTC candle-close reconciler:
+   * - Makes 0 REST calls for symbols whose WS `confirm: true` already arrived and evaluated.
+   * - Automatically catches up any symbol/interval that missed its `confirm: true` packet due to
+   *   WS reconnect, zombie socket, startup hydration lag, or low-volume tick gap.
+   */
+  public async reconcileMissedCandleCloses(nowMs = Date.now()): Promise<number> {
+    // Re-queue any previously failed preloads once their retry backoff has elapsed
+    for (const [key, retryAt] of this.failedPreloadUntil.entries()) {
+      if (nowMs >= retryAt && !this.hydratedBufferKeys.has(key) && !this.loadingKeys.has(key)) {
+        this.failedPreloadUntil.delete(key);
+        const sep = key.lastIndexOf(':');
+        if (sep > 0) {
+          const sym = key.slice(0, sep);
+          const iv = key.slice(sep + 1) as BybitInterval;
+          if (isValidInterval(iv)) {
+            this.pendingPreloadKeys.push({ symbol: sym, interval: iv });
+          }
+        }
+      }
+    }
+    if (this.pendingPreloadKeys.length > 0) {
+      this.drainPreloadQueue();
+    }
+
+    const targets = new Map<string, { symbol: string; interval: BybitInterval }>();
+    for (const key of this.smcIndexByKey.keys()) {
+      const sep = key.lastIndexOf(':');
+      if (sep <= 0) continue;
+      const symbol = key.slice(0, sep);
+      const interval = key.slice(sep + 1) as BybitInterval;
+      if (isValidInterval(interval)) {
+        targets.set(key, { symbol, interval });
+      }
+    }
+    for (const rule of this.activeRules) {
+      if (PRICE_CONDITIONS.has(rule.conditionType) || !isValidInterval(rule.timeframe)) continue;
+      const key = `${rule.symbol}:${rule.timeframe}`;
+      if (!targets.has(key)) {
+        targets.set(key, { symbol: rule.symbol, interval: rule.timeframe });
+      }
+    }
+
+    const due: Array<{ symbol: string; interval: BybitInterval; openSec: number }> = [];
+    for (const [key, target] of targets.entries()) {
+      const { openSec, closeMs } = getLastClosedBarBoundary(target.interval, nowMs);
+      const ageMs = nowMs - closeMs;
+      if (ageMs < RECONCILE_AFTER_CLOSE_DELAY_MS || ageMs > RECONCILE_MAX_AGE_MS) continue;
+      if ((this.evaluatedClosedBarTimeByKey.get(key) ?? 0) >= openSec) continue;
+      if (this.reconcilingKeys.has(`${key}:${openSec}`)) continue;
+      due.push({ symbol: target.symbol, interval: target.interval, openSec });
+    }
+
+    if (due.length === 0) return 0;
+
+    due.sort(
+      (a, b) => (INTERVAL_DURATION_SEC[a.interval] ?? 900) - (INTERVAL_DURATION_SEC[b.interval] ?? 900)
+    );
+
+    let reconciled = 0;
+    let cursor = 0;
+    const workers: Array<Promise<void>> = [];
+    const workerCount = Math.min(RECONCILE_CONCURRENCY, due.length);
+    for (let w = 0; w < workerCount; w += 1) {
+      workers.push(
+        (async () => {
+          while (cursor < due.length) {
+            const item = due[cursor];
+            cursor += 1;
+            const ok = await this.reconcileClosedBar(item.symbol, item.interval, item.openSec);
+            if (ok) reconciled += 1;
+          }
+        })()
+      );
+    }
+    await Promise.all(workers);
+    return reconciled;
+  }
+
   public handleKline(symbol: string, interval: BybitInterval, kline: BybitKline): void {
     const key = `${symbol}:${interval}`;
     const rules = this.activeRules.filter(
@@ -475,31 +887,31 @@ export class AlertWorker {
       rules.length > 0 || smcEntries.length > 0 || this.candleBuffers.has(key);
     if (!shouldKeepBuffer) return;
 
-    let buf = this.candleBuffers.get(key);
-    if (!buf) {
-      buf = [kline];
-      this.candleBuffers.set(key, buf);
-    } else {
-      const last = buf[buf.length - 1];
-      if (last && last.time === kline.time) {
-        buf[buf.length - 1] = kline;
-      } else if (!last || kline.time > last.time) {
-        buf.push(kline);
-        if (buf.length > MAX_CACHED_CANDLES) {
-          buf.splice(0, buf.length - MAX_CACHED_CANDLES);
-        }
-      }
-    }
+    const { buf, prevLast } = this.upsertKlineIntoBuffer(key, kline);
+    const isConfirmedClose = Boolean(kline.confirm);
 
     // Never let an early live WS kline block historical REST preload
     if (!this.hydratedBufferKeys.has(key) && !this.loadingKeys.has(key)) {
       const retryAt = this.failedPreloadUntil.get(key) ?? 0;
-      if (Date.now() >= retryAt) {
-        void this.ensureCandleBuffer(symbol, interval);
+      if (isConfirmedClose || Date.now() >= retryAt) {
+        if (isConfirmedClose) {
+          const prevPending = this.pendingClosedBarByKey.get(key) ?? 0;
+          if (kline.time > prevPending) this.pendingClosedBarByKey.set(key, kline.time);
+        }
+        void this.ensureCandleBuffer(symbol, interval, { force: isConfirmedClose });
       }
     }
 
-    const isConfirmedClose = Boolean(kline.confirm);
+    if (isConfirmedClose) {
+      const evaluated = this.evaluateConfirmedClosedBar(symbol, interval, kline.time);
+      if (!evaluated && !this.hydratedBufferKeys.has(key)) {
+        const prevPending = this.pendingClosedBarByKey.get(key) ?? 0;
+        if (kline.time > prevPending) this.pendingClosedBarByKey.set(key, kline.time);
+      }
+      return;
+    }
+
+    // Evaluate non-SMC live candle alerts (e.g., intra-bar rules) while keeping SMC strictly closed-bar
     for (const rule of rules) {
       if (this.isOnCooldown(rule.id)) continue;
       const result = evaluateCandleAlert(
@@ -508,62 +920,23 @@ export class AlertWorker {
         symbol,
         interval,
         buf,
-        isConfirmedClose
+        false
       );
       if (result?.triggered) {
         void this.dispatchAlert(rule, result.triggerPrice, result.message);
       }
     }
 
-    // Strict closed-candle SMC evaluation (matches smc_bot — zero mid-bar repainting)
-    if (isConfirmedClose && smcEntries.length > 0 && buf.length >= 15) {
-      const tfLabel = (BYBIT_TO_SMC_TF[interval] ?? '15m') as SmcSentinelTimeframe;
-      const entriesByUser = new Map<string, SmcSentinelAlertRule[]>();
-      for (const entry of smcEntries) {
-        const list = entriesByUser.get(entry.userId);
-        if (list) list.push(entry.rule);
-        else entriesByUser.set(entry.userId, [entry.rule]);
-      }
-
-      const mtfContext = this.buildMtfContext(symbol, interval);
-
-      for (const [userId, userRules] of entriesByUser.entries()) {
-        const hits = evaluateSmcEventRulesForBar({
-          rules: userRules,
-          symbol,
-          timeframeLabel: tfLabel,
-          klines: buf,
-          isConfirmedClose: true,
-          mtfContext,
-        });
-
-        for (const hit of hits) {
-          // Deduplicate per (user, symbol, interval, barTime, direction, comboKey) — never per-rule!
-          const dedupeKey = `${userId}:${symbol}:${interval}:${hit.barTime}:${hit.direction}:${hit.comboKey}`;
-          if (this.firedSmcBarKeys.has(dedupeKey)) continue;
-          this.firedSmcBarKeys.set(dedupeKey, Date.now());
-          if (this.firedSmcBarKeys.size > 6000) {
-            const cutoff = Date.now() - 3_600_000;
-            for (const [k, ts] of this.firedSmcBarKeys.entries()) {
-              if (ts < cutoff) this.firedSmcBarKeys.delete(k);
-            }
-          }
-
-          this.enqueueSmcGroupHit({
-            userId,
-            bybitInterval: interval,
-            timeframeLabel: tfLabel,
-            barTime: hit.barTime,
-            closeTimeMs: hit.closeTimeMs,
-            direction: hit.direction,
-            combo: hit.matchedEvents,
-            comboKey: hit.comboKey,
-            symbol,
-            triggerPrice: hit.triggerPrice,
-            matchedRules: hit.matchedRules,
-          });
-        }
-      }
+    // Live rollover catch-up: if Bybit opened a newer candle while the previous live bar
+    // never delivered `confirm: true`, immediately reconcile and evaluate that closed bar.
+    if (
+      prevLast &&
+      kline.time > prevLast.time &&
+      prevLast.confirm === false &&
+      (rules.length > 0 || smcEntries.length > 0) &&
+      (this.evaluatedClosedBarTimeByKey.get(key) ?? 0) < prevLast.time
+    ) {
+      void this.reconcileClosedBar(symbol, interval, prevLast.time);
     }
   }
 

@@ -1620,6 +1620,7 @@ export default function App() {
         prev.activeMode === next.activeMode &&
         prev.snapMode === next.snapMode &&
         prev.stayMode === next.stayMode &&
+        prev.autoLock === next.autoLock &&
         prev.canUndo === next.canUndo &&
         prev.canRedo === next.canRedo &&
         prev.favorites.length === next.favorites.length &&
@@ -2760,9 +2761,13 @@ export default function App() {
                 activeTool={velaDrawingUi.activeTool}
                 activeMode={velaDrawingUi.activeMode}
                 priceAlertActive={priceAlertToolActive}
+                autoLock={velaDrawingUi.autoLock}
                 onSelectTool={handleSelectVelaTool}
                 onSelectMode={handleSelectVelaMode}
                 onTogglePriceAlert={handleTogglePriceAlertTool}
+                onToggleAutoLock={() =>
+                  drawingControllerRef.current?.setAutoLock(!velaDrawingUi.autoLock)
+                }
               />
             )}
           </div>
@@ -3538,6 +3543,11 @@ export default function App() {
         showFloatingFavorites={showFloatingFavorites}
         snapMode={velaDrawingUi.snapMode}
         stayMode={velaDrawingUi.stayMode}
+        autoLock={velaDrawingUi.autoLock}
+        allDrawingsLocked={
+          velaDrawingUi.drawings.length > 0 &&
+          velaDrawingUi.drawings.every((d) => Boolean(d.locked))
+        }
         canUndo={velaDrawingUi.canUndo}
         canRedo={velaDrawingUi.canRedo}
         drawingCount={velaDrawingUi.drawings.length}
@@ -3549,6 +3559,9 @@ export default function App() {
         onCycleSnapMode={handleCycleVelaSnapMode}
         onToggleStayMode={() =>
           drawingControllerRef.current?.setStayMode(!velaDrawingUi.stayMode)
+        }
+        onToggleAutoLock={() =>
+          drawingControllerRef.current?.setAutoLock(!velaDrawingUi.autoLock)
         }
         onUndo={() => drawingControllerRef.current?.undo()}
         onRedo={() => drawingControllerRef.current?.redo()}

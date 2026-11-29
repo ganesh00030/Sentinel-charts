@@ -654,7 +654,71 @@ export function IndicatorsModal({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-[#8b96a8]">
+            {/* Box Opacity Settings for OB, FVG, and OTE */}
+            <div
+              className={`rounded-md border p-3 space-y-2.5 ${
+                indicators.smc.enabled
+                  ? 'bg-[#0b0e14] border-[#1f2736]'
+                  : 'bg-[#0b0e14]/50 border-[#18202e] opacity-60'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8b96a8]">
+                  Box Opacity (OB · FVG · OTE)
+                </span>
+                <button
+                  type="button"
+                  disabled={!indicators.smc.enabled}
+                  onClick={() =>
+                    updateSmc({ obBoxOpacity: 50, fvgBoxOpacity: 50, oteBoxOpacity: 50 })
+                  }
+                  className="text-[10px] font-mono-tabular text-[#00e0ff] hover:text-[#38bdf8] disabled:opacity-40 cursor-pointer"
+                >
+                  Reset 50%
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                {(
+                  [
+                    { key: 'obBoxOpacity', label: 'OB Box' },
+                    { key: 'fvgBoxOpacity', label: 'FVG Box' },
+                    { key: 'oteBoxOpacity', label: 'OTE Box' },
+                  ] as const
+                ).map((item) => {
+                  const pct =
+                    typeof indicators.smc[item.key] === 'number'
+                      ? Math.max(0, Math.min(100, Math.round(indicators.smc[item.key]!)))
+                      : 50;
+                  return (
+                    <label
+                      key={item.key}
+                      className="flex flex-col gap-1 text-[11px] text-[#8b96a8]"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span>{item.label}</span>
+                        <span className="font-mono-tabular text-[#e6edf3] font-semibold">
+                          {pct}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={5}
+                        disabled={!indicators.smc.enabled}
+                        value={pct}
+                        onChange={(e) =>
+                          updateSmc({ [item.key]: Number(e.target.value) })
+                        }
+                        className="w-full accent-[#00e0ff] cursor-pointer"
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 text-xs text-[#8b96a8]">
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <span>Bull SMC</span>
                 <input
@@ -670,6 +734,33 @@ export function IndicatorsModal({
                   type="color"
                   value={indicators.smc.bearColor}
                   onChange={(e) => updateSmc({ bearColor: e.target.value })}
+                  className="w-6 h-6 bg-transparent border border-[#242e40] rounded cursor-pointer"
+                />
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <span>FVG Inside</span>
+                <input
+                  type="color"
+                  value={indicators.smc.fvgFillColor ?? '#2962ff'}
+                  onChange={(e) => updateSmc({ fvgFillColor: e.target.value })}
+                  className="w-6 h-6 bg-transparent border border-[#242e40] rounded cursor-pointer"
+                />
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <span>Bull FVG Outline</span>
+                <input
+                  type="color"
+                  value={indicators.smc.fvgBullOutlineColor ?? '#10b981'}
+                  onChange={(e) => updateSmc({ fvgBullOutlineColor: e.target.value })}
+                  className="w-6 h-6 bg-transparent border border-[#242e40] rounded cursor-pointer"
+                />
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <span>Bear FVG Outline</span>
+                <input
+                  type="color"
+                  value={indicators.smc.fvgBearOutlineColor ?? '#f43f5e'}
+                  onChange={(e) => updateSmc({ fvgBearOutlineColor: e.target.value })}
                   className="w-6 h-6 bg-transparent border border-[#242e40] rounded cursor-pointer"
                 />
               </label>
