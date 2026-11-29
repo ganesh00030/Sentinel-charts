@@ -849,7 +849,13 @@ export class TelegramService {
     chatId: string,
     htmlText: string,
     options?: { topicId?: number | null; topicKey?: string; allowFallbackToMain?: boolean }
-  ): Promise<{ ok: boolean; fellBackToMain?: boolean; staleTopic?: boolean; error?: string }> {
+  ): Promise<{
+    ok: boolean;
+    messageId?: number;
+    fellBackToMain?: boolean;
+    staleTopic?: boolean;
+    error?: string;
+  }> {
     const base = buildTelegramApiBase(this.getBotToken());
     const trimmedChat = chatId.trim();
     if (!base || !trimmedChat) {
@@ -895,6 +901,7 @@ export class TelegramService {
         ok?: boolean;
         description?: string;
         parameters?: { retry_after?: number };
+        result?: { message_id?: number };
       };
 
       if (res.status === 429) {
@@ -923,10 +930,75 @@ export class TelegramService {
         return { ok: false, error: desc };
       }
 
-      return { ok: true, fellBackToMain };
+      const messageId =
+        typeof data.result?.message_id === 'number' && Number.isInteger(data.result.message_id)
+          ? data.result.message_id
+          : undefined;
+      return { ok: true, messageId, fellBackToMain };
     }
 
     return { ok: false, error: 'Telegram sendMessage exhausted retries' };
+  }
+
+  public async editMessageText(
+    chatId: string,
+    messageId: number,
+    htmlText: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const base = buildTelegramApiBase(this.getBotToken());
+    const trimmedChat = chatId.trim();
+    if (!base || !trimmedChat || !Number.isInteger(messageId) || messageId <= 0) {
+      return { ok: false, error: 'Telegram bot token, chat ID, or message ID is invalid.' };
+    }
+
+    const url = `${base}/editMessageText`;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: trimmedChat,
+            message_id: messageId,
+            text: htmlText,
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+          }),
+        });
+      } catch (err) {
+        const msg = this.redact(err instanceof Error ? err.message : 'Telegram editMessageText failed');
+        if (attempt < 3) {
+          await sleep((attempt + 1) * 1000);
+          continue;
+        }
+        return { ok: false, error: msg };
+      }
+
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        description?: string;
+        parameters?: { retry_after?: number };
+      };
+
+      if (res.status === 429) {
+        const waitSec = Math.min(Number(data.parameters?.retry_after ?? 5) + 1, 30);
+        await sleep(waitSec * 1000);
+        continue;
+      }
+
+      if (!res.ok || data.ok === false) {
+        const desc = data.description || `HTTP ${res.status}`;
+        if (desc.toLowerCase().includes('message is not modified')) {
+          return { ok: true };
+        }
+        return { ok: false, error: desc };
+      }
+
+      return { ok: true };
+    }
+
+    return { ok: false, error: 'Telegram editMessageText exhausted retries' };
   }
 
   public async sendAlert(params: {
@@ -1009,8 +1081,24 @@ export class TelegramService {
     closeTimeMs: number;
     isTest?: boolean;
   }): Promise<boolean> {
+    const res = await this.deliverSmcGroupAlert(params);
+    return res.ok;
+  }
+
+  public async deliverSmcGroupAlert(params: {
+    chatId: string;
+    autoTopics: boolean;
+    timeframe: string;
+    direction: TelegramDirection;
+    combo: string[];
+    symbols: string[];
+    closeTimeMs: number;
+    isTest?: boolean;
+  }): Promise<{ ok: boolean; chatId: string; threadId: number | null; messageIds: number[] }> {
     const trimmedChat = (params.chatId || this.getDefaultChatId()).trim();
-    if (!this.isServerConfigured() || !trimmedChat) return false;
+    if (!this.isServerConfigured() || !trimmedChat) {
+      return { ok: false, chatId: trimmedChat, threadId: null, messageIds: [] };
+    }
 
     const chunks = formatTelegramSmcGroupHtml({
       timeframe: params.timeframe,
@@ -1020,7 +1108,9 @@ export class TelegramService {
       closeTimeMs: params.closeTimeMs,
       isTest: params.isTest,
     });
-    if (chunks.length === 0) return false;
+    if (chunks.length === 0) {
+      return { ok: false, chatId: trimmedChat, threadId: null, messageIds: [] };
+    }
 
     const normTf = normalizeTelegramTf(params.timeframe);
     const spec: TelegramTopicSpec = {
@@ -1045,10 +1135,12 @@ export class TelegramService {
 
     let threadId = topics[spec.key]?.threadId ?? null;
     let allOk = true;
+    const messageIds: number[] = [];
 
     for (let idx = 0; idx < chunks.length; idx += 1) {
       const html = chunks[idx];
       let sentOk = false;
+      let msgId: number | undefined;
 
       if (threadId && canUseTopics) {
         const firstTry = await this.sendMessage(trimmedChat, html, {
@@ -1058,6 +1150,7 @@ export class TelegramService {
         });
         if (firstTry.ok) {
           sentOk = true;
+          msgId = firstTry.messageId;
         } else if (firstTry.staleTopic) {
           const recreated = await this.ensureTopics(trimmedChat, [spec], {
             allowAuto: true,
@@ -1071,6 +1164,7 @@ export class TelegramService {
               allowFallbackToMain: true,
             });
             sentOk = secondTry.ok;
+            msgId = secondTry.messageId;
           }
         }
       }
@@ -1082,18 +1176,82 @@ export class TelegramService {
           allowFallbackToMain: true,
         });
         sentOk = sent.ok;
+        msgId = sent.messageId;
         if (sent.fellBackToMain && canUseTopics) {
           void this.ensureTopics(trimmedChat, [spec], { allowAuto: true, forceRetry: true });
         }
       }
 
+      if (sentOk && typeof msgId === 'number') {
+        messageIds.push(msgId);
+      }
       if (!sentOk) allOk = false;
       if (chunks.length > 1 && idx < chunks.length - 1) {
         await sleep(350);
       }
     }
 
-    return allOk;
+    return { ok: allOk, chatId: trimmedChat, threadId, messageIds };
+  }
+
+  public async updateSmcGroupAlert(params: {
+    chatId: string;
+    threadId: number | null;
+    messageIds: number[];
+    timeframe: string;
+    direction: TelegramDirection;
+    combo: string[];
+    symbols: string[];
+    closeTimeMs: number;
+    isTest?: boolean;
+  }): Promise<{ ok: boolean; messageIds: number[] }> {
+    const trimmedChat = (params.chatId || this.getDefaultChatId()).trim();
+    if (!this.isServerConfigured() || !trimmedChat) {
+      return { ok: false, messageIds: params.messageIds };
+    }
+
+    const chunks = formatTelegramSmcGroupHtml({
+      timeframe: params.timeframe,
+      combo: params.combo,
+      direction: params.direction,
+      symbols: params.symbols,
+      closeTimeMs: params.closeTimeMs,
+      isTest: params.isTest,
+    });
+    if (chunks.length === 0) {
+      return { ok: false, messageIds: params.messageIds };
+    }
+
+    const normTf = normalizeTelegramTf(params.timeframe);
+    const topicKey = buildTopicKey(normTf, params.direction);
+    const nextMessageIds: number[] = [];
+    let allOk = true;
+
+    for (let idx = 0; idx < chunks.length; idx += 1) {
+      const html = chunks[idx];
+      const existingId = params.messageIds[idx];
+      if (typeof existingId === 'number' && existingId > 0) {
+        const edited = await this.editMessageText(trimmedChat, existingId, html);
+        if (edited.ok) {
+          nextMessageIds.push(existingId);
+          continue;
+        }
+      }
+
+      const sent = await this.sendMessage(trimmedChat, html, {
+        topicId: params.threadId,
+        topicKey,
+        allowFallbackToMain: true,
+      });
+      if (sent.ok && typeof sent.messageId === 'number') {
+        nextMessageIds.push(sent.messageId);
+      } else if (typeof existingId === 'number' && existingId > 0) {
+        nextMessageIds.push(existingId);
+      }
+      if (!sent.ok) allOk = false;
+    }
+
+    return { ok: allOk, messageIds: nextMessageIds };
   }
 
   /**

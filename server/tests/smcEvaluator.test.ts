@@ -877,3 +877,107 @@ test('AlertWorker prioritizes 15m preloads ahead of HTF preloads and replays con
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('AlertWorker consolidates same-candle same-event waves into ONE Telegram message via editMessageText without sending multiple messages', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-1stbos-consolidate-'));
+  const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevChat = process.env.TELEGRAM_CHAT_ID;
+  const prevAuto = process.env.TELEGRAM_AUTO_TOPICS;
+  const origFetch = globalThis.fetch;
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_BOT_TOKEN';
+    process.env.TELEGRAM_CHAT_ID = '-1001234567890';
+    process.env.TELEGRAM_AUTO_TOPICS = 'false';
+
+    const user = db.createUser('consolidate@test.local', 'hash', 'Consolidate User');
+    db.upsertPushConfig(user.id, {
+      telegramChatId: '-1001234567890',
+      telegramAutoTopics: false,
+      platform: 'web',
+    });
+
+    const rule = {
+      ...DEFAULT_SMC_SENTINEL_RULES.find((r) => r.id === 'fbmibhbd')!,
+      symbols: ['DOGEUSDT', 'XRPUSDT', 'GRAMUSDT'],
+    };
+    db.upsertSmcEventConfig(user.id, [rule], ['DOGEUSDT', 'XRPUSDT', 'GRAMUSDT']);
+
+    const closeBarOpenSec = Date.UTC(2026, 10, 29, 16, 45, 0) / 1000;
+    const series = makeFirstBos15mSeries(closeBarOpenSec);
+    const firstBosBar = series[series.length - 1];
+    const histSeries = series.slice(0, -1);
+
+    const tgCalls: Array<{ method: string; messageId?: number; text: string }> = [];
+    let nextMsgId = 777;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr = String(input);
+      const method = urlStr.split('/').pop() ?? '';
+      const body = init?.body ? (JSON.parse(String(init.body)) as { message_id?: number; text?: string }) : {};
+      tgCalls.push({ method, messageId: body.message_id, text: body.text ?? '' });
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: method === 'sendMessage' ? nextMsgId++ : body.message_id } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const mockRest = {
+      getKlines: async (params: { symbol: string; interval: BybitInterval }) => ({
+        symbol: params.symbol,
+        interval: params.interval,
+        klines: histSeries,
+        nextEndMs: null,
+        hasMore: false,
+      }),
+      getTickers: async () => [],
+    } as unknown as BybitRestClient;
+
+    const mockWsHub = {
+      onTicker: () => () => {},
+      onKline: () => () => {},
+      pinServerTopics: () => {},
+      sendToUser: () => 0,
+    } as unknown as BybitWsHub;
+
+    const telegram = new TelegramService(db);
+    const worker = new AlertWorker(db, mockRest, mockWsHub, telegram, { batchWindowMs: 10 });
+    worker.refresh(false);
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Wave 1 arrives & flushes first
+    worker.handleKline('DOGEUSDT', '15', { ...firstBosBar, confirm: true });
+    await worker.flushPendingSmcBatches();
+
+    // Wave 2 arrives later for the exact same 15m candle close
+    worker.handleKline('XRPUSDT', '15', { ...firstBosBar, confirm: true });
+    await worker.flushPendingSmcBatches();
+
+    // Wave 3 arrives later for the exact same 15m candle close
+    worker.handleKline('GRAMUSDT', '15', { ...firstBosBar, confirm: true });
+    await worker.flushPendingSmcBatches();
+
+    const sendCalls = tgCalls.filter((c) => c.method === 'sendMessage');
+    const editCalls = tgCalls.filter((c) => c.method === 'editMessageText');
+
+    assert.equal(sendCalls.length, 1, `Expected strictly 1 sendMessage call, got ${sendCalls.length}`);
+    assert.equal(editCalls.length, 2, `Expected 2 in-place editMessageText consolidations, got ${editCalls.length}`);
+    assert.equal(editCalls[0].messageId, 777);
+    assert.equal(editCalls[1].messageId, 777);
+    assert.ok(
+      editCalls[1].text.includes('▶️ DOGEUSDT.P - 15m\n▶️ GRAMUSDT.P - 15m\n▶️ XRPUSDT.P - 15m'),
+      `Final consolidated message must contain all 3 pairs sorted: ${editCalls[1].text}`
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    if (prevChat === undefined) delete process.env.TELEGRAM_CHAT_ID;
+    else process.env.TELEGRAM_CHAT_ID = prevChat;
+    if (prevAuto === undefined) delete process.env.TELEGRAM_AUTO_TOPICS;
+    else process.env.TELEGRAM_AUTO_TOPICS = prevAuto;
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

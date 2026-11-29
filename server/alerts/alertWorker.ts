@@ -45,11 +45,14 @@ const MAX_CACHED_CANDLES = 250;
 const PRELOAD_CANDLE_LIMIT = 250;
 const BUFFER_PRELOAD_CONCURRENCY = 4;
 const PRELOAD_RETRY_BACKOFF_MS = 30_000;
-const DEFAULT_SMC_BATCH_WINDOW_MS = 2_500;
-const RECONCILE_POLL_MS = 10_000;
-const RECONCILE_AFTER_CLOSE_DELAY_MS = 4_000;
+const DEFAULT_SMC_BATCH_WINDOW_MS = 6_500;
+const DEFAULT_SMC_BATCH_DEBOUNCE_MS = 1_500;
+const DEFAULT_SMC_BATCH_MAX_WAIT_MS = 15_000;
+const SENT_SMC_BATCH_TTL_MS = 15 * 60_000;
+const RECONCILE_POLL_MS = 2_500;
+const RECONCILE_AFTER_CLOSE_DELAY_MS = 3_000;
 const RECONCILE_MAX_AGE_MS = 120_000;
-const RECONCILE_CONCURRENCY = 4;
+const RECONCILE_CONCURRENCY = 10;
 const ENV_DEFAULT_USER_ID = '__env_default__';
 
 const PRICE_CONDITIONS = new Set(['price_above', 'price_below']);
@@ -128,13 +131,32 @@ interface PendingSmcGroupBatch {
   timeframeLabel: SmcSentinelTimeframe;
   barTime: number;
   closeTimeMs: number;
+  firstHitAtMs: number;
   direction: SmcDirection;
   combo: string[];
+  comboKey: string;
   symbols: Map<string, number>; // symbol -> triggerPrice
   ruleIds: Set<string>;
   ruleNames: Set<string>;
   channels: Set<string>;
   timer: ReturnType<typeof setTimeout> | null;
+}
+
+interface SentTelegramSmcRecord {
+  chatId: string;
+  threadId: number | null;
+  messageIds: number[];
+  symbols: Set<string>;
+  createdAtMs: number;
+}
+
+interface SentSmcBatchRecord {
+  key: string;
+  symbols: Map<string, number>;
+  ruleIds: Set<string>;
+  ruleNames: Set<string>;
+  channels: Set<string>;
+  createdAtMs: number;
 }
 
 export interface AlertWorkerOptions {
@@ -179,10 +201,15 @@ export class AlertWorker {
   private readonly evaluatedClosedBarTimeByKey = new Map<string, number>();
   private readonly pendingClosedBarByKey = new Map<string, number>();
   private readonly reconcilingKeys = new Set<string>();
+  private readonly activeReconcilesByBarKey = new Map<string, number>();
   private reconciledMissedCloses = 0;
   private readonly cooldowns = new Map<string, number>();
   private readonly firedSmcBarKeys = new Map<string, number>();
   private readonly pendingSmcBatches = new Map<string, PendingSmcGroupBatch>();
+  private readonly inFlightSmcFlushes = new Map<string, Promise<AlertLogRecord | null>>();
+  private readonly sentSmcBatches = new Map<string, SentSmcBatchRecord>();
+  private readonly sentTelegramSmcGroups = new Map<string, SentTelegramSmcRecord>();
+  private readonly telegramDeliveryQueue = new Map<string, Promise<void>>();
 
   private unsubTicker: (() => void) | null = null;
   private unsubKline: (() => void) | null = null;
@@ -266,6 +293,8 @@ export class AlertWorker {
       if (batch.timer) clearTimeout(batch.timer);
     }
     this.pendingSmcBatches.clear();
+    this.sentSmcBatches.clear();
+    this.sentTelegramSmcGroups.clear();
     this.wsHub.pinServerTopics('alert-worker', []);
   }
 
@@ -766,7 +795,9 @@ export class AlertWorker {
     }
     const flightKey = `${key}:${closedBarTime}`;
     if (this.reconcilingKeys.has(flightKey)) return false;
+    const barKey = `${interval}:${closedBarTime}`;
     this.reconcilingKeys.add(flightKey);
+    this.activeReconcilesByBarKey.set(barKey, (this.activeReconcilesByBarKey.get(barKey) ?? 0) + 1);
     try {
       await this.ensureCandleBuffer(symbol, interval, {
         force: true,
@@ -793,6 +824,9 @@ export class AlertWorker {
       return evaluated;
     } finally {
       this.reconcilingKeys.delete(flightKey);
+      const nextCount = (this.activeReconcilesByBarKey.get(barKey) ?? 1) - 1;
+      if (nextCount <= 0) this.activeReconcilesByBarKey.delete(barKey);
+      else this.activeReconcilesByBarKey.set(barKey, nextCount);
     }
   }
 
@@ -857,22 +891,38 @@ export class AlertWorker {
 
     let reconciled = 0;
     let cursor = 0;
-    const workers: Array<Promise<void>> = [];
-    const workerCount = Math.min(RECONCILE_CONCURRENCY, due.length);
-    for (let w = 0; w < workerCount; w += 1) {
-      workers.push(
-        (async () => {
-          while (cursor < due.length) {
-            const item = due[cursor];
-            cursor += 1;
-            const ok = await this.reconcileClosedBar(item.symbol, item.interval, item.openSec);
-            if (ok) reconciled += 1;
-          }
-        })()
-      );
+    // Register the entire due set per (interval, openSec) before spawning workers so
+    // flushSmcBatch waits until the whole candle-close wave finishes reconciling.
+    const barCounts = new Map<string, number>();
+    for (const item of due) {
+      const bk = `${item.interval}:${item.openSec}`;
+      barCounts.set(bk, (barCounts.get(bk) ?? 0) + 1);
+      this.activeReconcilesByBarKey.set(bk, (this.activeReconcilesByBarKey.get(bk) ?? 0) + 1);
     }
-    await Promise.all(workers);
-    return reconciled;
+    try {
+      const workers: Array<Promise<void>> = [];
+      const workerCount = Math.min(RECONCILE_CONCURRENCY, due.length);
+      for (let w = 0; w < workerCount; w += 1) {
+        workers.push(
+          (async () => {
+            while (cursor < due.length) {
+              const item = due[cursor];
+              cursor += 1;
+              const ok = await this.reconcileClosedBar(item.symbol, item.interval, item.openSec);
+              if (ok) reconciled += 1;
+            }
+          })()
+        );
+      }
+      await Promise.all(workers);
+      return reconciled;
+    } finally {
+      for (const [bk, count] of barCounts.entries()) {
+        const remaining = (this.activeReconcilesByBarKey.get(bk) ?? count) - count;
+        if (remaining <= 0) this.activeReconcilesByBarKey.delete(bk);
+        else this.activeReconcilesByBarKey.set(bk, remaining);
+      }
+    }
   }
 
   public handleKline(symbol: string, interval: BybitInterval, kline: BybitKline): void {
@@ -940,6 +990,33 @@ export class AlertWorker {
     }
   }
 
+  private computeFlushDelayMs(batch: PendingSmcGroupBatch, now = Date.now()): number {
+    if (this.batchWindowMs === 0) return 0;
+    if (this.batchWindowMs < 500) {
+      const elapsed = Math.max(0, now - batch.firstHitAtMs);
+      return Math.max(1, this.batchWindowMs - elapsed);
+    }
+    const isLiveClose = now >= batch.closeTimeMs && now - batch.closeTimeMs <= 30_000;
+    const anchorTarget = isLiveClose
+      ? batch.closeTimeMs + this.batchWindowMs
+      : batch.firstHitAtMs + this.batchWindowMs;
+    const debounceTarget = now + DEFAULT_SMC_BATCH_DEBOUNCE_MS;
+    const hardCap = batch.firstHitAtMs + Math.max(this.batchWindowMs, DEFAULT_SMC_BATCH_MAX_WAIT_MS);
+    const targetAt = Math.min(hardCap, Math.max(anchorTarget, debounceTarget));
+    return Math.max(50, targetAt - now);
+  }
+
+  private scheduleBatchFlush(batch: PendingSmcGroupBatch, delayMs: number): void {
+    if (batch.timer) {
+      clearTimeout(batch.timer);
+      batch.timer = null;
+    }
+    const targetKey = batch.key;
+    batch.timer = setTimeout(() => {
+      void this.flushSmcBatch(targetKey, false);
+    }, delayMs);
+  }
+
   private enqueueSmcGroupHit(params: {
     userId: string;
     bybitInterval: BybitInterval;
@@ -954,6 +1031,7 @@ export class AlertWorker {
     matchedRules: SmcSentinelAlertRule[];
   }): void {
     const batchKey = `${params.userId}:${params.bybitInterval}:${params.barTime}:${params.direction}:${params.comboKey}`;
+    const now = Date.now();
     let batch = this.pendingSmcBatches.get(batchKey);
     if (!batch) {
       batch = {
@@ -963,8 +1041,10 @@ export class AlertWorker {
         timeframeLabel: params.timeframeLabel,
         barTime: params.barTime,
         closeTimeMs: params.closeTimeMs,
+        firstHitAtMs: now,
         direction: params.direction,
         combo: params.combo,
+        comboKey: params.comboKey,
         symbols: new Map<string, number>(),
         ruleIds: new Set<string>(),
         ruleNames: new Set<string>(),
@@ -985,64 +1065,151 @@ export class AlertWorker {
       for (const ch of chs) batch.channels.add(ch);
     }
 
-    if (!batch.timer) {
-      const targetKey = batchKey;
-      batch.timer = setTimeout(() => {
-        void this.flushSmcBatch(targetKey);
-      }, this.batchWindowMs);
-    }
+    this.scheduleBatchFlush(batch, this.computeFlushDelayMs(batch, now));
   }
 
   /** Immediately flush all queued SMC group batches (useful for graceful shutdown & deterministic tests) */
   public async flushPendingSmcBatches(): Promise<void> {
-    const keys = Array.from(this.pendingSmcBatches.keys());
-    for (const key of keys) {
-      await this.flushSmcBatch(key);
+    while (this.pendingSmcBatches.size > 0 || this.inFlightSmcFlushes.size > 0) {
+      const inFlight = Array.from(this.inFlightSmcFlushes.values());
+      if (inFlight.length > 0) {
+        await Promise.all(inFlight);
+      }
+      const keys = Array.from(this.pendingSmcBatches.keys());
+      if (keys.length === 0) break;
+      for (const key of keys) {
+        await this.flushSmcBatch(key, true);
+      }
     }
   }
 
-  private async flushSmcBatch(batchKey: string): Promise<AlertLogRecord | null> {
+  private pruneExpiredSentBatches(now = Date.now()): void {
+    const cutoff = now - SENT_SMC_BATCH_TTL_MS;
+    for (const [k, rec] of this.sentSmcBatches.entries()) {
+      if (rec.createdAtMs < cutoff) this.sentSmcBatches.delete(k);
+    }
+    for (const [k, rec] of this.sentTelegramSmcGroups.entries()) {
+      if (rec.createdAtMs < cutoff) this.sentTelegramSmcGroups.delete(k);
+    }
+  }
+
+  private async flushSmcBatch(batchKey: string, force = false): Promise<AlertLogRecord | null> {
+    const existingFlight = this.inFlightSmcFlushes.get(batchKey);
+    if (existingFlight) {
+      await existingFlight;
+      if (!this.pendingSmcBatches.has(batchKey)) return null;
+    }
+
     const batch = this.pendingSmcBatches.get(batchKey);
     if (!batch) return null;
+
+    if (!force && this.batchWindowMs >= 500) {
+      const barKey = `${batch.bybitInterval}:${batch.barTime}`;
+      const activeReconciles = this.activeReconcilesByBarKey.get(barKey) ?? 0;
+      const hardCap = batch.firstHitAtMs + Math.max(this.batchWindowMs, DEFAULT_SMC_BATCH_MAX_WAIT_MS);
+      if (activeReconciles > 0 && Date.now() < hardCap) {
+        this.scheduleBatchFlush(batch, Math.min(400, Math.max(50, hardCap - Date.now())));
+        return null;
+      }
+    }
+
     if (batch.timer) {
       clearTimeout(batch.timer);
       batch.timer = null;
     }
     this.pendingSmcBatches.delete(batchKey);
 
-    const sortedSymbols = Array.from(batch.symbols.keys()).sort();
-    if (sortedSymbols.length === 0) return null;
+    const work = (async (): Promise<AlertLogRecord | null> => {
+      const now = Date.now();
+      this.pruneExpiredSentBatches(now);
 
-    const primarySymbol = sortedSymbols[0];
-    const primaryPrice = batch.symbols.get(primarySymbol) ?? 0;
-    const ruleIds = Array.from(batch.ruleIds);
-    const ruleNames = Array.from(batch.ruleNames);
-    const primaryRuleId = ruleIds[0] ?? 'smc-group';
-    const primaryRuleName = ruleNames.join(' / ') || 'SMC Alert';
-    const comboLabels = batch.combo.map((id) => SMC_EVENT_LABELS[id] ?? id).join(' + ');
-    const dirWord = batch.direction === 'bullish' ? 'Bullish' : 'Bearish';
-    const symbolsSummary =
-      sortedSymbols.length <= 4
-        ? sortedSymbols.join(', ')
-        : `${sortedSymbols.slice(0, 4).join(', ')} +${sortedSymbols.length - 4}`;
+      const prevSent = this.sentSmcBatches.get(batchKey);
+      if (prevSent) {
+        let addedAny = false;
+        for (const [sym, price] of batch.symbols.entries()) {
+          if (!prevSent.symbols.has(sym)) addedAny = true;
+          prevSent.symbols.set(sym, price);
+        }
+        if (!addedAny) return null;
+        for (const id of batch.ruleIds) prevSent.ruleIds.add(id);
+        for (const name of batch.ruleNames) prevSent.ruleNames.add(name);
+        for (const ch of batch.channels) prevSent.channels.add(ch);
 
-    const message = `${batch.timeframeLabel} ${comboLabels} ${dirWord} · ${symbolsSummary} [${primaryRuleName}]`;
+        if (prevSent.channels.has('telegram')) {
+          const sortedSymbols = Array.from(prevSent.symbols.keys()).sort();
+          await this.deliverOrConsolidateTelegramGroup({
+            userId: batch.userId,
+            bybitInterval: batch.bybitInterval,
+            barTime: batch.barTime,
+            direction: batch.direction,
+            combo: batch.combo,
+            comboKey: batch.comboKey,
+            symbols: sortedSymbols,
+            closeTimeMs: batch.closeTimeMs,
+          });
+        }
+        return null;
+      }
 
-    return this.dispatchSmcGroupAlert({
-      userId: batch.userId,
-      ruleId: primaryRuleId,
-      ruleIds,
-      ruleName: primaryRuleName,
-      bybitInterval: batch.bybitInterval,
-      timeframeLabel: batch.timeframeLabel,
-      direction: batch.direction,
-      combo: batch.combo,
-      symbols: sortedSymbols,
-      triggerPrice: primaryPrice,
-      closeTimeMs: batch.closeTimeMs,
-      requestedChannels: Array.from(batch.channels),
-      message,
-    });
+      const sortedSymbols = Array.from(batch.symbols.keys()).sort();
+      if (sortedSymbols.length === 0) return null;
+
+      const primarySymbol = sortedSymbols[0];
+      const primaryPrice = batch.symbols.get(primarySymbol) ?? 0;
+      const ruleIds = Array.from(batch.ruleIds);
+      const ruleNames = Array.from(batch.ruleNames);
+      const primaryRuleId = ruleIds[0] ?? 'smc-group';
+      const primaryRuleName = ruleNames.join(' / ') || 'SMC Alert';
+      const comboLabels = batch.combo.map((id) => SMC_EVENT_LABELS[id] ?? id).join(' + ');
+      const dirWord = batch.direction === 'bullish' ? 'Bullish' : 'Bearish';
+      const symbolsSummary =
+        sortedSymbols.length <= 4
+          ? sortedSymbols.join(', ')
+          : `${sortedSymbols.slice(0, 4).join(', ')} +${sortedSymbols.length - 4}`;
+
+      const message = `${batch.timeframeLabel} ${comboLabels} ${dirWord} · ${symbolsSummary} [${primaryRuleName}]`;
+
+      this.sentSmcBatches.set(batchKey, {
+        key: batchKey,
+        symbols: new Map(batch.symbols),
+        ruleIds: new Set(batch.ruleIds),
+        ruleNames: new Set(batch.ruleNames),
+        channels: new Set(batch.channels),
+        createdAtMs: now,
+      });
+
+      return this.dispatchSmcGroupAlert({
+        userId: batch.userId,
+        ruleId: primaryRuleId,
+        ruleIds,
+        ruleName: primaryRuleName,
+        bybitInterval: batch.bybitInterval,
+        barTime: batch.barTime,
+        timeframeLabel: batch.timeframeLabel,
+        direction: batch.direction,
+        combo: batch.combo,
+        comboKey: batch.comboKey,
+        symbols: sortedSymbols,
+        triggerPrice: primaryPrice,
+        closeTimeMs: batch.closeTimeMs,
+        requestedChannels: Array.from(batch.channels),
+        message,
+      });
+    })();
+
+    this.inFlightSmcFlushes.set(batchKey, work);
+    try {
+      return await work;
+    } finally {
+      if (this.inFlightSmcFlushes.get(batchKey) === work) {
+        this.inFlightSmcFlushes.delete(batchKey);
+      }
+      // If more symbols landed while the flush was awaiting Telegram HTTP, schedule consolidation immediately
+      const pendingAfter = this.pendingSmcBatches.get(batchKey);
+      if (pendingAfter && !pendingAfter.timer) {
+        this.scheduleBatchFlush(pendingAfter, this.computeFlushDelayMs(pendingAfter));
+      }
+    }
   }
 
   private isOnCooldown(ruleId: string): boolean {
@@ -1119,15 +1286,124 @@ export class AlertWorker {
     });
   }
 
+  private async deliverOrConsolidateTelegramGroup(params: {
+    userId: string;
+    bybitInterval: BybitInterval;
+    barTime?: number;
+    direction: SmcDirection;
+    combo: string[];
+    comboKey?: string;
+    symbols: string[];
+    closeTimeMs: number;
+    isTest?: boolean;
+  }): Promise<boolean> {
+    const isEnvFallbackUser = params.userId === ENV_DEFAULT_USER_ID;
+    const pushConfig = isEnvFallbackUser
+      ? {
+          fcmToken: '',
+          telegramChatId: this.telegram.getDefaultChatId(),
+          telegramAutoTopics: this.telegram.isEnvAutoTopicsEnabled(),
+        }
+      : this.db.getUserPushConfig(params.userId);
+
+    const targetChatId = (pushConfig.telegramChatId || this.telegram.getDefaultChatId()).trim();
+    if (!targetChatId || !this.telegram.isServerConfigured()) {
+      return false;
+    }
+
+    if (params.isTest || params.barTime === undefined || !params.comboKey) {
+      return this.telegram.sendSmcGroupAlert({
+        chatId: targetChatId,
+        autoTopics: pushConfig.telegramAutoTopics,
+        timeframe: params.bybitInterval,
+        direction: params.direction,
+        combo: params.combo,
+        symbols: params.symbols,
+        closeTimeMs: params.closeTimeMs,
+        isTest: params.isTest,
+      });
+    }
+
+    const tgKey = `${targetChatId}:${params.bybitInterval}:${params.barTime}:${params.direction}:${params.comboKey}`;
+
+    const prevQueue = this.telegramDeliveryQueue.get(tgKey);
+    let delivered = false;
+    const run = (async () => {
+      if (prevQueue) {
+        await prevQueue.catch(() => {});
+      }
+      const existing = this.sentTelegramSmcGroups.get(tgKey);
+      if (existing && existing.messageIds.length > 0) {
+        let added = false;
+        for (const sym of params.symbols) {
+          if (!existing.symbols.has(sym)) {
+            existing.symbols.add(sym);
+            added = true;
+          }
+        }
+        if (!added) {
+          delivered = true;
+          return;
+        }
+        const mergedSorted = Array.from(existing.symbols).sort();
+        const updated = await this.telegram.updateSmcGroupAlert({
+          chatId: existing.chatId,
+          threadId: existing.threadId,
+          messageIds: existing.messageIds,
+          timeframe: params.bybitInterval,
+          direction: params.direction,
+          combo: params.combo,
+          symbols: mergedSorted,
+          closeTimeMs: params.closeTimeMs,
+        });
+        existing.messageIds = updated.messageIds;
+        delivered = updated.ok;
+        return;
+      }
+
+      const res = await this.telegram.deliverSmcGroupAlert({
+        chatId: targetChatId,
+        autoTopics: pushConfig.telegramAutoTopics,
+        timeframe: params.bybitInterval,
+        direction: params.direction,
+        combo: params.combo,
+        symbols: params.symbols,
+        closeTimeMs: params.closeTimeMs,
+      });
+      delivered = res.ok;
+      if (res.ok && res.messageIds.length > 0) {
+        this.sentTelegramSmcGroups.set(tgKey, {
+          chatId: res.chatId,
+          threadId: res.threadId,
+          messageIds: res.messageIds,
+          symbols: new Set(params.symbols),
+          createdAtMs: Date.now(),
+        });
+      }
+    })();
+
+    this.telegramDeliveryQueue.set(tgKey, run);
+    try {
+      await run;
+      return delivered;
+    } finally {
+      if (this.telegramDeliveryQueue.get(tgKey) === run) {
+        this.telegramDeliveryQueue.delete(tgKey);
+      }
+    }
+  }
+
   private async dispatchSmcGroupAlert(params: {
     userId: string;
     ruleId: string;
     ruleIds: string[];
     ruleName: string;
     bybitInterval: BybitInterval;
+    barTime?: number;
     timeframeLabel: SmcSentinelTimeframe;
     direction: SmcDirection;
     combo: string[];
+    comboKey?: string;
     symbols: string[];
     triggerPrice: number;
     closeTimeMs: number;
@@ -1155,12 +1431,13 @@ export class AlertWorker {
       : this.db.getUserPushConfig(params.userId);
 
     if (requestedChannels.includes('telegram')) {
-      const ok = await this.telegram.sendSmcGroupAlert({
-        chatId: pushConfig.telegramChatId,
-        autoTopics: pushConfig.telegramAutoTopics,
-        timeframe: params.bybitInterval,
+      const ok = await this.deliverOrConsolidateTelegramGroup({
+        userId: params.userId,
+        bybitInterval: params.bybitInterval,
+        barTime: params.barTime,
         direction: params.direction,
         combo: params.combo,
+        comboKey: params.comboKey,
         symbols: params.symbols,
         closeTimeMs: params.closeTimeMs,
         isTest: params.isTest,
