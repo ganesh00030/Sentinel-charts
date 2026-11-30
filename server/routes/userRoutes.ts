@@ -2,6 +2,7 @@ import { Router } from 'express';
 import type { AppDatabase } from '../db/database.ts';
 import type { GistSyncService } from '../db/gistSync.ts';
 import type { BybitRestClient } from '../bybit/restClient.ts';
+import type { BybitWsHub } from '../bybit/wsHub.ts';
 import type { AlertWorker } from '../alerts/alertWorker.ts';
 import {
   TelegramService,
@@ -16,6 +17,10 @@ import { isValidInterval, normalizeSymbol } from '../bybit/parser.ts';
 import type {
   AlertChannel,
   AlertConditionType,
+  PaperAccountState,
+  PaperClosedTrade,
+  PaperOrder,
+  PaperPosition,
   SmcCombineMode,
   SmcDirection,
   SmcSentinelAlertRule,
@@ -164,12 +169,156 @@ const ALLOWED_CHANNELS = new Set(['in_app', 'telegram', 'fcm']);
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 const MAX_SNAPSHOT_BYTES = 2_000_000;
 
+function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const balanceUsd =
+    typeof r.balanceUsd === 'number' && Number.isFinite(r.balanceUsd) ? r.balanceUsd : 10_000;
+  const startingBalanceUsd =
+    typeof r.startingBalanceUsd === 'number' &&
+    Number.isFinite(r.startingBalanceUsd) &&
+    r.startingBalanceUsd > 0
+      ? r.startingBalanceUsd
+      : 10_000;
+
+  const positions: PaperPosition[] = [];
+  if (Array.isArray(r.positions)) {
+    for (const item of r.positions.slice(0, 100)) {
+      if (!item || typeof item !== 'object') continue;
+      const p = item as Record<string, unknown>;
+      const id = typeof p.id === 'string' && p.id.trim() ? p.id.trim().slice(0, 80) : '';
+      const symbol = normalizeSymbol(p.symbol);
+      const side = p.side === 'Buy' || p.side === 'Sell' ? p.side : null;
+      const qty = typeof p.qty === 'number' && Number.isFinite(p.qty) && p.qty > 0 ? p.qty : 0;
+      const entryPrice =
+        typeof p.entryPrice === 'number' && Number.isFinite(p.entryPrice) && p.entryPrice > 0
+          ? p.entryPrice
+          : 0;
+      if (!id || !symbol || !side || !qty || !entryPrice) continue;
+      positions.push({
+        id,
+        symbol,
+        side,
+        qty,
+        entryPrice,
+        leverage:
+          typeof p.leverage === 'number' && Number.isFinite(p.leverage) && p.leverage > 0
+            ? p.leverage
+            : 10,
+        takeProfit:
+          typeof p.takeProfit === 'number' && Number.isFinite(p.takeProfit) && p.takeProfit > 0
+            ? p.takeProfit
+            : null,
+        stopLoss:
+          typeof p.stopLoss === 'number' && Number.isFinite(p.stopLoss) && p.stopLoss > 0
+            ? p.stopLoss
+            : null,
+        openedAt:
+          typeof p.openedAt === 'number' && Number.isFinite(p.openedAt) ? p.openedAt : Date.now(),
+      });
+    }
+  }
+
+  const orders: PaperOrder[] = [];
+  if (Array.isArray(r.orders)) {
+    for (const item of r.orders.slice(0, 100)) {
+      if (!item || typeof item !== 'object') continue;
+      const o = item as Record<string, unknown>;
+      const id = typeof o.id === 'string' && o.id.trim() ? o.id.trim().slice(0, 80) : '';
+      const symbol = normalizeSymbol(o.symbol);
+      const side = o.side === 'Buy' || o.side === 'Sell' ? o.side : null;
+      const orderType = o.orderType === 'Limit' || o.orderType === 'Stop' ? o.orderType : null;
+      const qty = typeof o.qty === 'number' && Number.isFinite(o.qty) && o.qty > 0 ? o.qty : 0;
+      const price =
+        typeof o.price === 'number' && Number.isFinite(o.price) && o.price > 0 ? o.price : 0;
+      if (!id || !symbol || !side || !orderType || !qty || !price) continue;
+      orders.push({
+        id,
+        symbol,
+        side,
+        orderType,
+        qty,
+        price,
+        leverage:
+          typeof o.leverage === 'number' && Number.isFinite(o.leverage) && o.leverage > 0
+            ? o.leverage
+            : 10,
+        takeProfit:
+          typeof o.takeProfit === 'number' && Number.isFinite(o.takeProfit) && o.takeProfit > 0
+            ? o.takeProfit
+            : null,
+        stopLoss:
+          typeof o.stopLoss === 'number' && Number.isFinite(o.stopLoss) && o.stopLoss > 0
+            ? o.stopLoss
+            : null,
+        createdAt:
+          typeof o.createdAt === 'number' && Number.isFinite(o.createdAt)
+            ? o.createdAt
+            : Date.now(),
+      });
+    }
+  }
+
+  const history: PaperClosedTrade[] = [];
+  if (Array.isArray(r.history)) {
+    for (const item of r.history.slice(0, 200)) {
+      if (!item || typeof item !== 'object') continue;
+      const h = item as Record<string, unknown>;
+      const id = typeof h.id === 'string' && h.id.trim() ? h.id.trim().slice(0, 80) : '';
+      const symbol = normalizeSymbol(h.symbol);
+      const side = h.side === 'Buy' || h.side === 'Sell' ? h.side : null;
+      const qty = typeof h.qty === 'number' && Number.isFinite(h.qty) && h.qty > 0 ? h.qty : 0;
+      const entryPrice =
+        typeof h.entryPrice === 'number' && Number.isFinite(h.entryPrice) && h.entryPrice > 0
+          ? h.entryPrice
+          : 0;
+      const exitPrice =
+        typeof h.exitPrice === 'number' && Number.isFinite(h.exitPrice) && h.exitPrice > 0
+          ? h.exitPrice
+          : 0;
+      const pnlUsd = typeof h.pnlUsd === 'number' && Number.isFinite(h.pnlUsd) ? h.pnlUsd : 0;
+      const reason =
+        h.reason === 'manual' || h.reason === 'take_profit' || h.reason === 'stop_loss'
+          ? h.reason
+          : 'manual';
+      if (!id || !symbol || !side || !qty || !entryPrice || !exitPrice) continue;
+      history.push({
+        id,
+        symbol,
+        side,
+        qty,
+        entryPrice,
+        exitPrice,
+        pnlUsd,
+        reason,
+        closedAt:
+          typeof h.closedAt === 'number' && Number.isFinite(h.closedAt) ? h.closedAt : Date.now(),
+      });
+    }
+  }
+
+  const updatedAt =
+    typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) && r.updatedAt > 0
+      ? Math.round(r.updatedAt)
+      : Date.now();
+
+  return {
+    balanceUsd,
+    startingBalanceUsd,
+    positions,
+    orders,
+    history,
+    updatedAt,
+  };
+}
+
 export function createUserRouter(
   db: AppDatabase,
   bybitRest: BybitRestClient,
   alertWorker?: AlertWorker,
   telegramService?: TelegramService,
-  gistSync?: GistSyncService
+  gistSync?: GistSyncService,
+  wsHub?: BybitWsHub
 ): Router {
   const router = Router();
   const requireAuth = createAuthMiddleware(db);
@@ -829,9 +978,51 @@ export function createUserRouter(
     });
   });
 
+  router.get('/paper-account', (req: AuthenticatedRequest, res) => {
+    const saved = db.getPaperAccount(req.user!.id);
+    res.json({
+      paperAccount: saved?.state ?? null,
+      updatedAt: saved?.updatedAt ?? 0,
+    });
+  });
+
+  router.put('/paper-account', (req: AuthenticatedRequest, res) => {
+    const userId = req.user!.id;
+    const rawState = req.body?.state ?? req.body?.paperAccount ?? req.body;
+    const sanitized = sanitizePaperAccountPayload(rawState);
+    if (!sanitized) {
+      res.status(400).json({ error: 'Valid paper account state is required.' });
+      return;
+    }
+
+    const sourceClientId =
+      typeof req.body?.sourceClientId === 'string' && req.body.sourceClientId.trim()
+        ? req.body.sourceClientId.trim().slice(0, 64)
+        : undefined;
+
+    const existing = db.getPaperAccount(userId);
+    const incomingTs = sanitized.updatedAt ?? Date.now();
+    // Monotonic server timestamp so rapid updates never go backwards across devices with slight clock skew
+    const nextTs = existing ? Math.max(incomingTs, existing.updatedAt + 1) : incomingTs;
+    const saved = db.savePaperAccount(userId, sanitized, nextTs);
+
+    wsHub?.sendToUser(userId, {
+      type: 'paper_account_updated',
+      state: saved.state,
+      updatedAt: saved.updatedAt,
+      sourceClientId,
+    });
+
+    res.json({
+      paperAccount: saved.state,
+      updatedAt: saved.updatedAt,
+    });
+  });
+
   router.get('/workspace', (req: AuthenticatedRequest, res) => {
     const userId = req.user!.id;
     const symbol = normalizeSymbol(req.query.symbol) ?? undefined;
+    const paperSaved = db.getPaperAccount(userId);
     res.json({
       watchlist: db.getWatchlist(userId),
       layouts: db.listLayouts(userId),
@@ -841,6 +1032,7 @@ export function createUserRouter(
       alerts: db.listAlerts(userId),
       alertLogs: db.listAlertLogs(userId, 50),
       smcEventConfig: db.getSmcEventConfig(userId),
+      paperAccount: paperSaved?.state ?? null,
     });
   });
 

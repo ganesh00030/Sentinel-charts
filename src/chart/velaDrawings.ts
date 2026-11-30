@@ -1179,6 +1179,728 @@ export function saveVelaToolTemplates(templates: unknown): void {
   }
 }
 
+export const TEMPLATE_GRID_PLUS_SVG =
+  '<svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="2.25" y="2.25" width="5.25" height="5.25" rx="1"/><rect x="10.5" y="2.25" width="5.25" height="5.25" rx="1"/><rect x="2.25" y="10.5" width="5.25" height="5.25" rx="1"/><path d="M13.125 10.5v5.25M10.5 13.125h5.25"/></svg>';
+
+/**
+ * Returns true if the given drawing instance has any customizable style, text style, or tool properties.
+ */
+export function drawingHasStyleSupport(
+  drawing:
+    | {
+        type?: string;
+        style?: unknown;
+        text?: unknown;
+        props?: unknown;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!drawing || typeof drawing !== 'object') return false;
+  if (typeof drawing.type === 'string' && Boolean(getDrawingType(drawing.type as DrawingTypeKey))) {
+    return true;
+  }
+  const hasStyleObj =
+    Boolean(drawing.style && typeof drawing.style === 'object' && Object.keys(drawing.style as object).length > 0);
+  const hasTextObj =
+    Boolean(drawing.text && typeof drawing.text === 'object' && Object.keys(drawing.text as object).length > 0);
+  const hasPropsObj =
+    Boolean(drawing.props && typeof drawing.props === 'object' && Object.keys(drawing.props as object).length > 0);
+  return hasStyleObj || hasTextObj || hasPropsObj;
+}
+
+/**
+ * Resolves the common drawing type when one or more styled drawings of the same type are selected.
+ * Returns null if selection is empty, mixed-type, or has no style support.
+ */
+export function resolveTemplateTargetType(
+  drawings: readonly {
+    type?: string;
+    style?: unknown;
+    text?: unknown;
+    props?: unknown;
+  }[]
+): DrawingTypeKey | null {
+  if (!Array.isArray(drawings) || drawings.length === 0) return null;
+  const first = drawings[0];
+  if (!drawingHasStyleSupport(first) || typeof first.type !== 'string' || !first.type) {
+    return null;
+  }
+  const targetType = first.type as DrawingTypeKey;
+  for (let i = 1; i < drawings.length; i += 1) {
+    const item = drawings[i];
+    if (!drawingHasStyleSupport(item) || item.type !== targetType) {
+      return null;
+    }
+  }
+  return targetType;
+}
+
+/**
+ * Sorts saved drawing templates case-insensitively and naturally (matching TradingView's template list).
+ */
+export function sortDrawingTemplates(
+  entries: readonly VelaToolTemplateEntry[]
+): VelaToolTemplateEntry[] {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+  return [...entries].sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+  );
+}
+
+/**
+ * Extracts a representative preview accent color from a saved drawing template for the template list swatch.
+ */
+export function extractTemplatePreviewColor(
+  settings: VelaToolTemplateSettings | null | undefined
+): string | null {
+  if (!settings || typeof settings !== 'object') return null;
+  const style = settings.style as Record<string, unknown> | undefined;
+  const text = settings.text as Record<string, unknown> | undefined;
+  const props = settings.props as Record<string, unknown> | undefined;
+  const candidates = [
+    style?.lineColor,
+    style?.fillColor,
+    text?.color,
+    props?.profitColor,
+    props?.lineColor,
+  ];
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim().length > 0) {
+      return c.trim();
+    }
+  }
+  return null;
+}
+
+export interface VelaTemplateMenuControllerHandle {
+  closeMenu: () => void;
+  uninstall: () => void;
+}
+
+/**
+ * Installs TradingView-style Drawing Templates (`⊞+`) button and dropdown menu into Vela's
+ * floating selection toolbar (`.vela-dpop`) for every drawing that has style support:
+ * - Injects the `⊞+` button immediately after `.vela-dpop-grip` (leftmost action slot).
+ * - Opens a crisp dropdown anchored below the button with:
+ *   1. "Save Drawing Template As..." (inline name input + Save)
+ *   2. "Apply Default Drawing Template"
+ *   3. Divider + alphabetically sorted saved templates for the drawing's tool type
+ *      with hover preview, one-click apply, and `×` delete button.
+ */
+export function installVelaTemplateMenuSupport(
+  chart: unknown,
+  options?: {
+    paneId?: string;
+  }
+): VelaTemplateMenuControllerHandle {
+  const native = getVelaNativeRenderer(chart) as
+    | (VelaNativeRendererLike & {
+        userDrawings?: VelaNativeRendererLike['userDrawings'] & {
+          drawings?: Array<
+            SerializedDrawing & {
+              applySettings?: (patch: Record<string, unknown>) => void;
+              toJSON?: () => SerializedDrawing;
+            }
+          >;
+          openSettingsById?: (id: string, x: number, y: number) => void;
+          render?: () => void;
+          popup?: {
+            host?: HTMLElement | null;
+            el?: HTMLElement | null;
+            open?: (
+              drawings: Array<SerializedDrawing>,
+              anchor: unknown,
+              actions: {
+                applyToolSettings?: (s: VelaToolTemplateSettings) => void;
+                applyDefaultSettings?: () => void;
+                [k: string]: unknown;
+              },
+              onClose?: (e?: unknown) => void
+            ) => void;
+            close?: () => void;
+            isOwnChrome?: (node: Node | null) => boolean;
+          };
+        };
+      })
+    | null;
+
+  const ud = native?.userDrawings;
+  const popup = ud?.popup;
+  if (!ud || !popup) {
+    return {
+      closeMenu: () => {},
+      uninstall: () => {},
+    };
+  }
+
+  let menuEl: HTMLDivElement | null = null;
+  let activeBtnEl: HTMLButtonElement | null = null;
+  let previewRevertSnapshots: Map<string, VelaToolTemplateSettings> | null = null;
+
+  const readLiveTemplatesMap = (): VelaToolTemplatesMap => {
+    try {
+      const c = chart as {
+        drawings?: { toolTemplates?: () => unknown };
+      };
+      const raw = c?.drawings?.toolTemplates?.();
+      const norm = normalizeVelaToolTemplatesMap(raw);
+      if (Object.keys(norm).length > 0) {
+        return norm;
+      }
+    } catch {
+      // Fallback to localStorage
+    }
+    return loadVelaToolTemplates() ?? {};
+  };
+
+  const commitTemplatesMap = (nextMap: VelaToolTemplatesMap) => {
+    const normalized = normalizeVelaToolTemplatesMap(nextMap);
+    saveVelaToolTemplates(normalized);
+    try {
+      const c = chart as {
+        drawings?: { setToolTemplates?: (map: VelaToolTemplatesMap) => void };
+      };
+      c?.drawings?.setToolTemplates?.(normalized);
+    } catch {
+      // Safe guard
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('sentinel:vela-templates-updated', {
+          detail: { paneId: options?.paneId, templates: normalized },
+        })
+      );
+    }
+  };
+
+  const serializeLiveDrawing = (id: string, fallback: SerializedDrawing): SerializedDrawing => {
+    try {
+      const c = chart as { drawings?: { all?: () => SerializedDrawing[] } };
+      const found = c?.drawings?.all?.().find((d) => d.id === id);
+      if (found) return found;
+    } catch {
+      // Fallback
+    }
+    const inst = (ud.drawings ?? []).find((d) => d.id === id);
+    if (inst) {
+      if (typeof inst.toJSON === 'function') {
+        try {
+          return inst.toJSON();
+        } catch {
+          // Fallback
+        }
+      }
+      return inst;
+    }
+    return fallback;
+  };
+
+  const captureSnapshots = (targets: readonly SerializedDrawing[]): Map<string, VelaToolTemplateSettings> => {
+    const map = new Map<string, VelaToolTemplateSettings>();
+    for (const t of targets) {
+      const live = serializeLiveDrawing(t.id, t);
+      map.set(t.id, extractDrawingTemplateSettings(live));
+    }
+    return map;
+  };
+
+  const previewSettingsOnTargets = (
+    targets: readonly SerializedDrawing[],
+    settings: VelaToolTemplateSettings
+  ) => {
+    try {
+      for (const t of targets) {
+        const inst = (ud.drawings ?? []).find((d) => d.id === t.id);
+        if (inst && typeof inst.applySettings === 'function') {
+          inst.applySettings(cloneJsonPlain(settings) as unknown as Record<string, unknown>);
+        }
+      }
+      ud.render?.();
+    } catch {
+      // Safe guard
+    }
+  };
+
+  const revertPreviewIfNeeded = (targets: readonly SerializedDrawing[]) => {
+    if (!previewRevertSnapshots) return;
+    try {
+      for (const t of targets) {
+        const snap = previewRevertSnapshots.get(t.id);
+        const inst = (ud.drawings ?? []).find((d) => d.id === t.id);
+        if (snap && inst && typeof inst.applySettings === 'function') {
+          inst.applySettings(cloneJsonPlain(snap) as unknown as Record<string, unknown>);
+        }
+      }
+      ud.render?.();
+    } catch {
+      // Safe guard
+    } finally {
+      previewRevertSnapshots = null;
+    }
+  };
+
+  const closeMenu = (targetsToRevert?: readonly SerializedDrawing[]) => {
+    if (targetsToRevert) {
+      revertPreviewIfNeeded(targetsToRevert);
+    } else {
+      previewRevertSnapshots = null;
+    }
+    if (menuEl) {
+      menuEl.remove();
+      menuEl = null;
+    }
+    if (activeBtnEl) {
+      activeBtnEl.dataset.active = '0';
+      activeBtnEl.setAttribute('aria-expanded', 'false');
+    }
+  };
+
+  const applyTemplateToTargets = (
+    targets: readonly SerializedDrawing[],
+    settings: VelaToolTemplateSettings,
+    actions: {
+      applyToolSettings?: (s: VelaToolTemplateSettings) => void;
+      [k: string]: unknown;
+    }
+  ) => {
+    previewRevertSnapshots = null;
+    if (typeof actions.applyToolSettings === 'function') {
+      try {
+        actions.applyToolSettings(cloneJsonPlain(settings));
+      } catch {
+        // Fallback to chart.drawings.update below
+      }
+    } else {
+      try {
+        const c = chart as {
+          drawings?: { update?: (id: string, patch: Record<string, unknown>) => void };
+        };
+        for (const t of targets) {
+          const live = serializeLiveDrawing(t.id, t);
+          const patch = buildDrawingPatchFromTemplate(live, settings);
+          c?.drawings?.update?.(t.id, patch);
+        }
+      } catch {
+        // Safe guard
+      }
+    }
+
+    // Re-open floating toolbar in place for single-drawing selection so color/width/style swatches refresh immediately
+    if (targets.length === 1 && typeof ud.openSettingsById === 'function') {
+      const onlyId = targets[0].id;
+      try {
+        ud.openSettingsById(onlyId, 0, 0);
+      } catch {
+        ud.render?.();
+      }
+    } else {
+      ud.render?.();
+    }
+  };
+
+  const applyDefaultToTargets = (
+    targets: readonly SerializedDrawing[],
+    targetType: DrawingTypeKey,
+    actions: {
+      applyDefaultSettings?: () => void;
+      applyToolSettings?: (s: VelaToolTemplateSettings) => void;
+      [k: string]: unknown;
+    }
+  ) => {
+    previewRevertSnapshots = null;
+    if (typeof actions.applyDefaultSettings === 'function') {
+      try {
+        actions.applyDefaultSettings();
+      } catch {
+        // Fallback below
+      }
+    } else {
+      const meta = getDrawingType(targetType);
+      if (meta?.defaultStyle) {
+        applyTemplateToTargets(
+          targets,
+          { style: cloneJsonPlain(meta.defaultStyle as unknown as Record<string, unknown>) },
+          actions
+        );
+        return;
+      }
+    }
+
+    if (targets.length === 1 && typeof ud.openSettingsById === 'function') {
+      try {
+        ud.openSettingsById(targets[0].id, 0, 0);
+      } catch {
+        ud.render?.();
+      }
+    } else {
+      ud.render?.();
+    }
+  };
+
+  const positionMenu = (btn: HTMLElement, menu: HTMLElement, host: HTMLElement) => {
+    const hostRect = host.getBoundingClientRect();
+    const btnRect = btn.getBoundingClientRect();
+    const menuW = menu.offsetWidth || 228;
+    const menuH = menu.offsetHeight || 220;
+
+    let left = Math.round(btnRect.left - hostRect.left);
+    let top = Math.round(btnRect.bottom - hostRect.top + 6);
+
+    const maxLeft = Math.max(6, host.clientWidth - menuW - 6);
+    if (left > maxLeft) left = maxLeft;
+    if (left < 6) left = 6;
+
+    if (top + menuH > host.clientHeight - 6) {
+      const aboveTop = Math.round(btnRect.top - hostRect.top - menuH - 6);
+      if (aboveTop >= 6) {
+        top = aboveTop;
+      } else {
+        top = Math.max(6, host.clientHeight - menuH - 6);
+      }
+    }
+
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  };
+
+  const openTemplatesDropdown = (
+    btn: HTMLButtonElement,
+    targets: readonly SerializedDrawing[],
+    targetType: DrawingTypeKey,
+    actions: {
+      applyToolSettings?: (s: VelaToolTemplateSettings) => void;
+      applyDefaultSettings?: () => void;
+      [k: string]: unknown;
+    }
+  ) => {
+    const host = popup.host ?? popup.el?.parentElement;
+    if (!host) return;
+
+    closeMenu(targets);
+    activeBtnEl = btn;
+    btn.dataset.active = '1';
+    btn.setAttribute('aria-expanded', 'true');
+
+    const menu = document.createElement('div');
+    menu.className = 'vela-popover sentinel-dpop-templates-menu';
+    menu.dataset.testid = 'vela-dpop-templates-menu';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', 'Drawing templates');
+
+    const stopEvent = (e: Event) => {
+      e.stopPropagation();
+    };
+    menu.addEventListener('pointerdown', stopEvent);
+    menu.addEventListener('mousedown', stopEvent);
+    menu.addEventListener('click', stopEvent);
+
+    let isSavingInline = false;
+
+    const renderMenuContents = () => {
+      menu.innerHTML = '';
+
+      if (isSavingInline) {
+        const formWrap = document.createElement('div');
+        formWrap.className = 'sentinel-dpop-tpl-save-form';
+
+        const titleEl = document.createElement('div');
+        titleEl.className = 'sentinel-dpop-tpl-save-label';
+        titleEl.textContent = 'Save Drawing Template As';
+        formWrap.appendChild(titleEl);
+
+        const inputRow = document.createElement('div');
+        inputRow.className = 'sentinel-dpop-tpl-save-row';
+
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'sentinel-dpop-tpl-input';
+        input.dataset.testid = 'vela-dpop-template-name-input';
+        input.placeholder = 'Template name...';
+        input.maxLength = 60;
+
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'sentinel-dpop-tpl-save-btn';
+        saveBtn.dataset.testid = 'vela-dpop-template-confirm-save';
+        saveBtn.textContent = 'Save';
+        saveBtn.disabled = true;
+
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'sentinel-dpop-tpl-cancel-btn';
+        cancelBtn.textContent = 'Cancel';
+
+        const commitSave = () => {
+          const trimmed = input.value.trim();
+          if (!trimmed) return;
+          const primary = serializeLiveDrawing(targets[0].id, targets[0]);
+          const settings = extractDrawingTemplateSettings(primary);
+          const curMap = readLiveTemplatesMap();
+          const nextMap = upsertDrawingTemplate(curMap, targetType, trimmed, settings);
+          commitTemplatesMap(nextMap);
+          isSavingInline = false;
+          renderMenuContents();
+          positionMenu(btn, menu, host);
+        };
+
+        input.addEventListener('input', () => {
+          saveBtn.disabled = input.value.trim().length === 0;
+        });
+        input.addEventListener('keydown', (ev) => {
+          ev.stopPropagation();
+          if (ev.key === 'Enter' && input.value.trim().length > 0) {
+            ev.preventDefault();
+            commitSave();
+          } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            isSavingInline = false;
+            renderMenuContents();
+            positionMenu(btn, menu, host);
+          }
+        });
+
+        saveBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          commitSave();
+        });
+        cancelBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          isSavingInline = false;
+          renderMenuContents();
+          positionMenu(btn, menu, host);
+        });
+
+        inputRow.appendChild(input);
+        inputRow.appendChild(saveBtn);
+        inputRow.appendChild(cancelBtn);
+        formWrap.appendChild(inputRow);
+        menu.appendChild(formWrap);
+
+        requestAnimationFrame(() => {
+          try {
+            input.focus();
+          } catch {
+            // Safe guard
+          }
+        });
+      } else {
+        const saveAsRow = document.createElement('button');
+        saveAsRow.type = 'button';
+        saveAsRow.className = 'sentinel-dpop-tpl-action';
+        saveAsRow.dataset.testid = 'vela-dpop-template-save-as';
+        saveAsRow.setAttribute('role', 'menuitem');
+        saveAsRow.textContent = 'Save Drawing Template As...';
+        saveAsRow.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          revertPreviewIfNeeded(targets);
+          isSavingInline = true;
+          renderMenuContents();
+          positionMenu(btn, menu, host);
+        });
+        menu.appendChild(saveAsRow);
+      }
+
+      const applyDefaultRow = document.createElement('button');
+      applyDefaultRow.type = 'button';
+      applyDefaultRow.className = 'sentinel-dpop-tpl-action';
+      applyDefaultRow.dataset.testid = 'vela-dpop-template-apply-default';
+      applyDefaultRow.setAttribute('role', 'menuitem');
+      applyDefaultRow.textContent = 'Apply Default Drawing Template';
+      applyDefaultRow.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        closeMenu();
+        applyDefaultToTargets(targets, targetType, actions);
+      });
+      menu.appendChild(applyDefaultRow);
+
+      const liveMap = readLiveTemplatesMap();
+      const sortedEntries = sortDrawingTemplates(liveMap[targetType] ?? []);
+
+      if (sortedEntries.length > 0) {
+        const sep = document.createElement('div');
+        sep.className = 'sentinel-dpop-tpl-divider';
+        menu.appendChild(sep);
+
+        const listWrap = document.createElement('div');
+        listWrap.className = 'sentinel-dpop-tpl-list';
+        listWrap.addEventListener('pointerleave', () => {
+          revertPreviewIfNeeded(targets);
+        });
+
+        for (const entry of sortedEntries) {
+          const itemRow = document.createElement('div');
+          itemRow.className = 'sentinel-dpop-tpl-item';
+          itemRow.dataset.testid = `vela-dpop-template-item-${entry.name}`;
+
+          const applyBtn = document.createElement('button');
+          applyBtn.type = 'button';
+          applyBtn.className = 'sentinel-dpop-tpl-item-btn';
+          applyBtn.setAttribute('role', 'menuitem');
+          applyBtn.title = `Apply template "${entry.name}"`;
+
+          const swatchColor = extractTemplatePreviewColor(entry.settings);
+          if (swatchColor) {
+            const dot = document.createElement('span');
+            dot.className = 'sentinel-dpop-tpl-dot';
+            dot.style.background = swatchColor;
+            applyBtn.appendChild(dot);
+          }
+
+          const labelSpan = document.createElement('span');
+          labelSpan.className = 'sentinel-dpop-tpl-name';
+          labelSpan.textContent = entry.name;
+          applyBtn.appendChild(labelSpan);
+
+          applyBtn.addEventListener('pointerenter', () => {
+            if (!isCoarseTouchViewport()) {
+              if (!previewRevertSnapshots) {
+                previewRevertSnapshots = captureSnapshots(targets);
+              }
+              previewSettingsOnTargets(targets, entry.settings);
+            }
+          });
+
+          applyBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            closeMenu();
+            applyTemplateToTargets(targets, entry.settings, actions);
+          });
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'sentinel-dpop-tpl-del';
+          delBtn.dataset.testid = `vela-dpop-template-delete-${entry.name}`;
+          delBtn.setAttribute('aria-label', `Delete template ${entry.name}`);
+          delBtn.title = `Delete template "${entry.name}"`;
+          delBtn.textContent = '×';
+          delBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            revertPreviewIfNeeded(targets);
+            const cur = readLiveTemplatesMap();
+            const next = removeDrawingTemplate(cur, targetType, entry.name);
+            commitTemplatesMap(next);
+            renderMenuContents();
+            positionMenu(btn, menu, host);
+          });
+
+          itemRow.appendChild(applyBtn);
+          itemRow.appendChild(delBtn);
+          listWrap.appendChild(itemRow);
+        }
+
+        menu.appendChild(listWrap);
+      }
+    };
+
+    renderMenuContents();
+    host.appendChild(menu);
+    menuEl = menu;
+    positionMenu(btn, menu, host);
+  };
+
+  const origPopupOpen =
+    typeof popup.open === 'function' ? popup.open.bind(popup) : null;
+  const origPopupClose =
+    typeof popup.close === 'function' ? popup.close.bind(popup) : null;
+  const origIsOwnChrome =
+    typeof popup.isOwnChrome === 'function' ? popup.isOwnChrome.bind(popup) : null;
+
+  if (origIsOwnChrome) {
+    popup.isOwnChrome = (node: Node | null) => {
+      if (node && menuEl && (node === menuEl || menuEl.contains(node))) {
+        return true;
+      }
+      return origIsOwnChrome(node);
+    };
+  }
+
+  if (origPopupClose) {
+    popup.close = () => {
+      closeMenu();
+      origPopupClose();
+    };
+  }
+
+  if (origPopupOpen) {
+    popup.open = (drawings, anchor, actions, onClose) => {
+      closeMenu();
+      origPopupOpen(drawings, anchor, actions, onClose);
+
+      const popupEl = popup.el;
+      if (!popupEl) return;
+
+      const targetType = resolveTemplateTargetType(drawings);
+      if (!targetType) return;
+
+      // Remove any stale injected button before mounting
+      const existing = popupEl.querySelector('[data-testid="vela-dpop-templates-btn"]');
+      if (existing) existing.remove();
+
+      const bar =
+        (popupEl.querySelector('.vela-dpop-grip')?.parentElement as HTMLElement | null) ??
+        (popupEl.firstElementChild as HTMLElement | null);
+      if (!bar) return;
+
+      const tplBtn = document.createElement('button');
+      tplBtn.type = 'button';
+      tplBtn.className = 'vela-dpop-btn sentinel-dpop-templates-trigger';
+      tplBtn.dataset.testid = 'vela-dpop-templates-btn';
+      tplBtn.dataset.tip = 'Templates';
+      tplBtn.setAttribute('aria-label', 'Templates');
+      tplBtn.setAttribute('aria-haspopup', 'menu');
+      tplBtn.setAttribute('aria-expanded', 'false');
+      tplBtn.innerHTML = TEMPLATE_GRID_PLUS_SVG;
+
+      tplBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (menuEl) {
+          closeMenu(drawings);
+        } else {
+          openTemplatesDropdown(tplBtn, drawings, targetType, actions);
+        }
+      });
+
+      const grip = bar.querySelector('.vela-dpop-grip');
+      if (grip) {
+        grip.insertAdjacentElement('afterend', tplBtn);
+      } else {
+        bar.insertBefore(tplBtn, bar.firstChild);
+      }
+    };
+  }
+
+  const onWindowPointerDown = (ev: PointerEvent) => {
+    if (!menuEl) return;
+    const target = ev.target as Node | null;
+    if (!target) return;
+    if (menuEl.contains(target)) return;
+    if (activeBtnEl && activeBtnEl.contains(target)) return;
+    closeMenu();
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointerdown', onWindowPointerDown, { capture: true });
+  }
+
+  return {
+    closeMenu: () => closeMenu(),
+    uninstall: () => {
+      try {
+        closeMenu();
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('pointerdown', onWindowPointerDown, { capture: true });
+        }
+        if (origPopupOpen) popup.open = origPopupOpen;
+        if (origPopupClose) popup.close = origPopupClose;
+        if (origIsOwnChrome) popup.isOwnChrome = origIsOwnChrome;
+      } catch {
+        // Safe guard
+      }
+    },
+  };
+}
+
 export function loadVelaFavorites(): DrawingTypeKey[] {
   registerSentinelDrawingIcons();
   if (typeof window === 'undefined') return DEFAULT_VELA_FAVORITES;

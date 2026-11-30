@@ -62,11 +62,13 @@ import {
   fetchInstruments,
   fetchNotificationSettings,
   fetchOrderbook,
+  fetchPaperAccount,
   fetchTickers,
   fetchUserWorkspace,
   logoutUser,
   restoreAuthSession,
   saveNotificationSettings,
+  savePaperAccountCloud,
   saveSmcEventConfig,
   saveUserLayout,
   saveUserNote,
@@ -186,11 +188,23 @@ import {
   createDefaultPaperAccount,
   evaluatePaperAccountOnPrices,
   loadPaperAccount,
+  resolveMergedPaperAccount,
   reversePaperPosition,
+  sanitizePaperAccountState,
   savePaperAccount,
   updatePaperOrderLevels,
   updatePaperPositionLevels,
 } from './lib/paperTrading';
+
+function paperAccountContentSig(state: PaperAccountState): string {
+  return JSON.stringify({
+    b: state.balanceUsd,
+    sb: state.startingBalanceUsd,
+    p: state.positions,
+    o: state.orders,
+    h: state.history,
+  });
+}
 
 type RightTab = 'watchlist' | 'trade' | 'alerts' | 'notes' | 'objects' | 'depth' | 'presets';
 
@@ -506,6 +520,14 @@ export default function App() {
   const [bottomDrawerOpen, setBottomDrawerOpen] = useState(false);
   const [bottomTab, setBottomTab] = useState<BottomDrawerTab>('paper');
   const [paperAccount, setPaperAccount] = useState<PaperAccountState>(() => loadPaperAccount());
+  const paperAccountRef = useRef<PaperAccountState>(paperAccount);
+  paperAccountRef.current = paperAccount;
+  const paperSyncClientIdRef = useRef<string>(
+    `tab_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`
+  );
+  const paperCloudHydratedRef = useRef(false);
+  const lastSyncedPaperSigRef = useRef<string>('');
+  const paperCloudPushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileViewTab>('chart');
   const [indicatorsModalOpen, setIndicatorsModalOpen] = useState(false);
   const [symbolSearchOpen, setSymbolSearchOpen] = useState(false);
@@ -1022,6 +1044,21 @@ export default function App() {
         return;
       }
 
+      if (msg.type === 'paper_account_updated') {
+        if (msg.sourceClientId && msg.sourceClientId === paperSyncClientIdRef.current) {
+          return;
+        }
+        const incoming = sanitizePaperAccountState({
+          ...msg.state,
+          updatedAt: msg.updatedAt ?? msg.state?.updatedAt ?? Date.now(),
+        });
+        const sig = paperAccountContentSig(incoming);
+        lastSyncedPaperSigRef.current = sig;
+        savePaperAccount(incoming);
+        setPaperAccount(incoming);
+        return;
+      }
+
       if (msg.type === 'ticker') {
         setTickers((prev) => {
           const existing = prev[msg.symbol];
@@ -1238,10 +1275,105 @@ export default function App() {
     };
   }, [isResizingRightSidebar]);
 
-  // Persist global Vela Paper Trading account & continuously evaluate fills/TP/SL across all symbols
+  // Persist global Vela Paper Trading account locally + sync to cloud across desktop & mobile devices
   useEffect(() => {
     savePaperAccount(paperAccount);
-  }, [paperAccount]);
+    if (!user || !paperCloudHydratedRef.current) return;
+
+    const sig = paperAccountContentSig(paperAccount);
+    if (sig === lastSyncedPaperSigRef.current) return;
+
+    if (paperCloudPushTimerRef.current) {
+      clearTimeout(paperCloudPushTimerRef.current);
+    }
+
+    const payload: PaperAccountState = {
+      ...paperAccount,
+      updatedAt: Date.now(),
+    };
+    const clientId = paperSyncClientIdRef.current;
+
+    paperCloudPushTimerRef.current = setTimeout(() => {
+      paperCloudPushTimerRef.current = null;
+      lastSyncedPaperSigRef.current = sig;
+      void savePaperAccountCloud(payload, clientId)
+        .then((res) => {
+          if (res?.paperAccount) {
+            const serverState = sanitizePaperAccountState(res.paperAccount);
+            if (paperAccountContentSig(paperAccountRef.current) === sig) {
+              savePaperAccount(serverState);
+            }
+          }
+        })
+        .catch(() => {
+          // Reset signature on network failure so next edit or reconnect retries cloud push
+          if (lastSyncedPaperSigRef.current === sig) {
+            lastSyncedPaperSigRef.current = '';
+          }
+        });
+    }, 250);
+
+    return () => {
+      if (paperCloudPushTimerRef.current) {
+        clearTimeout(paperCloudPushTimerRef.current);
+        paperCloudPushTimerRef.current = null;
+      }
+    };
+  }, [paperAccount, user]);
+
+  // Reconcile cloud paper account on app/tab focus, network restore, or background poll so mobile reflects desktop orders even after sleep
+  useEffect(() => {
+    if (!user) return;
+    let disposed = false;
+
+    const pullRemotePaperAccount = () => {
+      if (disposed || !paperCloudHydratedRef.current) return;
+      void fetchPaperAccount()
+        .then((res) => {
+          if (disposed || !res?.paperAccount) return;
+          const remote = sanitizePaperAccountState({
+            ...res.paperAccount,
+            updatedAt: res.updatedAt || res.paperAccount.updatedAt || 0,
+          });
+          const local = paperAccountRef.current;
+          const remoteTs = remote.updatedAt ?? 0;
+          const localTs = local.updatedAt ?? 0;
+          const remoteSig = paperAccountContentSig(remote);
+          const localSig = paperAccountContentSig(local);
+          if (remoteSig !== localSig && remoteTs > localTs) {
+            lastSyncedPaperSigRef.current = remoteSig;
+            savePaperAccount(remote);
+            setPaperAccount(remote);
+          }
+        })
+        .catch(() => {
+          // Non-fatal background sync poll
+        });
+    };
+
+    const onFocusOrVisible = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        pullRemotePaperAccount();
+      }
+    };
+
+    window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('online', onFocusOrVisible);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onFocusOrVisible);
+    }
+    const pollId = setInterval(pullRemotePaperAccount, 10_000);
+
+    return () => {
+      disposed = true;
+      clearInterval(pollId);
+      window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('online', onFocusOrVisible);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onFocusOrVisible);
+      }
+    };
+  }, [user]);
 
   useEffect(() => {
     if (paperAccount.orders.length === 0 && paperAccount.positions.length === 0) return;
@@ -2611,10 +2743,28 @@ export default function App() {
           watchlist: loadAlertsWatchlist(),
         }).catch(() => {});
       }
+
+      // Hydrate & reconcile cross-device Paper Trading account (desktop <-> mobile)
+      const mergedPaper = resolveMergedPaperAccount(
+        paperAccountRef.current,
+        ws?.paperAccount ?? null
+      );
+      const mergedSig = paperAccountContentSig(mergedPaper.state);
+      lastSyncedPaperSigRef.current = mergedSig;
+      paperCloudHydratedRef.current = true;
+      if (mergedSig !== paperAccountContentSig(paperAccountRef.current)) {
+        savePaperAccount(mergedPaper.state);
+        setPaperAccount(mergedPaper.state);
+      }
+      if (mergedPaper.shouldPushLocalToCloud) {
+        void savePaperAccountCloud(mergedPaper.state, paperSyncClientIdRef.current).catch(() => {});
+      }
+
       if (!options?.isRestore) {
         setSyncNotice('Signed in · Cloud workspace & 24/7 alerts synced');
       }
     } catch {
+      paperCloudHydratedRef.current = true;
       if (!options?.isRestore) {
         setSyncNotice('Signed in');
       }
@@ -2627,6 +2777,8 @@ export default function App() {
   const handleLogout = () => {
     void logoutUser();
     wsRef.current?.authenticate(null);
+    paperCloudHydratedRef.current = false;
+    lastSyncedPaperSigRef.current = '';
     setUser(null);
     setSyncNotice('Signed out · Local session');
   };

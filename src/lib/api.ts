@@ -14,6 +14,7 @@ import type {
   BybitTradeDashboard,
   BybitTradeStatus,
   NotificationSettings,
+  PaperAccountState,
   PlaceBybitOrderRequest,
   SmcEventConfigPayload,
   SmcSentinelAlertRule,
@@ -225,9 +226,27 @@ export async function fetchUserWorkspace(symbol?: string): Promise<{
   alerts: AlertRuleRecord[];
   alertLogs: AlertLogRecord[];
   smcEventConfig?: SmcEventConfigPayload | null;
+  paperAccount?: PaperAccountState | null;
 }> {
   const qs = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
   return apiFetch(`/api/user/workspace${qs}`);
+}
+
+export async function fetchPaperAccount(): Promise<{
+  paperAccount: PaperAccountState | null;
+  updatedAt: number;
+}> {
+  return apiFetch('/api/user/paper-account');
+}
+
+export async function savePaperAccountCloud(
+  state: PaperAccountState,
+  sourceClientId?: string
+): Promise<{ paperAccount: PaperAccountState; updatedAt: number }> {
+  return apiFetch('/api/user/paper-account', {
+    method: 'PUT',
+    body: JSON.stringify({ state, sourceClientId }),
+  });
 }
 
 export async function saveUserLayout(input: {

@@ -113,8 +113,134 @@ export function createMarketRouter(bybitRest: BybitRestClient, wsHub: BybitWsHub
     }
   });
 
+  router.get('/stream', (req, res) => {
+    const rawClientId = typeof req.query.clientId === 'string' ? req.query.clientId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{8,64}$/.test(rawClientId)) {
+      res.status(400).json({ error: 'Valid clientId query parameter is required.' });
+      return;
+    }
+
+    const rawTopics = typeof req.query.topics === 'string' ? req.query.topics : '';
+    const initialTopics = rawTopics
+      ? rawTopics
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+          .slice(0, 64)
+      : [];
+
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const authToken = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : undefined;
+
+    const detach = wsHub.attachSseClient(res, {
+      clientId: rawClientId,
+      initialTopics,
+      authToken,
+    });
+
+    req.on('close', detach);
+    res.on('close', detach);
+    res.on('error', detach);
+  });
+
+  router.post('/stream/control', (req, res) => {
+    const clientId = typeof req.body?.clientId === 'string' ? req.body.clientId.trim() : '';
+    const op = req.body?.op;
+    if (!/^[a-zA-Z0-9_-]{8,64}$/.test(clientId) || typeof op !== 'string') {
+      res.status(400).json({ error: 'Valid clientId and op are required.' });
+      return;
+    }
+
+    let ok = false;
+    if (op === 'ping') {
+      ok = wsHub.handleSseControl(clientId, { op: 'ping' });
+    } else if (op === 'auth' && typeof req.body?.token === 'string') {
+      ok = wsHub.handleSseControl(clientId, { op: 'auth', token: req.body.token });
+    } else if ((op === 'subscribe' || op === 'unsubscribe') && Array.isArray(req.body?.topics)) {
+      const topics = req.body.topics
+        .filter((t: unknown): t is string => typeof t === 'string')
+        .slice(0, 64);
+      ok = wsHub.handleSseControl(clientId, { op, topics });
+    } else {
+      res.status(400).json({ error: 'Unsupported stream control operation.' });
+      return;
+    }
+
+    if (!ok) {
+      res.status(404).json({ error: 'SSE stream session not active.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
   router.get('/stream-status', (_req, res) => {
     res.json(wsHub.getStatus());
+  });
+
+  // Server-Sent Events fallback stream for environments where WebSocket /ws upgrades are blocked or redirected
+  router.get('/stream', (req, res) => {
+    const rawClientId = typeof req.query.clientId === 'string' ? req.query.clientId.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{8,64}$/.test(rawClientId)) {
+      res.status(400).json({ error: 'Valid clientId query parameter is required.' });
+      return;
+    }
+
+    const rawTopics = typeof req.query.topics === 'string' ? req.query.topics : '';
+    const initialTopics = rawTopics
+      ? rawTopics
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+          .slice(0, 64)
+      : [];
+
+    const authHeader = req.headers.authorization;
+    const authToken =
+      typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+        ? authHeader.slice(7).trim()
+        : undefined;
+
+    const detach = wsHub.attachSseClient(res, {
+      clientId: rawClientId,
+      initialTopics,
+      authToken,
+    });
+
+    req.on('close', detach);
+    res.on('close', detach);
+    res.on('error', detach);
+  });
+
+  router.post('/stream/control', (req, res) => {
+    const clientId = typeof req.body?.clientId === 'string' ? req.body.clientId.trim() : '';
+    const op = req.body?.op;
+    if (!/^[a-zA-Z0-9_-]{8,64}$/.test(clientId)) {
+      res.status(400).json({ error: 'Valid clientId is required.' });
+      return;
+    }
+
+    let ok = false;
+    if (op === 'ping') {
+      ok = wsHub.handleSseControl(clientId, { op: 'ping' });
+    } else if (op === 'auth' && typeof req.body?.token === 'string') {
+      ok = wsHub.handleSseControl(clientId, { op: 'auth', token: req.body.token });
+    } else if ((op === 'subscribe' || op === 'unsubscribe') && Array.isArray(req.body?.topics)) {
+      const topics = req.body.topics
+        .filter((t: unknown): t is string => typeof t === 'string')
+        .slice(0, 64);
+      ok = wsHub.handleSseControl(clientId, { op, topics });
+    } else {
+      res.status(400).json({ error: 'Invalid stream control op.' });
+      return;
+    }
+
+    if (!ok) {
+      res.status(404).json({ error: 'Stream session not active.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   return router;

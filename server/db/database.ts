@@ -9,6 +9,7 @@ import {
   type AnalysisNoteRecord,
   type ChartLayoutRecord,
   type DrawingRecord,
+  type PaperAccountState,
   type SmcSentinelAlertRule,
   type UserProfile,
 } from '../../shared/types.ts';
@@ -106,6 +107,11 @@ export interface PersistedDbSnapshot {
     rules_json: string;
     watchlist_json: string;
     updated_at: string;
+  }>;
+  user_paper_accounts?: Array<{
+    user_id: string;
+    state_json: string;
+    updated_at: number;
   }>;
 }
 
@@ -283,6 +289,12 @@ export class AppDatabase {
         api_key_mask TEXT NOT NULL,
         testnet INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS user_paper_accounts (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        state_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
       );
     `);
 
@@ -1302,6 +1314,9 @@ export class AppDatabase {
     const smc_event_configs = this.db
       .prepare('SELECT user_id, rules_json, watchlist_json, updated_at FROM smc_event_configs')
       .all() as NonNullable<PersistedDbSnapshot['smc_event_configs']>;
+    const user_paper_accounts = this.db
+      .prepare('SELECT user_id, state_json, updated_at FROM user_paper_accounts')
+      .all() as NonNullable<PersistedDbSnapshot['user_paper_accounts']>;
 
     return {
       version: 1,
@@ -1317,7 +1332,65 @@ export class AppDatabase {
       telegram_topics,
       bybit_trade_credentials,
       smc_event_configs,
+      user_paper_accounts,
     };
+  }
+
+  public getPaperAccount(userId: string): { state: PaperAccountState; updatedAt: number } | null {
+    const row = this.db
+      .prepare('SELECT state_json, updated_at FROM user_paper_accounts WHERE user_id = ?')
+      .get(userId) as { state_json: string; updated_at: number } | undefined;
+    if (!row) return null;
+    try {
+      const parsed = JSON.parse(row.state_json) as PaperAccountState;
+      if (!parsed || typeof parsed !== 'object') return null;
+      const updatedAt = Number(row.updated_at) || Date.now();
+      return {
+        state: {
+          ...parsed,
+          updatedAt,
+        },
+        updatedAt,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  public savePaperAccount(
+    userId: string,
+    state: PaperAccountState,
+    updatedAt?: number
+  ): { state: PaperAccountState; updatedAt: number } {
+    const ts =
+      typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0
+        ? Math.round(updatedAt)
+        : Date.now();
+    const normalized: PaperAccountState = {
+      balanceUsd:
+        typeof state.balanceUsd === 'number' && Number.isFinite(state.balanceUsd)
+          ? state.balanceUsd
+          : 10_000,
+      startingBalanceUsd:
+        typeof state.startingBalanceUsd === 'number' && Number.isFinite(state.startingBalanceUsd)
+          ? state.startingBalanceUsd
+          : 10_000,
+      positions: Array.isArray(state.positions) ? state.positions.slice(0, 100) : [],
+      orders: Array.isArray(state.orders) ? state.orders.slice(0, 100) : [],
+      history: Array.isArray(state.history) ? state.history.slice(0, 200) : [],
+      updatedAt: ts,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO user_paper_accounts (user_id, state_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           state_json = excluded.state_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(userId, JSON.stringify(normalized), ts);
+    this.notifyMutated();
+    return { state: normalized, updatedAt: ts };
   }
 
   public countUsers(): number {
@@ -1578,6 +1651,22 @@ export class AppDatabase {
             String(cfg.rules_json ?? '[]'),
             String(cfg.watchlist_json ?? '[]'),
             String(cfg.updated_at ?? new Date().toISOString())
+          );
+        }
+
+        const insertPaper = this.db.prepare(
+          `INSERT INTO user_paper_accounts (user_id, state_json, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             state_json = CASE WHEN excluded.updated_at >= user_paper_accounts.updated_at THEN excluded.state_json ELSE user_paper_accounts.state_json END,
+             updated_at = MAX(user_paper_accounts.updated_at, excluded.updated_at)`
+        );
+        for (const p of Array.isArray(snapshot.user_paper_accounts) ? snapshot.user_paper_accounts : []) {
+          if (!p?.user_id || !validUserIds.has(p.user_id) || typeof p.state_json !== 'string') continue;
+          insertPaper.run(
+            String(p.user_id),
+            p.state_json,
+            Number.isFinite(Number(p.updated_at)) ? Number(p.updated_at) : Date.now()
           );
         }
       });

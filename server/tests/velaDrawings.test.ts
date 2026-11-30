@@ -1899,6 +1899,178 @@ test('saveFloatingToolbarPosition, loadSavedFloatingToolbarPosition, and resolve
   assert.equal(loadSavedFloatingToolbarPosition(mockStorage), null);
 });
 
+test('drawingHasStyleSupport, resolveTemplateTargetType, sortDrawingTemplates, and extractTemplatePreviewColor power the TradingView ⊞+ template dropdown', async () => {
+  const {
+    drawingHasStyleSupport,
+    resolveTemplateTargetType,
+    sortDrawingTemplates,
+    extractTemplatePreviewColor,
+    registerSentinelDrawingIcons,
+  } = await import('../../src/chart/velaDrawings.ts');
+
+  registerSentinelDrawingIcons();
+
+  assert.equal(drawingHasStyleSupport(null), false);
+  assert.equal(drawingHasStyleSupport({ type: 'trendline', style: { lineColor: '#ff4d6d' } }), true);
+  assert.equal(drawingHasStyleSupport({ type: 'longposition', props: { profitColor: '#10b981' } }), true);
+
+  assert.equal(
+    resolveTemplateTargetType([
+      { type: 'trendline', style: { lineColor: '#ff4d6d' } },
+      { type: 'trendline', style: { lineColor: '#00e0ff' } },
+    ]),
+    'trendline'
+  );
+  // Mixed drawing types cannot share a single tool template list
+  assert.equal(
+    resolveTemplateTargetType([
+      { type: 'trendline', style: { lineColor: '#ff4d6d' } },
+      { type: 'box', style: { lineColor: '#00e0ff' } },
+    ]),
+    null
+  );
+
+  const unsorted = [
+    { name: 'Swing Low', settings: { style: { lineColor: '#ff4d6d' } } },
+    { name: '$$$', settings: { style: { lineColor: '#00ff9d' } } },
+    { name: '2nd Tap $$$', settings: { style: { lineColor: '#00e0ff' } } },
+    { name: 'Csd', settings: { style: { lineColor: '#f5bf35' } } },
+    { name: 'iFVG', settings: { style: { fillColor: '#8b5cf6' } } },
+  ];
+  const sorted = sortDrawingTemplates(unsorted);
+  assert.deepEqual(
+    sorted.map((s) => s.name),
+    ['$$$', '2nd Tap $$$', 'Csd', 'iFVG', 'Swing Low']
+  );
+  assert.equal(extractTemplatePreviewColor(sorted[0].settings), '#00ff9d');
+  assert.equal(extractTemplatePreviewColor(sorted[3].settings), '#8b5cf6');
+});
+
+test('selectNextStreamTransport and parseDirectBybitWsFrame handle 3-tier ws -> sse -> direct-bybit failover', async () => {
+  const { selectNextStreamTransport, parseDirectBybitWsFrame } = await import(
+    '../../src/lib/wsClient.ts'
+  );
+
+  // Handshake failure (failedWithoutOpen === true) fails over immediately to next tier
+  assert.equal(selectNextStreamTransport('ws', true, 1), 'sse');
+  assert.equal(selectNextStreamTransport('sse', true, 1), 'direct-bybit');
+  assert.equal(selectNextStreamTransport('direct-bybit', true, 3), 'ws');
+
+  // If connection previously opened (failedWithoutOpen === false), retries same transport once before failing over
+  assert.equal(selectNextStreamTransport('ws', false, 1), 'ws');
+  assert.equal(selectNextStreamTransport('ws', false, 2), 'sse');
+
+  // Direct Bybit kline frame parses into standard ServerWsMessage[]
+  const klineFrame = JSON.stringify({
+    topic: 'kline.5.BTCUSDT',
+    ts: 1710000005000,
+    data: [
+      {
+        start: 1710000000000,
+        end: 1710000299999,
+        interval: '5',
+        open: '84000.5',
+        high: '84250.0',
+        low: '83910.0',
+        close: '84120.5',
+        volume: '142.35',
+        turnover: '11975000.25',
+        confirm: false,
+      },
+    ],
+  });
+  const parsedKlines = parseDirectBybitWsFrame(klineFrame);
+  assert.equal(parsedKlines.length, 1);
+  const parsedKline = parsedKlines[0];
+  assert.ok(parsedKline && parsedKline.type === 'kline');
+  assert.equal(parsedKline.symbol, 'BTCUSDT');
+  assert.equal(parsedKline.interval, '5');
+  assert.equal(parsedKline.data.close, 84120.5);
+
+  // Direct Bybit ticker frame parses into standard ServerWsMessage[]
+  const tickerFrame = JSON.stringify({
+    topic: 'tickers.BTCUSDT',
+    ts: 1710000006000,
+    data: {
+      symbol: 'BTCUSDT',
+      lastPrice: '84125.0',
+      price24hPcnt: '0.0245',
+      highPrice24h: '85000.0',
+      lowPrice24h: '82000.0',
+      turnover24h: '4500000000',
+      volume24h: '54000',
+      fundingRate: '0.0001',
+      nextFundingTime: '1710028800000',
+      openInterestValue: '2100000000',
+      markPrice: '84124.5',
+      indexPrice: '84120.0',
+    },
+  });
+  const parsedTickers = parseDirectBybitWsFrame(tickerFrame);
+  assert.equal(parsedTickers.length, 1);
+  const parsedTicker = parsedTickers[0];
+  assert.ok(parsedTicker && parsedTicker.type === 'ticker');
+  assert.equal(parsedTicker.symbol, 'BTCUSDT');
+  assert.equal(parsedTicker.data.lastPrice, 84125);
+  assert.equal(parsedTicker.data.markPrice, 84124.5);
+});
+
+test('AppDatabase persists user_paper_accounts and round-trips through Gist snapshot export/import', async () => {
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const fs = await import('node:fs');
+  const { AppDatabase } = await import('../db/database.ts');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-paper-db-'));
+  const dbPath1 = path.join(tmpDir, 'db1.sqlite');
+  const dbPath2 = path.join(tmpDir, 'db2.sqlite');
+
+  const db1 = new AppDatabase(dbPath1);
+  const user = db1.createUser('trader@sentinel.test', 'hash123', 'Trader');
+
+  let acct = createDefaultPaperAccount(10_000);
+  acct = placePaperOrder(acct, {
+    id: 'sync-ord-1',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 0.5,
+    entryPrice: 80000,
+    livePrice: 83000,
+    leverage: 10,
+    takeProfit: 86000,
+    stopLoss: 78500,
+  });
+
+  const saved = db1.savePaperAccount(user.id, acct, 1_710_555_000_000);
+  assert.equal(saved.updatedAt, 1_710_555_000_000);
+  assert.equal(saved.state.orders.length, 1);
+  assert.equal(saved.state.orders[0].id, 'sync-ord-1');
+
+  const loaded = db1.getPaperAccount(user.id);
+  assert.ok(loaded);
+  assert.equal(loaded.state.orders.length, 1);
+  assert.equal(loaded.state.orders[0].price, 80000);
+  assert.equal(loaded.updatedAt, 1_710_555_000_000);
+
+  // Export snapshot & import into fresh database instance (verifying Render/Gist cloud restore)
+  const snapshot = db1.exportSnapshot();
+  assert.equal(snapshot.user_paper_accounts?.length, 1);
+
+  const db2 = new AppDatabase(dbPath2);
+  db2.importSnapshot(snapshot);
+  const restored = db2.getPaperAccount(user.id);
+  assert.ok(restored);
+  assert.equal(restored.state.orders.length, 1);
+  assert.equal(restored.state.orders[0].id, 'sync-ord-1');
+  assert.equal(restored.updatedAt, 1_710_555_000_000);
+
+  db1.close();
+  db2.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+
 
 
 

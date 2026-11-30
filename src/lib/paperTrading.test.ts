@@ -177,3 +177,75 @@ test('closeAllPaperPositionsForSymbol liquidates all open positions for target s
   assert.equal(closed.history.length, 2);
   assert.equal(closed.balanceUsd, DEFAULT_PAPER_BALANCE_USD + 50);
 });
+
+test('resolveMergedPaperAccount and sanitizePaperAccountState synchronize desktop and mobile paper orders without blank-state overwrites', async () => {
+  const {
+    resolveMergedPaperAccount,
+    sanitizePaperAccountState,
+    hasPaperAccountActivity,
+  } = await import('./paperTrading.ts');
+
+  const blankMobile = createDefaultPaperAccount();
+  assert.equal(hasPaperAccountActivity(blankMobile), false);
+
+  let desktopWithOrder = createDefaultPaperAccount();
+  desktopWithOrder = placePaperOrder(desktopWithOrder, {
+    id: 'ord-desktop-1',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 0.25,
+    entryPrice: 82500,
+    livePrice: 84000,
+    leverage: 10,
+    takeProfit: 86000,
+    stopLoss: 81000,
+  });
+  desktopWithOrder = { ...desktopWithOrder, updatedAt: 1_700_000_500_000 };
+  assert.equal(hasPaperAccountActivity(desktopWithOrder), true);
+
+  // 1. Mobile opens fresh (blank) while cloud has desktop order -> adopts desktop order
+  const mergedOnMobile = resolveMergedPaperAccount(blankMobile, desktopWithOrder);
+  assert.equal(mergedOnMobile.shouldPushLocalToCloud, false);
+  assert.equal(mergedOnMobile.state.orders.length, 1);
+  assert.equal(mergedOnMobile.state.orders[0].id, 'ord-desktop-1');
+  assert.equal(mergedOnMobile.state.updatedAt, 1_700_000_500_000);
+
+  // 2. Desktop has active local order not yet pushed while cloud is empty -> preserves desktop order
+  const mergedOnDesktop = resolveMergedPaperAccount(desktopWithOrder, {
+    ...blankMobile,
+    updatedAt: 0,
+  });
+  assert.equal(mergedOnDesktop.shouldPushLocalToCloud, true);
+  assert.equal(mergedOnDesktop.state.orders.length, 1);
+  assert.equal(mergedOnDesktop.state.orders[0].id, 'ord-desktop-1');
+
+  // 3. Both have activity -> strictly picks newer updatedAt timestamp
+  const newerMobileState = {
+    ...placePaperOrder(desktopWithOrder, {
+      id: 'ord-mobile-2',
+      symbol: 'ETHUSDT',
+      side: 'Sell',
+      orderType: 'Market',
+      qty: 1,
+      entryPrice: 3100,
+      livePrice: 3100,
+      leverage: 5,
+      takeProfit: 2950,
+      stopLoss: 3200,
+    }),
+    updatedAt: 1_700_000_900_000,
+  };
+  const resolvedNewer = resolveMergedPaperAccount(desktopWithOrder, newerMobileState);
+  assert.equal(resolvedNewer.shouldPushLocalToCloud, false);
+  assert.equal(resolvedNewer.state.orders.length, 1);
+  assert.equal(resolvedNewer.state.positions.length, 1);
+  assert.equal(resolvedNewer.state.positions[0].symbol, 'ETHUSDT');
+  assert.equal(resolvedNewer.state.updatedAt, 1_700_000_900_000);
+
+  const sanitized = sanitizePaperAccountState(resolvedNewer.state);
+  assert.ok(sanitized);
+  assert.equal(sanitized.orders.length, 1);
+  assert.equal(sanitized.positions.length, 1);
+});
+

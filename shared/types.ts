@@ -301,7 +301,13 @@ export type ServerWsMessage =
       ts: number;
     }
   | { type: 'liquidation'; symbol: string; data: BybitLiquidationEvent }
-  | { type: 'alert_triggered'; log: AlertLogRecord };
+  | { type: 'alert_triggered'; log: AlertLogRecord }
+  | {
+      type: 'paper_account_updated';
+      state: PaperAccountState;
+      updatedAt: number;
+      sourceClientId?: string;
+    };
 
 export type ChartType =
   | 'candles'
@@ -943,6 +949,7 @@ export interface PaperAccountState {
   positions: PaperPosition[];
   orders: PaperOrder[];
   history: PaperClosedTrade[];
+  updatedAt?: number;
 }
 
 export interface GoToDateRequest {

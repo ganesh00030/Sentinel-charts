@@ -98,7 +98,7 @@ async function startServer(): Promise<void> {
 
   app.use('/api/auth', createAuthRouter(db, gistSync));
   app.use('/api/market', createMarketRouter(bybitRest, wsHub));
-  app.use('/api/user', createUserRouter(db, bybitRest, alertWorker, telegramService, gistSync));
+  app.use('/api/user', createUserRouter(db, bybitRest, alertWorker, telegramService, gistSync, wsHub));
   app.use('/api/trade', createTradeRouter(db));
   app.use('/api/ai', createAiRouter());
 

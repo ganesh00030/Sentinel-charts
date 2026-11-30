@@ -29,6 +29,16 @@ export type TickerListener = (symbol: string, delta: Partial<BybitTicker>) => vo
 export type KlineListener = (symbol: string, interval: BybitInterval, kline: BybitKline) => void;
 export type ReconnectListener = () => void;
 
+export interface DownstreamSink {
+  readonly id?: string;
+  isOpen(): boolean;
+  sendSerialized(serialized: string): void;
+  close?: () => void;
+}
+
+const SSE_CLIENT_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
+const SSE_KEEPALIVE_MS = 15_000;
+
 export class BybitWsHub {
   private wss: WebSocketServer | null = null;
   private upstream: WebSocket | null = null;
@@ -43,17 +53,19 @@ export class BybitWsHub {
   private upstreamOpTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly upstreamOpQueue: Array<{ op: 'subscribe' | 'unsubscribe'; args: string[] }> = [];
 
-  // Map<topic, Set<downstreamClient>>
-  private readonly topicSubscribers = new Map<string, Set<WebSocket>>();
-  // Map<downstreamClient, Set<topic>>
-  private readonly clientTopics = new Map<WebSocket, Set<string>>();
+  // Map<topic, Set<DownstreamSink>>
+  private readonly topicSubscribers = new Map<string, Set<DownstreamSink>>();
+  // Map<DownstreamSink, Set<topic>>
+  private readonly clientTopics = new Map<DownstreamSink, Set<string>>();
+  // Active HTTP SSE sinks indexed by clientId for POST /api/market/stream/control
+  private readonly sseClients = new Map<string, DownstreamSink>();
   // Map<serverOwnerId, Set<topic>> for 24/7 server-side alert subscriptions
   private readonly serverPins = new Map<string, Set<string>>();
   // Tracks topics currently subscribed on the active Bybit upstream socket to prevent duplicate subscribe ops
   private readonly upstreamSubscribedTopics = new Set<string>();
-  // Authenticated downstream sockets for real-time alert pushes
-  private readonly clientUsers = new Map<WebSocket, string>();
-  private readonly userClients = new Map<string, Set<WebSocket>>();
+  // Authenticated downstream sockets/streams for real-time alert pushes
+  private readonly clientUsers = new Map<DownstreamSink, string>();
+  private readonly userClients = new Map<string, Set<DownstreamSink>>();
 
   private readonly tickerListeners = new Set<TickerListener>();
   private readonly klineListeners = new Set<KlineListener>();
@@ -125,8 +137,8 @@ export class BybitWsHub {
     const serialized = JSON.stringify(payload);
     let delivered = 0;
     for (const client of sockets) {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(serialized);
+      if (client.isOpen()) {
+        client.sendSerialized(serialized);
         delivered += 1;
       }
     }
@@ -164,9 +176,135 @@ export class BybitWsHub {
     };
   }
 
+  /**
+   * Attaches a Server-Sent Events (SSE) HTTP response as a first-class downstream client.
+   * Ensures real-time streaming works seamlessly through reverse proxies / iframes where
+   * WebSocket upgrades are blocked or redirected.
+   */
+  public attachSseClient(
+    res: http.ServerResponse,
+    options: { clientId: string; initialTopics?: string[]; authToken?: string }
+  ): () => void {
+    const clientId = options.clientId.trim();
+    const prev = this.sseClients.get(clientId);
+    if (prev) {
+      this.cleanupClient(prev);
+      prev.close?.();
+    }
+
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let closed = false;
+    const sink: DownstreamSink = {
+      id: clientId,
+      isOpen: () => !closed && !res.writableEnded && !res.destroyed,
+      sendSerialized: (serialized: string) => {
+        if (closed || res.writableEnded || res.destroyed) return;
+        try {
+          res.write(`data: ${serialized}\n\n`);
+        } catch {
+          cleanup();
+        }
+      },
+      close: () => {
+        if (!closed) {
+          closed = true;
+          try {
+            res.end();
+          } catch {
+            // ignore end errors
+          }
+        }
+      },
+    };
+
+    const keepalive = setInterval(() => {
+      if (!sink.isOpen()) {
+        cleanup();
+        return;
+      }
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        cleanup();
+      }
+    }, SSE_KEEPALIVE_MS);
+    keepalive.unref?.();
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(keepalive);
+      if (this.sseClients.get(clientId) === sink) {
+        this.sseClients.delete(clientId);
+      }
+      this.cleanupClient(sink);
+    };
+
+    this.sseClients.set(clientId, sink);
+    this.clientTopics.set(sink, new Set());
+
+    // Initial comment flushes proxy buffers immediately, followed by status frame
+    try {
+      res.write(': connected\n\n');
+    } catch {
+      cleanup();
+      return cleanup;
+    }
+
+    this.sendToClient(sink, {
+      type: 'status',
+      connected: this.upstreamConnected,
+      subscribedTopics: this.getAllActiveUpstreamTopics().length,
+      ts: Date.now(),
+    });
+
+    if (options.authToken) {
+      this.authenticateClient(sink, options.authToken);
+    }
+    if (Array.isArray(options.initialTopics) && options.initialTopics.length > 0) {
+      this.subscribeClient(sink, options.initialTopics);
+    }
+
+    return cleanup;
+  }
+
+  public handleSseControl(clientId: string, msg: ClientWsMessage): boolean {
+    if (!SSE_CLIENT_ID_RE.test(clientId)) return false;
+    const sink = this.sseClients.get(clientId);
+    if (!sink || !sink.isOpen()) return false;
+    this.processClientMessage(sink, msg);
+    return true;
+  }
+
   private handleClientConnection(client: WebSocket): void {
-    this.clientTopics.set(client, new Set());
-    this.sendToClient(client, {
+    const sink: DownstreamSink = {
+      isOpen: () => client.readyState === WebSocket.OPEN,
+      sendSerialized: (serialized: string) => {
+        if (client.readyState === WebSocket.OPEN) {
+          try {
+            client.send(serialized);
+          } catch {
+            // ignore write errors; close handler cleans up
+          }
+        }
+      },
+      close: () => {
+        try {
+          client.close();
+        } catch {
+          // ignore
+        }
+      },
+    };
+
+    this.clientTopics.set(sink, new Set());
+    this.sendToClient(sink, {
       type: 'status',
       connected: this.upstreamConnected,
       subscribedTopics: this.getAllActiveUpstreamTopics().length,
@@ -176,40 +314,43 @@ export class BybitWsHub {
     client.on('message', (raw) => {
       try {
         const parsed = JSON.parse(raw.toString()) as ClientWsMessage;
-        if (!parsed || typeof parsed !== 'object' || typeof parsed.op !== 'string') {
-          this.sendToClient(client, { type: 'error', message: 'Invalid WebSocket payload' });
-          return;
-        }
-
-        if (parsed.op === 'ping') {
-          this.sendToClient(client, { type: 'pong', ts: Date.now() });
-          return;
-        }
-
-        if (parsed.op === 'auth' && typeof parsed.token === 'string') {
-          this.authenticateClient(client, parsed.token);
-          return;
-        }
-
-        if (parsed.op === 'subscribe' && Array.isArray(parsed.topics)) {
-          this.subscribeClient(client, parsed.topics);
-          return;
-        }
-
-        if (parsed.op === 'unsubscribe' && Array.isArray(parsed.topics)) {
-          this.unsubscribeClient(client, parsed.topics);
-          return;
-        }
+        this.processClientMessage(sink, parsed);
       } catch {
-        this.sendToClient(client, { type: 'error', message: 'Malformed JSON message' });
+        this.sendToClient(sink, { type: 'error', message: 'Malformed JSON message' });
       }
     });
 
-    client.on('close', () => this.cleanupClient(client));
-    client.on('error', () => this.cleanupClient(client));
+    client.on('close', () => this.cleanupClient(sink));
+    client.on('error', () => this.cleanupClient(sink));
   }
 
-  private authenticateClient(client: WebSocket, token: string): void {
+  private processClientMessage(client: DownstreamSink, parsed: ClientWsMessage): void {
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.op !== 'string') {
+      this.sendToClient(client, { type: 'error', message: 'Invalid WebSocket payload' });
+      return;
+    }
+
+    if (parsed.op === 'ping') {
+      this.sendToClient(client, { type: 'pong', ts: Date.now() });
+      return;
+    }
+
+    if (parsed.op === 'auth' && typeof parsed.token === 'string') {
+      this.authenticateClient(client, parsed.token);
+      return;
+    }
+
+    if (parsed.op === 'subscribe' && Array.isArray(parsed.topics)) {
+      this.subscribeClient(client, parsed.topics);
+      return;
+    }
+
+    if (parsed.op === 'unsubscribe' && Array.isArray(parsed.topics)) {
+      this.unsubscribeClient(client, parsed.topics);
+    }
+  }
+
+  private authenticateClient(client: DownstreamSink, token: string): void {
     this.detachClientUser(client);
     const trimmed = token.trim();
     if (!trimmed) return;
@@ -227,7 +368,7 @@ export class BybitWsHub {
     set.add(client);
   }
 
-  private detachClientUser(client: WebSocket): void {
+  private detachClientUser(client: DownstreamSink): void {
     const prevUserId = this.clientUsers.get(client);
     if (!prevUserId) return;
     this.clientUsers.delete(client);
@@ -240,7 +381,7 @@ export class BybitWsHub {
     }
   }
 
-  private subscribeClient(client: WebSocket, topics: unknown[]): void {
+  private subscribeClient(client: DownstreamSink, topics: unknown[]): void {
     const owned = this.clientTopics.get(client);
     if (!owned) return;
 
@@ -274,7 +415,7 @@ export class BybitWsHub {
     }
   }
 
-  private unsubscribeClient(client: WebSocket, topics: unknown[]): void {
+  private unsubscribeClient(client: DownstreamSink, topics: unknown[]): void {
     const owned = this.clientTopics.get(client);
     if (!owned) return;
 
@@ -299,7 +440,7 @@ export class BybitWsHub {
     }
   }
 
-  private cleanupClient(client: WebSocket): void {
+  private cleanupClient(client: DownstreamSink): void {
     this.detachClientUser(client);
     const owned = this.clientTopics.get(client);
     if (!owned) return;
@@ -598,11 +739,11 @@ export class BybitWsHub {
     }
   }
 
-  private fanOut(clients: Set<WebSocket>, payload: ServerWsMessage): void {
+  private fanOut(clients: Set<DownstreamSink>, payload: ServerWsMessage): void {
     const serialized = JSON.stringify(payload);
     for (const client of clients) {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(serialized);
+      if (client.isOpen()) {
+        client.sendSerialized(serialized);
       }
     }
   }
@@ -616,15 +757,15 @@ export class BybitWsHub {
     };
     const serialized = JSON.stringify(payload);
     for (const client of this.clientTopics.keys()) {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(serialized);
+      if (client.isOpen()) {
+        client.sendSerialized(serialized);
       }
     }
   }
 
-  private sendToClient(client: WebSocket, payload: ServerWsMessage): void {
-    if (client.readyState === WebSocket.OPEN) {
-      client.send(JSON.stringify(payload));
+  private sendToClient(client: DownstreamSink, payload: ServerWsMessage): void {
+    if (client.isOpen()) {
+      client.sendSerialized(JSON.stringify(payload));
     }
   }
 
@@ -634,6 +775,10 @@ export class BybitWsHub {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.upstreamOpTimer) clearTimeout(this.upstreamOpTimer);
     this.upstreamOpQueue.length = 0;
+    for (const sink of this.sseClients.values()) {
+      sink.close?.();
+    }
+    this.sseClients.clear();
     this.upstream?.close();
     this.wss?.close();
   }

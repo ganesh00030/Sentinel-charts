@@ -323,3 +323,213 @@ textarea.sentinel-vela-text-editor {
   background-color: #38bdf8 !important;
 }
 
+/* TradingView-style Drawing Templates (⊞+) button & dropdown menu anchored to .vela-dpop */
+.vela-dpop-btn.sentinel-dpop-templates-trigger[data-active='1'] {
+  background-color: rgba(0, 224, 255, 0.16) !important;
+  color: #00e0ff !important;
+}
+
+.sentinel-dpop-templates-menu {
+  position: absolute;
+  z-index: 49 !important;
+  min-width: 224px;
+  max-width: 276px;
+  padding: 5px 0;
+  border-radius: 8px;
+  background-color: #0c1326 !important;
+  border: 1px solid rgba(122, 163, 226, 0.38) !important;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.76), 0 0 0 1px rgba(0, 224, 255, 0.08) !important;
+  color: #e6eefc !important;
+  font-family: 'Chakra Petch', 'Space Grotesk', 'Plus Jakarta Sans', system-ui, sans-serif;
+  user-select: none;
+  pointer-events: auto;
+}
+
+.sentinel-dpop-tpl-action {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 14px;
+  border: 0;
+  background: transparent;
+  color: #e6eefc;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.sentinel-dpop-tpl-action:hover {
+  background-color: #162442;
+  color: #00e0ff;
+}
+
+.sentinel-dpop-tpl-divider {
+  height: 1px;
+  margin: 4px 0;
+  background-color: rgba(110, 150, 215, 0.22);
+}
+
+.sentinel-dpop-tpl-list {
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.sentinel-dpop-tpl-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  padding-right: 6px;
+  transition: background-color 120ms ease;
+}
+
+.sentinel-dpop-tpl-item:hover {
+  background-color: #162442;
+}
+
+.sentinel-dpop-tpl-item-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 8px 5px 14px;
+  border: 0;
+  background: transparent;
+  color: #e6eefc;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sentinel-dpop-tpl-item:hover .sentinel-dpop-tpl-item-btn {
+  color: #00e0ff;
+}
+
+.sentinel-dpop-tpl-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+
+.sentinel-dpop-tpl-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sentinel-dpop-tpl-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #64779a;
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0.7;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.sentinel-dpop-tpl-item:hover .sentinel-dpop-tpl-del {
+  opacity: 1;
+}
+
+.sentinel-dpop-tpl-del:hover {
+  background-color: rgba(255, 77, 109, 0.16);
+  color: #ff4d6d;
+}
+
+.sentinel-dpop-tpl-save-form {
+  padding: 6px 10px 8px;
+  border-bottom: 1px solid rgba(110, 150, 215, 0.18);
+}
+
+.sentinel-dpop-tpl-save-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #93a7c8;
+  margin-bottom: 5px;
+}
+
+.sentinel-dpop-tpl-save-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.sentinel-dpop-tpl-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(110, 150, 215, 0.36);
+  background-color: #050912;
+  color: #e6eefc;
+  font-size: 12px;
+  outline: none;
+}
+
+.sentinel-dpop-tpl-input:focus {
+  border-color: #00e0ff;
+}
+
+.sentinel-dpop-tpl-save-btn {
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background-color: #00c8ff;
+  color: #04060d;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sentinel-dpop-tpl-save-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.sentinel-dpop-tpl-cancel-btn {
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid rgba(110, 150, 215, 0.28);
+  border-radius: 5px;
+  background-color: transparent;
+  color: #93a7c8;
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.sentinel-dpop-tpl-cancel-btn:hover {
+  color: #e6eefc;
+  background-color: #162442;
+}
+
+@media (max-width: 1023px) {
+  .sentinel-dpop-tpl-action,
+  .sentinel-dpop-tpl-item,
+  .sentinel-dpop-tpl-item-btn {
+    min-height: 36px;
+  }
+}
+
+

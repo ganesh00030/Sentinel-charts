@@ -15,27 +15,84 @@ export function createDefaultPaperAccount(startingBalanceUsd = DEFAULT_PAPER_BAL
     positions: [],
     orders: [],
     history: [],
+    updatedAt: 0,
   };
+}
+
+export function sanitizePaperAccountState(raw: unknown): PaperAccountState {
+  if (!raw || typeof raw !== 'object') return createDefaultPaperAccount();
+  const parsed = raw as Partial<PaperAccountState>;
+  return {
+    balanceUsd:
+      typeof parsed.balanceUsd === 'number' && Number.isFinite(parsed.balanceUsd)
+        ? parsed.balanceUsd
+        : DEFAULT_PAPER_BALANCE_USD,
+    startingBalanceUsd:
+      typeof parsed.startingBalanceUsd === 'number' &&
+      Number.isFinite(parsed.startingBalanceUsd) &&
+      parsed.startingBalanceUsd > 0
+        ? parsed.startingBalanceUsd
+        : DEFAULT_PAPER_BALANCE_USD,
+    positions: Array.isArray(parsed.positions) ? parsed.positions : [],
+    orders: Array.isArray(parsed.orders) ? parsed.orders : [],
+    history: Array.isArray(parsed.history) ? parsed.history : [],
+    updatedAt:
+      typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) && parsed.updatedAt >= 0
+        ? parsed.updatedAt
+        : 0,
+  };
+}
+
+export function hasPaperAccountActivity(state: PaperAccountState): boolean {
+  return (
+    state.positions.length > 0 ||
+    state.orders.length > 0 ||
+    state.history.length > 0 ||
+    Math.abs(state.balanceUsd - state.startingBalanceUsd) > 1e-6
+  );
+}
+
+/**
+ * Merges local and cloud paper accounts without letting a fresh blank device wipe out
+ * active desktop/mobile orders, positions, or trade history.
+ */
+export function resolveMergedPaperAccount(
+  local: PaperAccountState,
+  remote: PaperAccountState | null | undefined
+): { state: PaperAccountState; shouldPushLocalToCloud: boolean } {
+  if (!remote) {
+    return {
+      state: local,
+      shouldPushLocalToCloud: hasPaperAccountActivity(local),
+    };
+  }
+
+  const cleanRemote = sanitizePaperAccountState(remote);
+  const localActive = hasPaperAccountActivity(local);
+  const remoteActive = hasPaperAccountActivity(cleanRemote);
+  const localTs = local.updatedAt ?? 0;
+  const remoteTs = cleanRemote.updatedAt ?? 0;
+
+  if (remoteActive && !localActive && localTs === 0) {
+    return { state: cleanRemote, shouldPushLocalToCloud: false };
+  }
+  if (localActive && !remoteActive && remoteTs === 0) {
+    return {
+      state: { ...local, updatedAt: localTs || Date.now() },
+      shouldPushLocalToCloud: true,
+    };
+  }
+  if (remoteTs >= localTs) {
+    return { state: cleanRemote, shouldPushLocalToCloud: false };
+  }
+  return { state: local, shouldPushLocalToCloud: true };
 }
 
 export function loadPaperAccount(): PaperAccountState {
   try {
     const raw = window.localStorage.getItem(PAPER_ACCOUNT_STORAGE_KEY);
     if (!raw) return createDefaultPaperAccount();
-    const parsed = JSON.parse(raw) as Partial<PaperAccountState>;
-    return {
-      balanceUsd:
-        typeof parsed.balanceUsd === 'number' && Number.isFinite(parsed.balanceUsd)
-          ? parsed.balanceUsd
-          : DEFAULT_PAPER_BALANCE_USD,
-      startingBalanceUsd:
-        typeof parsed.startingBalanceUsd === 'number' && Number.isFinite(parsed.startingBalanceUsd)
-          ? parsed.startingBalanceUsd
-          : DEFAULT_PAPER_BALANCE_USD,
-      positions: Array.isArray(parsed.positions) ? parsed.positions : [],
-      orders: Array.isArray(parsed.orders) ? parsed.orders : [],
-      history: Array.isArray(parsed.history) ? parsed.history : [],
-    };
+    return sanitizePaperAccountState(JSON.parse(raw));
   } catch {
     return createDefaultPaperAccount();
   }

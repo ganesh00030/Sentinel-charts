@@ -29,7 +29,6 @@ import {
   VELA_SHORT_POSITION_TYPE,
   VELA_TOOL_SHORTCUTS,
   applyAdaptivePriceAxisWidth,
-  buildDrawingPatchFromTemplate,
   buildSentinelVelaToolbarOption,
   computeAdaptivePriceAxisWidth,
   computeAutoLockBulkPatches,
@@ -37,16 +36,15 @@ import {
   computePriceScaleHoverLabel,
   computeVelaPlusButtonState,
   enforceAutoLockOnDoc,
-  extractDrawingTemplateSettings,
   extractVelaPositionSetup,
   findPositionDrawingAtPoint,
   getContrastTextColor,
   getVelaNativeRenderer,
-  getVelaToolLabel,
   installVelaAutoLockSupport,
   installVelaCrosshairSmoothing,
   installVelaDoubleTapGuard,
   installVelaPositionPainter,
+  installVelaTemplateMenuSupport,
   installVelaTextDrawingFix,
   isVelaPositionType,
   loadVelaAutoLock,
@@ -58,7 +56,6 @@ import {
   loadVelaToolTemplates,
   normalizeVelaToolTemplatesMap,
   registerSentinelDrawingIcons,
-  removeDrawingTemplate,
   resolveActiveHandleReadout,
   resolveActivePositionCrosshair,
   resolveLiveSelectedPositionAxisLevels,
@@ -70,11 +67,9 @@ import {
   saveVelaStayMode,
   saveVelaToolDefaults,
   saveVelaToolTemplates,
-  upsertDrawingTemplate,
   type VelaAutoLockControllerHandle,
   type VelaDrawingControllerHandle,
   type VelaDrawingUiState,
-  type VelaToolTemplateEntry,
   type VelaToolTemplatesMap,
   type VelaToolbarMode,
 } from './velaDrawings';
@@ -83,7 +78,6 @@ import {
   ArrowUpToLine,
   Bell,
   BellPlus,
-  Bookmark,
   Briefcase,
   Calendar,
   Check,
@@ -448,15 +442,6 @@ export function TradingChartPane({
     x: number;
     y: number;
   } | null>(null);
-  const [templatePopover, setTemplatePopover] = useState<{
-    drawingId: string;
-    drawingType: DrawingTypeKey;
-    x: number;
-    y: number;
-  } | null>(null);
-  const [templateNameInput, setTemplateNameInput] = useState('');
-  const [templateNotice, setTemplateNotice] = useState<string | null>(null);
-  const [templatesVersion, setTemplatesVersion] = useState(0);
   const [draggingPaperTarget, setDraggingPaperTarget] = useState<{
     kind: 'order' | 'position';
     id: string;
@@ -1874,6 +1859,9 @@ export function TradingChartPane({
     });
     autoLockSupportRef.current = autoLockSupport;
 
+    // Install TradingView-style Drawing Templates (⊞+) button & dropdown directly in .vela-dpop after the drag grip
+    const templateMenuSupport = installVelaTemplateMenuSupport(chart, { paneId });
+
     // Guard against Vela's built-in double-tap pane-maximize flicker and touch synthetic dblclick double-fire
     const uninstallDoubleTapGuard = installVelaDoubleTapGuard(chart);
 
@@ -2029,37 +2017,6 @@ export function TradingChartPane({
         }
       }
 
-      // Drawing Templates action available on every drawing's floating toolbar
-      actions.push({
-        id: 'sentinel-templates',
-        icon: 'sentinel.template',
-        label: 'Drawing Templates (Save / Apply)',
-        toolbar: true,
-        settings: false,
-        run: () => {
-          const rect = container.getBoundingClientRect();
-          const popW = 280;
-          const popH = 310;
-          const px = Math.max(
-            12 + toolbarGutterRef.current,
-            Math.min((rect.width || 480) - popW - 12, (rect.width || 480) / 2 - popW / 2)
-          );
-          const py = Math.max(
-            48,
-            Math.min((rect.height || 360) - popH - 12, 68)
-          );
-          setTemplateNameInput('');
-          setTemplateNotice(null);
-          setTemplatesVersion((v) => v + 1);
-          setTemplatePopover({
-            drawingId: drawing.id,
-            drawingType: drawing.type,
-            x: px,
-            y: py,
-          });
-        },
-      });
-
       return actions;
     });
 
@@ -2169,7 +2126,6 @@ export function TradingChartPane({
       chart.on('drawing:templates', () => {
         const nextTemplates = normalizeVelaToolTemplatesMap(chart.drawings.toolTemplates());
         saveVelaToolTemplates(nextTemplates);
-        setTemplatesVersion((v) => v + 1);
         window.dispatchEvent(
           new CustomEvent('sentinel:vela-templates-updated', {
             detail: { paneId, templates: nextTemplates },
@@ -2185,7 +2141,6 @@ export function TradingChartPane({
       if (!incoming) return;
       try {
         chart.drawings.setToolTemplates(incoming);
-        setTemplatesVersion((v) => v + 1);
       } catch {
         // Safe guard
       }
@@ -2621,6 +2576,7 @@ export function TradingChartPane({
       window.removeEventListener('sentinel:vela-autolock-updated', onExternalAutoLockSync);
       for (const unsub of drawingUnsubs) unsub();
       uninstallDoubleTapGuard();
+      templateMenuSupport.uninstall();
       autoLockSupport.uninstall();
       if (autoLockSupportRef.current === autoLockSupport) {
         autoLockSupportRef.current = null;
@@ -7051,188 +7007,6 @@ export function TradingChartPane({
           </button>
         </div>
       )}
-
-      {/* Drawing Templates Popover (Save / Apply / Delete / Save as Tool Default) */}
-      {templatePopover && (() => {
-        const chart = chartRef.current;
-        const toolType = templatePopover.drawingType;
-        const toolLabel = getVelaToolLabel(toolType);
-        const liveMap: VelaToolTemplatesMap = (() => {
-          void templatesVersion;
-          try {
-            const fromChart = chart ? normalizeVelaToolTemplatesMap(chart.drawings.toolTemplates()) : {};
-            if (Object.keys(fromChart).length > 0) return fromChart;
-          } catch {
-            // fallback to storage
-          }
-          return loadVelaToolTemplates() ?? {};
-        })();
-        const savedEntries: VelaToolTemplateEntry[] = liveMap[toolType] ?? [];
-
-        const commitTemplatesMap = (nextMap: VelaToolTemplatesMap) => {
-          saveVelaToolTemplates(nextMap);
-          try {
-            chart?.drawings.setToolTemplates(nextMap);
-          } catch {
-            // Safe guard
-          }
-          setTemplatesVersion((v) => v + 1);
-          window.dispatchEvent(
-            new CustomEvent('sentinel:vela-templates-updated', {
-              detail: { paneId, templates: nextMap },
-            })
-          );
-        };
-
-        const handleSaveTemplate = () => {
-          const name = templateNameInput.trim();
-          if (!name || !chart) return;
-          const drawing = chart.drawings.all().find((d) => d.id === templatePopover.drawingId);
-          if (!drawing) return;
-          const settings = extractDrawingTemplateSettings(drawing);
-          const nextMap = upsertDrawingTemplate(liveMap, toolType, name, settings);
-          commitTemplatesMap(nextMap);
-          setTemplateNameInput('');
-          setTemplateNotice(`Saved "${name}"`);
-        };
-
-        const handleApplyTemplate = (entry: VelaToolTemplateEntry) => {
-          if (!chart) return;
-          const drawing = chart.drawings.all().find((d) => d.id === templatePopover.drawingId);
-          if (!drawing) return;
-          const patch = buildDrawingPatchFromTemplate(drawing, entry.settings);
-          try {
-            chart.drawings.update(drawing.id, patch as Parameters<typeof chart.drawings.update>[1]);
-            setTemplateNotice(`Applied "${entry.name}"`);
-          } catch {
-            setTemplateNotice('Could not apply template');
-          }
-        };
-
-        const handleDeleteTemplate = (name: string) => {
-          const nextMap = removeDrawingTemplate(liveMap, toolType, name);
-          commitTemplatesMap(nextMap);
-          setTemplateNotice(`Deleted "${name}"`);
-        };
-
-        const handleSaveAsDefault = () => {
-          if (!chart) return;
-          const drawing = chart.drawings.all().find((d) => d.id === templatePopover.drawingId);
-          if (!drawing) return;
-          const settings = extractDrawingTemplateSettings(drawing);
-          try {
-            const currentDefaults = (chart.drawings.toolDefaults() ?? {}) as Record<string, unknown>;
-            const nextDefaults = { ...currentDefaults, [toolType]: settings };
-            chart.drawings.setToolDefaults(nextDefaults);
-            saveVelaToolDefaults(nextDefaults);
-            setTemplateNotice(`Saved as default for ${toolLabel}`);
-          } catch {
-            setTemplateNotice('Could not save default');
-          }
-        };
-
-        return (
-          <div
-            role="dialog"
-            aria-label={`${toolLabel} templates`}
-            onClick={(e) => e.stopPropagation()}
-            onPointerDown={(e) => e.stopPropagation()}
-            style={{ left: templatePopover.x, top: templatePopover.y }}
-            className="absolute z-40 w-[280px] rounded-xl bg-[#0c1326] border border-[rgba(122,163,226,0.4)] shadow-2xl p-3 space-y-2.5 text-[#e6eefc]"
-          >
-            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[rgba(110,150,215,0.22)]">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <Bookmark className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
-                <span className="font-sentinel text-[11px] font-bold uppercase tracking-wider truncate">
-                  {toolLabel} Templates
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setTemplatePopover(null)}
-                aria-label="Close templates popover"
-                className="p-0.5 rounded text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442] cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-
-            {/* Save Current Drawing as Named Template */}
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                autoFocus
-                value={templateNameInput}
-                onChange={(e) => setTemplateNameInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleSaveTemplate();
-                  if (e.key === 'Escape') setTemplatePopover(null);
-                }}
-                placeholder="New template name..."
-                maxLength={60}
-                className="flex-1 min-w-0 h-8 px-2 rounded-md bg-[#050912] border border-[rgba(110,150,215,0.34)] text-xs text-[#e6eefc] placeholder:text-[#64779a] focus:outline-none focus:border-[#00e0ff]"
-              />
-              <button
-                type="button"
-                disabled={!templateNameInput.trim()}
-                onClick={handleSaveTemplate}
-                className="h-8 px-2.5 rounded-md bg-[#00c8ff] text-[#04060d] hover:bg-[#38bdf8] disabled:opacity-40 font-semibold text-xs shrink-0 cursor-pointer"
-              >
-                Save
-              </button>
-            </div>
-
-            {/* Saved Templates List */}
-            <div className="space-y-1 max-h-40 overflow-y-auto">
-              {savedEntries.length === 0 ? (
-                <div className="rounded-md bg-[#050912] border border-dashed border-[rgba(110,150,215,0.22)] px-2.5 py-3 text-center text-[11px] text-[#64779a]">
-                  No saved templates for {toolLabel} yet. Name and save your current style above.
-                </div>
-              ) : (
-                savedEntries.map((entry) => (
-                  <div
-                    key={entry.name}
-                    className="flex items-center justify-between gap-1.5 rounded-md bg-[#070c18] border border-[rgba(110,150,215,0.2)] hover:border-[#00e0ff]/55 px-2 py-1.5"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleApplyTemplate(entry)}
-                      className="flex-1 min-w-0 text-left text-xs font-medium text-[#e6eefc] hover:text-[#00e0ff] truncate cursor-pointer"
-                      title={`Apply template "${entry.name}"`}
-                    >
-                      {entry.name}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteTemplate(entry.name)}
-                      aria-label={`Delete template ${entry.name}`}
-                      className="p-1 rounded text-[#64779a] hover:text-[#ff4d6d] hover:bg-[#ff4d6d]/10 shrink-0 cursor-pointer"
-                    >
-                      <Trash2 className="w-3 h-3" aria-hidden="true" />
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-
-            {/* Save as Default Action */}
-            <button
-              type="button"
-              onClick={handleSaveAsDefault}
-              className="w-full h-8 px-2.5 rounded-md bg-[#070c18] border border-[rgba(110,150,215,0.28)] hover:border-[#00e0ff]/60 text-[11px] font-medium text-[#cbd5e1] hover:text-[#00e0ff] inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Check className="w-3 h-3" aria-hidden="true" />
-              <span>Save Current Look as Default</span>
-            </button>
-
-            {templateNotice && (
-              <div className="text-[10.5px] font-mono-tabular text-[#00ff9d] text-center">
-                {templateNotice}
-              </div>
-            )}
-          </div>
-        );
-      })()}
 
       {loading && klines.length === 0 && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#07090e]/75 text-xs text-[#8b96a8]">

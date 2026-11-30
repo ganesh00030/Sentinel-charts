@@ -1,13 +1,24 @@
-import type { ClientWsMessage, ServerWsMessage } from '../../shared/types';
-import { resolveWsUrl } from './nativeBridge';
+import type {
+  BybitInterval,
+  BybitKline,
+  BybitLiquidationEvent,
+  BybitTicker,
+  ClientWsMessage,
+  OrderbookLevel,
+  ServerWsMessage,
+} from '../../shared/types';
+import { resolveApiUrl, resolveWsUrl } from './nativeBridge';
 
 export type WsStreamState = 'connected' | 'stalled' | 'reconnecting' | 'disconnected';
+export type WsStreamTransport = 'ws' | 'sse' | 'direct-bybit';
 
 export interface WsStreamHealth {
   state: WsStreamState;
-  /** True when both client WS and Bybit upstream WS are connected */
+  /** Active streaming transport ('ws' backend socket, 'sse' HTTP stream, or 'direct-bybit' public WS) */
+  transport?: WsStreamTransport;
+  /** True when both client transport and Bybit upstream stream are connected */
   connected: boolean;
-  /** True when technically connected (socket open) but not receiving market data updates */
+  /** True when technically connected (stream open) but not receiving market data updates */
   stalled: boolean;
   /** Current exponential backoff retry attempt (0 when connected) */
   reconnectAttempt: number;
@@ -27,14 +38,224 @@ type MessageListener = (msg: ServerWsMessage) => void;
 type ConnectionListener = (connected: boolean) => void;
 type HealthListener = (health: WsStreamHealth) => void;
 
+export const BYBIT_PUBLIC_LINEAR_WS_URL = 'wss://stream.bybit.com/v5/public/linear';
 export const WS_BASE_RETRY_MS = 1_000;
 export const WS_MAX_RETRY_MS = 30_000;
 export const WS_JITTER_MAX_MS = 400;
+export const WS_FAILOVER_FAST_DELAY_MS = 250;
+export const WS_HANDSHAKE_TIMEOUT_MS = 6_000;
 export const WS_HEARTBEAT_PING_MS = 15_000;
 export const WS_PONG_TIMEOUT_MS = 10_000;
 export const WS_STALLED_STREAM_MS = 12_000;
 export const WS_STALLED_FORCE_RECONNECT_MS = 28_000;
 export const WS_WATCHDOG_INTERVAL_MS = 1_500;
+const BYBIT_PUBLIC_SUB_CHUNK_SIZE = 10;
+
+const VALID_BYBIT_INTERVALS = new Set<string>([
+  '1',
+  '3',
+  '5',
+  '15',
+  '30',
+  '60',
+  '120',
+  '240',
+  '360',
+  '720',
+  'D',
+  'W',
+  'M',
+]);
+
+/**
+ * Selects the next stream transport on disconnect or handshake failure:
+ * - Handshake failure (`failedWithoutOpen=true`, e.g. proxy blocking/redirecting `/ws`):
+ *   immediately rotates `ws -> sse -> direct-bybit -> sse` so streams go LIVE in <1s
+ *   instead of looping forever on a blocked WebSocket endpoint.
+ * - Mid-stream drop after a working session (`failedWithoutOpen=false`):
+ *   retries the working transport once, then rotates on repeated failures.
+ */
+export function selectNextStreamTransport(
+  current: WsStreamTransport,
+  failedWithoutOpen: boolean,
+  consecutiveFailures: number
+): WsStreamTransport {
+  if (!failedWithoutOpen && consecutiveFailures <= 1) {
+    return current;
+  }
+  if (current === 'ws') return 'sse';
+  if (current === 'sse') return 'direct-bybit';
+  // After direct-bybit fails, alternate back through sse (and occasionally ws)
+  return consecutiveFailures % 3 === 0 ? 'ws' : 'sse';
+}
+
+function toFiniteNumber(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === '') return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function parseDirectOrderbookLevels(raw: unknown): OrderbookLevel[] {
+  if (!Array.isArray(raw)) return [];
+  const levels: OrderbookLevel[] = [];
+  for (const row of raw) {
+    if (!Array.isArray(row) || row.length < 2) continue;
+    const price = Number(row[0]);
+    const size = Number(row[1]);
+    if (Number.isFinite(price) && price > 0 && Number.isFinite(size) && size >= 0) {
+      levels.push({ price, size });
+    }
+  }
+  return levels;
+}
+
+/**
+ * Converts a raw Bybit V5 Public Linear WebSocket JSON frame into Sentinel's normalized
+ * `ServerWsMessage[]` format for direct-browser failover when backend WS/SSE is unavailable.
+ */
+export function parseDirectBybitWsFrame(rawText: string, nowMs = Date.now()): ServerWsMessage[] {
+  let msg: Record<string, unknown>;
+  try {
+    msg = JSON.parse(rawText) as Record<string, unknown>;
+  } catch {
+    return [];
+  }
+
+  if (msg.op === 'pong' || msg.op === 'ping' || msg.ret_msg === 'pong') {
+    return [{ type: 'pong', ts: nowMs }];
+  }
+
+  const topic = typeof msg.topic === 'string' ? msg.topic : '';
+  if (!topic) return [];
+  const ts = typeof msg.ts === 'number' && Number.isFinite(msg.ts) ? msg.ts : nowMs;
+
+  if (topic.startsWith('tickers.')) {
+    const symbol = topic.slice('tickers.'.length);
+    const d = msg.data as Record<string, unknown> | undefined;
+    if (!symbol || !d || typeof d !== 'object') return [];
+    const delta: Partial<BybitTicker> = { symbol, updatedAt: ts };
+    const lastPrice = toFiniteNumber(d.lastPrice);
+    if (lastPrice !== undefined) delta.lastPrice = lastPrice;
+    const markPrice = toFiniteNumber(d.markPrice);
+    if (markPrice !== undefined) delta.markPrice = markPrice;
+    const indexPrice = toFiniteNumber(d.indexPrice);
+    if (indexPrice !== undefined) delta.indexPrice = indexPrice;
+    const prevPrice24h = toFiniteNumber(d.prevPrice24h);
+    if (prevPrice24h !== undefined) delta.prevPrice24h = prevPrice24h;
+    const price24hPcnt = toFiniteNumber(d.price24hPcnt);
+    if (price24hPcnt !== undefined) delta.price24hPcnt = price24hPcnt;
+    const highPrice24h = toFiniteNumber(d.highPrice24h);
+    if (highPrice24h !== undefined) delta.highPrice24h = highPrice24h;
+    const lowPrice24h = toFiniteNumber(d.lowPrice24h);
+    if (lowPrice24h !== undefined) delta.lowPrice24h = lowPrice24h;
+    const volume24h = toFiniteNumber(d.volume24h);
+    if (volume24h !== undefined) delta.volume24h = volume24h;
+    const turnover24h = toFiniteNumber(d.turnover24h);
+    if (turnover24h !== undefined) delta.turnover24h = turnover24h;
+    const openInterest = toFiniteNumber(d.openInterest);
+    if (openInterest !== undefined) delta.openInterest = openInterest;
+    const openInterestValue = toFiniteNumber(d.openInterestValue);
+    if (openInterestValue !== undefined) delta.openInterestValue = openInterestValue;
+    const fundingRate = toFiniteNumber(d.fundingRate);
+    if (fundingRate !== undefined) delta.fundingRate = fundingRate;
+    const nextFundingTime = toFiniteNumber(d.nextFundingTime);
+    if (nextFundingTime !== undefined) delta.nextFundingTime = nextFundingTime;
+    const bid1Price = toFiniteNumber(d.bid1Price);
+    if (bid1Price !== undefined) delta.bid1Price = bid1Price;
+    const ask1Price = toFiniteNumber(d.ask1Price);
+    if (ask1Price !== undefined) delta.ask1Price = ask1Price;
+    return [{ type: 'ticker', symbol, data: delta }];
+  }
+
+  if (topic.startsWith('kline.')) {
+    const parts = topic.split('.');
+    if (parts.length !== 3) return [];
+    const [, interval, symbol] = parts;
+    if (!symbol || !VALID_BYBIT_INTERVALS.has(interval)) return [];
+    const list = Array.isArray(msg.data) ? msg.data : [];
+    const out: ServerWsMessage[] = [];
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const k = item as Record<string, unknown>;
+      const startMs = Number(k.start);
+      const open = Number(k.open);
+      const high = Number(k.high);
+      const low = Number(k.low);
+      const close = Number(k.close);
+      const volume = Number(k.volume ?? 0);
+      const turnover = Number(k.turnover ?? 0);
+      if (
+        !Number.isFinite(startMs) ||
+        !Number.isFinite(open) ||
+        !Number.isFinite(high) ||
+        !Number.isFinite(low) ||
+        !Number.isFinite(close)
+      ) {
+        continue;
+      }
+      const kline: BybitKline = {
+        time: Math.floor(startMs / 1000),
+        open,
+        high,
+        low,
+        close,
+        volume: Number.isFinite(volume) ? volume : 0,
+        turnover: Number.isFinite(turnover) ? turnover : 0,
+        confirm: Boolean(k.confirm),
+      };
+      out.push({
+        type: 'kline',
+        symbol,
+        interval: interval as BybitInterval,
+        data: kline,
+      });
+    }
+    return out;
+  }
+
+  if (topic.startsWith('orderbook.50.')) {
+    const symbol = topic.slice('orderbook.50.'.length);
+    const data = msg.data as { b?: unknown; a?: unknown; u?: number } | undefined;
+    if (!symbol || !data || typeof data !== 'object') return [];
+    return [
+      {
+        type: 'orderbook',
+        symbol,
+        mode: msg.type === 'snapshot' ? 'snapshot' : 'delta',
+        bids: parseDirectOrderbookLevels(data.b),
+        asks: parseDirectOrderbookLevels(data.a),
+        updateId: Number(data.u ?? 0),
+        ts,
+      },
+    ];
+  }
+
+  if (topic.startsWith('allLiquidation.')) {
+    const symbol = topic.slice('allLiquidation.'.length);
+    const list = Array.isArray(msg.data) ? msg.data : msg.data ? [msg.data] : [];
+    const out: ServerWsMessage[] = [];
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const row = item as Record<string, unknown>;
+      const side = row.S === 'Buy' || row.side === 'Buy' ? 'Buy' : 'Sell';
+      const size = Number(row.v ?? row.size);
+      const price = Number(row.p ?? row.price);
+      const updatedTime = Number(row.T ?? row.updatedTime ?? ts);
+      if (!Number.isFinite(size) || !Number.isFinite(price)) continue;
+      const ev: BybitLiquidationEvent = {
+        symbol: typeof row.s === 'string' && row.s ? row.s : symbol,
+        side,
+        size,
+        price,
+        updatedTime: Number.isFinite(updatedTime) ? updatedTime : ts,
+      };
+      out.push({ type: 'liquidation', symbol, data: ev });
+    }
+    return out;
+  }
+
+  return [];
+}
 
 /**
  * Computes exponential backoff delay in milliseconds:
@@ -54,7 +275,7 @@ export function computeExponentialBackoffMs(
 }
 
 /**
- * Evaluates whether an open WebSocket stream is healthy, stalled (connected but not
+ * Evaluates whether an open WebSocket/SSE stream is healthy, stalled (connected but not
  * receiving market data updates), or timed out waiting for a heartbeat pong.
  */
 export function evaluateStreamStallState(input: {
@@ -110,9 +331,29 @@ export function evaluateStreamStallState(input: {
   };
 }
 
+function createStreamClientId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `sse_${crypto.randomUUID().replace(/-/g, '').slice(0, 24)}`;
+    }
+  } catch {
+    // fallback
+  }
+  return `sse_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
 export class PerpWsClient {
   private ws: WebSocket | null = null;
+  private sseAbort: AbortController | null = null;
+  private sseClientId: string | null = null;
+  private sseOpen = false;
+  private sseConnecting = false;
+  private transport: WsStreamTransport = 'ws';
+  private transportOpened = false;
+  private consecutiveFailures = 0;
+
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private attempt = 0;
@@ -142,7 +383,7 @@ export class PerpWsClient {
 
   private readonly handleOnline = () => {
     if (this.disposed) return;
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.isTransportOpen()) {
       this.reconnectNow();
     } else {
       this.sendHeartbeatPing();
@@ -153,7 +394,7 @@ export class PerpWsClient {
   private readonly handleVisibilityChange = () => {
     if (this.disposed || typeof document === 'undefined') return;
     if (document.visibilityState === 'visible') {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      if (!this.isTransportOpen()) {
         this.reconnectNow();
       } else {
         this.sendHeartbeatPing();
@@ -165,13 +406,20 @@ export class PerpWsClient {
     }
   };
 
+  private isTransportOpen(): boolean {
+    if (this.transport === 'sse') return this.sseOpen;
+    return this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  private isTransportConnecting(): boolean {
+    if (this.transport === 'sse') return this.sseConnecting;
+    return this.ws?.readyState === WebSocket.CONNECTING;
+  }
+
   public connect(): void {
     if (this.disposed) return;
     this.bindLifecycleListeners();
-    if (
-      this.ws &&
-      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
-    ) {
+    if (this.isTransportOpen() || this.isTransportConnecting()) {
       return;
     }
 
@@ -179,33 +427,50 @@ export class PerpWsClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.clearHandshakeTimer();
+    this.transportOpened = false;
 
+    if (this.transport === 'sse') {
+      void this.connectSseTransport();
+      return;
+    }
+
+    if (this.transport === 'direct-bybit') {
+      this.connectDirectBybitTransport();
+      return;
+    }
+
+    this.connectBackendWsTransport();
+  }
+
+  private clearHandshakeTimer(): void {
+    if (this.handshakeTimer) {
+      clearTimeout(this.handshakeTimer);
+      this.handshakeTimer = null;
+    }
+  }
+
+  private connectBackendWsTransport(): void {
     let ws: WebSocket;
     try {
       const url = resolveWsUrl();
       ws = new WebSocket(url);
     } catch {
-      this.scheduleReconnect();
+      this.scheduleReconnect(true);
       return;
     }
     this.ws = ws;
 
+    this.handshakeTimer = setTimeout(() => {
+      if (this.ws === ws && ws.readyState === WebSocket.CONNECTING) {
+        this.forceCycleSocket(true);
+      }
+    }, WS_HANDSHAKE_TIMEOUT_MS);
+
     ws.onopen = () => {
       if (this.ws !== ws) return;
-      const now = Date.now();
-      this.attempt = 0;
-      this.nextRetryDelayMs = null;
-      this.connectedAt = now;
-      this.lastHeartbeatAt = now;
-      this.lastPongReceivedAt = now;
-      this.lastPingSentAt = 0;
-      if (this.lastDataAt === 0) {
-        this.lastDataAt = now;
-      }
-      this.stalled = false;
-      this.upstreamConnected = true;
-      this.setConnected(true);
-      this.startPingAndWatchdog();
+      this.clearHandshakeTimer();
+      this.markTransportOpened();
 
       if (this.authToken) {
         this.send({ op: 'auth', token: this.authToken });
@@ -220,45 +485,7 @@ export class PerpWsClient {
       if (this.ws !== ws) return;
       try {
         const parsed = JSON.parse(String(event.data)) as ServerWsMessage;
-        const now = Date.now();
-        this.lastHeartbeatAt = now;
-        this.lastPongReceivedAt = now;
-        this.heartbeatSeq = (this.heartbeatSeq + 1) % 1_000_000;
-
-        if (parsed.type === 'pong') {
-          if (this.lastPingSentAt > 0) {
-            this.latencyMs = Math.max(1, now - this.lastPingSentAt);
-          }
-          this.emitHealth();
-          return;
-        }
-
-        if (parsed.type === 'status') {
-          this.upstreamConnected = parsed.connected;
-          this.stalled = !parsed.connected;
-          this.setConnected(parsed.connected);
-          this.emitHealth();
-        } else if (
-          parsed.type === 'kline' ||
-          parsed.type === 'ticker' ||
-          parsed.type === 'orderbook' ||
-          parsed.type === 'liquidation'
-        ) {
-          this.lastDataAt = now;
-          this.upstreamConnected = true;
-          const recovered = this.stalled || !this.connected;
-          if (recovered) {
-            this.stalled = false;
-            this.setConnected(true);
-          }
-          if (recovered || now - this.lastHealthEmitAt >= 1_500) {
-            this.emitHealth();
-          }
-        }
-
-        for (const listener of this.messageListeners) {
-          listener(parsed);
-        }
+        this.handleServerMessage(parsed);
       } catch {
         // Ignore malformed server frame
       }
@@ -266,11 +493,12 @@ export class PerpWsClient {
 
     ws.onclose = () => {
       if (this.ws !== ws) return;
+      this.clearHandshakeTimer();
       this.ws = null;
       this.stopPingAndWatchdog();
       this.stalled = false;
       this.setConnected(false);
-      this.scheduleReconnect();
+      this.scheduleReconnect(!this.transportOpened);
     };
 
     ws.onerror = () => {
@@ -280,8 +508,242 @@ export class PerpWsClient {
     };
   }
 
+  private async connectSseTransport(): Promise<void> {
+    if (this.disposed) return;
+    const clientId = createStreamClientId();
+    const abort = new AbortController();
+    this.sseAbort = abort;
+    this.sseClientId = clientId;
+    this.sseConnecting = true;
+    this.sseOpen = false;
+    this.emitHealth();
+
+    const params = new URLSearchParams({ clientId });
+    if (this.activeTopics.size > 0) {
+      params.set('topics', Array.from(this.activeTopics).slice(0, 64).join(','));
+    }
+
+    const headers: Record<string, string> = {
+      Accept: 'text/event-stream',
+    };
+    if (this.authToken) {
+      headers.Authorization = `Bearer ${this.authToken}`;
+    }
+
+    const url = resolveApiUrl(`/api/market/stream?${params.toString()}`);
+
+    this.handshakeTimer = setTimeout(() => {
+      if (this.sseAbort === abort && !this.sseOpen) {
+        try {
+          abort.abort();
+        } catch {
+          // ignore
+        }
+      }
+    }, WS_HANDSHAKE_TIMEOUT_MS);
+
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers,
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: abort.signal,
+      });
+
+      if (this.sseAbort !== abort || this.disposed) return;
+      this.clearHandshakeTimer();
+
+      const contentType = response.headers.get('content-type') ?? '';
+      if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
+        this.sseConnecting = false;
+        this.sseAbort = null;
+        this.sseClientId = null;
+        this.scheduleReconnect(true);
+        return;
+      }
+
+      this.sseConnecting = false;
+      this.sseOpen = true;
+      this.markTransportOpened();
+      this.emitHealth();
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (!this.disposed && this.sseAbort === abort) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        buffer += decoder.decode(value, { stream: true });
+
+        let splitIdx = buffer.indexOf('\n\n');
+        while (splitIdx !== -1) {
+          const rawEvent = buffer.slice(0, splitIdx);
+          buffer = buffer.slice(splitIdx + 2);
+          splitIdx = buffer.indexOf('\n\n');
+
+          const trimmed = rawEvent.trim();
+          if (!trimmed) continue;
+          if (trimmed.startsWith(':')) {
+            // SSE comment keepalive (`: ping` / `: connected`)
+            const now = Date.now();
+            this.lastHeartbeatAt = now;
+            this.lastPongReceivedAt = now;
+            continue;
+          }
+
+          const dataLines: string[] = [];
+          for (const line of trimmed.split('\n')) {
+            if (line.startsWith('data:')) {
+              dataLines.push(line.slice(5).trimStart());
+            }
+          }
+          if (dataLines.length > 0) {
+            try {
+              const parsed = JSON.parse(dataLines.join('\n')) as ServerWsMessage;
+              this.handleServerMessage(parsed);
+            } catch {
+              // Ignore malformed SSE event payload
+            }
+          }
+        }
+      }
+    } catch {
+      // Stream aborted or network failure; handled below
+    } finally {
+      if (this.sseAbort === abort) {
+        this.clearHandshakeTimer();
+        this.sseAbort = null;
+        this.sseClientId = null;
+        this.sseConnecting = false;
+        this.sseOpen = false;
+        this.stopPingAndWatchdog();
+        this.stalled = false;
+        this.setConnected(false);
+        if (!this.disposed) {
+          this.scheduleReconnect(!this.transportOpened);
+        }
+      }
+    }
+  }
+
+  private connectDirectBybitTransport(): void {
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(BYBIT_PUBLIC_LINEAR_WS_URL);
+    } catch {
+      this.scheduleReconnect(true);
+      return;
+    }
+    this.ws = ws;
+
+    this.handshakeTimer = setTimeout(() => {
+      if (this.ws === ws && ws.readyState === WebSocket.CONNECTING) {
+        this.forceCycleSocket(true);
+      }
+    }, WS_HANDSHAKE_TIMEOUT_MS);
+
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.clearHandshakeTimer();
+      this.markTransportOpened();
+      if (this.activeTopics.size > 0) {
+        this.sendDirectBybitOp('subscribe', Array.from(this.activeTopics));
+      }
+      this.emitHealth();
+    };
+
+    ws.onmessage = (event) => {
+      if (this.ws !== ws) return;
+      const frames = parseDirectBybitWsFrame(String(event.data));
+      for (const frame of frames) {
+        this.handleServerMessage(frame);
+      }
+    };
+
+    ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.clearHandshakeTimer();
+      this.ws = null;
+      this.stopPingAndWatchdog();
+      this.stalled = false;
+      this.setConnected(false);
+      this.scheduleReconnect(!this.transportOpened);
+    };
+
+    ws.onerror = () => {
+      if (this.ws !== ws) return;
+      this.setConnected(false);
+      this.emitHealth();
+    };
+  }
+
+  private markTransportOpened(): void {
+    const now = Date.now();
+    this.transportOpened = true;
+    this.consecutiveFailures = 0;
+    this.attempt = 0;
+    this.nextRetryDelayMs = null;
+    this.connectedAt = now;
+    this.lastHeartbeatAt = now;
+    this.lastPongReceivedAt = now;
+    this.lastPingSentAt = 0;
+    if (this.lastDataAt === 0) {
+      this.lastDataAt = now;
+    }
+    this.stalled = false;
+    this.upstreamConnected = true;
+    this.setConnected(true);
+    this.startPingAndWatchdog();
+  }
+
+  private handleServerMessage(parsed: ServerWsMessage): void {
+    const now = Date.now();
+    this.lastHeartbeatAt = now;
+    this.lastPongReceivedAt = now;
+    this.heartbeatSeq = (this.heartbeatSeq + 1) % 1_000_000;
+
+    if (parsed.type === 'pong') {
+      if (this.lastPingSentAt > 0) {
+        this.latencyMs = Math.max(1, now - this.lastPingSentAt);
+      }
+      this.emitHealth();
+      return;
+    }
+
+    if (parsed.type === 'status') {
+      this.upstreamConnected = parsed.connected;
+      this.stalled = !parsed.connected;
+      this.setConnected(parsed.connected);
+      this.emitHealth();
+    } else if (
+      parsed.type === 'kline' ||
+      parsed.type === 'ticker' ||
+      parsed.type === 'orderbook' ||
+      parsed.type === 'liquidation'
+    ) {
+      this.lastDataAt = now;
+      this.upstreamConnected = true;
+      const recovered = this.stalled || !this.connected;
+      if (recovered) {
+        this.stalled = false;
+        this.setConnected(true);
+      }
+      if (recovered || now - this.lastHealthEmitAt >= 1_500) {
+        this.emitHealth();
+      }
+    }
+
+    for (const listener of this.messageListeners) {
+      listener(parsed);
+    }
+  }
+
   /**
-   * Immediately resets exponential backoff and forces a fresh WebSocket connection.
+   * Immediately resets exponential backoff and forces a fresh connection (trying primary WS first
+   * with instant automatic failover to SSE / direct Bybit if WS is blocked).
    */
   public reconnectNow(): void {
     if (this.disposed) return;
@@ -290,15 +752,17 @@ export class PerpWsClient {
       this.reconnectTimer = null;
     }
     this.attempt = 0;
+    this.consecutiveFailures = 0;
     this.nextRetryDelayMs = null;
-    this.forceCycleSocket();
+    this.transport = 'ws';
+    this.forceCycleSocket(false);
   }
 
   /**
    * Re-sends `{ op: 'subscribe' }` for given topics (or all active topics) to heal stalled streams.
    */
   public resubscribe(topics?: string[]): void {
-    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    if (!this.isTransportOpen()) return;
     const list =
       topics && topics.length > 0
         ? topics.filter((t) => this.activeTopics.has(t))
@@ -314,7 +778,7 @@ export class PerpWsClient {
 
   public authenticate(token: string | null): void {
     this.authToken = token;
-    if (this.ws?.readyState === WebSocket.OPEN) {
+    if (this.isTransportOpen() && this.transport !== 'direct-bybit') {
       this.send({ op: 'auth', token: token ?? '' });
     }
   }
@@ -329,7 +793,7 @@ export class PerpWsClient {
         added.push(topic);
       }
     }
-    if (added.length > 0 && this.ws?.readyState === WebSocket.OPEN) {
+    if (added.length > 0 && this.isTransportOpen()) {
       this.send({ op: 'subscribe', topics: added });
     }
   }
@@ -347,7 +811,7 @@ export class PerpWsClient {
         this.topicRefCounts.set(topic, prevCount - 1);
       }
     }
-    if (removed.length > 0 && this.ws?.readyState === WebSocket.OPEN) {
+    if (removed.length > 0 && this.isTransportOpen()) {
       this.send({ op: 'unsubscribe', topics: removed });
     }
   }
@@ -376,17 +840,22 @@ export class PerpWsClient {
   }
 
   public getHealth(): WsStreamHealth {
-    const socketOpen = this.ws?.readyState === WebSocket.OPEN;
+    const socketOpen = this.isTransportOpen();
     let state: WsStreamState = 'disconnected';
     if (socketOpen && this.connected && !this.stalled) {
       state = 'connected';
     } else if (socketOpen && this.stalled) {
       state = 'stalled';
-    } else if (this.reconnectTimer !== null || this.ws?.readyState === WebSocket.CONNECTING || this.attempt > 0) {
+    } else if (
+      this.reconnectTimer !== null ||
+      this.isTransportConnecting() ||
+      this.attempt > 0
+    ) {
       state = 'reconnecting';
     }
     return {
       state,
+      transport: this.transport,
       connected: Boolean(socketOpen && this.connected && !this.stalled),
       stalled: Boolean(socketOpen && this.stalled),
       reconnectAttempt: this.attempt,
@@ -415,10 +884,19 @@ export class PerpWsClient {
   }
 
   private sendHeartbeatPing(): void {
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.lastPingSentAt = Date.now();
-      this.send({ op: 'ping' });
+    if (!this.isTransportOpen()) return;
+    this.lastPingSentAt = Date.now();
+    if (this.transport === 'direct-bybit') {
+      if (this.ws?.readyState === WebSocket.OPEN) {
+        try {
+          this.ws.send(JSON.stringify({ op: 'ping' }));
+        } catch {
+          // handled by watchdog
+        }
+      }
+      return;
     }
+    this.send({ op: 'ping' });
   }
 
   private startPingAndWatchdog(): void {
@@ -445,7 +923,7 @@ export class PerpWsClient {
 
   private checkStreamHealth(): void {
     if (this.disposed) return;
-    const socketOpen = this.ws?.readyState === WebSocket.OPEN;
+    const socketOpen = this.isTransportOpen();
     if (!socketOpen) return;
 
     const now = Date.now();
@@ -464,7 +942,7 @@ export class PerpWsClient {
       this.stalled = true;
       this.setConnected(false);
       this.emitHealth();
-      this.forceCycleSocket();
+      this.forceCycleSocket(true);
       return;
     }
 
@@ -480,29 +958,64 @@ export class PerpWsClient {
     }
   }
 
-  private forceCycleSocket(): void {
+  private forceCycleSocket(failedWithoutOpen = false): void {
+    this.clearHandshakeTimer();
     this.stopPingAndWatchdog();
-    const current = this.ws;
+
+    const currentWs = this.ws;
     this.ws = null;
-    if (current) {
+    if (currentWs) {
       try {
-        current.onclose = null;
-        current.onerror = null;
-        current.onmessage = null;
-        current.onopen = null;
-        current.close();
+        currentWs.onclose = null;
+        currentWs.onerror = null;
+        currentWs.onmessage = null;
+        currentWs.onopen = null;
+        currentWs.close();
       } catch {
         // ignore close errors
       }
     }
+
+    const currentSse = this.sseAbort;
+    this.sseAbort = null;
+    this.sseClientId = null;
+    this.sseConnecting = false;
+    this.sseOpen = false;
+    if (currentSse) {
+      try {
+        currentSse.abort();
+      } catch {
+        // ignore abort errors
+      }
+    }
+
     this.setConnected(false);
-    this.scheduleReconnect();
+    this.scheduleReconnect(failedWithoutOpen);
   }
 
-  private scheduleReconnect(): void {
+  private scheduleReconnect(failedWithoutOpen = false): void {
     if (this.disposed || this.reconnectTimer) return;
-    const delay = computeExponentialBackoffMs(this.attempt);
-    this.attempt += 1;
+
+    this.consecutiveFailures += 1;
+    const prevTransport = this.transport;
+    const nextTransport = selectNextStreamTransport(
+      prevTransport,
+      failedWithoutOpen,
+      this.consecutiveFailures
+    );
+    const switchingTransport = nextTransport !== prevTransport;
+    this.transport = nextTransport;
+
+    // Fast failover across transports (ws -> sse -> direct-bybit) in 250ms before counting full backoff retries
+    const isInitialFailoverHop = switchingTransport && this.consecutiveFailures <= 2;
+    let delay: number;
+    if (isInitialFailoverHop) {
+      delay = WS_FAILOVER_FAST_DELAY_MS;
+    } else {
+      delay = computeExponentialBackoffMs(this.attempt);
+      this.attempt += 1;
+    }
+
     this.nextRetryDelayMs = delay;
     this.emitHealth();
 
@@ -531,7 +1044,49 @@ export class PerpWsClient {
     }
   }
 
+  private sendDirectBybitOp(op: 'subscribe' | 'unsubscribe', topics: string[]): void {
+    if (this.ws?.readyState !== WebSocket.OPEN || topics.length === 0) return;
+    for (let i = 0; i < topics.length; i += BYBIT_PUBLIC_SUB_CHUNK_SIZE) {
+      const chunk = topics.slice(i, i + BYBIT_PUBLIC_SUB_CHUNK_SIZE);
+      try {
+        this.ws.send(JSON.stringify({ op, args: chunk }));
+      } catch {
+        // ignore; watchdog handles dropped socket
+      }
+    }
+  }
+
   private send(msg: ClientWsMessage): void {
+    if (this.transport === 'direct-bybit') {
+      if (msg.op === 'subscribe' || msg.op === 'unsubscribe') {
+        this.sendDirectBybitOp(msg.op, msg.topics);
+      } else if (msg.op === 'ping' && this.ws?.readyState === WebSocket.OPEN) {
+        try {
+          this.ws.send(JSON.stringify({ op: 'ping' }));
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
+    if (this.transport === 'sse') {
+      if (!this.sseOpen || !this.sseClientId) return;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (this.authToken) {
+        headers.Authorization = `Bearer ${this.authToken}`;
+      }
+      void fetch(resolveApiUrl('/api/market/stream/control'), {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({ clientId: this.sseClientId, ...msg }),
+      }).catch(() => {
+        // Control failure handled by SSE reader/watchdog
+      });
+      return;
+    }
+
     if (this.ws?.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify(msg));
@@ -544,10 +1099,22 @@ export class PerpWsClient {
   public dispose(): void {
     this.disposed = true;
     this.unbindLifecycleListeners();
+    this.clearHandshakeTimer();
     this.stopPingAndWatchdog();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.sseAbort) {
+      try {
+        this.sseAbort.abort();
+      } catch {
+        // ignore
+      }
+      this.sseAbort = null;
+      this.sseClientId = null;
+      this.sseOpen = false;
+      this.sseConnecting = false;
     }
     if (this.ws) {
       try {
