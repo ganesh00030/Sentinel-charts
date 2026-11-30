@@ -3,6 +3,7 @@ import {
   Bell,
   BellOff,
   BookOpen,
+  Bookmark,
   Briefcase,
   FileText,
   Filter,
@@ -164,6 +165,7 @@ import { MobileRollerBar } from './components/MobileRollerBar';
 import { MobileBottomNav, type MobileViewTab } from './components/MobileBottomNav';
 import { MobilePositionsPanel } from './components/MobilePositionsPanel';
 import { IndicatorsModal } from './components/IndicatorsModal';
+import { IndicatorPresetsSidebar } from './components/IndicatorPresetsSidebar';
 import { SymbolSearchModal } from './components/SymbolSearchModal';
 import { AuthModal } from './components/AuthModal';
 import { MobileDrawingsSheet } from './components/MobileDrawingsSheet';
@@ -179,6 +181,7 @@ import { MobileAllSettingsSheet } from './components/MobileAllSettingsSheet';
 import { FloatingFavoritesBar } from './components/FloatingFavoritesBar';
 import {
   cancelPaperOrder,
+  closeAllPaperPositionsForSymbol,
   closePaperPosition,
   createDefaultPaperAccount,
   evaluatePaperAccountOnPrices,
@@ -189,7 +192,7 @@ import {
   updatePaperPositionLevels,
 } from './lib/paperTrading';
 
-type RightTab = 'watchlist' | 'trade' | 'alerts' | 'notes' | 'objects' | 'depth';
+type RightTab = 'watchlist' | 'trade' | 'alerts' | 'notes' | 'objects' | 'depth' | 'presets';
 
 const AUTOSAVE_STORAGE_KEY = 'sentinel_chart_autosave_v1';
 const INDICATOR_PRESETS_STORAGE_KEY = 'sentinel_chart_indicator_presets_v1';
@@ -1269,6 +1272,17 @@ export default function App() {
             ? markPrice
             : currentPricesBySymbol[target.symbol] ?? target.entryPrice;
         return closePaperPosition(prev, posId, exitPrice, 'manual');
+      });
+    },
+    [currentPricesBySymbol]
+  );
+
+  const handleCloseAllPaperPositions = useCallback(
+    (symbol: string) => {
+      setPaperAccount((prev) => {
+        const fallbackPrice = prev.positions.find((p) => p.symbol === symbol)?.entryPrice ?? 0;
+        const exitPrice = currentPricesBySymbol[symbol] ?? fallbackPrice;
+        return closeAllPaperPositionsForSymbol(prev, symbol, exitPrice);
       });
     },
     [currentPricesBySymbol]
@@ -3042,10 +3056,12 @@ export default function App() {
                 onSaveScript={(s) => void handleSaveScript(s)}
                 onToggleScript={handleToggleScript}
                 onDeleteScript={handleDeleteScript}
+                activeSymbol={activeSymbol}
                 onClosePosition={handleCloseReplayPosition}
                 onCancelPaperOrder={handleCancelPaperOrder}
                 onCancelAllPaperOrders={handleCancelAllPaperOrders}
                 onClosePaperPosition={handleClosePaperPosition}
+                onCloseAllPaperPositions={handleCloseAllPaperPositions}
                 onReversePaperPosition={handleReversePaperPosition}
                 onUpdatePaperPositionLevels={handleBatchUpdatePaperPositionLevels}
                 onUpdatePaperOrderLevels={handleBatchUpdatePaperOrderLevels}
@@ -3105,6 +3121,7 @@ export default function App() {
         {mobileTab === 'positions' && (
           <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
             <MobilePositionsPanel
+              activeSymbol={activeSymbol}
               paperAccount={paperAccount}
               currentPricesBySymbol={currentPricesBySymbol}
               replayActive={replayActive}
@@ -3113,6 +3130,7 @@ export default function App() {
               onSelectSymbol={handleSelectSymbol}
               onOpenTradeTab={() => setMobileTab('trade')}
               onClosePaperPosition={handleClosePaperPosition}
+              onCloseAllPaperPositions={handleCloseAllPaperPositions}
               onReversePaperPosition={handleReversePaperPosition}
               onUpdatePaperPositionLevels={handleBatchUpdatePaperPositionLevels}
               onCancelPaperOrder={handleCancelPaperOrder}
@@ -3120,6 +3138,20 @@ export default function App() {
               onUpdatePaperOrderLevels={handleBatchUpdatePaperOrderLevels}
               onResetPaperAccount={handleResetPaperAccount}
               onCloseReplayPosition={handleCloseReplayPosition}
+            />
+          </div>
+        )}
+
+        {mobileTab === 'presets' && (
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
+            <IndicatorPresetsSidebar
+              presets={indicatorPresets}
+              indicators={indicators}
+              onApplyPreset={handleApplyIndicatorPreset}
+              onSavePreset={handleSaveIndicatorPreset}
+              onSetDefaultPreset={handleSetDefaultIndicatorPreset}
+              onDeletePreset={handleDeleteIndicatorPreset}
+              onOpenIndicatorsModal={() => setIndicatorsModalOpen(true)}
             />
           </div>
         )}
@@ -3240,7 +3272,9 @@ export default function App() {
                         ? 'Sentinel Notes'
                         : rightTab === 'objects'
                           ? 'Object Tree'
-                          : 'Orderbook & DOM'}
+                          : rightTab === 'presets'
+                            ? 'Indicator Presets'
+                            : 'Orderbook & DOM'}
               </span>
               <button
                 type="button"
@@ -3374,10 +3408,22 @@ export default function App() {
                 />
               </div>
             )}
+
+            {rightTab === 'presets' && (
+              <IndicatorPresetsSidebar
+                presets={indicatorPresets}
+                indicators={indicators}
+                onApplyPreset={handleApplyIndicatorPreset}
+                onSavePreset={handleSaveIndicatorPreset}
+                onSetDefaultPreset={handleSetDefaultIndicatorPreset}
+                onDeletePreset={handleDeleteIndicatorPreset}
+                onOpenIndicatorsModal={() => setIndicatorsModalOpen(true)}
+              />
+            )}
           </aside>
         )}
 
-        {/* Desktop Vertical Right-Side Dock Rail (Watch, Trade, Alerts, Notes, Obj, DOM) */}
+        {/* Desktop Vertical Right-Side Dock Rail (Watch, Trade, Alerts, Notes, Obj, DOM, Presets) */}
         {!chartFullscreen && (
           <nav
             role="tablist"
@@ -3394,6 +3440,7 @@ export default function App() {
                 { id: 'notes', label: 'Notes', icon: FileText },
                 { id: 'objects', label: 'Obj', icon: Layers },
                 { id: 'depth', label: 'DOM', icon: BookOpen },
+                { id: 'presets', label: 'Presets', icon: Bookmark, badge: indicatorPresets.length },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -3506,6 +3553,7 @@ export default function App() {
             paperAccount.orders.length +
             (replayActive ? replayPositions.length : 0)
           }
+          presetCount={indicatorPresets.length}
           alertCount={activeAlertCount}
           noteCount={notes.length}
           replayActive={replayActive}

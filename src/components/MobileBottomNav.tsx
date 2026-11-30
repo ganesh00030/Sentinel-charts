@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react';
-import { BookOpen, Briefcase, Layers } from 'lucide-react';
+import { BookOpen, Bookmark, Briefcase, Layers } from 'lucide-react';
 import {
   SmcAlertsIcon,
   SmcChartIcon,
@@ -14,6 +14,7 @@ export type MobileViewTab =
   | 'chart'
   | 'trade'
   | 'positions'
+  | 'presets'
   | 'alerts'
   | 'notes'
   | 'depth'
@@ -22,6 +23,7 @@ export type MobileViewTab =
 interface MobileBottomNavProps {
   activeTab: MobileViewTab;
   positionCount?: number;
+  presetCount?: number;
   alertCount: number;
   noteCount: number;
   replayActive: boolean;
@@ -31,6 +33,7 @@ interface MobileBottomNavProps {
 export function MobileBottomNav({
   activeTab,
   positionCount = 0,
+  presetCount = 0,
   alertCount,
   noteCount,
   replayActive,
@@ -50,6 +53,12 @@ export function MobileBottomNav({
       label: 'Positions',
       icon: Layers,
       badge: positionCount > 0 ? positionCount : undefined,
+    },
+    {
+      id: 'presets',
+      label: 'Presets',
+      icon: Bookmark,
+      badge: presetCount > 0 ? presetCount : undefined,
     },
     {
       id: 'alerts',

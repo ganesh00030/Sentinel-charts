@@ -19,6 +19,7 @@ import { formatPrice } from '../lib/format';
 import { computePaperPositionPnl } from '../lib/paperTrading';
 
 interface MobilePositionsPanelProps {
+  activeSymbol: string;
   paperAccount: PaperAccountState;
   currentPricesBySymbol: Record<string, number>;
   replayActive: boolean;
@@ -27,6 +28,7 @@ interface MobilePositionsPanelProps {
   onSelectSymbol: (symbol: string) => void;
   onOpenTradeTab: () => void;
   onClosePaperPosition: (posId: string) => void;
+  onCloseAllPaperPositions: (symbol: string) => void;
   onReversePaperPosition: (posId: string) => void;
   onUpdatePaperPositionLevels: (
     posId: string,
@@ -43,6 +45,7 @@ interface MobilePositionsPanelProps {
 }
 
 export function MobilePositionsPanel({
+  activeSymbol,
   paperAccount,
   currentPricesBySymbol,
   replayActive,
@@ -51,6 +54,7 @@ export function MobilePositionsPanel({
   onSelectSymbol,
   onOpenTradeTab,
   onClosePaperPosition,
+  onCloseAllPaperPositions,
   onReversePaperPosition,
   onUpdatePaperPositionLevels,
   onCancelPaperOrder,
@@ -82,6 +86,10 @@ export function MobilePositionsPanel({
 
   const showReplaySubTab =
     replayActive || replayPositions.length > 0 || replayClosedTrades.length > 0;
+  const activeSymbolPositionsCount = useMemo(
+    () => paperAccount.positions.filter((p) => p.symbol === activeSymbol).length,
+    [paperAccount.positions, activeSymbol]
+  );
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#04060d] text-[#e6eefc]">
@@ -196,7 +204,24 @@ export function MobilePositionsPanel({
               </button>
             </div>
           ) : (
-            paperAccount.positions.map((pos) => {
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="text-[11px] font-mono-tabular text-[#93a7c8]">
+                  {activeSymbol}: {activeSymbolPositionsCount} open
+                </span>
+                <button
+                  type="button"
+                  data-testid="mobile-close-all-positions-btn"
+                  disabled={activeSymbolPositionsCount === 0}
+                  onClick={() => onCloseAllPaperPositions(activeSymbol)}
+                  aria-label={`Close all open ${activeSymbol} positions`}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#ff4d6d]/18 border border-[#ff4d6d]/40 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <X className="w-3 h-3" aria-hidden="true" />
+                  <span>Close All Positions</span>
+                </button>
+              </div>
+              {paperAccount.positions.map((pos) => {
               const mark = currentPricesBySymbol[pos.symbol] ?? pos.entryPrice;
               const pnl = computePaperPositionPnl(pos, mark);
               const notional = pos.entryPrice * pos.qty;
@@ -409,7 +434,8 @@ export function MobilePositionsPanel({
                   </div>
                 </div>
               );
-            })
+            })}
+            </div>
           ))}
 
         {subTab === 'orders' &&

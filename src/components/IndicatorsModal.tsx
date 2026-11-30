@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Bookmark, Check, Save, Star, Trash2, X } from 'lucide-react';
+import { Bookmark, Check, Save, Star, Trash2, X, Zap } from 'lucide-react';
 import {
   DEFAULT_RSI_CONFIG,
   type CandleStyleConfig,
@@ -8,6 +8,11 @@ import {
   type RsiConfig,
   type RsiSource,
 } from '../../shared/types';
+import {
+  buildQuickSavePresetName,
+  doesPresetMatchIndicators,
+  summarizeEnabledIndicators,
+} from '../lib/indicatorPresets';
 
 interface IndicatorsModalProps {
   open: boolean;
@@ -77,10 +82,20 @@ export function IndicatorsModal({
     flashNotice(`Saved indicator preset "${trimmed}".`);
   };
 
+  const handleQuickSavePreset = () => {
+    const nextName = buildQuickSavePresetName(indicators, presets, presetName);
+    onSavePreset(nextName, false);
+    setPresetName('');
+    flashNotice(`Quick-saved indicator preset "${nextName}".`);
+  };
+
   const handleSaveDefault = () => {
     onSaveCurrentSettings();
     flashNotice('Current indicator settings saved as default.');
   };
+
+  const activeLabels = summarizeEnabledIndicators(indicators);
+  const quickSavePreviewName = buildQuickSavePresetName(indicators, presets, presetName);
 
   return (
     <div
@@ -88,22 +103,32 @@ export function IndicatorsModal({
       aria-modal="true"
       aria-labelledby="indicators-modal-title"
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3 sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl bg-[#11161f] border border-[#242e40] rounded-lg overflow-hidden max-h-[88vh] flex flex-col"
+        className="w-full max-w-4xl bg-[#11161f] border border-[#242e40] rounded-lg overflow-hidden max-h-[88vh] flex flex-col"
       >
-        <div className="px-5 py-3.5 border-b border-[#1f2736] flex items-center justify-between gap-3">
+        <div className="px-4 sm:px-5 py-3 border-b border-[#1f2736] flex flex-wrap items-center justify-between gap-2">
           <h2 id="indicators-modal-title" className="font-sentinel text-sm font-bold tracking-wider uppercase text-[#e6edf3]">
             Indicators, Smart Money Concepts & Candle Style
           </h2>
           <div className="flex items-center gap-2">
             <button
               type="button"
+              data-testid="quick-save-indicator-preset-btn"
+              onClick={handleQuickSavePreset}
+              title={`Quick Save active indicators as "${quickSavePreviewName}"`}
+              className="px-2.5 py-1.5 rounded bg-[#00e0ff]/15 border border-[#00e0ff]/45 text-[#00e0ff] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#00e0ff]/25 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Quick Save</span>
+            </button>
+            <button
+              type="button"
               data-testid="save-indicator-settings-btn"
               onClick={handleSaveDefault}
-              className="px-2.5 py-1.5 rounded bg-[#10b981] text-[#07090e] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#0ea572] transition-colors cursor-pointer"
+              className="px-2.5 py-1.5 rounded bg-[#10b981] text-[#07090e] text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#0ea572] transition-colors cursor-pointer whitespace-nowrap"
             >
               <Save className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Save Settings</span>
@@ -119,125 +144,174 @@ export function IndicatorsModal({
           </div>
         </div>
 
-        <div className="p-5 overflow-y-auto space-y-6">
-          {notice && (
-            <div
-              role="status"
-              className="flex items-center gap-1.5 text-xs text-[#10b981] bg-[#10b981]/10 border border-[#10b981]/40 rounded-md px-3 py-2"
-            >
-              <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>{notice}</span>
-            </div>
-          )}
-
-          {/* Save & Load Indicator Presets */}
-          <section className="space-y-2.5 bg-[#0b0e14] border border-[#1f2736] rounded-lg p-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <Bookmark className="w-3.5 h-3.5 text-[#10b981]" aria-hidden="true" />
-                <h3 className="text-xs font-semibold text-[#e6edf3]">
-                  Saved Indicator Settings & Presets
-                </h3>
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+          {/* Presets Sidebar for One-Tap Application */}
+          <aside
+            aria-label="Saved indicator presets"
+            data-testid="indicators-modal-presets-sidebar"
+            className="w-full md:w-72 border-b md:border-b-0 md:border-r border-[#1f2736] bg-[#0b0e14] flex flex-col shrink-0 max-h-60 md:max-h-none"
+          >
+            <div className="p-3.5 border-b border-[#1f2736] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Bookmark className="w-3.5 h-3.5 text-[#10b981]" aria-hidden="true" />
+                  <h3 className="text-xs font-semibold text-[#e6edf3]">
+                    Quick Save & Presets
+                  </h3>
+                </div>
+                <span className="text-[11px] font-mono-tabular text-[#64748b]">
+                  {presets.length} saved
+                </span>
               </div>
-              <span className="text-[11px] font-mono-tabular text-[#64748b]">
-                {presets.length} saved
-              </span>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={presetName}
+                  onChange={(e) => setPresetName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleSaveNamedPreset();
+                  }}
+                  placeholder={`Name (auto: ${quickSavePreviewName})`}
+                  aria-label="Indicator preset name"
+                  className="flex-1 min-w-0 bg-[#11161f] border border-[#242e40] rounded px-2.5 py-1.5 text-xs text-[#e6edf3] placeholder:text-[#647084] focus:outline-none focus:border-[#10b981]"
+                />
+                <button
+                  type="button"
+                  data-testid="save-indicator-preset-btn"
+                  onClick={handleSaveNamedPreset}
+                  title="Save with custom name"
+                  className="px-2.5 py-1.5 rounded bg-[#172235] border border-[#3b82f6]/60 text-[#e6edf3] hover:bg-[#1e2d45] text-xs font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5 text-[#38bdf8]" aria-hidden="true" />
+                  <span>Save</span>
+                </button>
+              </div>
+
+              <div className="text-[10.5px] text-[#8b96a8] truncate">
+                Active:{' '}
+                <span className="text-[#cbd5e1] font-medium">
+                  {activeLabels.length > 0 ? activeLabels.join(', ') : 'Clean Chart'}
+                </span>
+              </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={presetName}
-                onChange={(e) => setPresetName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleSaveNamedPreset();
-                }}
-                placeholder="Preset name (e.g. SMC Scalping, Swing EMA)"
-                aria-label="Indicator preset name"
-                className="flex-1 bg-[#11161f] border border-[#242e40] rounded px-2.5 py-1.5 text-xs text-[#e6edf3] placeholder:text-[#647084] focus:outline-none focus:border-[#10b981]"
-              />
-              <button
-                type="button"
-                data-testid="save-indicator-preset-btn"
-                onClick={handleSaveNamedPreset}
-                className="px-3 py-1.5 rounded bg-[#172235] border border-[#3b82f6]/60 text-[#e6edf3] hover:bg-[#1e2d45] text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-              >
-                <Save className="w-3.5 h-3.5 text-[#38bdf8]" aria-hidden="true" />
-                <span>Save Preset</span>
-              </button>
-            </div>
-
-            {presets.length > 0 && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
-                {presets.map((preset) => (
-                  <div
-                    key={preset.id}
-                    className={`px-2.5 py-1.5 rounded border flex items-center justify-between gap-2 ${
-                      preset.isDefault
-                        ? 'bg-[#10b981]/10 border-[#10b981]/45'
-                        : 'bg-[#11161f] border-[#1f2736]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onApplyPreset(preset);
-                        flashNotice(`Loaded indicator preset "${preset.name}".`);
-                      }}
-                      className="text-left min-w-0 flex-1 cursor-pointer group"
+            <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+              {presets.length === 0 ? (
+                <div className="px-2.5 py-4 text-center text-[11px] text-[#64748b]">
+                  Click <strong className="text-[#00e0ff]">Quick Save</strong> above to save your active indicator setup for one-tap switching.
+                </div>
+              ) : (
+                presets.map((preset) => {
+                  const matched = doesPresetMatchIndicators(preset, indicators);
+                  const tags = summarizeEnabledIndicators(preset.indicators);
+                  return (
+                    <div
+                      key={preset.id}
+                      className={`px-2.5 py-2 rounded border flex items-start justify-between gap-2 transition-colors ${
+                        matched
+                          ? 'bg-[#10b981]/10 border-[#10b981]/50'
+                          : preset.isDefault
+                            ? 'bg-[#11161f] border-[#f59e0b]/35'
+                            : 'bg-[#11161f] border-[#1f2736] hover:border-[#334155]'
+                      }`}
                     >
-                      <div className="text-xs font-medium text-[#e6edf3] group-hover:text-[#10b981] truncate">
-                        {preset.name}
-                      </div>
-                      <div className="text-[10px] text-[#64748b] font-mono-tabular">
-                        {preset.isDefault ? 'Default · ' : ''}
-                        {new Date(preset.updatedAt).toLocaleDateString()}
-                      </div>
-                    </button>
+                      <button
+                        type="button"
+                        data-testid={`modal-apply-preset-${preset.id}`}
+                        aria-label={`Apply indicator preset ${preset.name}`}
+                        onClick={() => {
+                          onApplyPreset(preset);
+                          flashNotice(`Loaded indicator preset "${preset.name}".`);
+                        }}
+                        className="text-left min-w-0 flex-1 cursor-pointer group space-y-1"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-xs font-medium text-[#e6edf3] group-hover:text-[#00e0ff] truncate">
+                            {preset.name}
+                          </span>
+                          {matched && (
+                            <span className="px-1 py-0.5 rounded bg-[#10b981]/20 text-[#10b981] text-[9px] font-bold uppercase shrink-0">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {tags.length === 0 ? (
+                            <span className="text-[10px] text-[#64748b]">Clean Chart</span>
+                          ) : (
+                            tags.slice(0, 3).map((tag) => (
+                              <span
+                                key={tag}
+                                className="px-1 py-0.5 rounded bg-[#0b0e14] border border-[#1f2736] text-[9.5px] font-mono-tabular text-[#8b96a8]"
+                              >
+                                {tag}
+                              </span>
+                            ))
+                          )}
+                          {tags.length > 3 && (
+                            <span className="text-[9.5px] font-mono-tabular text-[#64748b]">
+                              +{tags.length - 3}
+                            </span>
+                          )}
+                        </div>
+                      </button>
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onSetDefaultPreset(preset.id);
-                          flashNotice(`Set "${preset.name}" as default indicator preset.`);
-                        }}
-                        title={preset.isDefault ? 'Default preset' : 'Set as default preset'}
-                        aria-label={`Set ${preset.name} as default`}
-                        className={`p-1 rounded transition-colors cursor-pointer ${
-                          preset.isDefault
-                            ? 'text-[#f59e0b]'
-                            : 'text-[#64748b] hover:text-[#f59e0b]'
-                        }`}
-                      >
-                        <Star
-                          className="w-3.5 h-3.5"
-                          fill={preset.isDefault ? 'currentColor' : 'none'}
-                          aria-hidden="true"
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onDeletePreset(preset.id);
-                          flashNotice(`Deleted preset "${preset.name}".`);
-                        }}
-                        title="Delete preset"
-                        aria-label={`Delete preset ${preset.name}`}
-                        className="p-1 rounded text-[#64748b] hover:text-[#f43f5e] transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSetDefaultPreset(preset.id);
+                            flashNotice(`Set "${preset.name}" as default indicator preset.`);
+                          }}
+                          title={preset.isDefault ? 'Default preset' : 'Set as default preset'}
+                          aria-label={`Set ${preset.name} as default`}
+                          className={`p-1 rounded transition-colors cursor-pointer ${
+                            preset.isDefault
+                              ? 'text-[#f59e0b]'
+                              : 'text-[#64748b] hover:text-[#f59e0b]'
+                          }`}
+                        >
+                          <Star
+                            className="w-3.5 h-3.5"
+                            fill={preset.isDefault ? 'currentColor' : 'none'}
+                            aria-hidden="true"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeletePreset(preset.id);
+                            flashNotice(`Deleted preset "${preset.name}".`);
+                          }}
+                          title="Delete preset"
+                          aria-label={`Delete preset ${preset.name}`}
+                          className="p-1 rounded text-[#64748b] hover:text-[#f43f5e] transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })
+              )}
+            </div>
+          </aside>
+
+          <div className="flex-1 min-w-0 p-4 sm:p-5 overflow-y-auto space-y-6">
+            {notice && (
+              <div
+                role="status"
+                className="flex items-center gap-1.5 text-xs text-[#10b981] bg-[#10b981]/10 border border-[#10b981]/40 rounded-md px-3 py-2"
+              >
+                <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{notice}</span>
               </div>
             )}
-          </section>
 
-          {/* Standard Overlays & Multi-Pane Oscillators */}
-          <section className="space-y-2.5">
-            <h3 className="text-xs font-semibold text-[#8b96a8]">Built-In Technical Indicators</h3>
+            {/* Standard Overlays & Multi-Pane Oscillators */}
+            <section className="space-y-2.5">
+              <h3 className="text-xs font-semibold text-[#8b96a8]">Built-In Technical Indicators</h3>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {(
                 [
@@ -811,6 +885,7 @@ export function IndicatorsModal({
               </button>
             </div>
           </section>
+          </div>
         </div>
       </div>
     </div>

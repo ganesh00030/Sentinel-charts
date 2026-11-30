@@ -193,6 +193,45 @@ export function closePaperPosition(
   };
 }
 
+/**
+ * Liquidates all open paper positions belonging to `symbol` at `exitPrice`,
+ * preserving open positions on other symbols and recording closed trades in history.
+ */
+export function closeAllPaperPositionsForSymbol(
+  account: PaperAccountState,
+  symbol: string,
+  exitPrice: number,
+  nowMs = Date.now()
+): PaperAccountState {
+  const targets = account.positions.filter((p) => p.symbol === symbol);
+  if (targets.length === 0) return account;
+
+  let totalPnl = 0;
+  const closedTrades: PaperClosedTrade[] = targets.map((pos) => {
+    const safeExit = Number.isFinite(exitPrice) && exitPrice > 0 ? exitPrice : pos.entryPrice;
+    const pnlUsd = computePaperPositionPnl(pos, safeExit);
+    totalPnl += pnlUsd;
+    return {
+      id: pos.id,
+      symbol: pos.symbol,
+      side: pos.side,
+      qty: pos.qty,
+      entryPrice: pos.entryPrice,
+      exitPrice: safeExit,
+      pnlUsd,
+      reason: 'manual',
+      closedAt: nowMs,
+    };
+  });
+
+  return {
+    ...account,
+    balanceUsd: Math.max(0, account.balanceUsd + totalPnl),
+    positions: account.positions.filter((p) => p.symbol !== symbol),
+    history: [...closedTrades, ...account.history].slice(0, 80),
+  };
+}
+
 export function reversePaperPosition(
   account: PaperAccountState,
   positionId: string,

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  closeAllPaperPositionsForSymbol,
   createDefaultPaperAccount,
   DEFAULT_PAPER_BALANCE_USD,
   evaluatePaperAccountOnPrices,
@@ -128,4 +129,51 @@ test('Dragging order/position levels and reversing position work accurately acro
   assert.equal(acc.history.length, 1);
   assert.equal(acc.history[0].pnlUsd, 100);
   assert.equal(acc.balanceUsd, DEFAULT_PAPER_BALANCE_USD + 100);
+});
+
+test('closeAllPaperPositionsForSymbol liquidates all open positions for target symbol only', () => {
+  let acc = createDefaultPaperAccount();
+  acc = placePaperOrder(acc, {
+    id: 'pp-btc-1',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 0.1,
+    entryPrice: 60000,
+    livePrice: 60000,
+    leverage: 10,
+    takeProfit: null,
+    stopLoss: null,
+  });
+  acc = placePaperOrder(acc, {
+    id: 'pp-btc-2',
+    symbol: 'BTCUSDT',
+    side: 'Sell',
+    orderType: 'Market',
+    qty: 0.2,
+    entryPrice: 61000,
+    livePrice: 61000,
+    leverage: 10,
+    takeProfit: null,
+    stopLoss: null,
+  });
+  acc = placePaperOrder(acc, {
+    id: 'pp-eth-1',
+    symbol: 'ETHUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 1,
+    entryPrice: 3000,
+    livePrice: 3000,
+    leverage: 5,
+    takeProfit: null,
+    stopLoss: null,
+  });
+
+  // BTC at 61500: +150 on long 0.1, -100 on short 0.2 => +50 net
+  const closed = closeAllPaperPositionsForSymbol(acc, 'BTCUSDT', 61500);
+  assert.equal(closed.positions.length, 1);
+  assert.equal(closed.positions[0].symbol, 'ETHUSDT');
+  assert.equal(closed.history.length, 2);
+  assert.equal(closed.balanceUsd, DEFAULT_PAPER_BALANCE_USD + 50);
 });

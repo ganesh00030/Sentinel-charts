@@ -364,4 +364,125 @@ test('orderbookGrouping computes exact decimal tick ladders and non-overlapping 
   ]);
 });
 
+test('indicatorPresets Quick Save derives unique named presets and matches active indicator sets', async () => {
+  const { DEFAULT_RSI_CONFIG, DEFAULT_SMC_CONFIG } = await import('../../shared/types');
+  const {
+    buildQuickSavePresetName,
+    doesPresetMatchIndicators,
+    summarizeEnabledIndicators,
+  } = await import('../../src/lib/indicatorPresets');
+
+  const clean = {
+    ema20: false,
+    ema50: false,
+    ema200: false,
+    sma50: false,
+    vwap: false,
+    bb: false,
+    volume: false,
+    volumeProfile: false,
+    priceHeatmap: false,
+    rsi: false,
+    rsiConfig: { ...DEFAULT_RSI_CONFIG },
+    macd: false,
+    atr: false,
+    smc: { ...DEFAULT_SMC_CONFIG, enabled: false },
+  };
+  assert.deepEqual(summarizeEnabledIndicators(clean), []);
+  assert.equal(buildQuickSavePresetName(clean, []), 'Clean Chart');
+
+  const scalping = {
+    ...clean,
+    ema20: true,
+    rsi: true,
+    smc: { ...clean.smc, enabled: true },
+  };
+  assert.deepEqual(summarizeEnabledIndicators(scalping), ['EMA 20', 'RSI', 'SMC']);
+  const firstName = buildQuickSavePresetName(scalping, []);
+  assert.equal(firstName, 'EMA 20 + RSI + SMC');
+
+  // Deduplicates cleanly when Quick Save is clicked again with an identical set
+  const secondName = buildQuickSavePresetName(scalping, [{ name: firstName }]);
+  assert.equal(secondName, 'EMA 20 + RSI + SMC #2');
+
+  // Custom name override is preserved
+  assert.equal(buildQuickSavePresetName(scalping, [{ name: firstName }], '  My Scalp  '), 'My Scalp');
+
+  // Compact naming for 4+ active indicators
+  const heavy = { ...scalping, ema50: true, macd: true };
+  assert.equal(buildQuickSavePresetName(heavy, []), 'EMA 20 + EMA 50 +3');
+
+  const preset = {
+    id: 'ind-1',
+    name: firstName,
+    indicators: scalping,
+    candleStyle: { upColor: '#10b981', downColor: '#f43f5e' },
+    isDefault: false,
+    updatedAt: new Date().toISOString(),
+  };
+  assert.equal(doesPresetMatchIndicators(preset, scalping), true);
+  assert.equal(doesPresetMatchIndicators(preset, heavy), false);
+});
+
+test('closeAllPaperPositionsForSymbol liquidates all open positions for the active symbol and keeps other symbols open', async () => {
+  const {
+    closeAllPaperPositionsForSymbol,
+    createDefaultPaperAccount,
+    placePaperOrder,
+  } = await import('../../src/lib/paperTrading');
+
+  let acc = createDefaultPaperAccount(10_000);
+  acc = placePaperOrder(acc, {
+    id: 'btc-1',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 0.5,
+    entryPrice: 60_000,
+    livePrice: 60_000,
+    leverage: 10,
+    takeProfit: null,
+    stopLoss: null,
+    nowMs: 1_000,
+  });
+  acc = placePaperOrder(acc, {
+    id: 'btc-2',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 0.25,
+    entryPrice: 61_000,
+    livePrice: 61_000,
+    leverage: 10,
+    takeProfit: null,
+    stopLoss: null,
+    nowMs: 2_000,
+  });
+  acc = placePaperOrder(acc, {
+    id: 'eth-1',
+    symbol: 'ETHUSDT',
+    side: 'Sell',
+    orderType: 'Market',
+    qty: 2,
+    entryPrice: 3_000,
+    livePrice: 3_000,
+    leverage: 5,
+    takeProfit: null,
+    stopLoss: null,
+    nowMs: 3_000,
+  });
+
+  // Liquidate all BTCUSDT positions at 62,000 (+1,000 + +250 = +1,250 realized PnL)
+  const afterCloseBtc = closeAllPaperPositionsForSymbol(acc, 'BTCUSDT', 62_000, 4_000);
+  assert.equal(afterCloseBtc.positions.length, 1);
+  assert.equal(afterCloseBtc.positions[0].symbol, 'ETHUSDT');
+  assert.equal(afterCloseBtc.history.length, 2);
+  assert.ok(Math.abs(afterCloseBtc.balanceUsd - 11_250) < 1e-6);
+
+  // Calling again for BTCUSDT when none are open is a no-op
+  const noop = closeAllPaperPositionsForSymbol(afterCloseBtc, 'BTCUSDT', 62_500, 5_000);
+  assert.equal(noop, afterCloseBtc);
+});
+
+
 

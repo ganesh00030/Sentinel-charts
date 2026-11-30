@@ -60,10 +60,12 @@ interface BottomWorkstationDrawerProps {
   onSaveScript: (script: { id?: string; name: string; sourceCode: string; enabled: boolean }) => void;
   onToggleScript: (id: string) => void;
   onDeleteScript: (id: string) => void;
+  activeSymbol?: string;
   onClosePosition: (id: string) => void;
   onCancelPaperOrder?: (orderId: string) => void;
   onCancelAllPaperOrders?: () => void;
   onClosePaperPosition?: (posId: string) => void;
+  onCloseAllPaperPositions?: (symbol: string) => void;
   onReversePaperPosition?: (posId: string) => void;
   onUpdatePaperPositionLevels?: (
     posId: string,
@@ -95,10 +97,12 @@ export function BottomWorkstationDrawer({
   onSaveScript,
   onToggleScript,
   onDeleteScript,
+  activeSymbol = '',
   onClosePosition,
   onCancelPaperOrder,
   onCancelAllPaperOrders,
   onClosePaperPosition,
+  onCloseAllPaperPositions,
   onReversePaperPosition,
   onUpdatePaperPositionLevels,
   onUpdatePaperOrderLevels,
@@ -186,6 +190,10 @@ export function BottomWorkstationDrawer({
   const paperPositionsCount = paperAccount?.positions.length ?? 0;
   const paperOrdersCount = paperAccount?.orders.length ?? 0;
   const paperTotalActive = paperPositionsCount + paperOrdersCount;
+  const activeSymbolPositionsCount = useMemo(() => {
+    if (!paperAccount || !activeSymbol) return 0;
+    return paperAccount.positions.filter((p) => p.symbol === activeSymbol).length;
+  }, [paperAccount, activeSymbol]);
 
   const selectScript = (s: CustomIndicatorScript) => {
     setSelectedId(s.id);
@@ -490,7 +498,26 @@ export function BottomWorkstationDrawer({
                   No open paper positions. Open the Trade panel on the right to place a Market, Limit, or Stop paper trade — lines and draggable TP/SL handles will appear directly on the chart.
                 </div>
               ) : (
-                <table className="w-full text-left border-collapse text-xs font-mono-tabular">
+                <div className="flex flex-col">
+                  {onCloseAllPaperPositions && activeSymbol && (
+                    <div className="px-3.5 py-1.5 border-b border-[rgba(110,150,215,0.16)] bg-[#060a14] flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono-tabular text-[#93a7c8]">
+                        Selected Symbol: <strong className="text-[#e6eefc]">{activeSymbol}</strong> ({activeSymbolPositionsCount} open)
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="desktop-close-all-positions-btn"
+                        disabled={activeSymbolPositionsCount === 0}
+                        onClick={() => onCloseAllPaperPositions(activeSymbol)}
+                        aria-label={`Close all open ${activeSymbol} positions`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#ff4d6d]/15 border border-[#ff4d6d]/40 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                        <span>Close All Positions</span>
+                      </button>
+                    </div>
+                  )}
+                  <table className="w-full text-left border-collapse text-xs font-mono-tabular">
                   <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
                     <tr>
                       <th className="py-2 px-3.5">Symbol</th>
@@ -713,6 +740,7 @@ export function BottomWorkstationDrawer({
                     })}
                   </tbody>
                 </table>
+                </div>
               ))}
 
             {paperSubTab === 'orders' &&
