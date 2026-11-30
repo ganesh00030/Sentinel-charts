@@ -367,7 +367,7 @@ export function IndicatorsModal({
                     Dual RSI Panel Settings
                   </span>
                   <p className="text-[10.5px] text-[#8b96a8]">
-                    RSI 1 (cyan) &amp; RSI 2 (green &gt; {rsiCfg.crossLevel}, red &lt; {rsiCfg.crossLevel}) · Dotted {rsiCfg.upperLevel} / {rsiCfg.lowerLevel}
+                    RSI 1 (cyan) &amp; RSI 2 (green &gt; {rsiCfg.crossLevel}, red &lt; {rsiCfg.crossLevel}) · Solid {rsiCfg.upperLevel} / {rsiCfg.lowerLevel}
                   </p>
                 </div>
                 <button
