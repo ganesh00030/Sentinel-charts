@@ -1866,12 +1866,22 @@ export function TradingChartPane({
     const uninstallDoubleTapGuard = installVelaDoubleTapGuard(chart);
 
     // Adaptive layout mode: desktop shows Vela's docked left toolbar; mobile uses fullscreen dialogs + MobileDrawingsSheet
+    let lastLayoutIsMobile: boolean | null = null;
     const syncLayoutMode = () => {
       const isMobile = window.innerWidth < 1024;
       const mode = isMobile ? 'mobile' : 'desktop';
       if (!isMobile) setPositionLongPressMenu(null);
       try {
         chart.renderer.setLayoutMode(mode);
+        if (lastLayoutIsMobile !== isMobile) {
+          lastLayoutIsMobile = isMobile;
+          const h = handlesRef.current;
+          for (const p of chart.panes.list()) {
+            if (p.kind !== 'price' && p.indicators.some((ind) => ind.id === h.rsi?.id)) {
+              chart.panes.setHeightWeight(p.id, isMobile ? 0.44 : 1.0);
+            }
+          }
+        }
       } catch {
         // Safe guard
       }
@@ -3545,15 +3555,18 @@ export function TradingChartPane({
       if (rsi2AxisTagRef.current) rsi2AxisTagRef.current.style.display = 'none';
     }
 
-    // Balance price vs study pane height weights cleanly
+    // Balance price vs study pane height weights cleanly (mobile RSI panel default height is 50% of desktop)
     try {
+      const isMobile = typeof window !== 'undefined' && window.innerWidth < 1024;
       const panes = chart.panes.list();
       for (const p of panes) {
         if (p.kind === 'price') {
           chart.panes.setHeightWeight(p.id, 3.6);
         } else {
+          const isRsi = p.indicators.some((ind) => ind.id === h.rsi?.id);
           const isAtr = p.indicators.some((ind) => ind.id === h.atr?.id);
-          chart.panes.setHeightWeight(p.id, isAtr ? 0.85 : 1.0);
+          const weight = isRsi ? (isMobile ? 0.44 : 1.0) : isAtr ? 0.85 : 1.0;
+          chart.panes.setHeightWeight(p.id, weight);
         }
       }
     } catch {
