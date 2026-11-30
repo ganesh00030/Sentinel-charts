@@ -179,11 +179,12 @@ import {
 import { intervalToSeconds, projectFutureCrosshairTime } from '../lib/intervalParser';
 import {
   resolveSyncedCrosshairTarget,
+  type CrosshairSyncBus,
   type CrosshairSyncEvent,
 } from '../lib/crosshairSync';
 import { FuturisticSettingsIcon } from '../components/SentinelLogoIcon';
 
-export type { CrosshairSyncEvent };
+export type { CrosshairSyncBus, CrosshairSyncEvent };
 
 registerSentinelVelaPlugins();
 registerSentinelDrawingIcons();
@@ -220,7 +221,7 @@ interface TradingChartPaneProps {
   onClosePriceAlertTool?: () => void;
   onRegisterDrawingController?: (controller: VelaDrawingControllerHandle | null) => void;
   onDrawingUiStateChange?: (state: VelaDrawingUiState) => void;
-  syncedCrosshair: CrosshairSyncEvent | null;
+  crosshairSyncBus?: CrosshairSyncBus;
   syncCrosshairEnabled: boolean;
   onToggleCrosshairSync?: () => void;
   replayActive?: boolean;
@@ -264,7 +265,6 @@ interface TradingChartPaneProps {
   }) => Promise<void> | void;
   onDeleteAlert?: (id: string) => Promise<void> | void;
   onAdjustTradeLevel?: (level: 'entry' | 'tp' | 'sl', nextPrice: number) => void;
-  onCrosshairBroadcast: (event: CrosshairSyncEvent) => void;
   onKlinesChange?: (klines: BybitKline[]) => void;
   onRegisterSnapshotter?: (captureFn: (() => string | null) | null) => void;
 }
@@ -296,7 +296,7 @@ export function TradingChartPane({
   onClosePriceAlertTool,
   onRegisterDrawingController,
   onDrawingUiStateChange,
-  syncedCrosshair,
+  crosshairSyncBus,
   syncCrosshairEnabled,
   onToggleCrosshairSync,
   replayActive = false,
@@ -326,7 +326,6 @@ export function TradingChartPane({
   onCreateAlert,
   onDeleteAlert,
   onAdjustTradeLevel,
-  onCrosshairBroadcast,
   onKlinesChange,
   onRegisterSnapshotter,
 }: TradingChartPaneProps) {
@@ -2520,7 +2519,7 @@ export function TradingChartPane({
           const prevB = lastBroadcastCrosshairRef.current;
           if (!prevB || prevB.time !== null || prevB.price !== null) {
             lastBroadcastCrosshairRef.current = { time: null, price: null };
-            onCrosshairBroadcastRef.current({
+            crosshairSyncBusRef.current?.publish({
               sourcePaneId: paneId,
               sourceSymbol: symbolRef.current,
               sourceInterval: intervalRef.current,
@@ -2565,7 +2564,7 @@ export function TradingChartPane({
         const prevB = lastBroadcastCrosshairRef.current;
         if (!prevB || prevB.time !== nextTime || prevB.price !== nextPrice) {
           lastBroadcastCrosshairRef.current = { time: nextTime, price: nextPrice };
-          onCrosshairBroadcastRef.current({
+          crosshairSyncBusRef.current?.publish({
             sourcePaneId: paneId,
             sourceSymbol: symbolRef.current,
             sourceInterval: intervalRef.current,
@@ -2858,47 +2857,75 @@ export function TradingChartPane({
     };
   }, [goToDateRequest, isActive, scheduleOverlayDraw]);
 
-  const onCrosshairBroadcastRef = useRef(onCrosshairBroadcast);
-  onCrosshairBroadcastRef.current = onCrosshairBroadcast;
+  const crosshairSyncBusRef = useRef<CrosshairSyncBus | undefined>(crosshairSyncBus);
+  crosshairSyncBusRef.current = crosshairSyncBus;
 
-  // Apply synced crosshair from sibling panes in multi-chart mode
+  // Apply synced crosshair from sibling panes in multi-chart mode via zero-React-render bus
   useEffect(() => {
+    if (!crosshairSyncBus) return;
+
+    const applySyncedEvent = (event: CrosshairSyncEvent | null) => {
+      const chart = chartRef.current;
+      if (!chart) return;
+
+      const resolved = resolveSyncedCrosshairTarget({
+        event,
+        targetPaneId: paneId,
+        targetSymbol: symbolRef.current,
+        targetInterval: intervalRef.current,
+        targetKlines: klinesRef.current,
+        syncEnabled: syncCrosshairEnabledRef.current,
+      });
+
+      if (resolved.isSelf) return;
+
+      isExternalCrosshairRef.current = true;
+      try {
+        if (resolved.shouldClear || resolved.timeMs === null) {
+          chart.renderer.setExternalCrosshair(null, null);
+          setHoverInfo((prev) => (prev === null ? prev : null));
+        } else {
+          chart.renderer.setExternalCrosshair(resolved.timeMs, resolved.price);
+          if (resolved.matchedCandle) {
+            const matched = resolved.matchedCandle;
+            setHoverInfo((prev) =>
+              prev && prev.candle.time === matched.time && prev.candle.close === matched.close
+                ? prev
+                : { candle: matched, x: 0, y: 0 }
+            );
+          }
+        }
+      } catch {
+        // Safe guard if timestamp not in this pane's range
+      } finally {
+        isExternalCrosshairRef.current = false;
+      }
+    };
+
+    const unsub = crosshairSyncBus.subscribe(applySyncedEvent);
+    const existing = crosshairSyncBus.getLastEvent();
+    if (existing) {
+      applySyncedEvent(existing);
+    }
+
+    return unsub;
+  }, [crosshairSyncBus, paneId]);
+
+  // Immediately clear any external crosshair overlay when crosshair sync is toggled OFF
+  useEffect(() => {
+    if (syncCrosshairEnabled) return;
     const chart = chartRef.current;
     if (!chart) return;
-
-    const resolved = resolveSyncedCrosshairTarget({
-      event: syncedCrosshair,
-      targetPaneId: paneId,
-      targetSymbol: symbol,
-      targetInterval: interval,
-      targetKlines: klinesRef.current,
-      syncEnabled: syncCrosshairEnabled,
-    });
-
-    if (resolved.isSelf) return;
-
     isExternalCrosshairRef.current = true;
     try {
-      if (resolved.shouldClear || resolved.timeMs === null) {
-        chart.renderer.setExternalCrosshair(null, null);
-        setHoverInfo((prev) => (prev === null ? prev : null));
-      } else {
-        chart.renderer.setExternalCrosshair(resolved.timeMs, resolved.price);
-        if (resolved.matchedCandle) {
-          const matched = resolved.matchedCandle;
-          setHoverInfo((prev) =>
-            prev && prev.candle.time === matched.time && prev.candle.close === matched.close
-              ? prev
-              : { candle: matched, x: 0, y: 0 }
-          );
-        }
-      }
+      chart.renderer.setExternalCrosshair(null, null);
+      setHoverInfo((prev) => (prev === null ? prev : null));
     } catch {
-      // Safe guard if timestamp not in this pane's range
+      // Safe guard
     } finally {
       isExternalCrosshairRef.current = false;
     }
-  }, [syncedCrosshair, syncCrosshairEnabled, paneId, symbol, interval]);
+  }, [syncCrosshairEnabled]);
 
   // 2. Fetch initial Bybit V5 historical klines when symbol or timeframe changes (with instant offline cache hydration)
   useEffect(() => {
@@ -3253,7 +3280,7 @@ export function TradingChartPane({
       copy.push(updatedLast);
       return { symbol: reqSym, interval: reqTf, items: copy };
     });
-  }, [ticker?.lastPrice, ticker?.updatedAt]);
+  }, [ticker?.lastPrice]);
 
   // 3B. Detect newly formed Market Structure Changes when viewing a high-timeframe chart updated via WS
   useEffect(() => {

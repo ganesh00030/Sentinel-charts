@@ -22,6 +22,64 @@ export interface ResolvedSyncedCrosshair {
   matchedCandle: BybitKline | null;
 }
 
+type CrosshairSyncListener = (event: CrosshairSyncEvent | null) => void;
+
+/**
+ * Lightweight zero-React-render pub/sub bus for 60fps multi-pane crosshair replication.
+ * Decouples high-frequency pointer moves from root App React state updates so rapid
+ * crosshair movement across 2-4 open charts never triggers Maximum update depth loops.
+ */
+export interface CrosshairSyncBus {
+  publish: (event: CrosshairSyncEvent | null) => void;
+  clear: () => void;
+  subscribe: (listener: CrosshairSyncListener) => () => void;
+  getLastEvent: () => CrosshairSyncEvent | null;
+}
+
+export function createCrosshairSyncBus(): CrosshairSyncBus {
+  const listeners = new Set<CrosshairSyncListener>();
+  let lastEvent: CrosshairSyncEvent | null = null;
+  let broadcasting = false;
+
+  const publish = (event: CrosshairSyncEvent | null) => {
+    // Re-entrancy guard makes echo loops impossible
+    if (broadcasting) return;
+    if (
+      lastEvent === event ||
+      (lastEvent &&
+        event &&
+        lastEvent.sourcePaneId === event.sourcePaneId &&
+        lastEvent.sourceSymbol === event.sourceSymbol &&
+        lastEvent.sourceInterval === event.sourceInterval &&
+        lastEvent.time === event.time &&
+        lastEvent.price === event.price)
+    ) {
+      return;
+    }
+    lastEvent = event;
+    broadcasting = true;
+    try {
+      for (const listener of listeners) {
+        listener(event);
+      }
+    } finally {
+      broadcasting = false;
+    }
+  };
+
+  return {
+    publish,
+    clear: () => publish(null),
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getLastEvent: () => lastEvent,
+  };
+}
+
 /**
  * Resolves how a crosshair movement broadcast from one chart pane should be replicated
  * onto a sibling chart pane in a multi-pane layout (supporting both identical and

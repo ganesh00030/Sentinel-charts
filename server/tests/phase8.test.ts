@@ -240,3 +240,128 @@ test('resolveSyncedCrosshairTarget replicates crosshair movement across same/mix
   assert.equal(disabledRes.timeMs, null);
 });
 
+test('createCrosshairSyncBus deduplicates consecutive events, blocks re-entrant echo loops, and clears cleanly', async () => {
+  const { createCrosshairSyncBus } = await import('../../src/lib/crosshairSync');
+  const bus = createCrosshairSyncBus();
+
+  const received: Array<{ sourcePaneId: string; time: number | null; price: number | null } | null> = [];
+  let echoAttempts = 0;
+
+  const unsubA = bus.subscribe((ev) => {
+    received.push(
+      ev ? { sourcePaneId: ev.sourcePaneId, time: ev.time, price: ev.price } : null
+    );
+    // Simulate a faulty sibling pane attempting to re-publish synchronously during notification
+    if (ev && ev.sourcePaneId === 'pane-1') {
+      echoAttempts += 1;
+      bus.publish({
+        sourcePaneId: 'pane-2',
+        sourceSymbol: 'BTCUSDT',
+        sourceInterval: '15',
+        time: ev.time,
+        price: ev.price,
+      });
+    }
+  });
+
+  const sampleEvent = {
+    sourcePaneId: 'pane-1',
+    sourceSymbol: 'BTCUSDT',
+    sourceInterval: '15' as const,
+    time: 1_700_006_400,
+    price: 68_420.5,
+  };
+
+  // First publish delivers once; re-entrant echo from pane-2 is blocked
+  bus.publish(sampleEvent);
+  assert.equal(received.length, 1);
+  assert.equal(echoAttempts, 1);
+  assert.equal(bus.getLastEvent()?.sourcePaneId, 'pane-1');
+
+  // Identical consecutive publish is deduplicated
+  bus.publish({ ...sampleEvent });
+  assert.equal(received.length, 1);
+
+  // Clear notifies listeners with null and deduplicates repeated clears
+  bus.clear();
+  bus.clear();
+  assert.equal(received.length, 2);
+  assert.equal(received[1], null);
+  assert.equal(bus.getLastEvent(), null);
+
+  unsubA();
+});
+
+test('orderbookGrouping computes exact decimal tick ladders and non-overlapping bid/ask buckets', async () => {
+  const {
+    formatTickSizeLabel,
+    getDecimalsForTickSize,
+    getSelectableTickSizes,
+    groupOrderbookLevels,
+  } = await import('../../src/lib/orderbookGrouping');
+
+  assert.equal(getDecimalsForTickSize(0.1), 1);
+  assert.equal(getDecimalsForTickSize(0.05), 2);
+  assert.equal(getDecimalsForTickSize(1), 0);
+  assert.equal(getDecimalsForTickSize(5), 0);
+  assert.equal(getDecimalsForTickSize(10), 0);
+  assert.equal(getDecimalsForTickSize(1e-5), 5);
+  assert.equal(formatTickSizeLabel(0.1), '0.1');
+  assert.equal(formatTickSizeLabel(5), '5');
+
+  const btcTicks = getSelectableTickSizes(0.1, 1, 80_000);
+  assert.ok(btcTicks.includes(0.1));
+  assert.ok(btcTicks.includes(1));
+  assert.ok(btcTicks.includes(5));
+  assert.ok(btcTicks.includes(10));
+
+  // Even before instrument tickSize hydrates (undefined, fallback priceScale 2), high-priced pairs keep 0.1/1/5/10
+  const unhydratedHighPriceTicks = getSelectableTickSizes(undefined, 2, 50_000);
+  assert.ok(unhydratedHighPriceTicks.includes(0.1));
+  assert.ok(unhydratedHighPriceTicks.includes(1));
+  assert.ok(unhydratedHighPriceTicks.includes(5));
+  assert.ok(unhydratedHighPriceTicks.includes(10));
+
+  // Bids floor DOWN to tick multiple (sorted desc); Asks ceil UP to tick multiple (sorted asc)
+  const rawBids = [
+    { price: 68424.9, size: 1.2 },
+    { price: 68420.1, size: 2.3 },
+    { price: 68419.8, size: 0.5 },
+    { price: 68415.0, size: 1.5 },
+  ];
+  const rawAsks = [
+    { price: 68425.1, size: 0.8 },
+    { price: 68429.9, size: 1.1 },
+    { price: 68430.0, size: 2.0 },
+    { price: 68430.2, size: 0.4 },
+  ];
+
+  const groupedBids5 = groupOrderbookLevels(rawBids, 5, 'bid', 10);
+  assert.deepEqual(groupedBids5, [
+    { price: 68420, size: 3.5 },
+    { price: 68415, size: 2 },
+  ]);
+
+  const groupedAsks5 = groupOrderbookLevels(rawAsks, 5, 'ask', 10);
+  assert.deepEqual(groupedAsks5, [
+    { price: 68430, size: 3.9 },
+    { price: 68435, size: 0.4 },
+  ]);
+
+  // Verify bids and asks never overlap even across boundary prices (e.g. 68424.9 vs 68425.1)
+  assert.ok(groupedBids5[0].price < groupedAsks5[0].price);
+
+  // Verify sub-dollar 0.1 tick precision without float drift (e.g., 0.1 + 0.2 !== 0.30000000000000004)
+  const subDollarBids = [
+    { price: 0.34, size: 10 },
+    { price: 0.31, size: 5 },
+    { price: 0.29, size: 8 },
+  ];
+  const groupedSub = groupOrderbookLevels(subDollarBids, 0.1, 'bid', 10);
+  assert.deepEqual(groupedSub, [
+    { price: 0.3, size: 15 },
+    { price: 0.2, size: 8 },
+  ]);
+});
+
+

@@ -121,7 +121,8 @@ import {
   type VelaDrawingUiState,
   type VelaToolbarMode,
 } from './chart/velaDrawings';
-import { TradingChartPane, type CrosshairSyncEvent } from './chart/TradingChartPane';
+import { TradingChartPane } from './chart/TradingChartPane';
+import { createCrosshairSyncBus } from './lib/crosshairSync';
 import { WorkstationTopToolbar } from './components/WorkstationTopToolbar';
 import { WatchlistPanel } from './components/WatchlistPanel';
 import {
@@ -338,7 +339,7 @@ export default function App() {
     symbol: false,
     timeframe: false,
   });
-  const [syncedCrosshair, setSyncedCrosshair] = useState<CrosshairSyncEvent | null>(null);
+  const [crosshairSyncBus] = useState(() => createCrosshairSyncBus());
 
   // Indicators, Saved Presets, SMC, Candle Style, and Custom Scripts
   const [indicatorPresets, setIndicatorPresets] = useState<IndicatorPreset[]>(() => {
@@ -580,16 +581,23 @@ export default function App() {
   const [streamHealth, setStreamHealth] = useState<WsStreamHealth>(() => wsClient.getHealth());
   const snapshotCaptureRef = useRef<(() => string | null) | null>(null);
   const lastLiveOrderbookWsAtRef = useRef<{ symbol: string; atMs: number } | null>(null);
+  const orderbookBufferRef = useRef<{
+    symbol: string;
+    bids: OrderbookLevel[];
+    asks: OrderbookLevel[];
+    dirty: boolean;
+  }>({ symbol: '', bids: [], asks: [], dirty: false });
+  const orderbookFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const handleToggleSync = useCallback((key: keyof LayoutSyncConfig) => {
-    setSyncConfig((prev) => {
-      const nextVal = !prev[key];
-      if (key === 'crosshair' && !nextVal) {
-        setSyncedCrosshair(null);
-      }
-      return { ...prev, [key]: nextVal };
-    });
+    setSyncConfig((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
+
+  useEffect(() => {
+    if (!syncConfig.crosshair) {
+      crosshairSyncBus.clear();
+    }
+  }, [syncConfig.crosshair, crosshairSyncBus]);
 
   const activePane = useMemo(
     () => panes.find((p) => p.id === activePaneId) ?? panes[0],
@@ -927,6 +935,11 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     let orderbookInFlight = false;
+    if (orderbookFlushTimerRef.current) {
+      clearTimeout(orderbookFlushTimerRef.current);
+      orderbookFlushTimerRef.current = null;
+    }
+    orderbookBufferRef.current = { symbol: activeSymbol, bids: [], asks: [], dirty: false };
     setBids([]);
     setAsks([]);
     setLiquidations([]);
@@ -938,6 +951,12 @@ export default function App() {
       fetchOrderbook(activeSymbol, 50)
         .then((snap) => {
           if (cancelled || activeSymbolRef.current !== activeSymbol) return;
+          orderbookBufferRef.current = {
+            symbol: activeSymbol,
+            bids: snap.bids,
+            asks: snap.asks,
+            dirty: false,
+          };
           setBids(snap.bids);
           setAsks(snap.asks);
         })
@@ -1033,12 +1052,29 @@ export default function App() {
           symbol: msg.symbol,
           atMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
         };
+        const buf = orderbookBufferRef.current;
+        if (buf.symbol !== msg.symbol) {
+          buf.symbol = msg.symbol;
+          buf.bids = [];
+          buf.asks = [];
+        }
         if (msg.mode === 'snapshot') {
-          setBids(msg.bids.sort((a, b) => b.price - a.price).slice(0, 50));
-          setAsks(msg.asks.sort((a, b) => a.price - b.price).slice(0, 50));
+          buf.bids = msg.bids.slice().sort((a, b) => b.price - a.price).slice(0, 50);
+          buf.asks = msg.asks.slice().sort((a, b) => a.price - b.price).slice(0, 50);
         } else {
-          setBids((prev) => applyOrderbookDelta(prev, msg.bids, 'desc'));
-          setAsks((prev) => applyOrderbookDelta(prev, msg.asks, 'asc'));
+          buf.bids = applyOrderbookDelta(buf.bids, msg.bids, 'desc');
+          buf.asks = applyOrderbookDelta(buf.asks, msg.asks, 'asc');
+        }
+        buf.dirty = true;
+        if (!orderbookFlushTimerRef.current) {
+          orderbookFlushTimerRef.current = setTimeout(() => {
+            orderbookFlushTimerRef.current = null;
+            const current = orderbookBufferRef.current;
+            if (!current.dirty || current.symbol !== activeSymbolRef.current) return;
+            current.dirty = false;
+            setBids(current.bids);
+            setAsks(current.asks);
+          }, 100);
         }
         return;
       }
@@ -1052,6 +1088,10 @@ export default function App() {
     wsClient.connect();
 
     return () => {
+      if (orderbookFlushTimerRef.current) {
+        clearTimeout(orderbookFlushTimerRef.current);
+        orderbookFlushTimerRef.current = null;
+      }
       unsubConn();
       unsubHealth();
       unsubMsg();
@@ -2876,7 +2916,7 @@ export default function App() {
                   onDrawingUiStateChange={
                     pane.id === activePaneId ? handleDrawingUiStateChange : undefined
                   }
-                  syncedCrosshair={syncedCrosshair}
+                  crosshairSyncBus={crosshairSyncBus}
                   syncCrosshairEnabled={syncConfig.crosshair}
                   onToggleCrosshairSync={() => handleToggleSync('crosshair')}
                   replayActive={replayActive && pane.id === activePaneId}
@@ -2921,7 +2961,6 @@ export default function App() {
                   onReversePaperPosition={handleReversePaperPosition}
                   onUpdatePaperOrderLevel={handleUpdatePaperOrderLevel}
                   onUpdatePaperPositionLevel={handleUpdatePaperPositionLevel}
-                  onCrosshairBroadcast={setSyncedCrosshair}
                   onKlinesChange={pane.id === activePaneId ? setActiveKlines : undefined}
                   onRegisterSnapshotter={
                     pane.id === activePaneId ? handleRegisterSnapshotter : undefined
@@ -3141,6 +3180,7 @@ export default function App() {
             <OrderbookAndLiqPanel
               symbol={activeSymbol}
               priceScale={activePriceScale}
+              tickSize={activeInstrument?.tickSize}
               ticker={tickers[activeSymbol]}
               bids={bids}
               asks={asks}
@@ -3326,6 +3366,7 @@ export default function App() {
                 <OrderbookAndLiqPanel
                   symbol={activeSymbol}
                   priceScale={activePriceScale}
+                  tickSize={activeInstrument?.tickSize}
                   ticker={tickers[activeSymbol]}
                   bids={bids}
                   asks={asks}

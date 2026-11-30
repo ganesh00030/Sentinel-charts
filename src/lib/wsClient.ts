@@ -135,6 +135,7 @@ export class PerpWsClient {
   private lastPingSentAt = 0;
   private lastPongReceivedAt = 0;
   private lastResubscribePulseAt = 0;
+  private lastHealthEmitAt = 0;
   private latencyMs: number | null = null;
   private heartbeatSeq = 0;
   private lifecycleBound = false;
@@ -245,11 +246,14 @@ export class PerpWsClient {
         ) {
           this.lastDataAt = now;
           this.upstreamConnected = true;
-          if (this.stalled || !this.connected) {
+          const recovered = this.stalled || !this.connected;
+          if (recovered) {
             this.stalled = false;
             this.setConnected(true);
           }
-          this.emitHealth();
+          if (recovered || now - this.lastHealthEmitAt >= 1_500) {
+            this.emitHealth();
+          }
         }
 
         for (const listener of this.messageListeners) {
@@ -403,6 +407,7 @@ export class PerpWsClient {
   }
 
   private emitHealth(): void {
+    this.lastHealthEmitAt = Date.now();
     const snapshot = this.getHealth();
     for (const listener of this.healthListeners) {
       listener(snapshot);
