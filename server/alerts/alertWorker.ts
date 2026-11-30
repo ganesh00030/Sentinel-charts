@@ -15,6 +15,7 @@ import { isValidInterval } from '../bybit/parser.ts';
 import {
   DEFAULT_ALERTS_WATCHLIST,
   DEFAULT_SMC_SENTINEL_RULES,
+  upgradeDefaultAlertsWatchlistIfNeeded,
 } from '../../src/lib/smcSentinelConfig.ts';
 import { evaluateCandleAlert, evaluatePriceAlert } from './evaluator.ts';
 import {
@@ -41,17 +42,17 @@ import {
 } from './telegramService.ts';
 
 const ALERT_COOLDOWN_MS = 60_000;
-const MAX_CACHED_CANDLES = 250;
-const PRELOAD_CANDLE_LIMIT = 250;
+const MAX_CACHED_CANDLES = 500;
+const PRELOAD_CANDLE_LIMIT = 500;
 const BUFFER_PRELOAD_CONCURRENCY = 4;
 const PRELOAD_RETRY_BACKOFF_MS = 30_000;
 const DEFAULT_SMC_BATCH_WINDOW_MS = 6_500;
 const DEFAULT_SMC_BATCH_DEBOUNCE_MS = 1_500;
-const DEFAULT_SMC_BATCH_MAX_WAIT_MS = 15_000;
+const DEFAULT_SMC_BATCH_MAX_WAIT_MS = 25_000;
 const SENT_SMC_BATCH_TTL_MS = 15 * 60_000;
 const RECONCILE_POLL_MS = 2_500;
 const RECONCILE_AFTER_CLOSE_DELAY_MS = 3_000;
-const RECONCILE_MAX_AGE_MS = 120_000;
+const RECONCILE_MAX_AGE_MS = 240_000;
 const RECONCILE_CONCURRENCY = 10;
 const ENV_DEFAULT_USER_ID = '__env_default__';
 
@@ -328,7 +329,13 @@ export class AlertWorker {
 
   public refresh(syncTopics = true): void {
     this.activeRules = this.db.listAllActiveAlerts();
-    const dbConfigs = this.db.listAllSmcEventConfigs();
+    const dbConfigs = this.db.listAllSmcEventConfigs().map((cfg) => {
+      const wlUpgrade = upgradeDefaultAlertsWatchlistIfNeeded(cfg.watchlist);
+      if (wlUpgrade.upgraded) {
+        return { ...cfg, watchlist: wlUpgrade.watchlist };
+      }
+      return cfg;
+    });
     this.smcConfigs = [...dbConfigs];
     this.envFallbackActive = false;
 
@@ -721,8 +728,8 @@ export class AlertWorker {
       return true;
     }
 
-    if (closedSlice.length < 15) {
-      // Buffer is not hydrated enough yet; queue this close so ensureCandleBuffer replays it
+    if (!this.hydratedBufferKeys.has(key) || closedSlice.length < 15) {
+      // Buffer is not hydrated with full REST history yet; queue this close so ensureCandleBuffer replays it
       const prevPending = this.pendingClosedBarByKey.get(key) ?? 0;
       if (closedBarTime > prevPending) this.pendingClosedBarByKey.set(key, closedBarTime);
       return false;

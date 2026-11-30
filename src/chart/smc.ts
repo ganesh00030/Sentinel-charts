@@ -1508,7 +1508,7 @@ export function computeSmcAnalysis(
     liquiditySweeps: finalLiquiditySweeps,
     threeDrives: threeDrives.slice(-6),
     barBiases,
-    events: events.slice(-60),
+    events: events.slice(-120),
   };
 }
 

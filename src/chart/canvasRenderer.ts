@@ -9,6 +9,10 @@ import type {
   TradeChartPreview,
 } from '../../shared/types';
 import type { SmcAnalysisResult } from './smc';
+import {
+  computeSmcPulseIntensity,
+  type SmcStructurePulseOverlay,
+} from './smcPulse';
 import { computeVisibleVolumeProfile } from './indicators';
 import { formatPrice } from '../lib/format';
 import { computeSessionBoxes } from '../lib/sessions';
@@ -758,7 +762,8 @@ export function renderChartOverlay(
   volumeCandles?: VolumeCandlesOptions,
   mobileCrosshair?: MobileCrosshairOverlay | null,
   drawingDefaults?: DrawingDefaultsConfig,
-  volumeProfile?: VolumeProfileOptions
+  volumeProfile?: VolumeProfileOptions,
+  smcPulse?: SmcStructurePulseOverlay | null
 ): void {
   const { width, height, priceScale, timeToX, priceToY } = mapper;
   ctx.clearRect(0, 0, width, height);
@@ -988,21 +993,59 @@ export function renderChartOverlay(
       if (x2 < 0 || x1 > width || y < 0 || y > height) continue;
 
       const isSwing = brk.tier === 'swing';
-      const lineColor = isSwing
-        ? 'rgba(255, 255, 255, 0.92)'
-        : hexToRgba(brk.direction === 'bull' ? smcConfig.bullColor : smcConfig.bearColor, 0.72);
-      const textColor = isSwing
+      const baseColor = isSwing
         ? '#ffffff'
         : brk.direction === 'bull'
           ? smcConfig.bullColor
           : smcConfig.bearColor;
 
+      const pulseEntry = smcPulse?.pulsesByBreakId.get(brk.id);
+      const pulse =
+        pulseEntry && smcPulse ? computeSmcPulseIntensity(pulseEntry, smcPulse.nowMs) : null;
+      const intensity = pulse?.active ? pulse.intensity : 0;
+
+      const baseLineAlpha = isSwing ? 0.92 : 0.72;
+      const lineAlpha = intensity > 0.01 ? Math.min(1, baseLineAlpha + (1 - baseLineAlpha) * intensity) : baseLineAlpha;
+      const lineColor = hexToRgba(baseColor, lineAlpha);
+      const textColor = isSwing
+        ? '#ffffff'
+        : brk.direction === 'bull'
+          ? smcConfig.bullColor
+          : smcConfig.bearColor;
+      const baseLineWidth = isSwing ? 1.25 : 1;
+      const lineY = Math.round(y) + 0.5;
+
+      // Subtle under-glow stroke along the structure break line during HTF pulse
+      if (intensity > 0.01) {
+        ctx.save();
+        ctx.strokeStyle = hexToRgba(baseColor, 0.26 * intensity);
+        ctx.lineWidth = baseLineWidth + 2.8 * intensity;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(x1, lineY);
+        ctx.lineTo(x2, lineY);
+        ctx.stroke();
+
+        // Subtle expanding confirmation ripple at break endpoint (x2, y)
+        if (x2 >= 0 && x2 <= width) {
+          const rippleAlpha = 0.48 * (1 - pulse!.ripple) * intensity;
+          if (rippleAlpha > 0.02) {
+            ctx.strokeStyle = hexToRgba(baseColor, rippleAlpha);
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.arc(x2, lineY, 2.2 + pulse!.ripple * 5.8, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+
       ctx.strokeStyle = lineColor;
-      ctx.lineWidth = isSwing ? 1.25 : 1;
+      ctx.lineWidth = baseLineWidth + 0.55 * intensity;
       ctx.setLineDash(isSwing ? [] : [4, 3]);
       ctx.beginPath();
-      ctx.moveTo(x1, Math.round(y) + 0.5);
-      ctx.lineTo(x2, Math.round(y) + 0.5);
+      ctx.moveTo(x1, lineY);
+      ctx.lineTo(x2, lineY);
       ctx.stroke();
 
       ctx.setLineDash([]);
@@ -1013,8 +1056,33 @@ export function renderChartOverlay(
       const tag = brk.kind === 'CHoCH' ? 'CH' : brk.isFirstBos ? '1st BS' : 'BS';
       const tw = ctx.measureText(tag).width;
       const textY = brk.direction === 'bull' ? y - 4 : y + 10;
-      ctx.fillStyle = textColor;
-      ctx.fillText(tag, midX - tw / 2, textY);
+
+      if (intensity > 0.01) {
+        const pillW = tw + 8;
+        const pillH = isSwing ? 13 : 12;
+        const pillX = midX - pillW / 2;
+        const pillY = brk.direction === 'bull' ? y - 13.5 : y + 1.5;
+        ctx.save();
+        ctx.fillStyle = hexToRgba(baseColor, 0.16 * intensity);
+        ctx.strokeStyle = hexToRgba(baseColor, 0.42 * intensity);
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(pillX, pillY, pillW, pillH, 3);
+        } else {
+          ctx.rect(pillX, pillY, pillW, pillH);
+        }
+        ctx.fill();
+        ctx.stroke();
+        ctx.shadowColor = hexToRgba(baseColor, 0.62 * intensity);
+        ctx.shadowBlur = 7 * intensity;
+        ctx.fillStyle = textColor;
+        ctx.fillText(tag, midX - tw / 2, textY);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = textColor;
+        ctx.fillText(tag, midX - tw / 2, textY);
+      }
     }
     ctx.restore();
 

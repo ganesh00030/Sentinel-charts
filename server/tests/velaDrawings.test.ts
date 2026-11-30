@@ -1276,6 +1276,289 @@ test('renderChartOverlay renders OB and FVG boxes without drawing text labels on
   assert.deepEqual(drawnTexts, ['® Gani Trades']);
 });
 
+test('smcPulse detects HTF alerts/breaks, filters scroll-back history, and computes smooth breathing pulse curve', async () => {
+  const {
+    SMC_PULSE_DURATION_MS,
+    computeSmcPulseIntensity,
+    detectNewLiveStructureBreaks,
+    findMatchingStructureBreakIds,
+    isHighTimeframe,
+    isSmcStructureChangeAlert,
+    pruneExpiredSmcPulses,
+  } = await import('../../src/chart/smcPulse.ts');
+
+  assert.equal(isHighTimeframe('60'), true);
+  assert.equal(isHighTimeframe('240'), true);
+  assert.equal(isHighTimeframe('D'), true);
+  assert.equal(isHighTimeframe('W'), true);
+  assert.equal(isHighTimeframe('M'), true);
+  assert.equal(isHighTimeframe('1H'), true);
+  assert.equal(isHighTimeframe('4H'), true);
+  assert.equal(isHighTimeframe('15'), false);
+  assert.equal(isHighTimeframe('15m'), false);
+  assert.equal(isHighTimeframe('30m'), false);
+  assert.equal(isHighTimeframe('1m'), false);
+
+  assert.equal(
+    isSmcStructureChangeAlert({
+      timeframe: '1H',
+      eventIds: ['internal_choch'],
+      message: '1H Internal CHoCH Bullish',
+    }),
+    true
+  );
+  assert.equal(
+    isSmcStructureChangeAlert({
+      timeframe: '15m',
+      eventIds: ['internal_choch'],
+      message: '15m Internal CHoCH Bullish',
+    }),
+    false
+  );
+  assert.equal(
+    isSmcStructureChangeAlert({
+      timeframe: '4H',
+      eventIds: ['fvg_tap'],
+      message: '4H FVG tap Bearish',
+    }),
+    false
+  );
+
+  // Scroll-back bar added far in the past must NEVER trigger pulse; live bar must trigger
+  const added = detectNewLiveStructureBreaks({
+    prevIds: new Set(['old-1']),
+    currentBreaks: [
+      {
+        id: 'old-1',
+        tier: 'internal',
+        kind: 'BOS',
+        direction: 'bull',
+        price: 100,
+        startTime: 1000,
+        endTime: 2000,
+      },
+      {
+        id: 'scrollback-left',
+        tier: 'swing',
+        kind: 'CHoCH',
+        direction: 'bear',
+        price: 90,
+        startTime: 100,
+        endTime: 500,
+      },
+      {
+        id: 'live-htf-break',
+        tier: 'internal',
+        kind: 'CHoCH',
+        direction: 'bull',
+        price: 112,
+        startTime: 9000,
+        endTime: 10_000,
+      },
+    ],
+    latestCandleTimeSec: 10_000,
+    intervalSec: 3600,
+  });
+  assert.deepEqual(
+    added.map((b) => b.id),
+    ['live-htf-break']
+  );
+
+  const matched = findMatchingStructureBreakIds({
+    structureBreaks: [
+      {
+        id: 'int-bos-bear',
+        tier: 'internal',
+        kind: 'BOS',
+        direction: 'bear',
+        price: 95,
+        startTime: 200,
+        endTime: 300,
+      },
+      {
+        id: 'swg-choch-bull',
+        tier: 'swing',
+        kind: 'CHoCH',
+        direction: 'bull',
+        price: 110,
+        startTime: 300,
+        endTime: 400,
+      },
+    ],
+    smcConfig: { showSwingStructure: true, showInternalStructure: true },
+    eventIds: ['swing_choch'],
+    direction: 'bullish',
+  });
+  assert.deepEqual(matched, ['swg-choch-bull']);
+
+  // Pulse envelope: active during duration, expires cleanly
+  const entry = {
+    breakId: 'swg-choch-bull',
+    startedAtMs: 1000,
+    durationMs: SMC_PULSE_DURATION_MS,
+    sourceTimeframe: '1H',
+    direction: 'bull' as const,
+  };
+  const mid = computeSmcPulseIntensity(entry, 1500);
+  assert.equal(mid.active, true);
+  assert.ok(mid.intensity > 0 && mid.intensity <= 1);
+  const done = computeSmcPulseIntensity(entry, 1000 + SMC_PULSE_DURATION_MS + 10);
+  assert.equal(done.active, false);
+  assert.equal(done.intensity, 0);
+
+  const map = new Map([['swg-choch-bull', entry]]);
+  assert.equal(pruneExpiredSmcPulses(map, 1500), 1);
+  assert.equal(pruneExpiredSmcPulses(map, 1000 + SMC_PULSE_DURATION_MS), 0);
+});
+
+test('renderChartOverlay paints subtle line glow, endpoint ripple, and label highlight pill during active smcPulse', async () => {
+  const { DEFAULT_SMC_CONFIG } = await import('../../shared/types.ts');
+  const { renderChartOverlay } = await import('../../src/chart/canvasRenderer.ts');
+
+  let arcCount = 0;
+  let strokeCount = 0;
+  let roundRectCount = 0;
+  const drawnTexts: string[] = [];
+
+  const fakeCtx = {
+    save() {},
+    restore() {},
+    clearRect() {},
+    fillRect() {},
+    strokeRect() {},
+    fill() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    roundRect() {
+      roundRectCount += 1;
+    },
+    rect() {},
+    arc() {
+      arcCount += 1;
+    },
+    stroke() {
+      strokeCount += 1;
+    },
+    setLineDash() {},
+    fillText(text: string) {
+      drawnTexts.push(text);
+    },
+    measureText(text: string) {
+      return { width: text.length * 6 };
+    },
+    fillStyle: '',
+    strokeStyle: '',
+    shadowColor: '',
+    shadowBlur: 0,
+    lineWidth: 1,
+    font: '',
+  } as unknown as CanvasRenderingContext2D;
+
+  const mapper = {
+    width: 800,
+    height: 400,
+    priceScale: 2,
+    timeToX: (t: number) => t,
+    priceToY: (p: number) => 400 - p,
+  };
+
+  const smc = {
+    orderBlocks: [],
+    invalidatedOrderBlocks: [],
+    fvgs: [],
+    structureBreaks: [
+      {
+        id: 'brk-pulse',
+        tier: 'swing' as const,
+        kind: 'CHoCH' as const,
+        direction: 'bull' as const,
+        price: 200,
+        startTime: 100,
+        endTime: 400,
+      },
+      {
+        id: 'brk-static',
+        tier: 'internal' as const,
+        kind: 'BOS' as const,
+        direction: 'bear' as const,
+        price: 150,
+        startTime: 120,
+        endTime: 360,
+      },
+    ],
+    cisdLevels: [],
+    oteZone: null,
+    threeDrives: [],
+    equalLevels: [],
+    periodLevels: [],
+    swingLabels: [],
+    strongWeakLevels: [],
+    liquiditySweeps: [],
+    events: [],
+    barBiases: [],
+    swingOrderBlocks: [],
+    premiumDiscountZones: null,
+    bias: 'Bullish' as const,
+    internalBias: 'Bullish' as const,
+  };
+
+  const activePulses = new Map([
+    [
+      'brk-pulse',
+      {
+        breakId: 'brk-pulse',
+        startedAtMs: 1000,
+        durationMs: 2600,
+        sourceTimeframe: '1H',
+        direction: 'bull' as const,
+      },
+    ],
+  ]);
+
+  renderChartOverlay(
+    fakeCtx,
+    mapper,
+    smc,
+    {
+      ...DEFAULT_SMC_CONFIG,
+      enabled: true,
+      showOrderBlocks: false,
+      showFvg: false,
+      showOteZone: false,
+      showPeriodLevels: false,
+      showInternalStructure: true,
+      showSwingStructure: true,
+      showCisd: false,
+      showThreeDrive: false,
+      showEqualHL: false,
+      showSwingLabels: false,
+      showStrongWeak: false,
+      showLiquiditySweeps: false,
+    },
+    [],
+    null,
+    null,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { pulsesByBreakId: activePulses, nowMs: 1433 }
+  );
+
+  assert.equal(roundRectCount, 1, 'Only pulsing break label should draw a highlight pill');
+  assert.equal(arcCount, 1, 'Only pulsing break should draw confirmation ripple ring');
+  assert.ok(strokeCount >= 4, 'Pulsing break draws halo glow, ripple ring, and pill outline');
+  assert.ok(drawnTexts.includes('CH'));
+  assert.ok(drawnTexts.includes('BS'));
+});
+
+
 
 
 

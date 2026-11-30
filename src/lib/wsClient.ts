@@ -13,6 +13,7 @@ export class PerpWsClient {
   private authToken: string | null = null;
 
   private readonly activeTopics = new Set<string>();
+  private readonly topicRefCounts = new Map<string, number>();
   private readonly messageListeners = new Set<MessageListener>();
   private readonly connectionListeners = new Set<ConnectionListener>();
   private connected = false;
@@ -71,6 +72,8 @@ export class PerpWsClient {
   public subscribe(topics: string[]): void {
     const added: string[] = [];
     for (const topic of topics) {
+      const nextCount = (this.topicRefCounts.get(topic) ?? 0) + 1;
+      this.topicRefCounts.set(topic, nextCount);
       if (!this.activeTopics.has(topic)) {
         this.activeTopics.add(topic);
         added.push(topic);
@@ -84,8 +87,14 @@ export class PerpWsClient {
   public unsubscribe(topics: string[]): void {
     const removed: string[] = [];
     for (const topic of topics) {
-      if (this.activeTopics.delete(topic)) {
-        removed.push(topic);
+      const prevCount = this.topicRefCounts.get(topic) ?? 0;
+      if (prevCount <= 1) {
+        this.topicRefCounts.delete(topic);
+        if (this.activeTopics.delete(topic)) {
+          removed.push(topic);
+        }
+      } else {
+        this.topicRefCounts.set(topic, prevCount - 1);
       }
     }
     if (removed.length > 0 && this.ws?.readyState === WebSocket.OPEN) {

@@ -152,6 +152,15 @@ import {
 } from './smc';
 import { useSmcWorker } from './useSmcWorker';
 import { renderChartOverlay } from './canvasRenderer';
+import {
+  SMC_PULSE_DURATION_MS,
+  detectNewLiveStructureBreaks,
+  findMatchingStructureBreakIds,
+  isHighTimeframe,
+  isSmcStructureChangeAlert,
+  pruneExpiredSmcPulses,
+  type SmcStructurePulseEntry,
+} from './smcPulse';
 import { TradingSessionsWidget } from '../components/TradingSessionsWidget';
 import {
   formatBarCountdown,
@@ -484,6 +493,29 @@ export function TradingChartPane({
 
   // High-frequency DOM refs updated without triggering React re-renders
   const overlayRafRef = useRef<number | null>(null);
+  const smcPulseMapRef = useRef<Map<string, SmcStructurePulseEntry>>(new Map());
+  const smcPulseRafRef = useRef<number | null>(null);
+  const prevSmcBreakStateRef = useRef<{
+    scopeKey: string;
+    ids: Set<string>;
+    seeded: boolean;
+  }>({ scopeKey: '', ids: new Set(), seeded: false });
+  const lastLiveWsKlineAtRef = useRef<{
+    symbol: string;
+    interval: BybitInterval;
+    atMs: number;
+  } | null>(null);
+  const htfBuffersRef = useRef<{
+    symbol: string;
+    klinesByTf: Record<'60' | '240' | 'D', BybitKline[]>;
+    breakIdsByTf: Record<'60' | '240' | 'D', Set<string> | null>;
+    lastCheckAt: Record<'60' | '240' | 'D', number>;
+  }>({
+    symbol: '',
+    klinesByTf: { '60': [], '240': [], D: [] },
+    breakIdsByTf: { '60': null, '240': null, D: null },
+    lastCheckAt: { '60': 0, '240': 0, D: 0 },
+  });
   const viewportTickRafRef = useRef<number | null>(null);
   const scheduleViewportTickRef = useRef<() => void>(() => {});
   const lastYBoundsRef = useRef<{ top: number; bottom: number } | null>(null);
@@ -1100,6 +1132,12 @@ export function TradingChartPane({
       const curInd = indicatorsRef.current;
       const hideAll = magicHiddenRef.current;
 
+      const pulseNowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const activeSmcPulse =
+        !hideAll && curInd.smc.enabled && smcPulseMapRef.current.size > 0
+          ? { pulsesByBreakId: smcPulseMapRef.current, nowMs: pulseNowMs }
+          : null;
+
       renderChartOverlay(
         ctx,
         {
@@ -1156,7 +1194,8 @@ export function TradingChartPane({
           enabled: !hideAll && Boolean(curInd.volumeProfile),
           klines: klinesRef.current,
           visibleRange: visibleTimeRange,
-        }
+        },
+        activeSmcPulse
       );
     },
     []
@@ -1440,6 +1479,62 @@ export function TradingChartPane({
       }
     });
   }, []);
+
+  // Starts/refreshes subtle 60fps canvas pulse animation on matching SMC structure break lines & labels
+  const triggerSmcStructurePulse = useCallback(
+    (breakIds: string[], sourceTimeframe: string, direction: 'bull' | 'bear') => {
+      if (
+        breakIds.length === 0 ||
+        !indicatorsRef.current.smc.enabled ||
+        magicHiddenRef.current ||
+        replayActiveRef.current
+      ) {
+        return;
+      }
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      for (const id of breakIds) {
+        const existing = smcPulseMapRef.current.get(id);
+        if (existing && nowMs - existing.startedAtMs < 450) {
+          continue;
+        }
+        smcPulseMapRef.current.set(id, {
+          breakId: id,
+          startedAtMs: nowMs,
+          durationMs: SMC_PULSE_DURATION_MS,
+          sourceTimeframe,
+          direction,
+        });
+      }
+      if (smcPulseMapRef.current.size === 0 || smcPulseRafRef.current !== null) return;
+
+      const step = () => {
+        const tickNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const remaining = pruneExpiredSmcPulses(smcPulseMapRef.current, tickNow);
+        const overlayHandle = handlesRef.current.overlay;
+        if (overlayHandle) {
+          overlayVersionRef.current += 1;
+          overlayHandle.setInputs({
+            bridgeId: bridgeIdRef.current,
+            version: overlayVersionRef.current,
+          });
+        }
+        if (
+          remaining > 0 &&
+          indicatorsRef.current.smc.enabled &&
+          !magicHiddenRef.current &&
+          !replayActiveRef.current
+        ) {
+          smcPulseRafRef.current = requestAnimationFrame(step);
+        } else {
+          smcPulseMapRef.current.clear();
+          smcPulseRafRef.current = null;
+        }
+      };
+
+      smcPulseRafRef.current = requestAnimationFrame(step);
+    },
+    []
+  );
 
   // Clear pending price alert draft when Price Alert tool is deactivated
   useEffect(() => {
@@ -2418,6 +2513,11 @@ export function TradingChartPane({
       pointerHost.removeEventListener('pointermove', onContainerPointerMove);
       pointerHost.removeEventListener('pointerleave', onContainerPointerLeave);
       scheduleViewportTickRef.current = () => {};
+      if (smcPulseRafRef.current !== null) {
+        cancelAnimationFrame(smcPulseRafRef.current);
+        smcPulseRafRef.current = null;
+      }
+      smcPulseMapRef.current.clear();
       resizeObserver.disconnect();
       unsubViewport();
       unsubCrosshair();
@@ -2794,6 +2894,11 @@ export function TradingChartPane({
 
       const reqSym = symbolRef.current;
       const reqTf = intervalRef.current;
+      lastLiveWsKlineAtRef.current = {
+        symbol: reqSym,
+        interval: reqTf,
+        atMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+      };
       setKlineState((prev) => {
         if (prev.symbol !== reqSym || prev.interval !== reqTf) return prev;
         const items = prev.items;
@@ -2817,13 +2922,68 @@ export function TradingChartPane({
     };
   }, [wsClient, symbol, interval]);
 
+  // 3B. Detect newly formed Market Structure Changes when viewing a high-timeframe chart updated via WS
+  useEffect(() => {
+    const scopeKey = `${symbol}:${interval}:${replayActive ? 'R' : 'L'}`;
+    if (prevSmcBreakStateRef.current.scopeKey !== scopeKey) {
+      prevSmcBreakStateRef.current = { scopeKey, ids: new Set(), seeded: false };
+      smcPulseMapRef.current.clear();
+    }
+
+    if (!smcResult || !indicators.smc.enabled) return;
+
+    const currentIds = new Set(smcResult.structureBreaks.map((b) => b.id));
+    if (!prevSmcBreakStateRef.current.seeded) {
+      prevSmcBreakStateRef.current = { scopeKey, ids: currentIds, seeded: true };
+      return;
+    }
+
+    const prevIds = prevSmcBreakStateRef.current.ids;
+    prevSmcBreakStateRef.current.ids = currentIds;
+
+    if (replayActive || loadingMoreRef.current || !isHighTimeframe(interval)) return;
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const lastWs = lastLiveWsKlineAtRef.current;
+    if (
+      !lastWs ||
+      lastWs.symbol !== symbol ||
+      lastWs.interval !== interval ||
+      nowMs - lastWs.atMs > 6_000
+    ) {
+      return;
+    }
+
+    const liveBars = klinesRef.current;
+    const latestCandleTimeSec = liveBars.length > 0 ? liveBars[liveBars.length - 1].time : 0;
+    const added = detectNewLiveStructureBreaks({
+      prevIds,
+      currentBreaks: smcResult.structureBreaks,
+      latestCandleTimeSec,
+      intervalSec: intervalToSeconds(interval),
+    });
+    if (added.length > 0) {
+      triggerSmcStructurePulse(
+        added.map((b) => b.id),
+        interval,
+        added[added.length - 1].direction
+      );
+    }
+  }, [smcResult, symbol, interval, replayActive, indicators.smc.enabled, triggerSmcStructurePulse]);
+
   // 4. Fetch real Bybit D/W/M period levels + MTF SMC trend biases when SMC is enabled (staggered to avoid Bybit 10006 rate-limit bursts)
   useEffect(() => {
     if (!indicators.smc.enabled) return;
     let cancelled = false;
+    htfBuffersRef.current = {
+      symbol,
+      klinesByTf: { '60': [], '240': [], D: [] },
+      breakIdsByTf: { '60': null, '240': null, D: null },
+      lastCheckAt: { '60': 0, '240': 0, D: 0 },
+    };
 
     const loadStaggered = async () => {
-      const dRes = await fetchKlines({ symbol, interval: 'D', limit: 40 }).catch(() => null);
+      const dRes = await fetchKlines({ symbol, interval: 'D', limit: 250 }).catch(() => null);
       if (cancelled) return;
 
       const [wRes, mRes] = indicators.smc.showPeriodLevels
@@ -2842,18 +3002,37 @@ export function TradingChartPane({
         })
       );
 
-      const m15Res = await fetchKlines({ symbol, interval: '15', limit: 60 }).catch(() => null);
+      const m15Res = await fetchKlines({ symbol, interval: '15', limit: 250 }).catch(() => null);
       if (cancelled) return;
-      const h1Res = await fetchKlines({ symbol, interval: '60', limit: 60 }).catch(() => null);
+      const h1Res = await fetchKlines({ symbol, interval: '60', limit: 250 }).catch(() => null);
       if (cancelled) return;
-      const h4Res = await fetchKlines({ symbol, interval: '240', limit: 60 }).catch(() => null);
+      const h4Res = await fetchKlines({ symbol, interval: '240', limit: 250 }).catch(() => null);
       if (cancelled) return;
+
+      const h1Smc = h1Res ? computeSmcAnalysis(h1Res.klines) : null;
+      const h4Smc = h4Res ? computeSmcAnalysis(h4Res.klines) : null;
+      const dSmc = dRes ? computeSmcAnalysis(dRes.klines) : null;
+
+      htfBuffersRef.current = {
+        symbol,
+        klinesByTf: {
+          '60': h1Res?.klines ?? [],
+          '240': h4Res?.klines ?? [],
+          D: dRes?.klines ?? [],
+        },
+        breakIdsByTf: {
+          '60': h1Smc ? new Set(h1Smc.structureBreaks.map((b) => b.id)) : null,
+          '240': h4Smc ? new Set(h4Smc.structureBreaks.map((b) => b.id)) : null,
+          D: dSmc ? new Set(dSmc.structureBreaks.map((b) => b.id)) : null,
+        },
+        lastCheckAt: { '60': 0, '240': 0, D: 0 },
+      };
 
       setMtfBias({
         '15': m15Res ? computeSmcAnalysis(m15Res.klines).bias : 'Neutral',
-        '60': h1Res ? computeSmcAnalysis(h1Res.klines).bias : 'Neutral',
-        '240': h4Res ? computeSmcAnalysis(h4Res.klines).bias : 'Neutral',
-        D: dRes ? computeSmcAnalysis(dRes.klines).bias : 'Neutral',
+        '60': h1Smc ? h1Smc.bias : 'Neutral',
+        '240': h4Smc ? h4Smc.bias : 'Neutral',
+        D: dSmc ? dSmc.bias : 'Neutral',
       });
     };
 
@@ -2863,6 +3042,118 @@ export function TradingChartPane({
       cancelled = true;
     };
   }, [symbol, indicators.smc.enabled, indicators.smc.showPeriodLevels]);
+
+  // 4B. Listen for high-timeframe WebSocket events (HTF klines + alert_triggered) to pulse chart structure labels/lines
+  useEffect(() => {
+    if (!wsClient || !indicators.smc.enabled) return;
+    const extraHtfIntervals = (['60', '240', 'D'] as const).filter((tf) => tf !== interval);
+    const extraTopics = extraHtfIntervals.map((tf) => `kline.${tf}.${symbol}`);
+    if (extraTopics.length > 0) {
+      wsClient.subscribe(extraTopics);
+    }
+
+    const unsub = wsClient.onMessage((msg) => {
+      if (replayActiveRef.current || !indicatorsRef.current.smc.enabled) return;
+
+      if (msg.type === 'alert_triggered') {
+        const curSym = symbolRef.current;
+        const matchesSym =
+          msg.log.symbol === curSym ||
+          (Array.isArray(msg.log.symbols) && msg.log.symbols.includes(curSym));
+        if (!matchesSym || !isSmcStructureChangeAlert(msg.log)) return;
+
+        const currentBreaks = smcResultRef.current?.structureBreaks ?? [];
+        const matchedIds = findMatchingStructureBreakIds({
+          structureBreaks: currentBreaks,
+          smcConfig: indicatorsRef.current.smc,
+          eventIds: msg.log.eventIds,
+          direction: msg.log.direction,
+          message: msg.log.message,
+        });
+        if (matchedIds.length > 0) {
+          triggerSmcStructurePulse(
+            matchedIds,
+            msg.log.timeframe ?? '1H',
+            msg.log.direction === 'bearish' ? 'bear' : 'bull'
+          );
+        }
+        return;
+      }
+
+      if (
+        msg.type === 'kline' &&
+        msg.symbol === symbolRef.current &&
+        (msg.interval === '60' || msg.interval === '240' || msg.interval === 'D') &&
+        msg.interval !== intervalRef.current
+      ) {
+        const tf = msg.interval;
+        const store = htfBuffersRef.current;
+        if (store.symbol !== msg.symbol) return;
+        const buf = store.klinesByTf[tf];
+        if (!buf || buf.length < 20) return;
+
+        const last = buf[buf.length - 1];
+        if (last.time === msg.data.time) {
+          buf[buf.length - 1] = msg.data;
+        } else if (msg.data.time > last.time) {
+          buf.push(msg.data);
+          if (buf.length > 260) buf.shift();
+        } else {
+          return;
+        }
+
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (!msg.data.confirm && nowMs - store.lastCheckAt[tf] < 3_000) return;
+        store.lastCheckAt[tf] = nowMs;
+
+        const prevIds = store.breakIdsByTf[tf];
+        const analysis = computeSmcAnalysis(buf);
+        const nextIds = new Set(analysis.structureBreaks.map((b) => b.id));
+        store.breakIdsByTf[tf] = nextIds;
+
+        setMtfBias((prev) =>
+          prev[tf] === analysis.bias ? prev : { ...prev, [tf]: analysis.bias }
+        );
+
+        if (!prevIds) return;
+        const latestCandleTimeSec = buf[buf.length - 1]?.time ?? 0;
+        const newBreaks = detectNewLiveStructureBreaks({
+          prevIds,
+          currentBreaks: analysis.structureBreaks,
+          latestCandleTimeSec,
+          intervalSec: intervalToSeconds(tf),
+        });
+        if (newBreaks.length === 0) return;
+
+        const latestHtfBreak = newBreaks[newBreaks.length - 1];
+        const syntheticEventId =
+          latestHtfBreak.tier === 'swing'
+            ? latestHtfBreak.kind === 'CHoCH'
+              ? 'swing_choch'
+              : 'swing_bos'
+            : latestHtfBreak.kind === 'CHoCH'
+              ? 'internal_choch'
+              : 'internal_bos';
+
+        const matchedIds = findMatchingStructureBreakIds({
+          structureBreaks: smcResultRef.current?.structureBreaks ?? [],
+          smcConfig: indicatorsRef.current.smc,
+          eventIds: [syntheticEventId],
+          direction: latestHtfBreak.direction === 'bull' ? 'bullish' : 'bearish',
+        });
+        if (matchedIds.length > 0) {
+          triggerSmcStructurePulse(matchedIds, tf, latestHtfBreak.direction);
+        }
+      }
+    });
+
+    return () => {
+      unsub();
+      if (extraTopics.length > 0) {
+        wsClient.unsubscribe(extraTopics);
+      }
+    };
+  }, [wsClient, symbol, interval, indicators.smc.enabled, triggerSmcStructurePulse]);
 
   // Stable key for enabled custom scripts so native indicator syncs cleanly when scripts change
   const enabledScriptsKey = useMemo(

@@ -18,6 +18,7 @@ import {
   DEFAULT_ALERTS_WATCHLIST,
   DEFAULT_SMC_SENTINEL_RULES,
   parseSmcSentinelBackupJson,
+  upgradeDefaultAlertsWatchlistIfNeeded,
   upgradeDefaultSmcRulesIfNeeded,
 } from '../../src/lib/smcSentinelConfig.ts';
 
@@ -151,10 +152,11 @@ test('AppDatabase stores and retrieves smc_event_configs and merges smc_event_lo
   }
 });
 
-test('DEFAULT_SMC_SENTINEL_RULES includes all 14 backup rules and 73 watchlist pairs with valid event IDs', () => {
+test('DEFAULT_SMC_SENTINEL_RULES includes all 14 backup rules and 74 watchlist pairs with valid event IDs', () => {
   assert.equal(DEFAULT_SMC_SENTINEL_RULES.length, 14);
-  assert.equal(DEFAULT_ALERTS_WATCHLIST.length, 73);
+  assert.equal(DEFAULT_ALERTS_WATCHLIST.length, 74);
   assert.ok(DEFAULT_ALERTS_WATCHLIST.includes('XAUUSDT'));
+  assert.ok(DEFAULT_ALERTS_WATCHLIST.includes('ZROUSDT'));
 
   for (const rule of DEFAULT_SMC_SENTINEL_RULES) {
     assert.ok(rule.events.length > 0, `Rule ${rule.name} should have events`);
@@ -202,9 +204,26 @@ test('DEFAULT_SMC_SENTINEL_RULES includes all 14 backup rules and 73 watchlist p
   ]);
   assert.equal(upgraded.upgraded, true);
   assert.equal(upgraded.rules.length, 14);
+
+  const legacy73 = DEFAULT_ALERTS_WATCHLIST.filter((s) => s !== 'ZROUSDT');
+  const upgraded73 = upgradeDefaultAlertsWatchlistIfNeeded(legacy73);
+  assert.equal(upgraded73.upgraded, true);
+  assert.equal(upgraded73.watchlist.length, 74);
+  assert.ok(upgraded73.watchlist.includes('ZROUSDT'));
+
+  const legacy72 = DEFAULT_ALERTS_WATCHLIST.filter((s) => s !== 'XAUUSDT' && s !== 'ZROUSDT');
+  const upgraded72 = upgradeDefaultAlertsWatchlistIfNeeded(legacy72);
+  assert.equal(upgraded72.upgraded, true);
+  assert.equal(upgraded72.watchlist.length, 74);
+  assert.ok(upgraded72.watchlist.includes('XAUUSDT'));
+  assert.ok(upgraded72.watchlist.includes('ZROUSDT'));
+
+  const customList = Array.from({ length: 73 }, (_, i) => `CUSTOM${i}USDT`);
+  const customRes = upgradeDefaultAlertsWatchlistIfNeeded(customList);
+  assert.equal(customRes.upgraded, false);
 });
 
-test('AlertWorker preloads 250 historical candles and merges early live WS kline without stalling', async () => {
+test('AlertWorker preloads 500 historical candles and merges early live WS kline without stalling', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-worker-preload-'));
   const dbPath = path.join(tmpDir, 'test.sqlite');
   const db = new AppDatabase(dbPath);
@@ -276,7 +295,7 @@ test('AlertWorker preloads 250 historical candles and merges early live WS kline
     // Wait for initial preload queued by refresh(), then simulate an early live kline before hydration on a fresh rule
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(restCalls.length >= 1);
-    assert.equal(restCalls[0].limit, 250);
+    assert.equal(restCalls[0].limit, 500);
 
     // Now simulate an unhydrated key receiving a live WS kline BEFORE REST completes
     const ethRule: SmcSentinelAlertRule = {

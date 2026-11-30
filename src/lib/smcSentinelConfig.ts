@@ -355,7 +355,7 @@ export const ALL_SMC_EVENTS_MAP: Record<string, SmcEventDefinition> = Object.fro
   SMC_EVENT_GROUPS.flatMap((g) => g.events.map((ev) => [ev.id, ev]))
 );
 
-/** Exact 73 Bybit USDT linear perpetual pairs from user's smc_sentinel_backup_2026-11-28.json (SEPARATE from Charts Watchlist) */
+/** Exact 74 Bybit USDT linear perpetual pairs (SEPARATE from Charts Watchlist) */
 export const DEFAULT_ALERTS_WATCHLIST: string[] = [
   'BTCUSDT',
   'ETHUSDT',
@@ -430,6 +430,7 @@ export const DEFAULT_ALERTS_WATCHLIST: string[] = [
   '1000FLOKIUSDT',
   'WLDUSDT',
   'XAUUSDT',
+  'ZROUSDT',
 ];
 
 export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
@@ -713,8 +714,24 @@ export function upgradeDefaultAlertsWatchlistIfNeeded(watchlist: string[]): {
   watchlist: string[];
   upgraded: boolean;
 } {
-  if (watchlist.length === 72 && !watchlist.includes('XAUUSDT') && watchlist.includes('BTCUSDT')) {
-    return { watchlist: [...watchlist, 'XAUUSDT'], upgraded: true };
+  const isLegacyDefaultSize = watchlist.length === 72 || watchlist.length === 73;
+  const hasDefaultMarkers =
+    watchlist.includes('BTCUSDT') &&
+    watchlist.includes('WLDUSDT') &&
+    watchlist.includes('FLUIDUSDT');
+
+  if (isLegacyDefaultSize && hasDefaultMarkers) {
+    const next = [...watchlist];
+    let changed = false;
+    for (const sym of ['XAUUSDT', 'ZROUSDT']) {
+      if (!next.includes(sym)) {
+        next.push(sym);
+        changed = true;
+      }
+    }
+    if (changed) {
+      return { watchlist: next, upgraded: true };
+    }
   }
   return { watchlist, upgraded: false };
 }
