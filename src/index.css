@@ -158,6 +158,16 @@
   pointer-events: auto !important;
 }
 
+.vela-dpop .vela-dpop-grip {
+  cursor: grab !important;
+  touch-action: none !important;
+  user-select: none !important;
+}
+
+.vela-dpop .vela-dpop-grip:active {
+  cursor: grabbing !important;
+}
+
 .vela-popover,
 [data-slot='popover'],
 [data-slot='popover-content'],

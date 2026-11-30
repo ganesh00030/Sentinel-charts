@@ -8,12 +8,15 @@ import {
   formatPrice,
   formatQty,
 } from '../lib/format';
+import type { WsStreamHealth } from '../lib/wsClient';
 
 interface ContractOverviewProps {
   symbol: string;
   instrument: BybitPerpInstrument | undefined;
   ticker: BybitTicker | undefined;
   streamConnected: boolean;
+  streamHealth?: WsStreamHealth;
+  onReconnectStream?: () => void;
 }
 
 export function ContractOverview({
@@ -21,6 +24,8 @@ export function ContractOverview({
   instrument,
   ticker,
   streamConnected,
+  streamHealth,
+  onReconnectStream,
 }: ContractOverviewProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -32,6 +37,9 @@ export function ContractOverview({
   const priceScale = instrument?.priceScale ?? 2;
   const pct = ticker?.price24hPcnt ?? 0;
   const isUp = pct >= 0;
+  const effState = streamHealth?.state ?? (streamConnected ? 'connected' : 'reconnecting');
+  const isLive = effState === 'connected' && streamConnected;
+  const isStalled = effState === 'stalled';
 
   return (
     <section
@@ -63,17 +71,32 @@ export function ContractOverview({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-[#8b96a8]">
+        <button
+          type="button"
+          onClick={() => onReconnectStream?.()}
+          className="flex items-center gap-2 text-xs text-[#8b96a8] hover:text-[#e6edf3] transition-colors cursor-pointer"
+          title={
+            isStalled
+              ? 'Stream connected but data updates stalled — click to resync'
+              : 'Click to resync Bybit WebSocket stream'
+          }
+        >
           <span
             className={`inline-block w-2 h-2 rounded-full ${
-              streamConnected ? 'bg-[#22c55e]' : 'bg-[#d97706]'
+              isLive ? 'bg-[#22c55e]' : isStalled ? 'bg-[#f59e0b]' : 'bg-[#ef4444]'
             }`}
             aria-hidden="true"
           />
           <span className="font-medium text-[#e6edf3]">
-            {streamConnected ? 'Bybit Stream Live' : 'Reconnecting Stream'}
+            {isLive
+              ? 'Bybit Stream Live'
+              : isStalled
+                ? 'Stream Stalled (Tap to Resync)'
+                : streamHealth?.reconnectAttempt
+                  ? `Reconnecting (#${streamHealth.reconnectAttempt})`
+                  : 'Reconnecting Stream'}
           </span>
-        </div>
+        </button>
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-x-6 gap-y-3 pt-4">

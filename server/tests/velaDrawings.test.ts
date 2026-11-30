@@ -1666,6 +1666,239 @@ test('applyAdaptivePriceAxisWidth updates Vela NativeRenderer rightAxisW, syncSi
   assert.equal(syncCount, 2);
 });
 
+test('computeExponentialBackoffMs and evaluateStreamStallState implement exponential backoff and stalled stream heartbeat detection', async () => {
+  const {
+    computeExponentialBackoffMs,
+    evaluateStreamStallState,
+    WS_BASE_RETRY_MS,
+    WS_MAX_RETRY_MS,
+    WS_STALLED_STREAM_MS,
+    WS_STALLED_FORCE_RECONNECT_MS,
+  } = await import('../../src/lib/wsClient.ts');
+
+  // Exponential backoff doubles deterministically when jitter=0 and caps at WS_MAX_RETRY_MS (30s)
+  assert.equal(computeExponentialBackoffMs(0, WS_BASE_RETRY_MS, WS_MAX_RETRY_MS, 0), 1_000);
+  assert.equal(computeExponentialBackoffMs(1, WS_BASE_RETRY_MS, WS_MAX_RETRY_MS, 0), 2_000);
+  assert.equal(computeExponentialBackoffMs(2, WS_BASE_RETRY_MS, WS_MAX_RETRY_MS, 0), 4_000);
+  assert.equal(computeExponentialBackoffMs(3, WS_BASE_RETRY_MS, WS_MAX_RETRY_MS, 0), 8_000);
+  assert.equal(computeExponentialBackoffMs(10, WS_BASE_RETRY_MS, WS_MAX_RETRY_MS, 0), 30_000);
+
+  // Jitter stays within [baseDelay, WS_MAX_RETRY_MS]
+  const jittered = computeExponentialBackoffMs(2, WS_BASE_RETRY_MS, WS_MAX_RETRY_MS, 0.75);
+  assert.ok(jittered >= 4_000 && jittered <= 4_400, `Expected jittered 4000..4400, got ${jittered}`);
+
+  // Freshly receiving data -> healthy (not stalled)
+  const healthy = evaluateStreamStallState({
+    socketOpen: true,
+    upstreamConnected: true,
+    activeTopicCount: 5,
+    connectedAtMs: 90_000,
+    lastDataAtMs: 100_000,
+    lastPingSentAtMs: 95_000,
+    lastPongReceivedAtMs: 95_020,
+    nowMs: 105_000,
+  });
+  assert.deepEqual(healthy, {
+    stalled: false,
+    shouldResubscribe: false,
+    shouldForceReconnect: false,
+  });
+
+  // Open socket + subscribed topics + no data for >12s -> stalled=true (status indicator warns user & triggers resubscribe)
+  const stalled = evaluateStreamStallState({
+    socketOpen: true,
+    upstreamConnected: true,
+    activeTopicCount: 5,
+    connectedAtMs: 90_000,
+    lastDataAtMs: 100_000,
+    lastPingSentAtMs: 95_000,
+    lastPongReceivedAtMs: 95_020,
+    nowMs: 100_000 + WS_STALLED_STREAM_MS + 500,
+  });
+  assert.deepEqual(stalled, {
+    stalled: true,
+    shouldResubscribe: true,
+    shouldForceReconnect: false,
+  });
+
+  // Open socket + subscribed topics + no data for >28s -> stalled=true & shouldForceReconnect=true
+  const deadStream = evaluateStreamStallState({
+    socketOpen: true,
+    upstreamConnected: true,
+    activeTopicCount: 5,
+    connectedAtMs: 90_000,
+    lastDataAtMs: 100_000,
+    lastPingSentAtMs: 95_000,
+    lastPongReceivedAtMs: 95_020,
+    nowMs: 100_000 + WS_STALLED_FORCE_RECONNECT_MS + 500,
+  });
+  assert.deepEqual(deadStream, {
+    stalled: true,
+    shouldResubscribe: false,
+    shouldForceReconnect: true,
+  });
+});
+
+test('installVelaPositionPainter paints R:R, TP points/%, and SL points/% detail pills onto top canvas when an interleaved Long/Short drawing is clicked', async () => {
+  const { installVelaPositionPainter } = await import('../../src/chart/velaDrawings.ts');
+
+  const drawnTexts: string[] = [];
+  const makeFakeCtx = () =>
+    ({
+      save: () => {},
+      restore: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      quadraticCurveTo: () => {},
+      closePath: () => {},
+      fill: () => {},
+      stroke: () => {},
+      fillRect: () => {},
+      setLineDash: () => {},
+      measureText: (txt: string) => ({ width: txt.length * 7 }),
+      fillText: (txt: string) => {
+        drawnTexts.push(txt);
+      },
+    }) as unknown as CanvasRenderingContext2D;
+
+  const topCtx = makeFakeCtx();
+  const longDrawing = {
+    id: 'pos-clicked-1',
+    type: 'longposition',
+    paneId: 'price',
+    visible: true,
+    anchors: [
+      { time: 1_000, price: 1724.22 }, // Entry
+      { time: 2_000, price: 1714.64 }, // SL (-9.58 / 0.556%)
+      { time: 2_000, price: 1743.07 }, // TP (+18.85 / 1.093%, R:R 1.97)
+    ],
+  };
+
+  const selectedSet = new Set<string>();
+  const fakeChart = {
+    rendererPort: {
+      userDrawings: {
+        ctx: topCtx,
+        drawings: [longDrawing],
+        selectedIds: selectedSet,
+        lifted: new Set<string>(),
+        isInterleaved: () => true,
+        deps: {
+          projector: () => ({
+            width: 800,
+            height: 500,
+            xOf: (t: number) => (t === 1_000 ? 120 : 320),
+            yOf: (p: number) => 2000 - p,
+          }),
+        },
+        painter: {
+          targets: { selected: selectedSet, dragged: null },
+          paintPosition: () => {},
+        },
+        render() {
+          // Simulates Vela's UserDrawingController.render() when drawing is interleaved and NOT lifted:
+          // Vela only paints highlight dots on topCtx and does NOT call painter.paintPosition!
+        },
+      },
+    },
+  };
+
+  installVelaPositionPainter(fakeChart, () => ({
+    priceScale: 2,
+    tickSize: 0.01,
+    livePrice: 1726.45,
+  }));
+
+  // 1. Unselected -> details stay hidden
+  fakeChart.rendererPort.userDrawings.render();
+  assert.equal(drawnTexts.length, 0, 'Unselected position drawing should keep detail pills hidden');
+
+  // 2. Clicked / Selected (even while interleaved & not lifted) -> paints Target, Stop, and R:R pills on topCtx!
+  selectedSet.add('pos-clicked-1');
+  fakeChart.rendererPort.userDrawings.render();
+  assert.ok(
+    drawnTexts.includes('18.85 (1.093%) 1,885 5098.38'),
+    `Expected Target TP points/% pill in ${JSON.stringify(drawnTexts)}`
+  );
+  assert.ok(
+    drawnTexts.includes('9.58 (0.556%) 958 4950'),
+    `Expected Stop SL points/% pill in ${JSON.stringify(drawnTexts)}`
+  );
+  assert.ok(
+    drawnTexts.includes('1.97'),
+    `Expected Center R:R pill in ${JSON.stringify(drawnTexts)}`
+  );
+});
+
+test('saveFloatingToolbarPosition, loadSavedFloatingToolbarPosition, and resolveFloatingToolbarPosition persist movable .vela-dpop location across drawings', async () => {
+  const {
+    saveFloatingToolbarPosition,
+    loadSavedFloatingToolbarPosition,
+    clearSavedFloatingToolbarPosition,
+    resolveFloatingToolbarPosition,
+  } = await import('../../src/chart/velaDrawings.ts');
+
+  const mem = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+    removeItem: (k: string) => {
+      mem.delete(k);
+    },
+  };
+
+  // Without saved position -> positions relative to drawing anchor
+  assert.equal(loadSavedFloatingToolbarPosition(mockStorage), null);
+  const initialPos = resolveFloatingToolbarPosition({
+    saved: null,
+    anchor: { x: 300, y: 200, w: 100, h: 80 },
+    hostWidth: 1000,
+    hostHeight: 600,
+    popupWidth: 260,
+    popupHeight: 38,
+    isMobile: false,
+  });
+  assert.equal(initialPos.fromSaved, false);
+  assert.equal(initialPos.left, 220);
+  assert.equal(initialPos.top, 152);
+
+  // User drags floating toolbar to top-right area (e.g. left=640, top=54 on 1000x600 chart)
+  saveFloatingToolbarPosition(
+    {
+      xRatio: 640 / (1000 - 260),
+      yRatio: 54 / (600 - 38),
+      leftPx: 640,
+      topPx: 54,
+    },
+    mockStorage
+  );
+
+  const loaded = loadSavedFloatingToolbarPosition(mockStorage);
+  assert.ok(loaded);
+  assert.equal(loaded.leftPx, 640);
+  assert.equal(loaded.topPx, 54);
+
+  // Next drawing at a completely different anchor (x=120, y=450) opens at the user's saved location!
+  const nextDrawingPos = resolveFloatingToolbarPosition({
+    saved: loaded,
+    anchor: { x: 120, y: 450, w: 80, h: 60 },
+    hostWidth: 1000,
+    hostHeight: 600,
+    popupWidth: 260,
+    popupHeight: 38,
+    isMobile: false,
+  });
+  assert.equal(nextDrawingPos.fromSaved, true);
+  assert.equal(nextDrawingPos.left, 640);
+  assert.equal(nextDrawingPos.top, 54);
+
+  clearSavedFloatingToolbarPosition(mockStorage);
+  assert.equal(loadSavedFloatingToolbarPosition(mockStorage), null);
+});
+
 
 
 

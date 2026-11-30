@@ -137,6 +137,23 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function formatFetchError(err: unknown, fallback: string): string {
+  if (!(err instanceof Error)) return fallback;
+  const cause = (err as Error & { cause?: unknown }).cause;
+  if (cause && typeof cause === 'object') {
+    const c = cause as { code?: unknown; message?: unknown };
+    const parts: string[] = [];
+    if (typeof c.code === 'string' && c.code) parts.push(c.code);
+    if (typeof c.message === 'string' && c.message && c.message !== err.message) {
+      parts.push(c.message);
+    }
+    if (parts.length > 0) {
+      return `${err.message} (${parts.join(': ')})`;
+    }
+  }
+  return err.message || fallback;
+}
+
 export function cleanTelegramToken(raw: string | undefined | null): string {
   let t = String(raw ?? '').replace(/\s+/g, '').replace(/^['"]|['"]$/g, '');
   if (t.toLowerCase().startsWith('bot') && t.includes(':')) {
@@ -546,7 +563,31 @@ export class TelegramService {
     return tok ? text.split(tok).join('***') : text;
   }
 
-  public async diagnose(chatId: string): Promise<TelegramDiagnostics> {
+  private async fetchWithNetworkRetry(
+    url: string,
+    init: RequestInit,
+    retries: number,
+    retryDelayMs: number
+  ): Promise<Response> {
+    let lastErr: unknown;
+    const totalAttempts = Math.max(1, 1 + retries);
+    for (let attempt = 0; attempt < totalAttempts; attempt += 1) {
+      try {
+        return await fetch(url, init);
+      } catch (err) {
+        lastErr = err;
+        if (attempt + 1 < totalAttempts) {
+          await sleep(retryDelayMs * (attempt + 1));
+        }
+      }
+    }
+    throw lastErr;
+  }
+
+  public async diagnose(
+    chatId: string,
+    options?: { retries?: number; retryDelayMs?: number }
+  ): Promise<TelegramDiagnostics> {
     const tok = this.getBotToken();
     if (!tok) {
       return { ok: false, error: 'TELEGRAM_BOT_TOKEN is not configured on the server.' };
@@ -559,9 +600,18 @@ export class TelegramService {
         error: 'TELEGRAM_BOT_TOKEN has an invalid format (expected <digits>:<secret> from @BotFather).',
       };
     }
+
+    const retries = Math.max(0, options?.retries ?? 0);
+    const retryDelayMs = Math.max(50, options?.retryDelayMs ?? 1500);
+
     let botUsername: string | undefined;
     try {
-      const meRes = await fetch(`${base}/getMe`, { method: 'GET' });
+      const meRes = await this.fetchWithNetworkRetry(
+        `${base}/getMe`,
+        { method: 'GET' },
+        retries,
+        retryDelayMs
+      );
       const meJson = (await meRes.json().catch(() => ({}))) as {
         ok?: boolean;
         description?: string;
@@ -577,7 +627,7 @@ export class TelegramService {
     } catch (err) {
       return {
         ok: false,
-        error: this.redact(err instanceof Error ? err.message : 'Cannot reach api.telegram.org'),
+        error: this.redact(formatFetchError(err, 'Cannot reach api.telegram.org')),
       };
     }
 
@@ -587,9 +637,12 @@ export class TelegramService {
     }
 
     try {
-      const chatRes = await fetch(`${base}/getChat?chat_id=${encodeURIComponent(trimmedChat)}`, {
-        method: 'GET',
-      });
+      const chatRes = await this.fetchWithNetworkRetry(
+        `${base}/getChat?chat_id=${encodeURIComponent(trimmedChat)}`,
+        { method: 'GET' },
+        retries,
+        retryDelayMs
+      );
       const chatJson = (await chatRes.json().catch(() => ({}))) as {
         ok?: boolean;
         description?: string;
@@ -616,7 +669,7 @@ export class TelegramService {
       return {
         ok: false,
         botUsername,
-        error: this.redact(err instanceof Error ? err.message : 'getChat request failed'),
+        error: this.redact(formatFetchError(err, 'getChat request failed')),
       };
     }
   }
@@ -1262,12 +1315,18 @@ export class TelegramService {
    */
   public async notifyStartup(
     activeRules: Array<AlertRuleRecord & { userId: string }>,
-    extraActiveCountByChat?: { defaultChat?: number; byUser?: Map<string, number> }
+    extraActiveCountByChat?: { defaultChat?: number; byUser?: Map<string, number> },
+    options?: { retryDelayMs?: number }
   ): Promise<void> {
     if (!this.isServerConfigured()) {
       console.log('[Telegram] TELEGRAM_BOT_TOKEN not set — skipping startup Telegram notification');
       return;
     }
+
+    const startupRetryOpts = {
+      retries: 3,
+      retryDelayMs: options?.retryDelayMs ?? 1500,
+    };
 
     const chatTargets = new Map<string, { autoTopics: boolean; count: number }>();
     const defaultChat = this.getDefaultChatId();
@@ -1296,7 +1355,7 @@ export class TelegramService {
     }
 
     if (chatTargets.size === 0) {
-      const diag = await this.diagnose('');
+      const diag = await this.diagnose('', startupRetryOpts);
       if (diag.ok) {
         console.log(
           `[Telegram] Bot @${diag.botUsername} OK (no TELEGRAM_CHAT_ID or user Chat ID configured yet)`
@@ -1308,7 +1367,7 @@ export class TelegramService {
     }
 
     for (const [chatId, target] of chatTargets.entries()) {
-      const diag = await this.diagnose(chatId);
+      const diag = await this.diagnose(chatId, startupRetryOpts);
       if (!diag.ok) {
         console.log(`[Telegram] Startup check skipped for ${chatId}: ${diag.error}`);
         continue;

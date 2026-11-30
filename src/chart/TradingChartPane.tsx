@@ -402,6 +402,7 @@ export function TradingChartPane({
   } | null>(null);
   const [periodLevels, setPeriodLevels] = useState<PeriodLevel[]>([]);
   const [mtfBias, setMtfBias] = useState<Record<string, StructureBias>>({});
+  const [priceAxisWidthPx, setPriceAxisWidthPx] = useState<number>(64);
   const [alertHoverGuide, setAlertHoverGuide] = useState<{
     y: number;
     price: number;
@@ -1161,6 +1162,7 @@ export function TradingChartPane({
       if (lastAdaptiveAxisWidthRef.current === targetMasterW) return;
       lastAdaptiveAxisWidthRef.current = targetMasterW;
       applyAdaptivePriceAxisWidth(chart, targetMasterW);
+      setPriceAxisWidthPx((prev) => (prev === targetMasterW ? prev : targetMasterW));
     },
     [measureScaleTextPx]
   );
@@ -2908,8 +2910,31 @@ export function TradingChartPane({
         .then((res) => {
           if (cancelled) return;
           setError(null);
-          setKlineState({ symbol, interval, items: res.klines });
-          writeCachedKlines(symbol, interval, res.klines);
+          // Force Effect 5B to perform a full feed.setSnapshot replacement over any offline cache
+          // even when firstTime/lastTime match on higher timeframes (15m/1H/4H/1D).
+          lastSyncedMetaRef.current = {
+            symbol: '',
+            interval,
+            count: 0,
+            firstTime: 0,
+            lastTime: 0,
+          };
+          setKlineState((prev) => {
+            if (prev.symbol !== symbol || prev.interval !== interval || prev.items.length === 0) {
+              writeCachedKlines(symbol, interval, res.klines);
+              return { symbol, interval, items: res.klines };
+            }
+            const merged = new Map<number, BybitKline>();
+            for (const k of res.klines) merged.set(k.time, k);
+            // Preserve any newer live WS bar that arrived while initial REST fetch was in flight
+            const newestRestTime = res.klines.length > 0 ? res.klines[res.klines.length - 1].time : 0;
+            for (const k of prev.items) {
+              if (k.time > newestRestTime) merged.set(k.time, k);
+            }
+            const nextItems = Array.from(merged.values()).sort((a, b) => a.time - b.time);
+            writeCachedKlines(symbol, interval, nextItems);
+            return { symbol, interval, items: nextItems };
+          });
           nextEndMsRef.current = res.nextEndMs;
           hasMoreRef.current = res.hasMore;
           setLoading(false);
@@ -2976,42 +3001,182 @@ export function TradingChartPane({
   const loadEarlierRef = useRef(loadEarlierHistory);
   loadEarlierRef.current = loadEarlierHistory;
 
-  // 3. Subscribe to real-time Bybit V5 kline WebSocket updates (paused while Replay is active)
+  // 3. Subscribe to real-time Bybit V5 kline & ticker WebSocket updates + live bar watchdog (paused while Replay is active)
   useEffect(() => {
     if (!wsClient) return;
     const topic = `kline.${interval}.${symbol}`;
     wsClient.subscribe([topic]);
 
-    const unsub = wsClient.onMessage((msg) => {
-      if (replayActiveRef.current) return;
-      if (msg.type !== 'kline') return;
-      if (msg.symbol !== symbolRef.current || msg.interval !== intervalRef.current) return;
-
-      const reqSym = symbolRef.current;
-      const reqTf = intervalRef.current;
-      lastLiveWsKlineAtRef.current = {
-        symbol: reqSym,
-        interval: reqTf,
-        atMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
-      };
+    const applyIncomingKlines = (reqSym: string, reqTf: BybitInterval, incoming: BybitKline[]) => {
+      if (incoming.length === 0) return;
       setKlineState((prev) => {
         if (prev.symbol !== reqSym || prev.interval !== reqTf) return prev;
         const items = prev.items;
-        if (items.length === 0) return { symbol: reqSym, interval: reqTf, items: [msg.data] };
-        const last = items[items.length - 1];
-        if (last.time === msg.data.time) {
-          const copy = items.slice(0, -1);
-          copy.push(msg.data);
-          return { symbol: reqSym, interval: reqTf, items: copy };
+        if (items.length === 0) {
+          return {
+            symbol: reqSym,
+            interval: reqTf,
+            items: [...incoming].sort((a, b) => a.time - b.time),
+          };
         }
-        if (msg.data.time > last.time) {
-          return { symbol: reqSym, interval: reqTf, items: [...items, msg.data] };
+        let next = items;
+        let mutated = false;
+        for (const bar of incoming) {
+          const last = next[next.length - 1];
+          if (bar.time === last.time) {
+            if (
+              last.close !== bar.close ||
+              last.high !== bar.high ||
+              last.low !== bar.low ||
+              last.open !== bar.open ||
+              last.volume !== bar.volume ||
+              last.confirm !== bar.confirm
+            ) {
+              if (!mutated) {
+                next = next.slice();
+                mutated = true;
+              }
+              next[next.length - 1] = bar;
+            }
+          } else if (bar.time > last.time) {
+            if (!mutated) {
+              next = next.slice();
+              mutated = true;
+            }
+            next.push(bar);
+          } else {
+            // Backfill recent closed bar (e.g. previous candle confirmation)
+            const idx = next.findIndex((k) => k.time === bar.time);
+            if (idx >= 0) {
+              const prevBar = next[idx];
+              if (
+                prevBar.close !== bar.close ||
+                prevBar.high !== bar.high ||
+                prevBar.low !== bar.low ||
+                prevBar.open !== bar.open ||
+                prevBar.volume !== bar.volume
+              ) {
+                if (!mutated) {
+                  next = next.slice();
+                  mutated = true;
+                }
+                next[idx] = bar;
+              }
+            }
+          }
         }
-        return prev;
+        return mutated ? { symbol: reqSym, interval: reqTf, items: next } : prev;
       });
+    };
+
+    const unsub = wsClient.onMessage((msg) => {
+      if (replayActiveRef.current) return;
+      const reqSym = symbolRef.current;
+      const reqTf = intervalRef.current;
+
+      if (msg.type === 'kline') {
+        if (msg.symbol !== reqSym || msg.interval !== reqTf) return;
+        lastLiveWsKlineAtRef.current = {
+          symbol: reqSym,
+          interval: reqTf,
+          atMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+        };
+        applyIncomingKlines(reqSym, reqTf, [msg.data]);
+        return;
+      }
+
+      // Real-time sub-second price tick sync from live ticker stream so the forming candle
+      // moves smoothly on every trade even between kline snapshots or during kline subscription handshakes.
+      if (msg.type === 'ticker' && msg.symbol === reqSym) {
+        const px = msg.data.lastPrice;
+        if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) return;
+        lastLiveWsKlineAtRef.current = {
+          symbol: reqSym,
+          interval: reqTf,
+          atMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+        };
+        const tfSec = Math.max(60, intervalToSeconds(reqTf));
+        const nowSec = Math.floor(Date.now() / 1000);
+        const currentBucketSec = Math.floor(nowSec / tfSec) * tfSec;
+
+        setKlineState((prev) => {
+          if (prev.symbol !== reqSym || prev.interval !== reqTf || prev.items.length === 0) {
+            return prev;
+          }
+          const items = prev.items;
+          const last = items[items.length - 1];
+          if (currentBucketSec > last.time && currentBucketSec <= last.time + tfSec * 2) {
+            const openPx = last.close;
+            const newBar: BybitKline = {
+              startTimeMs: currentBucketSec * 1000,
+              time: currentBucketSec,
+              open: openPx,
+              high: Math.max(openPx, px),
+              low: Math.min(openPx, px),
+              close: px,
+              volume: 0,
+              turnover: 0,
+              confirm: false,
+            };
+            return { symbol: reqSym, interval: reqTf, items: [...items, newBar] };
+          }
+          if (last.close === px && px <= last.high && px >= last.low) {
+            return prev;
+          }
+          const updatedLast: BybitKline = {
+            ...last,
+            close: px,
+            high: Math.max(last.high, px),
+            low: Math.min(last.low, px),
+          };
+          const copy = items.slice(0, -1);
+          copy.push(updatedLast);
+          return { symbol: reqSym, interval: reqTf, items: copy };
+        });
+      }
     });
 
+    // Live candle watchdog: if neither kline nor ticker WS frames arrive for >15s or a UTC candle boundary
+    // rolls over without opening the new bar, backfill the latest 5 bars via REST.
+    let backfillInFlight = false;
+    let lastResubscribeAt = 0;
+    const watchdogTimer = setInterval(() => {
+      if (replayActiveRef.current || backfillInFlight) return;
+      const reqSym = symbolRef.current;
+      const reqTf = intervalRef.current;
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const lastWs = lastLiveWsKlineAtRef.current;
+      const elapsedSinceWs =
+        lastWs && lastWs.symbol === reqSym && lastWs.interval === reqTf
+          ? nowPerf - lastWs.atMs
+          : Number.POSITIVE_INFINITY;
+
+      const currentItems = klinesRef.current;
+      const lastBar = currentItems.length > 0 ? currentItems[currentItems.length - 1] : null;
+      const tfSec = Math.max(60, intervalToSeconds(reqTf));
+      const nowSec = Date.now() / 1000;
+      const boundaryOverdue = Boolean(lastBar && nowSec >= lastBar.time + tfSec + 2.5);
+
+      if (elapsedSinceWs > 15_000 || boundaryOverdue) {
+        if (nowPerf - lastResubscribeAt > 30_000) {
+          lastResubscribeAt = nowPerf;
+          wsClient.resubscribe([`kline.${reqTf}.${reqSym}`]);
+        }
+        backfillInFlight = true;
+        fetchKlines({ symbol: reqSym, interval: reqTf, limit: 5 })
+          .then((res) => {
+            if (symbolRef.current !== reqSym || intervalRef.current !== reqTf) return;
+            applyIncomingKlines(reqSym, reqTf, res.klines);
+          })
+          .catch(() => {})
+          .finally(() => {
+            backfillInFlight = false;
+          });
+      }
+    }, 4_000);
+
     return () => {
+      clearInterval(watchdogTimer);
       unsub();
       wsClient.unsubscribe([topic]);
     };
@@ -3462,6 +3627,17 @@ export function TradingChartPane({
             marketFrameGenRef.current !== frameGen
           ) {
             return;
+          }
+
+          // Flush the latest forming candle after Vela's async setMarket finishes activating live feed subscription
+          if (!replayActiveRef.current && klinesRef.current.length > 0) {
+            const latestLive = klinesRef.current[klinesRef.current.length - 1];
+            try {
+              feed.setTickSize(tickSize);
+              feed.pushBar(latestLive);
+            } catch {
+              // Safe guard
+            }
           }
 
           // Re-apply target range explicitly after setMarket settles so present candle sits at 50% center (or exact preserved range)
@@ -4701,13 +4877,13 @@ export function TradingChartPane({
           className="pointer-events-none absolute inset-0 z-30 border border-[#00e0ff]/80 animate-active-pane-pulse"
         />
       )}
-      {/* Compact OHLCV Legend Bar (automatically clears Vela's left drawing toolbar gutter & mobile bias box) */}
+      {/* Compact OHLCV Legend Bar (automatically clears Vela's left drawing toolbar gutter & top-right bias box) */}
       <div
-        style={{ left: leftHudOffsetPx }}
+        style={{ left: leftHudOffsetPx, right: priceAxisWidthPx + 8 }}
         className={`pointer-events-none absolute top-1.5 ${
           !magicHidden && indicators.smc.enabled && indicators.smc.showMtfTable
-            ? 'right-[104px] sm:right-20'
-            : 'right-16 sm:right-20'
+            ? 'pr-[44px] sm:pr-[168px]'
+            : ''
         } z-20 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] sm:text-[11px]`}
       >
         {chartSettings.statusLine.showTitle && (
@@ -4873,12 +5049,13 @@ export function TradingChartPane({
         </div>
       )}
 
-      {/* Multi-Timeframe SMC Sentinel Bias — Vertical compact stack flush to top edge of chart panel on Mobile */}
+      {/* Multi-Timeframe SMC Sentinel Bias — Vertical compact stack flush to top-right corner on Mobile */}
       {!magicHidden && indicators.smc.enabled && indicators.smc.showMtfTable && (
         <div
           data-testid={`mobile-smc-bias-${paneId}`}
           aria-label="SMC Sentinel Bias"
-          className="pointer-events-none sm:hidden absolute top-0.5 right-[62px] z-20 bg-[#0d1118]/90 border border-[#1a2232] rounded px-1 py-0.5 text-[8px] leading-tight font-mono-tabular shadow-md"
+          style={{ right: priceAxisWidthPx + 4 }}
+          className="pointer-events-none sm:hidden absolute top-0.5 z-20 bg-[#0d1118]/90 border border-[#1a2232] rounded px-1 py-0.5 text-[8px] leading-tight font-mono-tabular shadow-md"
         >
           <div className="font-sentinel text-[8px] leading-none tracking-wider uppercase text-[#8b96a8] font-bold mb-0.5 text-center border-b border-[#1a2232] pb-0.5">
             BIAS
@@ -4906,13 +5083,15 @@ export function TradingChartPane({
         </div>
       )}
 
-      {/* Multi-Timeframe SMC Sentinel Bias — Horizontal 4-column table on Tablet/Desktop */}
+      {/* Multi-Timeframe SMC Sentinel Bias — Flush to right-top corner on Tablet/Desktop just like Mobile */}
       {!magicHidden && indicators.smc.enabled && indicators.smc.showMtfTable && (
         <div
+          data-testid={`desktop-smc-bias-${paneId}`}
           aria-label="SMC Multi-Timeframe Trend Table"
-          className="pointer-events-none hidden sm:block absolute top-9 right-20 z-20 bg-[#0d1118]/92 border border-[#1a2232] rounded px-2.5 py-1.5 text-[10px] font-mono-tabular"
+          style={{ right: priceAxisWidthPx + 6 }}
+          className="pointer-events-none hidden sm:block absolute top-1 z-20 bg-[#0d1118]/92 border border-[#1a2232] rounded px-2 py-1 text-[10px] font-mono-tabular shadow-md"
         >
-          <div className="font-sentinel text-[11px] tracking-wider uppercase text-[#8b96a8] font-semibold mb-1">
+          <div className="font-sentinel text-[10px] tracking-wider uppercase text-[#8b96a8] font-semibold mb-0.5 leading-tight">
             SMC Sentinel Bias
           </div>
           <div className="grid grid-cols-4 gap-2">
@@ -4926,8 +5105,8 @@ export function TradingChartPane({
                     : 'text-[#8b96a8]';
               return (
                 <div key={tf} className="text-center">
-                  <div className="text-[#64748b]">{INTERVAL_LABELS[tf]}</div>
-                  <div className={`font-semibold ${color}`}>
+                  <div className="text-[#64748b] leading-tight">{INTERVAL_LABELS[tf]}</div>
+                  <div className={`font-semibold leading-tight ${color}`}>
                     {bias === 'Bullish' ? 'BULL' : bias === 'Bearish' ? 'BEAR' : 'FLAT'}
                   </div>
                 </div>

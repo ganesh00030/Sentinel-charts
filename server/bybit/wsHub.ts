@@ -21,6 +21,7 @@ import type {
 const BYBIT_LINEAR_WS_URL = 'wss://stream.bybit.com/v5/public/linear';
 const BYBIT_HEARTBEAT_MS = 20_000;
 const BYBIT_STALE_TIMEOUT_MS = 45_000;
+const BYBIT_DATA_WATCHDOG_MS = 25_000;
 const MAX_TOPICS_PER_CLIENT = 64;
 const BYBIT_SUBSCRIBE_CHUNK_SIZE = 10;
 
@@ -34,6 +35,7 @@ export class BybitWsHub {
   private upstreamConnected = false;
   private hasConnectedOnce = false;
   private lastUpstreamActivityAt = 0;
+  private lastUpstreamDataAt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectAttempt = 0;
@@ -47,6 +49,8 @@ export class BybitWsHub {
   private readonly clientTopics = new Map<WebSocket, Set<string>>();
   // Map<serverOwnerId, Set<topic>> for 24/7 server-side alert subscriptions
   private readonly serverPins = new Map<string, Set<string>>();
+  // Tracks topics currently subscribed on the active Bybit upstream socket to prevent duplicate subscribe ops
+  private readonly upstreamSubscribedTopics = new Set<string>();
   // Authenticated downstream sockets for real-time alert pushes
   private readonly clientUsers = new Map<WebSocket, string>();
   private readonly userClients = new Map<string, Set<WebSocket>>();
@@ -251,7 +255,8 @@ export class BybitWsHub {
         break;
       }
 
-      const wasActiveUpstream = this.isTopicActiveUpstream(candidate);
+      const wasActiveUpstream =
+        this.isTopicActiveUpstream(candidate) && this.upstreamSubscribedTopics.has(candidate);
       owned.add(candidate);
       let subs = this.topicSubscribers.get(candidate);
       if (!subs) {
@@ -265,7 +270,7 @@ export class BybitWsHub {
     }
 
     if (toSubscribeUpstream.length > 0) {
-      this.sendUpstreamOp('subscribe', toSubscribeUpstream);
+      this.sendUpstreamOp('subscribe', toSubscribeUpstream, true);
     }
   }
 
@@ -317,13 +322,20 @@ export class BybitWsHub {
       this.hasConnectedOnce = true;
       this.upstreamConnected = true;
       this.lastUpstreamActivityAt = Date.now();
+      this.lastUpstreamDataAt = Date.now();
       this.reconnectAttempt = 0;
+      this.upstreamSubscribedTopics.clear();
       this.startHeartbeat();
 
-      // Re-subscribe all client + server-pinned topics cleanly after reconnect
+      // Re-subscribe browser client topics first (high priority), then background server-pinned topics
+      const clientActiveTopics = Array.from(this.topicSubscribers.keys());
+      if (clientActiveTopics.length > 0) {
+        this.sendUpstreamOp('subscribe', clientActiveTopics, true);
+      }
       const activeTopics = this.getAllActiveUpstreamTopics();
-      if (activeTopics.length > 0) {
-        this.sendUpstreamOp('subscribe', activeTopics);
+      const remainingPinned = activeTopics.filter((t) => !this.topicSubscribers.has(t));
+      if (remainingPinned.length > 0) {
+        this.sendUpstreamOp('subscribe', remainingPinned);
       }
       this.broadcastStatus();
       if (isReconnect) {
@@ -348,6 +360,7 @@ export class BybitWsHub {
 
     ws.on('close', () => {
       this.upstreamConnected = false;
+      this.upstreamSubscribedTopics.clear();
       this.stopHeartbeat();
       if (this.upstreamOpTimer) {
         clearTimeout(this.upstreamOpTimer);
@@ -367,10 +380,11 @@ export class BybitWsHub {
     this.stopHeartbeat();
     this.heartbeatTimer = setInterval(() => {
       if (!this.upstream || this.upstream.readyState !== WebSocket.OPEN) return;
+      const now = Date.now();
       // Terminate silently half-open zombie sockets so reconnect & close reconciliation fire immediately
       if (
         this.lastUpstreamActivityAt > 0 &&
-        Date.now() - this.lastUpstreamActivityAt > BYBIT_STALE_TIMEOUT_MS
+        now - this.lastUpstreamActivityAt > BYBIT_STALE_TIMEOUT_MS
       ) {
         console.warn('[BybitWsHub] Upstream socket stale (no pong/data for >45s) — terminating to reconnect');
         this.upstreamConnected = false;
@@ -380,6 +394,16 @@ export class BybitWsHub {
           // ignore terminate errors
         }
         return;
+      }
+      // If upstream is responding to pongs but zero market data has arrived for >25s while
+      // clients are actively subscribed, re-send any missing client subscriptions.
+      if (
+        this.topicSubscribers.size > 0 &&
+        this.lastUpstreamDataAt > 0 &&
+        now - this.lastUpstreamDataAt > BYBIT_DATA_WATCHDOG_MS
+      ) {
+        this.lastUpstreamDataAt = now;
+        this.sendUpstreamOp('subscribe', Array.from(this.topicSubscribers.keys()), true);
       }
       try {
         this.upstream.send(JSON.stringify({ op: 'ping' }));
@@ -407,25 +431,50 @@ export class BybitWsHub {
     }, delayMs);
   }
 
-  private sendUpstreamOp(op: 'subscribe' | 'unsubscribe', topics: string[]): void {
+  private sendUpstreamOp(op: 'subscribe' | 'unsubscribe', topics: string[], priority = false): void {
     if (!this.upstream || this.upstream.readyState !== WebSocket.OPEN || topics.length === 0) return;
 
-    const chunks: string[][] = [];
-    for (let i = 0; i < topics.length; i += BYBIT_SUBSCRIBE_CHUNK_SIZE) {
-      chunks.push(topics.slice(i, i + BYBIT_SUBSCRIBE_CHUNK_SIZE));
+    const filtered: string[] = [];
+    const seen = new Set<string>();
+    for (const t of topics) {
+      if (seen.has(t)) continue;
+      seen.add(t);
+      if (op === 'subscribe') {
+        if (!this.upstreamSubscribedTopics.has(t)) {
+          this.upstreamSubscribedTopics.add(t);
+          filtered.push(t);
+        }
+      } else {
+        if (this.upstreamSubscribedTopics.has(t) && !this.isTopicActiveUpstream(t)) {
+          this.upstreamSubscribedTopics.delete(t);
+          filtered.push(t);
+        }
+      }
     }
 
-    // Send small bursts synchronously; pace large initial/SMC topic sets (e.g. 400+ klines)
-    // so Bybit V5 public WS never drops frames due to per-second rate limits.
-    if (chunks.length <= 4 && this.upstreamOpQueue.length === 0) {
+    if (filtered.length === 0) return;
+
+    const chunks: string[][] = [];
+    for (let i = 0; i < filtered.length; i += BYBIT_SUBSCRIBE_CHUNK_SIZE) {
+      chunks.push(filtered.slice(i, i + BYBIT_SUBSCRIBE_CHUNK_SIZE));
+    }
+
+    // Send small priority bursts synchronously so browser chart/ticker subscriptions take effect immediately
+    if (chunks.length <= 4 && (this.upstreamOpQueue.length === 0 || priority)) {
       for (const chunk of chunks) {
         this.upstream.send(JSON.stringify({ op, args: chunk }));
       }
       return;
     }
 
-    for (const chunk of chunks) {
-      this.upstreamOpQueue.push({ op, args: chunk });
+    if (priority) {
+      for (let i = chunks.length - 1; i >= 0; i -= 1) {
+        this.upstreamOpQueue.unshift({ op, args: chunks[i] });
+      }
+    } else {
+      for (const chunk of chunks) {
+        this.upstreamOpQueue.push({ op, args: chunk });
+      }
     }
     this.flushUpstreamOpQueue();
   }
@@ -460,13 +509,18 @@ export class BybitWsHub {
     }
 
     if ((msg.op === 'subscribe' || msg.op === 'unsubscribe') && msg.success === false) {
-      console.warn('[BybitWsHub] Upstream op rejected:', msg.op, msg.ret_msg ?? rawText.slice(0, 200));
+      const retMsg = typeof msg.ret_msg === 'string' ? msg.ret_msg : '';
+      if (retMsg.includes('already subscribed')) {
+        return;
+      }
+      console.warn('[BybitWsHub] Upstream op rejected:', msg.op, retMsg || rawText.slice(0, 200));
       return;
     }
 
     const topic = typeof msg.topic === 'string' ? msg.topic : '';
     if (!topic) return;
 
+    this.lastUpstreamDataAt = Date.now();
     const subscribers = this.topicSubscribers.get(topic);
     const hasClientSubs = Boolean(subscribers && subscribers.size > 0);
     const now = typeof msg.ts === 'number' ? msg.ts : Date.now();

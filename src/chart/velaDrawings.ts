@@ -1671,9 +1671,12 @@ interface VelaNativeRendererLike {
   };
   renderCrosshairLayer?: () => void;
   userDrawings?: {
+    ctx?: CanvasRenderingContext2D | null;
     activeTool?: string | null;
     drawings?: Array<Record<string, unknown>>;
     selectedIds?: Set<string> | string[];
+    lifted?: ReadonlySet<string> | null;
+    isInterleaved?: (d: Record<string, unknown>) => boolean;
     deps?: {
       projector?: () => VelaProjectionLike | null;
     };
@@ -2245,10 +2248,355 @@ export function installVelaCrosshairSmoothing(
   };
 }
 
+interface ResolvedPositionDrawingGeometry {
+  x1: number;
+  x2: number;
+  boxW: number;
+  ey: number;
+  sy: number;
+  ty: number;
+  prices: { entry: number; stop: number; target: number };
+  rect: { left: number; top: number; width: number; height: number };
+  profitColor: string;
+  lossColor: string;
+  entryLineColor: string;
+  fillOpacity: number;
+  strokeW: number;
+}
+
+function resolvePositionDrawingGeometry(
+  d: Record<string, unknown>,
+  proj: VelaProjectionLike
+): ResolvedPositionDrawingGeometry | null {
+  const paneId = typeof d.paneId === 'string' ? d.paneId : 'price';
+  const layoutFn = d.layout as
+    | ((p: VelaProjectionLike) => { x1: number; x2: number; ey: number; sy: number; ty: number } | null)
+    | undefined;
+
+  let x1: number;
+  let x2: number;
+  let ey: number;
+  let sy: number;
+  let ty: number;
+
+  const layout = typeof layoutFn === 'function' ? layoutFn.call(d, proj) : null;
+  if (
+    layout &&
+    Number.isFinite(layout.x1) &&
+    Number.isFinite(layout.x2) &&
+    Number.isFinite(layout.ey) &&
+    Number.isFinite(layout.sy) &&
+    Number.isFinite(layout.ty)
+  ) {
+    x1 = layout.x1;
+    x2 = layout.x2;
+    ey = layout.ey;
+    sy = layout.sy;
+    ty = layout.ty;
+  } else {
+    const resolvedFn = d.resolved as (() => Array<{ time: number; price: number }> | null) | undefined;
+    const rawAnchors =
+      typeof resolvedFn === 'function'
+        ? resolvedFn.call(d)
+        : (d.anchors as Array<{ time: number; price: number }> | undefined);
+    if (!Array.isArray(rawAnchors) || rawAnchors.length < 3) return null;
+
+    const projectPt = (a: { time: number; price: number }): [number, number] | null => {
+      if (typeof proj.xOf === 'function' && typeof proj.yOf === 'function') {
+        const px = proj.xOf(a.time);
+        const py = proj.yOf(a.price, paneId);
+        if (Number.isFinite(px) && py !== null && Number.isFinite(py)) return [px, py];
+        return null;
+      }
+      if (typeof proj.anchor === 'function') {
+        return proj.anchor(a);
+      }
+      return null;
+    };
+
+    const p0 = projectPt(rawAnchors[0]);
+    const p1 = projectPt(rawAnchors[1]);
+    const p2 = projectPt(rawAnchors[2]);
+    if (!p0 || !p1 || !p2) return null;
+    x1 = Math.min(p0[0], p1[0], p2[0]);
+    x2 = Math.max(p0[0], p1[0], p2[0]);
+    ey = p0[1];
+    sy = p1[1];
+    ty = p2[1];
+  }
+
+  const pricesFn = d.prices as (() => { entry: number; stop: number; target: number } | null) | undefined;
+  const rawAnchors = d.anchors as Array<{ time: number; price: number }> | undefined;
+  const prices =
+    typeof pricesFn === 'function'
+      ? pricesFn.call(d)
+      : Array.isArray(rawAnchors) && rawAnchors.length >= 3
+        ? {
+            entry: rawAnchors[0].price,
+            stop: rawAnchors[1].price,
+            target: rawAnchors[2].price,
+          }
+        : null;
+  if (
+    !prices ||
+    !Number.isFinite(prices.entry) ||
+    !Number.isFinite(prices.stop) ||
+    !Number.isFinite(prices.target)
+  ) {
+    return null;
+  }
+
+  const paneRectRaw: {
+    left?: number;
+    x?: number;
+    top?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+  } | null =
+    typeof proj.paneRect === 'function'
+      ? proj.paneRect(paneId)
+      : typeof proj.plotRect === 'function'
+        ? proj.plotRect()
+        : null;
+  const rect = {
+    left: Number.isFinite(paneRectRaw?.left)
+      ? Number(paneRectRaw?.left)
+      : Number.isFinite(paneRectRaw?.x)
+        ? Number(paneRectRaw?.x)
+        : 0,
+    top: Number.isFinite(paneRectRaw?.top)
+      ? Number(paneRectRaw?.top)
+      : Number.isFinite(paneRectRaw?.y)
+        ? Number(paneRectRaw?.y)
+        : 0,
+    width:
+      typeof paneRectRaw?.width === 'number' && Number.isFinite(paneRectRaw.width)
+        ? paneRectRaw.width
+        : typeof proj.width === 'number' && Number.isFinite(proj.width)
+          ? proj.width
+          : Math.max(x2 + 80, 600),
+    height:
+      typeof paneRectRaw?.height === 'number' && Number.isFinite(paneRectRaw.height)
+        ? paneRectRaw.height
+        : typeof proj.height === 'number' && Number.isFinite(proj.height)
+          ? proj.height
+          : Math.max(ey, sy, ty) + 80,
+  };
+
+  if (d.extendLeft === true) x1 = rect.left;
+  if (d.extendRight === true) x2 = rect.left + rect.width;
+  if (x2 - x1 < 4) x2 = x1 + 60;
+  const boxW = Math.max(24, x2 - x1);
+
+  const styleObj = (d.style && typeof d.style === 'object' ? d.style : {}) as {
+    lineColor?: string;
+    lineWidth?: number;
+    lineStyle?: string;
+  };
+  const propsObj = (d.props && typeof d.props === 'object' ? d.props : {}) as {
+    profitColor?: string;
+    lossColor?: string;
+    fillOpacity?: number;
+  };
+  const profitColor =
+    typeof d.profitColor === 'string' && d.profitColor.trim()
+      ? d.profitColor.trim()
+      : typeof propsObj.profitColor === 'string' && propsObj.profitColor.trim()
+        ? propsObj.profitColor.trim()
+        : '#2962FF';
+  const lossColor =
+    typeof d.lossColor === 'string' && d.lossColor.trim()
+      ? d.lossColor.trim()
+      : typeof propsObj.lossColor === 'string' && propsObj.lossColor.trim()
+        ? propsObj.lossColor.trim()
+        : '#787B86';
+  const entryLineColor =
+    typeof styleObj.lineColor === 'string' && styleObj.lineColor.trim()
+      ? styleObj.lineColor.trim()
+      : '#787B86';
+  const fillOpacity =
+    typeof d.fillOpacity === 'number' && Number.isFinite(d.fillOpacity)
+      ? d.fillOpacity
+      : typeof propsObj.fillOpacity === 'number' && Number.isFinite(propsObj.fillOpacity)
+        ? propsObj.fillOpacity
+        : 0.16;
+  const strokeW =
+    typeof styleObj.lineWidth === 'number' && Number.isFinite(styleObj.lineWidth)
+      ? Math.max(1, styleObj.lineWidth)
+      : typeof d.strokeWidth === 'number' && Number.isFinite(d.strokeWidth)
+        ? Math.max(1, d.strokeWidth)
+        : 1;
+
+  return {
+    x1,
+    x2,
+    boxW,
+    ey,
+    sy,
+    ty,
+    prices,
+    rect,
+    profitColor,
+    lossColor,
+    entryLineColor,
+    fillOpacity,
+    strokeW,
+  };
+}
+
+function paintPositionDetailPills(
+  ctx: CanvasRenderingContext2D,
+  d: Record<string, unknown>,
+  geom: ResolvedPositionDrawingGeometry,
+  getContext: () => VelaPositionPaintContext
+): void {
+  const { x1, boxW, ey, sy, ty, prices, rect, profitColor, lossColor } = geom;
+  const { priceScale, tickSize, livePrice } = getContext();
+  const propsObj = (d.props && typeof d.props === 'object' ? d.props : {}) as {
+    accountBalance?: number;
+    riskPercent?: number;
+    showTargetLabel?: boolean;
+    showStopLabel?: boolean;
+    showHeader?: boolean;
+    showLossSize?: boolean;
+  };
+  const accountBalance =
+    typeof d.accountBalance === 'number'
+      ? d.accountBalance
+      : typeof propsObj.accountBalance === 'number'
+        ? propsObj.accountBalance
+        : 5000;
+  const riskPercent =
+    typeof d.riskPercent === 'number'
+      ? d.riskPercent
+      : typeof propsObj.riskPercent === 'number'
+        ? propsObj.riskPercent
+        : 1;
+
+  const badges = formatPositionBadges({
+    entryPrice: prices.entry,
+    stopPrice: prices.stop,
+    targetPrice: prices.target,
+    priceScale,
+    tickSize,
+    livePrice,
+    accountBalance,
+    riskPercent,
+  });
+
+  const textObj = (d.text && typeof d.text === 'object' ? d.text : null) as {
+    size?: string;
+  } | null;
+  const namedSize = textObj?.size === 'small' ? 10 : textObj?.size === 'large' ? 13 : 11;
+  const fontSize =
+    typeof d.fontSize === 'number' && Number.isFinite(d.fontSize)
+      ? Math.max(10, Math.min(14, d.fontSize))
+      : namedSize;
+  const fontFamily = "'JetBrains Mono', monospace";
+
+  ctx.save();
+  ctx.font = `700 ${fontSize}px ${fontFamily}`;
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  const pillH = Math.round(fontSize + 10);
+  const pillPadX = 8;
+  const maxX = rect.left + rect.width;
+
+  const showTarget = d.showTargetLabel !== false && propsObj.showTargetLabel !== false;
+  const showStop = d.showStopLabel !== false && propsObj.showStopLabel !== false;
+  const showCenter =
+    (d.showHeader !== false && propsObj.showHeader !== false) ||
+    (d.showLossSize !== false && propsObj.showLossSize !== false);
+
+  // 1. Target Pill (outside Target edge ty): TP points from Entry, %, ticks, balance
+  if (showTarget) {
+    const targetW = Math.ceil(ctx.measureText(badges.targetText).width) + pillPadX * 2;
+    const targetX = Math.max(
+      rect.left + 4,
+      Math.min(maxX - targetW - 4, x1 + (boxW - targetW) / 2)
+    );
+    const targetOutsideY = ty <= ey ? ty - pillH - 6 : ty + 6;
+    const targetY = Math.max(
+      rect.top + 2,
+      Math.min(rect.top + rect.height - pillH - 2, targetOutsideY)
+    );
+
+    ctx.fillStyle = profitColor;
+    drawRoundRectPath(ctx, targetX, targetY, targetW, pillH, 4);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(badges.targetText, targetX + pillPadX, targetY + pillH / 2 + 0.5);
+  }
+
+  // 2. Stop Pill (outside Stop edge sy): SL points from Entry, %, ticks, balance
+  if (showStop) {
+    const stopW = Math.ceil(ctx.measureText(badges.stopText).width) + pillPadX * 2;
+    const stopX = Math.max(
+      rect.left + 4,
+      Math.min(maxX - stopW - 4, x1 + (boxW - stopW) / 2)
+    );
+    const stopOutsideY = sy >= ey ? sy + 6 : sy - pillH - 6;
+    const stopY = Math.max(
+      rect.top + 2,
+      Math.min(rect.top + rect.height - pillH - 2, stopOutsideY)
+    );
+
+    ctx.fillStyle = lossColor;
+    drawRoundRectPath(ctx, stopX, stopY, stopW, pillH, 4);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(badges.stopText, stopX + pillPadX, stopY + pillH / 2 + 0.5);
+  }
+
+  // 3. Center Entry / R:R Pill (2 lines inside profit zone near Entry line ey)
+  if (showCenter) {
+    const centerW =
+      Math.max(
+        Math.ceil(ctx.measureText(badges.centerTopText).width),
+        Math.ceil(ctx.measureText(badges.centerBottomText).width)
+      ) +
+      pillPadX * 2 +
+      6;
+    const centerH = Math.round(fontSize * 2 + 12);
+    const centerX = Math.max(
+      rect.left + 4,
+      Math.min(maxX - centerW - 4, x1 + (boxW - centerW) / 2)
+    );
+    const rawCenterY = ty <= ey ? ey - centerH - 6 : ey + 6;
+    const centerY = Math.max(
+      rect.top + 2,
+      Math.min(rect.top + rect.height - centerH - 2, rawCenterY)
+    );
+
+    ctx.fillStyle = profitColor;
+    drawRoundRectPath(ctx, centerX, centerY, centerW, centerH, 5);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.fillText(badges.centerTopText, centerX + centerW / 2, centerY + Math.round(centerH * 0.31));
+    ctx.fillText(
+      badges.centerBottomText,
+      centerX + centerW / 2,
+      centerY + Math.round(centerH * 0.72)
+    );
+  }
+
+  ctx.restore();
+}
+
 /**
  * Installs Sentinel's TradingView-style Long/Short (`position`) painter onto Vela's
  * internal `DrawingPainter` and hooks `userDrawings.render` so right price-axis badges
- * (TP, Entry, SL) and live Entry crosshair track at 60fps during placement, click, drag, and viewport changes.
+ * (TP, Entry, SL), selected detail pills (R:R, TP/SL points & %), and live Entry crosshair
+ * track at 60fps during placement, click, drag, and viewport changes.
  */
 export function installVelaPositionPainter(
   chart: unknown,
@@ -2260,11 +2608,53 @@ export function installVelaPositionPainter(
 
   if (!userDrawings) return;
 
+  const painter = userDrawings.painter;
+  const paintedDetailsOnTopCtx = new Set<string>();
+
   if (typeof userDrawings.render === 'function') {
     const origRender = userDrawings.render.bind(userDrawings);
     let hadPositionCrosshair = false;
     userDrawings.render = () => {
+      paintedDetailsOnTopCtx.clear();
       origRender();
+
+      // Vela interleaves default zIndex drawings beneath the candle layer and only paints
+      // anchor highlight dots on userDrawings.ctx when clicked (unless actively lifted/dragged).
+      // Ensure clicked/selected Long & Short position drawings ALWAYS paint their detail pills
+      // (R:R, TP points/%, SL points/%) on the top userDrawings canvas above candles!
+      const topCtx = userDrawings.ctx;
+      const allDrawings = userDrawings.drawings;
+      if (topCtx && Array.isArray(allDrawings) && allDrawings.length > 0) {
+        const proj =
+          userDrawings.deps?.projector?.() ?? userDrawings.interaction?.deps?.projector?.() ?? null;
+        if (proj) {
+          for (const d of allDrawings) {
+            if (
+              !d ||
+              d.visible === false ||
+              !isVelaPositionType(typeof d.type === 'string' ? d.type : null)
+            ) {
+              continue;
+            }
+            const id = typeof d.id === 'string' ? d.id : '';
+            if (!id || paintedDetailsOnTopCtx.has(id)) continue;
+            const showText =
+              d.showText !== undefined
+                ? d.showText
+                : (d.props as Record<string, unknown> | undefined)?.showText;
+            if (
+              shouldRenderPositionDetails(id, showText, painter?.targets, userDrawings.selectedIds)
+            ) {
+              const geom = resolvePositionDrawingGeometry(d, proj);
+              if (geom) {
+                paintPositionDetailPills(topCtx, d, geom, getContext);
+                paintedDetailsOnTopCtx.add(id);
+              }
+            }
+          }
+        }
+      }
+
       onDrawingsRender?.();
       const activeCrosshair = resolveActivePositionCrosshair(chart);
       if (activeCrosshair) {
@@ -2285,148 +2675,14 @@ export function installVelaPositionPainter(
     };
   }
 
-  const painter = userDrawings.painter;
   if (!painter || typeof painter.paintPosition !== 'function') return;
 
   painter.paintPosition = (ctx, d, proj, _theme) => {
-    const paneId = typeof d.paneId === 'string' ? d.paneId : 'price';
-    const layoutFn = d.layout as
-      | ((p: VelaProjectionLike) => { x1: number; x2: number; ey: number; sy: number; ty: number } | null)
-      | undefined;
+    const geom = resolvePositionDrawingGeometry(d, proj);
+    if (!geom) return;
 
-    let x1: number;
-    let x2: number;
-    let ey: number;
-    let sy: number;
-    let ty: number;
-
-    const layout = typeof layoutFn === 'function' ? layoutFn.call(d, proj) : null;
-    if (
-      layout &&
-      Number.isFinite(layout.x1) &&
-      Number.isFinite(layout.x2) &&
-      Number.isFinite(layout.ey) &&
-      Number.isFinite(layout.sy) &&
-      Number.isFinite(layout.ty)
-    ) {
-      x1 = layout.x1;
-      x2 = layout.x2;
-      ey = layout.ey;
-      sy = layout.sy;
-      ty = layout.ty;
-    } else {
-      // Fallback projection using proj.xOf/proj.yOf or legacy proj.anchor/proj.priceToY
-      const resolvedFn = d.resolved as (() => Array<{ time: number; price: number }> | null) | undefined;
-      const rawAnchors =
-        typeof resolvedFn === 'function'
-          ? resolvedFn.call(d)
-          : (d.anchors as Array<{ time: number; price: number }> | undefined);
-      if (!Array.isArray(rawAnchors) || rawAnchors.length < 3) return;
-
-      const projectPt = (a: { time: number; price: number }): [number, number] | null => {
-        if (typeof proj.xOf === 'function' && typeof proj.yOf === 'function') {
-          const px = proj.xOf(a.time);
-          const py = proj.yOf(a.price, paneId);
-          if (Number.isFinite(px) && py !== null && Number.isFinite(py)) return [px, py];
-          return null;
-        }
-        if (typeof proj.anchor === 'function') {
-          return proj.anchor(a);
-        }
-        return null;
-      };
-
-      const p0 = projectPt(rawAnchors[0]);
-      const p1 = projectPt(rawAnchors[1]);
-      const p2 = projectPt(rawAnchors[2]);
-      if (!p0 || !p1 || !p2) return;
-      x1 = Math.min(p0[0], p1[0], p2[0]);
-      x2 = Math.max(p0[0], p1[0], p2[0]);
-      ey = p0[1];
-      sy = p1[1];
-      ty = p2[1];
-    }
-
-    const pricesFn = d.prices as (() => { entry: number; stop: number; target: number } | null) | undefined;
-    const rawAnchors = d.anchors as Array<{ time: number; price: number }> | undefined;
-    const p =
-      typeof pricesFn === 'function'
-        ? pricesFn.call(d)
-        : Array.isArray(rawAnchors) && rawAnchors.length >= 3
-          ? {
-              entry: rawAnchors[0].price,
-              stop: rawAnchors[1].price,
-              target: rawAnchors[2].price,
-            }
-          : null;
-    if (!p || !Number.isFinite(p.entry) || !Number.isFinite(p.stop) || !Number.isFinite(p.target)) {
-      return;
-    }
-
-    const paneRectRaw: {
-      left?: number;
-      x?: number;
-      top?: number;
-      y?: number;
-      width?: number;
-      height?: number;
-    } | null =
-      typeof proj.paneRect === 'function'
-        ? proj.paneRect(paneId)
-        : typeof proj.plotRect === 'function'
-          ? proj.plotRect()
-          : null;
-    const rect = {
-      left: Number.isFinite(paneRectRaw?.left)
-        ? Number(paneRectRaw?.left)
-        : Number.isFinite(paneRectRaw?.x)
-          ? Number(paneRectRaw?.x)
-          : 0,
-      top: Number.isFinite(paneRectRaw?.top)
-        ? Number(paneRectRaw?.top)
-        : Number.isFinite(paneRectRaw?.y)
-          ? Number(paneRectRaw?.y)
-          : 0,
-      width:
-        typeof paneRectRaw?.width === 'number' && Number.isFinite(paneRectRaw.width)
-          ? paneRectRaw.width
-          : typeof proj.width === 'number' && Number.isFinite(proj.width)
-            ? proj.width
-            : Math.max(x2 + 80, 600),
-      height:
-        typeof paneRectRaw?.height === 'number' && Number.isFinite(paneRectRaw.height)
-          ? paneRectRaw.height
-          : typeof proj.height === 'number' && Number.isFinite(proj.height)
-            ? proj.height
-            : Math.max(ey, sy, ty) + 80,
-    };
-
-    if (d.extendLeft === true) x1 = rect.left;
-    if (d.extendRight === true) x2 = rect.left + rect.width;
-    if (x2 - x1 < 4) x2 = x1 + 60;
-    const boxW = Math.max(24, x2 - x1);
-
-    const styleObj = (d.style && typeof d.style === 'object' ? d.style : {}) as {
-      lineColor?: string;
-      lineWidth?: number;
-      lineStyle?: string;
-    };
-    const profitColor =
-      typeof d.profitColor === 'string' && d.profitColor.trim() ? d.profitColor.trim() : '#2962FF';
-    const lossColor =
-      typeof d.lossColor === 'string' && d.lossColor.trim() ? d.lossColor.trim() : '#787B86';
-    const entryLineColor =
-      typeof styleObj.lineColor === 'string' && styleObj.lineColor.trim()
-        ? styleObj.lineColor.trim()
-        : '#787B86';
-    const fillOpacity =
-      typeof d.fillOpacity === 'number' && Number.isFinite(d.fillOpacity) ? d.fillOpacity : 0.16;
-    const strokeW =
-      typeof styleObj.lineWidth === 'number' && Number.isFinite(styleObj.lineWidth)
-        ? Math.max(1, styleObj.lineWidth)
-        : typeof d.strokeWidth === 'number' && Number.isFinite(d.strokeWidth)
-          ? Math.max(1, d.strokeWidth)
-          : 1;
+    const { x1, boxW, ey, sy, ty, profitColor, lossColor, entryLineColor, fillOpacity, strokeW } =
+      geom;
 
     ctx.save();
     const baseAlpha = typeof ctx.globalAlpha === 'number' ? ctx.globalAlpha : 1;
@@ -2485,120 +2741,157 @@ export function installVelaPositionPainter(
     ctx.lineTo(x1 + boxW, ey);
     ctx.stroke();
 
+    const showText =
+      d.showText !== undefined
+        ? d.showText
+        : (d.props as Record<string, unknown> | undefined)?.showText;
     if (
-      shouldRenderPositionDetails(d.id, d.showText, painter.targets, userDrawings.selectedIds)
+      shouldRenderPositionDetails(d.id, showText, painter.targets, userDrawings.selectedIds)
     ) {
-      const { priceScale, tickSize, livePrice } = getContext();
-      const badges = formatPositionBadges({
-        entryPrice: p.entry,
-        stopPrice: p.stop,
-        targetPrice: p.target,
-        priceScale,
-        tickSize,
-        livePrice,
-        accountBalance: typeof d.accountBalance === 'number' ? d.accountBalance : 5000,
-        riskPercent: typeof d.riskPercent === 'number' ? d.riskPercent : 1,
-      });
-
-      const textObj = (d.text && typeof d.text === 'object' ? d.text : null) as {
-        size?: string;
-      } | null;
-      const namedSize =
-        textObj?.size === 'small' ? 10 : textObj?.size === 'large' ? 13 : 11;
-      const fontSize =
-        typeof d.fontSize === 'number' && Number.isFinite(d.fontSize)
-          ? Math.max(10, Math.min(14, d.fontSize))
-          : namedSize;
-      const fontFamily = "'JetBrains Mono', monospace";
-      ctx.font = `700 ${fontSize}px ${fontFamily}`;
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'left';
-
-      const pillH = Math.round(fontSize + 10);
-      const pillPadX = 8;
-      const maxX = rect.left + rect.width;
-
-      // 1. Target Pill (outside Target edge ty)
-      if (d.showTargetLabel !== false) {
-        const targetW = Math.ceil(ctx.measureText(badges.targetText).width) + pillPadX * 2;
-        const targetX = Math.max(
-          rect.left + 4,
-          Math.min(maxX - targetW - 4, x1 + (boxW - targetW) / 2)
-        );
-        const targetOutsideY = ty <= ey ? ty - pillH - 6 : ty + 6;
-        const targetY = Math.max(
-          rect.top + 2,
-          Math.min(rect.top + rect.height - pillH - 2, targetOutsideY)
-        );
-
-        ctx.fillStyle = profitColor;
-        drawRoundRectPath(ctx, targetX, targetY, targetW, pillH, 4);
-        ctx.fill();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(badges.targetText, targetX + pillPadX, targetY + pillH / 2 + 0.5);
-      }
-
-      // 2. Stop Pill (outside Stop edge sy)
-      if (d.showStopLabel !== false) {
-        const stopW = Math.ceil(ctx.measureText(badges.stopText).width) + pillPadX * 2;
-        const stopX = Math.max(
-          rect.left + 4,
-          Math.min(maxX - stopW - 4, x1 + (boxW - stopW) / 2)
-        );
-        const stopOutsideY = sy >= ey ? sy + 6 : sy - pillH - 6;
-        const stopY = Math.max(
-          rect.top + 2,
-          Math.min(rect.top + rect.height - pillH - 2, stopOutsideY)
-        );
-
-        ctx.fillStyle = lossColor;
-        drawRoundRectPath(ctx, stopX, stopY, stopW, pillH, 4);
-        ctx.fill();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(badges.stopText, stopX + pillPadX, stopY + pillH / 2 + 0.5);
-      }
-
-      // 3. Center Entry / R:R Pill (2 lines inside profit zone near Entry line ey)
-      if (d.showHeader !== false || d.showLossSize !== false) {
-        const centerW =
-          Math.max(
-            Math.ceil(ctx.measureText(badges.centerTopText).width),
-            Math.ceil(ctx.measureText(badges.centerBottomText).width)
-          ) +
-          pillPadX * 2 +
-          6;
-        const centerH = Math.round(fontSize * 2 + 12);
-        const centerX = Math.max(
-          rect.left + 4,
-          Math.min(maxX - centerW - 4, x1 + (boxW - centerW) / 2)
-        );
-        const rawCenterY = ty <= ey ? ey - centerH - 6 : ey + 6;
-        const centerY = Math.max(
-          rect.top + 2,
-          Math.min(rect.top + rect.height - centerH - 2, rawCenterY)
-        );
-
-        ctx.fillStyle = profitColor;
-        drawRoundRectPath(ctx, centerX, centerY, centerW, centerH, 5);
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.textAlign = 'center';
-        ctx.fillText(badges.centerTopText, centerX + centerW / 2, centerY + Math.round(centerH * 0.31));
-        ctx.fillText(
-          badges.centerBottomText,
-          centerX + centerW / 2,
-          centerY + Math.round(centerH * 0.72)
-        );
+      paintPositionDetailPills(ctx, d, geom, getContext);
+      if (ctx === userDrawings.ctx && typeof d.id === 'string') {
+        paintedDetailsOnTopCtx.add(d.id);
       }
     }
 
     ctx.restore();
+  };
+}
+
+export const FLOATING_TOOLBAR_POS_STORAGE_KEY = 'sentinel_vela_dpop_pos_v1';
+
+export interface SavedFloatingToolbarPosition {
+  xRatio: number;
+  yRatio: number;
+  leftPx: number;
+  topPx: number;
+}
+
+export function loadSavedFloatingToolbarPosition(
+  storage?: Pick<Storage, 'getItem'> | null
+): SavedFloatingToolbarPosition | null {
+  try {
+    const store =
+      storage !== undefined
+        ? storage
+        : typeof window !== 'undefined' && window.localStorage
+          ? window.localStorage
+          : null;
+    if (!store) return null;
+    const raw = store.getItem(FLOATING_TOOLBAR_POS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedFloatingToolbarPosition>;
+    const leftPx = Number(parsed.leftPx);
+    const topPx = Number(parsed.topPx);
+    const xRatio = Number(parsed.xRatio);
+    const yRatio = Number(parsed.yRatio);
+    if (!Number.isFinite(leftPx) || !Number.isFinite(topPx)) return null;
+    return {
+      xRatio: Number.isFinite(xRatio) ? Math.max(0, Math.min(1, xRatio)) : 0,
+      yRatio: Number.isFinite(yRatio) ? Math.max(0, Math.min(1, yRatio)) : 0,
+      leftPx,
+      topPx,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveFloatingToolbarPosition(
+  pos: SavedFloatingToolbarPosition,
+  storage?: Pick<Storage, 'setItem'> | null
+): void {
+  try {
+    const store =
+      storage !== undefined
+        ? storage
+        : typeof window !== 'undefined' && window.localStorage
+          ? window.localStorage
+          : null;
+    if (!store) return;
+    store.setItem(
+      FLOATING_TOOLBAR_POS_STORAGE_KEY,
+      JSON.stringify({
+        xRatio: Math.max(0, Math.min(1, Number(pos.xRatio) || 0)),
+        yRatio: Math.max(0, Math.min(1, Number(pos.yRatio) || 0)),
+        leftPx: Math.round(Number(pos.leftPx) || 0),
+        topPx: Math.round(Number(pos.topPx) || 0),
+      })
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearSavedFloatingToolbarPosition(
+  storage?: Pick<Storage, 'removeItem'> | null
+): void {
+  try {
+    const store =
+      storage !== undefined
+        ? storage
+        : typeof window !== 'undefined' && window.localStorage
+          ? window.localStorage
+          : null;
+    store?.removeItem(FLOATING_TOOLBAR_POS_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function resolveFloatingToolbarPosition(params: {
+  saved: SavedFloatingToolbarPosition | null;
+  anchor?: { x: number; y: number; w: number; h: number } | null;
+  hostWidth: number;
+  hostHeight: number;
+  popupWidth: number;
+  popupHeight: number;
+  isMobile?: boolean;
+}): { left: number; top: number; fromSaved: boolean } {
+  const {
+    saved,
+    anchor,
+    hostWidth,
+    hostHeight,
+    popupWidth,
+    popupHeight,
+    isMobile = false,
+  } = params;
+
+  const minMargin = isMobile ? 8 : 6;
+  const minTop = isMobile ? 42 : 6;
+  const maxLeft = Math.max(minMargin, hostWidth - popupWidth - minMargin);
+  const maxTop = Math.max(minTop, hostHeight - popupHeight - minMargin);
+
+  if (saved) {
+    const availW = Math.max(0, hostWidth - popupWidth);
+    const availH = Math.max(0, hostHeight - popupHeight);
+    const rawLeft =
+      Number.isFinite(saved.xRatio) && availW > 0
+        ? Math.round(saved.xRatio * availW)
+        : saved.leftPx;
+    const rawTop =
+      Number.isFinite(saved.yRatio) && availH > 0
+        ? Math.round(saved.yRatio * availH)
+        : saved.topPx;
+    return {
+      left: Math.round(Math.max(minMargin, Math.min(maxLeft, rawLeft))),
+      top: Math.round(Math.max(minTop, Math.min(maxTop, rawTop))),
+      fromSaved: true,
+    };
+  }
+
+  const a = anchor ?? { x: hostWidth / 2, y: minTop + popupHeight + 12, w: 0, h: 0 };
+  const rawLeft = a.x + a.w / 2 - popupWidth / 2;
+  let rawTop = a.y - popupHeight - 10;
+  if (rawTop < minTop) {
+    rawTop = a.y + a.h + 10;
+  }
+
+  return {
+    left: Math.round(Math.max(minMargin, Math.min(maxLeft, rawLeft))),
+    top: Math.round(Math.max(minTop, Math.min(maxTop, rawTop))),
+    fromSaved: false,
   };
 }
 
@@ -2609,6 +2902,8 @@ export function installVelaPositionPainter(
  * 2. Hardens the inline <textarea> with high-contrast dark styling, touch-friendly sizing,
  *    event isolation (so global shortcuts & canvas pointer events never steal focus/keystrokes),
  *    and a brief post-open focus-guard so pointerup on the chart canvas doesn't immediately close it.
+ * 3. Makes the floating drawing settings bar (`.vela-dpop`) freely movable and persists its saved
+ *    location across all drawings.
  */
 export function installVelaTextDrawingFix(chart: unknown): () => void {
   const native = getVelaNativeRenderer(chart) as
@@ -2744,22 +3039,159 @@ export function installVelaTextDrawingFix(chart: unknown): () => void {
     };
   }
 
-  // Keep mobile floating settings toolbar (.vela-dpop) cleanly inside viewport and below top OHLC HUD
+  // Keep floating settings toolbar (.vela-dpop) freely movable and anchored to its user-saved location
+  // across all drawings (instead of being stuck to each drawing's anchor box).
+  const attachFloatingToolbarDragHandler = (el: HTMLElement) => {
+    if (el.getAttribute('data-sentinel-dpop-movable') === '1') return;
+    el.setAttribute('data-sentinel-dpop-movable', '1');
+
+    const grip = el.querySelector('.vela-dpop-grip') as HTMLElement | null;
+    if (grip) {
+      grip.title = 'Drag to move floating toolbar (location is saved for next drawings)';
+      grip.style.cursor = 'grab';
+      grip.style.touchAction = 'none';
+    }
+
+    let dragState: {
+      pointerId: number;
+      startClientX: number;
+      startClientY: number;
+      startLeft: number;
+      startTop: number;
+    } | null = null;
+
+    const onPointerDownCapture = (ev: PointerEvent) => {
+      if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+      const target = ev.target as HTMLElement | null;
+      if (!target) return;
+
+      const isGrip = Boolean(target.closest('.vela-dpop-grip'));
+      const isInteractiveControl =
+        !isGrip &&
+        Boolean(
+          target.closest(
+            'button, input, select, textarea, a, [role="button"], .vela-dpop-btn, [data-slot]'
+          )
+        );
+      if (isInteractiveControl) return;
+
+      // Take over drag handling from Vela's non-persisting grip listener so coordinates are clamped & saved
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+
+      const host = el.parentElement;
+      const hostRect = host?.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      const curLeft =
+        Number.isFinite(parseFloat(el.style.left))
+          ? parseFloat(el.style.left)
+          : hostRect
+            ? elRect.left - hostRect.left
+            : elRect.left;
+      const curTop =
+        Number.isFinite(parseFloat(el.style.top))
+          ? parseFloat(el.style.top)
+          : hostRect
+            ? elRect.top - hostRect.top
+            : elRect.top;
+
+      dragState = {
+        pointerId: ev.pointerId,
+        startClientX: ev.clientX,
+        startClientY: ev.clientY,
+        startLeft: curLeft,
+        startTop: curTop,
+      };
+      if (grip) grip.style.cursor = 'grabbing';
+
+      const onPointerMove = (moveEv: PointerEvent) => {
+        if (!dragState || moveEv.pointerId !== dragState.pointerId) return;
+        moveEv.preventDefault();
+        const hostW = el.parentElement?.clientWidth ?? window.innerWidth;
+        const hostH = el.parentElement?.clientHeight ?? window.innerHeight;
+        const w = el.offsetWidth || 240;
+        const h = el.offsetHeight || 38;
+        const isMobile = window.innerWidth < 1024;
+        const minTop = isMobile ? 42 : 6;
+        const maxLeft = Math.max(6, hostW - w - 6);
+        const maxTop = Math.max(minTop, hostH - h - 6);
+
+        const nextLeft = Math.round(
+          Math.max(6, Math.min(maxLeft, dragState.startLeft + (moveEv.clientX - dragState.startClientX)))
+        );
+        const nextTop = Math.round(
+          Math.max(minTop, Math.min(maxTop, dragState.startTop + (moveEv.clientY - dragState.startClientY)))
+        );
+
+        el.style.left = `${nextLeft}px`;
+        el.style.top = `${nextTop}px`;
+        el.style.right = 'auto';
+        el.style.bottom = 'auto';
+
+        const availW = Math.max(1, hostW - w);
+        const availH = Math.max(1, hostH - h);
+        saveFloatingToolbarPosition({
+          xRatio: Math.max(0, Math.min(1, nextLeft / availW)),
+          yRatio: Math.max(0, Math.min(1, nextTop / availH)),
+          leftPx: nextLeft,
+          topPx: nextTop,
+        });
+      };
+
+      const finishDrag = (endEv: PointerEvent) => {
+        if (!dragState || endEv.pointerId !== dragState.pointerId) return;
+        dragState = null;
+        if (grip) grip.style.cursor = 'grab';
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', finishDrag);
+        window.removeEventListener('pointercancel', finishDrag);
+      };
+
+      window.addEventListener('pointermove', onPointerMove, { passive: false });
+      window.addEventListener('pointerup', finishDrag);
+      window.addEventListener('pointercancel', finishDrag);
+    };
+
+    el.addEventListener('pointerdown', onPointerDownCapture, { capture: true });
+  };
+
   if (ud.popup && origPopupPosition) {
+    if (ud.popup.el) {
+      attachFloatingToolbarDragHandler(ud.popup.el);
+    }
     ud.popup.position = (anchor) => {
       origPopupPosition(anchor);
       const el = ud.popup?.el;
       if (!el || typeof window === 'undefined') return;
-      if (window.innerWidth < 1024) {
-        const hostW = el.parentElement?.clientWidth ?? window.innerWidth;
-        const hostH = el.parentElement?.clientHeight ?? window.innerHeight;
-        const w = el.offsetWidth;
-        const h = el.offsetHeight;
-        const curTop = parseFloat(el.style.top) || 44;
-        const maxTop = Math.max(42, hostH - h - 8);
-        el.style.top = `${Math.max(42, Math.min(curTop, maxTop))}px`;
-        const curLeft = parseFloat(el.style.left) || 8;
-        el.style.left = `${Math.max(8, Math.min(curLeft, Math.max(8, hostW - w - 8)))}px`;
+      attachFloatingToolbarDragHandler(el);
+
+      const hostW = el.parentElement?.clientWidth ?? window.innerWidth;
+      const hostH = el.parentElement?.clientHeight ?? window.innerHeight;
+      const w = el.offsetWidth || 240;
+      const h = el.offsetHeight || 38;
+      const isMobile = window.innerWidth < 1024;
+      const saved = loadSavedFloatingToolbarPosition();
+
+      if (saved || isMobile) {
+        const fallbackAnchor = anchor ?? {
+          x: parseFloat(el.style.left) || 8,
+          y: (parseFloat(el.style.top) || 44) + h + 10,
+          w,
+          h: 0,
+        };
+        const resolved = resolveFloatingToolbarPosition({
+          saved,
+          anchor: fallbackAnchor,
+          hostWidth: hostW,
+          hostHeight: hostH,
+          popupWidth: w,
+          popupHeight: h,
+          isMobile,
+        });
+        el.style.left = `${resolved.left}px`;
+        el.style.top = `${resolved.top}px`;
+        el.style.right = 'auto';
+        el.style.bottom = 'auto';
       }
     };
   }

@@ -41,6 +41,7 @@ import {
   TradingViewIndicatorsIcon,
 } from './SentinelLogoIcon';
 import { PWAInstallButton } from './PWAInstallButton';
+import type { WsStreamHealth } from '../lib/wsClient';
 
 interface WorkstationTopToolbarProps {
   symbol: string;
@@ -50,6 +51,8 @@ interface WorkstationTopToolbarProps {
   instrument: BybitPerpInstrument | undefined;
   ticker: BybitTicker | undefined;
   streamConnected: boolean;
+  streamHealth?: WsStreamHealth;
+  onReconnectStream?: () => void;
   layoutType: MultiChartLayoutType;
   syncConfig: LayoutSyncConfig;
   activeIndicatorCount: number;
@@ -96,6 +99,8 @@ export function WorkstationTopToolbar({
   instrument,
   ticker,
   streamConnected,
+  streamHealth,
+  onReconnectStream,
   layoutType,
   syncConfig,
   activeIndicatorCount,
@@ -592,14 +597,67 @@ export function WorkstationTopToolbar({
           )}
         </button>
 
+        {/* WebSocket Stream Status Indicator Heartbeat (Detects live data flow vs. stalled socket vs. backoff retry) */}
+        {(() => {
+          const effState =
+            streamHealth?.state ?? (streamConnected ? 'connected' : 'reconnecting');
+          const isLive = effState === 'connected' && streamConnected;
+          const isStalled = effState === 'stalled';
+          const attempt = streamHealth?.reconnectAttempt ?? 0;
+          const latency = streamHealth?.latencyMs;
+          const badgeLabel = isLive
+            ? 'LIVE'
+            : isStalled
+              ? 'STALLED'
+              : attempt > 0
+                ? `RETRY #${attempt}`
+                : 'SYNCING';
+          const badgeTitle = isLive
+            ? `Bybit V5 Stream Live${latency !== null && latency !== undefined ? ` · Heartbeat ${latency}ms` : ''} (Click to resync)`
+            : isStalled
+              ? 'Stream connected but data updates stalled — click to force reconnect & backfill'
+              : `Stream reconnecting with exponential backoff${
+                  streamHealth?.nextRetryDelayMs
+                    ? ` (next retry in ${(streamHealth.nextRetryDelayMs / 1000).toFixed(1)}s)`
+                    : ''
+                } — click to retry now`;
+          const dotColor = isLive
+            ? 'bg-[#10b981]'
+            : isStalled
+              ? 'bg-[#f59e0b]'
+              : 'bg-[#ef4444]';
+          const borderTextClass = isLive
+            ? 'border-[#10b981]/30 text-[#10b981] bg-[#10b981]/10 hover:bg-[#10b981]/20'
+            : isStalled
+              ? 'border-[#f59e0b]/45 text-[#f59e0b] bg-[#f59e0b]/15 hover:bg-[#f59e0b]/25'
+              : 'border-[#ef4444]/45 text-[#f87171] bg-[#ef4444]/15 hover:bg-[#ef4444]/25';
+
+          return (
+            <button
+              type="button"
+              data-testid="ws-status-heartbeat"
+              data-stream-state={isLive ? 'connected' : isStalled ? 'stalled' : effState}
+              onClick={() => onReconnectStream?.()}
+              title={badgeTitle}
+              aria-label={badgeTitle}
+              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[10px] font-semibold font-mono-tabular tracking-wider transition-colors cursor-pointer whitespace-nowrap ${borderTextClass}`}
+            >
+              <span className="relative flex h-2 w-2">
+                {(isLive || isStalled) && (
+                  <span
+                    key={streamHealth?.heartbeatSeq ?? 0}
+                    className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${dotColor}`}
+                  />
+                )}
+                <span className={`relative inline-flex rounded-full h-2 w-2 ${dotColor}`} />
+              </span>
+              <span className="hidden sm:inline">{badgeLabel}</span>
+            </button>
+          );
+        })()}
+
         {/* Ultra-wide Desktop live Mark & Funding (no countdown in top bar; cleanly clear of left toolbar) */}
         <div className="hidden min-[1660px]:flex items-center gap-2 text-[11px] font-mono-tabular text-[#8b96a8] whitespace-nowrap pr-1">
-          <span
-            className={`inline-block w-1.5 h-1.5 rounded-full ${
-              streamConnected ? 'bg-[#10b981]' : 'bg-[#f59e0b]'
-            }`}
-            aria-hidden="true"
-          />
           <span className="text-[#f1f5f9]">Mark {formatPrice(ticker?.markPrice, priceScale)}</span>
           <span aria-hidden="true">·</span>
           <span

@@ -1,0 +1,192 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { BybitTicker, WatchlistCollection } from '../../shared/types.ts';
+import {
+  computeTickerChange24h,
+  createWatchlistSection,
+  deleteWatchlistSection,
+  formatPriceChange,
+  getUngroupedWatchlistSymbols,
+  moveSymbolToWatchlistSection,
+  nextWatchlistSort,
+  normalizeWatchlistCollection,
+  removeSymbolFromWatchlistCollection,
+  renameWatchlistSection,
+  sortWatchlistSymbols,
+  toggleWatchlistSectionCollapsed,
+} from '../../src/lib/watchlistSort.ts';
+import { parseFullTicker } from '../bybit/parser.ts';
+
+function makeTicker(
+  symbol: string,
+  lastPrice: number,
+  price24hPcnt: number,
+  prevPrice24h?: number
+): BybitTicker {
+  return {
+    symbol,
+    lastPrice,
+    markPrice: lastPrice,
+    indexPrice: lastPrice,
+    price24hPcnt,
+    ...(prevPrice24h !== undefined ? { prevPrice24h } : {}),
+    highPrice24h: lastPrice * 1.02,
+    lowPrice24h: lastPrice * 0.98,
+    volume24h: 1000,
+    turnover24h: 100000,
+    openInterest: 500,
+    openInterestValue: 50000,
+    fundingRate: 0.0001,
+    nextFundingTime: 1700000000000,
+    bid1Price: lastPrice,
+    ask1Price: lastPrice,
+    updatedAt: 1700000000000,
+  };
+}
+
+test('computeTickerChange24h calculates exact 24h price change from prevPrice24h or price24hPcnt', () => {
+  const fromPrev = makeTicker('BTCUSDT', 60493.8, 0.0086, 59978.4);
+  assert.ok(Math.abs((computeTickerChange24h(fromPrev) ?? 0) - 515.4) < 1e-6);
+
+  // Fallback derived from lastPrice and fractional 24h % change
+  const fromRatio = makeTicker('ETHUSDT', 1675.97, 0.0124);
+  const expected = 1675.97 - 1675.97 / 1.0124;
+  assert.ok(Math.abs((computeTickerChange24h(fromRatio) ?? 0) - expected) < 1e-6);
+
+  const negative = makeTicker('XRPUSDT', 0.495, -0.01, 0.5);
+  assert.ok(Math.abs((computeTickerChange24h(negative) ?? 0) - -0.005) < 1e-9);
+  assert.equal(formatPriceChange(-0.005, 3), '-0.005');
+  assert.equal(formatPriceChange(515.4, 1), '515.4');
+});
+
+test('nextWatchlistSort cycles cleanly across Symbol, Last, Chg, and Chg%', () => {
+  let s = nextWatchlistSort(null, 'symbol');
+  assert.deepEqual(s, { key: 'symbol', dir: 'asc' });
+  s = nextWatchlistSort(s, 'symbol');
+  assert.deepEqual(s, { key: 'symbol', dir: 'desc' });
+  s = nextWatchlistSort(s, 'symbol');
+  assert.equal(s, null);
+
+  let n = nextWatchlistSort(null, 'last');
+  assert.deepEqual(n, { key: 'last', dir: 'desc' });
+  n = nextWatchlistSort(n, 'last');
+  assert.deepEqual(n, { key: 'last', dir: 'asc' });
+  n = nextWatchlistSort(n, 'last');
+  assert.equal(n, null);
+});
+
+test('sortWatchlistSymbols sorts by symbol, last price, 24h change, and 24h % change while keeping missing tickers at bottom', () => {
+  const symbols = ['SOLUSDT', 'BTCUSDT', 'ETHUSDT', 'MISSINGUSDT'];
+  const tickers: Record<string, BybitTicker> = {
+    SOLUSDT: makeTicker('SOLUSDT', 72.05, 0.025, 70.29),    // chg: +1.76, %: +2.5%
+    BTCUSDT: makeTicker('BTCUSDT', 60493.8, 0.0086, 59978.4), // chg: +515.4, %: +0.86%
+    ETHUSDT: makeTicker('ETHUSDT', 1675.97, -0.012, 1696.33), // chg: -20.36, %: -1.2%
+  };
+
+  assert.deepEqual(
+    sortWatchlistSymbols(symbols, tickers, null),
+    ['SOLUSDT', 'BTCUSDT', 'ETHUSDT', 'MISSINGUSDT']
+  );
+
+  assert.deepEqual(
+    sortWatchlistSymbols(symbols, tickers, { key: 'symbol', dir: 'asc' }),
+    ['BTCUSDT', 'ETHUSDT', 'MISSINGUSDT', 'SOLUSDT']
+  );
+
+  assert.deepEqual(
+    sortWatchlistSymbols(symbols, tickers, { key: 'symbol', dir: 'desc' }),
+    ['SOLUSDT', 'MISSINGUSDT', 'ETHUSDT', 'BTCUSDT']
+  );
+
+  assert.deepEqual(
+    sortWatchlistSymbols(symbols, tickers, { key: 'last', dir: 'desc' }),
+    ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'MISSINGUSDT']
+  );
+
+  assert.deepEqual(
+    sortWatchlistSymbols(symbols, tickers, { key: 'last', dir: 'asc' }),
+    ['SOLUSDT', 'ETHUSDT', 'BTCUSDT', 'MISSINGUSDT']
+  );
+
+  assert.deepEqual(
+    sortWatchlistSymbols(symbols, tickers, { key: 'chg', dir: 'desc' }),
+    ['BTCUSDT', 'SOLUSDT', 'ETHUSDT', 'MISSINGUSDT']
+  );
+
+  assert.deepEqual(
+    sortWatchlistSymbols(symbols, tickers, { key: 'chgPct', dir: 'desc' }),
+    ['SOLUSDT', 'BTCUSDT', 'ETHUSDT', 'MISSINGUSDT']
+  );
+
+  assert.deepEqual(
+    sortWatchlistSymbols(symbols, tickers, { key: 'chgPct', dir: 'asc' }),
+    ['ETHUSDT', 'BTCUSDT', 'SOLUSDT', 'MISSINGUSDT']
+  );
+});
+
+test('parseFullTicker parses optional prevPrice24h when present on Bybit V5 payload', () => {
+  const parsed = parseFullTicker({
+    symbol: 'BTCUSDT',
+    lastPrice: '60493.8',
+    price24hPcnt: '0.0086',
+    prevPrice24h: '59978.4',
+  });
+  assert.ok(parsed);
+  assert.equal(parsed.prevPrice24h, 59978.4);
+});
+
+test('watchlist section helpers create, rename, collapse, move symbols, and delete sections cleanly', () => {
+  let col: WatchlistCollection = {
+    id: 'red',
+    label: 'Red',
+    isRedFlag: true,
+    symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'ZECUSDT'],
+  };
+
+  col = createWatchlistSection(col, 'PERP', 'sec-perp');
+  col = createWatchlistSection(col, '1K POS', 'sec-1k');
+  assert.equal(col.sections?.length, 2);
+  assert.equal(col.sections?.[0].name, 'PERP');
+
+  col = renameWatchlistSection(col, 'sec-1k', 'IN POS 10K');
+  assert.equal(col.sections?.[1].name, 'IN POS 10K');
+
+  col = moveSymbolToWatchlistSection(col, 'BTCUSDT', 'sec-perp');
+  col = moveSymbolToWatchlistSection(col, 'ETHUSDT', 'sec-perp');
+  col = moveSymbolToWatchlistSection(col, 'ZECUSDT', 'sec-1k');
+  assert.deepEqual(getUngroupedWatchlistSymbols(col), ['SOLUSDT']);
+  assert.deepEqual(col.sections?.[0].symbols, ['BTCUSDT', 'ETHUSDT']);
+  assert.deepEqual(col.sections?.[1].symbols, ['ZECUSDT']);
+
+  // Moving symbol from one section to another removes it from the previous section
+  col = moveSymbolToWatchlistSection(col, 'ETHUSDT', 'sec-1k');
+  assert.deepEqual(col.sections?.[0].symbols, ['BTCUSDT']);
+  assert.deepEqual(col.sections?.[1].symbols, ['ZECUSDT', 'ETHUSDT']);
+
+  // Collapse toggle
+  col = toggleWatchlistSectionCollapsed(col, 'sec-perp');
+  assert.equal(col.sections?.[0].collapsed, true);
+
+  // Removing a symbol cleans it from both collection and sections
+  col = removeSymbolFromWatchlistCollection(col, 'ZECUSDT');
+  assert.deepEqual(col.sections?.[1].symbols, ['ETHUSDT']);
+
+  // Deleting a section preserves its symbols in ungrouped top list
+  col = deleteWatchlistSection(col, 'sec-perp');
+  assert.equal(col.sections?.length, 1);
+  assert.deepEqual(getUngroupedWatchlistSymbols(col), ['BTCUSDT', 'SOLUSDT']);
+
+  // Normalization strips invalid/duplicate symbols across sections
+  const normalized = normalizeWatchlistCollection({
+    ...col,
+    symbols: ['BTCUSDT', 'ETHUSDT', 'BTCUSDT'],
+    sections: [
+      { id: 'a', name: 'TA', symbols: ['ETHUSDT', 'GHOSTUSDT'] },
+      { id: 'b', name: 'Dup', symbols: ['ETHUSDT'] },
+    ],
+  });
+  assert.deepEqual(normalized.symbols, ['BTCUSDT', 'ETHUSDT']);
+  assert.deepEqual(normalized.sections?.[0].symbols, ['ETHUSDT']);
+  assert.deepEqual(normalized.sections?.[1].symbols, []);
+});
+

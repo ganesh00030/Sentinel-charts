@@ -360,3 +360,80 @@ test('formatTelegramSmcGroupHtml matches smc_bot format_group exactly and chunks
   assert.ok(chunks[1].includes('SYM084USDT.P - 1W'));
 });
 
+test('notifyStartup retries transient fetch failed errors during cold container boot', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-retry-'));
+  const dbPath = path.join(tmpDir, 'test.sqlite');
+  const db = new AppDatabase(dbPath);
+
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevChat = process.env.TELEGRAM_CHAT_ID;
+  const prevFetch = globalThis.fetch;
+
+  let getMeAttempts = 0;
+  let sentStartup = false;
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_VALUE';
+    process.env.TELEGRAM_CHAT_ID = '-1001234567890';
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/getMe')) {
+        getMeAttempts += 1;
+        if (getMeAttempts < 3) {
+          const err = new TypeError('fetch failed') as TypeError & { cause?: unknown };
+          err.cause = Object.assign(new Error('getaddrinfo EAI_AGAIN api.telegram.org'), {
+            code: 'EAI_AGAIN',
+          });
+          throw err;
+        }
+        return new Response(JSON.stringify({ ok: true, result: { username: 'sentinel_test_bot' } }), {
+          status: 200,
+        });
+      }
+      if (url.includes('/getChat')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: { id: -1001234567890, type: 'supergroup', title: 'Sentinel Group', is_forum: true },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/sendMessage')) {
+        sentStartup = true;
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 99 } }), { status: 200 });
+      }
+      throw new Error(`Unexpected Telegram API call: ${url}`);
+    }) as typeof fetch;
+
+    const { TelegramService } = await import('../alerts/telegramService.ts');
+    const tg = new TelegramService(db);
+    await tg.notifyStartup([], undefined, { retryDelayMs: 50 });
+
+    assert.equal(getMeAttempts, 3);
+    assert.equal(sentStartup, true);
+
+    // Exhausted retries should surface err.cause code in diagnostics error
+    const failDiag = await (async () => {
+      globalThis.fetch = (async () => {
+        const err = new TypeError('fetch failed') as TypeError & { cause?: unknown };
+        err.cause = Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' });
+        throw err;
+      }) as typeof fetch;
+      return tg.diagnose('-1001234567890', { retries: 1, retryDelayMs: 50 });
+    })();
+    assert.equal(failDiag.ok, false);
+    assert.ok(failDiag.error?.includes('ETIMEDOUT'));
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    if (prevChat === undefined) delete process.env.TELEGRAM_CHAT_ID;
+    else process.env.TELEGRAM_CHAT_ID = prevChat;
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+

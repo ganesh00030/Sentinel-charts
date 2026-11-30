@@ -138,6 +138,7 @@ export interface RawBybitTicker {
   markPrice?: string;
   indexPrice?: string;
   price24hPcnt?: string;
+  prevPrice24h?: string;
   highPrice24h?: string;
   lowPrice24h?: string;
   volume24h?: string;
@@ -158,6 +159,7 @@ export function parseFullTicker(raw: RawBybitTicker, now = Date.now()): BybitTic
     markPrice: toFiniteNumber(raw.markPrice),
     indexPrice: toFiniteNumber(raw.indexPrice),
     price24hPcnt: toFiniteNumber(raw.price24hPcnt),
+    ...(raw.prevPrice24h !== undefined ? { prevPrice24h: toFiniteNumber(raw.prevPrice24h) } : {}),
     highPrice24h: toFiniteNumber(raw.highPrice24h),
     lowPrice24h: toFiniteNumber(raw.lowPrice24h),
     volume24h: toFiniteNumber(raw.volume24h),
@@ -182,6 +184,7 @@ export function parseTickerDelta(raw: RawBybitTicker, now = Date.now()): Partial
   if (raw.markPrice !== undefined) delta.markPrice = toFiniteNumber(raw.markPrice);
   if (raw.indexPrice !== undefined) delta.indexPrice = toFiniteNumber(raw.indexPrice);
   if (raw.price24hPcnt !== undefined) delta.price24hPcnt = toFiniteNumber(raw.price24hPcnt);
+  if (raw.prevPrice24h !== undefined) delta.prevPrice24h = toFiniteNumber(raw.prevPrice24h);
   if (raw.highPrice24h !== undefined) delta.highPrice24h = toFiniteNumber(raw.highPrice24h);
   if (raw.lowPrice24h !== undefined) delta.lowPrice24h = toFiniteNumber(raw.lowPrice24h);
   if (raw.volume24h !== undefined) delta.volume24h = toFiniteNumber(raw.volume24h);

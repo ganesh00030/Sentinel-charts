@@ -1,11 +1,59 @@
-import { useMemo, useState } from 'react';
-import { Bookmark, Menu, Plus, Search, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Bookmark,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  FolderInput,
+  FolderPlus,
+  Menu,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
   BybitPerpInstrument,
   BybitTicker,
   WatchlistCollection,
 } from '../../shared/types';
-import { formatFundingRate, formatPercent, formatPrice } from '../lib/format';
+import { formatPercent, formatPrice } from '../lib/format';
+import {
+  computeTickerChange24h,
+  formatPriceChange,
+  getUngroupedWatchlistSymbols,
+  nextWatchlistSort,
+  normalizeWatchlistCollection,
+  sortWatchlistSymbols,
+  type WatchlistSortKey,
+  type WatchlistSortState,
+} from '../lib/watchlistSort';
+
+const WATCHLIST_SORT_STORAGE_KEY = 'sentinel_watchlist_sort_v1';
+
+function loadSavedSort(): WatchlistSortState | null {
+  try {
+    const raw = window.localStorage.getItem(WATCHLIST_SORT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<WatchlistSortState> | null;
+    if (
+      parsed &&
+      (parsed.key === 'symbol' ||
+        parsed.key === 'last' ||
+        parsed.key === 'chg' ||
+        parsed.key === 'chgPct') &&
+      (parsed.dir === 'asc' || parsed.dir === 'desc')
+    ) {
+      return { key: parsed.key, dir: parsed.dir };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
 
 interface WatchlistPanelProps {
   watchlists: WatchlistCollection[];
@@ -24,6 +72,11 @@ interface WatchlistPanelProps {
   onSelectSymbol: (symbol: string) => void;
   onAddSymbol: (symbol: string) => void;
   onRemoveSymbol: (symbol: string) => void;
+  onCreateSection?: (name: string) => void;
+  onRenameSection?: (sectionId: string, name: string) => void;
+  onToggleSectionCollapsed?: (sectionId: string) => void;
+  onDeleteSection?: (sectionId: string) => void;
+  onMoveSymbolToSection?: (symbol: string, sectionId: string | null) => void;
 }
 
 export function WatchlistPanel({
@@ -43,10 +96,60 @@ export function WatchlistPanel({
   onSelectSymbol,
   onAddSymbol,
   onRemoveSymbol,
+  onCreateSection,
+  onRenameSection,
+  onToggleSectionCollapsed,
+  onDeleteSection,
+  onMoveSymbolToSection,
 }: WatchlistPanelProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [manageOpen, setManageOpen] = useState(false);
   const [newListName, setNewListName] = useState('');
+  const [sortState, setSortState] = useState<WatchlistSortState | null>(() => loadSavedSort());
+  const [addingSection, setAddingSection] = useState(false);
+  const [newSectionName, setNewSectionName] = useState('');
+  const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
+  const [editingSectionName, setEditingSectionName] = useState('');
+  const [movingSymbol, setMovingSymbol] = useState<string | null>(null);
+  const [draggedSymbol, setDraggedSymbol] = useState<string | null>(null);
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
+  const sectionInputRef = useRef<HTMLInputElement | null>(null);
+  const editSectionInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    try {
+      if (sortState) {
+        window.localStorage.setItem(WATCHLIST_SORT_STORAGE_KEY, JSON.stringify(sortState));
+      } else {
+        window.localStorage.removeItem(WATCHLIST_SORT_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [sortState]);
+
+  useEffect(() => {
+    if (addingSection) {
+      sectionInputRef.current?.focus();
+    }
+  }, [addingSection]);
+
+  useEffect(() => {
+    if (editingSectionId) {
+      editSectionInputRef.current?.focus();
+      editSectionInputRef.current?.select();
+    }
+  }, [editingSectionId]);
+
+  useEffect(() => {
+    setMovingSymbol(null);
+    setEditingSectionId(null);
+    setAddingSection(false);
+  }, [activeWatchlistId]);
+
+  const handleToggleSort = (key: WatchlistSortKey) => {
+    setSortState((prev) => nextWatchlistSort(prev, key));
+  };
 
   const watchlistSet = useMemo(() => new Set(watchlist), [watchlist]);
   const redFlagSet = useMemo(() => {
@@ -59,6 +162,31 @@ export function WatchlistPanel({
     [watchlists, activeWatchlistId]
   );
 
+  const normalizedActiveList = useMemo(
+    () => (activeList ? normalizeWatchlistCollection(activeList) : null),
+    [activeList]
+  );
+
+  const sections = useMemo(
+    () => normalizedActiveList?.sections ?? [],
+    [normalizedActiveList]
+  );
+
+  const ungroupedSymbols = useMemo(() => {
+    if (!normalizedActiveList) return [];
+    const base = getUngroupedWatchlistSymbols(normalizedActiveList);
+    return sortWatchlistSymbols(base, tickers, sortState);
+  }, [normalizedActiveList, tickers, sortState]);
+
+  const sortedSections = useMemo(
+    () =>
+      sections.map((sec) => ({
+        ...sec,
+        sortedSymbols: sortWatchlistSymbols(sec.symbols, tickers, sortState),
+      })),
+    [sections, tickers, sortState]
+  );
+
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toUpperCase();
     if (!q) return [];
@@ -68,6 +196,39 @@ export function WatchlistPanel({
   }, [instruments, searchQuery]);
 
   const isSearching = searchQuery.trim().length > 0;
+  const showRemoveCol = watchlist.length > 1 || Boolean(activeList?.isRedFlag);
+  const hasSections = sections.length > 0;
+
+  const commitAddSection = () => {
+    if (!onCreateSection) return;
+    onCreateSection(newSectionName.trim());
+    setNewSectionName('');
+    setAddingSection(false);
+  };
+
+  const startRenameSection = (sectionId: string, currentName: string) => {
+    setEditingSectionId(sectionId);
+    setEditingSectionName(currentName);
+  };
+
+  const commitRenameSection = () => {
+    if (editingSectionId && onRenameSection) {
+      const trimmed = editingSectionName.trim();
+      if (trimmed) {
+        onRenameSection(editingSectionId, trimmed);
+      }
+    }
+    setEditingSectionId(null);
+    setEditingSectionName('');
+  };
+
+  const handleDropOnSection = (targetSectionId: string | null) => {
+    if (draggedSymbol && onMoveSymbolToSection) {
+      onMoveSymbolToSection(draggedSymbol, targetSectionId);
+    }
+    setDraggedSymbol(null);
+    setDragOverTarget(null);
+  };
 
   return (
     <div
@@ -75,16 +236,82 @@ export function WatchlistPanel({
       className="w-full flex-1 flex flex-col min-h-0 bg-[#11161f]"
     >
       <div className="p-3.5 sm:p-4 border-b border-[#1f2736] space-y-2.5">
-        <div className="flex items-baseline justify-between gap-2">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="font-sentinel text-sm font-bold tracking-wider uppercase text-[#e6edf3] truncate">
             {activeList?.isRedFlag
               ? 'Red Flagged List'
               : `Watchlist ${activeList?.label ?? '1'}`}
           </h2>
-          <span className="text-xs text-[#8b96a8] font-mono-tabular shrink-0">
-            {watchlist.length} / {instruments.length > 0 ? instruments.length : '...'}
-          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onCreateSection && (
+              <button
+                type="button"
+                data-testid="watchlist-add-section-btn"
+                onClick={() => setAddingSection((v) => !v)}
+                aria-expanded={addingSection}
+                aria-label="Add section to watchlist"
+                title="Add Section (e.g. PERP, 1K POS, TA)"
+                className={`h-6 px-2 rounded-md border text-[10px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  addingSection
+                    ? 'border-[#00e0ff]/60 bg-[#00e0ff]/15 text-[#00e0ff]'
+                    : 'border-[#242e40] bg-[#0b0e14] text-[#93a7c8] hover:text-[#e6edf3] hover:border-[#384760]'
+                }`}
+              >
+                <FolderPlus className="w-3 h-3" aria-hidden="true" />
+                <span>Section</span>
+              </button>
+            )}
+            <span className="text-xs text-[#8b96a8] font-mono-tabular">
+              {watchlist.length} / {instruments.length > 0 ? instruments.length : '...'}
+            </span>
+          </div>
         </div>
+
+        {/* Inline Add Section Bar */}
+        {addingSection && onCreateSection && (
+          <div
+            data-testid="watchlist-add-section-bar"
+            className="flex items-center gap-1.5 bg-[#0b0e14] border border-[#242e40] rounded-md p-1.5"
+          >
+            <input
+              ref={sectionInputRef}
+              type="text"
+              value={newSectionName}
+              onChange={(e) => setNewSectionName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitAddSection();
+                } else if (e.key === 'Escape') {
+                  setAddingSection(false);
+                  setNewSectionName('');
+                }
+              }}
+              placeholder="Section name (e.g. PERP, 1K POS, TA)"
+              aria-label="New section name"
+              className="flex-1 min-w-0 bg-[#11161f] border border-[#242e40] rounded px-2 py-1 text-xs text-[#e6edf3] placeholder:text-[#647084] focus:outline-none focus:border-[#00e0ff]"
+            />
+            <button
+              type="button"
+              data-testid="watchlist-confirm-section-btn"
+              onClick={commitAddSection}
+              className="px-2.5 py-1 rounded bg-[#00e0ff] text-[#04060d] text-[11px] font-bold hover:opacity-90 cursor-pointer shrink-0"
+            >
+              Add
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAddingSection(false);
+                setNewSectionName('');
+              }}
+              aria-label="Cancel add section"
+              className="p-1 text-[#8b96a8] hover:text-[#e6edf3] cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
 
         {/* Search Bybit Linear Perpetuals */}
         <div className="relative">
@@ -352,107 +579,407 @@ export function WatchlistPanel({
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto">
-          <div className="grid grid-cols-[1fr_auto_auto] gap-2 px-4 py-2 text-[11px] font-medium text-[#8b96a8] border-b border-[#1a2230]">
-            <span>Contract</span>
-            <span className="text-right">Last / 24h</span>
-            <span className="text-right w-14">Funding</span>
+          {/* Sortable TradingView-style Watchlist Header: Symbol | Last | Chg | Chg% */}
+          <div
+            data-testid="watchlist-sort-header"
+            className="sticky top-0 z-10 bg-[#11161f] flex items-center gap-1 px-2.5 sm:px-3 py-2 text-[11px] font-medium text-[#8b96a8] border-b border-[#1a2230] select-none"
+          >
+            <span className="w-5 shrink-0" aria-hidden="true" />
+            <div className="flex-1 grid grid-cols-[minmax(0,1.2fr)_minmax(58px,0.9fr)_minmax(50px,0.8fr)_minmax(48px,0.75fr)] items-center gap-1.5 min-w-0">
+              {(
+                [
+                  {
+                    key: 'symbol',
+                    label: 'Symbol',
+                    align: 'justify-start text-left',
+                    title: 'Sort alphabetically by symbol (A–Z / Z–A)',
+                  },
+                  {
+                    key: 'last',
+                    label: 'Last',
+                    align: 'justify-end text-right',
+                    title: 'Sort by Last Price (High–Low / Low–High)',
+                  },
+                  {
+                    key: 'chg',
+                    label: 'Chg',
+                    align: 'justify-end text-right',
+                    title: 'Sort by 24h price change',
+                  },
+                  {
+                    key: 'chgPct',
+                    label: 'Chg%',
+                    align: 'justify-end text-right',
+                    title: 'Sort by 24h percentage change',
+                  },
+                ] as const
+              ).map((col) => {
+                const active = sortState?.key === col.key;
+                const dir = active ? sortState.dir : null;
+                return (
+                  <button
+                    key={col.key}
+                    type="button"
+                    data-testid={`watchlist-sort-${col.key}`}
+                    onClick={() => handleToggleSort(col.key)}
+                    title={col.title}
+                    aria-label={col.title}
+                    aria-pressed={active}
+                    className={`inline-flex items-center gap-0.5 min-w-0 cursor-pointer transition-colors ${col.align} ${
+                      active ? 'text-[#00e0ff] font-semibold' : 'text-[#8b96a8] hover:text-[#e6edf3]'
+                    }`}
+                  >
+                    <span className="truncate">{col.label}</span>
+                    {dir === 'asc' && <ArrowUp className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />}
+                    {dir === 'desc' && <ArrowDown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </div>
+            {hasSections && onMoveSymbolToSection && (
+              <span className="w-5 shrink-0" aria-hidden="true" />
+            )}
+            {showRemoveCol && <span className="w-5 shrink-0" aria-hidden="true" />}
           </div>
 
-          {watchlist.length === 0 ? (
+          {watchlist.length === 0 && sections.length === 0 ? (
             <div className="p-6 text-center text-xs text-[#8b96a8]">
               No contracts in this watchlist yet. Search above or tap the red flag icon on any pair.
             </div>
           ) : (
-            <div className="divide-y divide-[#18202e]">
-              {watchlist.map((symbol) => {
+            (() => {
+              const renderSymbolRow = (symbol: string, currentSectionId: string | null) => {
                 const ticker = tickers[symbol];
                 const inst = instrumentsBySymbol.get(symbol);
                 const priceScale = inst?.priceScale ?? 2;
                 const isSelected = symbol === activeSymbol;
+                const chg24h = computeTickerChange24h(ticker);
                 const pct = ticker?.price24hPcnt ?? 0;
                 const isUp = pct >= 0;
+                const isChgUp = (chg24h ?? pct) >= 0;
                 const isFlagged = redFlagSet.has(symbol);
+                const isMoveOpen = movingSymbol === symbol;
 
                 return (
-                  <div
-                    key={symbol}
-                    className={`group flex items-center gap-1.5 px-3 py-2.5 transition-colors ${
-                      isSelected ? 'bg-[#172030]' : 'hover:bg-[#141a25]'
-                    }`}
-                  >
-                    {/* Quick Red Flag toggle */}
-                    <button
-                      type="button"
-                      onClick={() => onToggleRedFlagSymbol(symbol)}
-                      aria-label={
-                        isFlagged
-                          ? `Remove ${symbol} from Red flagged list`
-                          : `Flag ${symbol} to Red list`
-                      }
-                      title={isFlagged ? 'Remove from Red list' : 'Flag to Red list'}
-                      className={`p-1 rounded transition-colors cursor-pointer shrink-0 ${
-                        isFlagged
-                          ? 'text-[#f43f5e]'
-                          : 'text-[#334155] opacity-60 group-hover:opacity-100 hover:text-[#f43f5e]'
-                      }`}
+                  <div key={symbol} className="relative">
+                    <div
+                      data-testid={`watchlist-row-${symbol}`}
+                      draggable={Boolean(hasSections && onMoveSymbolToSection)}
+                      onDragStart={(e) => {
+                        setDraggedSymbol(symbol);
+                        e.dataTransfer.effectAllowed = 'move';
+                        try {
+                          e.dataTransfer.setData('text/plain', symbol);
+                        } catch {
+                          // ignore drag data errors
+                        }
+                      }}
+                      onDragEnd={() => {
+                        setDraggedSymbol(null);
+                        setDragOverTarget(null);
+                      }}
+                      className={`group flex items-center gap-1 px-2.5 sm:px-3 py-2 transition-colors ${
+                        isSelected ? 'bg-[#172030]' : 'hover:bg-[#141a25]'
+                      } ${draggedSymbol === symbol ? 'opacity-50' : ''}`}
                     >
-                      <Bookmark
-                        className={`w-3 h-3 ${isFlagged ? 'fill-current' : ''}`}
-                        aria-hidden="true"
-                      />
-                    </button>
+                      {/* Quick Red Flag toggle */}
+                      <button
+                        type="button"
+                        onClick={() => onToggleRedFlagSymbol(symbol)}
+                        aria-label={
+                          isFlagged
+                            ? `Remove ${symbol} from Red flagged list`
+                            : `Flag ${symbol} to Red list`
+                        }
+                        title={isFlagged ? 'Remove from Red list' : 'Flag to Red list'}
+                        className={`w-5 h-6 inline-flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 ${
+                          isFlagged
+                            ? 'text-[#f43f5e]'
+                            : 'text-[#334155] opacity-60 group-hover:opacity-100 hover:text-[#f43f5e]'
+                        }`}
+                      >
+                        <Bookmark
+                          className={`w-3 h-3 ${isFlagged ? 'fill-current' : ''}`}
+                          aria-hidden="true"
+                        />
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => onSelectSymbol(symbol)}
-                      aria-current={isSelected ? 'true' : undefined}
-                      className="flex-1 grid grid-cols-[1fr_auto_auto] items-center gap-2 text-left min-w-0 cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="font-sentinel text-xs font-bold tracking-wide text-[#e6edf3] truncate">
+                      <button
+                        type="button"
+                        onClick={() => onSelectSymbol(symbol)}
+                        aria-current={isSelected ? 'true' : undefined}
+                        className="flex-1 grid grid-cols-[minmax(0,1.2fr)_minmax(58px,0.9fr)_minmax(50px,0.8fr)_minmax(48px,0.75fr)] items-center gap-1.5 text-left min-w-0 cursor-pointer"
+                      >
+                        <div className="min-w-0 font-sentinel text-[11px] font-bold tracking-wide text-[#e6edf3] truncate">
                           {symbol}
                         </div>
-                        <div className="text-[11px] text-[#8b96a8] truncate">
-                          {inst ? `Perp · ${inst.maxLeverage}x` : 'Perp'}
-                        </div>
-                      </div>
 
-                      <div className="text-right">
-                        <div className="text-xs font-medium text-[#e6edf3] font-mono-tabular">
+                        <div className="text-right text-[11px] font-medium text-[#e6edf3] font-mono-tabular truncate">
                           {formatPrice(ticker?.lastPrice, priceScale)}
                         </div>
+
                         <div
-                          className={`text-[11px] font-mono-tabular ${
-                            isUp ? 'text-[#22c55e]' : 'text-[#ef4444]'
+                          className={`text-right text-[11px] font-mono-tabular truncate ${
+                            chg24h === undefined
+                              ? 'text-[#64748b]'
+                              : isChgUp
+                                ? 'text-[#22c55e]'
+                                : 'text-[#ef4444]'
+                          }`}
+                        >
+                          {formatPriceChange(chg24h, priceScale)}
+                        </div>
+
+                        <div
+                          className={`text-right text-[11px] font-mono-tabular truncate ${
+                            ticker === undefined
+                              ? 'text-[#64748b]'
+                              : isUp
+                                ? 'text-[#22c55e]'
+                                : 'text-[#ef4444]'
                           }`}
                         >
                           {formatPercent(ticker?.price24hPcnt)}
                         </div>
-                      </div>
-
-                      <div
-                        className={`text-right w-14 text-[11px] font-mono-tabular ${
-                          (ticker?.fundingRate ?? 0) >= 0 ? 'text-[#d97706]' : 'text-[#22c55e]'
-                        }`}
-                      >
-                        {formatFundingRate(ticker?.fundingRate)}
-                      </div>
-                    </button>
-
-                    {(watchlist.length > 1 || activeList?.isRedFlag) && (
-                      <button
-                        type="button"
-                        onClick={() => onRemoveSymbol(symbol)}
-                        aria-label={`Remove ${symbol} from watchlist`}
-                        className="opacity-60 group-hover:opacity-100 p-1 text-[#8b96a8] hover:text-[#ef4444] transition-opacity cursor-pointer shrink-0"
-                      >
-                        <X className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
+
+                      {hasSections && onMoveSymbolToSection && (
+                        <button
+                          type="button"
+                          data-testid={`watchlist-move-${symbol}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMovingSymbol((cur) => (cur === symbol ? null : symbol));
+                          }}
+                          aria-label={`Move ${symbol} to section`}
+                          aria-expanded={isMoveOpen}
+                          title="Move to section"
+                          className={`w-5 h-6 inline-flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 ${
+                            isMoveOpen
+                              ? 'text-[#00e0ff] bg-[#00e0ff]/15'
+                              : 'text-[#64748b] opacity-70 group-hover:opacity-100 hover:text-[#00e0ff]'
+                          }`}
+                        >
+                          <FolderInput className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      )}
+
+                      {showRemoveCol && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveSymbol(symbol)}
+                          aria-label={`Remove ${symbol} from watchlist`}
+                          className="w-5 h-6 inline-flex items-center justify-center opacity-60 group-hover:opacity-100 text-[#8b96a8] hover:text-[#ef4444] transition-opacity cursor-pointer shrink-0"
+                        >
+                          <X className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Inline Move-to-Section Picker Strip (touch & desktop friendly) */}
+                    {isMoveOpen && onMoveSymbolToSection && (
+                      <div
+                        data-testid={`watchlist-move-menu-${symbol}`}
+                        className="px-3 py-1.5 bg-[#0a0f18] border-t border-[#1e293b] flex flex-wrap items-center gap-1"
+                      >
+                        <span className="text-[10px] text-[#64748b] mr-1">Move to:</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onMoveSymbolToSection(symbol, null);
+                            setMovingSymbol(null);
+                          }}
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-colors cursor-pointer ${
+                            currentSectionId === null
+                              ? 'bg-[#00e0ff]/20 text-[#00e0ff] ring-1 ring-[#00e0ff]/50'
+                              : 'bg-[#141c2b] text-[#93a7c8] hover:text-[#e6edf3]'
+                          }`}
+                        >
+                          Top
+                        </button>
+                        {sections.map((sec) => {
+                          const active = currentSectionId === sec.id;
+                          return (
+                            <button
+                              key={sec.id}
+                              type="button"
+                              onClick={() => {
+                                onMoveSymbolToSection(symbol, sec.id);
+                                setMovingSymbol(null);
+                              }}
+                              className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-[#00e0ff]/20 text-[#00e0ff] ring-1 ring-[#00e0ff]/50'
+                                  : 'bg-[#141c2b] text-[#cbd5e1] hover:bg-[#1e293b]'
+                              }`}
+                            >
+                              {sec.name}
+                            </button>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
                 );
-              })}
-            </div>
+              };
+
+              return (
+                <div>
+                  {/* Top / Ungrouped Symbols (drop target when dragging out of a section) */}
+                  <div
+                    onDragOver={(e) => {
+                      if (!draggedSymbol) return;
+                      e.preventDefault();
+                      setDragOverTarget('__top__');
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverTarget === '__top__') setDragOverTarget(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      handleDropOnSection(null);
+                    }}
+                    className={`divide-y divide-[#18202e] ${
+                      dragOverTarget === '__top__' ? 'ring-1 ring-inset ring-[#00e0ff]/60 bg-[#00e0ff]/5' : ''
+                    }`}
+                  >
+                    {ungroupedSymbols.map((sym) => renderSymbolRow(sym, null))}
+                  </div>
+
+                  {/* Custom Collapsible & Renamable Sections (e.g. PERP, 1K POS, IN POS 10K, TA) */}
+                  {sortedSections.map((sec) => {
+                    const isEditing = editingSectionId === sec.id;
+                    const isDropHot = dragOverTarget === sec.id;
+                    return (
+                      <div
+                        key={sec.id}
+                        data-testid={`watchlist-section-${sec.id}`}
+                        onDragOver={(e) => {
+                          if (!draggedSymbol) return;
+                          e.preventDefault();
+                          setDragOverTarget(sec.id);
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverTarget === sec.id) setDragOverTarget(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          handleDropOnSection(sec.id);
+                        }}
+                        className={`border-t border-[#1c2434] ${
+                          isDropHot ? 'ring-1 ring-inset ring-[#00e0ff]/70 bg-[#00e0ff]/8' : ''
+                        }`}
+                      >
+                        <div className="group/sec flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-[#0c1018] hover:bg-[#101622] transition-colors">
+                          <button
+                            type="button"
+                            onClick={() => onToggleSectionCollapsed?.(sec.id)}
+                            aria-expanded={!sec.collapsed}
+                            aria-label={`${sec.collapsed ? 'Expand' : 'Collapse'} section ${sec.name}`}
+                            className="w-5 h-5 inline-flex items-center justify-center text-[#64748b] hover:text-[#e6edf3] cursor-pointer shrink-0"
+                          >
+                            {sec.collapsed ? (
+                              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                          </button>
+
+                          {isEditing ? (
+                            <div className="flex-1 flex items-center gap-1 min-w-0">
+                              <input
+                                ref={editSectionInputRef}
+                                type="text"
+                                data-testid={`watchlist-section-rename-input-${sec.id}`}
+                                value={editingSectionName}
+                                onChange={(e) => setEditingSectionName(e.target.value)}
+                                onBlur={commitRenameSection}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    commitRenameSection();
+                                  } else if (e.key === 'Escape') {
+                                    setEditingSectionId(null);
+                                    setEditingSectionName('');
+                                  }
+                                }}
+                                aria-label={`Rename section ${sec.name}`}
+                                className="flex-1 min-w-0 bg-[#07090e] border border-[#00e0ff]/60 rounded px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[#e6edf3] focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={commitRenameSection}
+                                aria-label="Save section name"
+                                className="p-0.5 text-[#10b981] hover:text-[#34d399] cursor-pointer shrink-0"
+                              >
+                                <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => onToggleSectionCollapsed?.(sec.id)}
+                              onDoubleClick={(e) => {
+                                e.stopPropagation();
+                                if (onRenameSection) startRenameSection(sec.id, sec.name);
+                              }}
+                              title="Click to toggle · Double-click to rename"
+                              className="flex-1 flex items-center gap-1.5 text-left min-w-0 cursor-pointer"
+                            >
+                              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8b96a8] group-hover/sec:text-[#cbd5e1] truncate">
+                                {sec.name}
+                              </span>
+                              <span className="text-[10px] font-mono-tabular text-[#475569] shrink-0">
+                                {sec.sortedSymbols.length}
+                              </span>
+                            </button>
+                          )}
+
+                          {!isEditing && onRenameSection && (
+                            <button
+                              type="button"
+                              data-testid={`watchlist-section-rename-btn-${sec.id}`}
+                              onClick={() => startRenameSection(sec.id, sec.name)}
+                              aria-label={`Rename section ${sec.name}`}
+                              title="Rename section"
+                              className="w-5 h-5 inline-flex items-center justify-center text-[#64748b] opacity-75 group-hover/sec:opacity-100 hover:text-[#00e0ff] cursor-pointer shrink-0"
+                            >
+                              <Pencil className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                          )}
+
+                          {!isEditing && onDeleteSection && (
+                            <button
+                              type="button"
+                              data-testid={`watchlist-section-delete-btn-${sec.id}`}
+                              onClick={() => onDeleteSection(sec.id)}
+                              aria-label={`Delete section ${sec.name}`}
+                              title="Delete section (keeps symbols in watchlist)"
+                              className="w-5 h-5 inline-flex items-center justify-center text-[#64748b] opacity-75 group-hover/sec:opacity-100 hover:text-[#ef4444] cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+
+                        {!sec.collapsed && (
+                          <div className="divide-y divide-[#18202e]">
+                            {sec.sortedSymbols.length === 0 ? (
+                              <div className="px-8 py-2 text-[10px] text-[#475569] italic">
+                                Empty section — tap the move icon or drag pairs here
+                              </div>
+                            ) : (
+                              sec.sortedSymbols.map((sym) => renderSymbolRow(sym, sec.id))
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()
           )}
         </div>
       )}

@@ -100,7 +100,7 @@ import {
   saveNativeAuthToken,
   triggerHaptic,
 } from './lib/nativeBridge';
-import { PerpWsClient } from './lib/wsClient';
+import { PerpWsClient, type WsStreamHealth } from './lib/wsClient';
 import { DEFAULT_CUSTOM_SCRIPT_CODE } from './chart/indicators';
 import {
   closeReplayPosition,
@@ -124,6 +124,14 @@ import {
 import { TradingChartPane, type CrosshairSyncEvent } from './chart/TradingChartPane';
 import { WorkstationTopToolbar } from './components/WorkstationTopToolbar';
 import { WatchlistPanel } from './components/WatchlistPanel';
+import {
+  createWatchlistSection,
+  deleteWatchlistSection,
+  moveSymbolToWatchlistSection,
+  removeSymbolFromWatchlistCollection,
+  renameWatchlistSection,
+  toggleWatchlistSectionCollapsed,
+} from './lib/watchlistSort';
 import { ObjectTreePanel } from './components/ObjectTreePanel';
 import { OrderbookAndLiqPanel } from './components/OrderbookAndLiqPanel';
 import {
@@ -566,7 +574,10 @@ export default function App() {
     }
   }, [alerts, user]);
 
-  const wsRef = useRef<PerpWsClient | null>(null);
+  const [wsClient] = useState(() => new PerpWsClient());
+  const wsRef = useRef<PerpWsClient | null>(wsClient);
+  wsRef.current = wsClient;
+  const [streamHealth, setStreamHealth] = useState<WsStreamHealth>(() => wsClient.getHealth());
   const snapshotCaptureRef = useRef<(() => string | null) | null>(null);
 
   const activePane = useMemo(
@@ -919,16 +930,20 @@ export default function App() {
     };
   }, [activeSymbol]);
 
-  // 4. Mount multiplexed Bybit V5 WebSocket client (+ real-time alert_triggered listener)
+  // 4. Mount multiplexed Bybit V5 WebSocket client (+ real-time alert_triggered & stream health listener)
   useEffect(() => {
-    const client = new PerpWsClient();
-    wsRef.current = client;
+    wsRef.current = wsClient;
 
-    const unsubConn = client.onConnectionChange((isConn) => {
+    const unsubConn = wsClient.onConnectionChange((isConn) => {
       if (!isConn) setStreamConnected(false);
     });
 
-    const unsubMsg = client.onMessage((msg) => {
+    const unsubHealth = wsClient.onHealthChange((health) => {
+      setStreamHealth(health);
+      setStreamConnected(health.connected);
+    });
+
+    const unsubMsg = wsClient.onMessage((msg) => {
       if (msg.type === 'status') {
         setStreamConnected(msg.connected);
         return;
@@ -991,30 +1006,53 @@ export default function App() {
       }
     });
 
-    client.connect();
+    wsClient.connect();
 
     return () => {
       unsubConn();
+      unsubHealth();
       unsubMsg();
-      client.dispose();
-      wsRef.current = null;
     };
-  }, [pushAlertToast]);
+  }, [wsClient, pushAlertToast]);
+
+  useEffect(() => {
+    return () => {
+      wsClient.dispose();
+    };
+  }, [wsClient]);
+
+  // Backfill REST tickers whenever stream recovers or detects a stall
+  useEffect(() => {
+    if (streamHealth.state !== 'stalled' && streamHealth.state !== 'connected') return;
+    let cancelled = false;
+    fetchTickers(monitoredSymbols)
+      .then((res) => {
+        if (cancelled) return;
+        setTickers((prev) => {
+          const next = { ...prev };
+          for (const t of res.tickers) next[t.symbol] = t;
+          writeCachedTickers(next);
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [streamHealth.state, monitoredSymbols]);
 
   // Subscribe to tickers + active orderbook & liquidations
   useEffect(() => {
-    const ws = wsRef.current;
-    if (!ws) return;
     const topics = [
       ...monitoredSymbols.map((sym) => `tickers.${sym}`),
       `orderbook.50.${activeSymbol}`,
       `allLiquidation.${activeSymbol}`,
     ];
-    ws.subscribe(topics);
+    wsClient.subscribe(topics);
     return () => {
-      ws.unsubscribe(topics);
+      wsClient.unsubscribe(topics);
     };
-  }, [monitoredSymbols, activeSymbol]);
+  }, [wsClient, monitoredSymbols, activeSymbol]);
 
   // --- Phase 3: Bar Replay Mechanics & Paper Trading ---
   const replayCandle = useMemo(() => {
@@ -1935,10 +1973,10 @@ export default function App() {
       prev.map((w) => {
         if (!w.isRedFlag && w.id !== 'red') return w;
         const exists = w.symbols.includes(symbol);
-        const symbols = exists
-          ? w.symbols.filter((s) => s !== symbol)
-          : [symbol, ...w.symbols];
-        return { ...w, symbols };
+        if (exists) {
+          return removeSymbolFromWatchlistCollection(w, symbol);
+        }
+        return { ...w, symbols: [symbol, ...w.symbols] };
       })
     );
   }, []);
@@ -1964,13 +2002,72 @@ export default function App() {
         prev.map((w) => {
           if (w.id !== activeWatchlistId) return w;
           if (!w.isRedFlag && w.symbols.length <= 1) return w;
-          const nextSymbols = w.symbols.filter((s) => s !== symbol);
-          void persistWatchlistIfSignedIn(nextSymbols);
-          return { ...w, symbols: nextSymbols };
+          const updated = removeSymbolFromWatchlistCollection(w, symbol);
+          void persistWatchlistIfSignedIn(updated.symbols);
+          return updated;
         })
       );
     },
     [activeWatchlistId, persistWatchlistIfSignedIn]
+  );
+
+  const handleCreateWatchlistSection = useCallback(
+    (name: string) => {
+      setWatchlists((prev) =>
+        prev.map((w) =>
+          w.id === activeWatchlistId
+            ? createWatchlistSection(w, name, makeId('sec'))
+            : w
+        )
+      );
+    },
+    [activeWatchlistId]
+  );
+
+  const handleRenameWatchlistSection = useCallback(
+    (sectionId: string, name: string) => {
+      setWatchlists((prev) =>
+        prev.map((w) =>
+          w.id === activeWatchlistId ? renameWatchlistSection(w, sectionId, name) : w
+        )
+      );
+    },
+    [activeWatchlistId]
+  );
+
+  const handleToggleWatchlistSectionCollapsed = useCallback(
+    (sectionId: string) => {
+      setWatchlists((prev) =>
+        prev.map((w) =>
+          w.id === activeWatchlistId ? toggleWatchlistSectionCollapsed(w, sectionId) : w
+        )
+      );
+    },
+    [activeWatchlistId]
+  );
+
+  const handleDeleteWatchlistSection = useCallback(
+    (sectionId: string) => {
+      setWatchlists((prev) =>
+        prev.map((w) =>
+          w.id === activeWatchlistId ? deleteWatchlistSection(w, sectionId) : w
+        )
+      );
+    },
+    [activeWatchlistId]
+  );
+
+  const handleMoveSymbolToWatchlistSection = useCallback(
+    (symbol: string, sectionId: string | null) => {
+      setWatchlists((prev) =>
+        prev.map((w) =>
+          w.id === activeWatchlistId
+            ? moveSymbolToWatchlistSection(w, symbol, sectionId)
+            : w
+        )
+      );
+    },
+    [activeWatchlistId]
   );
 
   // Cloud Save Layout
@@ -2581,6 +2678,8 @@ export default function App() {
           instrument={activeInstrument}
           ticker={tickers[activePane.symbol]}
           streamConnected={streamConnected}
+          streamHealth={streamHealth}
+          onReconnectStream={() => wsClient.reconnectNow()}
           layoutType={layoutType}
           syncConfig={syncConfig}
           activeIndicatorCount={activeIndicatorCount}
@@ -2689,7 +2788,7 @@ export default function App() {
                   chartType={pane.chartType}
                   instrument={instrumentsBySymbol.get(pane.symbol)}
                   ticker={tickers[pane.symbol]}
-                  wsClient={wsRef.current}
+                  wsClient={wsClient}
                   indicators={indicators}
                   candleStyle={candleStyle}
                   customScripts={customScripts}
@@ -2763,6 +2862,7 @@ export default function App() {
                 priceAlertActive={priceAlertToolActive}
                 autoLock={velaDrawingUi.autoLock}
                 canUndo={velaDrawingUi.canUndo}
+                canRedo={velaDrawingUi.canRedo}
                 onSelectTool={handleSelectVelaTool}
                 onSelectMode={handleSelectVelaMode}
                 onTogglePriceAlert={handleTogglePriceAlertTool}
@@ -2770,6 +2870,7 @@ export default function App() {
                   drawingControllerRef.current?.setAutoLock(!velaDrawingUi.autoLock)
                 }
                 onUndo={() => drawingControllerRef.current?.undo()}
+                onRedo={() => drawingControllerRef.current?.redo()}
               />
             )}
           </div>
@@ -2858,6 +2959,11 @@ export default function App() {
               onSelectSymbol={handleSelectSymbol}
               onAddSymbol={handleAddSymbol}
               onRemoveSymbol={handleRemoveSymbol}
+              onCreateSection={handleCreateWatchlistSection}
+              onRenameSection={handleRenameWatchlistSection}
+              onToggleSectionCollapsed={handleToggleWatchlistSectionCollapsed}
+              onDeleteSection={handleDeleteWatchlistSection}
+              onMoveSymbolToSection={handleMoveSymbolToWatchlistSection}
             />
           </div>
         )}
@@ -2953,6 +3059,19 @@ export default function App() {
           </div>
         )}
 
+        {mobileTab === 'depth' && (
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden overflow-y-auto p-3 lg:hidden bg-[#04060d]">
+            <OrderbookAndLiqPanel
+              symbol={activeSymbol}
+              priceScale={activePriceScale}
+              ticker={tickers[activeSymbol]}
+              bids={bids}
+              asks={asks}
+              liquidations={liquidations}
+            />
+          </div>
+        )}
+
         {/* Desktop Drag-Resizable Chart / Right Sidebar Splitter */}
         {rightSidebarOpen && !chartFullscreen && (
           <div
@@ -3035,6 +3154,11 @@ export default function App() {
                 onSelectSymbol={handleSelectSymbol}
                 onAddSymbol={handleAddSymbol}
                 onRemoveSymbol={handleRemoveSymbol}
+                onCreateSection={handleCreateWatchlistSection}
+                onRenameSection={handleRenameWatchlistSection}
+                onToggleSectionCollapsed={handleToggleWatchlistSectionCollapsed}
+                onDeleteSection={handleDeleteWatchlistSection}
+                onMoveSymbolToSection={handleMoveSymbolToWatchlistSection}
               />
             )}
 
@@ -3223,7 +3347,9 @@ export default function App() {
           priceAlertToolActive={priceAlertToolActive}
           snapMode={velaDrawingUi.snapMode}
           canUndo={velaDrawingUi.canUndo}
+          canRedo={velaDrawingUi.canRedo}
           onUndo={() => drawingControllerRef.current?.undo()}
+          onRedo={() => drawingControllerRef.current?.redo()}
           onSelectSnapMode={handleSelectVelaSnapMode}
           onSelectSymbol={handleSelectSymbol}
           onSelectInterval={handleChangeInterval}

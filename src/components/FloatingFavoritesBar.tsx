@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BellPlus, Eraser, GripVertical, Lock, Ruler, Undo2, Unlock } from 'lucide-react';
+import { BellPlus, Eraser, GripVertical, Lock, Redo2, Ruler, Undo2, Unlock } from 'lucide-react';
 import type { DrawingTypeKey } from '@luxalgo/vela';
 import {
   getVelaToolIcon,
@@ -15,11 +15,13 @@ interface FloatingFavoritesBarProps {
   priceAlertActive?: boolean;
   autoLock?: boolean;
   canUndo?: boolean;
+  canRedo?: boolean;
   onSelectTool: (tool: DrawingTypeKey | null) => void;
   onSelectMode?: (mode: VelaToolbarMode) => void;
   onTogglePriceAlert?: () => void;
   onToggleAutoLock?: () => void;
   onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 const POSITION_STORAGE_KEY = 'sentinel_floating_favs_pos_v2';
@@ -31,11 +33,13 @@ export function FloatingFavoritesBar({
   priceAlertActive = false,
   autoLock = false,
   canUndo = false,
+  canRedo = false,
   onSelectTool,
   onSelectMode,
   onTogglePriceAlert,
   onToggleAutoLock,
   onUndo,
+  onRedo,
 }: FloatingFavoritesBarProps) {
   const barRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{
@@ -283,6 +287,20 @@ export function FloatingFavoritesBar({
           className="shrink-0 w-7 h-7 rounded-md flex items-center justify-center text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/70 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
         >
           <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+        </button>
+      )}
+
+      {onRedo && (
+        <button
+          type="button"
+          data-testid="floating-fav-redo-btn"
+          disabled={!canRedo}
+          aria-label="Redo last drawing"
+          title="Redo Drawing (Ctrl+Y)"
+          onClick={onRedo}
+          className="shrink-0 w-7 h-7 rounded-md flex items-center justify-center text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/70 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+        >
+          <Redo2 className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
       )}
 

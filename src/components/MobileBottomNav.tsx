@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react';
-import { Briefcase, Layers } from 'lucide-react';
+import { BookOpen, Briefcase, Layers } from 'lucide-react';
 import {
   SmcAlertsIcon,
   SmcChartIcon,
@@ -16,6 +16,7 @@ export type MobileViewTab =
   | 'positions'
   | 'alerts'
   | 'notes'
+  | 'depth'
   | 'replay';
 
 interface MobileBottomNavProps {
@@ -62,6 +63,7 @@ export function MobileBottomNav({
       icon: SmcNotesIcon,
       badge: noteCount > 0 ? noteCount : undefined,
     },
+    { id: 'depth', label: 'DOM', icon: BookOpen },
     { id: 'replay', label: 'Replay', icon: SmcReplayIcon, badge: replayActive },
   ];
 

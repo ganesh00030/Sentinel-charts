@@ -72,6 +72,7 @@ export interface BybitTicker {
   markPrice: number;
   indexPrice: number;
   price24hPcnt: number;
+  prevPrice24h?: number;
   highPrice24h: number;
   lowPrice24h: number;
   volume24h: number;
@@ -821,11 +822,19 @@ export interface IndicatorPreset {
   updatedAt: string;
 }
 
+export interface WatchlistSection {
+  id: string;
+  name: string;
+  symbols: string[];
+  collapsed?: boolean;
+}
+
 export interface WatchlistCollection {
   id: string;
   label: string;
   isRedFlag?: boolean;
   symbols: string[];
+  sections?: WatchlistSection[];
 }
 
 export interface TradingSessionSettings {
