@@ -1021,23 +1021,56 @@ export default function App() {
     };
   }, [wsClient]);
 
-  // Backfill REST tickers whenever stream recovers or detects a stall
+  // Backfill REST tickers whenever stream recovers, detects a stall, or no WS ticker arrived in >1.5s
   useEffect(() => {
-    if (streamHealth.state !== 'stalled' && streamHealth.state !== 'connected') return;
     let cancelled = false;
-    fetchTickers(monitoredSymbols)
-      .then((res) => {
-        if (cancelled) return;
-        setTickers((prev) => {
-          const next = { ...prev };
-          for (const t of res.tickers) next[t.symbol] = t;
-          writeCachedTickers(next);
-          return next;
+    let inFlight = false;
+
+    const refreshTickers = () => {
+      if (cancelled || inFlight || monitoredSymbols.length === 0) return;
+      inFlight = true;
+      fetchTickers(monitoredSymbols)
+        .then((res) => {
+          if (cancelled) return;
+          setTickers((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            for (const t of res.tickers) {
+              const cur = prev[t.symbol];
+              if (
+                !cur ||
+                cur.lastPrice !== t.lastPrice ||
+                cur.price24hPcnt !== t.price24hPcnt ||
+                cur.markPrice !== t.markPrice ||
+                cur.highPrice24h !== t.highPrice24h ||
+                cur.lowPrice24h !== t.lowPrice24h
+              ) {
+                next[t.symbol] = t;
+                changed = true;
+              }
+            }
+            if (!changed) return prev;
+            writeCachedTickers(next);
+            return next;
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
         });
-      })
-      .catch(() => {});
+    };
+
+    if (streamHealth.state === 'stalled' || streamHealth.state === 'connected') {
+      refreshTickers();
+    }
+
+    const pollTimer = setInterval(() => {
+      refreshTickers();
+    }, 1_800);
+
     return () => {
       cancelled = true;
+      clearInterval(pollTimer);
     };
   }, [streamHealth.state, monitoredSymbols]);
 

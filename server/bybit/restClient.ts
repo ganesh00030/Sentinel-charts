@@ -24,8 +24,8 @@ const BYBIT_REST_HOSTS = Array.from(
 );
 
 const INSTRUMENTS_TTL_MS = 15 * 60 * 1000;
-const TICKERS_TTL_MS = 5_000;
-const ORDERBOOK_TTL_MS = 3_000;
+const TICKERS_TTL_MS = 1_500;
+const ORDERBOOK_TTL_MS = 1_500;
 const HISTORICAL_KLINES_TTL_MS = 5 * 60 * 1000;
 const MAX_KLINES_CACHE_ENTRIES = 300;
 const MAX_CONCURRENT_REQUESTS = 3;
@@ -59,28 +59,9 @@ export class BybitRateLimitError extends Error {
   }
 }
 
-function getLatestKlineTtlMs(interval: BybitInterval): number {
-  switch (interval) {
-    case '1':
-    case '3':
-    case '5':
-      return 8_000;
-    case '15':
-    case '30':
-      return 15_000;
-    case '60':
-    case '120':
-    case '240':
-      return 30_000;
-    case '360':
-    case '720':
-    case 'D':
-    case 'W':
-    case 'M':
-      return 60_000;
-    default:
-      return 15_000;
-  }
+function getLatestKlineTtlMs(_interval: BybitInterval): number {
+  // Keep live candle cache TTL at 1s across all timeframes so live polling never has a 15s delay
+  return 1_000;
 }
 
 function sleep(ms: number): Promise<void> {

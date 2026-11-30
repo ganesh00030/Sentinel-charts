@@ -3069,6 +3069,48 @@ export function TradingChartPane({
       });
     };
 
+    const syncLivePriceTick = (reqSym: string, reqTf: BybitInterval, px: number) => {
+      if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) return;
+      const tfSec = Math.max(60, intervalToSeconds(reqTf));
+      const nowSec = Math.floor(Date.now() / 1000);
+      const currentBucketSec = Math.floor(nowSec / tfSec) * tfSec;
+
+      setKlineState((prev) => {
+        if (prev.symbol !== reqSym || prev.interval !== reqTf || prev.items.length === 0) {
+          return prev;
+        }
+        const items = prev.items;
+        const last = items[items.length - 1];
+        if (currentBucketSec > last.time && currentBucketSec <= last.time + tfSec * 2) {
+          const openPx = last.close;
+          const newBar: BybitKline = {
+            startTimeMs: currentBucketSec * 1000,
+            time: currentBucketSec,
+            open: openPx,
+            high: Math.max(openPx, px),
+            low: Math.min(openPx, px),
+            close: px,
+            volume: 0,
+            turnover: 0,
+            confirm: false,
+          };
+          return { symbol: reqSym, interval: reqTf, items: [...items, newBar] };
+        }
+        if (last.close === px && px <= last.high && px >= last.low) {
+          return prev;
+        }
+        const updatedLast: BybitKline = {
+          ...last,
+          close: px,
+          high: Math.max(last.high, px),
+          low: Math.min(last.low, px),
+        };
+        const copy = items.slice(0, -1);
+        copy.push(updatedLast);
+        return { symbol: reqSym, interval: reqTf, items: copy };
+      });
+    };
+
     const unsub = wsClient.onMessage((msg) => {
       if (replayActiveRef.current) return;
       const reqSym = symbolRef.current;
@@ -3086,58 +3128,17 @@ export function TradingChartPane({
       }
 
       // Real-time sub-second price tick sync from live ticker stream so the forming candle
-      // moves smoothly on every trade even between kline snapshots or during kline subscription handshakes.
+      // moves smoothly on every trade even between kline snapshots.
       if (msg.type === 'ticker' && msg.symbol === reqSym) {
         const px = msg.data.lastPrice;
-        if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) return;
-        lastLiveWsKlineAtRef.current = {
-          symbol: reqSym,
-          interval: reqTf,
-          atMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
-        };
-        const tfSec = Math.max(60, intervalToSeconds(reqTf));
-        const nowSec = Math.floor(Date.now() / 1000);
-        const currentBucketSec = Math.floor(nowSec / tfSec) * tfSec;
-
-        setKlineState((prev) => {
-          if (prev.symbol !== reqSym || prev.interval !== reqTf || prev.items.length === 0) {
-            return prev;
-          }
-          const items = prev.items;
-          const last = items[items.length - 1];
-          if (currentBucketSec > last.time && currentBucketSec <= last.time + tfSec * 2) {
-            const openPx = last.close;
-            const newBar: BybitKline = {
-              startTimeMs: currentBucketSec * 1000,
-              time: currentBucketSec,
-              open: openPx,
-              high: Math.max(openPx, px),
-              low: Math.min(openPx, px),
-              close: px,
-              volume: 0,
-              turnover: 0,
-              confirm: false,
-            };
-            return { symbol: reqSym, interval: reqTf, items: [...items, newBar] };
-          }
-          if (last.close === px && px <= last.high && px >= last.low) {
-            return prev;
-          }
-          const updatedLast: BybitKline = {
-            ...last,
-            close: px,
-            high: Math.max(last.high, px),
-            low: Math.min(last.low, px),
-          };
-          const copy = items.slice(0, -1);
-          copy.push(updatedLast);
-          return { symbol: reqSym, interval: reqTf, items: copy };
-        });
+        if (typeof px === 'number' && Number.isFinite(px) && px > 0) {
+          syncLivePriceTick(reqSym, reqTf, px);
+        }
       }
     });
 
-    // Live candle watchdog: if neither kline nor ticker WS frames arrive for >15s or a UTC candle boundary
-    // rolls over without opening the new bar, backfill the latest 5 bars via REST.
+    // High-frequency 1-2s live candle sync: if no kline WS frame has arrived in >1.5s or a UTC candle
+    // boundary rolls over, poll the latest 3 bars via REST every 1s so candles never lag by 15s.
     let backfillInFlight = false;
     let lastResubscribeAt = 0;
     const watchdogTimer = setInterval(() => {
@@ -3155,15 +3156,15 @@ export function TradingChartPane({
       const lastBar = currentItems.length > 0 ? currentItems[currentItems.length - 1] : null;
       const tfSec = Math.max(60, intervalToSeconds(reqTf));
       const nowSec = Date.now() / 1000;
-      const boundaryOverdue = Boolean(lastBar && nowSec >= lastBar.time + tfSec + 2.5);
+      const boundaryOverdue = Boolean(lastBar && nowSec >= lastBar.time + tfSec + 0.5);
 
-      if (elapsedSinceWs > 15_000 || boundaryOverdue) {
-        if (nowPerf - lastResubscribeAt > 30_000) {
+      if (elapsedSinceWs > 1_500 || boundaryOverdue) {
+        if (elapsedSinceWs > 10_000 && nowPerf - lastResubscribeAt > 15_000) {
           lastResubscribeAt = nowPerf;
           wsClient.resubscribe([`kline.${reqTf}.${reqSym}`]);
         }
         backfillInFlight = true;
-        fetchKlines({ symbol: reqSym, interval: reqTf, limit: 5 })
+        fetchKlines({ symbol: reqSym, interval: reqTf, limit: 3 })
           .then((res) => {
             if (symbolRef.current !== reqSym || intervalRef.current !== reqTf) return;
             applyIncomingKlines(reqSym, reqTf, res.klines);
@@ -3173,7 +3174,7 @@ export function TradingChartPane({
             backfillInFlight = false;
           });
       }
-    }, 4_000);
+    }, 1_000);
 
     return () => {
       clearInterval(watchdogTimer);
@@ -3181,6 +3182,53 @@ export function TradingChartPane({
       wsClient.unsubscribe([topic]);
     };
   }, [wsClient, symbol, interval]);
+
+  // 3A. Sync forming candle close/high/low immediately whenever parent ticker prop updates
+  useEffect(() => {
+    if (replayActiveRef.current) return;
+    const px = ticker?.lastPrice;
+    if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) return;
+    const reqSym = symbolRef.current;
+    const reqTf = intervalRef.current;
+    const tfSec = Math.max(60, intervalToSeconds(reqTf));
+    const nowSec = Math.floor(Date.now() / 1000);
+    const currentBucketSec = Math.floor(nowSec / tfSec) * tfSec;
+
+    setKlineState((prev) => {
+      if (prev.symbol !== reqSym || prev.interval !== reqTf || prev.items.length === 0) {
+        return prev;
+      }
+      const items = prev.items;
+      const last = items[items.length - 1];
+      if (currentBucketSec > last.time && currentBucketSec <= last.time + tfSec * 2) {
+        const openPx = last.close;
+        const newBar: BybitKline = {
+          startTimeMs: currentBucketSec * 1000,
+          time: currentBucketSec,
+          open: openPx,
+          high: Math.max(openPx, px),
+          low: Math.min(openPx, px),
+          close: px,
+          volume: 0,
+          turnover: 0,
+          confirm: false,
+        };
+        return { symbol: reqSym, interval: reqTf, items: [...items, newBar] };
+      }
+      if (last.close === px && px <= last.high && px >= last.low) {
+        return prev;
+      }
+      const updatedLast: BybitKline = {
+        ...last,
+        close: px,
+        high: Math.max(last.high, px),
+        low: Math.min(last.low, px),
+      };
+      const copy = items.slice(0, -1);
+      copy.push(updatedLast);
+      return { symbol: reqSym, interval: reqTf, items: copy };
+    });
+  }, [ticker?.lastPrice, ticker?.updatedAt]);
 
   // 3B. Detect newly formed Market Structure Changes when viewing a high-timeframe chart updated via WS
   useEffect(() => {

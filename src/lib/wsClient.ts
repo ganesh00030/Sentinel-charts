@@ -34,7 +34,7 @@ export const WS_HEARTBEAT_PING_MS = 15_000;
 export const WS_PONG_TIMEOUT_MS = 10_000;
 export const WS_STALLED_STREAM_MS = 12_000;
 export const WS_STALLED_FORCE_RECONNECT_MS = 28_000;
-export const WS_WATCHDOG_INTERVAL_MS = 3_000;
+export const WS_WATCHDOG_INTERVAL_MS = 1_500;
 
 /**
  * Computes exponential backoff delay in milliseconds:
