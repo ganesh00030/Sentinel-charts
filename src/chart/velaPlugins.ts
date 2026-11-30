@@ -446,7 +446,7 @@ function createOverlayLayerInstance(): RendererLayerInstance {
       const plotHeight = canvas.height / dpr;
       const width = Math.max(1, Math.floor(args.coords.width));
       const height = Math.max(1, Math.floor(args.bounds.height));
-      const rightScaleWidth = Math.max(56, Math.round(plotWidth - width));
+      const rightScaleWidth = Math.max(38, Math.round(plotWidth - width));
 
       const vp: VelaViewportSnapshot = {
         coords: args.coords,
@@ -516,7 +516,7 @@ function createDualRsiLayerInstance(): RendererLayerInstance {
       const plotWidth = canvas.width / dpr;
       const width = Math.max(1, Math.floor(args.coords.width));
       const height = Math.max(1, Math.floor(args.bounds.height));
-      const rightScaleWidth = Math.max(56, Math.round(plotWidth - width));
+      const rightScaleWidth = Math.max(38, Math.round(plotWidth - width));
       bridge.rsiPaneTopPx = args.bounds.top;
 
       // Paint Regular-only divergence trend segments & 60/40 cross triangles directly inside RSI study pane

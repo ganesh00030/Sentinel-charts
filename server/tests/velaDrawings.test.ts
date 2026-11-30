@@ -1558,6 +1558,115 @@ test('renderChartOverlay paints subtle line glow, endpoint ripple, and label hig
   assert.ok(drawnTexts.includes('BS'));
 });
 
+test('computeAdaptivePriceAxisWidth tightens panel width for short prices and expands for high-digit prices', async () => {
+  const { computeAdaptivePriceAxisWidth } = await import('../../src/chart/velaDrawings.ts');
+
+  const compactTwoDec = computeAdaptivePriceAxisWidth({
+    samplePrices: [71.92, 74.15],
+    priceScale: 2,
+    countdownText: '04:21',
+    fontSize: 11,
+  });
+  assert.ok(
+    compactTwoDec >= 40 && compactTwoDec <= 46,
+    `Expected compact width 40..46 for 71.92, got ${compactTwoDec}`
+  );
+
+  const fourDecAlt = computeAdaptivePriceAxisWidth({
+    samplePrices: [0.1744, 0.1812],
+    priceScale: 4,
+    countdownText: '04:21',
+    fontSize: 11,
+  });
+  assert.ok(
+    fourDecAlt >= 44 && fourDecAlt <= 52,
+    `Expected narrower width 44..52 for 0.1744 vs legacy 64px, got ${fourDecAlt}`
+  );
+
+  const btcHighPrice = computeAdaptivePriceAxisWidth({
+    samplePrices: [88420.5, 91250.25],
+    priceScale: 2,
+    countdownText: '04:21',
+    fontSize: 11,
+  });
+  assert.ok(
+    btcHighPrice > fourDecAlt && btcHighPrice <= 88,
+    `Expected BTC price width (${btcHighPrice}) > 4-dec alt (${fourDecAlt})`
+  );
+
+  const microCap = computeAdaptivePriceAxisWidth({
+    samplePrices: [0.00012345],
+    priceScale: 8,
+    fontSize: 11,
+  });
+  assert.ok(
+    microCap >= 68 && microCap <= 88,
+    `Expected microcap 8-dec width 68..88, got ${microCap}`
+  );
+});
+
+test('applyAdaptivePriceAxisWidth updates Vela NativeRenderer rightAxisW, syncSize, axisScaleButtons, and survives refreshAxisWidth', async () => {
+  const { applyAdaptivePriceAxisWidth } = await import('../../src/chart/velaDrawings.ts');
+
+  let syncCount = 0;
+  let gutterCount = 0;
+  let scrollBtnCount = 0;
+  let ownCols = 0;
+  const clusterStyle: Record<string, string> = { display: 'flex', width: '63px', right: '0px', gap: '3px' };
+  const btnChildren = [
+    { tagName: 'BUTTON', style: {} as Record<string, string> },
+    { tagName: 'BUTTON', style: {} as Record<string, string> },
+    { tagName: 'BUTTON', style: {} as Record<string, string> },
+  ];
+
+  const fakeNative = {
+    rightAxisW: 64,
+    coords: { width: 320 },
+    maxOwnScaleColumns: () => ownCols,
+    publishGutters: () => {
+      gutterCount += 1;
+    },
+    repositionScrollButton: () => {
+      scrollBtnCount += 1;
+    },
+    syncSize: () => {
+      syncCount += 1;
+    },
+    refreshAxisWidth: () => {
+      fakeNative.rightAxisW = 64 + 56 * ownCols;
+      return true;
+    },
+    axisScaleButtons: {
+      cluster: {
+        style: clusterStyle,
+        children: btnChildren,
+      },
+      reposition() {
+        clusterStyle.right = `${fakeNative.rightAxisW - 64}px`;
+      },
+    },
+  };
+
+  const fakeChart = { rendererPort: fakeNative };
+
+  const applied = applyAdaptivePriceAxisWidth(fakeChart, 44);
+  assert.equal(applied, 44);
+  assert.equal(fakeNative.rightAxisW, 44);
+  assert.equal(syncCount, 1);
+  assert.equal(gutterCount, 1);
+  assert.equal(scrollBtnCount, 1);
+  assert.equal(clusterStyle.width, '43px');
+  assert.equal(clusterStyle.right, '0px');
+  assert.equal(btnChildren[0].style.width, '12px');
+
+  // Calling Vela's internal refreshAxisWidth when adding an own-scale column preserves dynamic master width (44 + 56 = 100)
+  ownCols = 1;
+  fakeNative.refreshAxisWidth();
+  assert.equal(fakeNative.rightAxisW, 100);
+  assert.equal(syncCount, 2);
+});
+
+
 
 
 

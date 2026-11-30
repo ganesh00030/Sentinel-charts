@@ -688,18 +688,18 @@ export function SmcAlertsPanel({
   const pausedSmcCount = smcRules.length - activeSmcCount;
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 min-w-0 overflow-x-hidden bg-[#04060d] text-[#e6eefc]">
+    <div className="flex-1 flex flex-col w-full max-w-full min-h-0 min-w-0 overflow-x-hidden bg-[#04060d] text-[#e6eefc]">
       {/* SMC Sentinel Segmented Top Nav (ALERTS | WATCHLIST | PRICE ALERTS) */}
       <div
         className={`${
           isHorizontal ? 'px-3.5 py-2 flex flex-wrap items-center justify-between gap-2' : 'px-3.5 pt-2.5 pb-2 space-y-2'
-        } border-b border-[rgba(110,150,215,0.2)] bg-[#090f1e]/90 shrink-0 min-w-0`}
+        } border-b border-[rgba(110,150,215,0.2)] bg-[#090f1e]/90 shrink-0 w-full min-w-0`}
       >
         <div
           role="tablist"
           aria-label="SMC Sentinel alert sections"
-          className={`grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.24)] ${
-            isHorizontal ? 'w-full max-w-[440px]' : ''
+          className={`grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.24)] w-full min-w-0 ${
+            isHorizontal ? 'max-w-[440px]' : ''
           }`}
         >
           {(
@@ -1542,14 +1542,14 @@ export function SmcAlertsPanel({
         <div
           className={
             isHorizontal
-              ? 'flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[350px_1fr] divide-y md:divide-y-0 md:divide-x divide-[rgba(110,150,215,0.2)] overflow-hidden'
-              : 'flex-1 overflow-y-auto overflow-x-hidden px-3.5 py-2.5 space-y-3'
+              ? 'flex-1 min-h-0 min-w-0 w-full grid grid-cols-1 md:grid-cols-[350px_1fr] divide-y md:divide-y-0 md:divide-x divide-[rgba(110,150,215,0.2)] overflow-hidden'
+              : 'flex-1 min-w-0 w-full overflow-y-auto overflow-x-hidden px-3.5 py-2.5 space-y-3'
           }
         >
-          <div className={isHorizontal ? 'overflow-y-auto px-3.5 py-2.5 space-y-2.5 min-h-0' : 'space-y-3'}>
+          <div className={isHorizontal ? 'overflow-y-auto overflow-x-hidden px-3.5 py-2.5 space-y-2.5 min-h-0 min-w-0' : 'space-y-3 min-w-0 w-full'}>
           {/* Quick Price / SMC Alert Creator */}
-          <form onSubmit={handleSubmitPriceAlert} className="sentinel-card rounded-xl p-3 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
+          <form onSubmit={handleSubmitPriceAlert} className="sentinel-card rounded-xl p-3 space-y-2.5 min-w-0 w-full overflow-hidden">
+            <div className="flex items-center justify-between gap-2 min-w-0">
               <div className="flex items-center gap-1.5 min-w-0">
                 <Zap className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
                 <span className="font-sentinel text-xs font-bold uppercase tracking-wider text-[#e6eefc] truncate">
@@ -1563,12 +1563,12 @@ export function SmcAlertsPanel({
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2 min-w-0">
               <select
                 value={conditionType}
                 onChange={(e) => setConditionType(e.target.value as AlertConditionType)}
                 aria-label="Alert condition"
-                className="w-full h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
+                className="w-full max-w-full min-w-0 h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
               >
                 {CONDITION_GROUPS.map((grp) => (
                   <optgroup key={grp.label} label={grp.label}>
@@ -1581,12 +1581,12 @@ export function SmcAlertsPanel({
                 ))}
               </select>
 
-              <div className="flex gap-2">
+              <div className="flex gap-2 min-w-0 w-full">
                 <select
                   value={alertInterval}
                   onChange={(e) => setAlertInterval(e.target.value as BybitInterval)}
                   aria-label="Alert timeframe"
-                  className="w-24 h-10 px-2 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
+                  className="w-24 shrink-0 h-10 px-2 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
                 >
                   {BYBIT_INTERVALS.map((tf) => (
                     <option key={tf} value={tf}>
@@ -1606,14 +1606,14 @@ export function SmcAlertsPanel({
                       (currentPrice !== undefined ? formatPrice(currentPrice, priceScale) : 'Price')
                     }
                     aria-label="Alert target threshold"
-                    className="flex-1 min-w-0 h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] placeholder:text-[#64779a] focus:outline-none focus:border-[#00e0ff]"
+                    className="flex-1 min-w-0 w-0 h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] placeholder:text-[#64779a] focus:outline-none focus:border-[#00e0ff]"
                   />
                 )}
               </div>
             </div>
 
             {/* Delivery Channels */}
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5 min-w-0 w-full">
               {(
                 [
                   { id: 'in_app', label: 'In-App' },
@@ -1627,7 +1627,7 @@ export function SmcAlertsPanel({
                     key={ch.id}
                     type="button"
                     onClick={() => toggleChannel(ch.id)}
-                    className={`min-h-[36px] rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                    className={`min-h-[36px] min-w-0 px-1 truncate rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
                       selected
                         ? 'bg-[#00e0ff]/14 border-[#00e0ff]/65 text-[#00e0ff]'
                         : 'bg-[#04060d] border-[rgba(110,150,215,0.24)] text-[#93a7c8]'
@@ -1659,16 +1659,16 @@ export function SmcAlertsPanel({
           </form>
           </div>
 
-          <div className={isHorizontal ? 'overflow-y-auto px-3.5 py-2.5 space-y-3 min-h-0' : 'space-y-3'}>
+          <div className={isHorizontal ? 'overflow-y-auto overflow-x-hidden px-3.5 py-2.5 space-y-3 min-h-0 min-w-0' : 'space-y-3 min-w-0 w-full'}>
           {/* Filter Row */}
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-sentinel text-xs font-bold uppercase tracking-wider text-[#93a7c8]">
+          <div className="flex items-center justify-between gap-2 min-w-0 w-full">
+            <span className="font-sentinel text-xs font-bold uppercase tracking-wider text-[#93a7c8] truncate min-w-0">
               Active Price Alerts ({visiblePriceAlerts.length})
             </span>
             <button
               type="button"
               onClick={() => setFilterCurrentOnly((v) => !v)}
-              className={`min-h-[32px] px-2.5 rounded-md text-[10.5px] font-mono-tabular border cursor-pointer ${
+              className={`min-h-[32px] px-2.5 rounded-md text-[10.5px] font-mono-tabular border cursor-pointer shrink-0 ${
                 filterCurrentOnly
                   ? 'bg-[#00e0ff]/15 border-[#00e0ff]/55 text-[#00e0ff]'
                   : 'bg-[#090f1e] border-[rgba(110,150,215,0.24)] text-[#93a7c8]'
@@ -1680,28 +1680,28 @@ export function SmcAlertsPanel({
 
           {/* Compact Recent Triggered Feed (Symbol & Triggered Time side-by-side) */}
           {alertLogs.length > 0 && (
-            <div className="rounded-lg bg-[#070c18] border border-[rgba(110,150,215,0.22)] divide-y divide-[rgba(110,150,215,0.12)] overflow-hidden">
-              <div className="px-2.5 py-1.5 bg-[#090f1e] flex items-center justify-between text-[10px] font-mono-tabular uppercase tracking-wider text-[#93a7c8]">
-                <span>Recent Triggers</span>
-                <span className="text-[#00ff9d]">{alertLogs.length}</span>
+            <div className="w-full min-w-0 rounded-lg bg-[#070c18] border border-[rgba(110,150,215,0.22)] divide-y divide-[rgba(110,150,215,0.12)] overflow-hidden">
+              <div className="px-2.5 py-1.5 bg-[#090f1e] flex items-center justify-between gap-2 text-[10px] font-mono-tabular uppercase tracking-wider text-[#93a7c8] min-w-0">
+                <span className="truncate">Recent Triggers</span>
+                <span className="text-[#00ff9d] shrink-0">{alertLogs.length}</span>
               </div>
               {alertLogs.slice(0, 6).map((log) => (
                 <div
                   key={log.id}
                   onClick={() => onSelectSymbol?.(log.symbol)}
-                  className="px-2.5 py-1.5 hover:bg-[#0c1428] transition-colors cursor-pointer"
+                  className="px-2.5 py-1.5 hover:bg-[#0c1428] transition-colors cursor-pointer min-w-0"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono-tabular text-[11px] font-bold text-[#e6eefc] truncate">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="font-mono-tabular text-[11px] font-bold text-[#e6eefc] truncate min-w-0">
                       {log.symbol}
                     </span>
                     <span className="inline-flex items-center gap-1 font-mono-tabular text-[10px] text-[#00e0ff] shrink-0">
-                      <Clock className="w-2.5 h-2.5" aria-hidden="true" />
+                      <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
                       <span>{formatTriggeredTime(log.triggeredAt)}</span>
                     </span>
                   </div>
-                  <div className="flex items-center justify-between gap-2 text-[10.5px] text-[#8fa3c4] mt-0.5">
-                    <span className="truncate">{log.message}</span>
+                  <div className="flex items-center justify-between gap-2 text-[10.5px] text-[#8fa3c4] mt-0.5 min-w-0">
+                    <span className="flex-1 min-w-0 truncate">{log.message}</span>
                     <span className="font-mono-tabular text-[#f5bf35] shrink-0">
                       {formatPrice(log.triggerPrice, priceScale)}
                     </span>
@@ -1721,8 +1721,8 @@ export function SmcAlertsPanel({
               data-testid="price-alerts-grid"
               className={
                 isHorizontal
-                  ? 'grid grid-cols-1 xl:grid-cols-2 gap-1.5'
-                  : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-1.5'
+                  ? 'grid grid-cols-1 xl:grid-cols-2 gap-1.5 min-w-0 w-full'
+                  : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-1.5 min-w-0 w-full'
               }
             >
               {visiblePriceAlerts.map((alert) => {
@@ -1733,14 +1733,14 @@ export function SmcAlertsPanel({
                 return (
                   <div
                     key={alert.id}
-                    className={`rounded-lg px-2.5 py-2 space-y-1.5 border transition-colors ${
+                    className={`min-w-0 overflow-hidden rounded-lg px-2.5 py-2 space-y-1.5 border transition-colors ${
                       alert.active
                         ? 'bg-[#090f1e] border-[rgba(110,150,215,0.26)]'
                         : 'bg-[#060a15] border-[rgba(110,150,215,0.14)] opacity-65'
                     }`}
                   >
                     {/* Row 1: Symbol + Timeframe on left, Triggered Time side-by-side on right */}
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center justify-between gap-2 min-w-0">
                       <button
                         type="button"
                         onClick={() => onSelectSymbol?.(alert.symbol)}
@@ -1770,7 +1770,7 @@ export function SmcAlertsPanel({
                     </div>
 
                     {/* Row 2: Condition & Target Level + Compact Inline Controls */}
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center justify-between gap-2 min-w-0">
                       <p className="text-[11px] text-[#93a7c8] leading-tight truncate min-w-0">
                         <span>{cMeta.label}</span>
                         {cMeta.needsThreshold && (
@@ -1841,37 +1841,37 @@ export function SmcAlertsPanel({
           )}
 
           {/* Telegram Bot & Android Push Settings */}
-          <div className="rounded-xl bg-[#090f1e] border border-[rgba(110,150,215,0.22)] p-3 space-y-2.5">
+          <div className="rounded-xl bg-[#090f1e] border border-[rgba(110,150,215,0.22)] p-3 space-y-2.5 min-w-0 w-full overflow-hidden">
             <button
               type="button"
               onClick={() => setTelegramOpen((v) => !v)}
-              className="w-full flex items-center justify-between text-left cursor-pointer"
+              className="w-full min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer"
             >
-              <span className="inline-flex items-center gap-1.5 font-sentinel text-xs font-bold uppercase tracking-wider text-[#e6eefc]">
-                <Send className="w-3.5 h-3.5 text-[#00e0ff]" aria-hidden="true" />
-                <span>Telegram & Push Channels</span>
+              <span className="inline-flex items-center gap-1.5 font-sentinel text-xs font-bold uppercase tracking-wider text-[#e6eefc] min-w-0">
+                <Send className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
+                <span className="truncate">Telegram &amp; Push Channels</span>
               </span>
-              <span className="text-[10.5px] text-[#00e0ff]">
+              <span className="text-[10.5px] text-[#00e0ff] shrink-0">
                 {telegramOpen ? 'Hide' : 'Configure'}
               </span>
             </button>
 
             {telegramOpen && (
-              <div className="space-y-2 pt-1">
+              <div className="space-y-2 pt-1 min-w-0">
                 {!user && (
-                  <div className="rounded-lg bg-[#04060d] border border-[#f5bf35]/35 p-2 flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-[#f5bf35]">Sign in to sync channels across devices</span>
+                  <div className="rounded-lg bg-[#04060d] border border-[#f5bf35]/35 p-2 flex items-center justify-between gap-2 text-[11px] min-w-0">
+                    <span className="text-[#f5bf35] min-w-0">Sign in to sync channels across devices</span>
                     <button
                       type="button"
                       onClick={onOpenAuth}
-                      className="px-2 py-1 rounded bg-[#f5bf35] text-[#04060d] font-bold text-[10px] cursor-pointer"
+                      className="px-2 py-1 rounded bg-[#f5bf35] text-[#04060d] font-bold text-[10px] shrink-0 cursor-pointer"
                     >
                       Sign In
                     </button>
                   </div>
                 )}
 
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="text-[10.5px] text-[#93a7c8] block">
                     Telegram Chat / Supergroup ID
                   </label>
@@ -1880,20 +1880,20 @@ export function SmcAlertsPanel({
                     value={telegramChatId}
                     onChange={(e) => setTelegramChatId(e.target.value)}
                     placeholder="e.g. -1001234567890 (Supergroup) or 123456789"
-                    className="w-full h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
+                    className="w-full min-w-0 h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
                   />
-                  <p className="text-[10px] text-[#64779a] leading-snug">
+                  <p className="text-[10px] text-[#64779a] leading-snug break-words">
                     For auto-sorted topics, add your bot as Admin (with Manage Topics) in a Supergroup with Topics ON.
                   </p>
                 </div>
 
                 {/* Auto-Create & Sort Telegram Forum Topics Toggle */}
-                <label className="flex items-start justify-between gap-2 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.2)] px-2.5 py-2 cursor-pointer">
+                <label className="flex items-start justify-between gap-2 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.2)] px-2.5 py-2 cursor-pointer min-w-0">
                   <span className="min-w-0">
                     <span className="block text-[11px] font-semibold text-[#e6eefc]">
                       Auto-Create & Sort Forum Topics
                     </span>
-                    <span className="block text-[10px] text-[#64779a] leading-snug mt-0.5">
+                    <span className="block text-[10px] text-[#64779a] leading-snug mt-0.5 break-words">
                       Routes SMC alerts into &lt;TF&gt; Bullish / Bearish topics &amp; price alerts into Price Alerts.
                     </span>
                   </span>
@@ -1905,9 +1905,9 @@ export function SmcAlertsPanel({
                   />
                 </label>
 
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <label className="text-[10.5px] text-[#93a7c8] flex items-center gap-1">
-                    <Smartphone className="w-3 h-3" aria-hidden="true" />
+                    <Smartphone className="w-3 h-3 shrink-0" aria-hidden="true" />
                     <span>Android FCM Push Token (Optional)</span>
                   </label>
                   <input
@@ -1915,11 +1915,11 @@ export function SmcAlertsPanel({
                     value={fcmToken}
                     onChange={(e) => setFcmToken(e.target.value)}
                     placeholder="Paste FCM token"
-                    className="w-full h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
+                    className="w-full min-w-0 h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
                   />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 min-w-0">
                   <button
                     type="button"
                     disabled={verifyingTg || settingUpTopics}
@@ -1954,14 +1954,14 @@ export function SmcAlertsPanel({
                 {/* Live Synced Telegram Forum Topics */}
                 {notificationSettings.telegramTopics &&
                   Object.keys(notificationSettings.telegramTopics).length > 0 && (
-                    <div className="rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.2)] p-2 space-y-1.5">
+                    <div className="rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.2)] p-2 space-y-1.5 min-w-0">
                       <div className="flex items-center justify-between text-[10px] font-mono-tabular uppercase tracking-wider text-[#93a7c8]">
                         <span>Synced Forum Topics</span>
                         <span className="text-[#00ff9d]">
                           {Object.keys(notificationSettings.telegramTopics).length}
                         </span>
                       </div>
-                      <div className="flex flex-wrap gap-1">
+                      <div className="flex flex-wrap gap-1 min-w-0">
                         {Object.entries(notificationSettings.telegramTopics).map(([key, info]) => {
                           const isPrice = key === 'price';
                           const isBull = key.endsWith('_bullish') || key.endsWith('_bull');
@@ -1986,7 +1986,7 @@ export function SmcAlertsPanel({
 
                 {tgStatus && (
                   <div
-                    className={`rounded-lg px-2.5 py-2 text-[11px] flex items-start gap-1.5 border ${
+                    className={`rounded-lg px-2.5 py-2 text-[11px] flex items-start gap-1.5 border min-w-0 ${
                       tgStatus.tone === 'success'
                         ? 'bg-[#00ff9d]/10 border-[#00ff9d]/40 text-[#00ff9d]'
                         : tgStatus.tone === 'warn'
@@ -1995,7 +1995,7 @@ export function SmcAlertsPanel({
                     }`}
                   >
                     <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-                    <span>{tgStatus.text}</span>
+                    <span className="min-w-0 break-words">{tgStatus.text}</span>
                   </div>
                 )}
               </div>

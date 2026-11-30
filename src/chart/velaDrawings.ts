@@ -3378,7 +3378,7 @@ export function computePriceScaleHoverLabel(
 
   const formattedPrice = formatPrice(price, priceScale);
   const translateY = Math.round(Math.max(4, Math.min(plotHeight - 22, y - 10)));
-  const widthPx = Math.max(58, Math.floor(rightScaleWidth));
+  const widthPx = Math.max(38, Math.floor(rightScaleWidth));
 
   return {
     price,
@@ -3386,6 +3386,206 @@ export function computePriceScaleHoverLabel(
     translateY,
     widthPx,
   };
+}
+
+export interface AdaptivePriceAxisWidthInput {
+  samplePrices: readonly number[];
+  priceScale: number;
+  countdownText?: string | null;
+  fontSize?: number;
+  measureTextPx?: (text: string, bold: boolean, fontSize: number) => number;
+}
+
+const DEFAULT_ADAPTIVE_AXIS_WIDTH_PX = 48;
+const MIN_ADAPTIVE_AXIS_WIDTH_PX = 40;
+const MAX_ADAPTIVE_AXIS_WIDTH_PX = 88;
+const VELA_OWN_SCALE_COL_WIDTH_PX = 56;
+const DYNAMIC_PRICE_AXIS_SYMBOL = Symbol('sentinelDynamicMasterAxisWidth');
+
+function estimateMonospacePx(text: string, bold: boolean, fontSize: number): number {
+  let width = 0;
+  const digitW = fontSize * (bold ? 0.62 : 0.58);
+  const narrowW = fontSize * 0.34;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '.' || ch === ',' || ch === ':' || ch === ' ') {
+      width += narrowW;
+    } else {
+      width += digitW;
+    }
+  }
+  return width;
+}
+
+/**
+ * Computes the compact right price-level panel width tailored to the active symbol's
+ * formatted price digits (and optional bar countdown), trimming unused horizontal whitespace
+ * on low-digit pairs while expanding automatically for high-digit or 8-decimal pairs.
+ */
+export function computeAdaptivePriceAxisWidth(input: AdaptivePriceAxisWidthInput): number {
+  const fontSize =
+    typeof input.fontSize === 'number' && Number.isFinite(input.fontSize) && input.fontSize > 6
+      ? input.fontSize
+      : 11;
+  const measure =
+    input.measureTextPx ??
+    ((text: string, bold: boolean, sz: number) => estimateMonospacePx(text, bold, sz));
+
+  let maxPriceTextW = 0;
+  for (const p of input.samplePrices) {
+    if (!Number.isFinite(p)) continue;
+    const formatted = formatPrice(p, input.priceScale);
+    const w = measure(formatted, true, fontSize);
+    if (Number.isFinite(w) && w > maxPriceTextW) {
+      maxPriceTextW = w;
+    }
+  }
+
+  let maxCountdownW = 0;
+  if (input.countdownText && input.countdownText.trim()) {
+    const cdFontSize = Math.max(8.5, fontSize * 0.86);
+    maxCountdownW = measure(input.countdownText.trim(), true, cdFontSize);
+  }
+
+  if (maxPriceTextW <= 0 && maxCountdownW <= 0) {
+    return DEFAULT_ADAPTIVE_AXIS_WIDTH_PX;
+  }
+
+  // 10px horizontal padding covers Vela's `dataW + 6` tick inset + 4px right cushion
+  // as well as the `px-1` (4px + 4px) DOM price/countdown/position badges.
+  const required = Math.max(
+    maxPriceTextW > 0 ? Math.ceil(maxPriceTextW + 10) : 0,
+    maxCountdownW > 0 ? Math.ceil(maxCountdownW + 8) : 0
+  );
+
+  return Math.max(
+    MIN_ADAPTIVE_AXIS_WIDTH_PX,
+    Math.min(MAX_ADAPTIVE_AXIS_WIDTH_PX, required)
+  );
+}
+
+interface VelaAxisScaleButtonsLike {
+  cluster?: HTMLElement;
+  reposition?: () => void;
+  [DYNAMIC_PRICE_AXIS_SYMBOL]?: boolean;
+}
+
+interface VelaAxisNativeLike {
+  rightAxisW?: number;
+  coords?: { width?: number };
+  refreshAxisWidth?: () => boolean;
+  maxOwnScaleColumns?: () => number;
+  publishGutters?: () => void;
+  repositionScrollButton?: () => void;
+  syncSize?: () => void;
+  axisScaleButtons?: VelaAxisScaleButtonsLike;
+  [DYNAMIC_PRICE_AXIS_SYMBOL]?: {
+    masterWidth: number;
+    hooked: boolean;
+  };
+}
+
+function syncVelaAxisScaleButtonsWidth(
+  native: VelaAxisNativeLike,
+  masterWidth: number
+): void {
+  const buttons = native.axisScaleButtons;
+  const cluster = buttons?.cluster;
+  if (!buttons || !cluster) return;
+
+  const clampedClusterW = Math.max(38, masterWidth - 1);
+  cluster.style.width = `${clampedClusterW}px`;
+
+  const btnPx = masterWidth < 48 ? 12 : masterWidth < 58 ? 15 : 18;
+  const gapPx = masterWidth < 48 ? 1 : masterWidth < 58 ? 2 : 3;
+  cluster.style.gap = `${gapPx}px`;
+  const children = cluster.children;
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i] as HTMLElement | undefined;
+    if (!child || child.tagName !== 'BUTTON') continue;
+    child.style.width = `${btnPx}px`;
+    child.style.height = `${btnPx}px`;
+    child.style.fontSize = masterWidth < 48 ? '9px' : '10px';
+  }
+
+  if (!buttons[DYNAMIC_PRICE_AXIS_SYMBOL] && typeof buttons.reposition === 'function') {
+    const origReposition = buttons.reposition.bind(buttons);
+    buttons[DYNAMIC_PRICE_AXIS_SYMBOL] = true;
+    buttons.reposition = () => {
+      origReposition();
+      const state = native[DYNAMIC_PRICE_AXIS_SYMBOL];
+      const mW = state?.masterWidth ?? masterWidth;
+      const totalRight = typeof native.rightAxisW === 'number' ? native.rightAxisW : mW;
+      if (cluster.style.display !== 'none') {
+        cluster.style.width = `${Math.max(38, mW - 1)}px`;
+        cluster.style.right = `${Math.max(0, totalRight - mW)}px`;
+      }
+    };
+  }
+
+  buttons.reposition?.();
+}
+
+/**
+ * Applies a dynamic master price-axis width directly onto Vela's NativeRenderer
+ * (preserving any merged own-scale columns and surviving internal `refreshAxisWidth` calls).
+ * Returns the resulting total `rightAxisW` in CSS pixels.
+ */
+export function applyAdaptivePriceAxisWidth(
+  chart: unknown,
+  masterWidthPx: number
+): number {
+  const clampedMaster = Math.max(
+    MIN_ADAPTIVE_AXIS_WIDTH_PX,
+    Math.min(MAX_ADAPTIVE_AXIS_WIDTH_PX, Math.round(masterWidthPx))
+  );
+  const native = getVelaNativeRenderer(chart) as VelaAxisNativeLike | null;
+  if (!native) return clampedMaster;
+
+  let state = native[DYNAMIC_PRICE_AXIS_SYMBOL];
+  if (!state) {
+    state = { masterWidth: clampedMaster, hooked: false };
+    native[DYNAMIC_PRICE_AXIS_SYMBOL] = state;
+  } else {
+    state.masterWidth = clampedMaster;
+  }
+
+  if (!state.hooked && typeof native.refreshAxisWidth === 'function') {
+    state.hooked = true;
+    native.refreshAxisWidth = () => {
+      const mW = state!.masterWidth;
+      const cols =
+        typeof native.maxOwnScaleColumns === 'function' ? native.maxOwnScaleColumns() : 0;
+      const nextTotal = mW + VELA_OWN_SCALE_COL_WIDTH_PX * Math.max(0, cols);
+      if (nextTotal === native.rightAxisW) return false;
+      native.rightAxisW = nextTotal;
+      native.publishGutters?.();
+      native.repositionScrollButton?.();
+      syncVelaAxisScaleButtonsWidth(native, mW);
+      if ((native.coords?.width ?? 0) > 0) {
+        native.syncSize?.();
+      }
+      return true;
+    };
+  }
+
+  const cols =
+    typeof native.maxOwnScaleColumns === 'function' ? native.maxOwnScaleColumns() : 0;
+  const targetTotal = clampedMaster + VELA_OWN_SCALE_COL_WIDTH_PX * Math.max(0, cols);
+
+  syncVelaAxisScaleButtonsWidth(native, clampedMaster);
+
+  if (native.rightAxisW !== targetTotal) {
+    native.rightAxisW = targetTotal;
+    native.publishGutters?.();
+    native.repositionScrollButton?.();
+    syncVelaAxisScaleButtonsWidth(native, clampedMaster);
+    if ((native.coords?.width ?? 0) > 0) {
+      native.syncSize?.();
+    }
+  }
+
+  return targetTotal;
 }
 
 export interface VelaPlusButtonComputeInput {

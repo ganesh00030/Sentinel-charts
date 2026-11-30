@@ -28,8 +28,10 @@ import {
   VELA_LONG_POSITION_TYPE,
   VELA_SHORT_POSITION_TYPE,
   VELA_TOOL_SHORTCUTS,
+  applyAdaptivePriceAxisWidth,
   buildDrawingPatchFromTemplate,
   buildSentinelVelaToolbarOption,
+  computeAdaptivePriceAxisWidth,
   computeAutoLockBulkPatches,
   computeHandleReadoutPosition,
   computePriceScaleHoverLabel,
@@ -531,6 +533,10 @@ export function TradingChartPane({
   const handleReadoutTimeRef = useRef<HTMLDivElement | null>(null);
   const priceScalePanelRef = useRef<HTMLDivElement | null>(null);
   const priceScaleHoverLabelRef = useRef<HTMLDivElement | null>(null);
+  const lastAdaptiveAxisWidthRef = useRef<number | null>(null);
+  const adaptiveAxisRafRef = useRef<number | null>(null);
+  const measureTextCtxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const barCountdownTextRef = useRef<string | null>(null);
   const pointerScrollRafRef = useRef<number | null>(null);
   const lastPointerEventRef = useRef<{
     clientX: number;
@@ -1103,6 +1109,73 @@ export function TradingChartPane({
   const tickerLastPriceRef = useRef(ticker?.lastPrice ?? null);
   tickerLastPriceRef.current = ticker?.lastPrice ?? null;
 
+  const measureScaleTextPx = useCallback((text: string, bold: boolean, fontSize: number) => {
+    if (typeof document === 'undefined') return text.length * fontSize * 0.6;
+    if (!measureTextCtxRef.current) {
+      const canvas = document.createElement('canvas');
+      measureTextCtxRef.current = canvas.getContext('2d');
+    }
+    const ctx = measureTextCtxRef.current;
+    if (!ctx) return text.length * fontSize * 0.6;
+    ctx.font = `${bold ? '600 ' : ''}${fontSize}px 'Chakra Petch', 'JetBrains Mono', monospace`;
+    return ctx.measureText(text).width;
+  }, []);
+
+  const syncAdaptivePriceAxisWidth = useCallback(
+    (boundsOverride?: { top: number; bottom: number } | null) => {
+      const chart = chartRef.current;
+      if (!chart) return;
+      const samples: number[] = [];
+      const arr = klinesRef.current;
+      const last = arr[arr.length - 1];
+      if (last && Number.isFinite(last.close)) samples.push(last.close);
+      if (tickerLastPriceRef.current !== null && Number.isFinite(tickerLastPriceRef.current)) {
+        samples.push(tickerLastPriceRef.current);
+      }
+      const bounds = boundsOverride ?? lastYBoundsRef.current;
+      if (bounds) {
+        if (Number.isFinite(bounds.top)) samples.push(bounds.top);
+        if (Number.isFinite(bounds.bottom)) samples.push(bounds.bottom);
+      } else if (arr.length > 0) {
+        let minP = Infinity;
+        let maxP = -Infinity;
+        const start = Math.max(0, arr.length - 60);
+        for (let i = start; i < arr.length; i += 1) {
+          if (arr[i].low < minP) minP = arr[i].low;
+          if (arr[i].high > maxP) maxP = arr[i].high;
+        }
+        if (Number.isFinite(minP)) samples.push(minP);
+        if (Number.isFinite(maxP)) samples.push(maxP);
+      }
+
+      const cfg = chartSettingsRef.current;
+      const useCd = cfg.scales.showCountdown && !replayActiveRef.current;
+      const targetMasterW = computeAdaptivePriceAxisWidth({
+        samplePrices: samples,
+        priceScale: priceScaleRef.current,
+        countdownText: useCd ? barCountdownTextRef.current : null,
+        fontSize: cfg.canvas.scaleFontSize,
+        measureTextPx: measureScaleTextPx,
+      });
+
+      if (lastAdaptiveAxisWidthRef.current === targetMasterW) return;
+      lastAdaptiveAxisWidthRef.current = targetMasterW;
+      applyAdaptivePriceAxisWidth(chart, targetMasterW);
+    },
+    [measureScaleTextPx]
+  );
+
+  const scheduleAdaptiveAxisWidthSync = useCallback(
+    (boundsOverride?: { top: number; bottom: number } | null) => {
+      if (adaptiveAxisRafRef.current !== null) return;
+      adaptiveAxisRafRef.current = requestAnimationFrame(() => {
+        adaptiveAxisRafRef.current = null;
+        syncAdaptivePriceAxisWidth(boundsOverride ?? lastYBoundsRef.current);
+      });
+    },
+    [syncAdaptivePriceAxisWidth]
+  );
+
   // Synchronous overlay painter invoked inside Vela's 'sentinel.overlay' renderer layer
   // User drawings are rendered natively by @luxalgo/vela's L1.5 layer; Sentinel renders SMC 3.1, Volume Profile, Heatmap, Sessions & Mobile Crosshair.
   const renderOverlayFrame = useCallback(
@@ -1228,7 +1301,7 @@ export function TradingChartPane({
 
     const h = vp.height;
     const curPriceScale = priceScaleRef.current;
-    const tagWidth = `${Math.max(58, Math.floor(vp.rightScaleWidth))}px`;
+    const tagWidth = `${Math.max(38, Math.floor(vp.rightScaleWidth))}px`;
     const priceToY = (price: number): number | null => {
       const py = vp.coords.priceToY(price, vp.scale, vp.bounds) - vp.bounds.top;
       return Number.isFinite(py) ? py : null;
@@ -1332,7 +1405,7 @@ export function TradingChartPane({
 
       const panelEl = priceScalePanelRef.current;
       if (panelEl) {
-        panelEl.style.width = `${Math.max(58, Math.floor(rightScaleWidth))}px`;
+        panelEl.style.width = `${Math.max(38, Math.floor(rightScaleWidth))}px`;
         if (priceScaleScrollOffsetRef.current !== 0) {
           priceScaleScrollOffsetRef.current = 0;
           panelEl.style.transform = 'translate3d(0, 0px, 0)';
@@ -1355,10 +1428,13 @@ export function TradingChartPane({
           Math.abs(prevY.bottom - yBottomPrice) > 1e-9
         ) {
           lastYBoundsRef.current = { top: yTopPrice, bottom: yBottomPrice };
+          scheduleAdaptiveAxisWidthSync(lastYBoundsRef.current);
           if (activeTradePreviewRef.current || symbolPriceAlertsRef.current.length > 0) {
             scheduleViewportTickRef.current();
           }
         }
+      } else if (lastAdaptiveAxisWidthRef.current === null) {
+        scheduleAdaptiveAxisWidthSync(null);
       }
 
       // Update unified 2-row Price + Countdown badge directly on DOM (matches active candle bull/bear color!)
@@ -1382,7 +1458,7 @@ export function TradingChartPane({
             badgeEl.style.display = 'flex';
             badgeEl.style.top = '0px';
             badgeEl.style.transform = `translate3d(0, ${Math.round(y - 14)}px, 0)`;
-            badgeEl.style.width = `${Math.max(58, Math.floor(rightScaleWidth))}px`;
+            badgeEl.style.width = `${Math.max(38, Math.floor(rightScaleWidth))}px`;
           } else {
             badgeEl.style.display = 'none';
           }
@@ -1395,7 +1471,7 @@ export function TradingChartPane({
       syncSelectedPositionAxisTags(vp);
       syncDrawingHandleReadout(vp);
     },
-    [syncSelectedPositionAxisTags, syncDrawingHandleReadout]
+    [syncSelectedPositionAxisTags, syncDrawingHandleReadout, scheduleAdaptiveAxisWidthSync]
   );
 
   // Sync Dual RSI pane top offset + integer-only RSI1/RSI2 right-axis tags directly via DOM refs (no decimals, no "rsi1 14"/"rsi2 88", no 60/40 labels)
@@ -1436,7 +1512,7 @@ export function TradingChartPane({
       ) {
         r1El.style.display = 'flex';
         r1El.style.top = `${Math.round(y1 - 8)}px`;
-        r1El.style.width = `${Math.max(54, Math.floor(state.rightScaleWidth))}px`;
+        r1El.style.width = `${Math.max(38, Math.floor(state.rightScaleWidth))}px`;
         r1El.style.backgroundColor = rsiCfgRef.current.rsi1Color;
         r1El.textContent = String(Math.round(state.rsi1Val));
       } else {
@@ -1455,7 +1531,7 @@ export function TradingChartPane({
       ) {
         r2El.style.display = 'flex';
         r2El.style.top = `${Math.round(y2 - 8)}px`;
-        r2El.style.width = `${Math.max(54, Math.floor(state.rightScaleWidth))}px`;
+        r2El.style.width = `${Math.max(38, Math.floor(state.rightScaleWidth))}px`;
         r2El.style.backgroundColor = state.rsi2Color;
         r2El.textContent = String(Math.round(state.rsi2Val));
       } else {
@@ -1742,6 +1818,9 @@ export function TradingChartPane({
       countdown: false,
       attribution: false,
     });
+
+    lastAdaptiveAxisWidthRef.current = null;
+    syncAdaptivePriceAxisWidth(null);
 
     // Install TradingView-style Long/Short (`position`) pill painter (units, %, ticks, balance, R:R)
     // and hook Vela's drawing render pass so right price-axis TP/Entry/SL tags track at 60fps on click/drag
@@ -2167,7 +2246,7 @@ export function TradingChartPane({
 
       const panelEl = priceScalePanelRef.current;
       if (panelEl) {
-        panelEl.style.width = `${Math.max(58, Math.floor(vp.rightScaleWidth))}px`;
+        panelEl.style.width = `${Math.max(38, Math.floor(vp.rightScaleWidth))}px`;
         panelEl.style.transform = `translate3d(0, ${Math.round(priceScaleScrollOffsetRef.current)}px, 0)`;
       }
 
@@ -2499,6 +2578,11 @@ export function TradingChartPane({
         cancelAnimationFrame(pointerScrollRafRef.current);
         pointerScrollRafRef.current = null;
       }
+      if (adaptiveAxisRafRef.current !== null) {
+        cancelAnimationFrame(adaptiveAxisRafRef.current);
+        adaptiveAxisRafRef.current = null;
+      }
+      lastAdaptiveAxisWidthRef.current = null;
       if (longPressTimerRef.current) {
         clearTimeout(longPressTimerRef.current);
         longPressTimerRef.current = null;
@@ -2548,6 +2632,8 @@ export function TradingChartPane({
     syncDrawingHandleReadout,
     emitDrawingUiState,
     applyAutoLockState,
+    syncAdaptivePriceAxisWidth,
+    scheduleAdaptiveAxisWidthSync,
   ]);
 
   // Show Vela's docked left drawing toolbar ONLY on the active, non-fullscreen pane
@@ -2671,8 +2757,17 @@ export function TradingChartPane({
     });
 
     chart.renderer.set('priceStyle', velaPriceStyle);
+    scheduleAdaptiveAxisWidthSync();
     scheduleOverlayDraw();
-  }, [chartSettings, chartType, candleStyle.upColor, candleStyle.downColor, replayActive, scheduleOverlayDraw]);
+  }, [
+    chartSettings,
+    chartType,
+    candleStyle.upColor,
+    candleStyle.downColor,
+    replayActive,
+    scheduleOverlayDraw,
+    scheduleAdaptiveAxisWidthSync,
+  ]);
 
   // 1C. Handle Go to Specific Date / Custom Range navigation (auto-fetches Bybit historical klines if needed)
   useEffect(() => {
@@ -3351,6 +3446,7 @@ export function TradingChartPane({
       }
 
       feed.setSnapshot(displayedKlines, tickSize, symbol);
+      syncAdaptivePriceAxisWidth(null);
       void chart
         .setMarket({
           symbol,
@@ -4527,6 +4623,7 @@ export function TradingChartPane({
   const barCountdownText = !replayActive
     ? formatBarCountdown(latestCandle?.time, interval, nowMs)
     : null;
+  barCountdownTextRef.current = barCountdownText;
 
   // Magic button handler: cleanly hides/restores ALL indicators + ALL Vela drawings on this chart
   const handleToggleMagicHide = useCallback(() => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BellPlus, Eraser, GripVertical, Lock, Ruler, Unlock } from 'lucide-react';
+import { BellPlus, Eraser, GripVertical, Lock, Ruler, Undo2, Unlock } from 'lucide-react';
 import type { DrawingTypeKey } from '@luxalgo/vela';
 import {
   getVelaToolIcon,
@@ -14,10 +14,12 @@ interface FloatingFavoritesBarProps {
   activeMode: VelaToolbarMode;
   priceAlertActive?: boolean;
   autoLock?: boolean;
+  canUndo?: boolean;
   onSelectTool: (tool: DrawingTypeKey | null) => void;
   onSelectMode?: (mode: VelaToolbarMode) => void;
   onTogglePriceAlert?: () => void;
   onToggleAutoLock?: () => void;
+  onUndo?: () => void;
 }
 
 const POSITION_STORAGE_KEY = 'sentinel_floating_favs_pos_v2';
@@ -28,10 +30,12 @@ export function FloatingFavoritesBar({
   activeMode,
   priceAlertActive = false,
   autoLock = false,
+  canUndo = false,
   onSelectTool,
   onSelectMode,
   onTogglePriceAlert,
   onToggleAutoLock,
+  onUndo,
 }: FloatingFavoritesBarProps) {
   const barRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{
@@ -265,6 +269,20 @@ export function FloatingFavoritesBar({
           ) : (
             <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
           )}
+        </button>
+      )}
+
+      {onUndo && (
+        <button
+          type="button"
+          data-testid="floating-fav-undo-btn"
+          disabled={!canUndo}
+          aria-label="Undo last drawing"
+          title="Undo Drawing (Ctrl+Z)"
+          onClick={onUndo}
+          className="shrink-0 w-7 h-7 rounded-md flex items-center justify-center text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/70 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+        >
+          <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
       )}
 

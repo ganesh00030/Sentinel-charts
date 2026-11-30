@@ -2762,12 +2762,14 @@ export default function App() {
                 activeMode={velaDrawingUi.activeMode}
                 priceAlertActive={priceAlertToolActive}
                 autoLock={velaDrawingUi.autoLock}
+                canUndo={velaDrawingUi.canUndo}
                 onSelectTool={handleSelectVelaTool}
                 onSelectMode={handleSelectVelaMode}
                 onTogglePriceAlert={handleTogglePriceAlertTool}
                 onToggleAutoLock={() =>
                   drawingControllerRef.current?.setAutoLock(!velaDrawingUi.autoLock)
                 }
+                onUndo={() => drawingControllerRef.current?.undo()}
               />
             )}
           </div>
@@ -2838,7 +2840,7 @@ export default function App() {
 
         {/* Mobile Full-Height Dedicated Views (Watchlist, Trade, Positions, Alerts, Notes) */}
         {mobileTab === 'markets' && (
-          <div className="flex-1 flex flex-col min-h-0 lg:hidden bg-[#04060d]">
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
             <WatchlistPanel
               watchlists={watchlists}
               activeWatchlistId={activeWatchlistId}
@@ -2861,7 +2863,7 @@ export default function App() {
         )}
 
         {mobileTab === 'trade' && (
-          <div className="flex-1 flex flex-col min-h-0 lg:hidden bg-[#04060d]">
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
             <TradePanel
               symbol={activeSymbol}
               currentPrice={tickers[activeSymbol]?.lastPrice}
@@ -2879,7 +2881,7 @@ export default function App() {
         )}
 
         {mobileTab === 'positions' && (
-          <div className="flex-1 flex flex-col min-h-0 lg:hidden bg-[#04060d]">
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
             <MobilePositionsPanel
               paperAccount={paperAccount}
               currentPricesBySymbol={currentPricesBySymbol}
@@ -2901,7 +2903,7 @@ export default function App() {
         )}
 
         {mobileTab === 'alerts' && (
-          <div className="flex-1 flex flex-col min-h-0 lg:hidden bg-[#04060d]">
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
             <SmcAlertsPanel
               symbol={activeSymbol}
               interval={activePane.interval}
@@ -2936,7 +2938,7 @@ export default function App() {
         )}
 
         {mobileTab === 'notes' && (
-          <div className="flex-1 flex flex-col min-h-0 lg:hidden bg-[#04060d]">
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
             <AnalysisNotesPanel
               symbol={activeSymbol}
               interval={activePane.interval}
@@ -3220,6 +3222,8 @@ export default function App() {
           }
           priceAlertToolActive={priceAlertToolActive}
           snapMode={velaDrawingUi.snapMode}
+          canUndo={velaDrawingUi.canUndo}
+          onUndo={() => drawingControllerRef.current?.undo()}
           onSelectSnapMode={handleSelectVelaSnapMode}
           onSelectSymbol={handleSelectSymbol}
           onSelectInterval={handleChangeInterval}

@@ -12,6 +12,7 @@ import {
   MoreHorizontal,
   PenTool,
   Search,
+  Undo2,
 } from 'lucide-react';
 import type { SnapMode } from '@luxalgo/vela';
 import { BYBIT_INTERVALS, type BybitInterval } from '../../shared/types';
@@ -29,6 +30,8 @@ interface MobileRollerBarProps {
   hasActiveDrawingTool: boolean;
   priceAlertToolActive: boolean;
   snapMode: SnapMode;
+  canUndo?: boolean;
+  onUndo?: () => void;
   onSelectSnapMode: (mode: SnapMode) => void;
   onSelectSymbol: (symbol: string) => void;
   onSelectInterval: (interval: BybitInterval) => void;
@@ -70,6 +73,8 @@ export function MobileRollerBar({
   hasActiveDrawingTool,
   priceAlertToolActive,
   snapMode,
+  canUndo = false,
+  onUndo,
   onSelectSnapMode,
   onSelectSymbol,
   onSelectInterval,
@@ -284,6 +289,23 @@ export function MobileRollerBar({
           >
             <PenTool className="w-[16px] h-[16px]" aria-hidden="true" />
           </button>
+
+          {onUndo && (
+            <button
+              type="button"
+              data-testid="mobile-roller-undo-btn"
+              disabled={!canUndo}
+              onClick={() => {
+                void triggerHaptic('light');
+                onUndo();
+              }}
+              aria-label="Undo last drawing"
+              title="Undo Drawing"
+              className="w-8 h-8 rounded-md shrink-0 flex items-center justify-center text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/60 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+            >
+              <Undo2 className="w-[16px] h-[16px]" aria-hidden="true" />
+            </button>
+          )}
 
           <button
             type="button"
