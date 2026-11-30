@@ -194,6 +194,7 @@ export function parseDirectBybitWsFrame(rawText: string, nowMs = Date.now()): Se
         continue;
       }
       const kline: BybitKline = {
+        startTimeMs: startMs,
         time: Math.floor(startMs / 1000),
         open,
         high,

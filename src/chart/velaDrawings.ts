@@ -1384,14 +1384,14 @@ export function installVelaTemplateMenuSupport(
     }
     const inst = (ud.drawings ?? []).find((d) => d.id === id);
     if (inst) {
-      if (typeof inst.toJSON === 'function') {
+      if (typeof (inst as { toJSON?: () => SerializedDrawing }).toJSON === 'function') {
         try {
-          return inst.toJSON();
+          return (inst as { toJSON: () => SerializedDrawing }).toJSON();
         } catch {
           // Fallback
         }
       }
-      return inst;
+      return inst as unknown as SerializedDrawing;
     }
     return fallback;
   };

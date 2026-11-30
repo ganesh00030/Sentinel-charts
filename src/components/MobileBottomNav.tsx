@@ -55,16 +55,16 @@ export function MobileBottomNav({
       badge: positionCount > 0 ? positionCount : undefined,
     },
     {
-      id: 'presets',
-      label: 'Presets',
-      icon: Bookmark,
-      badge: presetCount > 0 ? presetCount : undefined,
-    },
-    {
       id: 'alerts',
       label: 'Alerts',
       icon: SmcAlertsIcon,
       badge: alertCount > 0 ? alertCount : undefined,
+    },
+    {
+      id: 'presets',
+      label: 'Presets',
+      icon: Bookmark,
+      badge: presetCount > 0 ? presetCount : undefined,
     },
     {
       id: 'notes',
