@@ -8,6 +8,7 @@ import {
   CandlestickChart,
   ChevronDown,
   Columns2,
+  Crosshair,
   Grid2x2,
   LogOut,
   Maximize2,
@@ -445,9 +446,10 @@ export function WorkstationTopToolbar({
         </button>
 
         {/* Multi-Chart Layout Switcher (auto-closes on outside click) */}
-        <div ref={layoutMenuRef} className="relative hidden lg:block shrink-0">
+        <div ref={layoutMenuRef} className="relative hidden lg:flex items-center gap-0.5 shrink-0">
           <button
             type="button"
+            data-testid="multi-chart-layout-trigger"
             onClick={() => {
               setLayoutMenuOpen((v) => !v);
               setChartTypeMenuOpen(false);
@@ -466,11 +468,37 @@ export function WorkstationTopToolbar({
             <ChevronDown className="w-3 h-3 text-[#8b96a8]" aria-hidden="true" />
           </button>
 
+          {/* Direct Multi-Pane Crosshair Synchronization Toggle */}
+          <button
+            type="button"
+            data-testid="crosshair-sync-toggle"
+            onClick={() => onToggleSync('crosshair')}
+            aria-pressed={syncConfig.crosshair}
+            aria-label={
+              syncConfig.crosshair
+                ? 'Disable crosshair synchronization across all open charts'
+                : 'Enable crosshair synchronization across all open charts'
+            }
+            title={
+              syncConfig.crosshair
+                ? 'Crosshair Sync ON — Replicating crosshair movement across all open charts (Click to disable)'
+                : 'Crosshair Sync OFF — Click to synchronize crosshair movement across all open charts'
+            }
+            className={`inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer h-8 ${
+              syncConfig.crosshair
+                ? 'bg-[#10b981]/15 border-[#10b981]/45 text-[#10b981] hover:bg-[#10b981]/25'
+                : 'border-transparent text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#141c2b]'
+            }`}
+          >
+            <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden xl:inline text-[11px]">Sync</span>
+          </button>
+
           {layoutMenuOpen && (
             <div
               role="menu"
               data-testid="multi-chart-menu"
-              className="absolute left-0 top-full mt-1 w-56 bg-[#0d1118] border border-[#1e293b] rounded-md p-2.5 shadow-xl z-50 space-y-2.5"
+              className="absolute left-0 top-full mt-1 w-60 bg-[#0d1118] border border-[#1e293b] rounded-md p-2.5 shadow-xl z-50 space-y-2.5"
             >
               <div className="text-[11px] font-medium text-[#8b96a8]">Grid Layout</div>
               <div className="grid grid-cols-4 gap-1">
@@ -478,6 +506,7 @@ export function WorkstationTopToolbar({
                   <button
                     key={lt}
                     type="button"
+                    data-testid={`layout-option-${lt}`}
                     onClick={() => {
                       onChangeLayoutType(lt);
                       setLayoutMenuOpen(false);
@@ -501,20 +530,33 @@ export function WorkstationTopToolbar({
                     { key: 'symbol', label: 'Sync Symbol' },
                     { key: 'timeframe', label: 'Sync Timeframe' },
                   ] as const
-                ).map((item) => (
-                  <label
-                    key={item.key}
-                    className="flex items-center justify-between text-xs text-[#cbd5e1] cursor-pointer py-0.5"
-                  >
-                    <span>{item.label}</span>
-                    <input
-                      type="checkbox"
-                      checked={syncConfig[item.key]}
-                      onChange={() => onToggleSync(item.key)}
-                      className="accent-[#10b981] cursor-pointer"
-                    />
-                  </label>
-                ))}
+                ).map((item) => {
+                  const active = syncConfig[item.key];
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={active}
+                      data-testid={`multi-chart-sync-${item.key}`}
+                      onClick={() => onToggleSync(item.key)}
+                      className="w-full flex items-center justify-between text-xs text-[#cbd5e1] hover:text-[#f1f5f9] cursor-pointer py-1 px-1.5 rounded hover:bg-[#141c2b] transition-colors"
+                    >
+                      <span>{item.label}</span>
+                      <span
+                        className={`inline-flex items-center w-7 h-4 rounded-full p-0.5 transition-colors ${
+                          active ? 'bg-[#10b981]' : 'bg-[#1e293b]'
+                        }`}
+                      >
+                        <span
+                          className={`w-3 h-3 rounded-full bg-[#07090e] transition-transform ${
+                            active ? 'translate-x-3' : 'translate-x-0'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}

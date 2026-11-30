@@ -579,6 +579,17 @@ export default function App() {
   wsRef.current = wsClient;
   const [streamHealth, setStreamHealth] = useState<WsStreamHealth>(() => wsClient.getHealth());
   const snapshotCaptureRef = useRef<(() => string | null) | null>(null);
+  const lastLiveOrderbookWsAtRef = useRef<{ symbol: string; atMs: number } | null>(null);
+
+  const handleToggleSync = useCallback((key: keyof LayoutSyncConfig) => {
+    setSyncConfig((prev) => {
+      const nextVal = !prev[key];
+      if (key === 'crosshair' && !nextVal) {
+        setSyncedCrosshair(null);
+      }
+      return { ...prev, [key]: nextVal };
+    });
+  }, []);
 
   const activePane = useMemo(
     () => panes.find((p) => p.id === activePaneId) ?? panes[0],
@@ -912,21 +923,49 @@ export default function App() {
     };
   }, [monitoredSymbols]);
 
-  // 3. Hydrate initial Orderbook snapshot when active symbol changes
+  // 3. Hydrate Orderbook snapshot when active symbol changes + 1-second live DOM sync matching candle speed
   useEffect(() => {
     let cancelled = false;
+    let orderbookInFlight = false;
     setBids([]);
     setAsks([]);
     setLiquidations([]);
-    fetchOrderbook(activeSymbol, 50)
-      .then((snap) => {
-        if (cancelled) return;
-        setBids(snap.bids);
-        setAsks(snap.asks);
-      })
-      .catch(() => {});
+    lastLiveOrderbookWsAtRef.current = null;
+
+    const syncOrderbookSnapshot = () => {
+      if (cancelled || orderbookInFlight) return;
+      orderbookInFlight = true;
+      fetchOrderbook(activeSymbol, 50)
+        .then((snap) => {
+          if (cancelled || activeSymbolRef.current !== activeSymbol) return;
+          setBids(snap.bids);
+          setAsks(snap.asks);
+        })
+        .catch(() => {})
+        .finally(() => {
+          orderbookInFlight = false;
+        });
+    };
+
+    syncOrderbookSnapshot();
+
+    // 1-second live DOM sync loop (identical cadence to 1-second live candle sync)
+    const domSyncTimer = setInterval(() => {
+      if (cancelled || orderbookInFlight) return;
+      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const lastWs = lastLiveOrderbookWsAtRef.current;
+      const elapsedSinceWs =
+        lastWs && lastWs.symbol === activeSymbol
+          ? nowPerf - lastWs.atMs
+          : Number.POSITIVE_INFINITY;
+      if (elapsedSinceWs > 1_000) {
+        syncOrderbookSnapshot();
+      }
+    }, 1_000);
+
     return () => {
       cancelled = true;
+      clearInterval(domSyncTimer);
     };
   }, [activeSymbol]);
 
@@ -990,6 +1029,10 @@ export default function App() {
 
       if (msg.type === 'orderbook') {
         if (msg.symbol !== activeSymbolRef.current) return;
+        lastLiveOrderbookWsAtRef.current = {
+          symbol: msg.symbol,
+          atMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+        };
         if (msg.mode === 'snapshot') {
           setBids(msg.bids.sort((a, b) => b.price - a.price).slice(0, 50));
           setAsks(msg.asks.sort((a, b) => a.price - b.price).slice(0, 50));
@@ -1021,7 +1064,7 @@ export default function App() {
     };
   }, [wsClient]);
 
-  // Backfill REST tickers whenever stream recovers, detects a stall, or no WS ticker arrived in >1.5s
+  // Backfill REST tickers every 1s whenever stream recovers, detects a stall, or WS frames are quiet
   useEffect(() => {
     let cancelled = false;
     let inFlight = false;
@@ -1066,7 +1109,7 @@ export default function App() {
 
     const pollTimer = setInterval(() => {
       refreshTickers();
-    }, 1_800);
+    }, 1_000);
 
     return () => {
       cancelled = true;
@@ -2736,7 +2779,7 @@ export default function App() {
               setActivePaneId('pane-1');
             }
           }}
-          onToggleSync={(key) => setSyncConfig((prev) => ({ ...prev, [key]: !prev[key] }))}
+          onToggleSync={handleToggleSync}
           onToggleReplay={toggleReplayMode}
           onOpenAlerts={() => {
             if (isDesktopViewport) {
@@ -2835,6 +2878,7 @@ export default function App() {
                   }
                   syncedCrosshair={syncedCrosshair}
                   syncCrosshairEnabled={syncConfig.crosshair}
+                  onToggleCrosshairSync={() => handleToggleSync('crosshair')}
                   replayActive={replayActive && pane.id === activePaneId}
                   replayVisibleCount={replayVisibleCount}
                   replayPositions={replayPositions}

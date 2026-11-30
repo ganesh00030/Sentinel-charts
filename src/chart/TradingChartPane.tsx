@@ -92,6 +92,7 @@ import {
   ChevronsRight,
   Clock,
   Copy,
+  Crosshair,
   EyeOff,
   GripVertical,
   Lock,
@@ -176,16 +177,16 @@ import {
   formatLiveClockInTimezone,
 } from '../lib/timezones';
 import { intervalToSeconds, projectFutureCrosshairTime } from '../lib/intervalParser';
+import {
+  resolveSyncedCrosshairTarget,
+  type CrosshairSyncEvent,
+} from '../lib/crosshairSync';
 import { FuturisticSettingsIcon } from '../components/SentinelLogoIcon';
+
+export type { CrosshairSyncEvent };
 
 registerSentinelVelaPlugins();
 registerSentinelDrawingIcons();
-
-export interface CrosshairSyncEvent {
-  sourcePaneId: string;
-  time: number | null;
-  price: number | null;
-}
 
 interface VelaIndicatorHandles {
   overlay?: IndicatorHandle;
@@ -221,6 +222,7 @@ interface TradingChartPaneProps {
   onDrawingUiStateChange?: (state: VelaDrawingUiState) => void;
   syncedCrosshair: CrosshairSyncEvent | null;
   syncCrosshairEnabled: boolean;
+  onToggleCrosshairSync?: () => void;
   replayActive?: boolean;
   replayVisibleCount?: number;
   replayPositions?: ReplayPosition[];
@@ -296,6 +298,7 @@ export function TradingChartPane({
   onDrawingUiStateChange,
   syncedCrosshair,
   syncCrosshairEnabled,
+  onToggleCrosshairSync,
   replayActive = false,
   replayVisibleCount,
   replayPositions = [],
@@ -2517,7 +2520,13 @@ export function TradingChartPane({
           const prevB = lastBroadcastCrosshairRef.current;
           if (!prevB || prevB.time !== null || prevB.price !== null) {
             lastBroadcastCrosshairRef.current = { time: null, price: null };
-            onCrosshairBroadcastRef.current({ sourcePaneId: paneId, time: null, price: null });
+            onCrosshairBroadcastRef.current({
+              sourcePaneId: paneId,
+              sourceSymbol: symbolRef.current,
+              sourceInterval: intervalRef.current,
+              time: null,
+              price: null,
+            });
           }
         }
         return;
@@ -2558,6 +2567,8 @@ export function TradingChartPane({
           lastBroadcastCrosshairRef.current = { time: nextTime, price: nextPrice };
           onCrosshairBroadcastRef.current({
             sourcePaneId: paneId,
+            sourceSymbol: symbolRef.current,
+            sourceInterval: intervalRef.current,
             time: nextTime,
             price: nextPrice,
           });
@@ -2853,27 +2864,41 @@ export function TradingChartPane({
   // Apply synced crosshair from sibling panes in multi-chart mode
   useEffect(() => {
     const chart = chartRef.current;
-    if (!chart || !syncCrosshairEnabled || !syncedCrosshair) return;
-    if (syncedCrosshair.sourcePaneId === paneId) return;
+    if (!chart) return;
+
+    const resolved = resolveSyncedCrosshairTarget({
+      event: syncedCrosshair,
+      targetPaneId: paneId,
+      targetSymbol: symbol,
+      targetInterval: interval,
+      targetKlines: klinesRef.current,
+      syncEnabled: syncCrosshairEnabled,
+    });
+
+    if (resolved.isSelf) return;
 
     isExternalCrosshairRef.current = true;
     try {
-      if (syncedCrosshair.time === null) {
+      if (resolved.shouldClear || resolved.timeMs === null) {
         chart.renderer.setExternalCrosshair(null, null);
+        setHoverInfo((prev) => (prev === null ? prev : null));
       } else {
-        const candle = klinesRef.current.find((c) => c.time === syncedCrosshair.time);
-        const price = candle ? candle.close : syncedCrosshair.price;
-        chart.renderer.setExternalCrosshair(
-          syncedCrosshair.time * 1000,
-          price !== null && Number.isFinite(price) ? price : null
-        );
+        chart.renderer.setExternalCrosshair(resolved.timeMs, resolved.price);
+        if (resolved.matchedCandle) {
+          const matched = resolved.matchedCandle;
+          setHoverInfo((prev) =>
+            prev && prev.candle.time === matched.time && prev.candle.close === matched.close
+              ? prev
+              : { candle: matched, x: 0, y: 0 }
+          );
+        }
       }
     } catch {
       // Safe guard if timestamp not in this pane's range
     } finally {
       isExternalCrosshairRef.current = false;
     }
-  }, [syncedCrosshair, syncCrosshairEnabled, paneId]);
+  }, [syncedCrosshair, syncCrosshairEnabled, paneId, symbol, interval]);
 
   // 2. Fetch initial Bybit V5 historical klines when symbol or timeframe changes (with instant offline cache hydration)
   useEffect(() => {
@@ -4980,6 +5005,36 @@ export function TradingChartPane({
         >
           <WandSparkles className="w-3 h-3" aria-hidden="true" />
         </button>
+        {/* Multi-Pane Crosshair Synchronization Toggle directly in each pane's HUD */}
+        {isMultiPane && onToggleCrosshairSync && (
+          <button
+            type="button"
+            data-testid={`pane-crosshair-sync-toggle-${paneId}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCrosshairSync();
+            }}
+            aria-pressed={syncCrosshairEnabled}
+            aria-label={
+              syncCrosshairEnabled
+                ? 'Disable crosshair synchronization across all open charts'
+                : 'Enable crosshair synchronization across all open charts'
+            }
+            title={
+              syncCrosshairEnabled
+                ? 'Crosshair Sync ON — Replicating crosshair across all charts (Click to disable)'
+                : 'Crosshair Sync OFF — Click to synchronize crosshair across all charts'
+            }
+            className={`pointer-events-auto h-5 px-1.5 rounded inline-flex items-center gap-1 text-[10px] font-medium transition-colors cursor-pointer shrink-0 ${
+              syncCrosshairEnabled
+                ? 'bg-[#10b981]/20 text-[#10b981] ring-1 ring-[#10b981]/60'
+                : 'bg-[#07090e]/85 text-[#93a7c8] hover:text-[#f1f5f9] hover:bg-[#162442]/80 border border-[#1e293b]/80'
+            }`}
+          >
+            <Crosshair className="w-3 h-3" aria-hidden="true" />
+            <span className="hidden sm:inline">Sync</span>
+          </button>
+        )}
         {displayedCandle && chartSettings.statusLine.showOhlc && (
           <span
             style={{

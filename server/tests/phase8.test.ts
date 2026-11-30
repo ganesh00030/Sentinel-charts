@@ -136,3 +136,107 @@ test('Sentinel Paper Trading triggers Stop Loss on Sell positions and cancels pe
   assert.ok(Math.abs(stopHit.next.balanceUsd - 4_900) < 1e-6);
   assert.equal(stopHit.next.history[0]?.reason, 'stop_loss');
 });
+
+test('resolveSyncedCrosshairTarget replicates crosshair movement across same/mixed symbols & timeframes and clears when disabled', async () => {
+  const { resolveSyncedCrosshairTarget } = await import('../../src/lib/crosshairSync');
+  const klines60m = [
+    {
+      startTimeMs: 1_700_002_800_000,
+      time: 1_700_002_800,
+      open: 140,
+      high: 145,
+      low: 138,
+      close: 142.5,
+      volume: 1000,
+      turnover: 142500,
+      confirm: true,
+    },
+    {
+      startTimeMs: 1_700_006_400_000,
+      time: 1_700_006_400,
+      open: 142.5,
+      high: 150,
+      low: 141,
+      close: 148.75,
+      volume: 1200,
+      turnover: 178500,
+      confirm: false,
+    },
+  ];
+
+  // 1. Source pane ignores its own broadcast
+  const selfRes = resolveSyncedCrosshairTarget({
+    event: {
+      sourcePaneId: 'pane-1',
+      sourceSymbol: 'BTCUSDT',
+      sourceInterval: '15',
+      time: 1_700_007_300,
+      price: 64200,
+    },
+    targetPaneId: 'pane-1',
+    targetSymbol: 'BTCUSDT',
+    targetInterval: '15',
+    targetKlines: klines60m,
+    syncEnabled: true,
+  });
+  assert.equal(selfRes.isSelf, true);
+  assert.equal(selfRes.shouldClear, false);
+
+  // 2. Sibling pane with different symbol & 60m timeframe snaps 15m timestamp (1_700_007_300) to 60m bucket (1_700_006_400) and target candle close
+  const crossSymbolRes = resolveSyncedCrosshairTarget({
+    event: {
+      sourcePaneId: 'pane-1',
+      sourceSymbol: 'BTCUSDT',
+      sourceInterval: '15',
+      time: 1_700_007_300,
+      price: 64200,
+    },
+    targetPaneId: 'pane-3',
+    targetSymbol: 'SOLUSDT',
+    targetInterval: '60',
+    targetKlines: klines60m,
+    syncEnabled: true,
+  });
+  assert.equal(crossSymbolRes.isSelf, false);
+  assert.equal(crossSymbolRes.shouldClear, false);
+  assert.equal(crossSymbolRes.timeMs, 1_700_006_400_000);
+  assert.equal(crossSymbolRes.price, 148.75);
+  assert.equal(crossSymbolRes.matchedCandle?.close, 148.75);
+
+  // 3. Sibling pane with same symbol replicates exact cursor price
+  const sameSymbolRes = resolveSyncedCrosshairTarget({
+    event: {
+      sourcePaneId: 'pane-1',
+      sourceSymbol: 'SOLUSDT',
+      sourceInterval: '15',
+      time: 1_700_007_300,
+      price: 149.2,
+    },
+    targetPaneId: 'pane-2',
+    targetSymbol: 'SOLUSDT',
+    targetInterval: '60',
+    targetKlines: klines60m,
+    syncEnabled: true,
+  });
+  assert.equal(sameSymbolRes.timeMs, 1_700_006_400_000);
+  assert.equal(sameSymbolRes.price, 149.2);
+
+  // 4. Disabling syncCrosshair immediately signals target pane to clear external crosshair
+  const disabledRes = resolveSyncedCrosshairTarget({
+    event: {
+      sourcePaneId: 'pane-1',
+      sourceSymbol: 'BTCUSDT',
+      sourceInterval: '15',
+      time: 1_700_007_300,
+      price: 64200,
+    },
+    targetPaneId: 'pane-3',
+    targetSymbol: 'SOLUSDT',
+    targetInterval: '60',
+    targetKlines: klines60m,
+    syncEnabled: false,
+  });
+  assert.equal(disabledRes.shouldClear, true);
+  assert.equal(disabledRes.timeMs, null);
+});
+
