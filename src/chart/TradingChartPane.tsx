@@ -1786,6 +1786,15 @@ export function TradingChartPane({
         },
         currentPriceLine: initCfg.scales.showSymbolLastLine,
         logScale: false,
+        hourCycle: initCfg.scales.timeHoursFormat === '12h' ? 'h12' : 'h23',
+        formatters: {
+          timeStamp: (ms, ctx) =>
+            formatChartTimestampInTimezone(Math.round(ms / 1000), ctx.timeZone || initCfg.symbol.timezone || 'UTC', {
+              timeHoursFormat: chartSettingsRef.current.scales.timeHoursFormat,
+              dayOfWeek: true,
+              includeTime: ctx.withTime,
+            }),
+        },
         priceAxis: { ticks: priceAxisTicks },
         theme: {
           // Always pass an opaque dark hex color to Vela so Vela's UI chrome (drawing settings
@@ -2775,6 +2784,21 @@ export function TradingChartPane({
     });
 
     chart.renderer.set('priceStyle', velaPriceStyle);
+    try {
+      chart.setLocale({
+        hourCycle: scales.timeHoursFormat === '12h' ? 'h12' : 'h23',
+        formatters: {
+          timeStamp: (ms, ctx) =>
+            formatChartTimestampInTimezone(Math.round(ms / 1000), ctx.timeZone || symOpt.timezone || 'UTC', {
+              timeHoursFormat: scales.timeHoursFormat,
+              dayOfWeek: true,
+              includeTime: ctx.withTime,
+            }),
+        },
+      });
+    } catch {
+      // Safe guard
+    }
     scheduleAdaptiveAxisWidthSync();
     scheduleOverlayDraw();
   }, [
