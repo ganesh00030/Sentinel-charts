@@ -353,7 +353,7 @@ export function IndicatorsModal({
               })}
             </div>
 
-            {/* Dual RSI Panel Editor (RSI 1 = 14 Cyan, RSI 2 = 88 Green/Red across 50, Dotted 60/40) */}
+            {/* Dual RSI Panel Editor (RSI 1 = 14 Cyan, RSI 2 = 88 Green/Red across 50, Solid 60/40) */}
             <div
               className={`rounded-md border p-3 space-y-2.5 ${
                 indicators.rsi
@@ -415,7 +415,7 @@ export function IndicatorsModal({
                 </label>
 
                 <label className="flex flex-col gap-1 text-[11px] text-[#10b981]">
-                  <span>Upper Dotted</span>
+                  <span>Upper Solid</span>
                   <input
                     type="number"
                     min={51}
@@ -432,7 +432,7 @@ export function IndicatorsModal({
                 </label>
 
                 <label className="flex flex-col gap-1 text-[11px] text-[#f43f5e]">
-                  <span>Lower Dotted</span>
+                  <span>Lower Solid</span>
                   <input
                     type="number"
                     min={1}

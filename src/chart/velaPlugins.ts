@@ -22,6 +22,9 @@ export type VelaCoords = RendererLayerArgs['coords'];
 export type VelaPriceScale = RendererLayerArgs['scale'];
 export type VelaPaneBounds = RendererLayerArgs['bounds'];
 
+/** Slim candle body width multiplier (0..1] applied via Vela BasePaintingModulation without altering bar pitch or zoom. */
+export const SENTINEL_CANDLE_BODY_SCALE = 0.56;
+
 export interface VelaViewportSnapshot {
   coords: VelaCoords;
   scale: VelaPriceScale;
@@ -484,6 +487,9 @@ function createOverlayLayerInstance(): RendererLayerInstance {
 
       bridge.onAfterOverlayRender(vp);
     },
+    modulateBase() {
+      return { candleBodyScale: SENTINEL_CANDLE_BODY_SCALE };
+    },
     destroy() {
       canvas = null;
     },
@@ -816,7 +822,7 @@ export function registerSentinelVelaPlugins(): void {
             paneId: '',
             price: rsi.cfg.upperLevel,
             color: '#10b981',
-            lineStyle: 'dotted',
+            lineStyle: 'solid',
             width: 1,
           },
           {
@@ -824,7 +830,7 @@ export function registerSentinelVelaPlugins(): void {
             paneId: '',
             price: rsi.cfg.lowerLevel,
             color: '#f43f5e',
-            lineStyle: 'dotted',
+            lineStyle: 'solid',
             width: 1,
           },
         ];

@@ -25,6 +25,10 @@ import {
   type VelaViewportSnapshot,
 } from './velaPlugins';
 import {
+  computeStudyPaneWeightUpdates,
+  isMobileViewportWidth,
+} from './paneWeights';
+import {
   VELA_LONG_POSITION_TYPE,
   VELA_SHORT_POSITION_TYPE,
   VELA_TOOL_SHORTCUTS,
@@ -508,6 +512,7 @@ export function TradingChartPane({
   });
   const viewportTickRafRef = useRef<number | null>(null);
   const scheduleViewportTickRef = useRef<() => void>(() => {});
+  const applyDefaultPaneWeightsRef = useRef<(forceAll?: boolean) => void>(() => {});
   const lastYBoundsRef = useRef<{ top: number; bottom: number } | null>(null);
   const countdownElRef = useRef<HTMLDivElement | null>(null);
   const countdownPriceTextRef = useRef<HTMLDivElement | null>(null);
@@ -1865,22 +1870,55 @@ export function TradingChartPane({
     // Guard against Vela's built-in double-tap pane-maximize flicker and touch synthetic dblclick double-fire
     const uninstallDoubleTapGuard = installVelaDoubleTapGuard(chart);
 
+    // Adaptive layout mode + default study pane sizing:
+    // Vela creates study panes (like Dual RSI) asynchronously on first bar emit and fires `pane:changed`,
+    // so we listen to `pane:changed` to apply mobile-only 50% RSI height reduction as soon as the pane mounts,
+    // without overwriting manual user pane-separator drags.
+    const sizedStudyPaneIds = new Set<string>();
+    let isApplyingPaneWeights = false;
+    const applyDefaultStudyPaneWeights = (forceAll = false) => {
+      if (isApplyingPaneWeights) return;
+      try {
+        const isMobile = isMobileViewportWidth(window.innerWidth);
+        const h = handlesRef.current;
+        const updates = computeStudyPaneWeightUpdates({
+          panes: chart.panes.list(),
+          isMobile,
+          sizedStudyPaneIds,
+          rsiHandleId: h.rsi?.id,
+          atrHandleId: h.atr?.id,
+          forceAll,
+        });
+        if (updates.length === 0) return;
+        isApplyingPaneWeights = true;
+        try {
+          for (const u of updates) {
+            chart.panes.setHeightWeight(u.paneId, u.weight);
+          }
+        } finally {
+          isApplyingPaneWeights = false;
+        }
+      } catch {
+        isApplyingPaneWeights = false;
+      }
+    };
+    applyDefaultPaneWeightsRef.current = applyDefaultStudyPaneWeights;
+    const unsubPaneChanged = chart.on('pane:changed', () => {
+      applyDefaultStudyPaneWeights(false);
+    });
+
     // Adaptive layout mode: desktop shows Vela's docked left toolbar; mobile uses fullscreen dialogs + MobileDrawingsSheet
     let lastLayoutIsMobile: boolean | null = null;
     const syncLayoutMode = () => {
-      const isMobile = window.innerWidth < 1024;
+      const isMobile = isMobileViewportWidth(window.innerWidth);
       const mode = isMobile ? 'mobile' : 'desktop';
       if (!isMobile) setPositionLongPressMenu(null);
       try {
         chart.renderer.setLayoutMode(mode);
         if (lastLayoutIsMobile !== isMobile) {
+          const crossedBreakpoint = lastLayoutIsMobile !== null;
           lastLayoutIsMobile = isMobile;
-          const h = handlesRef.current;
-          for (const p of chart.panes.list()) {
-            if (p.kind !== 'price' && p.indicators.some((ind) => ind.id === h.rsi?.id)) {
-              chart.panes.setHeightWeight(p.id, isMobile ? 0.44 : 1.0);
-            }
-          }
+          applyDefaultStudyPaneWeights(crossedBreakpoint);
         }
       } catch {
         // Safe guard
@@ -2580,6 +2618,8 @@ export function TradingChartPane({
       }
       smcPulseMapRef.current.clear();
       resizeObserver.disconnect();
+      applyDefaultPaneWeightsRef.current = () => {};
+      unsubPaneChanged();
       unsubViewport();
       unsubCrosshair();
       window.removeEventListener('sentinel:vela-templates-updated', onExternalTemplatesSync);
@@ -3555,23 +3595,8 @@ export function TradingChartPane({
       if (rsi2AxisTagRef.current) rsi2AxisTagRef.current.style.display = 'none';
     }
 
-    // Balance price vs study pane height weights cleanly (mobile RSI panel default height is 50% of desktop)
-    try {
-      const isMobile = typeof window !== 'undefined' && window.innerWidth < 1024;
-      const panes = chart.panes.list();
-      for (const p of panes) {
-        if (p.kind === 'price') {
-          chart.panes.setHeightWeight(p.id, 3.6);
-        } else {
-          const isRsi = p.indicators.some((ind) => ind.id === h.rsi?.id);
-          const isAtr = p.indicators.some((ind) => ind.id === h.atr?.id);
-          const weight = isRsi ? (isMobile ? 0.44 : 1.0) : isAtr ? 0.85 : 1.0;
-          chart.panes.setHeightWeight(p.id, weight);
-        }
-      }
-    } catch {
-      // Safe guard
-    }
+    // Balance price vs newly mounted study pane height weights cleanly (mobile RSI panel default height is 50% of desktop)
+    applyDefaultPaneWeightsRef.current(false);
 
     setSeriesVersion((v) => v + 1);
     scheduleOverlayDraw();
