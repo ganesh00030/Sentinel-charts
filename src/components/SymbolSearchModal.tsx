@@ -1,15 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, Trash2, X } from 'lucide-react';
 import type { BybitPerpInstrument } from '../../shared/types';
+import {
+  RedListContextMenu,
+  RedTagFlagIcon,
+  useLongPressRedListMenu,
+} from './RedTagFlagIcon';
 
 interface SymbolSearchModalProps {
   open: boolean;
   initialQuery?: string;
   instruments: BybitPerpInstrument[];
   watchlist: string[];
+  redFlagSymbols?: string[];
   onSelectSymbol: (symbol: string) => void;
   onAddToWatchlist: (symbol: string) => void;
   onRemoveFromWatchlist: (symbol: string) => void;
+  onToggleRedFlagSymbol?: (symbol: string) => void;
   onClose: () => void;
 }
 
@@ -18,14 +25,23 @@ export function SymbolSearchModal({
   initialQuery = '',
   instruments,
   watchlist,
+  redFlagSymbols = [],
   onSelectSymbol,
   onAddToWatchlist,
   onRemoveFromWatchlist,
+  onToggleRedFlagSymbol,
   onClose,
 }: SymbolSearchModalProps) {
   const [query, setQuery] = useState(initialQuery);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const watchlistSet = useMemo(() => new Set(watchlist), [watchlist]);
+  const redFlagSet = useMemo(() => new Set(redFlagSymbols), [redFlagSymbols]);
+  const {
+    menu: redListMenu,
+    closeMenu: closeRedListMenu,
+    shouldSuppressClick,
+    getRowPressProps,
+  } = useLongPressRedListMenu();
 
   useEffect(() => {
     if (open) {
@@ -37,8 +53,10 @@ export function SymbolSearchModal({
           el.setSelectionRange(el.value.length, el.value.length);
         }
       });
+    } else {
+      closeRedListMenu();
     }
-  }, [open, initialQuery]);
+  }, [open, initialQuery, closeRedListMenu]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toUpperCase();
@@ -113,21 +131,30 @@ export function SymbolSearchModal({
           ) : (
             filtered.map((inst) => {
               const inWatchlist = watchlistSet.has(inst.symbol);
+              const isRedFlagged = redFlagSet.has(inst.symbol);
               return (
                 <div
                   key={inst.symbol}
-                  className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-[#161e2e] transition-colors"
+                  data-testid={`symbol-search-row-${inst.symbol}`}
+                  {...(onToggleRedFlagSymbol ? getRowPressProps(inst.symbol) : {})}
+                  className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-[#161e2e] transition-colors select-none"
                 >
                   <button
                     type="button"
                     onClick={() => {
+                      if (shouldSuppressClick(inst.symbol)) return;
                       onSelectSymbol(inst.symbol);
                       onClose();
                     }}
                     className="flex-1 text-left min-w-0 cursor-pointer flex items-center justify-between gap-4"
                   >
                     <div>
-                      <div className="text-sm font-semibold text-[#e6edf3]">{inst.symbol}</div>
+                      <div className="flex items-center gap-1.5 text-sm font-semibold text-[#e6edf3]">
+                        {isRedFlagged && (
+                          <RedTagFlagIcon className="w-3 h-3 text-[#ff4d57] shrink-0" />
+                        )}
+                        <span>{inst.symbol}</span>
+                      </div>
                       <div className="text-[11px] text-[#8b96a8]">
                         Bybit Perpetual · {inst.baseCoin}
                       </div>
@@ -169,6 +196,14 @@ export function SymbolSearchModal({
           )}
         </div>
       </div>
+      {onToggleRedFlagSymbol && (
+        <RedListContextMenu
+          menu={redListMenu}
+          isRedFlagged={redListMenu ? redFlagSet.has(redListMenu.symbol) : false}
+          onToggleRedFlag={onToggleRedFlagSymbol}
+          onClose={closeRedListMenu}
+        />
+      )}
     </div>
   );
 }

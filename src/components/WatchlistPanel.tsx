@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  Bookmark,
   Check,
   ChevronDown,
   ChevronRight,
@@ -15,6 +14,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import {
+  RedListContextMenu,
+  RedTagFlagIcon,
+  useLongPressRedListMenu,
+} from './RedTagFlagIcon';
 import type {
   BybitPerpInstrument,
   BybitTicker,
@@ -115,6 +119,12 @@ export function WatchlistPanel({
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
   const sectionInputRef = useRef<HTMLInputElement | null>(null);
   const editSectionInputRef = useRef<HTMLInputElement | null>(null);
+  const {
+    menu: redListMenu,
+    closeMenu: closeRedListMenu,
+    shouldSuppressClick,
+    getRowPressProps,
+  } = useLongPressRedListMenu();
 
   useEffect(() => {
     try {
@@ -382,10 +392,7 @@ export function WatchlistPanel({
                         : 'text-[#f43f5e]/85 hover:bg-[#171d2a]'
                     }`}
                   >
-                    <Bookmark
-                      className="w-3.5 h-3.5 fill-current"
-                      aria-hidden="true"
-                    />
+                    <RedTagFlagIcon className="w-3.5 h-3.5" />
                   </button>
                 );
               }
@@ -469,7 +476,7 @@ export function WatchlistPanel({
                 >
                   {w.isRedFlag ? (
                     <span className="inline-flex items-center gap-1.5 text-[#f43f5e] font-medium">
-                      <Bookmark className="w-3 h-3 fill-current" aria-hidden="true" />
+                      <RedTagFlagIcon className="w-3 h-3" />
                       <span>Red Flagged ({w.symbols.length})</span>
                     </span>
                   ) : (
@@ -529,22 +536,31 @@ export function WatchlistPanel({
           ) : (
             searchResults.map((inst) => {
               const inList = watchlistSet.has(inst.symbol);
+              const isFlagged = redFlagSet.has(inst.symbol);
               return (
                 <div
                   key={inst.symbol}
-                  className="px-4 py-2.5 flex items-center justify-between gap-2 hover:bg-[#161d2a] transition-colors"
+                  data-testid={`watchlist-search-row-${inst.symbol}`}
+                  {...getRowPressProps(inst.symbol)}
+                  className="px-4 py-2.5 flex items-center justify-between gap-2 hover:bg-[#161d2a] transition-colors select-none"
                 >
                   <button
                     type="button"
                     onClick={() => {
+                      if (shouldSuppressClick(inst.symbol)) return;
                       onSelectSymbol(inst.symbol);
                       if (!inList) onAddSymbol(inst.symbol);
                       setSearchQuery('');
                     }}
                     className="text-left flex-1 min-w-0 cursor-pointer"
                   >
-                    <div className="text-xs font-semibold text-[#e6edf3] truncate">
-                      {inst.symbol}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {isFlagged && (
+                        <RedTagFlagIcon className="w-3 h-3 text-[#ff4d57] shrink-0" />
+                      )}
+                      <span className="text-xs font-semibold text-[#e6edf3] truncate">
+                        {inst.symbol}
+                      </span>
                     </div>
                     <div className="text-[11px] text-[#8b96a8]">
                       {inst.baseCoin}/{inst.quoteCoin} · Max {inst.maxLeverage}x
@@ -665,6 +681,7 @@ export function WatchlistPanel({
                     <div
                       data-testid={`watchlist-row-${symbol}`}
                       draggable={Boolean(hasSections && onMoveSymbolToSection)}
+                      {...getRowPressProps(symbol)}
                       onDragStart={(e) => {
                         setDraggedSymbol(symbol);
                         e.dataTransfer.effectAllowed = 'move';
@@ -678,7 +695,7 @@ export function WatchlistPanel({
                         setDraggedSymbol(null);
                         setDragOverTarget(null);
                       }}
-                      className={`group flex items-center gap-1 px-2.5 sm:px-3 py-2 transition-colors ${
+                      className={`group flex items-center gap-1 px-2.5 sm:px-3 py-2 transition-colors select-none ${
                         isSelected ? 'bg-[#172030]' : 'hover:bg-[#141a25]'
                       } ${draggedSymbol === symbol ? 'opacity-50' : ''}`}
                     >
@@ -694,19 +711,19 @@ export function WatchlistPanel({
                         title={isFlagged ? 'Remove from Red list' : 'Flag to Red list'}
                         className={`w-5 h-6 inline-flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 ${
                           isFlagged
-                            ? 'text-[#f43f5e]'
-                            : 'text-[#334155] opacity-60 group-hover:opacity-100 hover:text-[#f43f5e]'
+                            ? 'text-[#ff4d57]'
+                            : 'text-[#64748b] opacity-55 group-hover:opacity-100 hover:text-[#ff4d57]'
                         }`}
                       >
-                        <Bookmark
-                          className={`w-3 h-3 ${isFlagged ? 'fill-current' : ''}`}
-                          aria-hidden="true"
-                        />
+                        <RedTagFlagIcon className="w-3 h-3" />
                       </button>
 
                       <button
                         type="button"
-                        onClick={() => onSelectSymbol(symbol)}
+                        onClick={() => {
+                          if (shouldSuppressClick(symbol)) return;
+                          onSelectSymbol(symbol);
+                        }}
                         aria-current={isSelected ? 'true' : undefined}
                         className="flex-1 grid grid-cols-[minmax(0,1.2fr)_minmax(58px,0.9fr)_minmax(50px,0.8fr)_minmax(48px,0.75fr)] items-center gap-1.5 text-left min-w-0 cursor-pointer"
                       >
@@ -983,6 +1000,12 @@ export function WatchlistPanel({
           )}
         </div>
       )}
+      <RedListContextMenu
+        menu={redListMenu}
+        isRedFlagged={redListMenu ? redFlagSet.has(redListMenu.symbol) : false}
+        onToggleRedFlag={onToggleRedFlagSymbol}
+        onClose={closeRedListMenu}
+      />
     </div>
   );
 }

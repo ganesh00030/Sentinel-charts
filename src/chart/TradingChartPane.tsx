@@ -181,6 +181,7 @@ import {
   type CrosshairSyncEvent,
 } from '../lib/crosshairSync';
 import { FuturisticSettingsIcon } from '../components/SentinelLogoIcon';
+import { RedTagFlagIcon } from '../components/RedTagFlagIcon';
 
 export type { CrosshairSyncBus, CrosshairSyncEvent };
 
@@ -265,6 +266,8 @@ interface TradingChartPaneProps {
   onAdjustTradeLevel?: (level: 'entry' | 'tp' | 'sl', nextPrice: number) => void;
   onKlinesChange?: (klines: BybitKline[]) => void;
   onRegisterSnapshotter?: (captureFn: (() => string | null) | null) => void;
+  isRedFlagged?: boolean;
+  onToggleRedFlag?: (symbol: string) => void;
 }
 
 const MTF_INTERVALS: readonly BybitInterval[] = ['15', '60', '240', 'D'];
@@ -326,6 +329,8 @@ export function TradingChartPane({
   onAdjustTradeLevel,
   onKlinesChange,
   onRegisterSnapshotter,
+  isRedFlagged = false,
+  onToggleRedFlag,
 }: TradingChartPaneProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const paneRootRef = useRef<HTMLDivElement | null>(null);
@@ -5022,6 +5027,36 @@ export function TradingChartPane({
               {replayActive ? ' · REPLAY' : !isMultiPane ? ' · BYBIT PERP' : ''}
             </span>
           </span>
+        )}
+        {/* Red Tag Watchlist Toggle Button right between BYBIT PERP and Magic Button (Desktop & Mobile) */}
+        {onToggleRedFlag && (
+          <button
+            type="button"
+            data-testid={`red-tag-btn-${paneId}`}
+            data-red-flagged={isRedFlagged ? 'true' : 'false'}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleRedFlag(symbol);
+            }}
+            aria-pressed={isRedFlagged}
+            aria-label={
+              isRedFlagged
+                ? `Remove ${symbol} from Red List`
+                : `Add ${symbol} to Red List`
+            }
+            title={
+              isRedFlagged
+                ? `${symbol} is in Red List — click to remove`
+                : `Add ${symbol} to Red List`
+            }
+            className={`pointer-events-auto w-5 h-5 rounded inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+              isRedFlagged
+                ? 'bg-[#07090e]/85 text-[#ff4d57] border border-[#ff4d57]/40 hover:bg-[#2a1218] shadow-[0_0_8px_rgba(255,77,87,0.22)]'
+                : 'bg-[#07090e]/85 text-[#6b7688] hover:text-[#ff4d57] hover:bg-[#162442]/80 border border-[#1e293b]/80'
+            }`}
+          >
+            <RedTagFlagIcon className="w-3.5 h-3.5" />
+          </button>
         )}
         {/* Tiny Magic Button right beside BYBIT PERP to hide/show all indicators & drawings */}
         <button

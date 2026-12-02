@@ -348,6 +348,13 @@ export default function App() {
     return active ? active.symbols : [...DEFAULT_WATCHLIST_SYMBOLS];
   }, [watchlists, activeWatchlistId]);
 
+  const redFlagSymbols = useMemo(() => {
+    const red = watchlists.find((w) => w.isRedFlag || w.id === 'red');
+    return red ? red.symbols : [];
+  }, [watchlists]);
+
+  const redFlagSymbolSet = useMemo(() => new Set(redFlagSymbols), [redFlagSymbols]);
+
   const [instruments, setInstruments] = useState<BybitPerpInstrument[]>(
     () => readCachedInstruments() ?? []
   );
@@ -2384,16 +2391,28 @@ export default function App() {
   );
 
   const handleToggleRedFlagSymbol = useCallback((symbol: string) => {
-    setWatchlists((prev) =>
-      prev.map((w) => {
+    setWatchlists((prev) => {
+      const hasRedList = prev.some((w) => w.isRedFlag || w.id === 'red');
+      if (!hasRedList) {
+        return [
+          {
+            id: 'red',
+            label: 'Red',
+            isRedFlag: true,
+            symbols: [symbol],
+          },
+          ...prev,
+        ];
+      }
+      return prev.map((w) => {
         if (!w.isRedFlag && w.id !== 'red') return w;
         const exists = w.symbols.includes(symbol);
         if (exists) {
           return removeSymbolFromWatchlistCollection(w, symbol);
         }
         return { ...w, symbols: [symbol, ...w.symbols] };
-      })
-    );
+      });
+    });
   }, []);
 
   const handleAddSymbol = useCallback(
@@ -3310,6 +3329,8 @@ export default function App() {
                         onRegisterSnapshotter={
                           isPaneActive ? handleRegisterSnapshotter : undefined
                         }
+                        isRedFlagged={redFlagSymbolSet.has(pane.symbol)}
+                        onToggleRedFlag={handleToggleRedFlagSymbol}
                       />
                     );
                   })}
@@ -4151,9 +4172,11 @@ export default function App() {
         initialQuery={symbolSearchInitialQuery}
         instruments={instruments}
         watchlist={watchlist}
+        redFlagSymbols={redFlagSymbols}
         onSelectSymbol={handleSelectSymbol}
         onAddToWatchlist={handleAddSymbol}
         onRemoveFromWatchlist={handleRemoveSymbol}
+        onToggleRedFlagSymbol={handleToggleRedFlagSymbol}
         onClose={() => {
           setSymbolSearchOpen(false);
           setSymbolSearchInitialQuery('');
