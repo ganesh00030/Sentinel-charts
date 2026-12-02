@@ -9,6 +9,7 @@ import {
   Filter,
   Layers,
   List,
+  Plus,
   X,
 } from 'lucide-react';
 import { type DrawingTypeKey, type SnapMode } from '@luxalgo/vela';
@@ -104,6 +105,17 @@ import {
   triggerHaptic,
 } from './lib/nativeBridge';
 import { PerpWsClient, type WsStreamHealth } from './lib/wsClient';
+import {
+  DESKTOP_TABS_STORAGE_KEY,
+  MAX_DESKTOP_TABS,
+  addDesktopTab,
+  formatTabIntervalLabel,
+  formatTabSymbolLabel,
+  getTabPrimaryPane,
+  parseDesktopTabsStorage,
+  removeDesktopTab,
+  type DesktopChartTab,
+} from './lib/desktopTabs';
 import { DEFAULT_CUSTOM_SCRIPT_CODE } from './chart/indicators';
 import {
   closeReplayPosition,
@@ -347,10 +359,130 @@ export default function App() {
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
 
-  // Multi-Chart Workstation State
-  const [layoutType, setLayoutType] = useState<MultiChartLayoutType>('1x1');
-  const [panes, setPanes] = useState<ChartPaneConfig[]>(INITIAL_PANES);
-  const [activePaneId, setActivePaneId] = useState<string>('pane-1');
+  // Multi-Chart Workstation State (Desktop supports up to 4 parallel chart tabs)
+  const initialDesktopTabsState = useMemo(() => {
+    try {
+      const raw =
+        typeof window !== 'undefined'
+          ? window.localStorage.getItem(DESKTOP_TABS_STORAGE_KEY)
+          : null;
+      return parseDesktopTabsStorage(raw, INITIAL_PANES);
+    } catch {
+      return parseDesktopTabsStorage(null, INITIAL_PANES);
+    }
+  }, []);
+  const [desktopTabs, setDesktopTabs] = useState<DesktopChartTab[]>(
+    () => initialDesktopTabsState.tabs
+  );
+  const [activeDesktopTabId, setActiveDesktopTabId] = useState<string>(
+    () => initialDesktopTabsState.activeTabId
+  );
+  const activeDesktopTabIdRef = useRef(activeDesktopTabId);
+  activeDesktopTabIdRef.current = activeDesktopTabId;
+
+  const activeDesktopTab = useMemo(
+    () => desktopTabs.find((t) => t.id === activeDesktopTabId) ?? desktopTabs[0],
+    [desktopTabs, activeDesktopTabId]
+  );
+  const layoutType = activeDesktopTab.layoutType;
+  const panes = activeDesktopTab.panes;
+  const activePaneId = activeDesktopTab.activePaneId;
+
+  const setLayoutType = useCallback(
+    (updater: MultiChartLayoutType | ((prev: MultiChartLayoutType) => MultiChartLayoutType)) => {
+      setDesktopTabs((prevTabs) =>
+        prevTabs.map((tab) => {
+          if (tab.id !== activeDesktopTabIdRef.current) return tab;
+          const nextLayout =
+            typeof updater === 'function' ? updater(tab.layoutType) : updater;
+          return { ...tab, layoutType: nextLayout };
+        })
+      );
+    },
+    []
+  );
+
+  const setPanes = useCallback(
+    (updater: ChartPaneConfig[] | ((prev: ChartPaneConfig[]) => ChartPaneConfig[])) => {
+      setDesktopTabs((prevTabs) =>
+        prevTabs.map((tab) => {
+          if (tab.id !== activeDesktopTabIdRef.current) return tab;
+          const nextPanesRaw =
+            typeof updater === 'function' ? updater(tab.panes) : updater;
+          const nextPanes =
+            typeof updater === 'function'
+              ? nextPanesRaw
+              : nextPanesRaw.map((incoming, idx) => ({
+                  ...incoming,
+                  id: tab.panes[idx]?.id ?? incoming.id,
+                }));
+          const nextActivePaneId = nextPanes.some((p) => p.id === tab.activePaneId)
+            ? tab.activePaneId
+            : (nextPanes[0]?.id ?? tab.activePaneId);
+          return { ...tab, panes: nextPanes, activePaneId: nextActivePaneId };
+        })
+      );
+    },
+    []
+  );
+
+  const setActivePaneId = useCallback(
+    (updater: string | ((prev: string) => string)) => {
+      setDesktopTabs((prevTabs) =>
+        prevTabs.map((tab) => {
+          if (tab.id !== activeDesktopTabIdRef.current) return tab;
+          const nextId = typeof updater === 'function' ? updater(tab.activePaneId) : updater;
+          return { ...tab, activePaneId: nextId };
+        })
+      );
+    },
+    []
+  );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        DESKTOP_TABS_STORAGE_KEY,
+        JSON.stringify({
+          tabs: desktopTabs,
+          activeTabId: activeDesktopTabId,
+        })
+      );
+    } catch {
+      // ignore storage quota failures
+    }
+  }, [desktopTabs, activeDesktopTabId]);
+
+  const handleSelectDesktopTab = useCallback((tabId: string) => {
+    setReplayPlaying(false);
+    setActiveDesktopTabId(tabId);
+  }, []);
+
+  const handleAddDesktopTab = useCallback(() => {
+    setReplayPlaying(false);
+    setDesktopTabs((prevTabs) => {
+      const { tabs: nextTabs, addedTab } = addDesktopTab(prevTabs);
+      if (addedTab) {
+        setActiveDesktopTabId(addedTab.id);
+      }
+      return nextTabs;
+    });
+  }, []);
+
+  const handleRemoveDesktopTab = useCallback((targetTabId: string) => {
+    setReplayPlaying(false);
+    setDesktopTabs((prevTabs) => {
+      const { tabs: nextTabs, activeTabId: nextActiveId } = removeDesktopTab(
+        prevTabs,
+        activeDesktopTabIdRef.current,
+        targetTabId
+      );
+      if (nextActiveId !== activeDesktopTabIdRef.current) {
+        setActiveDesktopTabId(nextActiveId);
+      }
+      return nextTabs;
+    });
+  }, []);
   const [syncConfig, setSyncConfig] = useState<LayoutSyncConfig>({
     crosshair: true,
     symbol: false,
@@ -858,8 +990,11 @@ export default function App() {
           prev.map((w) => (w.id === 'list-1' ? { ...w, symbols: parsed.watchlist! } : w))
         );
       }
-      if (parsed.layoutType) setLayoutType(parsed.layoutType);
-      if (Array.isArray(parsed.panes) && parsed.panes.length === 4) setPanes(parsed.panes);
+      const hasSavedDesktopTabs = Boolean(window.localStorage.getItem(DESKTOP_TABS_STORAGE_KEY));
+      if (!hasSavedDesktopTabs) {
+        if (parsed.layoutType) setLayoutType(parsed.layoutType);
+        if (Array.isArray(parsed.panes) && parsed.panes.length === 4) setPanes(parsed.panes);
+      }
       if (parsed.syncConfig) setSyncConfig(parsed.syncConfig);
       if (parsed.indicators) {
         setIndicators({
@@ -923,8 +1058,10 @@ export default function App() {
     fetchInstruments()
       .then((res) => {
         if (cancelled) return;
-        setInstruments(res.instruments);
-        writeCachedInstruments(res.instruments);
+        const list = Array.isArray(res?.instruments) ? res.instruments : [];
+        if (list.length === 0) return;
+        setInstruments(list);
+        writeCachedInstruments(list);
       })
       .catch(() => {});
     return () => {
@@ -932,20 +1069,31 @@ export default function App() {
     };
   }, []);
 
-  // 2. Hydrate REST tickers for watchlist + visible chart panes (with public offline cache)
-  const monitoredSymbols = useMemo(
-    () => Array.from(new Set([...watchlist, ...visiblePanes.map((p) => p.symbol)])),
-    [watchlist, visiblePanes]
-  );
+  // 2. Hydrate REST tickers for watchlist + all open desktop tab chart panes (with public offline cache)
+  const monitoredSymbols = useMemo(() => {
+    const tabSymbols: string[] = [];
+    const tabsToMonitor = isDesktopViewport ? desktopTabs : [activeDesktopTab];
+    for (const tab of tabsToMonitor) {
+      const count = getVisiblePaneCount(tab.layoutType);
+      for (const p of tab.panes.slice(0, count)) {
+        tabSymbols.push(p.symbol);
+      }
+    }
+    return Array.from(new Set([...watchlist, ...tabSymbols]));
+  }, [watchlist, isDesktopViewport, desktopTabs, activeDesktopTab]);
 
   useEffect(() => {
     let cancelled = false;
     fetchTickers(monitoredSymbols)
       .then((res) => {
         if (cancelled) return;
+        const incoming = Array.isArray(res?.tickers) ? res.tickers : [];
+        if (incoming.length === 0) return;
         setTickers((prev) => {
           const next = { ...prev };
-          for (const t of res.tickers) next[t.symbol] = t;
+          for (const t of incoming) {
+            if (t?.symbol) next[t.symbol] = t;
+          }
           writeCachedTickers(next);
           return next;
         });
@@ -976,14 +1124,16 @@ export default function App() {
       fetchOrderbook(activeSymbol, 50)
         .then((snap) => {
           if (cancelled || activeSymbolRef.current !== activeSymbol) return;
+          const safeBids = Array.isArray(snap?.bids) ? snap.bids : [];
+          const safeAsks = Array.isArray(snap?.asks) ? snap.asks : [];
           orderbookBufferRef.current = {
             symbol: activeSymbol,
-            bids: snap.bids,
-            asks: snap.asks,
+            bids: safeBids,
+            asks: safeAsks,
             dirty: false,
           };
-          setBids(snap.bids);
-          setAsks(snap.asks);
+          setBids(safeBids);
+          setAsks(safeAsks);
         })
         .catch(() => {})
         .finally(() => {
@@ -1155,10 +1305,13 @@ export default function App() {
       fetchTickers(monitoredSymbols)
         .then((res) => {
           if (cancelled) return;
+          const incoming = Array.isArray(res?.tickers) ? res.tickers : [];
+          if (incoming.length === 0) return;
           setTickers((prev) => {
             let changed = false;
             const next = { ...prev };
-            for (const t of res.tickers) {
+            for (const t of incoming) {
+              if (!t?.symbol) continue;
               const cur = prev[t.symbol];
               if (
                 !cur ||
@@ -2929,14 +3082,16 @@ export default function App() {
     }
   };
 
-  const gridClass =
-    layoutType === '1x1'
+  const getLayoutGridClass = (lt: MultiChartLayoutType) =>
+    lt === '1x1'
       ? 'grid-cols-1 grid-rows-1'
-      : layoutType === '1x2'
+      : lt === '1x2'
         ? 'grid-cols-2 grid-rows-1'
-        : layoutType === '2x1'
+        : lt === '2x1'
           ? 'grid-cols-1 grid-rows-2'
           : 'grid-cols-2 grid-rows-2';
+
+  const mountedDesktopTabs = isDesktopViewport ? desktopTabs : [activeDesktopTab];
 
   const handleQuickSnapshotToNote = () => {
     void triggerHaptic('medium');
@@ -2982,7 +3137,7 @@ export default function App() {
             setLayoutType(lt);
             const count = getVisiblePaneCount(lt);
             if (!panes.slice(0, count).some((p) => p.id === activePaneId)) {
-              setActivePaneId('pane-1');
+              setActivePaneId(panes[0]?.id ?? 'pane-1');
             }
           }}
           onToggleSync={handleToggleSync}
@@ -3054,86 +3209,113 @@ export default function App() {
           )}
 
           <div className="relative flex-1 flex min-h-0 min-w-0">
-            <main
-              aria-label="TradingView Bybit Perpetual Chart Canvas"
-              className={`flex-1 grid ${gridClass} gap-px bg-[#1b2b4a]/75 min-h-0 min-w-0`}
-            >
-              {visiblePanes.map((pane) => (
-                <TradingChartPane
-                  key={pane.id}
-                  paneId={pane.id}
-                  isActive={pane.id === activePaneId}
-                  isMultiPane={visiblePanes.length > 1}
-                  chartFullscreen={chartFullscreen}
-                  symbol={pane.symbol}
-                  interval={pane.interval}
-                  chartType={pane.chartType}
-                  instrument={instrumentsBySymbol.get(pane.symbol)}
-                  ticker={tickers[pane.symbol]}
-                  wsClient={wsClient}
-                  indicators={indicators}
-                  candleStyle={candleStyle}
-                  customScripts={customScripts}
-                  priceAlertToolActive={pane.id === activePaneId ? priceAlertToolActive : false}
-                  onClosePriceAlertTool={handleClosePriceAlertTool}
-                  onRegisterDrawingController={
-                    pane.id === activePaneId ? handleRegisterDrawingController : undefined
-                  }
-                  onDrawingUiStateChange={
-                    pane.id === activePaneId ? handleDrawingUiStateChange : undefined
-                  }
-                  crosshairSyncBus={crosshairSyncBus}
-                  syncCrosshairEnabled={syncConfig.crosshair}
-                  onToggleCrosshairSync={() => handleToggleSync('crosshair')}
-                  replayActive={replayActive && pane.id === activePaneId}
-                  replayVisibleCount={replayVisibleCount}
-                  replayPositions={replayPositions}
-                  paperOrders={paperAccount.orders}
-                  paperPositions={paperAccount.positions}
-                  alerts={alerts}
-                  chartSettings={chartSettings}
-                  tradePreview={tradePreview}
-                  goToDateRequest={pane.id === activePaneId ? goToDateRequest : null}
-                  showSessionClock={sessionSettings.showClock}
-                  showSessionBoxes={sessionSettings.showSessionBoxes}
-                  onToggleSessionBoxes={() =>
-                    setSessionSettings((prev) => ({
-                      ...prev,
-                      showSessionBoxes: !prev.showSessionBoxes,
-                    }))
-                  }
-                  onHideSessionClock={() =>
-                    setSessionSettings((prev) => ({
-                      ...prev,
-                      showClock: false,
-                    }))
-                  }
-                  onChangeTimezone={(timezone) =>
-                    setChartSettings((prev) => ({
-                      ...prev,
-                      symbol: { ...prev.symbol, timezone },
-                    }))
-                  }
-                  onOpenChartSettings={() => setChartSettingsModalOpen(true)}
-                  onOpenGoToDate={() => setGoToDateModalOpen(true)}
-                  onChangeIndicators={setIndicators}
-                  onTradeFromDrawing={handleSendDrawingToTrade}
-                  onActivatePane={() => setActivePaneId(pane.id)}
-                  onCreateAlert={handleCreateAlert}
-                  onDeleteAlert={handleDeleteAlert}
-                  onAdjustTradeLevel={handleAdjustTradeLevel}
-                  onCancelPaperOrder={handleCancelPaperOrder}
-                  onClosePaperPosition={handleClosePaperPosition}
-                  onReversePaperPosition={handleReversePaperPosition}
-                  onUpdatePaperOrderLevel={handleUpdatePaperOrderLevel}
-                  onUpdatePaperPositionLevel={handleUpdatePaperPositionLevel}
-                  onKlinesChange={pane.id === activePaneId ? setActiveKlines : undefined}
-                  onRegisterSnapshotter={
-                    pane.id === activePaneId ? handleRegisterSnapshotter : undefined
-                  }
-                />
-              ))}
-            </main>
+            {mountedDesktopTabs.map((tab) => {
+              const isTabActive = tab.id === activeDesktopTab.id;
+              const tabVisiblePanes = tab.panes.slice(0, getVisiblePaneCount(tab.layoutType));
+              const tabGridClass = getLayoutGridClass(tab.layoutType);
+              return (
+                <main
+                  key={tab.id}
+                  data-testid={`desktop-tab-stage-${tab.id}`}
+                  data-tab-active={isTabActive ? 'true' : 'false'}
+                  aria-label="TradingView Bybit Perpetual Chart Canvas"
+                  aria-hidden={!isTabActive}
+                  className={`absolute inset-0 grid ${tabGridClass} gap-px bg-[#1b2b4a]/75 min-h-0 min-w-0 ${
+                    isTabActive
+                      ? 'z-10 opacity-100 pointer-events-auto visible'
+                      : 'z-0 opacity-0 pointer-events-none invisible'
+                  }`}
+                >
+                  {tabVisiblePanes.map((pane) => {
+                    const isPaneActive = isTabActive && pane.id === tab.activePaneId;
+                    return (
+                      <TradingChartPane
+                        key={pane.id}
+                        paneId={pane.id}
+                        isActive={isPaneActive}
+                        isMultiPane={tabVisiblePanes.length > 1}
+                        chartFullscreen={chartFullscreen}
+                        symbol={pane.symbol}
+                        interval={pane.interval}
+                        chartType={pane.chartType}
+                        instrument={instrumentsBySymbol.get(pane.symbol)}
+                        ticker={tickers[pane.symbol]}
+                        wsClient={wsClient}
+                        indicators={indicators}
+                        candleStyle={candleStyle}
+                        customScripts={customScripts}
+                        priceAlertToolActive={isPaneActive ? priceAlertToolActive : false}
+                        onClosePriceAlertTool={handleClosePriceAlertTool}
+                        onRegisterDrawingController={
+                          isPaneActive ? handleRegisterDrawingController : undefined
+                        }
+                        onDrawingUiStateChange={
+                          isPaneActive ? handleDrawingUiStateChange : undefined
+                        }
+                        crosshairSyncBus={crosshairSyncBus}
+                        syncCrosshairEnabled={syncConfig.crosshair}
+                        onToggleCrosshairSync={() => handleToggleSync('crosshair')}
+                        replayActive={replayActive && isPaneActive}
+                        replayVisibleCount={replayVisibleCount}
+                        replayPositions={replayPositions}
+                        paperOrders={paperAccount.orders}
+                        paperPositions={paperAccount.positions}
+                        alerts={alerts}
+                        chartSettings={chartSettings}
+                        tradePreview={tradePreview}
+                        goToDateRequest={isPaneActive ? goToDateRequest : null}
+                        showSessionClock={sessionSettings.showClock}
+                        showSessionBoxes={sessionSettings.showSessionBoxes}
+                        onToggleSessionBoxes={() =>
+                          setSessionSettings((prev) => ({
+                            ...prev,
+                            showSessionBoxes: !prev.showSessionBoxes,
+                          }))
+                        }
+                        onHideSessionClock={() =>
+                          setSessionSettings((prev) => ({
+                            ...prev,
+                            showClock: false,
+                          }))
+                        }
+                        onChangeTimezone={(timezone) =>
+                          setChartSettings((prev) => ({
+                            ...prev,
+                            symbol: { ...prev.symbol, timezone },
+                          }))
+                        }
+                        onOpenChartSettings={() => setChartSettingsModalOpen(true)}
+                        onOpenGoToDate={() => setGoToDateModalOpen(true)}
+                        onChangeIndicators={setIndicators}
+                        onTradeFromDrawing={handleSendDrawingToTrade}
+                        onActivatePane={() => {
+                          if (!isTabActive) {
+                            setActiveDesktopTabId(tab.id);
+                          }
+                          setDesktopTabs((prevTabs) =>
+                            prevTabs.map((t) =>
+                              t.id === tab.id ? { ...t, activePaneId: pane.id } : t
+                            )
+                          );
+                        }}
+                        onCreateAlert={handleCreateAlert}
+                        onDeleteAlert={handleDeleteAlert}
+                        onAdjustTradeLevel={handleAdjustTradeLevel}
+                        onCancelPaperOrder={handleCancelPaperOrder}
+                        onClosePaperPosition={handleClosePaperPosition}
+                        onReversePaperPosition={handleReversePaperPosition}
+                        onUpdatePaperOrderLevel={handleUpdatePaperOrderLevel}
+                        onUpdatePaperPositionLevel={handleUpdatePaperPositionLevel}
+                        onKlinesChange={isPaneActive ? setActiveKlines : undefined}
+                        onRegisterSnapshotter={
+                          isPaneActive ? handleRegisterSnapshotter : undefined
+                        }
+                      />
+                    );
+                  })}
+                </main>
+              );
+            })}
 
             {/* Draggable Compact Floating Favorite Drawings Bar (Desktop, Tablet & Mobile) */}
             {showFloatingFavorites && velaDrawingUi.favorites.length > 0 && (
@@ -3582,7 +3764,7 @@ export default function App() {
             aria-label="Desktop right side panels"
             aria-orientation="vertical"
             data-testid="desktop-right-rail"
-            className="hidden lg:flex w-12 flex-col items-center py-2 gap-1.5 border-l sentinel-bar shrink-0 z-20"
+            className="hidden lg:flex w-12 flex-col items-center py-2 gap-1.5 border-l sentinel-bar shrink-0 z-20 overflow-y-auto overflow-x-hidden"
           >
             {(
               [
@@ -3645,6 +3827,85 @@ export default function App() {
                 </button>
               );
             })}
+
+            {/* Desktop Parallel Chart Tabs (max 4, anchored bottom-to-top below Presets) */}
+            <div
+              data-testid="desktop-chart-tabs"
+              aria-label="Parallel chart tabs"
+              className="mt-auto w-full flex flex-col items-center gap-1.5 pt-2 border-t border-[rgba(110,150,215,0.18)]"
+            >
+              {desktopTabs.length < MAX_DESKTOP_TABS && (
+                <button
+                  type="button"
+                  data-testid="add-desktop-tab-btn"
+                  aria-label="Add chart tab"
+                  title={`Add chart tab (${desktopTabs.length}/${MAX_DESKTOP_TABS})`}
+                  onClick={handleAddDesktopTab}
+                  className="w-10 h-8 rounded-md flex items-center justify-center border border-dashed border-[#00e0ff]/35 text-[#00e0ff]/80 hover:text-[#00e0ff] hover:bg-[#00e0ff]/12 hover:border-[#00e0ff]/70 transition-all cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                </button>
+              )}
+
+              <div
+                data-testid="desktop-chart-tabs-stack"
+                className="w-full flex flex-col-reverse items-center gap-1.5"
+              >
+                {desktopTabs.map((tab, index) => {
+                  const primaryPane = getTabPrimaryPane(tab);
+                  const tabLabel = formatTabSymbolLabel(primaryPane.symbol);
+                  const tabInterval = formatTabIntervalLabel(primaryPane.interval);
+                  const isTabActive = tab.id === activeDesktopTab.id;
+                  return (
+                    <div
+                      key={tab.id}
+                      data-testid={`desktop-tab-item-${tab.id}`}
+                      className="relative group w-10"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={isTabActive}
+                        data-testid={`desktop-tab-btn-${tab.id}`}
+                        data-tab-index={index + 1}
+                        data-tab-symbol={primaryPane.symbol}
+                        data-tab-interval={primaryPane.interval}
+                        title={`Tab ${index + 1}: ${primaryPane.symbol} (${tabInterval})`}
+                        onClick={() => handleSelectDesktopTab(tab.id)}
+                        className={`w-10 py-1.5 px-0.5 rounded-md flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer border ${
+                          isTabActive
+                            ? 'bg-[#00e0ff]/14 text-[#00e0ff] border-[#00e0ff]/55 border-r-2 border-r-[#00e0ff] shadow-[inset_0_0_12px_rgba(0,224,255,0.12)]'
+                            : 'bg-[#0d172c]/70 border-[rgba(110,150,215,0.18)] text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/80 hover:border-[rgba(110,150,215,0.38)]'
+                        }`}
+                      >
+                        <span className="font-sentinel text-[9px] font-bold tracking-tight uppercase leading-tight max-w-full truncate px-0.5">
+                          {tabLabel}
+                        </span>
+                        <span
+                          className={`font-mono-tabular text-[8px] leading-none ${
+                            isTabActive ? 'text-[#7befff]' : 'text-[#6c82a8]'
+                          }`}
+                        >
+                          {tabInterval}
+                        </span>
+                      </button>
+                      {desktopTabs.length > 1 && (
+                        <button
+                          type="button"
+                          data-testid={`delete-desktop-tab-${tab.id}`}
+                          aria-label={`Close ${tabLabel} tab`}
+                          title={`Close ${tabLabel} tab`}
+                          onClick={() => handleRemoveDesktopTab(tab.id)}
+                          className="absolute -top-1.5 -right-1 w-4 h-4 rounded-full bg-[#0b1326] border border-[rgba(110,150,215,0.45)] text-[#93a7c8] hover:text-[#f43f5e] hover:border-[#f43f5e]/70 hover:bg-[#1a1020] flex items-center justify-center transition-all cursor-pointer shadow-sm z-10"
+                        >
+                          <X className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </nav>
         )}
       </div>

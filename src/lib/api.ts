@@ -55,7 +55,21 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   const response = await fetch(resolveApiUrl(path), { ...init, headers });
-  const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  const contentType = response.headers.get('content-type') || '';
+  const rawText = await response.text().catch(() => '');
+  let data: Record<string, unknown> = {};
+  if (rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      if (parsed && typeof parsed === 'object') {
+        data = parsed as Record<string, unknown>;
+      }
+    } catch {
+      if (response.ok && !contentType.toLowerCase().includes('application/json')) {
+        throw new Error(`Unexpected non-JSON response (${response.status})`);
+      }
+    }
+  }
 
   if (!response.ok) {
     const message = typeof data.error === 'string' ? data.error : `Request failed (${response.status})`;
@@ -73,7 +87,17 @@ export async function fetchInstruments(search = '', quote = ''): Promise<{
   if (search) params.set('search', search);
   if (quote) params.set('quote', quote);
   const query = params.toString();
-  return apiFetch(`/api/market/instruments${query ? `?${query}` : ''}`);
+  const res = await apiFetch<{
+    exchange?: string;
+    count?: number;
+    instruments?: BybitPerpInstrument[];
+  }>(`/api/market/instruments${query ? `?${query}` : ''}`);
+  const instruments = Array.isArray(res?.instruments) ? res.instruments : [];
+  return {
+    exchange: typeof res?.exchange === 'string' ? res.exchange : 'bybit',
+    count: typeof res?.count === 'number' ? res.count : instruments.length,
+    instruments,
+  };
 }
 
 export async function fetchTickers(symbols: string[]): Promise<{
@@ -81,7 +105,15 @@ export async function fetchTickers(symbols: string[]): Promise<{
   tickers: BybitTicker[];
 }> {
   const query = symbols.length > 0 ? `?symbols=${encodeURIComponent(symbols.join(','))}` : '';
-  return apiFetch(`/api/market/tickers${query}`);
+  const res = await apiFetch<{
+    count?: number;
+    tickers?: BybitTicker[];
+  }>(`/api/market/tickers${query}`);
+  const tickers = Array.isArray(res?.tickers) ? res.tickers : [];
+  return {
+    count: typeof res?.count === 'number' ? res.count : tickers.length,
+    tickers,
+  };
 }
 
 export async function fetchKlines(params: {
@@ -102,12 +134,33 @@ export async function fetchKlines(params: {
     limit: String(params.limit ?? 100),
   });
   if (params.end !== undefined) qs.set('end', String(params.end));
-  return apiFetch(`/api/market/klines?${qs.toString()}`);
+  const res = await apiFetch<{
+    symbol?: string;
+    interval?: BybitInterval;
+    klines?: BybitKline[];
+    nextEndMs?: number | null;
+    hasMore?: boolean;
+  }>(`/api/market/klines?${qs.toString()}`);
+  const klines = Array.isArray(res?.klines) ? res.klines : [];
+  return {
+    symbol: typeof res?.symbol === 'string' ? res.symbol : params.symbol,
+    interval: res?.interval ?? params.interval,
+    klines,
+    nextEndMs: typeof res?.nextEndMs === 'number' ? res.nextEndMs : null,
+    hasMore: Boolean(res?.hasMore),
+  };
 }
 
 export async function fetchOrderbook(symbol: string, limit = 50): Promise<BybitOrderbookSnapshot> {
   const qs = new URLSearchParams({ symbol, limit: String(limit) });
-  return apiFetch(`/api/market/orderbook?${qs.toString()}`);
+  const res = await apiFetch<Partial<BybitOrderbookSnapshot>>(`/api/market/orderbook?${qs.toString()}`);
+  return {
+    symbol: typeof res?.symbol === 'string' ? res.symbol : symbol,
+    bids: Array.isArray(res?.bids) ? res.bids : [],
+    asks: Array.isArray(res?.asks) ? res.asks : [],
+    updateId: typeof res?.updateId === 'number' ? res.updateId : 0,
+    timestamp: typeof res?.timestamp === 'number' ? res.timestamp : Date.now(),
+  };
 }
 
 export async function registerUser(input: {
