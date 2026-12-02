@@ -1136,6 +1136,62 @@ export interface WorkspaceBackupPayload {
   drawings: ChartDrawing[];
 }
 
+export type CoinglassHeatmapModel = 'model1' | 'model2' | 'model3';
+export type CoinglassHeatmapScope = 'pair' | 'coin';
+export type CoinglassHeatmapRange = '12h' | '24h' | '3d' | '7d' | '30d' | '90d' | '1y';
+
+export interface LiquidationHeatmapLevel {
+  price: number;
+  valueUsd: number;
+  distancePct: number;
+  side: 'short' | 'long';
+}
+
+export interface LiquidationHeatmapCandle {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface LiquidationHeatmapOverview {
+  totalOpenUsd: number;
+  longsBelowUsd: number;
+  shortsAboveUsd: number;
+  longsPct: number;
+  shortsPct: number;
+  liquidated24hUsd: number;
+  liquidated24hLongsUsd: number;
+  liquidated24hShortsUsd: number;
+  largestSingleLevelUsd: number;
+}
+
+export interface LiquidationHeatmapResponse {
+  source: 'coinglass_v4' | 'bybit_live_model';
+  coin: string;
+  symbol: string;
+  exchange: string;
+  model: CoinglassHeatmapModel;
+  scope: CoinglassHeatmapScope;
+  range: CoinglassHeatmapRange;
+  updatedAt: number;
+  currentPrice: number;
+  priceStep: number;
+  columnPeriodLabel: string;
+  yAxis: number[];
+  candlesticks: LiquidationHeatmapCandle[];
+  matrix: Array<[number, number, number]>;
+  maxCellValue: number;
+  maxShortLevel: LiquidationHeatmapLevel | null;
+  maxLongLevel: LiquidationHeatmapLevel | null;
+  aboveLevels: LiquidationHeatmapLevel[];
+  belowLevels: LiquidationHeatmapLevel[];
+  overview: LiquidationHeatmapOverview;
+}
+
+
 
 
 

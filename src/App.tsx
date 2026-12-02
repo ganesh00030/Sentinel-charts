@@ -7,6 +7,7 @@ import {
   Briefcase,
   FileText,
   Filter,
+  Flame,
   Layers,
   List,
   Plus,
@@ -193,6 +194,7 @@ import { TimeframePickerModal } from './components/TimeframePickerModal';
 import { IntervalQuickInputModal } from './components/IntervalQuickInputModal';
 import { MobileAllSettingsSheet } from './components/MobileAllSettingsSheet';
 import { FloatingFavoritesBar } from './components/FloatingFavoritesBar';
+import { LiquidationHeatmapPanel } from './components/LiquidationHeatmapPanel';
 import {
   cancelPaperOrder,
   closeAllPaperPositionsForSymbol,
@@ -218,7 +220,15 @@ function paperAccountContentSig(state: PaperAccountState): string {
   });
 }
 
-type RightTab = 'watchlist' | 'trade' | 'alerts' | 'notes' | 'objects' | 'depth' | 'presets';
+type RightTab =
+  | 'watchlist'
+  | 'trade'
+  | 'alerts'
+  | 'heatmap'
+  | 'notes'
+  | 'objects'
+  | 'depth'
+  | 'presets';
 
 const AUTOSAVE_STORAGE_KEY = 'sentinel_chart_autosave_v1';
 const INDICATOR_PRESETS_STORAGE_KEY = 'sentinel_chart_indicator_presets_v1';
@@ -3546,6 +3556,16 @@ export default function App() {
           </div>
         )}
 
+        {mobileTab === 'heatmap' && (
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
+            <LiquidationHeatmapPanel
+              activeSymbol={activeSymbol}
+              instruments={instruments}
+              compact
+            />
+          </div>
+        )}
+
         {mobileTab === 'notes' && (
           <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
             <AnalysisNotesPanel
@@ -3612,7 +3632,22 @@ export default function App() {
         {rightSidebarOpen && !chartFullscreen && (
           <aside
             aria-label="Right terminal sidebar"
-            style={{ width: `${rightSidebarWidth}px` }}
+            style={{
+              width: `${
+                rightTab === 'heatmap'
+                  ? Math.max(
+                      rightSidebarWidth,
+                      Math.min(
+                        940,
+                        Math.max(
+                          680,
+                          typeof window !== 'undefined' ? window.innerWidth - 360 : 840
+                        )
+                      )
+                    )
+                  : rightSidebarWidth
+              }px`,
+            }}
             className="hidden lg:flex border-l border-[rgba(110,150,215,0.22)] bg-[#04060d] flex-col min-h-0 min-w-0 shrink-0 overflow-x-hidden"
           >
             <div className="px-3.5 py-2 border-b border-[rgba(110,150,215,0.22)] bg-[#090f1e] flex items-center justify-between shrink-0">
@@ -3623,13 +3658,15 @@ export default function App() {
                     ? 'Bybit Trade'
                     : rightTab === 'alerts'
                       ? 'SMC Sentinel Alerts'
-                      : rightTab === 'notes'
-                        ? 'Sentinel Notes'
-                        : rightTab === 'objects'
-                          ? 'Object Tree'
-                          : rightTab === 'presets'
-                            ? 'Indicator Presets'
-                            : 'Orderbook & DOM'}
+                      : rightTab === 'heatmap'
+                        ? 'Liquidation Heatmap'
+                        : rightTab === 'notes'
+                          ? 'Sentinel Notes'
+                          : rightTab === 'objects'
+                            ? 'Object Tree'
+                            : rightTab === 'presets'
+                              ? 'Indicator Presets'
+                              : 'Orderbook & DOM'}
               </span>
               <button
                 type="button"
@@ -3714,6 +3751,13 @@ export default function App() {
               />
             )}
 
+            {rightTab === 'heatmap' && (
+              <LiquidationHeatmapPanel
+                activeSymbol={activeSymbol}
+                instruments={instruments}
+              />
+            )}
+
             {rightTab === 'notes' && (
               <AnalysisNotesPanel
                 symbol={activeSymbol}
@@ -3792,6 +3836,7 @@ export default function App() {
                 { id: 'watchlist', label: 'Watch', icon: List },
                 { id: 'trade', label: 'Trade', icon: Briefcase },
                 { id: 'alerts', label: 'Alerts', icon: Bell, badge: activeAlertCount },
+                { id: 'heatmap', label: 'LiqMap', icon: Flame },
                 { id: 'notes', label: 'Notes', icon: FileText },
                 { id: 'objects', label: 'Obj', icon: Layers },
                 { id: 'depth', label: 'DOM', icon: BookOpen },
@@ -3808,6 +3853,7 @@ export default function App() {
                   key={tab.id}
                   type="button"
                   role="tab"
+                  data-testid={`desktop-rail-${tab.id}`}
                   aria-selected={isSelected}
                   title={isSelected ? `Hide ${tab.label}` : `Open ${tab.label}`}
                   onClick={() => {

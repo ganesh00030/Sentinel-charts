@@ -13,6 +13,10 @@ import type {
   BybitTicker,
   BybitTradeDashboard,
   BybitTradeStatus,
+  CoinglassHeatmapModel,
+  CoinglassHeatmapRange,
+  CoinglassHeatmapScope,
+  LiquidationHeatmapResponse,
   NotificationSettings,
   PaperAccountState,
   PlaceBybitOrderRequest,
@@ -161,6 +165,25 @@ export async function fetchOrderbook(symbol: string, limit = 50): Promise<BybitO
     updateId: typeof res?.updateId === 'number' ? res.updateId : 0,
     timestamp: typeof res?.timestamp === 'number' ? res.timestamp : Date.now(),
   };
+}
+
+export async function fetchLiquidationHeatmap(params: {
+  symbol: string;
+  model: CoinglassHeatmapModel;
+  scope: CoinglassHeatmapScope;
+  range: CoinglassHeatmapRange;
+  refresh?: boolean;
+}): Promise<LiquidationHeatmapResponse> {
+  const qs = new URLSearchParams({
+    symbol: params.symbol,
+    model: params.model,
+    scope: params.scope,
+    range: params.range,
+  });
+  if (params.refresh) qs.set('refresh', '1');
+  return apiFetch<LiquidationHeatmapResponse>(
+    `/api/market/coinglass/liquidation-heatmap?${qs.toString()}`
+  );
 }
 
 export async function registerUser(input: {

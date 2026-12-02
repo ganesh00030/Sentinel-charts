@@ -2,6 +2,12 @@ import { Router, type Response } from 'express';
 import { BybitRateLimitError, type BybitRestClient } from '../bybit/restClient.ts';
 import type { BybitWsHub } from '../bybit/wsHub.ts';
 import { isValidInterval, normalizeSymbol } from '../bybit/parser.ts';
+import {
+  getLiquidationHeatmapData,
+  parseHeatmapModel,
+  parseHeatmapRange,
+  parseHeatmapScope,
+} from '../market/coinglassHeatmap.ts';
 
 function sendMarketError(res: Response, err: unknown, fallbackMessage: string): void {
   const message = err instanceof Error ? err.message : fallbackMessage;
@@ -110,6 +116,29 @@ export function createMarketRouter(bybitRest: BybitRestClient, wsHub: BybitWsHub
       res.json(snapshot);
     } catch (err) {
       sendMarketError(res, err, 'Failed to fetch Bybit orderbook');
+    }
+  });
+
+  router.get('/coinglass/liquidation-heatmap', async (req, res) => {
+    const symbol = normalizeSymbol(req.query.symbol) ?? 'BTCUSDT';
+    const model = parseHeatmapModel(req.query.model);
+    const scope = parseHeatmapScope(req.query.scope);
+    const range = parseHeatmapRange(req.query.range);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+
+    try {
+      const isPerp = await bybitRest.isKnownLinearPerp(symbol);
+      const resolvedSymbol = isPerp ? symbol : 'BTCUSDT';
+      const data = await getLiquidationHeatmapData(bybitRest, {
+        symbol: resolvedSymbol,
+        model,
+        scope,
+        range,
+        forceRefresh,
+      });
+      res.json(data);
+    } catch (err) {
+      sendMarketError(res, err, 'Failed to fetch liquidation heatmap');
     }
   });
 
