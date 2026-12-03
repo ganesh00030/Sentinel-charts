@@ -21,26 +21,29 @@ import type {
   MultiChartLayoutType,
 } from '../../shared/types';
 import { OperationType, db, handleFirestoreError } from '../firebase';
+import {
+  MAX_UI_STATE_JSON_LENGTH,
+  buildBoundedDrawingsJson,
+  buildCanonicalDrawingsSig,
+  buildCanonicalWorkspaceSig,
+  normalizeWorkspacePanesForSync,
+  parseFirebaseUiStateJson,
+  sanitizeId,
+  sanitizeInterval,
+  sanitizeLayout,
+  sanitizeSymbol,
+  sanitizeSymbolList,
+} from './firebaseSyncHelpers';
+
+export {
+  buildBoundedDrawingsJson,
+  buildCanonicalDrawingsSig,
+  buildCanonicalWorkspaceSig,
+  normalizeWorkspacePanesForSync,
+  parseFirebaseUiStateJson,
+};
 
 // Blueprint-synchronized validation constants (matching firebase-blueprint.json & firestore.rules)
-const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
-const SYMBOL_PATTERN = /^[A-Z0-9]+$/;
-const VALID_INTERVALS = new Set<BybitInterval>([
-  '1',
-  '3',
-  '5',
-  '15',
-  '30',
-  '60',
-  '120',
-  '240',
-  '360',
-  '720',
-  'D',
-  'W',
-  'M',
-]);
-const VALID_LAYOUTS = new Set<MultiChartLayoutType>(['1x1', '2x1', '1x2', '2x2']);
 const VALID_CONDITIONS = new Set<AlertConditionType>([
   'price_above',
   'price_below',
@@ -57,12 +60,9 @@ const VALID_CONDITIONS = new Set<AlertConditionType>([
   'smc_ob_tap',
 ]);
 
-const MAX_ID_LENGTH = 128;
 const MAX_DISPLAY_NAME_LENGTH = 80;
 const MAX_PHOTO_URL_LENGTH = 512;
 const MAX_EMAIL_LENGTH = 160;
-const MAX_SYMBOL_LENGTH = 24;
-const MAX_SYMBOLS_LIST = 60;
 const MAX_NOTE_TITLE_LENGTH = 120;
 const MAX_NOTE_BODY_LENGTH = 4000;
 const MAX_ALERT_MESSAGE_LENGTH = 240;
@@ -73,43 +73,17 @@ export interface FirebaseWorkspaceData {
   layoutType: MultiChartLayoutType;
   watchlistSymbols: string[];
   redFlagSymbols: string[];
+  /** Serialized rich UI state (panes, indicators, chartSettings, watchlists, presets, paperAccount, smcRules) */
+  uiStateJson?: string;
+  /** Origin tab/device ID to suppress echo loops while syncing live across Desktop & Mobile */
+  sourceClientId?: string;
+  updatedAtMs?: number;
 }
 
-function sanitizeId(raw: string, fallbackPrefix = 'doc'): string {
-  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, MAX_ID_LENGTH);
-  if (cleaned.length >= 1 && ID_PATTERN.test(cleaned)) return cleaned;
-  return `${fallbackPrefix}_${Date.now()}`;
-}
-
-function sanitizeSymbol(raw: string): string {
-  const cleaned = raw
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '')
-    .slice(0, MAX_SYMBOL_LENGTH);
-  return cleaned.length >= 3 && SYMBOL_PATTERN.test(cleaned) ? cleaned : 'BTCUSDT';
-}
-
-function sanitizeInterval(raw: string): BybitInterval {
-  return VALID_INTERVALS.has(raw as BybitInterval) ? (raw as BybitInterval) : '15';
-}
-
-function sanitizeLayout(raw: string): MultiChartLayoutType {
-  return VALID_LAYOUTS.has(raw as MultiChartLayoutType) ? (raw as MultiChartLayoutType) : '1x1';
-}
-
-function sanitizeSymbolList(list: string[]): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of list) {
-    const sym = sanitizeSymbol(raw);
-    if (!seen.has(sym)) {
-      seen.add(sym);
-      out.push(sym);
-      if (out.length >= MAX_SYMBOLS_LIST) break;
-    }
-  }
-  return out;
+export interface FirebaseDrawingsSnapshot {
+  drawingsBySymbolJson: string;
+  sourceClientId?: string;
+  updatedAtMs?: number;
 }
 
 function timestampToIso(value: unknown): string {
@@ -210,6 +184,9 @@ export function subscribeFirebaseWorkspace(
         redFlagSymbols: Array.isArray(d.redFlagSymbols)
           ? sanitizeSymbolList(d.redFlagSymbols.filter((x): x is string => typeof x === 'string'))
           : [],
+        uiStateJson: typeof d.uiStateJson === 'string' ? d.uiStateJson : undefined,
+        sourceClientId: typeof d.sourceClientId === 'string' ? d.sourceClientId : undefined,
+        updatedAtMs: typeof d.updatedAtMs === 'number' && Number.isFinite(d.updatedAtMs) ? d.updatedAtMs : undefined,
       });
     },
     (error) => {
@@ -230,31 +207,95 @@ export async function saveFirebaseWorkspace(
   const wsPath = `users/${safeUid}/workspaces/default`;
   const wsRef = doc(db, 'users', safeUid, 'workspaces', 'default');
 
-  const sanitized = {
+  const payload: Record<string, unknown> = {
+    uid: safeUid,
     activeSymbol: sanitizeSymbol(workspace.activeSymbol),
     activeInterval: sanitizeInterval(workspace.activeInterval),
     layoutType: sanitizeLayout(workspace.layoutType),
     watchlistSymbols: sanitizeSymbolList(workspace.watchlistSymbols),
     redFlagSymbols: sanitizeSymbolList(workspace.redFlagSymbols),
+    updatedAtMs:
+      typeof workspace.updatedAtMs === 'number' && Number.isFinite(workspace.updatedAtMs)
+        ? workspace.updatedAtMs
+        : Date.now(),
+    updatedAt: serverTimestamp(),
   };
 
+  if (typeof workspace.sourceClientId === 'string' && workspace.sourceClientId.trim()) {
+    payload.sourceClientId = workspace.sourceClientId.trim().slice(0, 80);
+  }
+  if (
+    typeof workspace.uiStateJson === 'string' &&
+    workspace.uiStateJson.length > 0 &&
+    workspace.uiStateJson.length <= MAX_UI_STATE_JSON_LENGTH
+  ) {
+    payload.uiStateJson = workspace.uiStateJson;
+  }
+
   try {
-    const existing = await getDoc(wsRef);
-    if (!existing.exists()) {
-      await setDoc(wsRef, {
-        uid: safeUid,
-        ...sanitized,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(wsRef, {
-        ...sanitized,
-        updatedAt: serverTimestamp(),
-      });
-    }
+    await setDoc(wsRef, payload, { merge: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, wsPath);
+  }
+}
+
+export function subscribeFirebaseDrawings(
+  uid: string,
+  onData: (snapshot: FirebaseDrawingsSnapshot | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const safeUid = sanitizeId(uid, 'u');
+  const drawPath = `users/${safeUid}/workspaces/drawings`;
+  const drawRef = doc(db, 'users', safeUid, 'workspaces', 'drawings');
+
+  return onSnapshot(
+    drawRef,
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      const d = snap.data();
+      onData({
+        drawingsBySymbolJson:
+          typeof d.drawingsBySymbolJson === 'string' ? d.drawingsBySymbolJson : '{}',
+        sourceClientId: typeof d.sourceClientId === 'string' ? d.sourceClientId : undefined,
+        updatedAtMs: typeof d.updatedAtMs === 'number' && Number.isFinite(d.updatedAtMs) ? d.updatedAtMs : undefined,
+      });
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, drawPath);
+      } catch (wrapped) {
+        onError?.(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function saveFirebaseDrawings(
+  uid: string,
+  drawingsBySymbol: Record<string, unknown>,
+  sourceClientId?: string
+): Promise<void> {
+  const safeUid = sanitizeId(uid, 'u');
+  const drawPath = `users/${safeUid}/workspaces/drawings`;
+  const drawRef = doc(db, 'users', safeUid, 'workspaces', 'drawings');
+
+  const payload: Record<string, unknown> = {
+    uid: safeUid,
+    drawingsBySymbolJson: buildBoundedDrawingsJson(drawingsBySymbol),
+    updatedAtMs: Date.now(),
+    updatedAt: serverTimestamp(),
+  };
+  if (sourceClientId && sourceClientId.trim()) {
+    payload.sourceClientId = sourceClientId.trim().slice(0, 80);
+  }
+
+  try {
+    await setDoc(drawRef, payload, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, drawPath);
   }
 }
 

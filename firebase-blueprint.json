@@ -99,11 +99,25 @@
         },
         "watchlistSymbols": {
           "type": "array",
-          "description": "Bounded list of up to 60 Bybit perpetual symbols in the primary watchlist."
+          "description": "Bounded list of up to 200 Bybit perpetual symbols in the primary watchlist."
         },
         "redFlagSymbols": {
           "type": "array",
-          "description": "Bounded list of up to 60 symbols flagged in the Red List."
+          "description": "Bounded list of up to 200 symbols flagged in the Red List."
+        },
+        "uiStateJson": {
+          "type": "string",
+          "maxLength": 450000,
+          "description": "Serialized workspace UI preferences (panes, indicators, chart settings, watchlists, presets, paper account, and SMC rules)."
+        },
+        "sourceClientId": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Origin device/tab identifier used to suppress self-echo during real-time Desktop/Mobile sync."
+        },
+        "updatedAtMs": {
+          "type": "number",
+          "description": "Client epoch timestamp (ms) of the latest workspace sync write."
         },
         "createdAt": {
           "type": "string",
@@ -123,7 +137,6 @@
         "layoutType",
         "watchlistSymbols",
         "redFlagSymbols",
-        "createdAt",
         "updatedAt"
       ]
     },

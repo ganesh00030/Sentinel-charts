@@ -67,6 +67,7 @@ import {
   fetchPaperAccount,
   fetchTickers,
   fetchUserWorkspace,
+  getAccessToken,
   logoutUser,
   restoreAuthSession,
   saveNotificationSettings,
@@ -131,7 +132,9 @@ import {
 } from './chart/replay';
 import {
   EMPTY_VELA_DRAWING_UI_STATE,
+  loadAllVelaDrawingsDocs,
   migrateLegacyChartDrawingsToVelaDoc,
+  onVelaDrawingsSaved,
   saveVelaDrawingsDoc,
   type VelaDrawingControllerHandle,
   type VelaDrawingUiState,
@@ -197,15 +200,22 @@ import { FloatingFavoritesBar } from './components/FloatingFavoritesBar';
 import { LiquidationHeatmapPanel } from './components/LiquidationHeatmapPanel';
 import { useFirebase } from './contexts/FirebaseContext';
 import {
+  buildCanonicalDrawingsSig,
+  buildCanonicalWorkspaceSig,
   createFirebaseAlert,
   deleteFirebaseAlert,
   deleteFirebaseNote,
+  normalizeWorkspacePanesForSync,
+  parseFirebaseUiStateJson,
+  saveFirebaseDrawings,
   saveFirebaseNote,
   saveFirebaseWorkspace,
   subscribeFirebaseAlerts,
+  subscribeFirebaseDrawings,
   subscribeFirebaseNotes,
   subscribeFirebaseWorkspace,
   toggleFirebaseAlert,
+  type FirebaseWorkspaceData,
 } from './lib/firebaseSync';
 import {
   cancelPaperOrder,
@@ -417,24 +427,32 @@ export default function App() {
   const panes = activeDesktopTab.panes;
   const activePaneId = activeDesktopTab.activePaneId;
 
+  const desktopTabsRef = useRef(desktopTabs);
+  desktopTabsRef.current = desktopTabs;
+
   const setLayoutType = useCallback(
     (updater: MultiChartLayoutType | ((prev: MultiChartLayoutType) => MultiChartLayoutType)) => {
-      setDesktopTabs((prevTabs) =>
-        prevTabs.map((tab) => {
+      setDesktopTabs((prevTabs) => {
+        let changed = false;
+        const nextTabs = prevTabs.map((tab) => {
           if (tab.id !== activeDesktopTabIdRef.current) return tab;
           const nextLayout =
             typeof updater === 'function' ? updater(tab.layoutType) : updater;
+          if (nextLayout === tab.layoutType) return tab;
+          changed = true;
           return { ...tab, layoutType: nextLayout };
-        })
-      );
+        });
+        return changed ? nextTabs : prevTabs;
+      });
     },
     []
   );
 
   const setPanes = useCallback(
     (updater: ChartPaneConfig[] | ((prev: ChartPaneConfig[]) => ChartPaneConfig[])) => {
-      setDesktopTabs((prevTabs) =>
-        prevTabs.map((tab) => {
+      setDesktopTabs((prevTabs) => {
+        let changed = false;
+        const nextTabs = prevTabs.map((tab) => {
           if (tab.id !== activeDesktopTabIdRef.current) return tab;
           const nextPanesRaw =
             typeof updater === 'function' ? updater(tab.panes) : updater;
@@ -448,22 +466,41 @@ export default function App() {
           const nextActivePaneId = nextPanes.some((p) => p.id === tab.activePaneId)
             ? tab.activePaneId
             : (nextPanes[0]?.id ?? tab.activePaneId);
+          const samePanes =
+            nextPanes.length === tab.panes.length &&
+            nextPanes.every((p, idx) => {
+              const cur = tab.panes[idx];
+              return (
+                cur &&
+                p.id === cur.id &&
+                p.symbol === cur.symbol &&
+                p.interval === cur.interval &&
+                p.chartType === cur.chartType
+              );
+            });
+          if (samePanes && nextActivePaneId === tab.activePaneId) return tab;
+          changed = true;
           return { ...tab, panes: nextPanes, activePaneId: nextActivePaneId };
-        })
-      );
+        });
+        return changed ? nextTabs : prevTabs;
+      });
     },
     []
   );
 
   const setActivePaneId = useCallback(
     (updater: string | ((prev: string) => string)) => {
-      setDesktopTabs((prevTabs) =>
-        prevTabs.map((tab) => {
+      setDesktopTabs((prevTabs) => {
+        let changed = false;
+        const nextTabs = prevTabs.map((tab) => {
           if (tab.id !== activeDesktopTabIdRef.current) return tab;
           const nextId = typeof updater === 'function' ? updater(tab.activePaneId) : updater;
+          if (nextId === tab.activePaneId) return tab;
+          changed = true;
           return { ...tab, activePaneId: nextId };
-        })
-      );
+        });
+        return changed ? nextTabs : prevTabs;
+      });
     },
     []
   );
@@ -489,28 +526,24 @@ export default function App() {
 
   const handleAddDesktopTab = useCallback(() => {
     setReplayPlaying(false);
-    setDesktopTabs((prevTabs) => {
-      const { tabs: nextTabs, addedTab } = addDesktopTab(prevTabs);
-      if (addedTab) {
-        setActiveDesktopTabId(addedTab.id);
-      }
-      return nextTabs;
-    });
+    const { tabs: nextTabs, addedTab } = addDesktopTab(desktopTabsRef.current);
+    setDesktopTabs(nextTabs);
+    if (addedTab) {
+      setActiveDesktopTabId(addedTab.id);
+    }
   }, []);
 
   const handleRemoveDesktopTab = useCallback((targetTabId: string) => {
     setReplayPlaying(false);
-    setDesktopTabs((prevTabs) => {
-      const { tabs: nextTabs, activeTabId: nextActiveId } = removeDesktopTab(
-        prevTabs,
-        activeDesktopTabIdRef.current,
-        targetTabId
-      );
-      if (nextActiveId !== activeDesktopTabIdRef.current) {
-        setActiveDesktopTabId(nextActiveId);
-      }
-      return nextTabs;
-    });
+    const { tabs: nextTabs, activeTabId: nextActiveId } = removeDesktopTab(
+      desktopTabsRef.current,
+      activeDesktopTabIdRef.current,
+      targetTabId
+    );
+    setDesktopTabs(nextTabs);
+    if (nextActiveId !== activeDesktopTabIdRef.current) {
+      setActiveDesktopTabId(nextActiveId);
+    }
   }, []);
   const [syncConfig, setSyncConfig] = useState<LayoutSyncConfig>({
     crosshair: true,
@@ -691,7 +724,12 @@ export default function App() {
   const paperCloudPushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { firebaseUser, authReady, userDocReady, signOutFirebase } = useFirebase();
   const firebaseWorkspaceHydratedRef = useRef(false);
+  const [firebaseWorkspaceHydrated, setFirebaseWorkspaceHydrated] = useState(false);
   const lastFirebaseWsSigRef = useRef<string>('');
+  const suppressFirebaseWsPushUntilMsRef = useRef<number>(0);
+  const firebaseDrawingsHydratedRef = useRef(false);
+  const lastFirebaseDrawingsSigRef = useRef<string>('');
+  const buildFirebaseWorkspacePayloadRef = useRef<(() => FirebaseWorkspaceData) | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileViewTab>('chart');
   const [indicatorsModalOpen, setIndicatorsModalOpen] = useState(false);
   const [symbolSearchOpen, setSymbolSearchOpen] = useState(false);
@@ -2205,13 +2243,13 @@ export default function App() {
         prev.symbol === next.symbol &&
         prev.side === next.side &&
         prev.orderType === next.orderType &&
-        prev.entryPrice === next.entryPrice &&
-        prev.takeProfit === next.takeProfit &&
-        prev.stopLoss === next.stopLoss &&
-        prev.qty === next.qty &&
-        prev.riskUsd === next.riskUsd &&
-        prev.rewardUsd === next.rewardUsd &&
-        prev.riskReward === next.riskReward &&
+        Object.is(prev.entryPrice, next.entryPrice) &&
+        Object.is(prev.takeProfit, next.takeProfit) &&
+        Object.is(prev.stopLoss, next.stopLoss) &&
+        Object.is(prev.qty, next.qty) &&
+        Object.is(prev.riskUsd, next.riskUsd) &&
+        Object.is(prev.rewardUsd, next.rewardUsd) &&
+        Object.is(prev.riskReward, next.riskReward) &&
         prev.sourceDrawingId === next.sourceDrawingId
       ) {
         return prev;
@@ -2452,19 +2490,21 @@ export default function App() {
     setActiveWatchlistId(id);
   }, []);
 
+  const watchlistsRef = useRef(watchlists);
+  watchlistsRef.current = watchlists;
+
   const handleCreateWatchlist = useCallback((customLabel?: string) => {
-    setWatchlists((prev) => {
-      const numericCount = prev.filter((w) => !w.isRedFlag).length;
-      const label = customLabel?.trim() || String(numericCount + 1);
-      const id = makeId('wl');
-      const created: WatchlistCollection = {
-        id,
-        label,
-        symbols: ['BTCUSDT', 'ETHUSDT'],
-      };
-      setActiveWatchlistId(id);
-      return [...prev, created];
-    });
+    const prev = watchlistsRef.current;
+    const numericCount = prev.filter((w) => !w.isRedFlag).length;
+    const label = customLabel?.trim() || String(numericCount + 1);
+    const id = makeId('wl');
+    const created: WatchlistCollection = {
+      id,
+      label,
+      symbols: ['BTCUSDT', 'ETHUSDT'],
+    };
+    setWatchlists((cur) => [...cur, created]);
+    setActiveWatchlistId(id);
   }, []);
 
   const handleRenameWatchlist = useCallback((id: string, label: string) => {
@@ -2475,17 +2515,16 @@ export default function App() {
 
   const handleDeleteWatchlist = useCallback(
     (id: string) => {
-      setWatchlists((prev) => {
-        const target = prev.find((w) => w.id === id);
-        if (!target || target.isRedFlag) return prev;
-        const remaining = prev.filter((w) => w.id !== id);
-        if (remaining.filter((w) => !w.isRedFlag).length === 0) return prev;
-        if (activeWatchlistId === id) {
-          const fallback = remaining.find((w) => !w.isRedFlag) ?? remaining[0];
-          if (fallback) setActiveWatchlistId(fallback.id);
-        }
-        return remaining;
-      });
+      const prev = watchlistsRef.current;
+      const target = prev.find((w) => w.id === id);
+      if (!target || target.isRedFlag) return;
+      const remaining = prev.filter((w) => w.id !== id);
+      if (remaining.filter((w) => !w.isRedFlag).length === 0) return;
+      setWatchlists(remaining);
+      if (activeWatchlistId === id) {
+        const fallback = remaining.find((w) => !w.isRedFlag) ?? remaining[0];
+        if (fallback) setActiveWatchlistId(fallback.id);
+      }
     },
     [activeWatchlistId]
   );
@@ -2604,33 +2643,55 @@ export default function App() {
     [activeWatchlistId]
   );
 
-  // Cloud Save Layout
+  // Cloud Save Layout (supports both Firebase Cloud Firestore and Express backend accounts)
   const handleSaveLayout = async () => {
-    if (!user) {
+    if (!user && !firebaseUser) {
       setAuthModalOpen(true);
       return;
     }
     setSaveStatus('Saving...');
     try {
-      await saveUserLayout({
-        id: `default-workstation:${user.id}`,
-        name: 'SMC Sentinel Workstation',
-        layoutType,
-        configJson: JSON.stringify({
-          panes,
-          syncConfig,
-          indicators,
-          candleStyle,
-          indicatorPresets,
-          watchlists,
-          activeWatchlistId,
-          sessionSettings,
-          chartSettings,
-        }),
-      });
-      void saveUserWatchlist(watchlist).catch(() => {});
+      const saveTasks: Promise<unknown>[] = [];
+      if (firebaseUser && userDocReady && buildFirebaseWorkspacePayloadRef.current) {
+        const payload = buildFirebaseWorkspacePayloadRef.current();
+        lastFirebaseWsSigRef.current = JSON.stringify({
+          activeSymbol: payload.activeSymbol,
+          activeInterval: payload.activeInterval,
+          layoutType: payload.layoutType,
+          watchlistSymbols: payload.watchlistSymbols,
+          redFlagSymbols: payload.redFlagSymbols,
+          uiStateJson: payload.uiStateJson ?? '',
+        });
+        saveTasks.push(saveFirebaseWorkspace(firebaseUser.uid, payload));
+        const allDrawings = loadAllVelaDrawingsDocs();
+        saveTasks.push(
+          saveFirebaseDrawings(firebaseUser.uid, allDrawings, paperSyncClientIdRef.current)
+        );
+      }
+      if (user && getAccessToken()) {
+        saveTasks.push(
+          saveUserLayout({
+            id: `default-workstation:${user.id}`,
+            name: 'SMC Sentinel Workstation',
+            layoutType,
+            configJson: JSON.stringify({
+              panes,
+              syncConfig,
+              indicators,
+              candleStyle,
+              indicatorPresets,
+              watchlists,
+              activeWatchlistId,
+              sessionSettings,
+              chartSettings,
+            }),
+          })
+        );
+        void saveUserWatchlist(watchlist).catch(() => {});
+      }
+      await Promise.all(saveTasks);
       setSaveStatus('Saved');
-      setSyncNotice('Settings & layout saved to cloud');
+      setSyncNotice('Settings & layout synced to cloud');
       setTimeout(() => setSaveStatus(null), 2500);
     } catch (err) {
       setSaveStatus('Error');
@@ -2701,7 +2762,12 @@ export default function App() {
       // Ignore storage quota issues
     }
 
-    if (user) {
+    if (firebaseUser && userDocReady && buildFirebaseWorkspacePayloadRef.current) {
+      void saveFirebaseWorkspace(firebaseUser.uid, buildFirebaseWorkspacePayloadRef.current()).catch(
+        () => {}
+      );
+    }
+    if (user && getAccessToken()) {
       void saveUserLayout({
         id: `default-workstation:${user.id}`,
         name: 'SMC Sentinel Workstation',
@@ -3046,22 +3112,93 @@ export default function App() {
   const handleAuthenticatedRef = useRef(handleAuthenticated);
   handleAuthenticatedRef.current = handleAuthenticated;
 
+  const buildFirebaseWorkspacePayload = useCallback((): FirebaseWorkspaceData => {
+    const primarySymbols =
+      watchlists.find((w) => w.id === 'list-1' || (!w.isRedFlag && w.id !== 'red'))?.symbols ?? [];
+    const redSymbols =
+      watchlists.find((w) => w.isRedFlag || w.id === 'red' || w.id === 'list-red')?.symbols ?? [];
+    const syncedPanes =
+      normalizeWorkspacePanesForSync(panes) ??
+      panes.map((p) => ({
+        symbol: p.symbol,
+        interval: p.interval,
+        chartType: p.chartType,
+      }));
+    const uiStateJson = JSON.stringify({
+      panes: syncedPanes,
+      syncConfig,
+      indicators,
+      candleStyle,
+      indicatorPresets,
+      watchlists,
+      activeWatchlistId,
+      sessionSettings,
+      chartSettings,
+      favoriteTimeframes,
+      paperAccount,
+      smcRules: loadSmcSentinelRules(),
+      smcWatchlist: loadAlertsWatchlist(),
+    });
+    return {
+      activeSymbol,
+      activeInterval: activePane.interval,
+      layoutType,
+      watchlistSymbols: primarySymbols,
+      redFlagSymbols: redSymbols,
+      uiStateJson,
+      sourceClientId: paperSyncClientIdRef.current,
+      updatedAtMs: Date.now(),
+    };
+  }, [
+    watchlists,
+    activeWatchlistId,
+    panes,
+    activeSymbol,
+    activePane.interval,
+    layoutType,
+    syncConfig,
+    indicators,
+    candleStyle,
+    indicatorPresets,
+    sessionSettings,
+    chartSettings,
+    favoriteTimeframes,
+    paperAccount,
+    smcConfigSyncVersion,
+  ]);
+
+  buildFirebaseWorkspacePayloadRef.current = buildFirebaseWorkspacePayload;
+
   // Firebase Auth & Real-Time Firestore Listeners (attached ONLY when authReady && firebaseUser && userDocReady)
   useEffect(() => {
     if (!authReady) return;
     if (!firebaseUser) {
       firebaseWorkspaceHydratedRef.current = false;
+      setFirebaseWorkspaceHydrated(false);
       lastFirebaseWsSigRef.current = '';
+      suppressFirebaseWsPushUntilMsRef.current = 0;
+      firebaseDrawingsHydratedRef.current = false;
+      lastFirebaseDrawingsSigRef.current = '';
       return;
     }
 
+    const nextEmail = firebaseUser.email ?? '';
+    const nextDisplayName =
+      firebaseUser.displayName?.trim() || firebaseUser.email?.split('@')[0] || 'Trader';
     setUser((prev) => {
       if (prev && prev.id !== firebaseUser.uid) return prev;
+      if (
+        prev &&
+        prev.id === firebaseUser.uid &&
+        prev.email === nextEmail &&
+        prev.displayName === nextDisplayName
+      ) {
+        return prev;
+      }
       return {
         id: firebaseUser.uid,
-        email: firebaseUser.email ?? '',
-        displayName:
-          firebaseUser.displayName?.trim() || firebaseUser.email?.split('@')[0] || 'Trader',
+        email: nextEmail,
+        displayName: nextDisplayName,
         createdAt: firebaseUser.metadata?.creationTime ?? new Date().toISOString(),
       };
     });
@@ -3072,76 +3209,242 @@ export default function App() {
     const unsubWorkspace = subscribeFirebaseWorkspace(
       uid,
       (ws) => {
-        firebaseWorkspaceHydratedRef.current = true;
-        if (!ws) return;
-        const sig = JSON.stringify(ws);
-        if (sig === lastFirebaseWsSigRef.current) return;
-        lastFirebaseWsSigRef.current = sig;
-
-        if (ws.watchlistSymbols.length > 0 || ws.redFlagSymbols.length > 0) {
-          setWatchlists((prev) =>
-            prev.map((w) => {
-              if (w.id === 'list-1' && ws.watchlistSymbols.length > 0) {
-                return { ...w, symbols: ws.watchlistSymbols };
-              }
-              if (w.id === 'list-red') {
-                return { ...w, symbols: ws.redFlagSymbols };
-              }
-              return w;
-            })
-          );
+        if (!ws) {
+          // First-time Firebase sync for this account: seed current device UI state immediately
+          const seedPayload = buildFirebaseWorkspacePayloadRef.current?.();
+          if (seedPayload) {
+            lastFirebaseWsSigRef.current = buildCanonicalWorkspaceSig(seedPayload);
+            void saveFirebaseWorkspace(uid, seedPayload).catch(() => {});
+          }
+          firebaseWorkspaceHydratedRef.current = true;
+          setFirebaseWorkspaceHydrated(true);
+          return;
         }
+
+        const wasHydrated = firebaseWorkspaceHydratedRef.current;
+        firebaseWorkspaceHydratedRef.current = true;
+        setFirebaseWorkspaceHydrated(true);
+
+        // Ignore our own write echo once already hydrated
+        if (wasHydrated && ws.sourceClientId === paperSyncClientIdRef.current) {
+          return;
+        }
+
+        const contentSig = buildCanonicalWorkspaceSig(ws);
+        if (contentSig === lastFirebaseWsSigRef.current) return;
+        lastFirebaseWsSigRef.current = contentSig;
+        // Suppress bouncing an echo write while applying this remote snapshot & normalizing defaults
+        suppressFirebaseWsPushUntilMsRef.current = Date.now() + 250;
+
+        const rich = parseFirebaseUiStateJson(ws.uiStateJson);
+        if (rich) {
+          const normalizedPanes = normalizeWorkspacePanesForSync(rich.panes);
+          if (normalizedPanes) {
+            setPanes((prev) =>
+              prev.map((p, idx) => ({
+                ...p,
+                symbol: normalizedPanes[idx].symbol,
+                interval: normalizedPanes[idx].interval,
+                chartType: normalizedPanes[idx].chartType,
+              }))
+            );
+          } else {
+            setPanes((prev) =>
+              prev.map((p, idx) =>
+                idx === 0
+                  ? { ...p, symbol: ws.activeSymbol, interval: ws.activeInterval }
+                  : p
+              )
+            );
+          }
+          if (rich.syncConfig && typeof rich.syncConfig === 'object') {
+            setSyncConfig(rich.syncConfig as LayoutSyncConfig);
+          }
+          if (rich.indicators && typeof rich.indicators === 'object') {
+            const incomingInd = rich.indicators as Partial<IndicatorSettings>;
+            setIndicators({
+              ...INITIAL_INDICATORS,
+              ...incomingInd,
+              rsiConfig: normalizeRsiConfig(incomingInd.rsiConfig),
+              smc: { ...INITIAL_INDICATORS.smc, ...(incomingInd.smc ?? {}) },
+            });
+          }
+          if (rich.candleStyle && typeof rich.candleStyle === 'object') {
+            setCandleStyle(rich.candleStyle as CandleStyleConfig);
+          }
+          if (Array.isArray(rich.indicatorPresets)) {
+            setIndicatorPresets(rich.indicatorPresets as IndicatorPreset[]);
+          }
+          if (Array.isArray(rich.watchlists) && rich.watchlists.length > 0) {
+            setWatchlists(rich.watchlists as WatchlistCollection[]);
+            if (typeof rich.activeWatchlistId === 'string' && rich.activeWatchlistId) {
+              setActiveWatchlistId(rich.activeWatchlistId);
+            }
+          } else if (ws.watchlistSymbols.length > 0 || ws.redFlagSymbols.length > 0) {
+            setWatchlists((prev) =>
+              prev.map((w) => {
+                if (w.id === 'list-1' && ws.watchlistSymbols.length > 0) {
+                  return { ...w, symbols: ws.watchlistSymbols };
+                }
+                if (w.isRedFlag || w.id === 'red' || w.id === 'list-red') {
+                  return { ...w, symbols: ws.redFlagSymbols };
+                }
+                return w;
+              })
+            );
+          }
+          if (rich.sessionSettings && typeof rich.sessionSettings === 'object') {
+            const ss = rich.sessionSettings as Partial<TradingSessionSettings>;
+            setSessionSettings({
+              showClock: typeof ss.showClock === 'boolean' ? ss.showClock : true,
+              showSessionBoxes: Boolean(ss.showSessionBoxes),
+            });
+          }
+          if (rich.chartSettings && typeof rich.chartSettings === 'object') {
+            setChartSettings(mergeChartSettings(rich.chartSettings as Partial<ChartSettings>));
+          }
+          if (Array.isArray(rich.favoriteTimeframes) && rich.favoriteTimeframes.length > 0) {
+            setFavoriteTimeframes(rich.favoriteTimeframes as BybitInterval[]);
+          }
+          if (rich.paperAccount && typeof rich.paperAccount === 'object') {
+            const incomingPaper = sanitizePaperAccountState(rich.paperAccount);
+            const incomingSig = paperAccountContentSig(incomingPaper);
+            if (incomingSig !== paperAccountContentSig(paperAccountRef.current)) {
+              savePaperAccount(incomingPaper);
+              setPaperAccount(incomingPaper);
+            }
+          }
+          if (Array.isArray(rich.smcRules) && rich.smcRules.length > 0) {
+            saveSmcSentinelRules(rich.smcRules as SmcSentinelAlertRule[]);
+            if (Array.isArray(rich.smcWatchlist)) {
+              saveAlertsWatchlist(rich.smcWatchlist as string[]);
+            }
+            setSmcConfigSyncVersion((v) => v + 1);
+          }
+        } else {
+          // Legacy workspace document (without uiStateJson)
+          setPanes((prev) =>
+            prev.map((p, idx) =>
+              idx === 0
+                ? { ...p, symbol: ws.activeSymbol, interval: ws.activeInterval }
+                : p
+            )
+          );
+          if (ws.watchlistSymbols.length > 0 || ws.redFlagSymbols.length > 0) {
+            setWatchlists((prev) =>
+              prev.map((w) => {
+                if (w.id === 'list-1' && ws.watchlistSymbols.length > 0) {
+                  return { ...w, symbols: ws.watchlistSymbols };
+                }
+                if (w.isRedFlag || w.id === 'red' || w.id === 'list-red') {
+                  return { ...w, symbols: ws.redFlagSymbols };
+                }
+                return w;
+              })
+            );
+          }
+        }
+
         setLayoutType(ws.layoutType);
-        setSyncNotice('Firebase Cloud Firestore synced');
+        setSyncNotice('Synced across devices · Firebase');
       },
       (err) => {
         setSyncNotice(err.message.slice(0, 120));
       }
     );
 
-    const unsubNotes = subscribeFirebaseNotes(uid, (cloudNotes) => {
-      if (cloudNotes.length > 0) {
-        setNotes(cloudNotes);
+    const unsubDrawings = subscribeFirebaseDrawings(uid, (snap) => {
+      if (!snap) {
+        firebaseDrawingsHydratedRef.current = true;
+        const localDocs = loadAllVelaDrawingsDocs();
+        if (Object.keys(localDocs).length > 0) {
+          lastFirebaseDrawingsSigRef.current = buildCanonicalDrawingsSig(localDocs);
+          void saveFirebaseDrawings(uid, localDocs, paperSyncClientIdRef.current).catch(() => {});
+        }
+        return;
       }
+      const wasHydrated = firebaseDrawingsHydratedRef.current;
+      firebaseDrawingsHydratedRef.current = true;
+      if (wasHydrated && snap.sourceClientId === paperSyncClientIdRef.current) return;
+      try {
+        const parsed = JSON.parse(snap.drawingsBySymbolJson) as Record<
+          string,
+          Parameters<typeof saveVelaDrawingsDoc>[1]
+        >;
+        if (!parsed || typeof parsed !== 'object') return;
+        const incomingSig = buildCanonicalDrawingsSig(parsed);
+        if (incomingSig === lastFirebaseDrawingsSigRef.current) return;
+        lastFirebaseDrawingsSigRef.current = incomingSig;
+        for (const [sym, docVal] of Object.entries(parsed)) {
+          if (docVal && Array.isArray(docVal.drawings)) {
+            saveVelaDrawingsDoc(sym, docVal, { silent: true });
+            if (sym === activeSymbolRef.current) {
+              drawingControllerRef.current?.fromJSON(docVal, { silent: true });
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed cloud drawings snapshot
+      }
+    });
+
+    let drawingsPushTimer: ReturnType<typeof setTimeout> | null = null;
+    const unsubLocalDrawings = onVelaDrawingsSaved(() => {
+      if (!firebaseDrawingsHydratedRef.current) return;
+      if (drawingsPushTimer) clearTimeout(drawingsPushTimer);
+      drawingsPushTimer = setTimeout(() => {
+        const allDocs = loadAllVelaDrawingsDocs();
+        const sig = buildCanonicalDrawingsSig(allDocs);
+        if (sig === lastFirebaseDrawingsSigRef.current) return;
+        lastFirebaseDrawingsSigRef.current = sig;
+        void saveFirebaseDrawings(uid, allDocs, paperSyncClientIdRef.current).catch(() => {});
+      }, 800);
+    });
+
+    const unsubNotes = subscribeFirebaseNotes(uid, (cloudNotes) => {
+      setNotes(cloudNotes);
     });
 
     const unsubAlerts = subscribeFirebaseAlerts(uid, (cloudAlerts) => {
-      if (cloudAlerts.length > 0) {
-        setAlerts(cloudAlerts);
-      }
+      setAlerts(cloudAlerts);
     });
 
     return () => {
+      if (drawingsPushTimer) clearTimeout(drawingsPushTimer);
       unsubWorkspace();
+      unsubDrawings();
+      unsubLocalDrawings();
       unsubNotes();
       unsubAlerts();
     };
   }, [authReady, firebaseUser, userDocReady]);
 
-  // Debounced Firestore sync when workspace/watchlist/Red List changes
+  // Real-time debounced Firestore sync whenever any workspace/UI/chart/watchlist/indicator/paper setting changes
   useEffect(() => {
-    if (!authReady || !firebaseUser || !userDocReady || !firebaseWorkspaceHydratedRef.current) {
+    if (!authReady || !firebaseUser || !userDocReady || !firebaseWorkspaceHydrated) {
       return;
     }
-    const primarySymbols = watchlists.find((w) => w.id === 'list-1')?.symbols ?? [];
-    const redSymbols = watchlists.find((w) => w.id === 'list-red')?.symbols ?? [];
-    const payload = {
-      activeSymbol,
-      activeInterval: activePane.interval,
-      layoutType,
-      watchlistSymbols: primarySymbols,
-      redFlagSymbols: redSymbols,
-    };
-    const sig = JSON.stringify(payload);
-    if (sig === lastFirebaseWsSigRef.current) return;
+    const payload = buildFirebaseWorkspacePayload();
+    const contentSig = buildCanonicalWorkspaceSig(payload);
+    if (Date.now() <= suppressFirebaseWsPushUntilMsRef.current) {
+      lastFirebaseWsSigRef.current = contentSig;
+      return;
+    }
+    if (contentSig === lastFirebaseWsSigRef.current) return;
 
     const timer = setTimeout(() => {
-      lastFirebaseWsSigRef.current = sig;
+      lastFirebaseWsSigRef.current = contentSig;
       void saveFirebaseWorkspace(firebaseUser.uid, payload).catch(() => {});
-    }, 800);
+    }, 600);
 
     return () => clearTimeout(timer);
-  }, [authReady, firebaseUser, userDocReady, watchlists, activeSymbol, activePane.interval, layoutType]);
+  }, [
+    authReady,
+    firebaseUser,
+    userDocReady,
+    firebaseWorkspaceHydrated,
+    buildFirebaseWorkspacePayload,
+  ]);
 
   const handleLogout = () => {
     void logoutUser();
@@ -3152,7 +3455,10 @@ export default function App() {
     paperCloudHydratedRef.current = false;
     lastSyncedPaperSigRef.current = '';
     firebaseWorkspaceHydratedRef.current = false;
+    setFirebaseWorkspaceHydrated(false);
     lastFirebaseWsSigRef.current = '';
+    firebaseDrawingsHydratedRef.current = false;
+    lastFirebaseDrawingsSigRef.current = '';
     setUser(null);
     setSyncNotice('Signed out · Local session');
   };

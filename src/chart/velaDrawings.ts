@@ -208,7 +208,7 @@ export interface VelaDrawingControllerHandle {
   clear: () => void;
   all: () => SerializedDrawing[];
   toJSON: () => DrawingsDocument;
-  fromJSON: (doc: DrawingsDocument | null) => void;
+  fromJSON: (doc: DrawingsDocument | null, options?: { silent?: boolean }) => void;
 }
 
 export const DEFAULT_VELA_FAVORITES: DrawingTypeKey[] = [
@@ -980,12 +980,61 @@ export function loadVelaDrawingsDoc(symbol: string): DrawingsDocument | null {
   return null;
 }
 
-export function saveVelaDrawingsDoc(symbol: string, doc: DrawingsDocument): void {
+type VelaDrawingsSavedListener = (symbol: string, doc: DrawingsDocument) => void;
+const velaDrawingsSavedListeners = new Set<VelaDrawingsSavedListener>();
+
+export function onVelaDrawingsSaved(listener: VelaDrawingsSavedListener): () => void {
+  velaDrawingsSavedListeners.add(listener);
+  return () => {
+    velaDrawingsSavedListeners.delete(listener);
+  };
+}
+
+export function loadAllVelaDrawingsDocs(): Record<string, DrawingsDocument> {
+  const out: Record<string, DrawingsDocument> = {};
+  if (typeof window === 'undefined') return out;
+  try {
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (!key || !key.startsWith(DOC_STORAGE_PREFIX)) continue;
+      const symbol = key.slice(DOC_STORAGE_PREFIX.length).trim().toUpperCase();
+      if (!symbol) continue;
+      const raw = window.localStorage.getItem(key);
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw) as DrawingsDocument;
+        if (parsed && Array.isArray(parsed.drawings) && parsed.drawings.length > 0) {
+          out[symbol] = parsed;
+        }
+      } catch {
+        // Ignore malformed per-symbol doc
+      }
+    }
+  } catch {
+    // Ignore storage enumeration errors
+  }
+  return out;
+}
+
+export function saveVelaDrawingsDoc(
+  symbol: string,
+  doc: DrawingsDocument,
+  options?: { silent?: boolean }
+): void {
   if (!symbol || typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(`${DOC_STORAGE_PREFIX}${symbol}`, JSON.stringify(doc));
   } catch {
     // Ignore storage quota errors
+  }
+  if (!options?.silent) {
+    for (const listener of velaDrawingsSavedListeners) {
+      try {
+        listener(symbol, doc);
+      } catch {
+        // Never disrupt chart drawing persistence
+      }
+    }
   }
 }
 

@@ -217,6 +217,10 @@ export function TradePanel({
   const brokerMenuRef = useRef<HTMLDivElement | null>(null);
   const lastDraftNonceRef = useRef<number>(tradeDraft?.nonce ?? 0);
   const lastLevelPatchNonceRef = useRef<number>(0);
+  const sizingModeRef = useRef<TradeSizingMode>(sizingMode);
+  sizingModeRef.current = sizingMode;
+  const sizingValueStrRef = useRef<string>(sizingValueStr);
+  sizingValueStrRef.current = sizingValueStr;
 
   const bidPrice = ticker?.bid1Price && ticker.bid1Price > 0 ? ticker.bid1Price : currentPrice ?? 0;
   const askPrice = ticker?.ask1Price && ticker.ask1Price > 0 ? ticker.ask1Price : currentPrice ?? 0;
@@ -276,10 +280,10 @@ export function TradePanel({
       setLinkedDrawingSymbol(null);
       setLinkedDrawingId(null);
     }
-    if (currentPrice && currentPrice > 0 && !entryPriceStr) {
-      setEntryPriceStr(currentPrice.toFixed(priceScale));
+    if (currentPrice && currentPrice > 0) {
+      setEntryPriceStr((cur) => (cur ? cur : currentPrice.toFixed(priceScale)));
     }
-  }, [symbol, currentPrice, priceScale, entryPriceStr, linkedDrawingSymbol]);
+  }, [symbol, currentPrice, priceScale, linkedDrawingSymbol]);
 
   // Hydrate exact Entry / TP / SL / Side from Long/Short chart drawing "Trade" button
   // and ensure all position sizing & risk metrics auto-calculate immediately
@@ -322,23 +326,21 @@ export function TradePanel({
 
     // When coming from a Long/Short drawing with SL, automatically ensure risk-based unit calculation
     // (if user was in raw 'units' mode or had an empty/zero sizing value, switch to 1% risk of balance)
+    const curSizingMode = sizingModeRef.current;
+    const currentSizingNum = Number(sizingValueStrRef.current);
     if (hasSl) {
-      const currentSizingNum = Number(sizingValueStr);
-      if (sizingMode === 'units' || !Number.isFinite(currentSizingNum) || currentSizingNum <= 0) {
+      if (curSizingMode === 'units' || !Number.isFinite(currentSizingNum) || currentSizingNum <= 0) {
         setSizingMode('risk_pct_balance');
         setSizingValueStr('1');
       }
-    } else {
-      const currentSizingNum = Number(sizingValueStr);
-      if (
-        sizingMode === 'risk_usd' ||
-        sizingMode === 'risk_pct_balance' ||
-        !Number.isFinite(currentSizingNum) ||
-        currentSizingNum <= 0
-      ) {
-        setSizingMode('pct_balance');
-        setSizingValueStr('5');
-      }
+    } else if (
+      curSizingMode === 'risk_usd' ||
+      curSizingMode === 'risk_pct_balance' ||
+      !Number.isFinite(currentSizingNum) ||
+      currentSizingNum <= 0
+    ) {
+      setSizingMode('pct_balance');
+      setSizingValueStr('5');
     }
 
     setLinkedDrawingSymbol(tradeDraft.sourceDrawingId ? tradeDraft.symbol : null);
@@ -347,7 +349,7 @@ export function TradePanel({
       `Auto-calculated ${tradeDraft.side === 'Buy' ? 'LONG' : 'SHORT'} ${tradeDraft.orderType.toUpperCase()} setup from chart.`
     );
     setError(null);
-  }, [tradeDraft, priceScale, brokerMode, dashboard?.wallet.totalEquity, paperAccount.balanceUsd, sizingMode, sizingValueStr]);
+  }, [tradeDraft, priceScale, brokerMode, dashboard?.wallet.totalEquity, paperAccount.balanceUsd]);
 
   // Apply real-time interactive chart drag updates for SL, TP, or Entry handles
   useEffect(() => {
@@ -362,10 +364,10 @@ export function TradePanel({
       setSlEnabled(true);
       setSlStr(formatted);
     } else if (tradeLevelPatch.level === 'entry') {
-      if (orderType === 'Market') setOrderType('Limit');
+      setOrderType((cur) => (cur === 'Market' ? 'Limit' : cur));
       setEntryPriceStr(formatted);
     }
-  }, [tradeLevelPatch, priceScale, orderType]);
+  }, [tradeLevelPatch, priceScale]);
 
   // Auto-hide Sizing & Broker dropdown menus on outside click / Escape
   useEffect(() => {
@@ -403,8 +405,10 @@ export function TradePanel({
         : bidPrice
       : Number(entryPriceStr) || currentPrice || 0;
 
-  const parsedTp = tpEnabled && tpStr.trim() ? Number(tpStr) : null;
-  const parsedSl = slEnabled && slStr.trim() ? Number(slStr) : null;
+  const rawTp = tpEnabled && tpStr.trim() ? Number(tpStr) : null;
+  const rawSl = slEnabled && slStr.trim() ? Number(slStr) : null;
+  const parsedTp = rawTp !== null && Number.isFinite(rawTp) && rawTp > 0 ? rawTp : null;
+  const parsedSl = rawSl !== null && Number.isFinite(rawSl) && rawSl > 0 ? rawSl : null;
   const accountBalance = Number(balanceStr) || 0;
   const sizingValue = Number(sizingValueStr) || 0;
 

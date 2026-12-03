@@ -89,6 +89,65 @@ async function startServer(): Promise<void> {
   app.use('/api/trade', createTradeRouter(db));
   app.use('/api/ai', createAiRouter());
 
+  // Reverse-proxy Firebase Auth handler paths (/__/auth/* and /__/firebase/*) so self-hosted
+  // deployments can set VITE_FIREBASE_AUTH_DOMAIN=<your-domain> for same-origin OAuth on Brave/Safari.
+  let firebaseAuthOrigin = '';
+  try {
+    const fs = await import('node:fs');
+    const cfgRaw = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8');
+    const cfg = JSON.parse(cfgRaw) as { authDomain?: string };
+    if (cfg.authDomain && /^[a-z0-9.-]+$/i.test(cfg.authDomain.trim())) {
+      firebaseAuthOrigin = `https://${cfg.authDomain.trim()}`;
+    }
+  } catch {
+    firebaseAuthOrigin = '';
+  }
+
+  if (firebaseAuthOrigin) {
+    app.use(['/__/auth', '/__/firebase'], async (req, res) => {
+      try {
+        const targetUrl = `${firebaseAuthOrigin}${req.originalUrl}`;
+        const upstreamRes = await fetch(targetUrl, {
+          method: req.method,
+          headers: {
+            accept: req.headers.accept ?? '*/*',
+            'user-agent': req.headers['user-agent'] ?? 'SentinelChartProxy',
+            ...(req.headers['content-type']
+              ? { 'content-type': String(req.headers['content-type']) }
+              : {}),
+            ...(req.headers.cookie ? { cookie: String(req.headers.cookie) } : {}),
+          },
+          body:
+            req.method !== 'GET' && req.method !== 'HEAD' && req.body
+              ? typeof req.body === 'string'
+                ? req.body
+                : JSON.stringify(req.body)
+              : undefined,
+          redirect: 'manual',
+        });
+
+        res.status(upstreamRes.status);
+        upstreamRes.headers.forEach((value, key) => {
+          const lower = key.toLowerCase();
+          if (
+            lower === 'content-encoding' ||
+            lower === 'transfer-encoding' ||
+            lower === 'connection' ||
+            lower === 'content-length'
+          ) {
+            return;
+          }
+          res.setHeader(key, value);
+        });
+        const buf = Buffer.from(await upstreamRes.arrayBuffer());
+        res.send(buf);
+      } catch (err) {
+        console.warn('[FirebaseAuthProxy] Upstream error:', err);
+        res.status(502).send('Firebase Auth proxy failed');
+      }
+    });
+  }
+
   // Express JSON error guard for /api routes
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found' });

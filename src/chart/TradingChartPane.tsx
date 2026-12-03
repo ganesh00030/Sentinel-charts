@@ -430,6 +430,8 @@ export function TradingChartPane({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [tzPopoverOpen, setTzPopoverOpen] = useState(false);
   const [rsiPaneTopPx, setRsiPaneTopPx] = useState<number | null>(null);
+  const lastRsiPaneTopPxRef = useRef<number | null>(null);
+  const rsiPaneTopRafRef = useRef<number | null>(null);
   const [jumpingDate, setJumpingDate] = useState(false);
   const [plusMenu, setPlusMenu] = useState<{
     price: number;
@@ -1058,16 +1060,25 @@ export function TradingChartPane({
       },
       all: () => chartRef.current?.drawings.all() ?? [],
       toJSON: () => chartRef.current?.drawings.toJSON() ?? { version: 1, drawings: [] },
-      fromJSON: (doc) => {
+      fromJSON: (doc, options) => {
         const chart = chartRef.current;
         if (!chart) return;
-        if (doc) {
-          const docToLoad = autoLockRef.current ? enforceAutoLockOnDoc(doc) : doc;
-          chart.drawings.fromJSON(docToLoad);
-          saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
-        } else {
-          chart.drawings.clear();
-          saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+        const silent = Boolean(options?.silent);
+        const prevSuppress = suppressDrawingPersistRef.current;
+        if (silent) {
+          suppressDrawingPersistRef.current = true;
+        }
+        try {
+          if (doc) {
+            const docToLoad = autoLockRef.current ? enforceAutoLockOnDoc(doc) : doc;
+            chart.drawings.fromJSON(docToLoad);
+            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON(), { silent });
+          } else {
+            chart.drawings.clear();
+            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON(), { silent });
+          }
+        } finally {
+          suppressDrawingPersistRef.current = prevSuppress;
         }
         emitDrawingUiState();
       },
@@ -1479,7 +1490,17 @@ export function TradingChartPane({
   const syncRsiOverlayAfterRender = useCallback((state: VelaRsiOverlayState) => {
     const topRounded = Math.round(state.topPx);
     if (Number.isFinite(topRounded) && topRounded > 0) {
-      setRsiPaneTopPx((prev) => (prev === topRounded ? prev : topRounded));
+      const prevTop = lastRsiPaneTopPxRef.current;
+      if (prevTop === null || Math.abs(prevTop - topRounded) >= 2) {
+        lastRsiPaneTopPxRef.current = topRounded;
+        if (rsiPaneTopRafRef.current !== null) {
+          cancelAnimationFrame(rsiPaneTopRafRef.current);
+        }
+        rsiPaneTopRafRef.current = requestAnimationFrame(() => {
+          rsiPaneTopRafRef.current = null;
+          setRsiPaneTopPx((prev) => (prev === topRounded ? prev : topRounded));
+        });
+      }
     }
 
     const r1El = rsi1AxisTagRef.current;
@@ -1988,9 +2009,14 @@ export function TradingChartPane({
       const initialDoc = loadVelaDrawingsDoc(symbolRef.current);
       if (initialDoc) {
         const docToLoad = autoLockRef.current ? enforceAutoLockOnDoc(initialDoc) : initialDoc;
-        chart.drawings.fromJSON(docToLoad);
+        suppressDrawingPersistRef.current = true;
+        try {
+          chart.drawings.fromJSON(docToLoad);
+        } finally {
+          suppressDrawingPersistRef.current = false;
+        }
         if (docToLoad !== initialDoc) {
-          saveVelaDrawingsDoc(symbolRef.current, docToLoad);
+          saveVelaDrawingsDoc(symbolRef.current, docToLoad, { silent: true });
         }
       }
       restoredDrawingsSymbolRef.current = symbolRef.current;
@@ -2613,6 +2639,11 @@ export function TradingChartPane({
         cancelAnimationFrame(adaptiveAxisRafRef.current);
         adaptiveAxisRafRef.current = null;
       }
+      if (rsiPaneTopRafRef.current !== null) {
+        cancelAnimationFrame(rsiPaneTopRafRef.current);
+        rsiPaneTopRafRef.current = null;
+      }
+      lastRsiPaneTopPxRef.current = null;
       lastAdaptiveAxisWidthRef.current = null;
       if (longPressTimerRef.current) {
         clearTimeout(longPressTimerRef.current);
@@ -3799,9 +3830,14 @@ export function TradingChartPane({
             if (doc) {
               try {
                 const docToLoad = autoLockRef.current ? enforceAutoLockOnDoc(doc) : doc;
-                chart.drawings.fromJSON(docToLoad);
+                suppressDrawingPersistRef.current = true;
+                try {
+                  chart.drawings.fromJSON(docToLoad);
+                } finally {
+                  suppressDrawingPersistRef.current = false;
+                }
                 if (docToLoad !== doc) {
-                  saveVelaDrawingsDoc(targetSymbol, docToLoad);
+                  saveVelaDrawingsDoc(targetSymbol, docToLoad, { silent: true });
                 }
                 if (magicHiddenRef.current) {
                   const visIds = chart.drawings

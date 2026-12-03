@@ -287,14 +287,13 @@ export function SmcAlertsPanel({
   useEffect(() => {
     if (
       subTab === 'price' &&
-      thresholdText === '' &&
       currentPrice !== undefined &&
       Number.isFinite(currentPrice) &&
       currentPrice > 0
     ) {
-      setThresholdText(currentPrice.toFixed(priceScale));
+      setThresholdText((cur) => (cur === '' ? currentPrice.toFixed(priceScale) : cur));
     }
-  }, [subTab, symbol, currentPrice, priceScale, thresholdText]);
+  }, [subTab, symbol, currentPrice, priceScale]);
 
   useEffect(() => {
     setTelegramChatId(notificationSettings.telegramChatId);
