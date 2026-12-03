@@ -1955,11 +1955,34 @@ export function SmcAlertsPanel({
                 {notificationSettings.telegramTopics &&
                   Object.keys(notificationSettings.telegramTopics).length > 0 && (
                     <div className="rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.2)] p-2 space-y-1.5 min-w-0">
-                      <div className="flex items-center justify-between text-[10px] font-mono-tabular uppercase tracking-wider text-[#93a7c8]">
-                        <span>Synced Forum Topics</span>
-                        <span className="text-[#00ff9d]">
-                          {Object.keys(notificationSettings.telegramTopics).length}
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-mono-tabular uppercase tracking-wider text-[#93a7c8]">
+                        <span>
+                          Synced Forum Topics ({Object.keys(notificationSettings.telegramTopics).length})
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const map: Record<string, number> = {};
+                            for (const [k, info] of Object.entries(
+                              notificationSettings.telegramTopics ?? {}
+                            )) {
+                              map[k] = info.threadId;
+                            }
+                            const json = JSON.stringify(map);
+                            if (navigator.clipboard?.writeText) {
+                              void navigator.clipboard.writeText(json).then(() => {
+                                setTgStatus({
+                                  tone: 'success',
+                                  text: 'Copied TELEGRAM_TOPICS JSON. Paste it into your Render/server TELEGRAM_TOPICS env var so topic IDs survive restarts.',
+                                });
+                              });
+                            }
+                          }}
+                          className="px-1.5 py-0.5 rounded bg-[#00e0ff]/10 border border-[#00e0ff]/35 text-[#00e0ff] hover:bg-[#00e0ff]/20 text-[9.5px] font-semibold cursor-pointer normal-case tracking-normal"
+                          title="Copy JSON for TELEGRAM_TOPICS environment variable"
+                        >
+                          Copy TELEGRAM_TOPICS
+                        </button>
                       </div>
                       <div className="flex flex-wrap gap-1 min-w-0">
                         {Object.entries(notificationSettings.telegramTopics).map(([key, info]) => {
@@ -1976,7 +1999,7 @@ export function SmcAlertsPanel({
                               title={`Topic ID: ${info.threadId}`}
                               className={`px-1.5 py-0.5 rounded border font-mono-tabular text-[10px] font-semibold ${badgeTone}`}
                             >
-                              {info.topicName}
+                              {info.topicName} (#{info.threadId})
                             </span>
                           );
                         })}

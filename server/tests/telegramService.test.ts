@@ -436,4 +436,133 @@ test('notifyStartup retries transient fetch failed errors during cold container 
   }
 });
 
+test('parseTelegramTopicsEnv handles quoted JSON, colon/dash keys, nested threadId objects, and key=id lists', () => {
+  const quoted = parseTelegramTopicsEnv(`'{"15m:bullish": 11, "H1-Bearish": "22", "4h/bull": {"threadId": 33}, "unknown_bullish": 99}'`);
+  assert.equal(quoted['15m_bullish'], 11);
+  assert.equal(quoted['1h_bearish'], 22);
+  assert.equal(quoted['4h_bullish'], 33);
+  assert.equal(quoted['unknown_bullish'], undefined);
+  assert.equal(Object.keys(quoted).length, 3);
 
+  const kv = parseTelegramTopicsEnv('15m_bullish=5, H4 Bearish=8, price=12');
+  assert.equal(kv['15m_bullish'], 5);
+  assert.equal(kv['4h_bearish'], 8);
+  assert.equal(kv.price, 12);
+});
+
+test('deliverSmcGroupAlert breaks stale TELEGRAM_TOPICS env deadlock by recreating topic instead of sending to General', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-stale-env-'));
+  const dbPath = path.join(tmpDir, 'test.sqlite');
+  const db = new AppDatabase(dbPath);
+
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevTopics = process.env.TELEGRAM_TOPICS;
+  const prevFetch = globalThis.fetch;
+  const threadIdsSent: Array<number | undefined> = [];
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_VALUE';
+    process.env.TELEGRAM_TOPICS = JSON.stringify({ '1h_bullish': 55 });
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/createForumTopic')) {
+        return new Response(
+          JSON.stringify({ ok: true, result: { message_thread_id: 888, name: 'H1 Bullish' } }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/sendMessage')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { message_thread_id?: number };
+        threadIdsSent.push(body.message_thread_id);
+        if (body.message_thread_id === 55) {
+          return new Response(
+            JSON.stringify({ ok: false, description: 'Bad Request: message thread not found' }),
+            { status: 400 }
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 42 } }), { status: 200 });
+      }
+      throw new Error(`Unexpected Telegram API call: ${url}`);
+    }) as typeof fetch;
+
+    const { TelegramService } = await import('../alerts/telegramService.ts');
+    const tg = new TelegramService(db);
+    const res = await tg.deliverSmcGroupAlert({
+      chatId: '-1001234567890',
+      autoTopics: true,
+      timeframe: '60',
+      direction: 'bullish',
+      combo: ['internal_choch'],
+      symbols: ['BTCUSDT'],
+      closeTimeMs: Date.UTC(2026, 11, 3, 10, 0, 0),
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.threadId, 888);
+    assert.deepEqual(threadIdsSent, [55, 888]);
+    assert.equal(tg.getMergedTopics('-1001234567890')['1h_bullish']?.threadId, 888);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    if (prevTopics === undefined) delete process.env.TELEGRAM_TOPICS;
+    else process.env.TELEGRAM_TOPICS = prevTopics;
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('sendMessage automatically reopens a TOPIC_CLOSED forum topic instead of falling back to General', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-closed-'));
+  const dbPath = path.join(tmpDir, 'test.sqlite');
+  const db = new AppDatabase(dbPath);
+
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevFetch = globalThis.fetch;
+  let reopened = false;
+  const sentThreads: Array<number | undefined> = [];
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_VALUE';
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/reopenForumTopic')) {
+        reopened = true;
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      if (url.endsWith('/sendMessage')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { message_thread_id?: number };
+        sentThreads.push(body.message_thread_id);
+        if (!reopened) {
+          return new Response(
+            JSON.stringify({ ok: false, description: 'Bad Request: TOPIC_CLOSED' }),
+            { status: 400 }
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 9 } }), { status: 200 });
+      }
+      throw new Error(`Unexpected Telegram API call: ${url}`);
+    }) as typeof fetch;
+
+    const { TelegramService } = await import('../alerts/telegramService.ts');
+    const tg = new TelegramService(db);
+    const res = await tg.sendMessage('-1001234567890', '<b>Test</b>', {
+      topicId: 77,
+      topicKey: '15m_bullish',
+      allowFallbackToMain: true,
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.fellBackToMain, false);
+    assert.equal(reopened, true);
+    assert.deepEqual(sentThreads, [77, 77]);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

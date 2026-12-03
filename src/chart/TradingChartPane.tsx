@@ -167,6 +167,8 @@ import {
   formatBarCountdown,
   formatCompactNumber,
   formatPrice,
+  getUtcBarCloseSeconds,
+  getUtcBarStartSeconds,
   INTERVAL_LABELS,
 } from '../lib/format';
 import {
@@ -3132,6 +3134,20 @@ export function TradingChartPane({
             }
             next.push(bar);
           } else {
+            // If a synthetic unconfirmed trailing bar fell inside the same UTC period as an
+            // authoritative exchange bar, drop the misaligned synthetic bar and replace it.
+            if (
+              !last.confirm &&
+              getUtcBarStartSeconds(last.time, reqTf) === bar.time &&
+              last.time !== bar.time
+            ) {
+              if (!mutated) {
+                next = next.slice();
+                mutated = true;
+              }
+              next[next.length - 1] = bar;
+              continue;
+            }
             // Backfill recent closed bar (e.g. previous candle confirmation)
             const idx = next.findIndex((k) => k.time === bar.time);
             if (idx >= 0) {
@@ -3158,9 +3174,8 @@ export function TradingChartPane({
 
     const syncLivePriceTick = (reqSym: string, reqTf: BybitInterval, px: number) => {
       if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) return;
-      const tfSec = Math.max(60, intervalToSeconds(reqTf));
       const nowSec = Math.floor(Date.now() / 1000);
-      const currentBucketSec = Math.floor(nowSec / tfSec) * tfSec;
+      const currentBucketSec = getUtcBarStartSeconds(nowSec, reqTf);
 
       setKlineState((prev) => {
         if (prev.symbol !== reqSym || prev.interval !== reqTf || prev.items.length === 0) {
@@ -3168,7 +3183,9 @@ export function TradingChartPane({
         }
         const items = prev.items;
         const last = items[items.length - 1];
-        if (currentBucketSec > last.time && currentBucketSec <= last.time + tfSec * 2) {
+        const nextOpenSec = getUtcBarCloseSeconds(last.time, reqTf);
+        const maxSyntheticOpenSec = getUtcBarCloseSeconds(nextOpenSec, reqTf);
+        if (currentBucketSec >= nextOpenSec && currentBucketSec <= maxSyntheticOpenSec) {
           const openPx = last.close;
           const newBar: BybitKline = {
             startTimeMs: currentBucketSec * 1000,
@@ -3241,9 +3258,10 @@ export function TradingChartPane({
 
       const currentItems = klinesRef.current;
       const lastBar = currentItems.length > 0 ? currentItems[currentItems.length - 1] : null;
-      const tfSec = Math.max(60, intervalToSeconds(reqTf));
       const nowSec = Date.now() / 1000;
-      const boundaryOverdue = Boolean(lastBar && nowSec >= lastBar.time + tfSec + 0.5);
+      const boundaryOverdue = Boolean(
+        lastBar && nowSec >= getUtcBarCloseSeconds(lastBar.time, reqTf) + 0.5
+      );
 
       if (elapsedSinceWs > 1_500 || boundaryOverdue) {
         if (elapsedSinceWs > 10_000 && nowPerf - lastResubscribeAt > 15_000) {
@@ -3277,9 +3295,8 @@ export function TradingChartPane({
     if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) return;
     const reqSym = symbolRef.current;
     const reqTf = intervalRef.current;
-    const tfSec = Math.max(60, intervalToSeconds(reqTf));
     const nowSec = Math.floor(Date.now() / 1000);
-    const currentBucketSec = Math.floor(nowSec / tfSec) * tfSec;
+    const currentBucketSec = getUtcBarStartSeconds(nowSec, reqTf);
 
     setKlineState((prev) => {
       if (prev.symbol !== reqSym || prev.interval !== reqTf || prev.items.length === 0) {
@@ -3287,7 +3304,9 @@ export function TradingChartPane({
       }
       const items = prev.items;
       const last = items[items.length - 1];
-      if (currentBucketSec > last.time && currentBucketSec <= last.time + tfSec * 2) {
+      const nextOpenSec = getUtcBarCloseSeconds(last.time, reqTf);
+      const maxSyntheticOpenSec = getUtcBarCloseSeconds(nextOpenSec, reqTf);
+      if (currentBucketSec >= nextOpenSec && currentBucketSec <= maxSyntheticOpenSec) {
         const openPx = last.close;
         const newBar: BybitKline = {
           startTimeMs: currentBucketSec * 1000,

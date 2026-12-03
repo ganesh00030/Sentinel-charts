@@ -66,6 +66,42 @@ export function getIntervalDurationSeconds(interval: BybitInterval): number {
   return Number.isFinite(mins) && mins > 0 ? mins * 60 : 900;
 }
 
+/**
+ * Exact UTC exchange candle open boundary in seconds (matching Bybit V5 Linear Perps):
+ * - 'W' opens Monday 00:00:00 UTC (NOT Thursday Unix epoch 0)
+ * - 'M' opens 1st of the UTC month 00:00:00 UTC
+ * - Sub-day & 'D' align cleanly to UTC midnight / epoch multiples
+ */
+export function getUtcBarStartSeconds(timestampSec: number, interval: BybitInterval): number {
+  if (!Number.isFinite(timestampSec)) return 0;
+  if (interval === 'W') {
+    const dt = new Date(timestampSec * 1000);
+    const daysSinceMon = (dt.getUTCDay() + 6) % 7;
+    return Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate() - daysSinceMon) / 1000;
+  }
+  if (interval === 'M') {
+    const dt = new Date(timestampSec * 1000);
+    return Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), 1) / 1000;
+  }
+  const durationSec = Math.max(60, getIntervalDurationSeconds(interval));
+  return Math.floor(timestampSec / durationSec) * durationSec;
+}
+
+/**
+ * Exact UTC exchange candle close timestamp in seconds for a candle starting at `barStartSec`.
+ */
+export function getUtcBarCloseSeconds(barStartSec: number, interval: BybitInterval): number {
+  if (!Number.isFinite(barStartSec)) return 0;
+  if (interval === 'M') {
+    const dt = new Date(barStartSec * 1000);
+    return Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 1) / 1000;
+  }
+  if (interval === 'W') {
+    return barStartSec + 7 * 86_400;
+  }
+  return barStartSec + Math.max(60, getIntervalDurationSeconds(interval));
+}
+
 export function formatBarCountdown(
   lastCandleStartSec: number | undefined,
   interval: BybitInterval,
@@ -74,27 +110,15 @@ export function formatBarCountdown(
   const nowSec = nowMs / 1000;
   let closeTimeSec: number;
 
-  if (interval === 'M') {
-    const baseMs =
-      lastCandleStartSec && Number.isFinite(lastCandleStartSec)
-        ? lastCandleStartSec * 1000
-        : nowMs;
-    const d = new Date(baseMs);
-    closeTimeSec = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) / 1000;
+  if (lastCandleStartSec && Number.isFinite(lastCandleStartSec)) {
+    closeTimeSec = getUtcBarCloseSeconds(lastCandleStartSec, interval);
     if (nowSec >= closeTimeSec) {
-      const curr = new Date(nowMs);
-      closeTimeSec = Date.UTC(curr.getUTCFullYear(), curr.getUTCMonth() + 1, 1) / 1000;
+      const currentStartSec = getUtcBarStartSeconds(nowSec + 0.001, interval);
+      closeTimeSec = getUtcBarCloseSeconds(currentStartSec, interval);
     }
   } else {
-    const durationSec = getIntervalDurationSeconds(interval);
-    if (lastCandleStartSec && Number.isFinite(lastCandleStartSec)) {
-      closeTimeSec = lastCandleStartSec + durationSec;
-      if (nowSec >= closeTimeSec) {
-        closeTimeSec = Math.ceil((nowSec + 0.001) / durationSec) * durationSec;
-      }
-    } else {
-      closeTimeSec = Math.ceil((nowSec + 0.001) / durationSec) * durationSec;
-    }
+    const currentStartSec = getUtcBarStartSeconds(nowSec + 0.001, interval);
+    closeTimeSec = getUtcBarCloseSeconds(currentStartSec, interval);
   }
 
   const remaining = Math.max(0, Math.floor(closeTimeSec - nowSec));

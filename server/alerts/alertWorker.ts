@@ -38,6 +38,7 @@ import {
   isValidTelegramChatId,
   normalizeTelegramTf,
   TELEGRAM_TOPIC_COLORS,
+  type TelegramTopicDiagnostics,
   type TelegramTopicSpec,
 } from './telegramService.ts';
 
@@ -177,6 +178,7 @@ export interface AlertWorkerDiagnostics {
   reconciledMissedCloses: number;
   telegramConfigured: boolean;
   telegramDefaultChatConfigured: boolean;
+  telegramTopics: TelegramTopicDiagnostics;
 }
 
 export class AlertWorker {
@@ -324,6 +326,7 @@ export class AlertWorker {
       reconciledMissedCloses: this.reconciledMissedCloses,
       telegramConfigured: this.telegram.isServerConfigured(),
       telegramDefaultChatConfigured: isValidTelegramChatId(this.telegram.getDefaultChatId()),
+      telegramTopics: this.telegram.getTopicDiagnostics(),
     };
   }
 
@@ -1314,6 +1317,9 @@ export class AlertWorker {
       : this.db.getUserPushConfig(params.userId);
 
     const targetChatId = (pushConfig.telegramChatId || this.telegram.getDefaultChatId()).trim();
+    const effectiveAutoTopics = pushConfig.telegramChatId.trim()
+      ? pushConfig.telegramAutoTopics
+      : this.telegram.isEnvAutoTopicsEnabled();
     if (!targetChatId || !this.telegram.isServerConfigured()) {
       return false;
     }
@@ -1321,7 +1327,7 @@ export class AlertWorker {
     if (params.isTest || params.barTime === undefined || !params.comboKey) {
       return this.telegram.sendSmcGroupAlert({
         chatId: targetChatId,
-        autoTopics: pushConfig.telegramAutoTopics,
+        autoTopics: effectiveAutoTopics,
         timeframe: params.bybitInterval,
         direction: params.direction,
         combo: params.combo,
@@ -1370,7 +1376,7 @@ export class AlertWorker {
 
       const res = await this.telegram.deliverSmcGroupAlert({
         chatId: targetChatId,
-        autoTopics: pushConfig.telegramAutoTopics,
+        autoTopics: effectiveAutoTopics,
         timeframe: params.bybitInterval,
         direction: params.direction,
         combo: params.combo,
@@ -1532,9 +1538,12 @@ export class AlertWorker {
     const pushConfig = this.db.getUserPushConfig(rule.userId);
 
     if (requestedChannels.includes('telegram')) {
+      const effectiveAutoTopics = pushConfig.telegramChatId.trim()
+        ? pushConfig.telegramAutoTopics
+        : this.telegram.isEnvAutoTopicsEnabled();
       const ok = await this.telegram.sendAlert({
         chatId: pushConfig.telegramChatId,
-        autoTopics: pushConfig.telegramAutoTopics,
+        autoTopics: effectiveAutoTopics,
         rule,
         triggerPrice,
         message,

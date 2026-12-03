@@ -1,5 +1,5 @@
 import type { BybitInterval, BybitKline } from '../../shared/types';
-import { intervalToSeconds } from './intervalParser';
+import { getUtcBarCloseSeconds, getUtcBarStartSeconds } from './format';
 
 export interface CrosshairSyncEvent {
   sourcePaneId: string;
@@ -135,8 +135,7 @@ export function resolveSyncedCrosshairTarget(params: {
     };
   }
 
-  const tfSec = Math.max(60, intervalToSeconds(targetInterval));
-  const alignedBucketSec = Math.floor(event.time / tfSec) * tfSec;
+  const alignedBucketSec = getUtcBarStartSeconds(event.time, targetInterval);
 
   // 1. Try exact timestamp match or timeframe-bucket aligned match
   let matchedCandle: BybitKline | null = null;
@@ -148,7 +147,7 @@ export function resolveSyncedCrosshairTarget(params: {
     }
     if (c.time < alignedBucketSec) {
       // If within one bar span of the aligned bucket, snap to it
-      if (event.time >= c.time && event.time < c.time + tfSec) {
+      if (event.time >= c.time && event.time < getUtcBarCloseSeconds(c.time, targetInterval)) {
         matchedCandle = c;
       }
       break;
