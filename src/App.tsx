@@ -195,6 +195,18 @@ import { IntervalQuickInputModal } from './components/IntervalQuickInputModal';
 import { MobileAllSettingsSheet } from './components/MobileAllSettingsSheet';
 import { FloatingFavoritesBar } from './components/FloatingFavoritesBar';
 import { LiquidationHeatmapPanel } from './components/LiquidationHeatmapPanel';
+import { useFirebase } from './contexts/FirebaseContext';
+import {
+  createFirebaseAlert,
+  deleteFirebaseAlert,
+  deleteFirebaseNote,
+  saveFirebaseNote,
+  saveFirebaseWorkspace,
+  subscribeFirebaseAlerts,
+  subscribeFirebaseNotes,
+  subscribeFirebaseWorkspace,
+  toggleFirebaseAlert,
+} from './lib/firebaseSync';
 import {
   cancelPaperOrder,
   closeAllPaperPositionsForSymbol,
@@ -677,6 +689,9 @@ export default function App() {
   const paperCloudHydratedRef = useRef(false);
   const lastSyncedPaperSigRef = useRef<string>('');
   const paperCloudPushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { firebaseUser, authReady, userDocReady, signOutFirebase } = useFirebase();
+  const firebaseWorkspaceHydratedRef = useRef(false);
+  const lastFirebaseWsSigRef = useRef<string>('');
   const [mobileTab, setMobileTab] = useState<MobileViewTab>('chart');
   const [indicatorsModalOpen, setIndicatorsModalOpen] = useState(false);
   const [symbolSearchOpen, setSymbolSearchOpen] = useState(false);
@@ -1764,7 +1779,44 @@ export default function App() {
     thresholdValue: number;
     channels: string[];
   }) => {
-    if (user) {
+    if (firebaseUser && userDocReady) {
+      try {
+        const alertId = await createFirebaseAlert(firebaseUser.uid, {
+          symbol: input.symbol,
+          timeframe: input.timeframe,
+          conditionType: input.conditionType,
+          thresholdValue: input.thresholdValue,
+        });
+        setSyncNotice(`Alert synced to Firebase (${input.symbol})`);
+        if (!user || user.id === firebaseUser.uid) {
+          setAlerts((prev) =>
+            prev.some((a) => a.id === alertId)
+              ? prev
+              : [
+                  {
+                    id: alertId,
+                    userId: firebaseUser.uid,
+                    symbol: input.symbol,
+                    timeframe: input.timeframe,
+                    conditionType: input.conditionType,
+                    thresholdValue: input.thresholdValue,
+                    channelsJson: JSON.stringify(input.channels),
+                    active: true,
+                    triggeredCount: 0,
+                    lastTriggeredAt: null,
+                    createdAt: new Date().toISOString(),
+                  },
+                  ...prev,
+                ]
+          );
+          return;
+        }
+      } catch {
+        // Surface via handleFirestoreError log and continue fallback
+      }
+    }
+
+    if (user && (!firebaseUser || user.id !== firebaseUser.uid)) {
       try {
         const res = await createUserAlert(input);
         setAlerts((prev) => [res.alert, ...prev]);
@@ -1790,7 +1842,10 @@ export default function App() {
   };
 
   const handleToggleAlert = async (id: string, active: boolean) => {
-    if (user) {
+    if (firebaseUser && userDocReady) {
+      void toggleFirebaseAlert(firebaseUser.uid, id, active).catch(() => {});
+    }
+    if (user && (!firebaseUser || user.id !== firebaseUser.uid)) {
       try {
         const res = await toggleUserAlert(id, active);
         setAlerts((prev) => prev.map((a) => (a.id === id ? res.alert : a)));
@@ -1803,7 +1858,10 @@ export default function App() {
   };
 
   const handleDeleteAlert = async (id: string) => {
-    if (user) {
+    if (firebaseUser && userDocReady) {
+      void deleteFirebaseAlert(firebaseUser.uid, id).catch(() => {});
+    }
+    if (user && (!firebaseUser || user.id !== firebaseUser.uid)) {
       try {
         await deleteUserAlert(id);
       } catch {
@@ -1975,7 +2033,36 @@ export default function App() {
     content: string;
     snapshotDataUrl: string | null;
   }) => {
-    if (user) {
+    if (firebaseUser && userDocReady) {
+      const noteId = await saveFirebaseNote(firebaseUser.uid, {
+        id: input.id,
+        symbol: input.symbol,
+        timeframe: input.timeframe,
+        title: input.title,
+        content: input.content,
+      });
+      setSyncNotice('Note saved to Firebase');
+      if (!user || user.id === firebaseUser.uid) {
+        const now = new Date().toISOString();
+        const syncedNote: AnalysisNoteRecord = {
+          id: noteId,
+          symbol: input.symbol,
+          timeframe: input.timeframe,
+          title: input.title,
+          content: input.content,
+          snapshotDataUrl: input.snapshotDataUrl,
+          createdAt: now,
+          updatedAt: now,
+        };
+        setNotes((prev) => {
+          const exists = prev.some((n) => n.id === noteId);
+          return exists ? prev.map((n) => (n.id === noteId ? syncedNote : n)) : [syncedNote, ...prev];
+        });
+        return;
+      }
+    }
+
+    if (user && (!firebaseUser || user.id !== firebaseUser.uid)) {
       const res = await saveUserNote(input);
       setNotes((prev) => {
         const exists = prev.some((n) => n.id === res.note.id);
@@ -2003,7 +2090,10 @@ export default function App() {
   };
 
   const handleDeleteNote = async (id: string) => {
-    if (user) {
+    if (firebaseUser && userDocReady) {
+      void deleteFirebaseNote(firebaseUser.uid, id).catch(() => {});
+    }
+    if (user && (!firebaseUser || user.id !== firebaseUser.uid)) {
       await deleteUserNote(id);
     }
     setNotes((prev) => prev.filter((n) => n.id !== id));
@@ -2956,11 +3046,113 @@ export default function App() {
   const handleAuthenticatedRef = useRef(handleAuthenticated);
   handleAuthenticatedRef.current = handleAuthenticated;
 
+  // Firebase Auth & Real-Time Firestore Listeners (attached ONLY when authReady && firebaseUser && userDocReady)
+  useEffect(() => {
+    if (!authReady) return;
+    if (!firebaseUser) {
+      firebaseWorkspaceHydratedRef.current = false;
+      lastFirebaseWsSigRef.current = '';
+      return;
+    }
+
+    setUser((prev) => {
+      if (prev && prev.id !== firebaseUser.uid) return prev;
+      return {
+        id: firebaseUser.uid,
+        email: firebaseUser.email ?? '',
+        displayName:
+          firebaseUser.displayName?.trim() || firebaseUser.email?.split('@')[0] || 'Trader',
+        createdAt: firebaseUser.metadata?.creationTime ?? new Date().toISOString(),
+      };
+    });
+
+    if (!userDocReady) return;
+
+    const uid = firebaseUser.uid;
+    const unsubWorkspace = subscribeFirebaseWorkspace(
+      uid,
+      (ws) => {
+        firebaseWorkspaceHydratedRef.current = true;
+        if (!ws) return;
+        const sig = JSON.stringify(ws);
+        if (sig === lastFirebaseWsSigRef.current) return;
+        lastFirebaseWsSigRef.current = sig;
+
+        if (ws.watchlistSymbols.length > 0 || ws.redFlagSymbols.length > 0) {
+          setWatchlists((prev) =>
+            prev.map((w) => {
+              if (w.id === 'list-1' && ws.watchlistSymbols.length > 0) {
+                return { ...w, symbols: ws.watchlistSymbols };
+              }
+              if (w.id === 'list-red') {
+                return { ...w, symbols: ws.redFlagSymbols };
+              }
+              return w;
+            })
+          );
+        }
+        setLayoutType(ws.layoutType);
+        setSyncNotice('Firebase Cloud Firestore synced');
+      },
+      (err) => {
+        setSyncNotice(err.message.slice(0, 120));
+      }
+    );
+
+    const unsubNotes = subscribeFirebaseNotes(uid, (cloudNotes) => {
+      if (cloudNotes.length > 0) {
+        setNotes(cloudNotes);
+      }
+    });
+
+    const unsubAlerts = subscribeFirebaseAlerts(uid, (cloudAlerts) => {
+      if (cloudAlerts.length > 0) {
+        setAlerts(cloudAlerts);
+      }
+    });
+
+    return () => {
+      unsubWorkspace();
+      unsubNotes();
+      unsubAlerts();
+    };
+  }, [authReady, firebaseUser, userDocReady]);
+
+  // Debounced Firestore sync when workspace/watchlist/Red List changes
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !userDocReady || !firebaseWorkspaceHydratedRef.current) {
+      return;
+    }
+    const primarySymbols = watchlists.find((w) => w.id === 'list-1')?.symbols ?? [];
+    const redSymbols = watchlists.find((w) => w.id === 'list-red')?.symbols ?? [];
+    const payload = {
+      activeSymbol,
+      activeInterval: activePane.interval,
+      layoutType,
+      watchlistSymbols: primarySymbols,
+      redFlagSymbols: redSymbols,
+    };
+    const sig = JSON.stringify(payload);
+    if (sig === lastFirebaseWsSigRef.current) return;
+
+    const timer = setTimeout(() => {
+      lastFirebaseWsSigRef.current = sig;
+      void saveFirebaseWorkspace(firebaseUser.uid, payload).catch(() => {});
+    }, 800);
+
+    return () => clearTimeout(timer);
+  }, [authReady, firebaseUser, userDocReady, watchlists, activeSymbol, activePane.interval, layoutType]);
+
   const handleLogout = () => {
     void logoutUser();
+    if (firebaseUser) {
+      void signOutFirebase().catch(() => {});
+    }
     wsRef.current?.authenticate(null);
     paperCloudHydratedRef.current = false;
     lastSyncedPaperSigRef.current = '';
+    firebaseWorkspaceHydratedRef.current = false;
+    lastFirebaseWsSigRef.current = '';
     setUser(null);
     setSyncNotice('Signed out · Local session');
   };

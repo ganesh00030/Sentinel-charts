@@ -1,0 +1,281 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Non-PII profile document for an authenticated Sentinel Chart Terminal user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document owner."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Public display name shown in the terminal header."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional avatar URL from Google profile."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user profile was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile update."
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "User Private Info",
+      "description": "Isolated PII document storing the authenticated user's email address.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Verified email address isolated in private subcollection."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the private record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the private record was updated."
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "TradingWorkspace": {
+      "title": "Trading Workspace",
+      "description": "Synchronized chart layout, active symbol/interval, watchlist symbols, and red-flag symbols.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "activeSymbol": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9]+$",
+          "description": "Active Bybit perpetual contract symbol."
+        },
+        "activeInterval": {
+          "type": "string",
+          "enum": ["1", "3", "5", "15", "30", "60", "120", "240", "360", "720", "D", "W", "M"],
+          "description": "Active chart timeframe."
+        },
+        "layoutType": {
+          "type": "string",
+          "enum": ["1x1", "2x1", "1x2", "2x2"],
+          "description": "Active multi-chart grid layout."
+        },
+        "watchlistSymbols": {
+          "type": "array",
+          "description": "Bounded list of up to 60 Bybit perpetual symbols in the primary watchlist."
+        },
+        "redFlagSymbols": {
+          "type": "array",
+          "description": "Bounded list of up to 60 symbols flagged in the Red List."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when workspace document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when workspace document was updated."
+        }
+      },
+      "required": [
+        "uid",
+        "activeSymbol",
+        "activeInterval",
+        "layoutType",
+        "watchlistSymbols",
+        "redFlagSymbols",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TradeNote": {
+      "title": "Trade Note",
+      "description": "Per-symbol technical analysis note synced across devices.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9]+$",
+          "description": "Bybit linear perpetual symbol."
+        },
+        "timeframe": {
+          "type": "string",
+          "enum": ["1", "3", "5", "15", "30", "60", "120", "240", "360", "720", "D", "W", "M"],
+          "description": "Chart timeframe when note was authored."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Short note title."
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000,
+          "description": "Analysis note markdown/text body."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when note was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when note was last updated."
+        }
+      },
+      "required": ["uid", "symbol", "timeframe", "title", "body", "createdAt", "updatedAt"]
+    },
+    "PriceAlert": {
+      "title": "Price Alert",
+      "description": "User-configured Bybit perpetual price or SMC alert rule synced in Firestore.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9]+$",
+          "description": "Target Bybit perpetual symbol."
+        },
+        "interval": {
+          "type": "string",
+          "enum": ["1", "3", "5", "15", "30", "60", "120", "240", "360", "720", "D", "W", "M"],
+          "description": "Alert evaluation timeframe."
+        },
+        "conditionType": {
+          "type": "string",
+          "enum": [
+            "price_above",
+            "price_below",
+            "rsi_above",
+            "rsi_below",
+            "ema_cross_bull",
+            "ema_cross_bear",
+            "candle_close_above",
+            "candle_close_below",
+            "smc_bos_bull",
+            "smc_bos_bear",
+            "smc_choch_bull",
+            "smc_choch_bear",
+            "smc_ob_tap"
+          ],
+          "description": "Alert trigger condition type."
+        },
+        "targetPrice": {
+          "type": "number",
+          "description": "Optional trigger price level for price alerts."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "Alert notification message."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the alert rule is currently armed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when alert was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when alert was updated."
+        }
+      },
+      "required": [
+        "uid",
+        "symbol",
+        "interval",
+        "conditionType",
+        "message",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Non-PII profile document owned exclusively by the authenticated user."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII document (docId = 'info') accessible only by the owner."
+    },
+    "/users/{userId}/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/TradingWorkspace" },
+      "description": "Synchronized active symbol, timeframe, layout, watchlist, and Red List symbols."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/TradeNote" },
+      "description": "Owner-scoped technical analysis notes synced in real time."
+    },
+    "/users/{userId}/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/PriceAlert" },
+      "description": "Owner-scoped price and SMC alert rules synced in real time."
+    }
+  }
+}
