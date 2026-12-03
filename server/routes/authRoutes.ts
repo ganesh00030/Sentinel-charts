@@ -1,6 +1,5 @@
 import { Router, type Request, type Response } from 'express';
 import type { AppDatabase } from '../db/database.ts';
-import type { GistSyncService } from '../db/gistSync.ts';
 import {
   createAuthMiddleware,
   hashPassword,
@@ -85,7 +84,7 @@ function isTrustedCookiePostOrigin(req: Request): boolean {
   return false;
 }
 
-export function createAuthRouter(db: AppDatabase, gistSync?: GistSyncService): Router {
+export function createAuthRouter(db: AppDatabase): Router {
   const router = Router();
   const requireAuth = createAuthMiddleware(db);
   const attemptsByIp = new Map<string, { count: number; resetAt: number }>();
@@ -130,11 +129,6 @@ export function createAuthRouter(db: AppDatabase, gistSync?: GistSyncService): R
       return;
     }
 
-    // Pull latest remote accounts first so registrations across devices/containers never collide or overwrite
-    if (gistSync?.isConfigured()) {
-      await gistSync.hydrateIfStale(0);
-    }
-
     const existing = db.findUserByEmail(email);
     if (existing) {
       res.status(409).json({ error: 'An account with this email already exists.' });
@@ -143,12 +137,6 @@ export function createAuthRouter(db: AppDatabase, gistSync?: GistSyncService): R
 
     const passwordHash = hashPassword(password);
     const user = db.createUser(email, displayName, passwordHash);
-
-    // Durably push the newly created account to GitHub Gist before returning 201
-    // so logging in from another device immediately succeeds.
-    if (gistSync?.isConfigured()) {
-      await gistSync.pushSnapshotNow();
-    }
 
     const token = signAccessToken(user);
     setSessionCookie(req, res, token);
@@ -169,18 +157,8 @@ export function createAuthRouter(db: AppDatabase, gistSync?: GistSyncService): R
       return;
     }
 
-    let userRow = db.findUserByEmail(email);
-    let valid = Boolean(userRow && verifyPassword(password, userRow.password_hash));
-
-    // If not found locally (or stale hash on another container), re-hydrate from GitHub Gist and re-check.
-    // Unknown emails trigger an immediate sync so a brand-new cross-device registration works right away.
-    if (!valid && gistSync?.isConfigured()) {
-      const synced = await gistSync.hydrateIfStale(userRow ? 3000 : 0);
-      if (synced.ok) {
-        userRow = db.findUserByEmail(email);
-        valid = Boolean(userRow && verifyPassword(password, userRow.password_hash));
-      }
-    }
+    const userRow = db.findUserByEmail(email);
+    const valid = Boolean(userRow && verifyPassword(password, userRow.password_hash));
 
     if (!userRow || !valid) {
       res.status(401).json({ error: 'Invalid email or password.' });
@@ -219,13 +197,7 @@ export function createAuthRouter(db: AppDatabase, gistSync?: GistSyncService): R
       return;
     }
 
-    let user = db.findUserById(claims.sub);
-    if (!user && gistSync?.isConfigured()) {
-      const synced = await gistSync.hydrateIfStale(0);
-      if (synced.ok) {
-        user = db.findUserById(claims.sub);
-      }
-    }
+    const user = db.findUserById(claims.sub);
 
     if (!user) {
       if (cookieToken) clearSessionCookie(req, res);

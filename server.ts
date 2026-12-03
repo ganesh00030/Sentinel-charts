@@ -13,7 +13,6 @@ import { createTradeRouter } from './server/routes/tradeRoutes.ts';
 import { createAiRouter } from './server/routes/aiRoutes.ts';
 import { AlertWorker } from './server/alerts/alertWorker.ts';
 import { TelegramService } from './server/alerts/telegramService.ts';
-import { GistSyncService } from './server/db/gistSync.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -60,12 +59,6 @@ async function startServer(): Promise<void> {
   });
 
   const db = new AppDatabase(SQLITE_DB_PATH);
-  const gistSync = new GistSyncService(db);
-  if (gistSync.isConfigured()) {
-    await gistSync.hydrateFromGist();
-    db.onMutate(() => gistSync.schedulePush());
-  }
-
   const bybitRest = new BybitRestClient();
   const wsHub = new BybitWsHub();
   const telegramService = new TelegramService(db);
@@ -73,7 +66,6 @@ async function startServer(): Promise<void> {
 
   app.get('/api/health', (_req, res) => {
     const wsStatus = wsHub.getStatus();
-    const gistStatus = gistSync.getStatus();
     const alertDiag = alertWorker.getDiagnostics();
     res.json({
       ok: true,
@@ -86,19 +78,14 @@ async function startServer(): Promise<void> {
       subscribedTopics: wsStatus.subscribedTopics.length,
       activeAlertRules: alertWorker.getActiveCount(),
       ...alertDiag,
-      gistSyncConfigured: gistStatus.configured,
-      gistHydrated: gistStatus.hydrated,
-      gistCanPush: gistStatus.canPush,
-      gistLastSyncedAt: gistStatus.lastSyncedAt,
-      gistLastError: gistStatus.lastError,
       hasRegisteredAccounts: db.hasAnyUsers(),
       timestamp: new Date().toISOString(),
     });
   });
 
-  app.use('/api/auth', createAuthRouter(db, gistSync));
+  app.use('/api/auth', createAuthRouter(db));
   app.use('/api/market', createMarketRouter(bybitRest, wsHub));
-  app.use('/api/user', createUserRouter(db, bybitRest, alertWorker, telegramService, gistSync, wsHub));
+  app.use('/api/user', createUserRouter(db, bybitRest, alertWorker, telegramService, wsHub));
   app.use('/api/trade', createTradeRouter(db));
   app.use('/api/ai', createAiRouter());
 
@@ -136,14 +123,6 @@ async function startServer(): Promise<void> {
     shuttingDown = true;
     alertWorker.stop();
     wsHub.close();
-    try {
-      await Promise.race([
-        gistSync.flushNow(),
-        new Promise((resolve) => setTimeout(resolve, 4000)),
-      ]);
-    } catch {
-      // ignore flush errors during shutdown
-    }
     db.close();
     httpServer.close(() => process.exit(0));
   };

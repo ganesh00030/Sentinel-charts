@@ -1,6 +1,5 @@
 import { Router } from 'express';
 import type { AppDatabase } from '../db/database.ts';
-import type { GistSyncService } from '../db/gistSync.ts';
 import type { BybitRestClient } from '../bybit/restClient.ts';
 import type { BybitWsHub } from '../bybit/wsHub.ts';
 import type { AlertWorker } from '../alerts/alertWorker.ts';
@@ -317,7 +316,6 @@ export function createUserRouter(
   bybitRest: BybitRestClient,
   alertWorker?: AlertWorker,
   telegramService?: TelegramService,
-  gistSync?: GistSyncService,
   wsHub?: BybitWsHub
 ): Router {
   const router = Router();
@@ -395,9 +393,6 @@ export function createUserRouter(
         layoutType,
         configJson,
       });
-      if (gistSync?.isConfigured()) {
-        await gistSync.pushSnapshotNow().catch(() => false);
-      }
       res.status(201).json({ layout: saved });
     } catch (err) {
       if (err instanceof Error && err.message === 'FORBIDDEN_RESOURCE') {
