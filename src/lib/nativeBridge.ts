@@ -34,6 +34,12 @@ export function getApiBaseUrl(): string {
   if (configured) {
     return configured.replace(/\/+$/, '');
   }
+  if (typeof window !== 'undefined') {
+    const origin = window.location.origin;
+    if (origin && !origin.startsWith('file://') && !origin.startsWith('capacitor://')) {
+      return origin.replace(/\/+$/, '');
+    }
+  }
   if (isNativeAndroid()) {
     return DEFAULT_ANDROID_API_BASE_URL;
   }
