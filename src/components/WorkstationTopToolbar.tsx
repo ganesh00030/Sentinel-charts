@@ -143,8 +143,8 @@ export function WorkstationTopToolbar({
   useEffect(() => {
     if (!chartTypeMenuOpen && !layoutMenuOpen && !tfMenuOpen && !accountMenuOpen) return;
     const handleOutside = (e: MouseEvent | TouchEvent) => {
-      const target = e.target as Node | null;
-      if (!target) return;
+      const target = e.target;
+      if (!(target instanceof Node)) return;
       if (chartTypeMenuOpen && chartTypeMenuRef.current && !chartTypeMenuRef.current.contains(target)) {
         setChartTypeMenuOpen(false);
       }

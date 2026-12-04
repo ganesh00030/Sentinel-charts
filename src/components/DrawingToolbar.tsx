@@ -136,8 +136,8 @@ export function DrawingToolbar({
   useEffect(() => {
     if (!openFlyout) return;
     const onDown = (e: MouseEvent | TouchEvent) => {
-      const target = e.target as Node | null;
-      if (target && asideRef.current && !asideRef.current.contains(target)) {
+      const target = e.target;
+      if (target instanceof Node && asideRef.current && !asideRef.current.contains(target)) {
         setOpenFlyout(null);
       }
     };

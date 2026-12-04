@@ -1857,7 +1857,7 @@ export function installVelaTemplateMenuSupport(
 
   if (origIsOwnChrome) {
     popup.isOwnChrome = (node: Node | null) => {
-      if (node && menuEl && (node === menuEl || menuEl.contains(node))) {
+      if (node instanceof Node && menuEl && (node === menuEl || menuEl.contains(node))) {
         return true;
       }
       return origIsOwnChrome(node);
@@ -1921,8 +1921,8 @@ export function installVelaTemplateMenuSupport(
 
   const onWindowPointerDown = (ev: PointerEvent) => {
     if (!menuEl) return;
-    const target = ev.target as Node | null;
-    if (!target) return;
+    const target = ev.target;
+    if (!(target instanceof Node)) return;
     if (menuEl.contains(target)) return;
     if (activeBtnEl && activeBtnEl.contains(target)) return;
     closeMenu();

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Eye, EyeOff, X } from 'lucide-react';
 import type { AuthResponse } from '../../shared/types';
 import { loginUser, registerUser } from '../lib/api';
@@ -22,6 +22,15 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const nativeAndroid = isNativeAndroid();
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -68,9 +77,15 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
-      className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+      data-testid="auth-modal-backdrop"
+      onClick={onClose}
+      className="fixed inset-0 z-[70] bg-[#04060d]/92 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4"
     >
-      <div className="w-full max-w-md bg-[#11161f] border border-[#242e40] rounded-lg overflow-hidden">
+      <div
+        data-testid="auth-modal-card"
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md max-h-[92dvh] overflow-y-auto bg-[#11161f] border border-[#242e40] rounded-lg shadow-2xl"
+      >
         <div className="px-5 py-4 border-b border-[#1f2736] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <SentinelBotLogo className="w-6 h-6" />

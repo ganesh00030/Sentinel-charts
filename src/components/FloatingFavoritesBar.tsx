@@ -66,6 +66,8 @@ export function FloatingFavoritesBar({
     return { x: 56, y: 50 };
   });
 
+  const lastBoundsRef = useRef<string>('');
+
   const clampToParent = useCallback((x: number, y: number) => {
     const bar = barRef.current;
     const parent = bar?.parentElement;
@@ -91,10 +93,16 @@ export function FloatingFavoritesBar({
     if (!bar || !parent) return;
 
     let rafId: number | null = null;
-    const syncClamp = () => {
+    const syncClamp = (force = false) => {
       if (rafId !== null) return;
       rafId = requestAnimationFrame(() => {
         rafId = null;
+        const curBar = barRef.current;
+        const curParent = curBar?.parentElement;
+        if (!curBar || !curParent) return;
+        const sig = `${curParent.clientWidth}x${curParent.clientHeight}:${curBar.offsetWidth}x${curBar.offsetHeight}:${favoriteTools.length}`;
+        if (!force && sig === lastBoundsRef.current) return;
+        lastBoundsRef.current = sig;
         setPos((cur) => {
           const next = clampToParent(cur.x, cur.y);
           return next.x === cur.x && next.y === cur.y ? cur : next;
@@ -102,10 +110,9 @@ export function FloatingFavoritesBar({
       });
     };
 
-    syncClamp();
-    const ro = new ResizeObserver(syncClamp);
+    syncClamp(true);
+    const ro = new ResizeObserver(() => syncClamp(false));
     ro.observe(parent);
-    ro.observe(bar);
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
       ro.disconnect();

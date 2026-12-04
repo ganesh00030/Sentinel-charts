@@ -24,8 +24,10 @@ import { OperationType, db, handleFirestoreError } from '../firebase';
 import {
   MAX_UI_STATE_JSON_LENGTH,
   buildBoundedDrawingsJson,
+  buildBoundedUiStateJson,
   buildCanonicalDrawingsSig,
   buildCanonicalWorkspaceSig,
+  normalizeDesktopTabsForSync,
   normalizeWorkspacePanesForSync,
   parseFirebaseUiStateJson,
   sanitizeId,
@@ -37,8 +39,10 @@ import {
 
 export {
   buildBoundedDrawingsJson,
+  buildBoundedUiStateJson,
   buildCanonicalDrawingsSig,
   buildCanonicalWorkspaceSig,
+  normalizeDesktopTabsForSync,
   normalizeWorkspacePanesForSync,
   parseFirebaseUiStateJson,
 };
@@ -224,12 +228,11 @@ export async function saveFirebaseWorkspace(
   if (typeof workspace.sourceClientId === 'string' && workspace.sourceClientId.trim()) {
     payload.sourceClientId = workspace.sourceClientId.trim().slice(0, 80);
   }
-  if (
-    typeof workspace.uiStateJson === 'string' &&
-    workspace.uiStateJson.length > 0 &&
-    workspace.uiStateJson.length <= MAX_UI_STATE_JSON_LENGTH
-  ) {
-    payload.uiStateJson = workspace.uiStateJson;
+  if (typeof workspace.uiStateJson === 'string' && workspace.uiStateJson.length > 0) {
+    const boundedUiState = buildBoundedUiStateJson(workspace.uiStateJson, MAX_UI_STATE_JSON_LENGTH);
+    if (boundedUiState) {
+      payload.uiStateJson = boundedUiState;
+    }
   }
 
   try {

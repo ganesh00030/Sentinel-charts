@@ -695,8 +695,8 @@ export function TradingChartPane({
   useEffect(() => {
     if (!tzPopoverOpen && !plusMenu) return;
     const onDown = (e: MouseEvent | TouchEvent) => {
-      const target = e.target as Node | null;
-      if (!target) return;
+      const target = e.target;
+      if (!(target instanceof Node)) return;
       if (tzPopoverOpen && tzMenuRef.current && !tzMenuRef.current.contains(target)) {
         setTzPopoverOpen(false);
       }
@@ -736,8 +736,8 @@ export function TradingChartPane({
   useEffect(() => {
     if (!positionLongPressMenu) return;
     const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as Node | null;
-      if (target && positionMenuRef.current?.contains(target)) return;
+      const target = e.target;
+      if (target instanceof Node && positionMenuRef.current?.contains(target)) return;
       setPositionLongPressMenu(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2315,10 +2315,25 @@ export function TradingChartPane({
       const plusBtnEl = desktopPlusBtnRef.current;
       const priceHoverEl = priceScaleHoverLabelRef.current;
 
-      const targetNode = ev.target as Node | null;
+      const targetNode = ev.target;
+      const targetEl =
+        targetNode instanceof Element
+          ? targetNode
+          : targetNode instanceof Node
+            ? targetNode.parentElement
+            : null;
+      const pointerOverVelaControl = Boolean(
+        targetEl?.closest(
+          '.vela-pc-btn, .vela-ind-ctl, .vela-ind-close, .vela-ind-fold, [data-vela-pane]'
+        )
+      );
+      const pointerInPaneControlStrip =
+        y >= 0 && y <= 36 && x >= vp.width - 116 && x <= vp.width + 4;
       const pointerOverPlusBtn = Boolean(
-        plusBtnEl &&
-          ((targetNode && (targetNode === plusBtnEl || plusBtnEl.contains(targetNode))) ||
+        !pointerOverVelaControl &&
+          plusBtnEl &&
+          ((targetNode instanceof Node &&
+            (targetNode === plusBtnEl || plusBtnEl.contains(targetNode))) ||
             (typeof plusBtnEl.matches === 'function' && plusBtnEl.matches(':hover')))
       );
       isHoveringPlusBtnRef.current = pointerOverPlusBtn;
@@ -2327,7 +2342,9 @@ export function TradingChartPane({
         !mobileCrosshairRef.current &&
         !priceAlertToolActiveRef.current &&
         activeVelaToolRef.current === null &&
-        activeVelaModeRef.current === null;
+        activeVelaModeRef.current === null &&
+        !pointerOverVelaControl &&
+        (!pointerInPaneControlStrip || plusMenuOpenRef.current);
 
       const yToPriceAt = (py: number) =>
         vp.coords.yToPrice(py + vp.bounds.top, vp.scale, vp.bounds);
@@ -3294,7 +3311,7 @@ export function TradingChartPane({
         lastBar && nowSec >= getUtcBarCloseSeconds(lastBar.time, reqTf) + 0.5
       );
 
-      if (elapsedSinceWs > 1_500 || boundaryOverdue) {
+      if (elapsedSinceWs > 1_000 || boundaryOverdue) {
         if (elapsedSinceWs > 10_000 && nowPerf - lastResubscribeAt > 15_000) {
           lastResubscribeAt = nowPerf;
           wsClient.resubscribe([`kline.${reqTf}.${reqSym}`]);
@@ -3548,7 +3565,7 @@ export function TradingChartPane({
         }
 
         const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        if (!msg.data.confirm && nowMs - store.lastCheckAt[tf] < 3_000) return;
+        if (!msg.data.confirm && nowMs - store.lastCheckAt[tf] < 1_000) return;
         store.lastCheckAt[tf] = nowMs;
 
         const prevIds = store.breakIdsByTf[tf];
@@ -5060,9 +5077,9 @@ export function TradingChartPane({
         style={{ left: leftHudOffsetPx, right: priceAxisWidthPx + 8 }}
         className={`pointer-events-none absolute top-1.5 ${
           !magicHidden && indicators.smc.enabled && indicators.smc.showMtfTable
-            ? 'pr-[44px] sm:pr-[168px]'
+            ? 'pr-[54px] sm:pr-[176px]'
             : ''
-        } z-20 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] sm:text-[11px]`}
+        } z-20 flex flex-wrap items-center gap-x-1.5 sm:gap-x-2 gap-y-0.5 text-[9.5px] sm:text-[11px]`}
       >
         {chartSettings.statusLine.showTitle && (
           <span
@@ -5072,12 +5089,12 @@ export function TradingChartPane({
                   ? `rgba(7, 9, 14, ${(chartSettings.statusLine.bgOpacity / 100).toFixed(2)})`
                   : 'transparent',
             }}
-            className="font-sentinel text-xs sm:text-sm font-bold tracking-wide text-[#f1f5f9] px-1.5 py-0.5 rounded whitespace-nowrap inline-flex items-center gap-1.5"
+            className="font-sentinel text-[11px] sm:text-sm font-bold tracking-wide text-[#f1f5f9] px-1 sm:px-1.5 py-0.5 rounded whitespace-nowrap inline-flex items-center gap-1 sm:gap-1.5 max-w-full overflow-hidden"
           >
             {chartSettings.statusLine.showOpenMarketStatus && (
-              <span className="w-1.5 h-1.5 rounded-full bg-[#10b981]" aria-hidden="true" />
+              <span className="w-1.5 h-1.5 rounded-full bg-[#10b981] shrink-0" aria-hidden="true" />
             )}
-            <span>
+            <span className="truncate">
               {symbol} · {INTERVAL_LABELS[interval]}
               {replayActive ? ' · REPLAY' : !isMultiPane ? ' · BYBIT PERP' : ''}
             </span>
@@ -5321,13 +5338,13 @@ export function TradingChartPane({
         </div>
       )}
 
-      {/* Multi-Timeframe SMC Sentinel Bias — Flush to right-top corner on Tablet/Desktop just like Mobile */}
+      {/* Multi-Timeframe SMC Sentinel Bias — Positioned below Vela's top-right pane control cluster on Desktop so fullscreen/maximize never flickers behind BIAS */}
       {!magicHidden && indicators.smc.enabled && indicators.smc.showMtfTable && (
         <div
           data-testid={`desktop-smc-bias-${paneId}`}
           aria-label="SMC Multi-Timeframe Trend Table"
           style={{ right: priceAxisWidthPx + 6 }}
-          className="pointer-events-none hidden sm:block absolute top-1 z-20 bg-[#0d1118]/92 border border-[#1a2232] rounded px-2 py-1 text-[10px] font-mono-tabular shadow-md"
+          className="pointer-events-none hidden sm:block absolute top-8 z-10 bg-[#0d1118]/92 border border-[#1a2232] rounded px-2 py-1 text-[10px] font-mono-tabular shadow-md"
         >
           <div className="font-sentinel text-[10px] tracking-wider uppercase text-[#8b96a8] font-semibold mb-0.5 leading-tight">
             SMC Sentinel Bias
@@ -5357,12 +5374,12 @@ export function TradingChartPane({
       {/* @luxalgo/vela mount container (hosts WebGL/Canvas2D plot + Vela native docked drawing toolbar + native drawing overlays/popups) */}
       <div ref={containerRef} className="w-full h-full flex-1 min-h-0" />
 
-      {/* RSI Details Layout pinned strictly at Top-Left of the RSI Panel */}
+      {/* RSI Details Layout pinned at Top-Left of the RSI Panel cleanly below Vela's Dual RSI native legend row so Close (x) & Eye never overlap or flicker */}
       {!magicHidden && indicators.rsi && rsiPaneTopPx !== null && (
         <div
           data-testid={`rsi-panel-hud-${paneId}`}
-          style={{ top: rsiPaneTopPx + 5, left: leftHudOffsetPx }}
-          className="pointer-events-none absolute z-20 flex items-center gap-1.5 text-[10px]"
+          style={{ top: rsiPaneTopPx + 30, left: leftHudOffsetPx }}
+          className="pointer-events-none absolute z-10 flex items-center gap-1.5 text-[10px]"
         >
           <div className="pointer-events-auto relative inline-flex items-center">
             {rsiCfg.showLabels !== true ? (
@@ -6076,8 +6093,10 @@ export function TradingChartPane({
           if (e.pointerType === 'touch') {
             return;
           }
-          const related = e.relatedTarget as Node | null;
-          const stayedInsidePane = Boolean(related && paneRootRef.current?.contains(related));
+          const related = e.relatedTarget;
+          const stayedInsidePane = Boolean(
+            related instanceof Node && paneRootRef.current?.contains(related)
+          );
           if (!stayedInsidePane && desktopPlusBtnRef.current && !plusMenuOpenRef.current) {
             isNearPlusBtnRef.current = false;
             desktopPlusBtnRef.current.style.display = 'none';

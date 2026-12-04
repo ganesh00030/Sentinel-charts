@@ -532,4 +532,31 @@ textarea.sentinel-vela-text-editor {
   }
 }
 
+/* Stabilize Vela chart legend controls & pane minimize/maximize buttons against hover flicker */
+[data-vela-pane] {
+  z-index: 22 !important;
+}
+
+[data-vela-pane] > div {
+  gap: 2px;
+  min-height: 24px;
+}
+
+[data-vela-pane] .vela-ind-ctl,
+[data-vela-pane] .vela-ind-close {
+  pointer-events: auto !important;
+  flex: none !important;
+  transition: background-color 120ms ease, color 120ms ease !important;
+}
+
+div:has(> div > .vela-pc-btn) {
+  z-index: 22 !important;
+}
+
+.vela-pc-btn {
+  pointer-events: auto !important;
+  position: relative;
+  z-index: 24;
+  transition: background-color 120ms ease, color 120ms ease !important;
+}
 

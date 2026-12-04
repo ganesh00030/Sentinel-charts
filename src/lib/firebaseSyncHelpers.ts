@@ -101,6 +101,52 @@ export function normalizeWorkspacePanesForSync(rawPanes: unknown): SyncedPaneSlo
   });
 }
 
+export interface SyncedDesktopTab {
+  id: string;
+  slot: number;
+  layoutType: MultiChartLayoutType;
+  panes: SyncedPaneSlot[];
+  activePaneId: string;
+}
+
+export function normalizeDesktopTabsForSync(rawTabs: unknown): SyncedDesktopTab[] | null {
+  if (!Array.isArray(rawTabs) || rawTabs.length === 0) return null;
+  const out: SyncedDesktopTab[] = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < rawTabs.length && out.length < 4; i += 1) {
+    const raw = rawTabs[i];
+    if (!raw || typeof raw !== 'object') continue;
+    const rec = raw as Record<string, unknown>;
+    const rawId = typeof rec.id === 'string' && rec.id.trim() ? sanitizeId(rec.id.trim(), 'dtab') : `dtab-${i + 1}`;
+    if (seenIds.has(rawId)) continue;
+    const normalizedPanes = normalizeWorkspacePanesForSync(rec.panes);
+    if (!normalizedPanes) continue;
+    seenIds.add(rawId);
+    const slot =
+      typeof rec.slot === 'number' && Number.isInteger(rec.slot) && rec.slot >= 1 && rec.slot <= 4
+        ? rec.slot
+        : out.length + 1;
+    const layoutType = sanitizeLayout(typeof rec.layoutType === 'string' ? rec.layoutType : '1x1');
+    const rawPanesArr = Array.isArray(rec.panes) ? rec.panes : [];
+    const activeIdx =
+      typeof rec.activePaneId === 'string'
+        ? rawPanesArr.findIndex(
+            (p) => p && typeof p === 'object' && (p as Record<string, unknown>).id === rec.activePaneId
+          )
+        : 0;
+    const activePaneIdx = activeIdx >= 0 && activeIdx < 4 ? activeIdx : 0;
+    const prefix = rawId === 'dtab-1' ? '' : `${rawId}-`;
+    out.push({
+      id: rawId,
+      slot,
+      layoutType,
+      panes: normalizedPanes,
+      activePaneId: `${prefix}pane-${activePaneIdx + 1}`,
+    });
+  }
+  return out.length > 0 ? out : null;
+}
+
 function canonicalizeValue(value: unknown): unknown {
   if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
@@ -131,19 +177,70 @@ export interface WorkspaceSigInput {
   uiStateJson?: string;
 }
 
+function stripVolatilePaperFields(rawPaper: unknown): unknown {
+  if (!rawPaper || typeof rawPaper !== 'object' || Array.isArray(rawPaper)) return rawPaper;
+  const copy = { ...(rawPaper as Record<string, unknown>) };
+  delete copy.updatedAt;
+  return copy;
+}
+
+export function buildBoundedUiStateJson(
+  rawJson: string | undefined | null,
+  maxChars = MAX_UI_STATE_JSON_LENGTH
+): string | undefined {
+  if (!rawJson || typeof rawJson !== 'string') return undefined;
+  if (rawJson.length <= maxChars) return rawJson;
+  const parsed = parseFirebaseUiStateJson(rawJson);
+  if (!parsed) return undefined;
+
+  const trimmed: Record<string, unknown> = { ...parsed };
+  if (trimmed.paperAccount && typeof trimmed.paperAccount === 'object') {
+    const pa = { ...(trimmed.paperAccount as Record<string, unknown>) };
+    if (Array.isArray(pa.history) && pa.history.length > 50) {
+      pa.history = pa.history.slice(0, 50);
+    }
+    trimmed.paperAccount = pa;
+  }
+  let serialized = JSON.stringify(trimmed);
+  if (serialized.length <= maxChars) return serialized;
+
+  if (Array.isArray(trimmed.smcRules) && trimmed.smcRules.length > 40) {
+    trimmed.smcRules = trimmed.smcRules.slice(0, 40);
+  }
+  serialized = JSON.stringify(trimmed);
+  if (serialized.length <= maxChars) return serialized;
+
+  delete trimmed.indicatorPresets;
+  serialized = JSON.stringify(trimmed);
+  if (serialized.length <= maxChars) return serialized;
+
+  delete trimmed.paperAccount;
+  serialized = JSON.stringify(trimmed);
+  return serialized.length <= maxChars ? serialized : undefined;
+}
+
 /**
  * Computes a deterministic workspace content signature that ignores volatile local fields
- * (local pane IDs like `tab-1-pane-1` vs `pane-1`, `updatedAtMs`, `sourceClientId`, and object key order)
- * so hydrating a remote Firebase snapshot never bounces an echo write back to Firestore.
+ * (local pane IDs like `tab-1-pane-1` vs `pane-1`, `paperAccount.updatedAt`, `updatedAtMs`, `sourceClientId`,
+ * and object key order) so hydrating a remote Firebase snapshot never bounces an echo write back to Firestore.
  */
 export function buildCanonicalWorkspaceSig(ws: WorkspaceSigInput): string {
   const rich = parseFirebaseUiStateJson(ws.uiStateJson);
   let normalizedRich: Record<string, unknown> | null = null;
   if (rich) {
     const copy: Record<string, unknown> = { ...rich };
+    delete copy.updatedAtMs;
+    delete copy.sourceClientId;
     const normalizedPanes = normalizeWorkspacePanesForSync(copy.panes);
     if (normalizedPanes) {
       copy.panes = normalizedPanes;
+    }
+    const normalizedTabs = normalizeDesktopTabsForSync(copy.desktopTabs);
+    if (normalizedTabs) {
+      copy.desktopTabs = normalizedTabs;
+    }
+    if ('paperAccount' in copy) {
+      copy.paperAccount = stripVolatilePaperFields(copy.paperAccount);
     }
     normalizedRich = copy;
   }

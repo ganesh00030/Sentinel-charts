@@ -64,6 +64,10 @@ async function startServer(): Promise<void> {
   const telegramService = new TelegramService(db);
   const alertWorker = new AlertWorker(db, bybitRest, wsHub, telegramService);
 
+  app.get('/healthz', (_req, res) => {
+    res.status(200).json({ ok: true, service: 'sentinel-chart-bybit-backend' });
+  });
+
   app.get('/api/health', (_req, res) => {
     const wsStatus = wsHub.getStatus();
     const alertDiag = alertWorker.getDiagnostics();
@@ -154,8 +158,6 @@ async function startServer(): Promise<void> {
   });
 
   const httpServer = http.createServer(app);
-  wsHub.attach(httpServer);
-  alertWorker.start();
 
   if (NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -172,11 +174,18 @@ async function startServer(): Promise<void> {
     });
   }
 
+  let shuttingDown = false;
+
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`[PerpView] Server listening on http://0.0.0.0:${PORT} (${NODE_ENV})`);
+    // Start Bybit WS hub and alert hydration right after port 3000 is open so startup health checks never stall
+    setImmediate(() => {
+      if (shuttingDown) return;
+      wsHub.attach(httpServer);
+      alertWorker.start();
+    });
   });
 
-  let shuttingDown = false;
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;

@@ -114,10 +114,11 @@ export function MobileRollerBar({
   useEffect(() => {
     if (!magnetMenuOpen) return;
     const onPointerDownOutside = (ev: PointerEvent) => {
-      const target = ev.target as Node | null;
+      const target = ev.target;
       if (
-        magnetMenuRef.current?.contains(target) ||
-        magnetBtnRef.current?.contains(target)
+        target instanceof Node &&
+        (magnetMenuRef.current?.contains(target) ||
+          magnetBtnRef.current?.contains(target))
       ) {
         return;
       }

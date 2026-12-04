@@ -51,7 +51,7 @@ const DEFAULT_SMC_BATCH_WINDOW_MS = 6_500;
 const DEFAULT_SMC_BATCH_DEBOUNCE_MS = 1_500;
 const DEFAULT_SMC_BATCH_MAX_WAIT_MS = 25_000;
 const SENT_SMC_BATCH_TTL_MS = 15 * 60_000;
-const RECONCILE_POLL_MS = 2_500;
+const RECONCILE_POLL_MS = 1_000;
 const RECONCILE_AFTER_CLOSE_DELAY_MS = 3_000;
 const RECONCILE_MAX_AGE_MS = 240_000;
 const RECONCILE_CONCURRENCY = 10;
@@ -950,15 +950,22 @@ export class AlertWorker {
     const { buf, prevLast } = this.upsertKlineIntoBuffer(key, kline);
     const isConfirmedClose = Boolean(kline.confirm);
 
-    // Never let an early live WS kline block historical REST preload
+    // Never let an early live WS kline block historical REST preload, while keeping concurrent
+    // preloads bounded via drainPreloadQueue so 444 initial WS snapshots don't storm the event loop.
     if (!this.hydratedBufferKeys.has(key) && !this.loadingKeys.has(key)) {
       const retryAt = this.failedPreloadUntil.get(key) ?? 0;
-      if (isConfirmedClose || Date.now() >= retryAt) {
-        if (isConfirmedClose) {
-          const prevPending = this.pendingClosedBarByKey.get(key) ?? 0;
-          if (kline.time > prevPending) this.pendingClosedBarByKey.set(key, kline.time);
+      if (isConfirmedClose) {
+        const prevPending = this.pendingClosedBarByKey.get(key) ?? 0;
+        if (kline.time > prevPending) this.pendingClosedBarByKey.set(key, kline.time);
+        void this.ensureCandleBuffer(symbol, interval, { force: true });
+      } else if (Date.now() >= retryAt) {
+        const alreadyQueued = this.pendingPreloadKeys.some(
+          (item) => item.symbol === symbol && item.interval === interval
+        );
+        if (!alreadyQueued) {
+          this.pendingPreloadKeys.push({ symbol, interval });
         }
-        void this.ensureCandleBuffer(symbol, interval, { force: isConfirmedClose });
+        this.drainPreloadQueue();
       }
     }
 

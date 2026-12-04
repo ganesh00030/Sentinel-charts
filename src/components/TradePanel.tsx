@@ -373,8 +373,8 @@ export function TradePanel({
   useEffect(() => {
     if (!sizingMenuOpen && !brokerMenuOpen) return;
     const onDown = (e: MouseEvent | TouchEvent) => {
-      const target = e.target as Node | null;
-      if (!target) return;
+      const target = e.target;
+      if (!(target instanceof Node)) return;
       if (sizingMenuOpen && sizingMenuRef.current && !sizingMenuRef.current.contains(target)) {
         setSizingMenuOpen(false);
       }

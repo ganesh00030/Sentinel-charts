@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import {
   formatSessionDuration,
   getTradingSessionsSnapshot,
-  TRADING_SESSIONS,
+  type TradingSessionStatus,
 } from '../lib/sessions';
 
 interface TradingSessionsWidgetProps {
@@ -113,26 +113,31 @@ function describeArc(
   startHour: number,
   endHour: number
 ): string {
-  const startAngle = (startHour / 24) * 360;
-  const endAngle = (endHour / 24) * 360;
+  const startNorm = ((startHour % 24) + 24) % 24;
+  const endNorm = ((endHour % 24) + 24) % 24;
+  const spanHours = ((endNorm - startNorm) % 24 + 24) % 24 || 24;
+  const startAngle = (startNorm / 24) * 360;
+  const endAngle = ((startNorm + spanHours) / 24) * 360;
   const start = polarToCartesian(cx, cy, r, startAngle);
   const end = polarToCartesian(cx, cy, r, endAngle);
-  const largeArcFlag = endAngle - startAngle <= 180 ? '0' : '1';
+  const largeArcFlag = spanHours * 15 <= 180 ? '0' : '1';
   return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${r} ${r} 0 ${largeArcFlag} 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
 }
 
 function SessionClockDial({
-  utcClockLabel,
-  utcMinutesOfDay,
+  istClockLabel,
+  istMinutesOfDay,
+  sessions,
   activeIds,
 }: {
-  utcClockLabel: string;
-  utcMinutesOfDay: number;
+  istClockLabel: string;
+  istMinutesOfDay: number;
+  sessions: TradingSessionStatus[];
   activeIds: Set<string>;
 }) {
   const cx = 64;
   const cy = 64;
-  const needleAngle = (utcMinutesOfDay / 1440) * 360;
+  const needleAngle = (istMinutesOfDay / 1440) * 360;
   const needleTip = polarToCartesian(cx, cy, 55, needleAngle);
   const needleBase = polarToCartesian(cx, cy, 26, needleAngle);
 
@@ -147,7 +152,7 @@ function SessionClockDial({
       width="124"
       height="124"
       viewBox="0 0 128 128"
-      aria-label={`UTC 24-hour trading sessions clock showing ${utcClockLabel} UTC`}
+      aria-label={`UTC+5:30 24-hour trading sessions clock showing ${istClockLabel} UTC+5:30`}
       className="shrink-0"
     >
       <circle cx={cx} cy={cy} r="53" fill="none" stroke="#18243c" strokeWidth="4" opacity="0.6" />
@@ -172,12 +177,12 @@ function SessionClockDial({
         );
       })}
 
-      {TRADING_SESSIONS.map((s) => {
+      {sessions.map((s) => {
         const isActive = activeIds.has(s.id);
         return (
           <path
             key={s.id}
-            d={describeArc(cx, cy, ringRadii[s.id], s.startHour, s.endHour)}
+            d={describeArc(cx, cy, ringRadii[s.id], s.istStartHour, s.istEndHour)}
             fill="none"
             stroke={s.color}
             strokeWidth={isActive ? '5' : '4'}
@@ -207,19 +212,19 @@ function SessionClockDial({
         fontWeight="700"
         fontFamily="JetBrains Mono, monospace"
       >
-        {utcClockLabel}
+        {istClockLabel}
       </text>
       <text
         x={cx}
         y={cy + 13}
         textAnchor="middle"
         fill="#64748b"
-        fontSize="9"
+        fontSize="8.5"
         fontWeight="600"
         fontFamily="JetBrains Mono, monospace"
-        letterSpacing="1"
+        letterSpacing="0.5"
       >
-        UTC
+        UTC+5:30
       </text>
     </svg>
   );
@@ -238,14 +243,18 @@ export function TradingSessionsWidget({
   const baseUid = useId().replace(/:/g, '');
 
   useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 15_000);
+    const id = setInterval(() => setNowMs(Date.now()), 1_000);
     return () => clearInterval(id);
   }, []);
 
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      if (
+        e.target instanceof Node &&
+        containerRef.current &&
+        !containerRef.current.contains(e.target)
+      ) {
         setOpen(false);
       }
     };
@@ -288,13 +297,16 @@ export function TradingSessionsWidget({
             <span className="text-xs font-sentinel font-bold tracking-wide text-[#f1f5f9]">
               Trading sessions
             </span>
-            <span className="text-[11px] font-mono-tabular text-[#64748b]">UTC</span>
+            <span className="text-[11px] font-mono-tabular text-[#94a3b8]">
+              {snap.displayOffsetLabel}
+            </span>
           </div>
 
           <div className="flex items-center gap-3">
             <SessionClockDial
-              utcClockLabel={snap.utcClockLabel}
-              utcMinutesOfDay={snap.utcMinutesOfDay}
+              istClockLabel={snap.istClockLabel}
+              istMinutesOfDay={snap.istMinutesOfDay}
+              sessions={snap.sessions}
               activeIds={activeIds}
             />
 
@@ -310,6 +322,12 @@ export function TradingSessionsWidget({
                         }`}
                       >
                         {s.name}
+                      </span>
+                      <span
+                        data-testid={`session-tz-badge-${s.id}`}
+                        className="px-1 py-[1px] rounded bg-[#162238] text-[9px] font-mono-tabular text-[#93a7c8] uppercase shrink-0"
+                      >
+                        {s.tzAbbr}
                       </span>
                     </div>
                     <span
@@ -421,6 +439,9 @@ export function TradingSessionsWidget({
             />
             <span className="text-[9px] font-semibold text-[#f1f5f9] leading-none">
               {snap.pillSessions.length > 1 ? pill.shortName : pill.name}
+            </span>
+            <span className="text-[8.5px] font-mono-tabular text-[#94a3b8] leading-none">
+              {pill.tzAbbr}
             </span>
             <span className="text-[9px] font-mono-tabular text-[#cbd5e1] leading-none">
               {pill.timeLabel}

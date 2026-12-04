@@ -28,7 +28,6 @@ import {
   type AuthResponse,
   type BybitInterval,
   type BybitKline,
-  type BybitLiquidationEvent,
   type BybitPerpInstrument,
   type BybitTicker,
   type CandleStyleConfig,
@@ -205,6 +204,7 @@ import {
   createFirebaseAlert,
   deleteFirebaseAlert,
   deleteFirebaseNote,
+  normalizeDesktopTabsForSync,
   normalizeWorkspacePanesForSync,
   parseFirebaseUiStateJson,
   saveFirebaseDrawings,
@@ -689,10 +689,9 @@ export default function App() {
   const [replayPositions, setReplayPositions] = useState<ReplayPosition[]>([]);
   const [replayClosedTrades, setReplayClosedTrades] = useState<ReplayClosedTrade[]>([]);
 
-  // Live Depth / Liquidations for active symbol
+  // Live Depth for active symbol
   const [bids, setBids] = useState<OrderbookLevel[]>([]);
   const [asks, setAsks] = useState<OrderbookLevel[]>([]);
-  const [liquidations, setLiquidations] = useState<BybitLiquidationEvent[]>([]);
   const [streamConnected, setStreamConnected] = useState(false);
 
   // Responsive Chrome Panels & Modals (Desktop right panel starts collapsed/hidden by default)
@@ -726,6 +725,7 @@ export default function App() {
   const firebaseWorkspaceHydratedRef = useRef(false);
   const [firebaseWorkspaceHydrated, setFirebaseWorkspaceHydrated] = useState(false);
   const lastFirebaseWsSigRef = useRef<string>('');
+  const lastAppliedFirebaseWsTsRef = useRef<number>(0);
   const suppressFirebaseWsPushUntilMsRef = useRef<number>(0);
   const firebaseDrawingsHydratedRef = useRef(false);
   const lastFirebaseDrawingsSigRef = useRef<string>('');
@@ -1185,7 +1185,6 @@ export default function App() {
     orderbookBufferRef.current = { symbol: activeSymbol, bids: [], asks: [], dirty: false };
     setBids([]);
     setAsks([]);
-    setLiquidations([]);
     lastLiveOrderbookWsAtRef.current = null;
 
     const syncOrderbookSnapshot = () => {
@@ -1338,11 +1337,6 @@ export default function App() {
         }
         return;
       }
-
-      if (msg.type === 'liquidation') {
-        if (msg.symbol !== activeSymbolRef.current) return;
-        setLiquidations((prev) => [msg.data, ...prev].slice(0, 40));
-      }
     });
 
     wsClient.connect();
@@ -1420,12 +1414,11 @@ export default function App() {
     };
   }, [streamHealth.state, monitoredSymbols]);
 
-  // Subscribe to tickers + active orderbook & liquidations
+  // Subscribe to tickers + active orderbook depth
   useEffect(() => {
     const topics = [
       ...monitoredSymbols.map((sym) => `tickers.${sym}`),
       `orderbook.50.${activeSymbol}`,
-      `allLiquidation.${activeSymbol}`,
     ];
     wsClient.subscribe(topics);
     return () => {
@@ -1598,14 +1591,33 @@ export default function App() {
     };
   }, [user]);
 
+  const trackedPaperPricesSig = useMemo(() => {
+    if (paperAccount.orders.length === 0 && paperAccount.positions.length === 0) return '';
+    const symbols = new Set<string>();
+    for (const ord of paperAccount.orders) symbols.add(ord.symbol);
+    for (const pos of paperAccount.positions) symbols.add(pos.symbol);
+    return Array.from(symbols)
+      .sort()
+      .map((sym) => `${sym}:${currentPricesBySymbol[sym] ?? ''}`)
+      .join('|');
+  }, [paperAccount.orders, paperAccount.positions, currentPricesBySymbol]);
+
+  const currentPricesBySymbolRef = useRef(currentPricesBySymbol);
+  currentPricesBySymbolRef.current = currentPricesBySymbol;
+  const lastPaperEvalSigRef = useRef<string>('');
+
   useEffect(() => {
-    if (paperAccount.orders.length === 0 && paperAccount.positions.length === 0) return;
-    if (Object.keys(currentPricesBySymbol).length === 0) return;
+    if (!trackedPaperPricesSig) return;
+    const evalKey = `${trackedPaperPricesSig}#${paperAccount.orders.length}#${paperAccount.positions.length}`;
+    if (evalKey === lastPaperEvalSigRef.current) return;
+    lastPaperEvalSigRef.current = evalKey;
+    const prices = currentPricesBySymbolRef.current;
+    if (Object.keys(prices).length === 0) return;
     setPaperAccount((prev) => {
-      const res = evaluatePaperAccountOnPrices(prev, currentPricesBySymbol);
+      const res = evaluatePaperAccountOnPrices(prev, prices);
       return res.changed ? res.next : prev;
     });
-  }, [currentPricesBySymbol, paperAccount.orders.length, paperAccount.positions.length]);
+  }, [trackedPaperPricesSig, paperAccount.orders.length, paperAccount.positions.length]);
 
   const handleCancelPaperOrder = useCallback((orderId: string) => {
     setPaperAccount((prev) => cancelPaperOrder(prev, orderId));
@@ -2654,14 +2666,8 @@ export default function App() {
       const saveTasks: Promise<unknown>[] = [];
       if (firebaseUser && userDocReady && buildFirebaseWorkspacePayloadRef.current) {
         const payload = buildFirebaseWorkspacePayloadRef.current();
-        lastFirebaseWsSigRef.current = JSON.stringify({
-          activeSymbol: payload.activeSymbol,
-          activeInterval: payload.activeInterval,
-          layoutType: payload.layoutType,
-          watchlistSymbols: payload.watchlistSymbols,
-          redFlagSymbols: payload.redFlagSymbols,
-          uiStateJson: payload.uiStateJson ?? '',
-        });
+        lastFirebaseWsSigRef.current = buildCanonicalWorkspaceSig(payload);
+        lastAppliedFirebaseWsTsRef.current = payload.updatedAtMs ?? Date.now();
         saveTasks.push(saveFirebaseWorkspace(firebaseUser.uid, payload));
         const allDrawings = loadAllVelaDrawingsDocs();
         saveTasks.push(
@@ -3124,8 +3130,18 @@ export default function App() {
         interval: p.interval,
         chartType: p.chartType,
       }));
+    const syncedDesktopTabs = normalizeDesktopTabsForSync(desktopTabs);
     const uiStateJson = JSON.stringify({
       panes: syncedPanes,
+      desktopTabs: syncedDesktopTabs ?? undefined,
+      activeDesktopTabId,
+      activePaneId,
+      rightSidebarOpen,
+      rightTab,
+      bottomDrawerOpen,
+      bottomTab,
+      showFloatingFavoritesDesktop,
+      showFloatingFavoritesMobile,
       syncConfig,
       indicators,
       candleStyle,
@@ -3153,6 +3169,15 @@ export default function App() {
     watchlists,
     activeWatchlistId,
     panes,
+    desktopTabs,
+    activeDesktopTabId,
+    activePaneId,
+    rightSidebarOpen,
+    rightTab,
+    bottomDrawerOpen,
+    bottomTab,
+    showFloatingFavoritesDesktop,
+    showFloatingFavoritesMobile,
     activeSymbol,
     activePane.interval,
     layoutType,
@@ -3176,6 +3201,7 @@ export default function App() {
       firebaseWorkspaceHydratedRef.current = false;
       setFirebaseWorkspaceHydrated(false);
       lastFirebaseWsSigRef.current = '';
+      lastAppliedFirebaseWsTsRef.current = 0;
       suppressFirebaseWsPushUntilMsRef.current = 0;
       firebaseDrawingsHydratedRef.current = false;
       lastFirebaseDrawingsSigRef.current = '';
@@ -3186,7 +3212,6 @@ export default function App() {
     const nextDisplayName =
       firebaseUser.displayName?.trim() || firebaseUser.email?.split('@')[0] || 'Trader';
     setUser((prev) => {
-      if (prev && prev.id !== firebaseUser.uid) return prev;
       if (
         prev &&
         prev.id === firebaseUser.uid &&
@@ -3199,7 +3224,7 @@ export default function App() {
         id: firebaseUser.uid,
         email: nextEmail,
         displayName: nextDisplayName,
-        createdAt: firebaseUser.metadata?.creationTime ?? new Date().toISOString(),
+        createdAt: prev?.createdAt ?? firebaseUser.metadata?.creationTime ?? new Date().toISOString(),
       };
     });
 
@@ -3214,6 +3239,7 @@ export default function App() {
           const seedPayload = buildFirebaseWorkspacePayloadRef.current?.();
           if (seedPayload) {
             lastFirebaseWsSigRef.current = buildCanonicalWorkspaceSig(seedPayload);
+            lastAppliedFirebaseWsTsRef.current = seedPayload.updatedAtMs ?? Date.now();
             void saveFirebaseWorkspace(uid, seedPayload).catch(() => {});
           }
           firebaseWorkspaceHydratedRef.current = true;
@@ -3230,32 +3256,110 @@ export default function App() {
           return;
         }
 
+        // Ignore older snapshots than a newer local edit already pushed/hydrated
+        if (
+          wasHydrated &&
+          typeof ws.updatedAtMs === 'number' &&
+          lastAppliedFirebaseWsTsRef.current > 0 &&
+          ws.updatedAtMs < lastAppliedFirebaseWsTsRef.current
+        ) {
+          return;
+        }
+
         const contentSig = buildCanonicalWorkspaceSig(ws);
         if (contentSig === lastFirebaseWsSigRef.current) return;
         lastFirebaseWsSigRef.current = contentSig;
-        // Suppress bouncing an echo write while applying this remote snapshot & normalizing defaults
-        suppressFirebaseWsPushUntilMsRef.current = Date.now() + 250;
+        if (typeof ws.updatedAtMs === 'number') {
+          lastAppliedFirebaseWsTsRef.current = ws.updatedAtMs;
+        }
+        // Suppress bouncing an echo write longer than push debounce (600ms) while applying remote snapshot
+        suppressFirebaseWsPushUntilMsRef.current = Date.now() + 1_200;
 
         const rich = parseFirebaseUiStateJson(ws.uiStateJson);
+        let appliedDesktopTabs = false;
         if (rich) {
-          const normalizedPanes = normalizeWorkspacePanesForSync(rich.panes);
-          if (normalizedPanes) {
-            setPanes((prev) =>
-              prev.map((p, idx) => ({
-                ...p,
-                symbol: normalizedPanes[idx].symbol,
-                interval: normalizedPanes[idx].interval,
-                chartType: normalizedPanes[idx].chartType,
-              }))
-            );
+          const syncedTabs = normalizeDesktopTabsForSync(rich.desktopTabs);
+          if (syncedTabs && syncedTabs.length > 0) {
+            appliedDesktopTabs = true;
+            const restoredTabs: DesktopChartTab[] = syncedTabs.map((t) => {
+              const prefix = t.id === 'dtab-1' ? '' : `${t.id}-`;
+              const fullPanes: ChartPaneConfig[] = t.panes.map((slot, idx) => ({
+                id: `${prefix}pane-${idx + 1}`,
+                symbol: slot.symbol,
+                interval: slot.interval,
+                chartType: slot.chartType,
+              }));
+              const validActivePaneId = fullPanes.some((p) => p.id === t.activePaneId)
+                ? t.activePaneId
+                : fullPanes[0].id;
+              return {
+                id: t.id,
+                slot: t.slot,
+                layoutType: t.layoutType,
+                panes: fullPanes,
+                activePaneId: validActivePaneId,
+              };
+            });
+            setDesktopTabs(restoredTabs);
+            const targetTabId =
+              typeof rich.activeDesktopTabId === 'string' &&
+              restoredTabs.some((t) => t.id === rich.activeDesktopTabId)
+                ? rich.activeDesktopTabId
+                : restoredTabs[0].id;
+            setActiveDesktopTabId(targetTabId);
+            if (typeof rich.activePaneId === 'string') {
+              setActivePaneId(rich.activePaneId);
+            }
           } else {
-            setPanes((prev) =>
-              prev.map((p, idx) =>
-                idx === 0
-                  ? { ...p, symbol: ws.activeSymbol, interval: ws.activeInterval }
-                  : p
-              )
-            );
+            const normalizedPanes = normalizeWorkspacePanesForSync(rich.panes);
+            if (normalizedPanes) {
+              setPanes((prev) =>
+                prev.map((p, idx) => ({
+                  ...p,
+                  symbol: normalizedPanes[idx].symbol,
+                  interval: normalizedPanes[idx].interval,
+                  chartType: normalizedPanes[idx].chartType,
+                }))
+              );
+            } else {
+              setPanes((prev) =>
+                prev.map((p, idx) =>
+                  idx === 0
+                    ? { ...p, symbol: ws.activeSymbol, interval: ws.activeInterval }
+                    : p
+                )
+              );
+            }
+            if (typeof rich.activePaneId === 'string') {
+              setActivePaneId(rich.activePaneId);
+            }
+          }
+
+          if (typeof rich.rightSidebarOpen === 'boolean') {
+            setRightSidebarOpen(rich.rightSidebarOpen);
+          }
+          if (
+            typeof rich.rightTab === 'string' &&
+            ['watchlist', 'trade', 'alerts', 'heatmap', 'notes', 'objects', 'depth', 'presets'].includes(
+              rich.rightTab
+            )
+          ) {
+            setRightTab(rich.rightTab as RightTab);
+          }
+          if (typeof rich.bottomDrawerOpen === 'boolean') {
+            setBottomDrawerOpen(rich.bottomDrawerOpen);
+          }
+          if (
+            typeof rich.bottomTab === 'string' &&
+            ['paper', 'notes', 'alerts'].includes(rich.bottomTab)
+          ) {
+            setBottomTab(rich.bottomTab as BottomDrawerTab);
+          }
+          if (typeof rich.showFloatingFavoritesDesktop === 'boolean') {
+            setShowFloatingFavoritesDesktop(rich.showFloatingFavoritesDesktop);
+          }
+          if (typeof rich.showFloatingFavoritesMobile === 'boolean') {
+            setShowFloatingFavoritesMobile(rich.showFloatingFavoritesMobile);
           }
           if (rich.syncConfig && typeof rich.syncConfig === 'object') {
             setSyncConfig(rich.syncConfig as LayoutSyncConfig);
@@ -3345,7 +3449,9 @@ export default function App() {
           }
         }
 
-        setLayoutType(ws.layoutType);
+        if (!appliedDesktopTabs) {
+          setLayoutType(ws.layoutType);
+        }
         setSyncNotice('Synced across devices · Firebase');
       },
       (err) => {
@@ -3433,7 +3539,12 @@ export default function App() {
     if (contentSig === lastFirebaseWsSigRef.current) return;
 
     const timer = setTimeout(() => {
+      if (Date.now() <= suppressFirebaseWsPushUntilMsRef.current) {
+        lastFirebaseWsSigRef.current = contentSig;
+        return;
+      }
       lastFirebaseWsSigRef.current = contentSig;
+      lastAppliedFirebaseWsTsRef.current = payload.updatedAtMs ?? Date.now();
       void saveFirebaseWorkspace(firebaseUser.uid, payload).catch(() => {});
     }, 600);
 
@@ -3505,6 +3616,7 @@ export default function App() {
         setGoToDateModalOpen(false);
         setTimeframePickerOpen(false);
         setMobileAllSettingsOpen(false);
+        setAuthModalOpen(false);
         setTradeModalOpen(false);
         setChartFullscreen(false);
         return;
@@ -4089,7 +4201,6 @@ export default function App() {
               ticker={tickers[activeSymbol]}
               bids={bids}
               asks={asks}
-              liquidations={liquidations}
             />
           </div>
         )}
@@ -4301,7 +4412,6 @@ export default function App() {
                   ticker={tickers[activeSymbol]}
                   bids={bids}
                   asks={asks}
-                  liquidations={liquidations}
                 />
               </div>
             )}

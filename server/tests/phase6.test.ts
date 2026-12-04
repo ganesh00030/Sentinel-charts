@@ -2,7 +2,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ChartDrawing } from '../../shared/types';
 import { computeDrawingBounds, DrawingQuadtree } from '../../src/chart/quadtree';
-import { formatSessionDuration, getTradingSessionsSnapshot } from '../../src/lib/sessions';
+import {
+  computeSessionBoxes,
+  formatSessionDuration,
+  getTradingSessionsSnapshot,
+} from '../../src/lib/sessions';
 
 function makeDrawing(overrides: Partial<ChartDrawing> & { id: string }): ChartDrawing {
   return {
@@ -173,5 +177,64 @@ describe('Phase 6 — UTC Trading Sessions Engine', () => {
     assert.equal(snap.pillSession.timeLabel, 'in 1h');
     assert.equal(Math.round(snap.pillSession.progressPct), 50);
     assert.equal(formatSessionDuration(75), '1h 15m');
+  });
+
+  it('auto-switches London (GMT vs BST) and New York (EST vs EDT) DST and formats clocks/windows in UTC+5:30', () => {
+    // Winter (Nov 26, 2026): London GMT (08-17 UTC -> 13:30-22:30 IST), NY EST (13-22 UTC -> 18:30-03:30 IST)
+    const winterSnap = getTradingSessionsSnapshot(Date.UTC(2026, 10, 26, 14, 30, 0));
+    assert.equal(winterSnap.displayOffsetLabel, 'UTC+5:30');
+    assert.equal(winterSnap.istClockLabel, '20:00');
+    const winterLondon = winterSnap.sessions.find((s) => s.id === 'london')!;
+    const winterNy = winterSnap.sessions.find((s) => s.id === 'new_york')!;
+    assert.equal(winterLondon.tzAbbr, 'GMT');
+    assert.equal(winterLondon.isDst, false);
+    assert.equal(winterLondon.timeWindowLabel, '13:30–22:30');
+    assert.equal(winterNy.tzAbbr, 'EST');
+    assert.equal(winterNy.isDst, false);
+    assert.equal(winterNy.timeWindowLabel, '18:30–03:30');
+
+    // Summer (Jul 15, 2026): London BST (07-16 UTC -> 12:30-21:30 IST), NY EDT (12-21 UTC -> 17:30-02:30 IST)
+    const summerSnap = getTradingSessionsSnapshot(Date.UTC(2026, 6, 15, 12, 30, 0));
+    assert.equal(summerSnap.istClockLabel, '18:00');
+    const summerLondon = summerSnap.sessions.find((s) => s.id === 'london')!;
+    const summerNy = summerSnap.sessions.find((s) => s.id === 'new_york')!;
+    assert.equal(summerLondon.tzAbbr, 'BST');
+    assert.equal(summerLondon.isDst, true);
+    assert.equal(summerLondon.startHour, 7);
+    assert.equal(summerLondon.endHour, 16);
+    assert.equal(summerLondon.timeWindowLabel, '12:30–21:30');
+    assert.equal(summerNy.tzAbbr, 'EDT');
+    assert.equal(summerNy.isDst, true);
+    assert.equal(summerNy.startHour, 12);
+    assert.equal(summerNy.endHour, 21);
+    assert.equal(summerNy.timeWindowLabel, '17:30–02:30');
+    assert.deepEqual(
+      summerSnap.activeSessions.map((s) => s.id),
+      ['london', 'new_york']
+    );
+
+    // Per-day DST-adjusted session boxes for Jul 15, 2026
+    const dayStart = Date.UTC(2026, 6, 15, 0, 0, 0) / 1000;
+    const klines = Array.from({ length: 24 }, (_, hr) => {
+      const t = dayStart + hr * 3600;
+      return {
+        startTimeMs: t * 1000,
+        time: t,
+        open: 100,
+        high: 105 + (hr % 3),
+        low: 95 - (hr % 2),
+        close: 102,
+        volume: 1000,
+        turnover: 100000,
+        confirm: true,
+      };
+    });
+    const boxes = computeSessionBoxes(klines);
+    const londonBox = boxes.find((b) => b.sessionId === 'london');
+    const nyBox = boxes.find((b) => b.sessionId === 'new_york');
+    assert.ok(londonBox);
+    assert.ok(nyBox);
+    assert.equal(londonBox.startTime, dayStart + 7 * 3600);
+    assert.equal(nyBox.startTime, dayStart + 12 * 3600);
   });
 });
