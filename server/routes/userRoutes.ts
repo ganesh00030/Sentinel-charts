@@ -765,20 +765,7 @@ export function createUserRouter(
       telegramAutoTopics,
     });
 
-    if (saved.telegramChatId && saved.telegramAutoTopics && isSupergroupChatId(saved.telegramChatId)) {
-      const userRules = db.listAlerts(req.user!.id).filter((a) => a.active);
-      const specs = tg.collectTopicSpecsFromRules(userRules);
-      if (!specs.some((s) => s.key === 'price')) {
-        specs.push({
-          kind: 'price',
-          key: 'price',
-          name: 'Price Alerts',
-          color: TELEGRAM_PRICE_TOPIC_COLOR,
-        });
-      }
-      void tg.ensureTopics(saved.telegramChatId, specs, { allowAuto: true, forceRetry: true });
-    }
-    alertWorker?.refresh();
+    alertWorker?.refresh(false);
 
     const effectiveChatId = saved.telegramChatId || tg.getDefaultChatId();
     res.json({
@@ -851,27 +838,7 @@ export function createUserRouter(
       return;
     }
 
-    let topics = tg.getMergedTopics(chatId);
-    let topicWarning = '';
-    if (diag.isForum && telegramAutoTopics && isSupergroupChatId(chatId) && !topics.price) {
-      const ensured = await tg.ensureTopics(
-        chatId,
-        [
-          {
-            kind: 'price',
-            key: 'price',
-            name: 'Price Alerts',
-            color: TELEGRAM_PRICE_TOPIC_COLOR,
-          },
-        ],
-        { allowAuto: true, forceRetry: true }
-      );
-      topics = ensured.topics;
-      if (ensured.error && !topics.price) {
-        topicWarning = ` Note: could not auto-create Price Alerts topic (${ensured.error}).`;
-      }
-    }
-
+    const topics = tg.getMergedTopics(chatId);
     const topicCount = Object.keys(topics).length;
     const html = [
       '✅ <u><b>Sentinel Chart Bot Connected</b></u>',
@@ -908,7 +875,7 @@ export function createUserRouter(
       telegramTopics: topics,
       message: `Connected @${diag.botUsername ?? 'bot'} to ${diag.chatTitle ?? chatId}${
         diag.isForum ? ` · Topics ON (${topicCount} ready)` : ''
-      }.${topicWarning}`,
+      }.`,
     });
   });
 
@@ -951,6 +918,9 @@ export function createUserRouter(
 
     const specs = tg.buildSetupTopicSpecs(rawTfs, includePrice);
     const result = await tg.ensureTopics(chatId, specs, { allowAuto: true, forceRetry: true });
+    if (result.created.length > 0) {
+      void tg.syncTopicsToChatDescription(chatId).catch(() => {});
+    }
 
     if (result.error && result.created.length === 0) {
       res.status(502).json({

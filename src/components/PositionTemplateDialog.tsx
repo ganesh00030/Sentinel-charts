@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BookmarkPlus, Check, LayoutGrid, RotateCcw, Trash2, X } from 'lucide-react';
 import {
   DEFAULT_DRAWING_DEFAULTS,
@@ -51,9 +51,17 @@ export function PositionTemplateDialog({
   const [stopColor, setStopColor] = useState('#787B86');
   const [formError, setFormError] = useState<string | null>(null);
   const [savedFeedback, setSavedFeedback] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
     setName('');
     setAccountSizeStr(String(initialConfig.accountSize > 0 ? initialConfig.accountSize : 5000));
     setRiskPctStr(String(initialConfig.riskPct > 0 ? initialConfig.riskPct : 1));
@@ -72,11 +80,11 @@ export function PositionTemplateDialog({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

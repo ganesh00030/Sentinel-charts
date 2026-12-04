@@ -218,6 +218,7 @@ export class AlertWorker {
   private unsubKline: (() => void) | null = null;
   private unsubReconnect: (() => void) | null = null;
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
+  private startedAtMs: number | null = null;
 
   constructor(
     db: AppDatabase,
@@ -237,6 +238,7 @@ export class AlertWorker {
   }
 
   public start(): void {
+    this.startedAtMs = Date.now();
     this.unsubTicker = this.wsHub.onTicker((symbol, delta) => {
       this.handleTicker(symbol, delta);
     });
@@ -298,6 +300,7 @@ export class AlertWorker {
     this.pendingSmcBatches.clear();
     this.sentSmcBatches.clear();
     this.sentTelegramSmcGroups.clear();
+    this.startedAtMs = null;
     this.wsHub.pinServerTopics('alert-worker', []);
   }
 
@@ -330,7 +333,7 @@ export class AlertWorker {
     };
   }
 
-  public refresh(syncTopics = true): void {
+  public refresh(syncTopics = false): void {
     this.activeRules = this.db.listAllActiveAlerts();
     const dbConfigs = this.db.listAllSmcEventConfigs().map((cfg) => {
       const wlUpgrade = upgradeDefaultAlertsWatchlistIfNeeded(cfg.watchlist);
@@ -889,6 +892,14 @@ export class AlertWorker {
     const due: Array<{ symbol: string; interval: BybitInterval; openSec: number }> = [];
     for (const [key, target] of targets.entries()) {
       const { openSec, closeMs } = getLastClosedBarBoundary(target.interval, nowMs);
+      if (this.startedAtMs !== null && closeMs < this.startedAtMs) {
+        // Candle closed before this server process booted (e.g. previous container before Render deploy)
+        const prevEval = this.evaluatedClosedBarTimeByKey.get(key) ?? 0;
+        if (openSec > prevEval) {
+          this.evaluatedClosedBarTimeByKey.set(key, openSec);
+        }
+        continue;
+      }
       const ageMs = nowMs - closeMs;
       if (ageMs < RECONCILE_AFTER_CLOSE_DELAY_MS || ageMs > RECONCILE_MAX_AGE_MS) continue;
       if ((this.evaluatedClosedBarTimeByKey.get(key) ?? 0) >= openSec) continue;

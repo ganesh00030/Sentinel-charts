@@ -566,3 +566,87 @@ test('sendMessage automatically reopens a TOPIC_CLOSED forum topic instead of fa
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('fresh ephemeral deploy reuses built-in -1005890714640 topics and recovers [ST:...] chat description topics without calling createForumTopic', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-ephemeral-'));
+  const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
+
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevTopics = process.env.TELEGRAM_TOPICS;
+  const prevFetch = globalThis.fetch;
+  const sentThreads: Array<number | undefined> = [];
+  let createCalls = 0;
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_VALUE';
+    delete process.env.TELEGRAM_TOPICS;
+
+    const {
+      TelegramService,
+      encodeTopicsToChatDescriptionTag,
+      parseTopicsFromChatDescription,
+    } = await import('../alerts/telegramService.ts');
+    const tg = new TelegramService(db);
+
+    const builtIn = tg.getMergedTopics('-1005890714640');
+    assert.equal(builtIn['15m_bullish']?.threadId, 1896);
+    assert.equal(builtIn['15m_bearish']?.threadId, 1895);
+    assert.equal(builtIn['1h_bullish']?.threadId, 1881);
+    assert.equal(builtIn.price?.threadId, 1891);
+    assert.equal(Object.keys(builtIn).length, 13);
+
+    const tag = encodeTopicsToChatDescriptionTag(builtIn);
+    assert.ok(tag.startsWith('[ST:') && tag.length <= 200);
+    const parsedFromDesc = parseTopicsFromChatDescription(`24/7 SMC Alerts ${tag}`);
+    assert.equal(parsedFromDesc['15m_bullish'], 1896);
+    assert.equal(parsedFromDesc.price, 1891);
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/createForumTopic')) {
+        createCalls += 1;
+        return new Response(
+          JSON.stringify({ ok: true, result: { message_thread_id: 9999 } }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/sendMessage')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { message_thread_id?: number };
+        sentThreads.push(body.message_thread_id);
+        // Simulate 1896 being deleted by user in Telegram so candidate failover selects 1900 without createForumTopic
+        if (body.message_thread_id === 1896) {
+          return new Response(
+            JSON.stringify({ ok: false, description: 'Bad Request: message thread not found' }),
+            { status: 400 }
+          );
+        }
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 101 } }), { status: 200 });
+      }
+      throw new Error(`Unexpected Telegram API call: ${url}`);
+    }) as typeof fetch;
+
+    const res = await tg.deliverSmcGroupAlert({
+      chatId: '-1005890714640',
+      autoTopics: true,
+      timeframe: '15',
+      direction: 'bullish',
+      combo: ['internal_bos_first'],
+      symbols: ['BTCUSDT'],
+      closeTimeMs: Date.UTC(2026, 11, 4, 8, 0, 0),
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.threadId, 1900);
+    assert.equal(createCalls, 0, 'Must fail over from 1896 to 1900 without calling createForumTopic');
+    assert.deepEqual(sentThreads, [1896, 1900]);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    if (prevTopics === undefined) delete process.env.TELEGRAM_TOPICS;
+    else process.env.TELEGRAM_TOPICS = prevTopics;
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

@@ -116,6 +116,32 @@ const TF_LABEL: Record<string, string> = {
 
 export const DEFAULT_SETUP_TIMEFRAMES = ['15m', '1h', '4h', '1d'] as const;
 
+/**
+ * Built-in topic thread IDs for known production forum supergroups so ephemeral container
+ * deploys (e.g. Render Free Tier where SQLite resets on every deploy) immediately route
+ * 24/7 offline alerts to existing forum topics without calling createForumTopic on deploy.
+ * Candidate arrays allow automatic failover if a duplicate thread was deleted in Telegram.
+ */
+export const BUILTIN_SUPERGROUP_TOPIC_CANDIDATES: Readonly<
+  Record<string, Readonly<Record<string, readonly number[]>>>
+> = {
+  '-1005890714640': {
+    '15m_bearish': [1895],
+    '15m_bullish': [1896, 1900],
+    '1h_bullish': [1881],
+    '1h_bearish': [1882],
+    '4h_bullish': [1883],
+    '4h_bearish': [1884],
+    '1d_bullish': [1885],
+    '1d_bearish': [1886],
+    '1w_bullish': [1887],
+    '1w_bearish': [1888],
+    M_bullish: [1889],
+    M_bearish: [1890],
+    price: [1891],
+  },
+};
+
 const PRICE_CONDITIONS = new Set<AlertConditionType>(['price_above', 'price_below']);
 const BULLISH_CONDITIONS = new Set<AlertConditionType>([
   'smc_bos_bull',
@@ -328,6 +354,42 @@ export function parseTelegramTopicsEnv(raw: string | undefined | null): Record<s
     out[normalizedKey] = threadId;
   }
   return out;
+}
+
+const CHAT_DESC_TOPICS_RE = /\[ST:([^\]]+)\]/i;
+
+export function encodeTopicsToChatDescriptionTag(
+  topics: Record<string, TelegramTopicRecord | number>
+): string {
+  const parts: string[] = [];
+  for (const [rawKey, val] of Object.entries(topics)) {
+    const normKey = normalizeParsedTopicKey(rawKey);
+    const threadId = typeof val === 'number' ? val : val?.threadId;
+    if (!normKey || !threadId || !Number.isInteger(threadId) || threadId <= 0) continue;
+    const shortKey = normKey
+      .replace(/_bullish$/, '_bull')
+      .replace(/_bearish$/, '_bear');
+    parts.push(`${shortKey}=${threadId}`);
+  }
+  return parts.length > 0 ? `[ST:${parts.join(',')}]` : '';
+}
+
+export function parseTopicsFromChatDescription(
+  description: string | undefined | null
+): Record<string, number> {
+  if (!description || typeof description !== 'string') return {};
+  const match = CHAT_DESC_TOPICS_RE.exec(description);
+  if (!match || !match[1]) return {};
+  return parseTelegramTopicsEnv(match[1]);
+}
+
+function resolveTopicDisplayName(key: string): string {
+  if (key === 'price') return 'Price Alerts';
+  const idx = key.lastIndexOf('_');
+  if (idx <= 0) return key;
+  const tf = key.slice(0, idx);
+  const dir = key.slice(idx + 1) === 'bearish' ? 'bearish' : 'bullish';
+  return buildTopicName(tf, dir);
 }
 
 export function topicErrorHint(errText: string): string {
@@ -664,23 +726,39 @@ export class TelegramService {
   public getMergedTopics(chatId: string): Record<string, TelegramTopicRecord> {
     const trimmed = chatId.trim();
     if (!trimmed) return {};
+    const merged: Record<string, TelegramTopicRecord> = {};
+
+    // 1. Built-in supergroup baseline topic IDs (survives ephemeral container restarts on Render)
+    const builtinCandidates = BUILTIN_SUPERGROUP_TOPIC_CANDIDATES[trimmed];
+    if (builtinCandidates) {
+      for (const [key, candidateIds] of Object.entries(builtinCandidates)) {
+        const validThreadId = candidateIds.find(
+          (id) => !this.staleEnvTopicKeys.has(`${trimmed}:${key}:${id}`)
+        );
+        if (validThreadId) {
+          merged[key] = {
+            threadId: validThreadId,
+            topicName: resolveTopicDisplayName(key),
+          };
+        }
+      }
+    }
+
+    // 2. Local SQLite stored topics (populated from getChat description recovery or Setup Topics)
     const stored = this.db.getTelegramTopics(trimmed);
-    const merged: Record<string, TelegramTopicRecord> = { ...stored };
-    // TELEGRAM_TOPICS env overrides win unless Telegram already rejected that exact threadId as stale/deleted
+    for (const [key, rec] of Object.entries(stored)) {
+      if (this.staleEnvTopicKeys.has(`${trimmed}:${key}:${rec.threadId}`)) {
+        continue;
+      }
+      merged[key] = rec;
+    }
+
+    // 3. TELEGRAM_TOPICS env overrides win unless Telegram already rejected that exact threadId as stale/deleted
     for (const [key, threadId] of Object.entries(this.getEnvTopics())) {
       if (this.staleEnvTopicKeys.has(`${trimmed}:${key}:${threadId}`)) {
         continue;
       }
-      const name =
-        key === 'price'
-          ? 'Price Alerts'
-          : (() => {
-              const idx = key.lastIndexOf('_');
-              const tf = key.slice(0, idx);
-              const dir = key.slice(idx + 1) === 'bearish' ? 'bearish' : 'bullish';
-              return buildTopicName(tf, dir);
-            })();
-      merged[key] = { threadId, topicName: name };
+      merged[key] = { threadId, topicName: resolveTopicDisplayName(key) };
     }
     return merged;
   }
@@ -773,7 +851,13 @@ export class TelegramService {
       const chatJson = (await chatRes.json().catch(() => ({}))) as {
         ok?: boolean;
         description?: string;
-        result?: { title?: string; first_name?: string; type?: string; is_forum?: boolean };
+        result?: {
+          title?: string;
+          first_name?: string;
+          type?: string;
+          is_forum?: boolean;
+          description?: string;
+        };
       };
       if (!chatRes.ok || chatJson.ok === false) {
         const desc = chatJson.description || `HTTP ${chatRes.status}`;
@@ -785,6 +869,19 @@ export class TelegramService {
         };
       }
       const c = chatJson.result ?? {};
+      if (typeof c.description === 'string' && c.description.includes('[ST:')) {
+        const recovered = parseTopicsFromChatDescription(c.description);
+        for (const [topicKey, threadId] of Object.entries(recovered)) {
+          if (!this.staleEnvTopicKeys.has(`${trimmedChat}:${topicKey}:${threadId}`)) {
+            this.db.upsertTelegramTopic(
+              trimmedChat,
+              topicKey,
+              threadId,
+              resolveTopicDisplayName(topicKey)
+            );
+          }
+        }
+      }
       return {
         ok: true,
         botUsername,
@@ -798,6 +895,43 @@ export class TelegramService {
         botUsername,
         error: this.redact(formatFetchError(err, 'getChat request failed')),
       };
+    }
+  }
+
+  public async syncTopicsToChatDescription(
+    chatId: string,
+    existingDescription?: string
+  ): Promise<boolean> {
+    const base = buildTelegramApiBase(this.getBotToken());
+    const trimmed = chatId.trim();
+    if (!base || !isSupergroupChatId(trimmed)) return false;
+
+    const merged = this.getMergedTopics(trimmed);
+    const tag = encodeTopicsToChatDescriptionTag(merged);
+    if (!tag) return false;
+
+    const cleanBase = (existingDescription ?? '')
+      .replace(CHAT_DESC_TOPICS_RE, '')
+      .trim();
+    const maxPrefixLen = Math.max(0, 254 - tag.length);
+    const nextDescription = cleanBase
+      ? `${cleanBase.slice(0, maxPrefixLen).trim()} ${tag}`.trim()
+      : tag;
+    if (nextDescription.length > 255) return false;
+
+    try {
+      const res = await fetch(`${base}/setChatDescription`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: trimmed,
+          description: nextDescription,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean };
+      return Boolean(res.ok && data.ok !== false);
+    } catch {
+      return false;
     }
   }
 
@@ -1134,15 +1268,16 @@ export class TelegramService {
             continue;
           }
         }
-        const isUnusableTopic =
+        const isDeletedOrMissingTopic =
           Boolean(topicId) &&
+          !isClosedTopic &&
           (lowDesc.includes('thread') ||
             lowDesc.includes('topic_deleted') ||
             lowDesc.includes('topic_not_found') ||
-            lowDesc.includes('forum_topic') ||
-            isClosedTopic);
+            lowDesc.includes('forum_topic'));
+        const isUnusableTopic = isDeletedOrMissingTopic || isClosedTopic;
         if (isUnusableTopic) {
-          if (options?.topicKey && topicId) {
+          if (isDeletedOrMissingTopic && options?.topicKey && topicId) {
             this.staleEnvTopicKeys.add(`${trimmedChat}:${options.topicKey}:${topicId}`);
             this.db.deleteTelegramTopic(trimmedChat, options.topicKey);
             this.disabledAutoChats.delete(trimmedChat);
@@ -1155,7 +1290,7 @@ export class TelegramService {
             };
           }
           if (!allowFallbackToMain) {
-            return { ok: false, staleTopic: true, error: desc };
+            return { ok: false, staleTopic: isDeletedOrMissingTopic, error: desc };
           }
           console.warn(
             `[Telegram] Topic ${topicId} unusable in ${trimmedChat} (${desc}) — falling back to General`

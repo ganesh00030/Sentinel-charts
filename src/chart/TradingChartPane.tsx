@@ -1091,9 +1091,11 @@ export function TradingChartPane({
     };
   }, [isActive, emitDrawingUiState, applyAutoLockState]);
 
+  const lastNotifiedKlinesRef = useRef<BybitKline[] | null>(null);
   // Notify parent when active pane full klines update (for Replay, Custom Scripts & AI Chart Bot)
   useEffect(() => {
-    if (isActive) {
+    if (isActive && lastNotifiedKlinesRef.current !== klines) {
+      lastNotifiedKlinesRef.current = klines;
       onKlinesChangeRef.current?.(klines);
     }
   }, [isActive, klines]);
@@ -3686,7 +3688,7 @@ export function TradingChartPane({
     syncHandle('atr', showInd && indicators.atr, 'sentinel.atr');
 
     if (!showInd || !indicators.rsi) {
-      setRsiPaneTopPx(null);
+      setRsiPaneTopPx((prev) => (prev === null ? prev : null));
       if (rsi1AxisTagRef.current) rsi1AxisTagRef.current.style.display = 'none';
       if (rsi2AxisTagRef.current) rsi2AxisTagRef.current.style.display = 'none';
     }
