@@ -187,6 +187,7 @@ import { IndicatorsModal } from './components/IndicatorsModal';
 import { IndicatorPresetsSidebar } from './components/IndicatorPresetsSidebar';
 import { SymbolSearchModal } from './components/SymbolSearchModal';
 import { AuthModal } from './components/AuthModal';
+import { GoogleHandoffOverlay } from './components/GoogleHandoffOverlay';
 import { MobileDrawingsSheet } from './components/MobileDrawingsSheet';
 import { SnapshotModal } from './components/SnapshotModal';
 import { TradePanel, type TradeLevelDragPatch } from './components/TradePanel';
@@ -5203,6 +5204,10 @@ export default function App() {
       <AuthModal
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={(auth) => void handleAuthenticated(auth)}
+      />
+
+      <GoogleHandoffOverlay
         onAuthenticated={(auth) => void handleAuthenticated(auth)}
       />
 

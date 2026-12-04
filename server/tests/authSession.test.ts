@@ -324,4 +324,131 @@ test('POST /api/user/layouts saves full UI layout JSON and broadcasts workspace_
   }
 });
 
+test('Google OAuth Handoff endpoints complete passwordless Gmail login for Android APK and consume tokens once', async () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  const projectId = 'useful-autumn-r4cnq';
 
+  const db = new AppDatabase(':memory:');
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/api/auth',
+    createAuthRouter(db, {
+      firebaseVerifyOptions: {
+        projectId,
+        certsOverride: { 'handoff-kid-1': publicKey },
+      },
+    })
+  );
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // 1. Android APK starts a Google handoff session
+    const startRes = await fetch(`${baseUrl}/api/auth/google-handoff/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(startRes.status, 201);
+    const { handoffId, expiresAt } = (await startRes.json()) as {
+      handoffId: string;
+      expiresAt: number;
+    };
+    assert.match(handoffId, /^[a-f0-9]{32}$/);
+    assert.ok(expiresAt > Date.now());
+
+    // 2. Poll before completion returns pending
+    const pollPendingRes = await fetch(
+      `${baseUrl}/api/auth/google-handoff/poll?id=${encodeURIComponent(handoffId)}`
+    );
+    assert.equal(pollPendingRes.status, 200);
+    const pollPendingData = (await pollPendingRes.json()) as { status: string };
+    assert.equal(pollPendingData.status, 'pending');
+
+    // 3. Desktop/Chrome can discover the pending handoff
+    const pendingRes = await fetch(`${baseUrl}/api/auth/google-handoff/pending`);
+    assert.equal(pendingRes.status, 200);
+    const pendingData = (await pendingRes.json()) as { handoffId: string | null };
+    assert.equal(pendingData.handoffId, handoffId);
+
+    // 4. Browser completes Google Sign-In with a verified RS256 Firebase ID token
+    const nowSec = Math.floor(Date.now() / 1000);
+    const header = Buffer.from(
+      JSON.stringify({ alg: 'RS256', kid: 'handoff-kid-1', typ: 'JWT' })
+    ).toString('base64url');
+    const payload = Buffer.from(
+      JSON.stringify({
+        iss: `https://securetoken.google.com/${projectId}`,
+        aud: projectId,
+        sub: 'firebase-ganesh-uid',
+        iat: nowSec - 5,
+        auth_time: nowSec - 5,
+        exp: nowSec + 3600,
+        email: 'ganesh00030@gmail.com',
+        email_verified: true,
+        name: 'Ganesh',
+      })
+    ).toString('base64url');
+    const signer = crypto.createSign('RSA-SHA256');
+    signer.update(`${header}.${payload}`);
+    signer.end();
+    const signature = signer.sign(privateKey).toString('base64url');
+    const firebaseIdToken = `${header}.${payload}.${signature}`;
+
+    const completeRes = await fetch(`${baseUrl}/api/auth/google-handoff/complete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        handoffId,
+        firebaseIdToken,
+        googleIdToken: 'google-oauth-id-token-sample',
+        googleAccessToken: 'google-oauth-access-token-sample',
+      }),
+    });
+    assert.equal(completeRes.status, 200);
+    const completeData = (await completeRes.json()) as {
+      ok: boolean;
+      user: { id: string; email: string; displayName: string };
+    };
+    assert.equal(completeData.ok, true);
+    assert.equal(completeData.user.email, 'ganesh00030@gmail.com');
+
+    // 5. Android APK poll receives completed session token + Google credentials
+    const pollDoneRes = await fetch(
+      `${baseUrl}/api/auth/google-handoff/poll?id=${encodeURIComponent(handoffId)}`
+    );
+    assert.equal(pollDoneRes.status, 200);
+    const pollDoneData = (await pollDoneRes.json()) as {
+      status: string;
+      token: string;
+      user: { email: string };
+      googleIdToken: string | null;
+      googleAccessToken: string | null;
+    };
+    assert.equal(pollDoneData.status, 'completed');
+    assert.ok(pollDoneData.token);
+    assert.equal(pollDoneData.user.email, 'ganesh00030@gmail.com');
+    assert.equal(pollDoneData.googleIdToken, 'google-oauth-id-token-sample');
+    assert.equal(pollDoneData.googleAccessToken, 'google-oauth-access-token-sample');
+
+    // 6. Second poll for the same handoffId returns expired (single-use consumption)
+    const pollAgainRes = await fetch(
+      `${baseUrl}/api/auth/google-handoff/poll?id=${encodeURIComponent(handoffId)}`
+    );
+    assert.equal(pollAgainRes.status, 200);
+    const pollAgainData = (await pollAgainRes.json()) as { status: string };
+    assert.equal(pollAgainData.status, 'expired');
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    db.close();
+  }
+});

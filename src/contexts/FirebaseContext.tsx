@@ -9,8 +9,10 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  GoogleAuthProvider,
   getRedirectResult,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -18,7 +20,11 @@ import {
 } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
 import { ensureFirebaseUserDocs } from '../lib/firebaseSync';
-import { isNativeAndroid } from '../lib/nativeBridge';
+
+export interface GoogleOAuthTokenPair {
+  idToken: string | null;
+  accessToken: string | null;
+}
 
 interface FirebaseContextValue {
   firebaseUser: FirebaseUser | null;
@@ -27,6 +33,11 @@ interface FirebaseContextValue {
   signingIn: boolean;
   firebaseError: string | null;
   signInWithGoogle: () => Promise<FirebaseUser | null>;
+  signInWithGoogleCredential: (
+    googleIdToken?: string | null,
+    googleAccessToken?: string | null
+  ) => Promise<FirebaseUser | null>;
+  getLastGoogleOAuthTokens: () => GoogleOAuthTokenPair;
   signOutFirebase: () => Promise<void>;
   clearFirebaseError: () => void;
 }
@@ -53,10 +64,10 @@ function formatGoogleAuthError(err: unknown): string {
     code === 'auth/missing-initial-state' ||
     rawMessage.toLowerCase().includes('missing initial state')
   ) {
-    return 'Browser blocked third-party auth storage (common in Brave Shields or external mobile popups). Turn off Brave Shields for this site, use Chrome, or sign in with your Terminal Account below.';
+    return 'Browser blocked third-party auth storage (Brave Shields). Turn off Brave Shields for this site or tap Continue with Google again.';
   }
   if (code === 'auth/popup-blocked') {
-    return 'Popup was blocked by your mobile browser. Allow popups for this site or try again.';
+    return 'Popup was blocked by your browser. Allow popups for this site or tap Continue with Google again.';
   }
   return rawMessage;
 }
@@ -70,6 +81,10 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
 
   const readyUidRef = useRef<string | null>(null);
   const ensuringRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
+  const lastGoogleTokensRef = useRef<GoogleOAuthTokenPair>({
+    idToken: null,
+    accessToken: null,
+  });
 
   const ensureUserDocsOnce = useCallback(async (user: FirebaseUser): Promise<void> => {
     const uid = user.uid;
@@ -104,6 +119,13 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     void getRedirectResult(auth)
       .then(async (result) => {
         if (cancelled || !result?.user) return;
+        const cred = GoogleAuthProvider.credentialFromResult(result);
+        if (cred?.idToken || cred?.accessToken) {
+          lastGoogleTokensRef.current = {
+            idToken: cred.idToken ?? null,
+            accessToken: cred.accessToken ?? null,
+          };
+        }
         setFirebaseUser(result.user);
         setAuthReady(true);
         await ensureUserDocsOnce(result.user);
@@ -148,18 +170,15 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     setSigningIn(true);
     setFirebaseError(null);
 
-    // Capacitor Android APK WebView launches cross-origin Google OAuth popups in an external
-    // browser (like Brave), which severs window.opener & sessionStorage ("missing initial state").
-    if (isNativeAndroid()) {
-      const msg =
-        'Google Sign-In popup cannot return from an external browser into the Android APK WebView. Sign in with your Terminal Account (Email & Password) below, or open the web app directly in Chrome.';
-      setFirebaseError(msg);
-      setSigningIn(false);
-      throw new Error(msg);
-    }
-
     try {
       const result = await signInWithPopup(auth, googleProvider);
+      const cred = GoogleAuthProvider.credentialFromResult(result);
+      if (cred?.idToken || cred?.accessToken) {
+        lastGoogleTokensRef.current = {
+          idToken: cred.idToken ?? null,
+          accessToken: cred.accessToken ?? null,
+        };
+      }
       if (result.user) {
         await ensureUserDocsOnce(result.user);
       }
@@ -191,9 +210,37 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     }
   }, [ensureUserDocsOnce]);
 
+  const signInWithGoogleCredential = useCallback(
+    async (
+      googleIdToken?: string | null,
+      googleAccessToken?: string | null
+    ): Promise<FirebaseUser | null> => {
+      if (!googleIdToken && !googleAccessToken) return null;
+      try {
+        const credential = GoogleAuthProvider.credential(
+          googleIdToken ?? null,
+          googleAccessToken ?? null
+        );
+        const result = await signInWithCredential(auth, credential);
+        if (result.user) {
+          await ensureUserDocsOnce(result.user);
+        }
+        return result.user ?? null;
+      } catch {
+        return null;
+      }
+    },
+    [ensureUserDocsOnce]
+  );
+
+  const getLastGoogleOAuthTokens = useCallback((): GoogleOAuthTokenPair => {
+    return lastGoogleTokensRef.current;
+  }, []);
+
   const signOutFirebase = useCallback(async (): Promise<void> => {
     readyUidRef.current = null;
     ensuringRef.current = null;
+    lastGoogleTokensRef.current = { idToken: null, accessToken: null };
     setUserDocReady(false);
     await signOut(auth);
   }, []);
@@ -208,6 +255,8 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       signingIn,
       firebaseError,
       signInWithGoogle,
+      signInWithGoogleCredential,
+      getLastGoogleOAuthTokens,
       signOutFirebase,
       clearFirebaseError,
     }),
@@ -218,6 +267,8 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       signingIn,
       firebaseError,
       signInWithGoogle,
+      signInWithGoogleCredential,
+      getLastGoogleOAuthTokens,
       signOutFirebase,
       clearFirebaseError,
     ]

@@ -1,10 +1,39 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Eye, EyeOff, X } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { ExternalLink, RefreshCw, X } from 'lucide-react';
+import firebaseConfig from '../../firebase-applet-config.json';
 import type { AuthResponse } from '../../shared/types';
-import { ApiError, loginUser, registerUser } from '../lib/api';
-import { isNativeAndroid } from '../lib/nativeBridge';
+import {
+  exchangeFirebaseSession,
+  pollGoogleHandoff,
+  startGoogleHandoff,
+} from '../lib/api';
+import { getApiBaseUrl, isNativeAndroid } from '../lib/nativeBridge';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { SentinelBotLogo } from './SentinelLogoIcon';
+
+export const PENDING_GOOGLE_HANDOFF_STORAGE_KEY = 'sentinel_pending_google_handoff_id';
+
+export function buildExternalGoogleHandoffUrl(handoffId: string): string {
+  const baseOrigin = (
+    getApiBaseUrl() ||
+    (typeof window !== 'undefined' ? window.location.origin : '')
+  ).replace(/\/+$/, '');
+  const targetUrl = `${baseOrigin}/?google_handoff=${encodeURIComponent(handoffId)}`;
+  const authDomain = firebaseConfig.authDomain || 'useful-autumn-r4cnq.firebaseapp.com';
+
+  // On Capacitor Android APK, navigating to firebaseapp.com (a host outside allowNavigation)
+  // triggers Capacitor's Bridge.launchIntent to open the system browser (Chrome/Brave) while
+  // keeping the APK WebView intact, and grants first-party user activation on firebaseapp.com.
+  const params = new URLSearchParams({
+    fdlDomain: '1',
+    platform: 'android_non_gmscore',
+    appIdentifier: 'io.sentinelchart.perpview',
+    authDomain,
+    appName: 'Sentinel Chart Terminal',
+    link: targetUrl,
+  });
+  return `https://${authDomain}/__/auth/handler?${params.toString()}`;
+}
 
 interface AuthModalProps {
   open: boolean;
@@ -12,23 +41,25 @@ interface AuthModalProps {
   onAuthenticated: (auth: AuthResponse) => void;
 }
 
-function deriveDisplayNameFromEmail(email: string): string {
-  const local = email.split('@')[0] ?? '';
-  const cleaned = local.replace(/[^a-zA-Z0-9._ -]/g, '').trim();
-  if (cleaned.length >= 2) return cleaned.slice(0, 48);
-  return 'Trader';
-}
-
 export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
-  const { signInWithGoogle, signingIn, firebaseError, clearFirebaseError } = useFirebase();
-  const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [displayName, setDisplayName] = useState('');
-  const [submitting, setSubmitting] = useState(false);
+  const {
+    signInWithGoogle,
+    signInWithGoogleCredential,
+    signingIn,
+    firebaseError,
+    clearFirebaseError,
+  } = useFirebase();
+  const [startingHandoff, setStartingHandoff] = useState(false);
+  const [pendingHandoffId, setPendingHandoffId] = useState<string | null>(() => {
+    try {
+      return typeof window !== 'undefined'
+        ? window.localStorage.getItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY)
+        : null;
+    } catch {
+      return null;
+    }
+  });
   const [error, setError] = useState<string | null>(null);
-  const [accountNotFoundEmail, setAccountNotFoundEmail] = useState<string | null>(null);
   const nativeAndroid = isNativeAndroid();
 
   useEffect(() => {
@@ -40,91 +71,114 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
+  const checkPendingHandoff = useCallback(
+    async (handoffId: string) => {
+      try {
+        const res = await pollGoogleHandoff(handoffId);
+        if (res.status === 'expired') {
+          try {
+            window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
+          setPendingHandoffId(null);
+          return;
+        }
+        if (res.status === 'completed' && res.token && res.user) {
+          try {
+            window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
+          setPendingHandoffId(null);
+          if (res.googleIdToken || res.googleAccessToken) {
+            await signInWithGoogleCredential(res.googleIdToken, res.googleAccessToken).catch(
+              () => null
+            );
+          }
+          onAuthenticated({ token: res.token, user: res.user });
+          onClose();
+        }
+      } catch {
+        // Keep polling across transient network switches while returning from browser
+      }
+    },
+    [onAuthenticated, onClose, signInWithGoogleCredential]
+  );
+
+  useEffect(() => {
+    if (!open || !pendingHandoffId) return;
+    void checkPendingHandoff(pendingHandoffId);
+    const interval = setInterval(() => {
+      void checkPendingHandoff(pendingHandoffId);
+    }, 1000);
+    const onFocusOrVisible = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void checkPendingHandoff(pendingHandoffId);
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onFocusOrVisible);
+    }
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocusOrVisible);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onFocusOrVisible);
+      }
+    };
+  }, [open, pendingHandoffId, checkPendingHandoff]);
+
   if (!open) return null;
+
+  async function launchAndroidOrExternalGoogleHandoff(): Promise<void> {
+    setError(null);
+    clearFirebaseError();
+    setStartingHandoff(true);
+    try {
+      const { handoffId } = await startGoogleHandoff();
+      try {
+        window.localStorage.setItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY, handoffId);
+      } catch {
+        // ignore
+      }
+      setPendingHandoffId(handoffId);
+      const handoffUrl = buildExternalGoogleHandoffUrl(handoffId);
+      window.location.assign(handoffUrl);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to start Google Sign-In');
+    } finally {
+      setStartingHandoff(false);
+    }
+  }
 
   async function handleGoogleSignIn(): Promise<void> {
     setError(null);
-    setAccountNotFoundEmail(null);
     clearFirebaseError();
-    try {
-      const fbUser = await signInWithGoogle();
-      if (fbUser) {
-        onClose();
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google Sign-In failed');
-    }
-  }
 
-  async function handleQuickRegisterWithCurrentCredentials(): Promise<void> {
-    const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail || password.length < 8) {
-      setMode('register');
-      if (!displayName.trim() && normalizedEmail) {
-        setDisplayName(deriveDisplayNameFromEmail(normalizedEmail));
-      }
-      setAccountNotFoundEmail(null);
-      setError('Enter a password (minimum 8 characters) to create your Terminal Account.');
+    if (nativeAndroid) {
+      await launchAndroidOrExternalGoogleHandoff();
       return;
     }
 
-    const name = displayName.trim() || deriveDisplayNameFromEmail(normalizedEmail);
-    setError(null);
-    setAccountNotFoundEmail(null);
-    setSubmitting(true);
     try {
-      const auth = await registerUser({
-        email: normalizedEmail,
-        password,
-        displayName: name,
-      });
-      onAuthenticated(auth);
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Registration failed');
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleSubmit(e: FormEvent): Promise<void> {
-    e.preventDefault();
-    setError(null);
-    setAccountNotFoundEmail(null);
-    clearFirebaseError();
-    setSubmitting(true);
-
-    const normalizedEmail = email.trim().toLowerCase();
-    try {
-      const auth =
-        mode === 'register'
-          ? await registerUser({
-              email: normalizedEmail,
-              password,
-              displayName: displayName.trim() || deriveDisplayNameFromEmail(normalizedEmail),
-            })
-          : await loginUser({ email: normalizedEmail, password });
-      onAuthenticated(auth);
-      onClose();
-    } catch (err) {
-      if (err instanceof ApiError && mode === 'login') {
-        if (err.code === 'ACCOUNT_NOT_FOUND') {
-          setAccountNotFoundEmail(normalizedEmail);
-          setError(
-            `No Terminal Account exists yet for ${normalizedEmail}. Google passwords do not automatically sign in here — create a Terminal Account below to sync with your other devices.`
-          );
-          return;
+      const fbUser = await signInWithGoogle();
+      if (fbUser) {
+        try {
+          const idToken = await fbUser.getIdToken();
+          if (idToken) {
+            const authRes = await exchangeFirebaseSession(idToken);
+            onAuthenticated(authRes);
+          }
+        } catch {
+          // App.tsx Firebase bridge will also exchange the session automatically
         }
-        if (err.code === 'OAUTH_NO_PASSWORD') {
-          setError(
-            `${normalizedEmail} is linked to Google Sign-In without a Terminal Password yet. On Desktop or Chrome where you use Google Sign-In, open Settings → Android & Terminal Password to set one.`
-          );
-          return;
-        }
+        onClose();
       }
-      setError(err instanceof Error ? err.message : 'Authentication failed');
-    } finally {
-      setSubmitting(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
+      setError(msg);
     }
   }
 
@@ -149,7 +203,7 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
               id="auth-modal-title"
               className="font-sentinel text-base font-bold tracking-wider uppercase text-[#e6edf3]"
             >
-              {mode === 'register' ? 'Create Sentinel Chart Terminal Account' : 'Sign In to Sentinel Chart Terminal'}
+              Sign In to Sentinel Chart Terminal
             </h2>
           </div>
           <button
@@ -163,228 +217,85 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
         </div>
 
         <div className="p-5 space-y-4">
-          <p className="text-xs text-[#8b96a8]">
-            Sign in with the same email on Desktop &amp; Mobile to sync your charts, watchlists,
-            drawings, indicators, notes, paper account, and alerts in real time.
+          <p className="text-xs text-[#8b96a8] leading-relaxed">
+            Sign in directly with your Google / Gmail account to sync your charts, watchlists,
+            drawings, indicators, notes, paper account, and 24/7 alerts in real time across Desktop
+            &amp; Android.
           </p>
 
-          {nativeAndroid ? (
-            <div className="rounded-md bg-[#1a2232] border border-[#f59e0b]/40 px-3 py-2.5 text-xs text-[#fbbf24] space-y-1">
-              <p className="font-semibold">Android App Notice</p>
-              <p className="text-[#cbd5e1] leading-relaxed">
-                Android WebView blocks Google OAuth popups. Use your{' '}
-                <span className="text-white font-medium">Terminal Account</span> below with the same
-                email (tap <span className="text-white font-medium">Register</span> once if new, or
-                set a Terminal Password from Desktop Settings if you sign in via Google), or open
-                this URL in Chrome for Google Sign-In.
-              </p>
-            </div>
-          ) : (
-            <button
-              type="button"
-              data-testid="google-signin-btn"
-              disabled={signingIn || submitting}
-              onClick={() => void handleGoogleSignIn()}
-              className="w-full py-2.5 px-3 text-sm font-semibold text-[#0b0e14] bg-white hover:bg-[#e6edf3] disabled:opacity-50 rounded-md flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
-            >
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#4285F4"
-                  d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.56-5.15 3.56-8.65z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 24c3.24 0 5.95-1.07 7.93-2.9l-3.87-3c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.29v3.1A12 12 0 0 0 12 24z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.29 14.3a7.2 7.2 0 0 1 0-4.6V6.6H1.29a12 12 0 0 0 0 10.8l4-3.1z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 4.75c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.6l4 3.1c.94-2.84 3.59-4.95 6.71-4.95z"
-                />
-              </svg>
-              <span>{signingIn ? 'Connecting Google Account...' : 'Continue with Google'}</span>
-            </button>
-          )}
-
-          {!error && firebaseError && (
-            <p className="text-xs text-[#ef4444]" role="alert">
-              {firebaseError}
-            </p>
-          )}
-
-          <div className="flex items-center gap-2 text-[11px] text-[#64748b]">
-            <span className="h-px flex-1 bg-[#1f2736]" />
-            <span>or terminal account</span>
-            <span className="h-px flex-1 bg-[#1f2736]" />
-          </div>
-
-          <div className="flex gap-1 p-1 bg-[#0b0e14] border border-[#1f2736] rounded-md">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('login');
-                setError(null);
-                setAccountNotFoundEmail(null);
-              }}
-              className={`flex-1 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
-                mode === 'login'
-                  ? 'bg-[#1c2434] text-[#e6edf3]'
-                  : 'text-[#8b96a8] hover:text-[#e6edf3]'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('register');
-                setError(null);
-                setAccountNotFoundEmail(null);
-                if (!displayName.trim() && email.trim()) {
-                  setDisplayName(deriveDisplayNameFromEmail(email.trim()));
-                }
-              }}
-              className={`flex-1 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
-                mode === 'register'
-                  ? 'bg-[#1c2434] text-[#e6edf3]'
-                  : 'text-[#8b96a8] hover:text-[#e6edf3]'
-              }`}
-            >
-              Register
-            </button>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-3.5">
-            {mode === 'register' && (
-              <div className="space-y-1">
-                <label htmlFor="auth-name" className="block text-xs font-medium text-[#c9d1d9]">
-                  Display Name
-                </label>
-                <input
-                  id="auth-name"
-                  type="text"
-                  required
-                  minLength={2}
-                  maxLength={48}
-                  autoComplete="name"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="Alex Mercer"
-                  className="w-full bg-[#0b0e14] border border-[#242e40] rounded-md px-3 py-2 text-sm text-[#e6edf3] focus:outline-none focus:border-[#3b82f6]"
-                />
-              </div>
-            )}
-
-            <div className="space-y-1">
-              <label htmlFor="auth-email" className="block text-xs font-medium text-[#c9d1d9]">
-                Email
-              </label>
-              <input
-                id="auth-email"
-                type="email"
-                required
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                autoComplete="email"
-                inputMode="email"
-                value={email}
-                onChange={(e) => {
-                  setEmail(e.target.value);
-                  setAccountNotFoundEmail(null);
-                }}
-                placeholder="trader@example.com"
-                className="w-full bg-[#0b0e14] border border-[#242e40] rounded-md px-3 py-2 text-sm text-[#e6edf3] focus:outline-none focus:border-[#3b82f6]"
+          <button
+            type="button"
+            data-testid="google-signin-btn"
+            disabled={signingIn || startingHandoff}
+            onClick={() => void handleGoogleSignIn()}
+            className="w-full py-3 px-4 text-sm font-semibold text-[#0b0e14] bg-white hover:bg-[#e6edf3] disabled:opacity-50 rounded-md flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-sm"
+          >
+            <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="#4285F4"
+                d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.56-5.15 3.56-8.65z"
               />
-            </div>
+              <path
+                fill="#34A853"
+                d="M12 24c3.24 0 5.95-1.07 7.93-2.9l-3.87-3c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.29v3.1A12 12 0 0 0 12 24z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.29 14.3a7.2 7.2 0 0 1 0-4.6V6.6H1.29a12 12 0 0 0 0 10.8l4-3.1z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 4.75c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.6l4 3.1c.94-2.84 3.59-4.95 6.71-4.95z"
+              />
+            </svg>
+            <span>
+              {signingIn || startingHandoff
+                ? 'Connecting Google Account...'
+                : 'Continue with Google'}
+            </span>
+          </button>
 
-            <div className="space-y-1">
-              <label htmlFor="auth-password" className="block text-xs font-medium text-[#c9d1d9]">
-                Password
-              </label>
-              <div className="relative">
-                <input
-                  id="auth-password"
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  minLength={8}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-                  value={password}
-                  onChange={(e) => {
-                    setPassword(e.target.value);
-                    setAccountNotFoundEmail(null);
-                  }}
-                  placeholder="Minimum 8 characters"
-                  className="w-full bg-[#0b0e14] border border-[#242e40] rounded-md pl-3 pr-10 py-2 text-sm text-[#e6edf3] focus:outline-none focus:border-[#3b82f6]"
-                />
+          {pendingHandoffId && (
+            <div
+              data-testid="google-handoff-waiting-card"
+              className="rounded-md bg-[#0b1322] border border-[#1d4ed8]/50 p-3.5 space-y-2.5 text-xs"
+            >
+              <div className="flex items-center gap-2 text-[#60a5fa] font-semibold">
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>Waiting for Gmail Sign-In confirmation...</span>
+              </div>
+              <p className="text-[#94a3b8] leading-relaxed">
+                Complete Google Sign-In in the browser tab that opened (or tap{' '}
+                <span className="text-[#e2e8f0] font-medium">Approve Android Sign-In</span> on your
+                signed-in Desktop session). You will be signed in here automatically.
+              </p>
+              <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8b96a8] hover:text-[#e6edf3] p-1 cursor-pointer"
+                  onClick={() => {
+                    window.location.assign(buildExternalGoogleHandoffUrl(pendingHandoffId));
+                  }}
+                  className="flex-1 py-1.5 px-2.5 rounded bg-[#1e293b] hover:bg-[#334155] text-[#e2e8f0] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
                 >
-                  {showPassword ? (
-                    <EyeOff className="w-4 h-4" aria-hidden="true" />
-                  ) : (
-                    <Eye className="w-4 h-4" aria-hidden="true" />
-                  )}
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Re-open Google Sign-In</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void checkPendingHandoff(pendingHandoffId)}
+                  className="py-1.5 px-2.5 rounded bg-[#1d4ed8] hover:bg-[#2563eb] text-white font-medium cursor-pointer"
+                >
+                  Check Now
                 </button>
               </div>
             </div>
+          )}
 
-            {error && (
-              <div className="space-y-2" role="alert">
-                <p className="text-xs text-[#ef4444] leading-relaxed">{error}</p>
-                {accountNotFoundEmail && mode === 'login' && (
-                  <div className="flex flex-col gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="quick-register-btn"
-                      disabled={submitting}
-                      onClick={() => void handleQuickRegisterWithCurrentCredentials()}
-                      className="w-full py-2 px-3 text-xs font-semibold text-[#07090e] bg-[#10b981] hover:bg-[#0ea572] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
-                    >
-                      {submitting
-                        ? 'Creating Account...'
-                        : `Create Terminal Account for ${accountNotFoundEmail}`}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMode('register');
-                        setError(null);
-                        setAccountNotFoundEmail(null);
-                        if (!displayName.trim()) {
-                          setDisplayName(deriveDisplayNameFromEmail(accountNotFoundEmail));
-                        }
-                      }}
-                      className="text-[11px] text-[#93c5fd] hover:underline self-start cursor-pointer"
-                    >
-                      Edit display name first
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full py-2.5 text-sm font-semibold text-white bg-[#3b82f6] rounded-md hover:bg-[#2563eb] disabled:opacity-50 transition-colors cursor-pointer"
-            >
-              {submitting
-                ? 'Authenticating...'
-                : mode === 'register'
-                  ? 'Create Account & Sync'
-                  : 'Sign In'}
-            </button>
-          </form>
+          {(error || firebaseError) && (
+            <p className="text-xs text-[#ef4444] leading-relaxed" role="alert">
+              {error ?? firebaseError}
+            </p>
+          )}
         </div>
       </div>
     </div>

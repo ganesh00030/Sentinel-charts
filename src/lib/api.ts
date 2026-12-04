@@ -230,6 +230,55 @@ export async function exchangeFirebaseSession(idToken: string): Promise<AuthResp
   });
 }
 
+export async function startGoogleHandoff(): Promise<{ handoffId: string; expiresAt: number }> {
+  return apiFetch('/api/auth/google-handoff/start', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'X-Requested-With': 'SentinelChart' },
+    body: JSON.stringify({}),
+  });
+}
+
+export async function fetchPendingGoogleHandoff(): Promise<{
+  handoffId: string | null;
+  createdAt: number | null;
+  expiresAt: number | null;
+}> {
+  return apiFetch('/api/auth/google-handoff/pending', {
+    method: 'GET',
+    credentials: 'include',
+    headers: { 'X-Requested-With': 'SentinelChart' },
+  });
+}
+
+export async function completeGoogleHandoff(input: {
+  handoffId: string;
+  firebaseIdToken: string;
+  googleIdToken?: string | null;
+  googleAccessToken?: string | null;
+}): Promise<{ ok: boolean; user: UserProfile }> {
+  return apiFetch('/api/auth/google-handoff/complete', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'X-Requested-With': 'SentinelChart' },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function pollGoogleHandoff(handoffId: string): Promise<{
+  status: 'pending' | 'completed' | 'expired';
+  token?: string;
+  user?: UserProfile;
+  googleIdToken?: string | null;
+  googleAccessToken?: string | null;
+}> {
+  return apiFetch(`/api/auth/google-handoff/poll?id=${encodeURIComponent(handoffId)}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: { 'X-Requested-With': 'SentinelChart' },
+  });
+}
+
 export async function setTerminalPassword(password: string): Promise<{ ok: boolean }> {
   return apiFetch('/api/auth/terminal-password', {
     method: 'POST',

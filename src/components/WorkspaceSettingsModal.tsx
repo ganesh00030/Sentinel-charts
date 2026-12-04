@@ -1,10 +1,9 @@
 import { useRef, useState } from 'react';
-import { Activity, Check, Clock, Download, Eye, EyeOff, Globe, HardDrive, KeyRound, Upload, X } from 'lucide-react';
+import { Activity, Check, Clock, Download, Globe, HardDrive, Upload, X } from 'lucide-react';
 import type {
   TradingSessionSettings,
   WorkspaceBackupPayload,
 } from '../../shared/types';
-import { setTerminalPassword } from '../lib/api';
 import { ConnectivityDiagnosticsModal } from './ConnectivityDiagnosticsModal';
 
 interface WorkspaceSettingsModalProps {
@@ -27,8 +26,6 @@ export function WorkspaceSettingsModal({
   lastAutoSaveAt,
   autoSaveEnabled,
   sessionSettings,
-  userEmail,
-  hasBackendSession = false,
   onToggleAutoSave,
   onTriggerAutoSaveNow,
   onChangeSessionSettings,
@@ -40,9 +37,6 @@ export function WorkspaceSettingsModal({
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
-  const [newTerminalPassword, setNewTerminalPassword] = useState('');
-  const [showTerminalPassword, setShowTerminalPassword] = useState(false);
-  const [savingPassword, setSavingPassword] = useState(false);
 
   if (!open) return null;
 
@@ -257,73 +251,6 @@ export function WorkspaceSettingsModal({
                 Test Latency
               </button>
             </section>
-
-            {/* Cross-Device Android & Terminal Password */}
-            {userEmail && hasBackendSession && (
-              <section className="bg-[#07090e] border border-[#1a2232] rounded-lg p-3.5 space-y-2.5">
-                <div className="flex items-center gap-2">
-                  <KeyRound className="w-4 h-4 text-[#f59e0b]" aria-hidden="true" />
-                  <div>
-                    <h3 className="text-xs font-semibold text-[#f1f5f9]">
-                      Android &amp; Terminal Password
-                    </h3>
-                    <p className="text-[11px] text-[#8b96a8]">
-                      Set a Terminal Password for <span className="text-[#e2e8f0]">{userEmail}</span>{' '}
-                      to sign into the Android App with this same account and sync in real time.
-                    </p>
-                  </div>
-                </div>
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
-                    <input
-                      type={showTerminalPassword ? 'text' : 'password'}
-                      minLength={8}
-                      maxLength={128}
-                      value={newTerminalPassword}
-                      onChange={(e) => setNewTerminalPassword(e.target.value)}
-                      placeholder="New password (min 8 chars)"
-                      aria-label="Terminal password"
-                      className="w-full bg-[#0d1118] border border-[#243248] rounded-md pl-2.5 pr-8 py-1.5 text-xs text-[#e2e8f0] focus:outline-none focus:border-[#3b82f6]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowTerminalPassword((v) => !v)}
-                      aria-label={showTerminalPassword ? 'Hide terminal password' : 'Show terminal password'}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[#8b96a8] hover:text-[#e2e8f0] cursor-pointer"
-                    >
-                      {showTerminalPassword ? (
-                        <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
-                      ) : (
-                        <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={savingPassword || newTerminalPassword.length < 8}
-                    onClick={() => {
-                      setError(null);
-                      setStatus(null);
-                      setSavingPassword(true);
-                      void setTerminalPassword(newTerminalPassword)
-                        .then(() => {
-                          setNewTerminalPassword('');
-                          setStatus(`Terminal password saved for ${userEmail}. You can now sign in on Android.`);
-                        })
-                        .catch((err) => {
-                          setError(err instanceof Error ? err.message : 'Failed to save terminal password.');
-                        })
-                        .finally(() => {
-                          setSavingPassword(false);
-                        });
-                    }}
-                    className="py-1.5 px-3 rounded-md bg-[#3b82f6] text-white text-xs font-semibold hover:bg-[#2563eb] disabled:opacity-50 cursor-pointer shrink-0"
-                  >
-                    {savingPassword ? 'Saving...' : 'Save Password'}
-                  </button>
-                </div>
-              </section>
-            )}
 
             {status && (
               <div className="flex items-center gap-1.5 text-xs text-[#10b981] bg-[#10b981]/10 border border-[#10b981]/40 rounded-md px-3 py-2">

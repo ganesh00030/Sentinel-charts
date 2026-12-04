@@ -86,10 +86,58 @@ function isTrustedCookiePostOrigin(req: Request): boolean {
   return false;
 }
 
-export function createAuthRouter(db: AppDatabase): Router {
+const GOOGLE_HANDOFF_TTL_MS = 10 * 60 * 1000;
+const GOOGLE_HANDOFF_RECENT_WINDOW_MS = 3 * 60 * 1000;
+
+interface GoogleHandoffSession {
+  handoffId: string;
+  status: 'pending' | 'completed';
+  createdAt: number;
+  expiresAt: number;
+  token?: string;
+  user?: {
+    id: string;
+    email: string;
+    displayName: string;
+    createdAt: string;
+  };
+  googleIdToken?: string | null;
+  googleAccessToken?: string | null;
+}
+
+export interface AuthRouterOptions {
+  firebaseVerifyOptions?: Parameters<typeof verifyFirebaseIdToken>[1];
+}
+
+export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): Router {
   const router = Router();
   const requireAuth = createAuthMiddleware(db);
   const attemptsByIp = new Map<string, { count: number; resetAt: number }>();
+  const googleHandoffs = new Map<string, GoogleHandoffSession>();
+
+  const pruneGoogleHandoffs = (now = Date.now()): void => {
+    for (const [id, entry] of googleHandoffs) {
+      if (now >= entry.expiresAt) {
+        googleHandoffs.delete(id);
+      }
+    }
+  };
+
+  const resolveOrCreateFirebaseUser = (claims: { email: string; name: string }) => {
+    const existing = db.findUserByEmail(claims.email);
+    return existing
+      ? {
+          id: existing.id,
+          email: existing.email,
+          displayName: existing.display_name,
+          createdAt: existing.created_at,
+        }
+      : db.createUser(
+          claims.email,
+          claims.name.length >= 2 ? claims.name : 'Trader',
+          `oauth-only:${crypto.randomBytes(24).toString('hex')}`
+        );
+  };
 
   const checkRateLimit = (ip: string): boolean => {
     const now = Date.now();
@@ -136,7 +184,7 @@ export function createAuthRouter(db: AppDatabase): Router {
       if (existing.password_hash.startsWith('oauth-only:')) {
         res.status(409).json({
           error:
-            'This email is connected via Google Sign-In without a Terminal Password yet. Sign in with Google on Desktop or Chrome, then set a Terminal Password in Workspace Settings.',
+            'This email is connected via Google Sign-In. Tap Continue with Google to sign in directly.',
           code: 'OAUTH_NO_PASSWORD',
         });
         return;
@@ -206,20 +254,8 @@ export function createAuthRouter(db: AppDatabase): Router {
     }
 
     try {
-      const claims = await verifyFirebaseIdToken(idToken);
-      const existing = db.findUserByEmail(claims.email);
-      const user = existing
-        ? {
-            id: existing.id,
-            email: existing.email,
-            displayName: existing.display_name,
-            createdAt: existing.created_at,
-          }
-        : db.createUser(
-            claims.email,
-            claims.name.length >= 2 ? claims.name : 'Trader',
-            `oauth-only:${crypto.randomBytes(24).toString('hex')}`
-          );
+      const claims = await verifyFirebaseIdToken(idToken, options?.firebaseVerifyOptions);
+      const user = resolveOrCreateFirebaseUser(claims);
 
       const token = signAccessToken(user);
       setSessionCookie(req, res, token);
@@ -228,6 +264,148 @@ export function createAuthRouter(db: AppDatabase): Router {
       const message = err instanceof Error ? err.message : 'Firebase token verification failed.';
       res.status(401).json({ error: message, code: 'INVALID_FIREBASE_TOKEN' });
     }
+  });
+
+  router.post('/google-handoff/start', (req, res) => {
+    if (!checkRateLimit(req.ip ?? 'unknown')) {
+      res.status(429).json({ error: 'Too many authentication attempts. Please try again later.' });
+      return;
+    }
+
+    const now = Date.now();
+    pruneGoogleHandoffs(now);
+    if (googleHandoffs.size >= 500) {
+      const oldestKey = googleHandoffs.keys().next().value;
+      if (oldestKey) googleHandoffs.delete(oldestKey);
+    }
+
+    const handoffId = crypto.randomBytes(16).toString('hex');
+    const expiresAt = now + GOOGLE_HANDOFF_TTL_MS;
+    googleHandoffs.set(handoffId, {
+      handoffId,
+      status: 'pending',
+      createdAt: now,
+      expiresAt,
+    });
+
+    res.status(201).json({ handoffId, expiresAt });
+  });
+
+  router.get('/google-handoff/pending', (_req, res) => {
+    const now = Date.now();
+    pruneGoogleHandoffs(now);
+
+    let latest: GoogleHandoffSession | null = null;
+    for (const entry of googleHandoffs.values()) {
+      if (
+        entry.status === 'pending' &&
+        now - entry.createdAt <= GOOGLE_HANDOFF_RECENT_WINDOW_MS &&
+        (!latest || entry.createdAt > latest.createdAt)
+      ) {
+        latest = entry;
+      }
+    }
+
+    res.json({
+      handoffId: latest?.handoffId ?? null,
+      createdAt: latest?.createdAt ?? null,
+      expiresAt: latest?.expiresAt ?? null,
+    });
+  });
+
+  router.post('/google-handoff/complete', async (req, res) => {
+    if (!checkRateLimit(req.ip ?? 'unknown')) {
+      res.status(429).json({ error: 'Too many authentication attempts. Please try again later.' });
+      return;
+    }
+
+    const now = Date.now();
+    pruneGoogleHandoffs(now);
+
+    const handoffId = typeof req.body?.handoffId === 'string' ? req.body.handoffId.trim() : '';
+    const firebaseIdToken =
+      typeof req.body?.firebaseIdToken === 'string' ? req.body.firebaseIdToken.trim() : '';
+    const googleIdToken =
+      typeof req.body?.googleIdToken === 'string' && req.body.googleIdToken.trim()
+        ? req.body.googleIdToken.trim()
+        : null;
+    const googleAccessToken =
+      typeof req.body?.googleAccessToken === 'string' && req.body.googleAccessToken.trim()
+        ? req.body.googleAccessToken.trim()
+        : null;
+
+    if (!handoffId || !firebaseIdToken) {
+      res.status(400).json({ error: 'handoffId and firebaseIdToken are required.' });
+      return;
+    }
+
+    let entry = googleHandoffs.get(handoffId);
+    if (!entry) {
+      // Allow completing a valid hex handoffId even if server restarted between /start and /complete
+      if (!/^[a-f0-9]{16,64}$/i.test(handoffId)) {
+        res.status(404).json({ error: 'Google Sign-In session expired. Please try again.' });
+        return;
+      }
+      entry = {
+        handoffId,
+        status: 'pending',
+        createdAt: now,
+        expiresAt: now + GOOGLE_HANDOFF_TTL_MS,
+      };
+      googleHandoffs.set(handoffId, entry);
+    }
+
+    try {
+      const claims = await verifyFirebaseIdToken(firebaseIdToken, options?.firebaseVerifyOptions);
+      const user = resolveOrCreateFirebaseUser(claims);
+      const token = signAccessToken(user);
+
+      entry.status = 'completed';
+      entry.token = token;
+      entry.user = user;
+      entry.googleIdToken = googleIdToken;
+      entry.googleAccessToken = googleAccessToken;
+      entry.expiresAt = now + GOOGLE_HANDOFF_TTL_MS;
+
+      setSessionCookie(req, res, token);
+      res.json({ ok: true, user });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Firebase token verification failed.';
+      res.status(401).json({ error: message, code: 'INVALID_FIREBASE_TOKEN' });
+    }
+  });
+
+  router.get('/google-handoff/poll', (req, res) => {
+    const now = Date.now();
+    pruneGoogleHandoffs(now);
+
+    const handoffId = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    if (!handoffId) {
+      res.status(400).json({ status: 'expired', error: 'handoff id is required.' });
+      return;
+    }
+
+    const entry = googleHandoffs.get(handoffId);
+    if (!entry) {
+      res.json({ status: 'expired' });
+      return;
+    }
+
+    if (entry.status === 'pending' || !entry.token || !entry.user) {
+      res.json({ status: 'pending' });
+      return;
+    }
+
+    // Consume once so tokens are never re-read
+    googleHandoffs.delete(handoffId);
+    setSessionCookie(req, res, entry.token);
+    res.json({
+      status: 'completed',
+      token: entry.token,
+      user: entry.user,
+      googleIdToken: entry.googleIdToken ?? null,
+      googleAccessToken: entry.googleAccessToken ?? null,
+    });
   });
 
   router.post('/terminal-password', requireAuth, (req: AuthenticatedRequest, res) => {
