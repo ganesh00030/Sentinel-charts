@@ -25,6 +25,8 @@ import {
 } from 'lucide-react';
 import {
   BYBIT_INTERVALS,
+  CRYPTOCAP_USDTD_SYMBOL,
+  isCryptocapUsdtD,
   type AlertConditionType,
   type AlertLogRecord,
   type AlertRuleRecord,
@@ -508,9 +510,15 @@ export function SmcAlertsPanel({
   const handleAddWatchlistSymbols = (raw: string) => {
     const tokens = raw
       .split(/[\s,;]+/)
-      .map((t) => t.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''))
-      .filter(Boolean)
-      .map((t) => (t.endsWith('USDT') ? t : `${t}USDT`));
+      .map((t) => {
+        const upper = t.trim().toUpperCase();
+        if (!upper) return '';
+        if (isCryptocapUsdtD(upper)) return CRYPTOCAP_USDTD_SYMBOL;
+        const cleaned = upper.replace(/[^A-Z0-9]/g, '');
+        if (!cleaned) return '';
+        return cleaned.endsWith('USDT') ? cleaned : `${cleaned}USDT`;
+      })
+      .filter(Boolean);
     if (tokens.length === 0) return;
     const next = Array.from(new Set([...tokens, ...alertsWatchlist]));
     setAlertsWatchlist(next);
@@ -532,7 +540,10 @@ export function SmcAlertsPanel({
     return instruments
       .filter(
         (inst) =>
-          inst.symbol.includes(q) && !alertsWatchlist.includes(inst.symbol)
+          (inst.symbol.includes(q) ||
+            inst.baseCoin.includes(q) ||
+            Boolean(inst.fullName && inst.fullName.toUpperCase().includes(q))) &&
+          !alertsWatchlist.includes(inst.symbol)
       )
       .slice(0, 6);
   }, [wlAddInput, instruments, alertsWatchlist]);

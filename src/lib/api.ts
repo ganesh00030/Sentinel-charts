@@ -1,29 +1,32 @@
-import type {
-  AiChartBotRequest,
-  AiChartBotResponse,
-  AlertConditionType,
-  AlertLogRecord,
-  AlertRuleRecord,
-  AnalysisNoteRecord,
-  AuthResponse,
-  BybitInterval,
-  BybitKline,
-  BybitOrderbookSnapshot,
-  BybitPerpInstrument,
-  BybitTicker,
-  BybitTradeDashboard,
-  BybitTradeStatus,
-  CoinglassHeatmapModel,
-  CoinglassHeatmapRange,
-  CoinglassHeatmapScope,
-  LiquidationHeatmapResponse,
-  NotificationSettings,
-  PaperAccountState,
-  PlaceBybitOrderRequest,
-  SmcEventConfigPayload,
-  SmcSentinelAlertRule,
-  UserProfile,
-  WatchlistResponse,
+import {
+  CRYPTOCAP_USDTD_INSTRUMENT,
+  CRYPTOCAP_USDTD_SYMBOL,
+  isCryptocapUsdtD,
+  type AiChartBotRequest,
+  type AiChartBotResponse,
+  type AlertConditionType,
+  type AlertLogRecord,
+  type AlertRuleRecord,
+  type AnalysisNoteRecord,
+  type AuthResponse,
+  type BybitInterval,
+  type BybitKline,
+  type BybitOrderbookSnapshot,
+  type BybitPerpInstrument,
+  type BybitTicker,
+  type BybitTradeDashboard,
+  type BybitTradeStatus,
+  type CoinglassHeatmapModel,
+  type CoinglassHeatmapRange,
+  type CoinglassHeatmapScope,
+  type LiquidationHeatmapResponse,
+  type NotificationSettings,
+  type PaperAccountState,
+  type PlaceBybitOrderRequest,
+  type SmcEventConfigPayload,
+  type SmcSentinelAlertRule,
+  type UserProfile,
+  type WatchlistResponse,
 } from '../../shared/types';
 
 import {
@@ -162,13 +165,18 @@ export async function fetchInstruments(search = '', quote = ''): Promise<{
         cachedDirectInstruments = { list: allInstruments, fetchedAt: now };
       }
     }
-    let filtered = allInstruments;
+    let filtered = [...allInstruments, CRYPTOCAP_USDTD_INSTRUMENT];
     if (normQuote === 'USDT' || normQuote === 'USDC') {
       filtered = filtered.filter((i) => i.quoteCoin === normQuote);
+    } else if (normQuote === 'CRYPTOCAP' || normQuote === '%') {
+      filtered = filtered.filter((i) => i.exchange === 'CRYPTOCAP');
     }
     if (normSearch) {
       filtered = filtered.filter(
-        (i) => i.symbol.includes(normSearch) || i.baseCoin.includes(normSearch)
+        (i) =>
+          i.symbol.includes(normSearch) ||
+          i.baseCoin.includes(normSearch) ||
+          Boolean(i.fullName && i.fullName.toUpperCase().includes(normSearch))
       );
     }
     return {
@@ -199,10 +207,30 @@ export async function fetchTickers(symbols: string[]): Promise<{
   count: number;
   tickers: BybitTicker[];
 }> {
-  try {
-    const result = await fetchBybitPublicJson<{ list?: RawBybitTicker[] }>(
-      '/v5/market/tickers?category=linear'
+  const wantsCryptocap = symbols.length === 0 || symbols.some((s) => isCryptocapUsdtD(s));
+  const onlyCryptocap =
+    symbols.length > 0 && symbols.every((s) => isCryptocapUsdtD(s));
+
+  if (onlyCryptocap) {
+    const res = await apiFetch<{ count?: number; tickers?: BybitTicker[] }>(
+      `/api/market/tickers?symbols=${encodeURIComponent(CRYPTOCAP_USDTD_SYMBOL)}`
     );
+    const tickers = Array.isArray(res?.tickers) ? res.tickers : [];
+    return {
+      count: typeof res?.count === 'number' ? res.count : tickers.length,
+      tickers,
+    };
+  }
+
+  try {
+    const [result, cryptocapRes] = await Promise.all([
+      fetchBybitPublicJson<{ list?: RawBybitTicker[] }>('/v5/market/tickers?category=linear'),
+      wantsCryptocap
+        ? apiFetch<{ tickers?: BybitTicker[] }>(
+            `/api/market/tickers?symbols=${encodeURIComponent(CRYPTOCAP_USDTD_SYMBOL)}`
+          ).catch(() => ({ tickers: [] as BybitTicker[] }))
+        : Promise.resolve({ tickers: [] as BybitTicker[] }),
+    ]);
     const now = Date.now();
     const allowSet =
       symbols.length > 0 ? new Set(symbols.map((s) => s.trim().toUpperCase())) : null;
@@ -212,6 +240,11 @@ export async function fetchTickers(symbols: string[]): Promise<{
       if (!parsed) continue;
       if (!allowSet || allowSet.has(parsed.symbol)) {
         tickers.push(parsed);
+      }
+    }
+    for (const extra of Array.isArray(cryptocapRes?.tickers) ? cryptocapRes.tickers : []) {
+      if (extra && (!allowSet || allowSet.has(extra.symbol))) {
+        tickers.push(extra);
       }
     }
     return { count: tickers.length, tickers };
@@ -241,6 +274,30 @@ export async function fetchKlines(params: {
   nextEndMs: number | null;
   hasMore: boolean;
 }> {
+  if (isCryptocapUsdtD(params.symbol)) {
+    const qs = new URLSearchParams({
+      symbol: CRYPTOCAP_USDTD_SYMBOL,
+      interval: params.interval,
+      limit: String(params.limit ?? 200),
+    });
+    if (params.end !== undefined) qs.set('end', String(Math.trunc(params.end)));
+    const res = await apiFetch<{
+      symbol?: string;
+      interval?: BybitInterval;
+      klines?: BybitKline[];
+      nextEndMs?: number | null;
+      hasMore?: boolean;
+    }>(`/api/market/klines?${qs.toString()}`);
+    const klines = Array.isArray(res?.klines) ? res.klines : [];
+    return {
+      symbol: typeof res?.symbol === 'string' ? res.symbol : CRYPTOCAP_USDTD_SYMBOL,
+      interval: res?.interval ?? params.interval,
+      klines,
+      nextEndMs: typeof res?.nextEndMs === 'number' ? res.nextEndMs : null,
+      hasMore: Boolean(res?.hasMore),
+    };
+  }
+
   const clampedLimit = Math.max(1, Math.min(1000, Math.trunc(params.limit ?? 100)));
   const qs = new URLSearchParams({
     category: 'linear',
@@ -290,6 +347,15 @@ export async function fetchKlines(params: {
 }
 
 export async function fetchOrderbook(symbol: string, limit = 50): Promise<BybitOrderbookSnapshot> {
+  if (isCryptocapUsdtD(symbol)) {
+    return {
+      symbol: CRYPTOCAP_USDTD_SYMBOL,
+      bids: [],
+      asks: [],
+      updateId: 0,
+      timestamp: Date.now(),
+    };
+  }
   const clampedLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
   try {
     const result = await fetchBybitPublicJson<{

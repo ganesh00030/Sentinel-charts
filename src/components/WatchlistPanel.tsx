@@ -19,10 +19,12 @@ import {
   RedTagFlagIcon,
   useLongPressRedListMenu,
 } from './RedTagFlagIcon';
-import type {
-  BybitPerpInstrument,
-  BybitTicker,
-  WatchlistCollection,
+import {
+  formatDisplaySymbol,
+  isCryptocapUsdtD,
+  type BybitPerpInstrument,
+  type BybitTicker,
+  type WatchlistCollection,
 } from '../../shared/types';
 import { formatPercent, formatPrice } from '../lib/format';
 import {
@@ -201,7 +203,12 @@ export function WatchlistPanel({
     const q = searchQuery.trim().toUpperCase();
     if (!q) return [];
     return instruments
-      .filter((inst) => inst.symbol.includes(q) || inst.baseCoin.includes(q))
+      .filter(
+        (inst) =>
+          inst.symbol.includes(q) ||
+          inst.baseCoin.includes(q) ||
+          Boolean(inst.fullName && inst.fullName.toUpperCase().includes(q))
+      )
       .slice(0, 35);
   }, [instruments, searchQuery]);
 
@@ -333,8 +340,8 @@ export function WatchlistPanel({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search Bybit perps (e.g. SUI, XRP)"
-            aria-label="Search Bybit linear perpetual contracts"
+            placeholder="Search Bybit perps or USDT.D"
+            aria-label="Search Bybit linear perpetual contracts and CRYPTOCAP:USDT.D"
             className="w-full bg-[#0b0e14] border border-[#242e40] rounded-md pl-8 pr-8 py-2 text-xs text-[#e6edf3] placeholder:text-[#647084] focus:outline-none focus:border-[#10b981]"
           />
           {searchQuery && (
@@ -563,7 +570,9 @@ export function WatchlistPanel({
                       </span>
                     </div>
                     <div className="text-[11px] text-[#8b96a8]">
-                      {inst.baseCoin}/{inst.quoteCoin} · Max {inst.maxLeverage}x
+                      {inst.exchange === 'CRYPTOCAP' || isCryptocapUsdtD(inst.symbol)
+                        ? `CRYPTOCAP · ${inst.instrumentType ?? 'Index crypto'} · %`
+                        : `${inst.baseCoin}/${inst.quoteCoin} · Max ${inst.maxLeverage}x`}
                     </div>
                   </button>
 
@@ -667,7 +676,8 @@ export function WatchlistPanel({
               const renderSymbolRow = (symbol: string, currentSectionId: string | null) => {
                 const ticker = tickers[symbol];
                 const inst = instrumentsBySymbol.get(symbol);
-                const priceScale = inst?.priceScale ?? 2;
+                const isUsdtD = isCryptocapUsdtD(symbol) || inst?.exchange === 'CRYPTOCAP';
+                const priceScale = inst?.priceScale ?? (isUsdtD ? 3 : 2);
                 const isSelected = symbol === activeSymbol;
                 const chg24h = computeTickerChange24h(ticker);
                 const pct = ticker?.price24hPcnt ?? 0;
@@ -675,6 +685,7 @@ export function WatchlistPanel({
                 const isChgUp = (chg24h ?? pct) >= 0;
                 const isFlagged = redFlagSet.has(symbol);
                 const isMoveOpen = movingSymbol === symbol;
+                const lastFormatted = formatPrice(ticker?.lastPrice, priceScale);
 
                 return (
                   <div key={symbol} className="relative">
@@ -720,6 +731,11 @@ export function WatchlistPanel({
 
                       <button
                         type="button"
+                        title={
+                          isUsdtD
+                            ? `${symbol} · ${inst?.fullName ?? 'Market Cap USDT Dominance, %'}`
+                            : symbol
+                        }
                         onClick={() => {
                           if (shouldSuppressClick(symbol)) return;
                           onSelectSymbol(symbol);
@@ -727,12 +743,19 @@ export function WatchlistPanel({
                         aria-current={isSelected ? 'true' : undefined}
                         className="flex-1 grid grid-cols-[minmax(0,1.2fr)_minmax(58px,0.9fr)_minmax(50px,0.8fr)_minmax(48px,0.75fr)] items-center gap-1.5 text-left min-w-0 cursor-pointer"
                       >
-                        <div className="min-w-0 font-sentinel text-[11px] font-bold tracking-wide text-[#e6edf3] truncate">
-                          {symbol}
+                        <div className="min-w-0 flex items-center gap-1 font-sentinel text-[11px] font-bold tracking-wide text-[#e6edf3]">
+                          <span className="truncate">{formatDisplaySymbol(symbol)}</span>
+                          {isUsdtD && (
+                            <span className="px-1 py-px rounded bg-[#0ea5e9]/15 text-[#38bdf8] text-[8.5px] font-semibold shrink-0">
+                              IDX
+                            </span>
+                          )}
                         </div>
 
                         <div className="text-right text-[11px] font-medium text-[#e6edf3] font-mono-tabular truncate">
-                          {formatPrice(ticker?.lastPrice, priceScale)}
+                          {isUsdtD && ticker?.lastPrice !== undefined
+                            ? `${lastFormatted}%`
+                            : lastFormatted}
                         </div>
 
                         <div

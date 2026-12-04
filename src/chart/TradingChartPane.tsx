@@ -94,6 +94,8 @@ import {
   EyeOff,
   GripVertical,
   Lock,
+  Maximize2,
+  Minimize2,
   Minus,
   Plus,
   Settings2,
@@ -106,6 +108,7 @@ import {
 import {
   DEFAULT_CHART_SETTINGS,
   DEFAULT_RSI_CONFIG,
+  isCryptocapUsdtD,
   normalizeRsiConfig,
   type AlertConditionType,
   type AlertRuleRecord,
@@ -272,6 +275,11 @@ interface TradingChartPaneProps {
   onRegisterSnapshotter?: (captureFn: (() => string | null) | null) => void;
   isRedFlagged?: boolean;
   onToggleRedFlag?: (symbol: string) => void;
+  isMaximized?: boolean;
+  isHiddenBehindMaximized?: boolean;
+  onToggleMaximizePane?: () => void;
+  maximizeShortcutHint?: string;
+  doubleClickHudToMaximize?: boolean;
 }
 
 const MTF_INTERVALS: readonly BybitInterval[] = ['15', '60', '240', 'D'];
@@ -335,6 +343,11 @@ export function TradingChartPane({
   onRegisterSnapshotter,
   isRedFlagged = false,
   onToggleRedFlag,
+  isMaximized = false,
+  isHiddenBehindMaximized = false,
+  onToggleMaximizePane,
+  maximizeShortcutHint,
+  doubleClickHudToMaximize = true,
 }: TradingChartPaneProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const paneRootRef = useRef<HTMLDivElement | null>(null);
@@ -773,7 +786,7 @@ export function TradingChartPane({
 
   klinesRef.current = displayedKlines;
 
-  const basePriceScale = instrument?.priceScale ?? 2;
+  const basePriceScale = instrument?.priceScale ?? (isCryptocapUsdtD(symbol) ? 3 : 2);
   const priceScale =
     chartSettings.symbol.precision === 'default'
       ? basePriceScale
@@ -5071,7 +5084,11 @@ export function TradingChartPane({
       onTouchMove={handleTouchMoveChart}
       onTouchEnd={handleTouchEndChart}
       onTouchCancel={handleTouchEndChart}
-      className={`relative flex flex-col bg-[#07090e] overflow-hidden min-h-0 min-w-0 ${
+      className={`${
+        isMaximized ? '!absolute inset-0 z-20' : 'relative'
+      } flex flex-col bg-[#07090e] overflow-hidden min-h-0 min-w-0 ${
+        isHiddenBehindMaximized ? 'opacity-0 pointer-events-none invisible' : ''
+      } ${
         isMultiPane
           ? isActive
             ? 'ring-1 ring-inset ring-[#00e0ff]/75'
@@ -5097,20 +5114,45 @@ export function TradingChartPane({
       >
         {chartSettings.statusLine.showTitle && (
           <span
+            onDoubleClick={
+              (isMultiPane || isMaximized) && doubleClickHudToMaximize && onToggleMaximizePane
+                ? (e) => {
+                    e.stopPropagation();
+                    onToggleMaximizePane();
+                  }
+                : undefined
+            }
+            title={
+              (isMultiPane || isMaximized) && doubleClickHudToMaximize && onToggleMaximizePane
+                ? isMaximized
+                  ? 'Double-click to restore panel grid'
+                  : 'Double-click to maximize panel'
+                : undefined
+            }
             style={{
               backgroundColor:
                 chartSettings.statusLine.bgOpacity > 0
                   ? `rgba(7, 9, 14, ${(chartSettings.statusLine.bgOpacity / 100).toFixed(2)})`
                   : 'transparent',
             }}
-            className="font-sentinel text-[11px] sm:text-sm font-bold tracking-wide text-[#f1f5f9] px-1 sm:px-1.5 py-0.5 rounded whitespace-nowrap inline-flex items-center gap-1 sm:gap-1.5 max-w-full overflow-hidden"
+            className={`font-sentinel text-[11px] sm:text-sm font-bold tracking-wide text-[#f1f5f9] px-1 sm:px-1.5 py-0.5 rounded whitespace-nowrap inline-flex items-center gap-1 sm:gap-1.5 max-w-full overflow-hidden ${
+              (isMultiPane || isMaximized) && doubleClickHudToMaximize && onToggleMaximizePane
+                ? 'pointer-events-auto cursor-pointer select-none'
+                : ''
+            }`}
           >
             {chartSettings.statusLine.showOpenMarketStatus && (
               <span className="w-1.5 h-1.5 rounded-full bg-[#10b981] shrink-0" aria-hidden="true" />
             )}
             <span className="truncate">
               {symbol} · {INTERVAL_LABELS[interval]}
-              {replayActive ? ' · REPLAY' : !isMultiPane ? ' · BYBIT PERP' : ''}
+              {replayActive
+                ? ' · REPLAY'
+                : !isMultiPane
+                  ? isCryptocapUsdtD(symbol)
+                    ? ' · CRYPTOCAP INDEX · %'
+                    : ' · BYBIT PERP'
+                  : ''}
             </span>
           </span>
         )}
@@ -5199,6 +5241,36 @@ export function TradingChartPane({
           >
             <Crosshair className="w-3 h-3" aria-hidden="true" />
             <span className="hidden sm:inline">Sync</span>
+          </button>
+        )}
+        {/* Multi-Pane Maximize / Restore Panel Toggle right in each pane HUD */}
+        {(isMultiPane || isMaximized) && onToggleMaximizePane && (
+          <button
+            type="button"
+            data-testid={`pane-maximize-toggle-${paneId}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleMaximizePane();
+            }}
+            aria-pressed={isMaximized}
+            aria-label={isMaximized ? 'Restore panel grid' : 'Maximize panel'}
+            title={
+              isMaximized
+                ? `Restore panel grid${maximizeShortcutHint ? ` (${maximizeShortcutHint})` : ''}`
+                : `Maximize panel${maximizeShortcutHint ? ` (${maximizeShortcutHint})` : ''}`
+            }
+            className={`pointer-events-auto h-5 px-1.5 rounded inline-flex items-center gap-1 text-[10px] font-medium transition-colors cursor-pointer shrink-0 ${
+              isMaximized
+                ? 'bg-[#00e0ff]/20 text-[#00e0ff] ring-1 ring-[#00e0ff]/65'
+                : 'bg-[#07090e]/85 text-[#93a7c8] hover:text-[#f1f5f9] hover:bg-[#162442]/80 border border-[#1e293b]/80'
+            }`}
+          >
+            {isMaximized ? (
+              <Minimize2 className="w-3 h-3" aria-hidden="true" />
+            ) : (
+              <Maximize2 className="w-3 h-3" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">{isMaximized ? 'Restore' : 'Max'}</span>
           </button>
         )}
         {displayedCandle && chartSettings.statusLine.showOhlc && (
@@ -5800,7 +5872,8 @@ export function TradingChartPane({
                 className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-0.5 rounded bg-[#0b0e14]/95 border border-[#475569] text-[11px] font-mono-tabular text-[#f1f5f9] shadow-xl whitespace-nowrap"
               >
                 <span>
-                  {symbol}.P Crossing {formatPrice(rule.thresholdValue, priceScale)}
+                  {isCryptocapUsdtD(symbol) ? symbol : `${symbol}.P`} Crossing{' '}
+                  {formatPrice(rule.thresholdValue, priceScale)}
                 </span>
                 {onDeleteAlert && (
                   <button
@@ -5828,7 +5901,7 @@ export function TradingChartPane({
                 setHoveredAlertId((cur) => (cur === rule.id ? null : rule.id));
               }}
               aria-label={`Price alert at ${formatPrice(rule.thresholdValue, priceScale)}`}
-              title={`${symbol}.P Crossing ${formatPrice(rule.thresholdValue, priceScale)}`}
+              title={`${isCryptocapUsdtD(symbol) ? symbol : `${symbol}.P`} Crossing ${formatPrice(rule.thresholdValue, priceScale)}`}
               className="w-5 h-5 rounded-sm bg-[#0d1118]/90 hover:bg-[#f59e0b] text-[#f59e0b] hover:text-[#07090e] border border-[#f59e0b]/70 flex items-center justify-center shadow cursor-pointer transition-colors"
             >
               <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -6046,8 +6119,11 @@ export function TradingChartPane({
             </div>
 
             <p className="text-sm text-[#cbd5e1] leading-relaxed">
-              Doing this will permanently delete your &quot;{confirmDeleteAlert.symbol}.P Crossing{' '}
-              {formatPrice(confirmDeleteAlert.thresholdValue, priceScale)}&quot; alert.
+              Doing this will permanently delete your &quot;
+              {isCryptocapUsdtD(confirmDeleteAlert.symbol)
+                ? confirmDeleteAlert.symbol
+                : `${confirmDeleteAlert.symbol}.P`}{' '}
+              Crossing {formatPrice(confirmDeleteAlert.thresholdValue, priceScale)}&quot; alert.
             </p>
 
             <div className="flex items-center justify-end gap-2.5 pt-1">
@@ -6324,7 +6400,8 @@ export function TradingChartPane({
             <span className="inline-flex items-center gap-2 min-w-0 truncate">
               <BellPlus className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" aria-hidden="true" />
               <span className="truncate">
-                Add alert on {symbol}.P at {formatPrice(plusMenu.price, priceScale)}
+                Add alert on {isCryptocapUsdtD(symbol) ? symbol : `${symbol}.P`} at{' '}
+                {formatPrice(plusMenu.price, priceScale)}
               </span>
             </span>
             <span className="text-[10px] font-mono-tabular text-[#787b86] shrink-0">Alt+A</span>
@@ -6412,7 +6489,8 @@ export function TradingChartPane({
                 className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center gap-2 text-[#f87171] cursor-pointer"
               >
                 <span className="truncate">
-                  Sell {defaultQuickOrderQty} {symbol}.P @ {formatPrice(plusMenu.price, priceScale)}{' '}
+                  Sell {defaultQuickOrderQty} {isCryptocapUsdtD(symbol) ? symbol : `${symbol}.P`} @{' '}
+                  {formatPrice(plusMenu.price, priceScale)}{' '}
                   {plusMenu.price >= liveRefPrice ? 'limit' : 'stop'}
                 </span>
               </button>
@@ -6436,7 +6514,8 @@ export function TradingChartPane({
                 className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center gap-2 text-[#38bdf8] cursor-pointer"
               >
                 <span className="truncate">
-                  Buy {defaultQuickOrderQty} {symbol}.P @ {formatPrice(plusMenu.price, priceScale)}{' '}
+                  Buy {defaultQuickOrderQty} {isCryptocapUsdtD(symbol) ? symbol : `${symbol}.P`} @{' '}
+                  {formatPrice(plusMenu.price, priceScale)}{' '}
                   {plusMenu.price <= liveRefPrice ? 'limit' : 'stop'}
                 </span>
               </button>
@@ -6459,7 +6538,8 @@ export function TradingChartPane({
                 className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center justify-between gap-2 cursor-pointer"
               >
                 <span className="truncate">
-                  Add order on {symbol}.P at {formatPrice(plusMenu.price, priceScale)}...
+                  Add order on {isCryptocapUsdtD(symbol) ? symbol : `${symbol}.P`} at{' '}
+                  {formatPrice(plusMenu.price, priceScale)}...
                 </span>
                 <span className="text-[10px] font-mono-tabular text-[#787b86] shrink-0">Shift+T</span>
               </button>

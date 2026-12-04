@@ -11,17 +11,18 @@ import {
   Unplug,
   X,
 } from 'lucide-react';
-import type {
-  BybitPerpInstrument,
-  BybitTicker,
-  BybitTradeDashboard,
-  BybitTradeStatus,
-  PaperAccountState,
-  TradeBrokerMode,
-  TradeChartPreview,
-  TradeSetupDraft,
-  TradeSizingMode,
-  UserProfile,
+import {
+  isCryptocapUsdtD,
+  type BybitPerpInstrument,
+  type BybitTicker,
+  type BybitTradeDashboard,
+  type BybitTradeStatus,
+  type PaperAccountState,
+  type TradeBrokerMode,
+  type TradeChartPreview,
+  type TradeSetupDraft,
+  type TradeSizingMode,
+  type UserProfile,
 } from '../../shared/types';
 import {
   cancelBybitOrder,
@@ -784,7 +785,7 @@ export function TradePanel({
                 <ChevronDown className="w-3 h-3 text-[#8b96a8]" aria-hidden="true" />
               </div>
               <div className="text-[10px] font-mono-tabular text-[#787b86]">
-                {symbol}.P ·{' '}
+                {isCryptocapUsdtD(symbol) ? `${symbol} (Index)` : `${symbol}.P`} ·{' '}
                 {brokerMode === 'paper'
                   ? `$${(paperAccount.balanceUsd + paperUnrealizedPnl).toFixed(2)}`
                   : status?.connected
@@ -2241,7 +2242,7 @@ export function TradePanel({
               : `${brokerMode === 'paper' ? 'Paper ' : ''}${side === 'Buy' ? 'Buy' : 'Sell'}`}
           </span>
           <span className="text-[10px] font-mono-tabular opacity-90">
-            {riskCalc.units} {symbol}.P @{' '}
+            {riskCalc.units} {isCryptocapUsdtD(symbol) ? symbol : `${symbol}.P`} @{' '}
             {effectiveEntry > 0 ? formatPrice(effectiveEntry, priceScale) : '—'}{' '}
             {orderType.toUpperCase()}
           </span>

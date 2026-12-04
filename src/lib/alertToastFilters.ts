@@ -1,4 +1,4 @@
-import type { AlertLogRecord, SmcDirection } from '../../shared/types';
+import { isCryptocapUsdtD, type AlertLogRecord, type SmcDirection } from '../../shared/types';
 import { ALL_SMC_EVENTS_MAP } from './smcSentinelConfig';
 
 export interface MutedAlertFilters {
@@ -372,7 +372,7 @@ export function formatAlertToastDisplay(log: AlertLogRecord): FormattedToastDisp
   if (isPriceAlert) {
     return {
       kind: 'price',
-      headerTitle: `Price alert${isTest ? ' [TEST]' : ''}: ${log.symbol}.P`,
+      headerTitle: `Price alert${isTest ? ' [TEST]' : ''}: ${isCryptocapUsdtD(log.symbol) ? log.symbol : `${log.symbol}.P`}`,
       tfShort: '',
       pairs,
       detailLine: log.message.replace(/^\[TEST\]\s*/i, ''),

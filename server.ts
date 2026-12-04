@@ -14,6 +14,7 @@ import { createTradeRouter } from './server/routes/tradeRoutes.ts';
 import { createAiRouter } from './server/routes/aiRoutes.ts';
 import { AlertWorker } from './server/alerts/alertWorker.ts';
 import { TelegramService } from './server/alerts/telegramService.ts';
+import { CryptocapUsdtDFeed } from './server/market/cryptocapFeed.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -90,8 +91,11 @@ async function startServer(): Promise<void> {
   });
 
   const db = new AppDatabase(SQLITE_DB_PATH);
+  const cryptocapFeed = new CryptocapUsdtDFeed();
   const bybitRest = new BybitRestClient();
+  bybitRest.setCryptocapFeed(cryptocapFeed);
   const wsHub = new BybitWsHub();
+  wsHub.setCryptocapFeed(cryptocapFeed);
   const telegramService = new TelegramService(db);
   const alertWorker = new AlertWorker(db, bybitRest, wsHub, telegramService);
 
@@ -228,6 +232,7 @@ async function startServer(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     alertWorker.stop();
+    cryptocapFeed.dispose();
     wsHub.close();
     db.close();
     httpServer.close(() => process.exit(0));

@@ -10,8 +10,10 @@ import {
   Columns2,
   Crosshair,
   Grid2x2,
+  Keyboard,
   LogOut,
   Maximize2,
+  Minimize2,
   PanelRight,
   PlayCircle,
   Rows2,
@@ -23,6 +25,7 @@ import {
 } from 'lucide-react';
 import {
   BYBIT_INTERVALS,
+  isCryptocapUsdtD,
   type BybitInterval,
   type BybitPerpInstrument,
   type BybitTicker,
@@ -80,6 +83,12 @@ interface WorkstationTopToolbarProps {
   onToggleRightSidebar: () => void;
   onOpenAuth: () => void;
   onLogout: () => void;
+  isMultiPane?: boolean;
+  isPaneMaximized?: boolean;
+  onToggleMaximizePane?: () => void;
+  onOpenShortcuts?: () => void;
+  maximizeShortcutHint?: string;
+  shortcutsHint?: string;
 }
 
 const CHART_TYPES: Array<{ id: ChartType; label: string }> = [
@@ -128,6 +137,12 @@ export function WorkstationTopToolbar({
   onToggleRightSidebar,
   onOpenAuth,
   onLogout,
+  isMultiPane = false,
+  isPaneMaximized = false,
+  onToggleMaximizePane,
+  onOpenShortcuts,
+  maximizeShortcutHint,
+  shortcutsHint,
 }: WorkstationTopToolbarProps) {
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [chartTypeMenuOpen, setChartTypeMenuOpen] = useState(false);
@@ -176,7 +191,7 @@ export function WorkstationTopToolbar({
     };
   }, [chartTypeMenuOpen, layoutMenuOpen, tfMenuOpen, accountMenuOpen]);
 
-  const priceScale = instrument?.priceScale ?? 2;
+  const priceScale = instrument?.priceScale ?? (isCryptocapUsdtD(symbol) ? 3 : 2);
   const activeChartTypeLabel =
     CHART_TYPES.find((c) => c.id === chartType)?.label ?? 'Candles';
 
@@ -494,6 +509,36 @@ export function WorkstationTopToolbar({
             <span className="hidden xl:inline text-[11px]">Sync</span>
           </button>
 
+          {/* Multi-Pane Maximize / Restore Panel Toggle */}
+          {(isMultiPane || isPaneMaximized) && onToggleMaximizePane && (
+            <button
+              type="button"
+              data-testid="pane-maximize-toolbar-toggle"
+              onClick={onToggleMaximizePane}
+              aria-pressed={isPaneMaximized}
+              aria-label={isPaneMaximized ? 'Restore chart panel grid' : 'Maximize active chart panel'}
+              title={
+                isPaneMaximized
+                  ? `Restore Panel Grid${maximizeShortcutHint ? ` (${maximizeShortcutHint})` : ''}`
+                  : `Maximize Active Panel${maximizeShortcutHint ? ` (${maximizeShortcutHint})` : ''}`
+              }
+              className={`inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer h-8 ${
+                isPaneMaximized
+                  ? 'bg-[#00e0ff]/18 border-[#00e0ff]/55 text-[#00e0ff] hover:bg-[#00e0ff]/28'
+                  : 'border-transparent text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#141c2b]'
+              }`}
+            >
+              {isPaneMaximized ? (
+                <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span className="hidden xl:inline text-[11px]">
+                {isPaneMaximized ? 'Restore' : 'Max Panel'}
+              </span>
+            </button>
+          )}
+
           {layoutMenuOpen && (
             <div
               role="menu"
@@ -698,17 +743,27 @@ export function WorkstationTopToolbar({
           );
         })()}
 
-        {/* Ultra-wide Desktop live Mark & Funding (no countdown in top bar; cleanly clear of left toolbar) */}
+        {/* Ultra-wide Desktop live Mark & Funding or CRYPTOCAP Index Metadata */}
         <div className="hidden min-[1660px]:flex items-center gap-2 text-[11px] font-mono-tabular text-[#8b96a8] whitespace-nowrap pr-1">
-          <span className="text-[#f1f5f9]">Mark {formatPrice(ticker?.markPrice, priceScale)}</span>
-          <span aria-hidden="true">·</span>
-          <span
-            className={
-              (ticker?.fundingRate ?? 0) >= 0 ? 'text-[#f59e0b]' : 'text-[#10b981]'
-            }
-          >
-            Fund {formatFundingRate(ticker?.fundingRate)}
-          </span>
+          {isCryptocapUsdtD(symbol) ? (
+            <>
+              <span className="text-[#f1f5f9]">CRYPTOCAP</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#38bdf8]">Index crypto · %</span>
+            </>
+          ) : (
+            <>
+              <span className="text-[#f1f5f9]">Mark {formatPrice(ticker?.markPrice, priceScale)}</span>
+              <span aria-hidden="true">·</span>
+              <span
+                className={
+                  (ticker?.fundingRate ?? 0) >= 0 ? 'text-[#f59e0b]' : 'text-[#10b981]'
+                }
+              >
+                Fund {formatFundingRate(ticker?.fundingRate)}
+              </span>
+            </>
+          )}
         </div>
 
         <button
@@ -720,6 +775,19 @@ export function WorkstationTopToolbar({
         >
           <Camera className="w-4 h-4" aria-hidden="true" />
         </button>
+
+        {onOpenShortcuts && (
+          <button
+            type="button"
+            data-testid="desktop-shortcuts-trigger"
+            onClick={onOpenShortcuts}
+            aria-label="Desktop keyboard shortcuts and panel options"
+            title={`Desktop Shortcuts & Panel Options${shortcutsHint ? ` (${shortcutsHint})` : ''}`}
+            className="hidden lg:inline-flex p-1.5 rounded text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#141c2b] transition-colors cursor-pointer"
+          >
+            <Keyboard className="w-4 h-4" aria-hidden="true" />
+          </button>
+        )}
 
         <button
           type="button"

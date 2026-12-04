@@ -41,7 +41,7 @@ export interface BybitPerpInstrument {
   baseCoin: string;
   quoteCoin: string;
   settleCoin: string;
-  contractType: 'LinearPerpetual';
+  contractType: 'LinearPerpetual' | 'IndexCrypto';
   status: 'Trading';
   priceScale: number;
   tickSize: number;
@@ -50,6 +50,42 @@ export interface BybitPerpInstrument {
   maxLeverage: number;
   fundingIntervalMinutes: number;
   launchTime: number;
+  exchange?: 'BYBIT' | 'CRYPTOCAP';
+  fullName?: string;
+  instrumentType?: string;
+  measure?: 'USD' | 'Percent';
+}
+
+export const CRYPTOCAP_USDTD_SYMBOL = 'CRYPTOCAP:USDT.D';
+
+export const CRYPTOCAP_USDTD_INSTRUMENT: BybitPerpInstrument = {
+  symbol: CRYPTOCAP_USDTD_SYMBOL,
+  baseCoin: 'USDT.D',
+  quoteCoin: '%',
+  settleCoin: '%',
+  contractType: 'IndexCrypto',
+  status: 'Trading',
+  priceScale: 3,
+  tickSize: 0.001,
+  minOrderQty: 0,
+  qtyStep: 0,
+  maxLeverage: 1,
+  fundingIntervalMinutes: 0,
+  launchTime: 0,
+  exchange: 'CRYPTOCAP',
+  fullName: 'Market Cap USDT Dominance, %',
+  instrumentType: 'Index crypto',
+  measure: 'Percent',
+};
+
+export function isCryptocapUsdtD(symbol: string | undefined | null): boolean {
+  if (!symbol) return false;
+  const norm = symbol.trim().toUpperCase();
+  return norm === CRYPTOCAP_USDTD_SYMBOL || norm === 'USDT.D' || norm === 'CRYPTOCAP:USDTD';
+}
+
+export function formatDisplaySymbol(symbol: string): string {
+  return isCryptocapUsdtD(symbol) ? 'USDT.D' : symbol;
 }
 
 export interface BybitKline {

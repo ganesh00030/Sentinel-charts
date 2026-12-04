@@ -169,8 +169,9 @@ export function parseDirectBybitWsFrame(rawText: string, nowMs = Date.now()): Se
 
   if (topic.startsWith('kline.')) {
     const parts = topic.split('.');
-    if (parts.length !== 3) return [];
-    const [, interval, symbol] = parts;
+    if (parts.length < 3) return [];
+    const interval = parts[1];
+    const symbol = parts.slice(2).join('.');
     if (!symbol || !VALID_BYBIT_INTERVALS.has(interval)) return [];
     const list = Array.isArray(msg.data) ? msg.data : [];
     const out: ServerWsMessage[] = [];
@@ -1046,9 +1047,10 @@ export class PerpWsClient {
   }
 
   private sendDirectBybitOp(op: 'subscribe' | 'unsubscribe', topics: string[]): void {
-    if (this.ws?.readyState !== WebSocket.OPEN || topics.length === 0) return;
-    for (let i = 0; i < topics.length; i += BYBIT_PUBLIC_SUB_CHUNK_SIZE) {
-      const chunk = topics.slice(i, i + BYBIT_PUBLIC_SUB_CHUNK_SIZE);
+    const bybitOnly = topics.filter((t) => !t.includes('CRYPTOCAP:USDT.D'));
+    if (this.ws?.readyState !== WebSocket.OPEN || bybitOnly.length === 0) return;
+    for (let i = 0; i < bybitOnly.length; i += BYBIT_PUBLIC_SUB_CHUNK_SIZE) {
+      const chunk = bybitOnly.slice(i, i + BYBIT_PUBLIC_SUB_CHUNK_SIZE);
       try {
         this.ws.send(JSON.stringify({ op, args: chunk }));
       } catch {

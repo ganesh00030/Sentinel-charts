@@ -20,6 +20,7 @@ import {
   DEFAULT_SMC_CONFIG,
   DEFAULT_WATCHLIST_COLLECTIONS,
   DEFAULT_WATCHLIST_SYMBOLS,
+  isCryptocapUsdtD,
   normalizeRsiConfig,
   type AlertConditionType,
   type AlertLogRecord,
@@ -119,6 +120,13 @@ import {
   removeDesktopTab,
   type DesktopChartTab,
 } from './lib/desktopTabs';
+import {
+  formatShortcutCombo,
+  loadDesktopShortcutsConfig,
+  matchesShortcutEvent,
+  saveDesktopShortcutsConfig,
+  type DesktopShortcutsConfig,
+} from './lib/desktopShortcuts';
 import { DEFAULT_CUSTOM_SCRIPT_CODE } from './chart/indicators';
 import {
   closeReplayPosition,
@@ -197,6 +205,7 @@ import { ChartSettingsModal } from './components/ChartSettingsModal';
 import { GoToDateModal } from './components/GoToDateModal';
 import { TimeframePickerModal } from './components/TimeframePickerModal';
 import { IntervalQuickInputModal } from './components/IntervalQuickInputModal';
+import { DesktopShortcutsModal } from './components/DesktopShortcutsModal';
 import { MobileAllSettingsSheet } from './components/MobileAllSettingsSheet';
 import { FloatingFavoritesBar } from './components/FloatingFavoritesBar';
 import { LiquidationHeatmapPanel } from './components/LiquidationHeatmapPanel';
@@ -442,9 +451,9 @@ export default function App() {
           if (tab.id !== activeDesktopTabIdRef.current) return tab;
           const nextLayout =
             typeof updater === 'function' ? updater(tab.layoutType) : updater;
-          if (nextLayout === tab.layoutType) return tab;
+          if (nextLayout === tab.layoutType && !tab.maximizedPaneId) return tab;
           changed = true;
-          return { ...tab, layoutType: nextLayout };
+          return { ...tab, layoutType: nextLayout, maximizedPaneId: null };
         });
         return changed ? nextTabs : prevTabs;
       });
@@ -508,6 +517,69 @@ export default function App() {
     },
     []
   );
+
+  const effectiveMaximizedPaneId = useMemo(() => {
+    const count = getVisiblePaneCount(activeDesktopTab.layoutType);
+    if (count <= 1 || !activeDesktopTab.maximizedPaneId) return null;
+    const visible = activeDesktopTab.panes.slice(0, count);
+    return visible.some((p) => p.id === activeDesktopTab.maximizedPaneId)
+      ? activeDesktopTab.maximizedPaneId
+      : null;
+  }, [activeDesktopTab]);
+
+  const handleToggleMaximizePane = useCallback(
+    (targetTabId?: string, targetPaneId?: string) => {
+      setDesktopTabs((prevTabs) =>
+        prevTabs.map((tab) => {
+          const resolvedTabId = targetTabId ?? activeDesktopTabIdRef.current;
+          if (tab.id !== resolvedTabId) return tab;
+          const count = getVisiblePaneCount(tab.layoutType);
+          if (count <= 1) {
+            return tab.maximizedPaneId ? { ...tab, maximizedPaneId: null } : tab;
+          }
+          const visible = tab.panes.slice(0, count);
+          const paneId =
+            targetPaneId && visible.some((p) => p.id === targetPaneId)
+              ? targetPaneId
+              : visible.some((p) => p.id === tab.activePaneId)
+                ? tab.activePaneId
+                : visible[0].id;
+          const nextMax = tab.maximizedPaneId === paneId ? null : paneId;
+          return {
+            ...tab,
+            activePaneId: paneId,
+            maximizedPaneId: nextMax,
+          };
+        })
+      );
+    },
+    []
+  );
+
+  const handleMaximizeActivePane = useCallback(() => {
+    setDesktopTabs((prevTabs) =>
+      prevTabs.map((tab) => {
+        if (tab.id !== activeDesktopTabIdRef.current) return tab;
+        const count = getVisiblePaneCount(tab.layoutType);
+        if (count <= 1) return tab;
+        const visible = tab.panes.slice(0, count);
+        const paneId = visible.some((p) => p.id === tab.activePaneId)
+          ? tab.activePaneId
+          : visible[0].id;
+        if (tab.maximizedPaneId === paneId) return tab;
+        return { ...tab, activePaneId: paneId, maximizedPaneId: paneId };
+      })
+    );
+  }, []);
+
+  const handleRestoreMaximizedPane = useCallback(() => {
+    setDesktopTabs((prevTabs) =>
+      prevTabs.map((tab) => {
+        if (tab.id !== activeDesktopTabIdRef.current || !tab.maximizedPaneId) return tab;
+        return { ...tab, maximizedPaneId: null };
+      })
+    );
+  }, []);
 
   useEffect(() => {
     try {
@@ -805,6 +877,14 @@ export default function App() {
   const [chartSettingsModalOpen, setChartSettingsModalOpen] = useState(false);
   const [goToDateModalOpen, setGoToDateModalOpen] = useState(false);
   const [timeframePickerOpen, setTimeframePickerOpen] = useState(false);
+  const [shortcutsModalOpen, setShortcutsModalOpen] = useState(false);
+  const [shortcutConfig, setShortcutConfig] = useState<DesktopShortcutsConfig>(() =>
+    loadDesktopShortcutsConfig()
+  );
+  const handleUpdateShortcutConfig = useCallback((next: DesktopShortcutsConfig) => {
+    setShortcutConfig(next);
+    saveDesktopShortcutsConfig(next);
+  }, []);
   const [goToDateRequest, setGoToDateRequest] = useState<GoToDateRequest | null>(null);
   const [tradeDraft, setTradeDraft] = useState<TradeSetupDraft | null>(null);
   const [tradePreview, setTradePreview] = useState<TradeChartPreview | null>(null);
@@ -868,7 +948,8 @@ export default function App() {
   }, [instruments]);
 
   const activeInstrument = instrumentsBySymbol.get(activeSymbol);
-  const activePriceScale = activeInstrument?.priceScale ?? 2;
+  const activePriceScale =
+    activeInstrument?.priceScale ?? (isCryptocapUsdtD(activeSymbol) ? 3 : 2);
 
 
   const activeIndicatorCount = useMemo(() => {
@@ -1209,6 +1290,12 @@ export default function App() {
     setAsks([]);
     lastLiveOrderbookWsAtRef.current = null;
 
+    if (isCryptocapUsdtD(activeSymbol)) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
     const syncOrderbookSnapshot = () => {
       if (cancelled || orderbookInFlight) return;
       orderbookInFlight = true;
@@ -1462,10 +1549,10 @@ export default function App() {
 
   // Subscribe to tickers + active orderbook depth
   useEffect(() => {
-    const topics = [
-      ...monitoredSymbols.map((sym) => `tickers.${sym}`),
-      `orderbook.50.${activeSymbol}`,
-    ];
+    const topics = monitoredSymbols.map((sym) => `tickers.${sym}`);
+    if (!isCryptocapUsdtD(activeSymbol)) {
+      topics.push(`orderbook.50.${activeSymbol}`);
+    }
     wsClient.subscribe(topics);
     return () => {
       wsClient.unsubscribe(topics);
@@ -4005,7 +4092,7 @@ export default function App() {
     setSyncNotice('Signed out · Local session');
   };
 
-  // Keyboard Shortcuts: Type Letter -> Symbol Search, Type Number -> Change Interval, /, Shift+T, Alt+G/H/T/V/F/P/B/A, Escape
+  // Keyboard Shortcuts: Customizable Desktop Shortcuts, Panel Maximize/Restore, Type Letter -> Symbol Search, Type Number -> Interval
   const anyModalOpen =
     symbolSearchOpen ||
     intervalQuickOpen ||
@@ -4018,10 +4105,34 @@ export default function App() {
     chartSettingsModalOpen ||
     goToDateModalOpen ||
     timeframePickerOpen ||
+    shortcutsModalOpen ||
     mobileAllSettingsOpen ||
     tradeModalOpen;
 
   useEffect(() => {
+    const applyLayoutShortcut = (nextLayout: MultiChartLayoutType) => {
+      setLayoutType(nextLayout);
+      const count = getVisiblePaneCount(nextLayout);
+      if (!panes.slice(0, count).some((p) => p.id === activePaneId)) {
+        setActivePaneId(panes[0]?.id ?? 'pane-1');
+      }
+    };
+
+    const focusPaneByIndex = (idx: number) => {
+      const targetPane = visiblePanes[idx];
+      if (!targetPane) return;
+      setDesktopTabs((prevTabs) =>
+        prevTabs.map((tab) => {
+          if (tab.id !== activeDesktopTabIdRef.current) return tab;
+          return {
+            ...tab,
+            activePaneId: targetPane.id,
+            maximizedPaneId: tab.maximizedPaneId ? targetPane.id : tab.maximizedPaneId,
+          };
+        })
+      );
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const inEditable =
@@ -4031,38 +4142,150 @@ export default function App() {
         target?.isContentEditable;
 
       if (e.key === 'Escape') {
+        if (shortcutsModalOpen) {
+          setShortcutsModalOpen(false);
+          return;
+        }
         setPriceAlertToolActive(false);
         drawingControllerRef.current?.setTool(null);
         drawingControllerRef.current?.setMode(null);
-        setSymbolSearchOpen(false);
-        setSymbolSearchInitialQuery('');
-        setIntervalQuickOpen(false);
-        setIntervalQuickInitialValue('');
-        setIndicatorsModalOpen(false);
-        setDrawingsSheetOpen(false);
-        setSnapshotModalOpen(false);
-        setAiBotOpen(false);
-        setSettingsModalOpen(false);
-        setChartSettingsModalOpen(false);
-        setGoToDateModalOpen(false);
-        setTimeframePickerOpen(false);
-        setMobileAllSettingsOpen(false);
-        setAuthModalOpen(false);
-        setTradeModalOpen(false);
+        if (anyModalOpen) {
+          setSymbolSearchOpen(false);
+          setSymbolSearchInitialQuery('');
+          setIntervalQuickOpen(false);
+          setIntervalQuickInitialValue('');
+          setIndicatorsModalOpen(false);
+          setDrawingsSheetOpen(false);
+          setSnapshotModalOpen(false);
+          setAiBotOpen(false);
+          setSettingsModalOpen(false);
+          setChartSettingsModalOpen(false);
+          setGoToDateModalOpen(false);
+          setTimeframePickerOpen(false);
+          setMobileAllSettingsOpen(false);
+          setAuthModalOpen(false);
+          setTradeModalOpen(false);
+          return;
+        }
+        if (shortcutConfig.options.escRestoresMaximizedFirst && effectiveMaximizedPaneId) {
+          e.preventDefault();
+          handleRestoreMaximizedPane();
+          return;
+        }
         setChartFullscreen(false);
         return;
       }
 
-      if (inEditable) return;
+      if (inEditable || anyModalOpen) return;
 
-      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const bindings = shortcutConfig.bindings;
+
+      if (
+        matchesShortcutEvent(e, bindings.toggleMaximizePane) ||
+        (shortcutConfig.options.singleKeyPanelMode &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.shiftKey &&
+          e.key.toLowerCase() === 'm')
+      ) {
+        e.preventDefault();
+        handleToggleMaximizePane();
+        return;
+      }
+
+      if (matchesShortcutEvent(e, bindings.maximizePane)) {
+        e.preventDefault();
+        handleMaximizeActivePane();
+        return;
+      }
+
+      if (matchesShortcutEvent(e, bindings.restorePane)) {
+        e.preventDefault();
+        handleRestoreMaximizedPane();
+        return;
+      }
+
+      if (
+        matchesShortcutEvent(e, bindings.toggleFullscreen) ||
+        (shortcutConfig.options.singleKeyPanelMode &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.shiftKey &&
+          e.key.toLowerCase() === 'f')
+      ) {
+        e.preventDefault();
+        setChartFullscreen((v) => !v);
+        return;
+      }
+
+      if (matchesShortcutEvent(e, bindings.nextPane)) {
+        if (visiblePanes.length > 1) {
+          e.preventDefault();
+          const curIdx = visiblePanes.findIndex((p) => p.id === activePaneId);
+          const nextIdx = (curIdx + 1) % visiblePanes.length;
+          focusPaneByIndex(nextIdx);
+        }
+        return;
+      }
+
+      if (matchesShortcutEvent(e, bindings.focusPane1)) {
+        e.preventDefault();
+        focusPaneByIndex(0);
+        return;
+      }
+      if (matchesShortcutEvent(e, bindings.focusPane2)) {
+        e.preventDefault();
+        focusPaneByIndex(1);
+        return;
+      }
+      if (matchesShortcutEvent(e, bindings.focusPane3)) {
+        e.preventDefault();
+        focusPaneByIndex(2);
+        return;
+      }
+      if (matchesShortcutEvent(e, bindings.focusPane4)) {
+        e.preventDefault();
+        focusPaneByIndex(3);
+        return;
+      }
+
+      if (matchesShortcutEvent(e, bindings.layout1x1)) {
+        e.preventDefault();
+        applyLayoutShortcut('1x1');
+        return;
+      }
+      if (matchesShortcutEvent(e, bindings.layout1x2)) {
+        e.preventDefault();
+        applyLayoutShortcut('1x2');
+        return;
+      }
+      if (matchesShortcutEvent(e, bindings.layout2x1)) {
+        e.preventDefault();
+        applyLayoutShortcut('2x1');
+        return;
+      }
+      if (matchesShortcutEvent(e, bindings.layout2x2)) {
+        e.preventDefault();
+        applyLayoutShortcut('2x2');
+        return;
+      }
+
+      if (matchesShortcutEvent(e, bindings.openShortcuts)) {
+        e.preventDefault();
+        setShortcutsModalOpen(true);
+        return;
+      }
+
+      if (matchesShortcutEvent(e, bindings.openSymbolSearch)) {
         e.preventDefault();
         setSymbolSearchInitialQuery('');
         setSymbolSearchOpen(true);
         return;
       }
 
-      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 't') {
+      if (matchesShortcutEvent(e, bindings.openTradePanel)) {
         e.preventDefault();
         if (window.innerWidth >= 1024) {
           setRightTab('trade');
@@ -4073,13 +4296,27 @@ export default function App() {
         return;
       }
 
+      if (matchesShortcutEvent(e, bindings.goToDate)) {
+        e.preventDefault();
+        setGoToDateModalOpen(true);
+        return;
+      }
+
+      if (matchesShortcutEvent(e, bindings.openIndicators)) {
+        e.preventDefault();
+        setIndicatorsModalOpen(true);
+        return;
+      }
+
+      if (matchesShortcutEvent(e, bindings.toggleRightSidebar)) {
+        e.preventDefault();
+        setRightSidebarOpen((v) => !v);
+        return;
+      }
+
+      // Built-in Vela Drawing Tool Hotkeys (Alt+H/T/V/F/P/S/B/A)
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
         const lower = e.key.toLowerCase();
-        if (lower === 'g') {
-          e.preventDefault();
-          setGoToDateModalOpen(true);
-          return;
-        }
         if (lower === 'h') {
           e.preventDefault();
           handleSelectVelaTool('hline');
@@ -4123,15 +4360,15 @@ export default function App() {
       }
 
       // Desktop Home View: Typing a digit (0-9) opens TradingView-style "Change interval" modal;
-      // Typing any letter (A-Z) opens USDT pair search pre-seeded with that letter!
-      if (!anyModalOpen && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
-        if (/^[0-9]$/.test(e.key)) {
+      // Typing any letter (A-Z) opens symbol search pre-seeded with that letter!
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+        if (shortcutConfig.options.typeDigitToInterval && /^[0-9]$/.test(e.key)) {
           e.preventDefault();
           setIntervalQuickInitialValue(e.key);
           setIntervalQuickOpen(true);
           return;
         }
-        if (/^[a-zA-Z]$/.test(e.key)) {
+        if (shortcutConfig.options.typeLetterToSearch && /^[a-zA-Z]$/.test(e.key)) {
           e.preventDefault();
           setSymbolSearchInitialQuery(e.key.toUpperCase());
           setSymbolSearchOpen(true);
@@ -4141,7 +4378,22 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [anyModalOpen, handleSelectVelaTool, handleTogglePriceAlertTool]);
+  }, [
+    anyModalOpen,
+    shortcutsModalOpen,
+    shortcutConfig,
+    effectiveMaximizedPaneId,
+    visiblePanes,
+    panes,
+    activePaneId,
+    setLayoutType,
+    setActivePaneId,
+    handleToggleMaximizePane,
+    handleMaximizeActivePane,
+    handleRestoreMaximizedPane,
+    handleSelectVelaTool,
+    handleTogglePriceAlertTool,
+  ]);
 
   const handleMobileTabSelect = (tab: MobileViewTab) => {
     setMobileTab(tab);
@@ -4171,6 +4423,12 @@ export default function App() {
   };
 
   const activeAlertCount = alerts.filter((a) => a.active).length;
+  const maximizeShortcutHint = shortcutConfig.bindings.toggleMaximizePane
+    ? formatShortcutCombo(shortcutConfig.bindings.toggleMaximizePane)
+    : undefined;
+  const shortcutsHint = shortcutConfig.bindings.openShortcuts
+    ? formatShortcutCombo(shortcutConfig.bindings.openShortcuts)
+    : undefined;
 
   return (
     <div className="relative h-[100dvh] w-screen overflow-hidden flex flex-col sentinel-bg text-[#e6eefc]">
@@ -4195,6 +4453,12 @@ export default function App() {
           rightSidebarOpen={rightSidebarOpen}
           saveStatus={saveStatus}
           user={user}
+          isMultiPane={visiblePanes.length > 1}
+          isPaneMaximized={Boolean(effectiveMaximizedPaneId)}
+          onToggleMaximizePane={() => handleToggleMaximizePane()}
+          onOpenShortcuts={() => setShortcutsModalOpen(true)}
+          maximizeShortcutHint={maximizeShortcutHint}
+          shortcutsHint={shortcutsHint}
           onOpenSymbolSearch={() => {
             setSymbolSearchInitialQuery('');
             setSymbolSearchOpen(true);
@@ -4283,6 +4547,12 @@ export default function App() {
               const isTabActive = tab.id === activeDesktopTab.id;
               const tabVisiblePanes = tab.panes.slice(0, getVisiblePaneCount(tab.layoutType));
               const tabGridClass = getLayoutGridClass(tab.layoutType);
+              const tabEffectiveMaxPaneId =
+                tabVisiblePanes.length > 1 &&
+                tab.maximizedPaneId &&
+                tabVisiblePanes.some((p) => p.id === tab.maximizedPaneId)
+                  ? tab.maximizedPaneId
+                  : null;
               return (
                 <main
                   key={tab.id}
@@ -4382,6 +4652,13 @@ export default function App() {
                         }
                         isRedFlagged={redFlagSymbolSet.has(pane.symbol)}
                         onToggleRedFlag={handleToggleRedFlagSymbol}
+                        isMaximized={tabEffectiveMaxPaneId === pane.id}
+                        isHiddenBehindMaximized={Boolean(
+                          tabEffectiveMaxPaneId && tabEffectiveMaxPaneId !== pane.id
+                        )}
+                        onToggleMaximizePane={() => handleToggleMaximizePane(tab.id, pane.id)}
+                        maximizeShortcutHint={maximizeShortcutHint}
+                        doubleClickHudToMaximize={shortcutConfig.options.doubleClickHudToMaximize}
                       />
                     );
                   })}
@@ -5143,7 +5420,9 @@ export default function App() {
                               <span className="text-[#38bdf8] text-[10px]" aria-hidden="true">
                                 ▶
                               </span>
-                              <span className="font-semibold">{sym}.P</span>
+                              <span className="font-semibold">
+                                {isCryptocapUsdtD(sym) ? sym : `${sym}.P`}
+                              </span>
                               {view.tfShort && (
                                 <span className="text-[#93a7c8]">- {view.tfShort}</span>
                               )}
@@ -5479,6 +5758,18 @@ export default function App() {
         onSelectInterval={handleChangeInterval}
         onToggleFavoriteTimeframe={handleToggleFavoriteTimeframe}
         onClose={() => setTimeframePickerOpen(false)}
+      />
+
+      <DesktopShortcutsModal
+        open={shortcutsModalOpen}
+        config={shortcutConfig}
+        layoutType={layoutType}
+        isPaneMaximized={Boolean(effectiveMaximizedPaneId)}
+        activeSymbol={activePane.symbol}
+        onChangeConfig={handleUpdateShortcutConfig}
+        onMaximizeActivePane={handleMaximizeActivePane}
+        onRestoreMaximizedPane={handleRestoreMaximizedPane}
+        onClose={() => setShortcutsModalOpen(false)}
       />
     </div>
   );

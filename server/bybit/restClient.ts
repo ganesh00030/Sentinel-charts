@@ -9,13 +9,16 @@ import {
   type RawBybitInstrument,
   type RawBybitTicker,
 } from './parser.ts';
-import type {
-  BybitInterval,
-  BybitKline,
-  BybitOrderbookSnapshot,
-  BybitPerpInstrument,
-  BybitTicker,
+import {
+  CRYPTOCAP_USDTD_SYMBOL,
+  isCryptocapUsdtD,
+  type BybitInterval,
+  type BybitKline,
+  type BybitOrderbookSnapshot,
+  type BybitPerpInstrument,
+  type BybitTicker,
 } from '../../shared/types.ts';
+import type { CryptocapUsdtDFeed } from '../market/cryptocapFeed.ts';
 
 const PRIMARY_BYBIT_REST_BASE =
   process.env.BYBIT_REST_BASE?.trim().replace(/\/+$/, '') || 'https://api.bybit.com';
@@ -97,6 +100,11 @@ export class BybitRestClient {
   private readonly waitQueue: Array<() => void> = [];
   private preferredHostIdx = 0;
   private cooldownUntilMs = 0;
+  private cryptocapFeed: CryptocapUsdtDFeed | null = null;
+
+  public setCryptocapFeed(feed: CryptocapUsdtDFeed): void {
+    this.cryptocapFeed = feed;
+  }
 
   private async acquireSlot(): Promise<void> {
     while (this.activeRequests >= MAX_CONCURRENT_REQUESTS) {
@@ -280,7 +288,7 @@ export class BybitRestClient {
 
   public async isKnownLinearPerp(symbol: string): Promise<boolean> {
     const norm = normalizeSymbol(symbol);
-    if (!norm) return false;
+    if (!norm || isCryptocapUsdtD(norm)) return false;
     if (this.instrumentsBySymbol.has(norm)) return true;
 
     try {
@@ -290,6 +298,13 @@ export class BybitRestClient {
       // Never block klines when instruments-info is temporarily rate-limited on a shared IP
       return LINEAR_PERP_FALLBACK_RE.test(norm);
     }
+  }
+
+  public async isSupportedMarketSymbol(symbol: string): Promise<boolean> {
+    const norm = normalizeSymbol(symbol);
+    if (!norm) return false;
+    if (isCryptocapUsdtD(norm)) return true;
+    return this.isKnownLinearPerp(norm);
   }
 
   private trimKlinesCache(): void {
@@ -314,6 +329,18 @@ export class BybitRestClient {
     }
     if (!isValidInterval(options.interval)) {
       throw new Error('Invalid interval parameter');
+    }
+
+    if (isCryptocapUsdtD(symbol)) {
+      if (!this.cryptocapFeed) {
+        throw new Error('CRYPTOCAP:USDT.D market feed is not initialized');
+      }
+      return this.cryptocapFeed.getKlines({
+        interval: options.interval,
+        limit: options.limit,
+        end: options.end,
+        bypassCache: options.bypassCache,
+      });
     }
 
     const limit = Math.max(1, Math.min(1000, Math.trunc(options.limit ?? 200)));
@@ -393,6 +420,25 @@ export class BybitRestClient {
   }
 
   public async getTickers(symbols?: string[]): Promise<BybitTicker[]> {
+    const normalizedRequested = symbols
+      ? symbols.map((s) => normalizeSymbol(s)).filter((s): s is string => s !== null)
+      : null;
+
+    const wantsCryptocap =
+      !normalizedRequested || normalizedRequested.some((s) => isCryptocapUsdtD(s));
+    const onlyCryptocap =
+      Boolean(normalizedRequested && normalizedRequested.length > 0) &&
+      normalizedRequested!.every((s) => isCryptocapUsdtD(s));
+
+    let cryptocapTicker: BybitTicker | null = null;
+    if (wantsCryptocap && this.cryptocapFeed) {
+      cryptocapTicker = await this.cryptocapFeed.getTicker();
+    }
+
+    if (onlyCryptocap) {
+      return cryptocapTicker ? [cryptocapTicker] : [];
+    }
+
     const now = Date.now();
 
     let tickerMap: Map<string, BybitTicker>;
@@ -439,23 +485,38 @@ export class BybitRestClient {
       tickerMap = await flight;
     }
 
-    if (symbols && symbols.length > 0) {
+    if (normalizedRequested && normalizedRequested.length > 0) {
       const result: BybitTicker[] = [];
-      for (const sym of symbols) {
-        const norm = normalizeSymbol(sym);
-        if (!norm) continue;
+      for (const norm of normalizedRequested) {
+        if (isCryptocapUsdtD(norm)) {
+          if (cryptocapTicker) result.push(cryptocapTicker);
+          continue;
+        }
         const found = tickerMap.get(norm);
         if (found) result.push(found);
       }
       return result;
     }
 
-    return Array.from(tickerMap.values());
+    const combined = Array.from(tickerMap.values());
+    if (cryptocapTicker) {
+      combined.push(cryptocapTicker);
+    }
+    return combined;
   }
 
   public async getOrderbook(symbol: string, limit = 50): Promise<BybitOrderbookSnapshot> {
     const norm = normalizeSymbol(symbol);
     if (!norm) throw new Error('Invalid symbol parameter');
+    if (isCryptocapUsdtD(norm)) {
+      return {
+        symbol: CRYPTOCAP_USDTD_SYMBOL,
+        bids: [],
+        asks: [],
+        updateId: 0,
+        timestamp: Date.now(),
+      };
+    }
     const clampedLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
 
     const cacheKey = `${norm}:${clampedLimit}`;

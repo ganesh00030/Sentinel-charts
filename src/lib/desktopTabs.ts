@@ -1,8 +1,15 @@
-import type {
-  BybitInterval,
-  ChartPaneConfig,
-  MultiChartLayoutType,
+import {
+  isCryptocapUsdtD,
+  type BybitInterval,
+  type ChartPaneConfig,
+  type MultiChartLayoutType,
 } from '../../shared/types';
+
+function getTabVisiblePaneCount(layout: MultiChartLayoutType): number {
+  if (layout === '1x1') return 1;
+  if (layout === '2x2') return 4;
+  return 2;
+}
 
 export const MAX_DESKTOP_TABS = 4;
 export const DESKTOP_TABS_STORAGE_KEY = 'sentinel_desktop_chart_tabs_v1';
@@ -13,6 +20,7 @@ export interface DesktopChartTab {
   layoutType: MultiChartLayoutType;
   panes: ChartPaneConfig[];
   activePaneId: string;
+  maximizedPaneId?: string | null;
 }
 
 const DEFAULT_TAB_PRESETS: Array<{ symbol: string; interval: BybitInterval }> = [
@@ -49,6 +57,7 @@ export function formatTabIntervalLabel(interval: BybitInterval): string {
 export function formatTabSymbolLabel(symbol: string): string {
   const clean = (symbol || '').trim().toUpperCase();
   if (!clean) return 'TAB';
+  if (isCryptocapUsdtD(clean)) return 'USDT.D';
   const stripped = clean
     .replace(/-PERP$/i, '')
     .replace(/PERP$/i, '')
@@ -220,6 +229,13 @@ export function parseDesktopTabsStorage(
         item.panes.some((p) => p.id === item.activePaneId)
           ? item.activePaneId
           : item.panes[0].id;
+      const visibleCount = getTabVisiblePaneCount(layoutType);
+      const maximizedPaneId =
+        layoutType !== '1x1' &&
+        typeof item.maximizedPaneId === 'string' &&
+        item.panes.slice(0, visibleCount).some((p) => p.id === item.maximizedPaneId)
+          ? item.maximizedPaneId
+          : null;
       const slot =
         typeof item.slot === 'number' && Number.isInteger(item.slot) && item.slot >= 1 && item.slot <= MAX_DESKTOP_TABS
           ? item.slot
@@ -230,6 +246,7 @@ export function parseDesktopTabsStorage(
         layoutType,
         panes: item.panes.map((p) => ({ ...p })),
         activePaneId,
+        maximizedPaneId,
       });
     }
     if (validTabs.length === 0) {

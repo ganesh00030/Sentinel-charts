@@ -1,7 +1,12 @@
-import type { BybitInterval, MultiChartLayoutType } from '../../shared/types';
+import {
+  CRYPTOCAP_USDTD_SYMBOL,
+  isCryptocapUsdtD,
+  type BybitInterval,
+  type MultiChartLayoutType,
+} from '../../shared/types';
 
 export const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
-export const SYMBOL_PATTERN = /^[A-Z0-9]+$/;
+export const SYMBOL_PATTERN = /^(?:CRYPTOCAP:USDT\.D|[A-Z0-9]+)$/;
 
 export const VALID_INTERVALS = new Set<BybitInterval>([
   '1',
@@ -34,9 +39,9 @@ export function sanitizeId(raw: string, fallbackPrefix = 'doc'): string {
 }
 
 export function sanitizeSymbol(raw: string): string {
-  const cleaned = raw
-    .trim()
-    .toUpperCase()
+  const trimmed = raw.trim().toUpperCase();
+  if (isCryptocapUsdtD(trimmed)) return CRYPTOCAP_USDTD_SYMBOL;
+  const cleaned = trimmed
     .replace(/[^A-Z0-9]/g, '')
     .slice(0, MAX_SYMBOL_LENGTH);
   return cleaned.length >= 3 && SYMBOL_PATTERN.test(cleaned) ? cleaned : 'BTCUSDT';

@@ -13,6 +13,7 @@ import {
 } from '../alerts/telegramService.ts';
 import { createAuthMiddleware, type AuthenticatedRequest } from '../auth/authService.ts';
 import { isValidInterval, normalizeSymbol } from '../bybit/parser.ts';
+import { CRYPTOCAP_USDTD_SYMBOL, isCryptocapUsdtD } from '../../shared/types.ts';
 import type {
   AlertChannel,
   AlertConditionType,
@@ -339,11 +340,12 @@ export function createUserRouter(
     try {
       const validInstruments = await bybitRest.getLinearPerpInstruments();
       const validSet = new Set(validInstruments.map((i) => i.symbol));
+      validSet.add(CRYPTOCAP_USDTD_SYMBOL);
 
       const cleaned: string[] = [];
       for (const item of rawSymbols) {
         const norm = normalizeSymbol(item);
-        if (norm && validSet.has(norm)) {
+        if (norm && (validSet.has(norm) || isCryptocapUsdtD(norm))) {
           cleaned.push(norm);
         }
       }

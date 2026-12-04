@@ -61,14 +61,17 @@ test('buildBoundedDrawingsJson filters empty entries and enforces maxChars budge
 
 test('sanitizeSymbolList deduplicates and allows up to 200 watchlist symbols', () => {
   const many = Array.from({ length: 220 }, (_, i) => `SYM${i}USDT`);
-  const cleaned = sanitizeSymbolList(['btcusdt', 'BTCUSDT', 'eth-usdt', ...many]);
+  const cleaned = sanitizeSymbolList(['btcusdt', 'BTCUSDT', 'CRYPTOCAP:USDT.D', 'usdt.d', 'eth-usdt', ...many]);
   assert.equal(cleaned.length, 200);
   assert.equal(cleaned[0], 'BTCUSDT');
-  assert.equal(cleaned[1], 'ETHUSDT');
+  assert.equal(cleaned[1], 'CRYPTOCAP:USDT.D');
+  assert.equal(cleaned[2], 'ETHUSDT');
 });
 
 test('sanitizeSymbol, sanitizeInterval, and sanitizeLayout enforce valid defaults', () => {
   assert.equal(sanitizeSymbol('  solusdt '), 'SOLUSDT');
+  assert.equal(sanitizeSymbol('CRYPTOCAP:USDT.D'), 'CRYPTOCAP:USDT.D');
+  assert.equal(sanitizeSymbol('usdt.d'), 'CRYPTOCAP:USDT.D');
   assert.equal(sanitizeSymbol('!!'), 'BTCUSDT');
   assert.equal(sanitizeInterval('W'), 'W');
   assert.equal(sanitizeInterval('999'), '15');

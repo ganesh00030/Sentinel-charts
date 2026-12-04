@@ -1,8 +1,10 @@
 import type http from 'node:http';
 import WebSocket, { WebSocketServer } from 'ws';
 import {
+  isCryptocapTopic,
   isValidBybitTopic,
   isValidInterval,
+  parseKlineTopic,
   parseOrderbookLevels,
   parseTickerDelta,
   parseWsKline,
@@ -10,13 +12,15 @@ import {
   type RawBybitTicker,
 } from './parser.ts';
 import { verifyAccessToken } from '../auth/authService.ts';
-import type {
-  BybitInterval,
-  BybitKline,
-  BybitTicker,
-  ClientWsMessage,
-  ServerWsMessage,
+import {
+  CRYPTOCAP_USDTD_SYMBOL,
+  type BybitInterval,
+  type BybitKline,
+  type BybitTicker,
+  type ClientWsMessage,
+  type ServerWsMessage,
 } from '../../shared/types.ts';
+import type { CryptocapUsdtDFeed } from '../market/cryptocapFeed.ts';
 
 const BYBIT_LINEAR_WS_URL = 'wss://stream.bybit.com/v5/public/linear';
 const BYBIT_HEARTBEAT_MS = 20_000;
@@ -70,11 +74,63 @@ export class BybitWsHub {
   private readonly tickerListeners = new Set<TickerListener>();
   private readonly klineListeners = new Set<KlineListener>();
   private readonly reconnectListeners = new Set<ReconnectListener>();
+  private cryptocapFeed: CryptocapUsdtDFeed | null = null;
+  private cryptocapUnsubscribes: Array<() => void> = [];
 
   public attach(server: http.Server): void {
     this.wss = new WebSocketServer({ server, path: '/ws' });
     this.wss.on('connection', (client) => this.handleClientConnection(client));
     this.connectUpstream();
+  }
+
+  public setCryptocapFeed(feed: CryptocapUsdtDFeed): void {
+    for (const unsub of this.cryptocapUnsubscribes) unsub();
+    this.cryptocapUnsubscribes = [];
+    this.cryptocapFeed = feed;
+
+    this.cryptocapUnsubscribes.push(
+      feed.onTicker((delta) => {
+        const topic = `tickers.${CRYPTOCAP_USDTD_SYMBOL}`;
+        const subscribers = this.topicSubscribers.get(topic);
+        if (subscribers && subscribers.size > 0) {
+          this.fanOut(subscribers, { type: 'ticker', symbol: CRYPTOCAP_USDTD_SYMBOL, data: delta });
+        }
+        for (const listener of this.tickerListeners) {
+          try {
+            listener(CRYPTOCAP_USDTD_SYMBOL, delta);
+          } catch {
+            // Isolate internal listener errors
+          }
+        }
+      }),
+      feed.onKline((interval, kline) => {
+        const topic = `kline.${interval}.${CRYPTOCAP_USDTD_SYMBOL}`;
+        const subscribers = this.topicSubscribers.get(topic);
+        if (subscribers && subscribers.size > 0) {
+          this.fanOut(subscribers, {
+            type: 'kline',
+            symbol: CRYPTOCAP_USDTD_SYMBOL,
+            interval,
+            data: kline,
+          });
+        }
+        for (const listener of this.klineListeners) {
+          try {
+            listener(CRYPTOCAP_USDTD_SYMBOL, interval, kline);
+          } catch {
+            // Isolate internal listener errors
+          }
+        }
+      })
+    );
+
+    feed.syncDesiredTopics(this.getAllActiveUpstreamTopics());
+  }
+
+  private syncExternalFeeds(): void {
+    if (this.cryptocapFeed) {
+      this.cryptocapFeed.syncDesiredTopics(this.getAllActiveUpstreamTopics());
+    }
   }
 
   public onTicker(listener: TickerListener): () => void {
@@ -129,6 +185,7 @@ export class BybitWsHub {
     if (toUnsubscribe.length > 0) {
       this.sendUpstreamOp('unsubscribe', toUnsubscribe);
     }
+    this.syncExternalFeeds();
   }
 
   public sendToUser(userId: string, payload: ServerWsMessage): number {
@@ -413,6 +470,7 @@ export class BybitWsHub {
     if (toSubscribeUpstream.length > 0) {
       this.sendUpstreamOp('subscribe', toSubscribeUpstream, true);
     }
+    this.syncExternalFeeds();
   }
 
   private unsubscribeClient(client: DownstreamSink, topics: unknown[]): void {
@@ -438,6 +496,7 @@ export class BybitWsHub {
     if (toUnsubscribeUpstream.length > 0) {
       this.sendUpstreamOp('unsubscribe', toUnsubscribeUpstream);
     }
+    this.syncExternalFeeds();
   }
 
   private cleanupClient(client: DownstreamSink): void {
@@ -578,6 +637,7 @@ export class BybitWsHub {
     const filtered: string[] = [];
     const seen = new Set<string>();
     for (const t of topics) {
+      if (isCryptocapTopic(t)) continue;
       if (seen.has(t)) continue;
       seen.add(t);
       if (op === 'subscribe') {
@@ -685,9 +745,9 @@ export class BybitWsHub {
     }
 
     if (topic.startsWith('kline.')) {
-      const parts = topic.split('.');
-      if (parts.length !== 3) return;
-      const [, interval, symbol] = parts;
+      const parsedTopic = parseKlineTopic(topic);
+      if (!parsedTopic) return;
+      const { interval, symbol } = parsedTopic;
       if (!isValidInterval(interval)) return;
       const list = Array.isArray(msg.data) ? msg.data : [];
       for (const item of list) {
@@ -772,6 +832,9 @@ export class BybitWsHub {
   public close(): void {
     this.disposed = true;
     this.stopHeartbeat();
+    for (const unsub of this.cryptocapUnsubscribes) unsub();
+    this.cryptocapUnsubscribes = [];
+    this.cryptocapFeed = null;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.upstreamOpTimer) clearTimeout(this.upstreamOpTimer);
     this.upstreamOpQueue.length = 0;

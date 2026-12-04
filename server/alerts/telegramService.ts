@@ -1,4 +1,8 @@
-import type { AlertConditionType, AlertRuleRecord } from '../../shared/types.ts';
+import {
+  isCryptocapUsdtD,
+  type AlertConditionType,
+  type AlertRuleRecord,
+} from '../../shared/types.ts';
 import type { AppDatabase } from '../db/database.ts';
 
 export const TELEGRAM_PRICE_TOPIC_COLOR = 16766590; // yellow
@@ -489,7 +493,8 @@ export function formatTelegramAlertHtml(params: {
   isTest?: boolean;
 }): string {
   const { rule, triggerPrice, message, spec, isTest } = params;
-  const pairLabel = `${escapeTelegramHtml(rule.symbol)}.P`;
+  const isUsdtD = isCryptocapUsdtD(rule.symbol);
+  const pairLabel = escapeTelegramHtml(isUsdtD ? 'CRYPTOCAP:USDT.D' : `${rule.symbol}.P`);
   const testTag = isTest ? ' [TEST]' : '';
 
   if (spec.kind === 'price') {
@@ -648,7 +653,10 @@ export function formatTelegramSmcGroupHtml(params: {
   const sortedSyms = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))).sort();
   if (sortedSyms.length === 0) return [];
 
-  const rows = sortedSyms.map((s) => `▶️ ${escapeTelegramHtml(s)}.P - ${escapeTelegramHtml(tfShort)}`);
+  const rows = sortedSyms.map((s) => {
+    const label = isCryptocapUsdtD(s) ? 'CRYPTOCAP:USDT.D' : `${s}.P`;
+    return `▶️ ${escapeTelegramHtml(label)} - ${escapeTelegramHtml(tfShort)}`;
+  });
   const sep = rowGap ? '\n\n' : '\n';
   const chunks: string[] = [];
   for (let k = 0; k < rows.length; k += 80) {

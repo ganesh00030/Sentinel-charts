@@ -1,5 +1,7 @@
 import {
   BYBIT_INTERVALS,
+  CRYPTOCAP_USDTD_SYMBOL,
+  isCryptocapUsdtD,
   type BybitInterval,
   type BybitKline,
   type BybitLiquidationEvent,
@@ -8,11 +10,11 @@ import {
   type OrderbookLevel,
 } from '../../shared/types.ts';
 
-const SYMBOL_REGEX = /^[A-Z0-9]{2,24}$/;
+const SYMBOL_REGEX = /^(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24})$/;
 const INTERVAL_SET = new Set<string>(BYBIT_INTERVALS);
 
 const WS_TOPIC_REGEX =
-  /^(?:kline\.(1|3|5|15|30|60|120|240|360|720|D|W|M)\.[A-Z0-9]{2,24}|tickers\.[A-Z0-9]{2,24}|orderbook\.50\.[A-Z0-9]{2,24}|allLiquidation\.[A-Z0-9]{2,24})$/;
+  /^(?:kline\.(1|3|5|15|30|60|120|240|360|720|D|W|M)\.(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24})|tickers\.(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24})|orderbook\.50\.(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24})|allLiquidation\.(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24}))$/;
 
 export function isValidSymbol(value: unknown): value is string {
   return typeof value === 'string' && SYMBOL_REGEX.test(value);
@@ -21,6 +23,7 @@ export function isValidSymbol(value: unknown): value is string {
 export function normalizeSymbol(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim().toUpperCase();
+  if (isCryptocapUsdtD(trimmed)) return CRYPTOCAP_USDTD_SYMBOL;
   return SYMBOL_REGEX.test(trimmed) ? trimmed : null;
 }
 
@@ -30,6 +33,26 @@ export function isValidInterval(value: unknown): value is BybitInterval {
 
 export function isValidBybitTopic(topic: unknown): topic is string {
   return typeof topic === 'string' && WS_TOPIC_REGEX.test(topic);
+}
+
+export function parseKlineTopic(
+  topic: string
+): { interval: BybitInterval; symbol: string } | null {
+  if (!topic.startsWith('kline.')) return null;
+  const parts = topic.split('.');
+  if (parts.length < 3) return null;
+  const interval = parts[1];
+  const symbol = parts.slice(2).join('.');
+  if (!isValidInterval(interval) || !isValidSymbol(symbol)) return null;
+  return { interval, symbol };
+}
+
+export function isCryptocapTopic(topic: string): boolean {
+  if (topic === `tickers.${CRYPTOCAP_USDTD_SYMBOL}`) return true;
+  if (topic === `orderbook.50.${CRYPTOCAP_USDTD_SYMBOL}`) return true;
+  if (topic === `allLiquidation.${CRYPTOCAP_USDTD_SYMBOL}`) return true;
+  const parsed = parseKlineTopic(topic);
+  return parsed ? parsed.symbol === CRYPTOCAP_USDTD_SYMBOL : false;
 }
 
 function toFiniteNumber(value: unknown, fallback = 0): number {

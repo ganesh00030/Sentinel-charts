@@ -84,8 +84,8 @@
           "type": "string",
           "minLength": 3,
           "maxLength": 24,
-          "pattern": "^[A-Z0-9]+$",
-          "description": "Active Bybit perpetual contract symbol."
+          "pattern": "^(?:CRYPTOCAP:USDT\\.D|[A-Z0-9]+)$",
+          "description": "Active Bybit perpetual contract symbol or CRYPTOCAP:USDT.D."
         },
         "activeInterval": {
           "type": "string",
@@ -156,8 +156,8 @@
           "type": "string",
           "minLength": 3,
           "maxLength": 24,
-          "pattern": "^[A-Z0-9]+$",
-          "description": "Bybit linear perpetual symbol."
+          "pattern": "^(?:CRYPTOCAP:USDT\\.D|[A-Z0-9]+)$",
+          "description": "Bybit linear perpetual symbol or CRYPTOCAP:USDT.D."
         },
         "timeframe": {
           "type": "string",
@@ -205,8 +205,8 @@
           "type": "string",
           "minLength": 3,
           "maxLength": 24,
-          "pattern": "^[A-Z0-9]+$",
-          "description": "Target Bybit perpetual symbol."
+          "pattern": "^(?:CRYPTOCAP:USDT\\.D|[A-Z0-9]+)$",
+          "description": "Target Bybit perpetual symbol or CRYPTOCAP:USDT.D."
         },
         "interval": {
           "type": "string",

@@ -2,6 +2,7 @@ import { Router, type Response } from 'express';
 import { BybitRateLimitError, type BybitRestClient } from '../bybit/restClient.ts';
 import type { BybitWsHub } from '../bybit/wsHub.ts';
 import { isValidInterval, normalizeSymbol } from '../bybit/parser.ts';
+import { CRYPTOCAP_USDTD_INSTRUMENT } from '../../shared/types.ts';
 import {
   getLiquidationHeatmapData,
   parseHeatmapModel,
@@ -34,13 +35,19 @@ export function createMarketRouter(bybitRest: BybitRestClient, wsHub: BybitWsHub
       const search = typeof req.query.search === 'string' ? req.query.search.trim().toUpperCase() : '';
       const quote = typeof req.query.quote === 'string' ? req.query.quote.trim().toUpperCase() : '';
 
-      let list = await bybitRest.getLinearPerpInstruments();
+      const bybitList = await bybitRest.getLinearPerpInstruments();
+      let list = [...bybitList, CRYPTOCAP_USDTD_INSTRUMENT];
       if (quote === 'USDT' || quote === 'USDC') {
         list = list.filter((i) => i.quoteCoin === quote);
+      } else if (quote === 'CRYPTOCAP' || quote === '%') {
+        list = list.filter((i) => i.exchange === 'CRYPTOCAP');
       }
       if (search) {
         list = list.filter(
-          (i) => i.symbol.includes(search) || i.baseCoin.includes(search)
+          (i) =>
+            i.symbol.includes(search) ||
+            i.baseCoin.includes(search) ||
+            Boolean(i.fullName && i.fullName.toUpperCase().includes(search))
         );
       }
 
@@ -89,9 +96,9 @@ export function createMarketRouter(bybitRest: BybitRestClient, wsHub: BybitWsHub
     }
 
     try {
-      const isPerp = await bybitRest.isKnownLinearPerp(symbol);
-      if (!isPerp) {
-        res.status(404).json({ error: `${symbol} is not an active Bybit Linear Perpetual contract.` });
+      const supported = await bybitRest.isSupportedMarketSymbol(symbol);
+      if (!supported) {
+        res.status(404).json({ error: `${symbol} is not a supported Bybit Perpetual or CRYPTOCAP:USDT.D market.` });
         return;
       }
 
