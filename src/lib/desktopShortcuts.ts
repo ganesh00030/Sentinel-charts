@@ -252,19 +252,33 @@ export function normalizeKeyboardEventToCombo(e: KeyboardEventLike): string | nu
   let baseKey = SPECIAL_KEY_ALIASES[e.key] ?? e.key;
   const code = e.code ?? '';
 
-  // Handle Alt/Shift OS key translation cleanly via physical code for letters and digits
+  // Handle Alt/Shift OS key translation cleanly via physical code (crucial on macOS Option+key & AltGr keyboards)
   const letterMatch = /^Key([A-Z])$/.exec(code);
   const digitMatch = /^Digit([0-9])$/.exec(code);
   const numpadMatch = /^Numpad([0-9])$/.exec(code);
 
-  if (letterMatch && (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)) {
+  if (code === 'Enter' || code === 'NumpadEnter') {
+    baseKey = 'Enter';
+  } else if (code === 'Tab') {
+    baseKey = 'Tab';
+  } else if (code === 'Slash' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    if (e.shiftKey || baseKey === '?') {
+      parts.push('Shift');
+      parts.push('?');
+      return parts.join('+');
+    }
+    parts.push('/');
+    return parts.join('+');
+  } else if (letterMatch && (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)) {
     baseKey = letterMatch[1];
   } else if (digitMatch && (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey)) {
     baseKey = digitMatch[1];
   } else if (numpadMatch) {
     baseKey = numpadMatch[1];
   } else if (baseKey === '?') {
-    if (e.shiftKey) parts.push('Shift');
+    if (e.shiftKey || !e.ctrlKey && !e.altKey && !e.metaKey) {
+      parts.push('Shift');
+    }
     parts.push('?');
     return parts.join('+');
   } else if (baseKey.length === 1) {
@@ -311,7 +325,11 @@ export function normalizeShortcutComboString(combo: string): string {
 
   if (keyTokens.length === 0) return '';
   let mainKey = keyTokens[keyTokens.length - 1];
-  if (mainKey.toLowerCase() === 'esc') mainKey = 'Escape';
+  const lowerMain = mainKey.toLowerCase();
+  if (lowerMain === 'esc' || lowerMain === 'escape') mainKey = 'Escape';
+  else if (lowerMain === 'enter' || lowerMain === 'return') mainKey = 'Enter';
+  else if (lowerMain === 'tab') mainKey = 'Tab';
+  else if (lowerMain === 'space' || lowerMain === 'spacebar') mainKey = 'Space';
   else if (mainKey.length === 1) mainKey = mainKey.toUpperCase();
 
   const out: string[] = [];

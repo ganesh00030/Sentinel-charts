@@ -1872,7 +1872,8 @@ export function TradingChartPane({
     syncAdaptivePriceAxisWidth(null);
 
     // Install TradingView-style Long/Short (`position`) pill painter (units, %, ticks, balance, R:R)
-    // and hook Vela's drawing render pass so right price-axis TP/Entry/SL tags track at 60fps on click/drag
+    // + live price-synced diagonal arrow & active trade progress shading, and hook Vela's drawing
+    // render pass so right price-axis TP/Entry/SL tags track at 60fps on click/drag
     installVelaPositionPainter(
       chart,
       () => ({
@@ -1882,6 +1883,7 @@ export function TradingChartPane({
           tickerLastPriceRef.current ??
           klinesRef.current[klinesRef.current.length - 1]?.close ??
           null,
+        candles: klinesRef.current,
       }),
       () => {
         const vp = bridgeRef.current?.viewport ?? null;
@@ -3407,6 +3409,26 @@ export function TradingChartPane({
       copy.push(updatedLast);
       return { symbol: reqSym, interval: reqTf, items: copy };
     });
+
+    // Live 60fps repaint of Long/Short position diagonal arrow & PnL pills whenever ticker price ticks
+    const chart = chartRef.current;
+    if (chart) {
+      const native = getVelaNativeRenderer(chart);
+      const drawings = native?.userDrawings?.drawings;
+      if (
+        Array.isArray(drawings) &&
+        drawings.some((d) => d && d.visible !== false && isVelaPositionType(typeof d.type === 'string' ? d.type : null))
+      ) {
+        const rafId = window.requestAnimationFrame(() => {
+          try {
+            native?.userDrawings?.render?.();
+          } catch {
+            // Safe guard
+          }
+        });
+        return () => window.cancelAnimationFrame(rafId);
+      }
+    }
   }, [ticker?.lastPrice]);
 
   // 3B. Detect newly formed Market Structure Changes when viewing a high-timeframe chart updated via WS
@@ -3776,6 +3798,19 @@ export function TradingChartPane({
     if (canIncrementalUpdate) {
       feed.setTickSize(tickSize);
       feed.pushBar(lastCandle);
+      // Sync live Long/Short position diagonal arrow & open PnL pill immediately on candle tick
+      const native = getVelaNativeRenderer(chart);
+      const drawings = native?.userDrawings?.drawings;
+      if (
+        Array.isArray(drawings) &&
+        drawings.some((d) => d && d.visible !== false && isVelaPositionType(typeof d.type === 'string' ? d.type : null))
+      ) {
+        try {
+          native?.userDrawings?.render?.();
+        } catch {
+          // Safe guard
+        }
+      }
     } else {
       const isHistoricalPrepend =
         sameMarket &&

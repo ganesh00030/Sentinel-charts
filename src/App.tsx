@@ -529,8 +529,24 @@ export default function App() {
       : null;
   }, [activeDesktopTab]);
 
+  const activeDesktopTabRef = useRef(activeDesktopTab);
+  activeDesktopTabRef.current = activeDesktopTab;
+
   const handleToggleMaximizePane = useCallback(
     (targetTabId?: string, targetPaneId?: string) => {
+      const currentTab = activeDesktopTabRef.current;
+      const isTargetActiveTab = !targetTabId || targetTabId === currentTab.id;
+      if (isTargetActiveTab && getVisiblePaneCount(currentTab.layoutType) <= 1) {
+        setChartFullscreen((v) => !v);
+        if (currentTab.maximizedPaneId) {
+          setDesktopTabs((prevTabs) =>
+            prevTabs.map((tab) =>
+              tab.id === currentTab.id ? { ...tab, maximizedPaneId: null } : tab
+            )
+          );
+        }
+        return;
+      }
       setDesktopTabs((prevTabs) =>
         prevTabs.map((tab) => {
           const resolvedTabId = targetTabId ?? activeDesktopTabIdRef.current;
@@ -559,6 +575,11 @@ export default function App() {
   );
 
   const handleMaximizeActivePane = useCallback(() => {
+    const currentTab = activeDesktopTabRef.current;
+    if (getVisiblePaneCount(currentTab.layoutType) <= 1) {
+      setChartFullscreen(true);
+      return;
+    }
     setDesktopTabs((prevTabs) =>
       prevTabs.map((tab) => {
         if (tab.id !== activeDesktopTabIdRef.current) return tab;
@@ -575,12 +596,18 @@ export default function App() {
   }, []);
 
   const handleRestoreMaximizedPane = useCallback(() => {
-    setDesktopTabs((prevTabs) =>
-      prevTabs.map((tab) => {
-        if (tab.id !== activeDesktopTabIdRef.current || !tab.maximizedPaneId) return tab;
-        return { ...tab, maximizedPaneId: null };
-      })
-    );
+    const currentTab = activeDesktopTabRef.current;
+    const count = getVisiblePaneCount(currentTab.layoutType);
+    if (count > 1 && currentTab.maximizedPaneId) {
+      setDesktopTabs((prevTabs) =>
+        prevTabs.map((tab) => {
+          if (tab.id !== activeDesktopTabIdRef.current || !tab.maximizedPaneId) return tab;
+          return { ...tab, maximizedPaneId: null };
+        })
+      );
+      return;
+    }
+    setChartFullscreen(false);
   }, []);
 
   useEffect(() => {
@@ -4148,22 +4175,27 @@ export default function App() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
       const target = e.target as HTMLElement | null;
-      const inEditable =
-        target?.tagName === 'INPUT' ||
-        target?.tagName === 'TEXTAREA' ||
-        target?.tagName === 'SELECT' ||
-        target?.isContentEditable;
+      const inEditable = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable ||
+            target.closest?.('input, textarea, select, [contenteditable="true"]'))
+      );
 
       if (e.key === 'Escape') {
         if (shortcutsModalOpen) {
+          // Let DesktopShortcutsModal capture Escape first if it is currently recording a binding
+          if (e.defaultPrevented) return;
+          e.preventDefault();
           setShortcutsModalOpen(false);
           return;
         }
-        setPriceAlertToolActive(false);
-        drawingControllerRef.current?.setTool(null);
-        drawingControllerRef.current?.setMode(null);
         if (anyModalOpen) {
+          e.preventDefault();
           setSymbolSearchOpen(false);
           setSymbolSearchInitialQuery('');
           setIntervalQuickOpen(false);
@@ -4181,62 +4213,79 @@ export default function App() {
           setTradeModalOpen(false);
           return;
         }
+        if (inEditable) return;
+        const hadActiveTool =
+          priceAlertToolActive || Boolean(velaDrawingUi.activeTool || velaDrawingUi.activeMode);
+        if (hadActiveTool) {
+          setPriceAlertToolActive(false);
+          drawingControllerRef.current?.setTool(null);
+          drawingControllerRef.current?.setMode(null);
+          return;
+        }
         if (shortcutConfig.options.escRestoresMaximizedFirst && effectiveMaximizedPaneId) {
           e.preventDefault();
+          e.stopPropagation();
           handleRestoreMaximizedPane();
           return;
         }
-        setChartFullscreen(false);
+        if (chartFullscreen) {
+          e.preventDefault();
+          e.stopPropagation();
+          setChartFullscreen(false);
+        }
         return;
       }
 
       if (inEditable || anyModalOpen) return;
 
-      const bindings = shortcutConfig.bindings;
-
-      if (
-        matchesShortcutEvent(e, bindings.toggleMaximizePane) ||
-        (shortcutConfig.options.singleKeyPanelMode &&
-          !e.ctrlKey &&
-          !e.metaKey &&
-          !e.altKey &&
-          !e.shiftKey &&
-          e.key.toLowerCase() === 'm')
-      ) {
+      const consume = () => {
         e.preventDefault();
-        handleToggleMaximizePane();
+        e.stopPropagation();
+      };
+
+      const bindings = shortcutConfig.bindings;
+      const isSingleKeyM =
+        shortcutConfig.options.singleKeyPanelMode &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.code === 'KeyM' || e.key.toLowerCase() === 'm');
+      const isSingleKeyF =
+        shortcutConfig.options.singleKeyPanelMode &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.code === 'KeyF' || e.key.toLowerCase() === 'f');
+
+      if (matchesShortcutEvent(e, bindings.toggleMaximizePane) || isSingleKeyM) {
+        consume();
+        if (!e.repeat) handleToggleMaximizePane();
         return;
       }
 
       if (matchesShortcutEvent(e, bindings.maximizePane)) {
-        e.preventDefault();
-        handleMaximizeActivePane();
+        consume();
+        if (!e.repeat) handleMaximizeActivePane();
         return;
       }
 
       if (matchesShortcutEvent(e, bindings.restorePane)) {
-        e.preventDefault();
-        handleRestoreMaximizedPane();
+        consume();
+        if (!e.repeat) handleRestoreMaximizedPane();
         return;
       }
 
-      if (
-        matchesShortcutEvent(e, bindings.toggleFullscreen) ||
-        (shortcutConfig.options.singleKeyPanelMode &&
-          !e.ctrlKey &&
-          !e.metaKey &&
-          !e.altKey &&
-          !e.shiftKey &&
-          e.key.toLowerCase() === 'f')
-      ) {
-        e.preventDefault();
-        setChartFullscreen((v) => !v);
+      if (matchesShortcutEvent(e, bindings.toggleFullscreen) || isSingleKeyF) {
+        consume();
+        if (!e.repeat) setChartFullscreen((v) => !v);
         return;
       }
 
       if (matchesShortcutEvent(e, bindings.nextPane)) {
         if (visiblePanes.length > 1) {
-          e.preventDefault();
+          consume();
           const curIdx = visiblePanes.findIndex((p) => p.id === activePaneId);
           const nextIdx = (curIdx + 1) % visiblePanes.length;
           focusPaneByIndex(nextIdx);
@@ -4245,158 +4294,164 @@ export default function App() {
       }
 
       if (matchesShortcutEvent(e, bindings.focusPane1)) {
-        e.preventDefault();
+        consume();
         focusPaneByIndex(0);
         return;
       }
       if (matchesShortcutEvent(e, bindings.focusPane2)) {
-        e.preventDefault();
+        consume();
         focusPaneByIndex(1);
         return;
       }
       if (matchesShortcutEvent(e, bindings.focusPane3)) {
-        e.preventDefault();
+        consume();
         focusPaneByIndex(2);
         return;
       }
       if (matchesShortcutEvent(e, bindings.focusPane4)) {
-        e.preventDefault();
+        consume();
         focusPaneByIndex(3);
         return;
       }
 
       if (matchesShortcutEvent(e, bindings.layout1x1)) {
-        e.preventDefault();
+        consume();
         applyLayoutShortcut('1x1');
         return;
       }
       if (matchesShortcutEvent(e, bindings.layout1x2)) {
-        e.preventDefault();
+        consume();
         applyLayoutShortcut('1x2');
         return;
       }
       if (matchesShortcutEvent(e, bindings.layout2x1)) {
-        e.preventDefault();
+        consume();
         applyLayoutShortcut('2x1');
         return;
       }
       if (matchesShortcutEvent(e, bindings.layout2x2)) {
-        e.preventDefault();
+        consume();
         applyLayoutShortcut('2x2');
         return;
       }
 
       if (matchesShortcutEvent(e, bindings.openShortcuts)) {
-        e.preventDefault();
-        setShortcutsModalOpen(true);
+        consume();
+        if (!e.repeat) setShortcutsModalOpen(true);
         return;
       }
 
       if (matchesShortcutEvent(e, bindings.openSymbolSearch)) {
-        e.preventDefault();
-        setSymbolSearchInitialQuery('');
-        setSymbolSearchOpen(true);
+        consume();
+        if (!e.repeat) {
+          setSymbolSearchInitialQuery('');
+          setSymbolSearchOpen(true);
+        }
         return;
       }
 
       if (matchesShortcutEvent(e, bindings.openTradePanel)) {
-        e.preventDefault();
-        if (window.innerWidth >= 1024) {
-          setRightTab('trade');
-          setRightSidebarOpen(true);
-        } else {
-          setTradeModalOpen(true);
+        consume();
+        if (!e.repeat) {
+          if (window.innerWidth >= 1024) {
+            setRightTab('trade');
+            setRightSidebarOpen(true);
+          } else {
+            setTradeModalOpen(true);
+          }
         }
         return;
       }
 
       if (matchesShortcutEvent(e, bindings.goToDate)) {
-        e.preventDefault();
-        setGoToDateModalOpen(true);
+        consume();
+        if (!e.repeat) setGoToDateModalOpen(true);
         return;
       }
 
       if (matchesShortcutEvent(e, bindings.openIndicators)) {
-        e.preventDefault();
-        setIndicatorsModalOpen(true);
+        consume();
+        if (!e.repeat) setIndicatorsModalOpen(true);
         return;
       }
 
       if (matchesShortcutEvent(e, bindings.toggleRightSidebar)) {
-        e.preventDefault();
-        setRightSidebarOpen((v) => !v);
+        consume();
+        if (!e.repeat) setRightSidebarOpen((v) => !v);
         return;
       }
 
-      // Built-in Vela Drawing Tool Hotkeys (Alt+H/T/V/F/P/S/B/A)
-      if (e.altKey && !e.ctrlKey && !e.metaKey) {
-        const lower = e.key.toLowerCase();
-        if (lower === 'h') {
-          e.preventDefault();
-          handleSelectVelaTool('hline');
-          return;
-        }
-        if (lower === 't') {
-          e.preventDefault();
-          handleSelectVelaTool('trendline');
-          return;
-        }
-        if (lower === 'v') {
-          e.preventDefault();
-          handleSelectVelaTool('vline');
-          return;
-        }
-        if (lower === 'f') {
-          e.preventDefault();
-          handleSelectVelaTool('fibretracement');
-          return;
-        }
-        if (lower === 'p') {
-          e.preventDefault();
-          handleSelectVelaTool('longposition' as DrawingTypeKey);
-          return;
-        }
-        if (lower === 's') {
-          e.preventDefault();
-          handleSelectVelaTool('shortposition' as DrawingTypeKey);
-          return;
-        }
-        if (lower === 'b') {
-          e.preventDefault();
-          handleSelectVelaTool('box');
-          return;
-        }
-        if (lower === 'a') {
-          e.preventDefault();
-          handleTogglePriceAlertTool();
-          return;
-        }
+      // Built-in Vela Drawing Tool Hotkeys (Alt+H/T/V/F/P/S/B/A — matched via physical e.code so macOS Option+key works too)
+      if (matchesShortcutEvent(e, 'Alt+H')) {
+        consume();
+        handleSelectVelaTool('hline');
+        return;
+      }
+      if (matchesShortcutEvent(e, 'Alt+T')) {
+        consume();
+        handleSelectVelaTool('trendline');
+        return;
+      }
+      if (matchesShortcutEvent(e, 'Alt+V')) {
+        consume();
+        handleSelectVelaTool('vline');
+        return;
+      }
+      if (matchesShortcutEvent(e, 'Alt+F')) {
+        consume();
+        handleSelectVelaTool('fibretracement');
+        return;
+      }
+      if (matchesShortcutEvent(e, 'Alt+P')) {
+        consume();
+        handleSelectVelaTool('longposition' as DrawingTypeKey);
+        return;
+      }
+      if (matchesShortcutEvent(e, 'Alt+S')) {
+        consume();
+        handleSelectVelaTool('shortposition' as DrawingTypeKey);
+        return;
+      }
+      if (matchesShortcutEvent(e, 'Alt+B')) {
+        consume();
+        handleSelectVelaTool('box');
+        return;
+      }
+      if (matchesShortcutEvent(e, 'Alt+A')) {
+        consume();
+        handleTogglePriceAlertTool();
+        return;
       }
 
       // Desktop Home View: Typing a digit (0-9) opens TradingView-style "Change interval" modal;
       // Typing any letter (A-Z) opens symbol search pre-seeded with that letter!
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.length === 1) {
         if (shortcutConfig.options.typeDigitToInterval && /^[0-9]$/.test(e.key)) {
-          e.preventDefault();
+          consume();
           setIntervalQuickInitialValue(e.key);
           setIntervalQuickOpen(true);
           return;
         }
         if (shortcutConfig.options.typeLetterToSearch && /^[a-zA-Z]$/.test(e.key)) {
-          e.preventDefault();
+          consume();
           setSymbolSearchInitialQuery(e.key.toUpperCase());
           setSymbolSearchOpen(true);
         }
       }
     };
 
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    // Capture phase ensures Vela UI buttons/toolbars calling stopPropagation() never swallow desktop shortcuts
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [
     anyModalOpen,
     shortcutsModalOpen,
     shortcutConfig,
     effectiveMaximizedPaneId,
+    chartFullscreen,
+    priceAlertToolActive,
+    velaDrawingUi.activeTool,
+    velaDrawingUi.activeMode,
     visiblePanes,
     panes,
     activePaneId,

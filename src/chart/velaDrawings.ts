@@ -63,7 +63,12 @@ export function clampPositionAnchors(
   const draggedIndex = options?.draggedIndex;
 
   // Keep right edge synchronized and strictly to the right of entry so box never collapses to 0px
-  if (draggedIndex === 1) {
+  if (draggedIndex === 3) {
+    // Width handle on right edge of Entry line: resize right edge ONLY without shifting prices
+    const rightTime = Math.max(entry.time + minTimeSpanMs, stop.time, target.time);
+    stop.time = rightTime;
+    target.time = rightTime;
+  } else if (draggedIndex === 1) {
     const rightTime = Math.max(entry.time + minTimeSpanMs, stop.time);
     stop.time = rightTime;
     target.time = rightTime;
@@ -273,6 +278,7 @@ interface VelaPositionInstanceLike {
   resolved?(): PositionAnchorPoint[] | null;
   layout?(proj: unknown): { x1: number; x2: number; ey: number; sy: number; ty: number } | null;
   constrainHandleDrag?(index: number): void;
+  dragHandle?(index: number, pt: PositionAnchorPoint): void;
   applySettings?(patch: Record<string, unknown>): void;
   hitHandle?(px: number, py: number, proj: unknown, tol: number): number;
   handlePoints?(proj: unknown): Array<[number, number]>;
@@ -412,6 +418,62 @@ export function registerSentinelDrawingIcons(): void {
         if (!PositionBase.prototype.__sentinelPatched) {
           PositionBase.prototype.__sentinelPatched = true;
 
+          // TradingView 4-handle layout for Long/Short positions:
+          // [0] = Left Entry (circle), [1] = Left SL (square), [2] = Left TP (square),
+          // [3] = Right Entry width touch point (square) — drags horizontally to resize width cleanly!
+          PositionBase.prototype.handlePoints = function (proj: unknown): Array<[number, number]> {
+            const r = typeof this.resolved === 'function' ? this.resolved() : null;
+            if (!r || r.length < 3) return [];
+            const p = proj as {
+              xOf?: (time: number) => number;
+              yOf?: (price: number, pane?: string) => number | null;
+            } | null;
+            if (!p || typeof p.xOf !== 'function' || typeof p.yOf !== 'function') return [];
+            const pane = this.paneId || 'price';
+            const ey = p.yOf(r[0].price, pane);
+            const sy = p.yOf(r[1].price, pane);
+            const ty = p.yOf(r[2].price, pane);
+            if (ey == null || sy == null || ty == null) return [];
+            const xEntry = p.xOf(r[0].time);
+            const xRightRaw = p.xOf(Math.max(r[1].time, r[2].time));
+            if (!Number.isFinite(xEntry) || !Number.isFinite(xRightRaw)) return [];
+            const x1 = Math.min(xEntry, xRightRaw);
+            const x2 = Math.max(xEntry, xRightRaw);
+            return [
+              [x1, ey],
+              [x1, sy],
+              [x1, ty],
+              [x2, ey],
+            ];
+          };
+
+          // Map each of the 4 TradingView handles cleanly onto the 3 serialized anchors:
+          // - 0 (Left Entry): moves entry time & price
+          // - 1 (Left SL): moves stop price vertically while preserving exact box width
+          // - 2 (Left TP): moves target price vertically while preserving exact box width
+          // - 3 (Right Entry width touch point): moves right edge time ONLY, leaving all prices untouched
+          PositionBase.prototype.dragHandle = function (index: number, pt: PositionAnchorPoint) {
+            if (!Array.isArray(this.anchors) || this.anchors.length < 3 || !pt) return;
+            const entry = this.anchors[0];
+            const stop = this.anchors[1];
+            const target = this.anchors[2];
+            if (!entry || !stop || !target) return;
+            if (index === 0) {
+              if (Number.isFinite(pt.time)) entry.time = pt.time;
+              if (Number.isFinite(pt.price)) entry.price = pt.price;
+            } else if (index === 1) {
+              if (Number.isFinite(pt.price)) stop.price = pt.price;
+            } else if (index === 2) {
+              if (Number.isFinite(pt.price)) target.price = pt.price;
+            } else if (index === 3) {
+              if (Number.isFinite(pt.time)) {
+                const nextRight = Math.max(entry.time + 60_000, pt.time);
+                stop.time = nextRight;
+                target.time = nextRight;
+              }
+            }
+          };
+
           // Patch constrainHandleDrag on base PositionTool so even legacy 'position' drawings
           // NEVER allow SL or TP to cross Entry and NEVER flip Long <-> Short!
           PositionBase.prototype.constrainHandleDrag = function (index: number) {
@@ -438,14 +500,23 @@ export function registerSentinelDrawingIcons(): void {
             };
           }
 
-          // Generous touch hit-radius on mobile/coarse pointers so tapping & dragging SL/TP/Entry is never glitchy
-          const origHitHandle = PositionBase.prototype.hitHandle;
-          if (typeof origHitHandle === 'function') {
-            PositionBase.prototype.hitHandle = function (px: number, py: number, proj: unknown, tol: number) {
-              const effectiveTol = isCoarseTouchViewport() ? Math.max(tol + 14, 24) : tol + 2;
-              return origHitHandle.call(this, px, py, proj, effectiveTol);
-            };
-          }
+          // Closest-handle hit testing with generous touch hit-radius on mobile/coarse pointers
+          // so narrow boxes cleanly distinguish Left Entry (0) vs Right Entry width handle (3).
+          PositionBase.prototype.hitHandle = function (px: number, py: number, proj: unknown, tol: number) {
+            const pts = typeof this.handlePoints === 'function' ? this.handlePoints(proj) : [];
+            if (!Array.isArray(pts) || pts.length === 0) return -1;
+            const effectiveTol = isCoarseTouchViewport() ? Math.max(tol + 14, 24) : Math.max(tol + 5, 11);
+            let bestIdx = -1;
+            let bestDist = effectiveTol;
+            for (let i = 0; i < pts.length; i += 1) {
+              const dist = Math.hypot(px - pts[i][0], py - pts[i][1]);
+              if (dist <= bestDist) {
+                bestDist = dist;
+                bestIdx = i;
+              }
+            }
+            return bestIdx;
+          };
         }
 
         // Separate Long Position tool (tap or press-drag with live crosshair, strictly locked Long: TP > Entry > SL)
@@ -2402,10 +2473,266 @@ function drawRoundRectPath(
   ctx.closePath();
 }
 
+export interface PositionCandleLike {
+  /** Unix timestamp in seconds or milliseconds (UTC-aligned) */
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+export type PositionProgressStatus = 'pending' | 'open' | 'target' | 'stop';
+
+export interface PositionPriceProgressInput {
+  direction: PositionDirection;
+  entryTimeMs: number;
+  rightTimeMs: number;
+  entryPrice: number;
+  stopPrice: number;
+  targetPrice: number;
+  candles: readonly PositionCandleLike[];
+  livePrice?: number | null;
+}
+
+export interface PositionPriceProgress {
+  status: PositionProgressStatus;
+  /** First candle timestamp (ms) where price touched/crossed Entry inside [leftMs, rightMs] */
+  entryTimeMs: number;
+  entryPrice: number;
+  /** Live candle timestamp (open) or exit candle timestamp (target/stop) in ms */
+  endTimeMs: number;
+  /** Live close price (open), targetPrice (target), or stopPrice (stop) */
+  endPrice: number;
+  /** Signed favorable PnL points (+ profit, - loss) */
+  pnlPoints: number;
+}
+
+function normalizeCandleTimeMs(rawTime: number): number {
+  return rawTime < 1e12 ? rawTime * 1000 : rawTime;
+}
+
+/**
+ * Evaluates a Long/Short position drawing against UTC-aligned chart candles (and live tick price)
+ * to produce TradingView-style trade execution progress:
+ * - `'pending'`: price has not touched/crossed Entry inside `[leftMs, rightMs]`
+ * - `'open'`: price touched Entry and has not hit SL or TP yet — tracks live candle close in real time
+ * - `'target'`: price hit TP first — freezes diagonal arrow at `(tpHitBar.time, targetPrice)`
+ * - `'stop'`: price hit SL first — freezes diagonal arrow at `(slHitBar.time, stopPrice)`
+ */
+export function computePositionPriceProgress(
+  input: PositionPriceProgressInput
+): PositionPriceProgress {
+  const {
+    direction,
+    entryTimeMs,
+    rightTimeMs,
+    entryPrice,
+    stopPrice,
+    targetPrice,
+    candles,
+    livePrice,
+  } = input;
+
+  const fallbackPending: PositionPriceProgress = {
+    status: 'pending',
+    entryTimeMs,
+    entryPrice,
+    endTimeMs: entryTimeMs,
+    endPrice: entryPrice,
+    pnlPoints: 0,
+  };
+
+  if (
+    !Array.isArray(candles) ||
+    candles.length === 0 ||
+    !Number.isFinite(entryTimeMs) ||
+    !Number.isFinite(rightTimeMs) ||
+    !Number.isFinite(entryPrice) ||
+    !Number.isFinite(stopPrice) ||
+    !Number.isFinite(targetPrice)
+  ) {
+    return fallbackPending;
+  }
+
+  const leftMs = Math.min(entryTimeMs, rightTimeMs);
+  const rightMs = Math.max(entryTimeMs, rightTimeMs);
+  const lastIdx = candles.length - 1;
+  const hasLivePrice = typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0;
+
+  // Binary search first candle with timeMs >= leftMs (O(log N) for 60fps canvas rendering)
+  let lo = 0;
+  let hi = candles.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (normalizeCandleTimeMs(candles[mid].time) < leftMs) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+
+  if (lo >= candles.length) {
+    return fallbackPending;
+  }
+
+  const getEffBar = (idx: number) => {
+    const c = candles[idx];
+    const timeMs = normalizeCandleTimeMs(c.time);
+    const isLatest = idx === lastIdx && hasLivePrice;
+    const close = isLatest ? (livePrice as number) : c.close;
+    const high = isLatest ? Math.max(c.high, livePrice as number) : c.high;
+    const low = isLatest ? Math.min(c.low, livePrice as number) : c.low;
+    return { timeMs, open: c.open, high, low, close };
+  };
+
+  let entryIdx = -1;
+  let entryTouchTimeMs = leftMs;
+  let prevClose: number | null = lo > 0 ? candles[lo - 1].close : null;
+
+  for (let i = lo; i < candles.length; i += 1) {
+    const bar = getEffBar(i);
+    if (bar.timeMs > rightMs) break;
+
+    const touchedByWick = bar.low <= entryPrice && bar.high >= entryPrice;
+    const crossedByGap =
+      prevClose !== null &&
+      ((prevClose < entryPrice && bar.low > entryPrice) ||
+        (prevClose > entryPrice && bar.high < entryPrice));
+
+    if (touchedByWick || crossedByGap) {
+      entryIdx = i;
+      entryTouchTimeMs = bar.timeMs;
+      break;
+    }
+    prevClose = bar.close;
+  }
+
+  if (entryIdx < 0) {
+    return fallbackPending;
+  }
+
+  const isLong = direction === 'long';
+  let lastInWindowBar = getEffBar(entryIdx);
+
+  // Check entry candle close in case entry bar itself decisively closed beyond SL/TP
+  if (isLong) {
+    if (lastInWindowBar.close <= stopPrice) {
+      return {
+        status: 'stop',
+        entryTimeMs: entryTouchTimeMs,
+        entryPrice,
+        endTimeMs: lastInWindowBar.timeMs,
+        endPrice: stopPrice,
+        pnlPoints: -Math.abs(entryPrice - stopPrice),
+      };
+    }
+    if (lastInWindowBar.close >= targetPrice) {
+      return {
+        status: 'target',
+        entryTimeMs: entryTouchTimeMs,
+        entryPrice,
+        endTimeMs: lastInWindowBar.timeMs,
+        endPrice: targetPrice,
+        pnlPoints: Math.abs(targetPrice - entryPrice),
+      };
+    }
+  } else {
+    if (lastInWindowBar.close >= stopPrice) {
+      return {
+        status: 'stop',
+        entryTimeMs: entryTouchTimeMs,
+        entryPrice,
+        endTimeMs: lastInWindowBar.timeMs,
+        endPrice: stopPrice,
+        pnlPoints: -Math.abs(stopPrice - entryPrice),
+      };
+    }
+    if (lastInWindowBar.close <= targetPrice) {
+      return {
+        status: 'target',
+        entryTimeMs: entryTouchTimeMs,
+        entryPrice,
+        endTimeMs: lastInWindowBar.timeMs,
+        endPrice: targetPrice,
+        pnlPoints: Math.abs(entryPrice - targetPrice),
+      };
+    }
+  }
+
+  // Walk subsequent candles strictly within [entryIdx + 1 .. rightMs]
+  for (let j = entryIdx + 1; j < candles.length; j += 1) {
+    const bar = getEffBar(j);
+    if (bar.timeMs > rightMs) break;
+    lastInWindowBar = bar;
+
+    const hitStop = isLong ? bar.low <= stopPrice : bar.high >= stopPrice;
+    const hitTarget = isLong ? bar.high >= targetPrice : bar.low <= targetPrice;
+
+    if (hitStop && hitTarget) {
+      // Ambiguous same-bar sweep: if open already gapped past target, credit target; otherwise conservative SL-first
+      const gappedToTarget = isLong ? bar.open >= targetPrice : bar.open <= targetPrice;
+      if (gappedToTarget) {
+        return {
+          status: 'target',
+          entryTimeMs: entryTouchTimeMs,
+          entryPrice,
+          endTimeMs: bar.timeMs,
+          endPrice: targetPrice,
+          pnlPoints: Math.abs(targetPrice - entryPrice),
+        };
+      }
+      return {
+        status: 'stop',
+        entryTimeMs: entryTouchTimeMs,
+        entryPrice,
+        endTimeMs: bar.timeMs,
+        endPrice: stopPrice,
+        pnlPoints: -Math.abs(entryPrice - stopPrice),
+      };
+    }
+
+    if (hitStop) {
+      return {
+        status: 'stop',
+        entryTimeMs: entryTouchTimeMs,
+        entryPrice,
+        endTimeMs: bar.timeMs,
+        endPrice: stopPrice,
+        pnlPoints: -Math.abs(entryPrice - stopPrice),
+      };
+    }
+
+    if (hitTarget) {
+      return {
+        status: 'target',
+        entryTimeMs: entryTouchTimeMs,
+        entryPrice,
+        endTimeMs: bar.timeMs,
+        endPrice: targetPrice,
+        pnlPoints: Math.abs(targetPrice - entryPrice),
+      };
+    }
+  }
+
+  // Trade is active/open at the latest candle inside the box window — tracks live price dynamically!
+  const endPrice = lastInWindowBar.close;
+  const pnlPoints = isLong ? endPrice - entryPrice : entryPrice - endPrice;
+  return {
+    status: 'open',
+    entryTimeMs: entryTouchTimeMs,
+    entryPrice,
+    endTimeMs: lastInWindowBar.timeMs,
+    endPrice,
+    pnlPoints,
+  };
+}
+
 export interface VelaPositionPaintContext {
   priceScale: number;
   tickSize: number;
   livePrice: number | null;
+  candles?: readonly PositionCandleLike[];
 }
 
 interface VelaProjectionLike {
@@ -2488,6 +2815,18 @@ interface VelaNativeRendererLike {
         d: Record<string, unknown>,
         proj: VelaProjectionLike,
         theme?: Record<string, unknown>
+      ) => void;
+      paintHighlights?: (
+        ctx: CanvasRenderingContext2D,
+        drawings: Array<Record<string, unknown>>,
+        proj: VelaProjectionLike,
+        highlightIds: Set<string>
+      ) => void;
+      paintClipped?: (
+        ctx: CanvasRenderingContext2D,
+        d: Record<string, unknown>,
+        proj: VelaProjectionLike,
+        paint: () => void
       ) => void;
     };
     render?: () => void;
@@ -2719,7 +3058,7 @@ export function resolveActiveHandleReadout(chart: unknown): ActiveHandleReadout 
     const handle = typeof st.handle === 'number' ? st.handle : -1;
 
     const activeHandleDrag = st.moved === true && handle >= 0;
-    const activePositionEntryGrab = isPos && handle === 0;
+    const activePositionEntryGrab = isPos && (handle === 0 || handle === 3);
     const activePositionBodyDrag = isPos && st.moved === true && handle < 0;
     if (!activeHandleDrag && !activePositionEntryGrab && !activePositionBodyDrag) {
       return null;
@@ -2735,6 +3074,16 @@ export function resolveActiveHandleReadout(chart: unknown): ActiveHandleReadout 
         : typeof d.paneId === 'string'
           ? d.paneId
           : 'price';
+
+    if (isPos && handle === 3 && anchors.length >= 3) {
+      const rightTime = Math.max(anchors[1].time, anchors[2].time);
+      const widthAnchor: PositionAnchorPoint = {
+        time: rightTime,
+        price: anchors[0].price,
+      };
+      return projectReadout(widthAnchor, paneId, 'WIDTH', '#00e0ff', null);
+    }
+
     const anchorIndex = handle >= 0 && handle < anchors.length ? handle : 0;
     const target = anchors[anchorIndex] ?? anchors[0];
 
@@ -3020,12 +3369,16 @@ export function installVelaCrosshairSmoothing(
 }
 
 interface ResolvedPositionDrawingGeometry {
+  paneId: string;
   x1: number;
   x2: number;
   boxW: number;
   ey: number;
   sy: number;
   ty: number;
+  entryTimeMs: number | null;
+  rightTimeMs: number | null;
+  direction: PositionDirection;
   prices: { entry: number; stop: number; target: number };
   rect: { left: number; top: number; width: number; height: number };
   profitColor: string;
@@ -3199,13 +3552,42 @@ function resolvePositionDrawingGeometry(
         ? Math.max(1, d.strokeWidth)
         : 1;
 
+  const resolvedFn = d.resolved as (() => Array<{ time: number; price: number }> | null) | undefined;
+  const resolvedAnchors =
+    typeof resolvedFn === 'function'
+      ? resolvedFn.call(d)
+      : (d.anchors as Array<{ time: number; price: number }> | undefined);
+  const entryTimeMs =
+    Array.isArray(resolvedAnchors) && resolvedAnchors.length >= 3 && Number.isFinite(resolvedAnchors[0]?.time)
+      ? resolvedAnchors[0].time
+      : null;
+  const rightTimeMs =
+    Array.isArray(resolvedAnchors) &&
+    resolvedAnchors.length >= 3 &&
+    Number.isFinite(resolvedAnchors[1]?.time) &&
+    Number.isFinite(resolvedAnchors[2]?.time)
+      ? Math.max(resolvedAnchors[1].time, resolvedAnchors[2].time)
+      : null;
+  const direction: PositionDirection =
+    d.type === VELA_LONG_POSITION_TYPE
+      ? 'long'
+      : d.type === VELA_SHORT_POSITION_TYPE
+        ? 'short'
+        : prices.target >= prices.entry
+          ? 'long'
+          : 'short';
+
   return {
+    paneId,
     x1,
     x2,
     boxW,
     ey,
     sy,
     ty,
+    entryTimeMs,
+    rightTimeMs,
+    direction,
     prices,
     rect,
     profitColor,
@@ -3216,14 +3598,48 @@ function resolvePositionDrawingGeometry(
   };
 }
 
+function resolvePositionProgressForDrawing(
+  geom: ResolvedPositionDrawingGeometry,
+  ctxData: VelaPositionPaintContext
+): PositionPriceProgress | null {
+  if (
+    geom.entryTimeMs === null ||
+    geom.rightTimeMs === null ||
+    !Array.isArray(ctxData.candles) ||
+    ctxData.candles.length === 0
+  ) {
+    return null;
+  }
+  return computePositionPriceProgress({
+    direction: geom.direction,
+    entryTimeMs: geom.entryTimeMs,
+    rightTimeMs: geom.rightTimeMs,
+    entryPrice: geom.prices.entry,
+    stopPrice: geom.prices.stop,
+    targetPrice: geom.prices.target,
+    candles: ctxData.candles,
+    livePrice: ctxData.livePrice,
+  });
+}
+
 function paintPositionDetailPills(
   ctx: CanvasRenderingContext2D,
   d: Record<string, unknown>,
   geom: ResolvedPositionDrawingGeometry,
-  getContext: () => VelaPositionPaintContext
+  getContext: () => VelaPositionPaintContext,
+  progressOverride?: PositionPriceProgress | null
 ): void {
   const { x1, boxW, ey, sy, ty, prices, rect, profitColor, lossColor } = geom;
-  const { priceScale, tickSize, livePrice } = getContext();
+  const paintCtx = getContext();
+  const { priceScale, tickSize } = paintCtx;
+  const progress =
+    progressOverride !== undefined
+      ? progressOverride
+      : resolvePositionProgressForDrawing(geom, paintCtx);
+  const effectiveLivePrice =
+    progress && progress.status !== 'pending'
+      ? progress.endPrice
+      : paintCtx.livePrice;
   const propsObj = (d.props && typeof d.props === 'object' ? d.props : {}) as {
     accountBalance?: number;
     riskPercent?: number;
@@ -3251,7 +3667,7 @@ function paintPositionDetailPills(
     targetPrice: prices.target,
     priceScale,
     tickSize,
-    livePrice,
+    livePrice: effectiveLivePrice,
     accountBalance,
     riskPercent,
   });
@@ -3448,12 +3864,72 @@ export function installVelaPositionPainter(
 
   if (!painter || typeof painter.paintPosition !== 'function') return;
 
+  // Paint TradingView-style handles for Long/Short position drawings:
+  // Handle 0 (Left Entry) = circle; Handles 1 (Left SL), 2 (Left TP), 3 (Right Entry width) = crisp rounded squares
+  if (typeof painter.paintHighlights === 'function') {
+    const origPaintHighlights = painter.paintHighlights.bind(painter);
+    painter.paintHighlights = (ctx, drawings, proj, highlightIds) => {
+      if (!highlightIds || highlightIds.size === 0) return;
+      const nonPositionIds = new Set<string>();
+      const positionDrawings: Array<Record<string, unknown>> = [];
+      for (const d of drawings) {
+        const id = typeof d?.id === 'string' ? d.id : '';
+        if (!d || d.visible === false || !id || !highlightIds.has(id)) continue;
+        if (isVelaPositionType(typeof d.type === 'string' ? d.type : null)) {
+          positionDrawings.push(d);
+        } else {
+          nonPositionIds.add(id);
+        }
+      }
+      if (nonPositionIds.size > 0) {
+        origPaintHighlights(ctx, drawings, proj, nonPositionIds);
+      }
+      for (const d of positionDrawings) {
+        const drawHandles = () => {
+          const handleFn = d.handlePoints as
+            | ((p: VelaProjectionLike) => Array<[number, number]>)
+            | undefined;
+          const pts = typeof handleFn === 'function' ? handleFn.call(d, proj) : [];
+          if (!Array.isArray(pts) || pts.length === 0) return;
+          ctx.save();
+          ctx.setLineDash([]);
+          ctx.lineWidth = 2;
+          ctx.fillStyle = '#090d16';
+          ctx.strokeStyle = '#2962FF';
+          for (let i = 0; i < pts.length; i += 1) {
+            const [hx, hy] = pts[i];
+            if (!Number.isFinite(hx) || !Number.isFinite(hy)) continue;
+            if (i === 0) {
+              ctx.beginPath();
+              ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+            } else {
+              const size = 11;
+              drawRoundRectPath(ctx, hx - size / 2, hy - size / 2, size, size, 3);
+              ctx.fill();
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+        };
+        if (typeof painter.paintClipped === 'function') {
+          painter.paintClipped(ctx, d, proj, drawHandles);
+        } else {
+          drawHandles();
+        }
+      }
+    };
+  }
+
   painter.paintPosition = (ctx, d, proj, _theme) => {
     const geom = resolvePositionDrawingGeometry(d, proj);
     if (!geom) return;
 
-    const { x1, boxW, ey, sy, ty, profitColor, lossColor, entryLineColor, fillOpacity, strokeW } =
+    const { paneId, x1, x2, boxW, ey, sy, ty, profitColor, lossColor, entryLineColor, fillOpacity, strokeW } =
       geom;
+    const paintCtx = getContext();
+    const progress = resolvePositionProgressForDrawing(geom, paintCtx);
 
     ctx.save();
     const baseAlpha = typeof ctx.globalAlpha === 'number' ? ctx.globalAlpha : 1;
@@ -3476,6 +3952,72 @@ export function installVelaPositionPainter(
     ctx.fillRect(x1, lTop, boxW, lH);
     ctx.restore();
 
+    // Price-movement-synced active trade progress band + live dashed diagonal arrow (TradingView style)
+    if (
+      progress &&
+      progress.status !== 'pending' &&
+      typeof proj.xOf === 'function' &&
+      typeof proj.yOf === 'function'
+    ) {
+      const rawStartX = proj.xOf(progress.entryTimeMs);
+      const rawEndX = proj.xOf(progress.endTimeMs);
+      const rawEndY = proj.yOf(progress.endPrice, paneId);
+      if (Number.isFinite(rawStartX) && Number.isFinite(rawEndX) && rawEndY !== null && Number.isFinite(rawEndY)) {
+        const startX = Math.max(x1, Math.min(x2, rawStartX));
+        const endX = Math.max(startX, Math.min(x2, rawEndX));
+        const minBoxY = Math.min(sy, ty);
+        const maxBoxY = Math.max(sy, ty);
+        const endY = Math.max(minBoxY, Math.min(maxBoxY, rawEndY));
+
+        // Active trade execution highlight column between entry touch bar and current/exit bar
+        const bandW = Math.max(2, endX - startX);
+        const inProfitSide =
+          progress.status === 'target' ||
+          (progress.status === 'open' && progress.pnlPoints >= 0);
+        ctx.save();
+        ctx.globalAlpha = baseAlpha * Math.min(0.32, fillOpacity * 0.68);
+        ctx.fillStyle = inProfitSide ? profitColor : lossColor;
+        if (inProfitSide) {
+          ctx.fillRect(startX, pTop, bandW, pH);
+        } else {
+          ctx.fillRect(startX, lTop, bandW, lH);
+        }
+        ctx.restore();
+
+        // Live price-movement-synced dashed diagonal arrow from (entryTouchX, ey) to (endX, endY)
+        const dx = endX - startX;
+        const dy = endY - ey;
+        const dist = Math.hypot(dx, dy);
+        if (dist >= 3) {
+          ctx.save();
+          ctx.globalAlpha = baseAlpha * 0.82;
+          ctx.strokeStyle = 'rgba(203, 213, 225, 0.85)';
+          ctx.lineWidth = 1.25;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(startX, ey);
+          ctx.lineTo(endX, endY);
+          ctx.stroke();
+
+          // Crisp open chevron arrowhead at (endX, endY) matching TradingView
+          if (dist >= 7) {
+            const angle = Math.atan2(dy, dx);
+            const headLen = Math.min(9, Math.max(5.5, dist * 0.22));
+            const spread = Math.PI / 6;
+            ctx.setLineDash([]);
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.beginPath();
+            ctx.moveTo(endX - headLen * Math.cos(angle - spread), endY - headLen * Math.sin(angle - spread));
+            ctx.lineTo(endX, endY);
+            ctx.lineTo(endX - headLen * Math.cos(angle + spread), endY - headLen * Math.sin(angle + spread));
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+    }
+
     // Top & bottom level lines (TP & SL outer bounds)
     ctx.lineWidth = strokeW;
     ctx.setLineDash([]);
@@ -3494,15 +4036,6 @@ export function installVelaPositionPainter(
     ctx.stroke();
     ctx.restore();
 
-    // Subtle diagonal dashed projection line from (x1, ey) to (x2, ty)
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([3, 3]);
-    ctx.beginPath();
-    ctx.moveTo(x1, ey);
-    ctx.lineTo(x1 + boxW, ty);
-    ctx.stroke();
-
     // Crisp horizontal Entry line
     ctx.setLineDash([]);
     ctx.strokeStyle = entryLineColor;
@@ -3519,7 +4052,7 @@ export function installVelaPositionPainter(
     if (
       shouldRenderPositionDetails(d.id, showText, painter.targets, userDrawings.selectedIds)
     ) {
-      paintPositionDetailPills(ctx, d, geom, getContext);
+      paintPositionDetailPills(ctx, d, geom, getContext, progress);
       if (ctx === userDrawings.ctx && typeof d.id === 'string') {
         paintedDetailsOnTopCtx.add(d.id);
       }
@@ -3741,7 +4274,7 @@ export function installVelaTextDrawingFix(chart: unknown): () => void {
         } catch {
           // Safe guard
         }
-      } else if (st?.kind === 'pressed' && st.handle === 0) {
+      } else if (st?.kind === 'pressed' && (st.handle === 0 || st.handle === 3)) {
         try {
           native?.renderCrosshairLayer?.();
         } catch {

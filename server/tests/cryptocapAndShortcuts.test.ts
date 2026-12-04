@@ -185,4 +185,46 @@ test('Desktop shortcuts match Shift+Digit codes, Alt combos, conflicts, and conf
   assert.equal(parsed.bindings.toggleMaximizePane, 'Ctrl+Shift+M');
   assert.equal(parsed.options.singleKeyPanelMode, true);
   assert.equal(parsed.options.doubleClickHudToMaximize, true);
+
+  // macOS Option+P produces 'π' while physical code is KeyP — drawing hotkey must still match
+  assert.equal(
+    matchesShortcutEvent(
+      { key: 'π', code: 'KeyP', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
+      'Alt+P'
+    ),
+    true
+  );
+
+  // Slash & Shift+? shortcuts match cleanly via physical code
+  assert.equal(
+    matchesShortcutEvent(
+      { key: '/', code: 'Slash', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false },
+      '/'
+    ),
+    true
+  );
+  assert.equal(
+    matchesShortcutEvent(
+      { key: '?', code: 'Slash', altKey: false, ctrlKey: false, metaKey: false, shiftKey: true },
+      'Shift+?'
+    ),
+    true
+  );
+
+  // Alt+NumpadEnter & Tab match panel shortcuts cleanly
+  assert.equal(
+    matchesShortcutEvent(
+      { key: 'Enter', code: 'NumpadEnter', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false },
+      'Alt+Enter'
+    ),
+    true
+  );
+  assert.equal(
+    matchesShortcutEvent(
+      { key: 'Tab', code: 'Tab', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false },
+      'Tab'
+    ),
+    true
+  );
 });
+

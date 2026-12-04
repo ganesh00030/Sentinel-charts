@@ -364,6 +364,10 @@ test('installVelaPositionPainter paints Long/Short zones, lines, and badges usin
     priceScale: 2,
     tickSize: 0.01,
     livePrice: 1652.9,
+    candles: [
+      { time: 1_700_000_000, open: 1685, high: 1686, low: 1680, close: 1681 },
+      { time: 1_700_001_800, open: 1681, high: 1682, low: 1652, close: 1652.9 },
+    ],
   }));
 
   // Simulate Vela's real PositionTool + Projection object (no anchor/priceToY/plotRect methods)
@@ -387,17 +391,20 @@ test('installVelaPositionPainter paints Long/Short zones, lines, and badges usin
   const fakeVelaProj = {
     width: 900,
     height: 600,
-    xOf: (t: number) => (t === 1_700_000_000_000 ? 220 : 360),
-    yOf: (p: number) => (p === 1682.91 ? 200 : p === 1701.22 ? 140 : 320),
+    xOf: (t: number) =>
+      220 + ((t - 1_700_000_000_000) / 3_600_000) * 140,
+    yOf: (p: number) =>
+      p === 1682.91 ? 200 : p === 1701.22 ? 140 : p === 1644.46 ? 320 : 293,
     paneRect: () => ({ left: 0, top: 0, width: 900, height: 600 }),
   };
 
-  // Unselected: zones and horizontal lines paint, detail pills stay hidden
+  // Unselected: zones, active progress band, live price-synced diagonal arrow, and horizontal lines paint; detail pills stay hidden
   painter.paintPosition(fakeCtx, fakeDrawing, fakeVelaProj, {});
 
   assert.ok(ops.includes('fillRect:140x120'), 'Expected profit zone fillRect to be painted');
   assert.ok(ops.includes('fillRect:140x60'), 'Expected loss zone fillRect to be painted');
-  assert.ok(ops.filter((o) => o === 'stroke').length >= 4, 'Expected TP, SL, diagonal, and entry lines to be stroked');
+  assert.ok(ops.includes('fillRect:70x120'), 'Expected active price progress highlight band to be painted');
+  assert.ok(ops.filter((o) => o === 'stroke').length >= 5, 'Expected TP, SL, live diagonal arrow + arrowhead, and entry lines to be stroked');
   assert.equal(ops.some((o) => o.startsWith('text:')), false, 'Expected details hidden when unselected');
 
   // Selected: detail badges paint cleanly
@@ -2064,10 +2071,177 @@ test('AppDatabase persists user_paper_accounts across SQLite reopen', async () =
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
+test('Long/Short position width handle (index 3) resizes width without modifying Entry, SL, or TP prices', async () => {
+  const {
+    clampPositionAnchors,
+    registerSentinelDrawingIcons,
+    VELA_LONG_POSITION_TYPE,
+  } = await import('../../src/chart/velaDrawings.ts');
+  const { getDrawingType } = await import('@luxalgo/vela');
 
+  registerSentinelDrawingIcons();
+  const longMeta = getDrawingType(VELA_LONG_POSITION_TYPE);
+  assert.ok(longMeta, 'longposition tool should be registered');
 
+  const drawing = longMeta.create({
+    id: 'pos-width-1',
+    type: VELA_LONG_POSITION_TYPE,
+    paneId: 'price',
+    anchors: [
+      { time: 1_700_000_000_000, price: 100 },
+      { time: 1_700_003_600_000, price: 95 },
+      { time: 1_700_003_600_000, price: 110.5 },
+    ],
+    style: longMeta.defaultStyle,
+    zIndex: 0,
+    visible: true,
+    locked: false,
+  }) as unknown as {
+    anchors: Array<{ time: number; price: number }>;
+    handlePoints: (proj: unknown) => Array<[number, number]>;
+    hitHandle: (px: number, py: number, proj: unknown, tol: number) => number;
+    dragHandle: (index: number, pt: { time: number; price: number }) => void;
+    constrainHandleDrag: (index: number) => void;
+  };
 
+  const proj = {
+    xOf: (t: number) => (t - 1_700_000_000_000) / 60_000, // 1px per minute -> x1=0, x2=60
+    yOf: (p: number) => 200 - p, // ey=100, sy=105, ty=89.5
+  };
 
+  const pts = drawing.handlePoints(proj);
+  assert.equal(pts.length, 4, 'Position drawing must expose 4 TradingView handles');
+  assert.deepEqual(pts[0], [0, 100]); // Left Entry
+  assert.deepEqual(pts[1], [0, 105]); // Left SL
+  assert.deepEqual(pts[2], [0, 89.5]); // Left TP
+  assert.deepEqual(pts[3], [60, 100]); // Right Entry width touch point
 
+  // Hit-testing right-edge Entry touch point returns handle index 3
+  assert.equal(drawing.hitHandle(60, 100, proj, 6), 3);
+  assert.equal(drawing.hitHandle(0, 100, proj, 6), 0);
 
+  // Dragging handle 3 horizontally changes width ONLY (even if cursor Y moves vertically)
+  drawing.dragHandle(3, { time: 1_700_007_200_000, price: 125 });
+  drawing.constrainHandleDrag(3);
+  assert.equal(drawing.anchors[0].time, 1_700_000_000_000);
+  assert.equal(drawing.anchors[0].price, 100);
+  assert.equal(drawing.anchors[1].time, 1_700_007_200_000);
+  assert.equal(drawing.anchors[1].price, 95);
+  assert.equal(drawing.anchors[2].time, 1_700_007_200_000);
+  assert.equal(drawing.anchors[2].price, 110.5);
 
+  // Dragging SL (handle 1) vertically preserves exact box width
+  drawing.dragHandle(1, { time: 1_700_000_000_000, price: 96 });
+  drawing.constrainHandleDrag(1);
+  assert.equal(drawing.anchors[1].price, 96);
+  assert.equal(drawing.anchors[1].time, 1_700_007_200_000);
+  assert.equal(drawing.anchors[2].time, 1_700_007_200_000);
+
+  // Width clamp enforces minimum time span when dragged left of entry
+  const clampedMin = clampPositionAnchors(
+    [
+      { time: 1_700_000_000_000, price: 100 },
+      { time: 1_699_999_000_000, price: 95 },
+      { time: 1_699_999_000_000, price: 110 },
+    ],
+    'long',
+    { draggedIndex: 3, minTimeSpanMs: 60_000 }
+  );
+  assert.equal(clampedMin[1].time, 1_700_000_060_000);
+  assert.equal(clampedMin[2].time, 1_700_000_060_000);
+  assert.equal(clampedMin[0].price, 100);
+  assert.equal(clampedMin[1].price, 95);
+  assert.equal(clampedMin[2].price, 110);
+});
+
+test('computePositionPriceProgress tracks pending, live open price movement, TP hit, and SL hit for Long & Short', async () => {
+  const { computePositionPriceProgress } = await import('../../src/chart/velaDrawings.ts');
+
+  const baseSec = 1_700_000_000;
+  const candles = [
+    { time: baseSec, open: 105, high: 106, low: 102, close: 103 }, // above entry 100
+    { time: baseSec + 900, open: 103, high: 103, low: 99.5, close: 101 }, // touches entry 100!
+    { time: baseSec + 1800, open: 101, high: 104, low: 100.5, close: 103.5 }, // open in profit
+    { time: baseSec + 2700, open: 103.5, high: 111, low: 103, close: 109 }, // hits TP 110!
+    { time: baseSec + 3600, open: 109, high: 109, low: 94, close: 95 }, // later drops past SL (must stay frozen at TP!)
+  ];
+
+  // 1. Pending (box starts after all candles)
+  const pending = computePositionPriceProgress({
+    direction: 'long',
+    entryTimeMs: (baseSec + 10_000) * 1000,
+    rightTimeMs: (baseSec + 20_000) * 1000,
+    entryPrice: 100,
+    stopPrice: 95,
+    targetPrice: 110,
+    candles,
+    livePrice: 102,
+  });
+  assert.equal(pending.status, 'pending');
+
+  // 2. Live open trade updates dynamically when livePrice changes
+  const openCandles = candles.slice(0, 3);
+  const open1 = computePositionPriceProgress({
+    direction: 'long',
+    entryTimeMs: baseSec * 1000,
+    rightTimeMs: (baseSec + 7200) * 1000,
+    entryPrice: 100,
+    stopPrice: 95,
+    targetPrice: 110,
+    candles: openCandles,
+    livePrice: 104.25,
+  });
+  assert.equal(open1.status, 'open');
+  assert.equal(open1.entryTimeMs, (baseSec + 900) * 1000);
+  assert.equal(open1.endTimeMs, (baseSec + 1800) * 1000);
+  assert.equal(open1.endPrice, 104.25);
+  assert.equal(open1.pnlPoints, 4.25);
+
+  const open2 = computePositionPriceProgress({
+    direction: 'long',
+    entryTimeMs: baseSec * 1000,
+    rightTimeMs: (baseSec + 7200) * 1000,
+    entryPrice: 100,
+    stopPrice: 95,
+    targetPrice: 110,
+    candles: openCandles,
+    livePrice: 98.5,
+  });
+  assert.equal(open2.status, 'open');
+  assert.equal(open2.endPrice, 98.5);
+  assert.equal(open2.pnlPoints, -1.5);
+
+  // 3. Target hit freezes diagonal arrow at TP candle even when later candles fall
+  const hitTp = computePositionPriceProgress({
+    direction: 'long',
+    entryTimeMs: baseSec * 1000,
+    rightTimeMs: (baseSec + 7200) * 1000,
+    entryPrice: 100,
+    stopPrice: 95,
+    targetPrice: 110,
+    candles,
+    livePrice: 95,
+  });
+  assert.equal(hitTp.status, 'target');
+  assert.equal(hitTp.entryTimeMs, (baseSec + 900) * 1000);
+  assert.equal(hitTp.endTimeMs, (baseSec + 2700) * 1000);
+  assert.equal(hitTp.endPrice, 110);
+  assert.equal(hitTp.pnlPoints, 10);
+
+  // 4. Short position hitting Stop Loss freezes at SL candle
+  const shortHitSl = computePositionPriceProgress({
+    direction: 'short',
+    entryTimeMs: baseSec * 1000,
+    rightTimeMs: (baseSec + 7200) * 1000,
+    entryPrice: 102,
+    stopPrice: 108,
+    targetPrice: 92,
+    candles,
+    livePrice: 95,
+  });
+  assert.equal(shortHitSl.status, 'stop');
+  assert.equal(shortHitSl.entryTimeMs, baseSec * 1000);
+  assert.equal(shortHitSl.endTimeMs, (baseSec + 2700) * 1000);
+  assert.equal(shortHitSl.endPrice, 108);
+  assert.equal(shortHitSl.pnlPoints, -6);
+});
