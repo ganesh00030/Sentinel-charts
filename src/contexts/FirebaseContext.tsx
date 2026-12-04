@@ -137,6 +137,15 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         setFirebaseError(formatGoogleAuthError(err));
       });
 
+    const handleOnlineRecovery = () => {
+      if (cancelled) return;
+      const current = auth.currentUser;
+      if (current && readyUidRef.current !== current.uid) {
+        void ensureUserDocsOnce(current).catch(() => {});
+      }
+    };
+    window.addEventListener('online', handleOnlineRecovery);
+
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       if (cancelled) return;
       setFirebaseUser((prev) => (prev?.uid === nextUser?.uid && prev === nextUser ? prev : nextUser));
@@ -162,6 +171,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
 
     return () => {
       cancelled = true;
+      window.removeEventListener('online', handleOnlineRecovery);
       unsubscribe();
     };
   }, [ensureUserDocsOnce]);

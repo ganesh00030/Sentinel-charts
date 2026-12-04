@@ -1,4 +1,4 @@
-import { initializeApp } from 'firebase/app';
+import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
   browserLocalPersistence,
@@ -9,7 +9,13 @@ import {
   initializeAuth,
   type Auth,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const customAuthDomain = (
@@ -22,8 +28,32 @@ const resolvedFirebaseConfig = customAuthDomain
   ? { ...firebaseConfig, authDomain: customAuthDomain }
   : firebaseConfig;
 
-export const firebaseApp = initializeApp(resolvedFirebaseConfig);
-export const db = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+export const firebaseApp =
+  getApps().length > 0 ? getApp() : initializeApp(resolvedFirebaseConfig);
+
+function createFirestoreDb(): Firestore {
+  if (typeof window === 'undefined') {
+    return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+  }
+  try {
+    return initializeFirestore(
+      firebaseApp,
+      {
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: {
+          timeoutSeconds: 20,
+        },
+        ignoreUndefinedProperties: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    // Already initialized (e.g. hot reload)
+    return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestoreDb();
 
 function createPersistentAuth(): Auth {
   if (typeof window === 'undefined') {
@@ -96,12 +126,37 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+async function probeFirestoreServer(): Promise<void> {
+  await getDocFromServer(doc(db, 'test', 'connection'));
+}
+
 async function testConnection(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    window.addEventListener(
+      'online',
+      () => {
+        void testConnection();
+      },
+      { once: true }
+    );
+    return;
+  }
+
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await probeFirestoreServer();
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      // Retry once after a brief delay in case initial proxy/network handshake was still settling
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      try {
+        await probeFirestoreServer();
+      } catch (retryError) {
+        if (retryError instanceof Error && retryError.message.includes('the client is offline')) {
+          console.error('Please check your Firebase configuration.');
+        }
+      }
     }
   }
 }
