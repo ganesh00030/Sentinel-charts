@@ -22,6 +22,8 @@ import {
   DEFAULT_WATCHLIST_SYMBOLS,
   isCryptocapUsdtD,
   normalizeRsiConfig,
+  upgradeDefaultWatchlistCollectionsIfNeeded,
+  upgradeDefaultWatchlistSymbolsIfNeeded,
   type AlertConditionType,
   type AlertLogRecord,
   type AlertRuleRecord,
@@ -367,7 +369,7 @@ export default function App() {
           collections?: WatchlistCollection[];
         };
         if (Array.isArray(parsed.collections) && parsed.collections.length > 0) {
-          return parsed.collections;
+          return upgradeDefaultWatchlistCollectionsIfNeeded(parsed.collections).collections;
         }
       }
     } catch {
@@ -1156,11 +1158,12 @@ export default function App() {
       if (!raw) return;
       const parsed = JSON.parse(raw) as Partial<WorkspaceBackupPayload> & { savedAt?: string };
       if (Array.isArray(parsed.watchlists) && parsed.watchlists.length > 0) {
-        setWatchlists(parsed.watchlists);
+        setWatchlists(upgradeDefaultWatchlistCollectionsIfNeeded(parsed.watchlists).collections);
         if (parsed.activeWatchlistId) setActiveWatchlistId(parsed.activeWatchlistId);
       } else if (Array.isArray(parsed.watchlist) && parsed.watchlist.length > 0) {
+        const nextSymbols = upgradeDefaultWatchlistSymbolsIfNeeded(parsed.watchlist).symbols;
         setWatchlists((prev) =>
-          prev.map((w) => (w.id === 'list-1' ? { ...w, symbols: parsed.watchlist! } : w))
+          prev.map((w) => (w.id === 'list-1' ? { ...w, symbols: nextSymbols } : w))
         );
       }
       const hasSavedDesktopTabs = Boolean(window.localStorage.getItem(DESKTOP_TABS_STORAGE_KEY));
@@ -3344,7 +3347,9 @@ export default function App() {
           );
         }
         if (Array.isArray(rich.watchlists) && rich.watchlists.length > 0) {
-          const nextWl = rich.watchlists as WatchlistCollection[];
+          const nextWl = upgradeDefaultWatchlistCollectionsIfNeeded(
+            rich.watchlists as WatchlistCollection[]
+          ).collections;
           setWatchlists((prev) =>
             JSON.stringify(prev) === JSON.stringify(nextWl) ? prev : nextWl
           );
@@ -3360,7 +3365,10 @@ export default function App() {
           setWatchlists((prev) => {
             const nextWl = prev.map((w) => {
               if (w.id === 'list-1' && input.watchlistSymbols && input.watchlistSymbols.length > 0) {
-                return { ...w, symbols: input.watchlistSymbols };
+                return {
+                  ...w,
+                  symbols: upgradeDefaultWatchlistSymbolsIfNeeded(input.watchlistSymbols).symbols,
+                };
               }
               if (
                 (w.isRedFlag || w.id === 'red' || w.id === 'list-red') &&
@@ -3442,7 +3450,10 @@ export default function App() {
           setWatchlists((prev) => {
             const nextWl = prev.map((w) => {
               if (w.id === 'list-1' && input.watchlistSymbols && input.watchlistSymbols.length > 0) {
-                return { ...w, symbols: input.watchlistSymbols };
+                return {
+                  ...w,
+                  symbols: upgradeDefaultWatchlistSymbolsIfNeeded(input.watchlistSymbols).symbols,
+                };
               }
               if (
                 (w.isRedFlag || w.id === 'red' || w.id === 'list-red') &&
@@ -3508,8 +3519,9 @@ export default function App() {
       }
 
       if (Array.isArray(ws?.watchlist?.symbols) && ws.watchlist.symbols.length > 0) {
+        const nextSymbols = upgradeDefaultWatchlistSymbolsIfNeeded(ws.watchlist.symbols).symbols;
         setWatchlists((prev) =>
-          prev.map((w) => (w.id === 'list-1' ? { ...w, symbols: ws.watchlist.symbols } : w))
+          prev.map((w) => (w.id === 'list-1' ? { ...w, symbols: nextSymbols } : w))
         );
       }
       if (Array.isArray(ws?.layouts) && ws.layouts.length > 0) {
@@ -3518,7 +3530,9 @@ export default function App() {
           applyRemoteWorkspaceUi({
             uiStateJson: latest.configJson,
             layoutType: latest.layoutType,
-            watchlistSymbols: ws.watchlist?.symbols,
+            watchlistSymbols: ws.watchlist?.symbols
+              ? upgradeDefaultWatchlistSymbolsIfNeeded(ws.watchlist.symbols).symbols
+              : undefined,
             updatedAtMs: Date.parse(latest.updatedAt) || undefined,
           });
         }

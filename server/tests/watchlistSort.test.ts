@@ -190,3 +190,48 @@ test('watchlist section helpers create, rename, collapse, move symbols, and dele
   assert.deepEqual(normalized.sections?.[1].symbols, []);
 });
 
+test('Watchlist 1 defaults to all 74 USDT pairs from Events Watchlist and auto-upgrades legacy 4-pair default', async () => {
+  const {
+    DEFAULT_WATCHLIST_COLLECTIONS,
+    DEFAULT_WATCHLIST_SYMBOLS,
+    LEGACY_DEFAULT_WATCHLIST_SYMBOLS,
+    upgradeDefaultWatchlistCollectionsIfNeeded,
+    upgradeDefaultWatchlistSymbolsIfNeeded,
+  } = await import('../../shared/types.ts');
+  const { DEFAULT_ALERTS_WATCHLIST } = await import('../../src/lib/smcSentinelConfig.ts');
+
+  assert.equal(DEFAULT_WATCHLIST_SYMBOLS.length, 74);
+  assert.deepEqual([...DEFAULT_WATCHLIST_SYMBOLS], DEFAULT_ALERTS_WATCHLIST);
+
+  const list1 = DEFAULT_WATCHLIST_COLLECTIONS.find((c) => c.id === 'list-1');
+  assert.ok(list1);
+  assert.deepEqual(list1.symbols, DEFAULT_ALERTS_WATCHLIST);
+
+  // Legacy 4-pair default upgrades automatically to all 74 USDT pairs
+  const upgradedSyms = upgradeDefaultWatchlistSymbolsIfNeeded([...LEGACY_DEFAULT_WATCHLIST_SYMBOLS]);
+  assert.equal(upgradedSyms.upgraded, true);
+  assert.deepEqual(upgradedSyms.symbols, DEFAULT_ALERTS_WATCHLIST);
+
+  const upgradedCols = upgradeDefaultWatchlistCollectionsIfNeeded([
+    { id: 'red', label: 'Red', isRedFlag: true, symbols: ['BTCUSDT'] },
+    { id: 'list-1', label: '1', symbols: [...LEGACY_DEFAULT_WATCHLIST_SYMBOLS] },
+  ]);
+  assert.equal(upgradedCols.upgraded, true);
+  assert.deepEqual(
+    upgradedCols.collections.find((c) => c.id === 'list-1')?.symbols,
+    DEFAULT_ALERTS_WATCHLIST
+  );
+
+  // Custom user Watchlist 1 is never overwritten
+  const customCols = upgradeDefaultWatchlistCollectionsIfNeeded([
+    { id: 'list-1', label: '1', symbols: ['BTCUSDT', 'HYPEUSDT', 'CRYPTOCAP:USDT.D'] },
+  ]);
+  assert.equal(customCols.upgraded, false);
+  assert.deepEqual(customCols.collections[0].symbols, [
+    'BTCUSDT',
+    'HYPEUSDT',
+    'CRYPTOCAP:USDT.D',
+  ]);
+});
+
+

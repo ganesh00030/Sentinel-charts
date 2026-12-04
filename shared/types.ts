@@ -29,12 +29,126 @@ export const BYBIT_INTERVALS: readonly BybitInterval[] = [
   'M',
 ] as const;
 
-export const DEFAULT_WATCHLIST_SYMBOLS: readonly string[] = [
+export const LEGACY_DEFAULT_WATCHLIST_SYMBOLS: readonly string[] = [
   'BTCUSDT',
   'ETHUSDT',
   'SOLUSDT',
   'BNBUSDT',
 ] as const;
+
+export const DEFAULT_WATCHLIST_SYMBOLS: readonly string[] = [
+  'BTCUSDT',
+  'ETHUSDT',
+  'SOLUSDT',
+  'BNBUSDT',
+  'AAVEUSDT',
+  'ARUSDT',
+  'AVAXUSDT',
+  'AUCTIONUSDT',
+  'ATOMUSDT',
+  'AXSUSDT',
+  'ADAUSDT',
+  'BANANAUSDT',
+  'BCHUSDT',
+  'BSVUSDT',
+  'CAKEUSDT',
+  'COMPUSDT',
+  'CVXUSDT',
+  'DASHUSDT',
+  'DOTUSDT',
+  'DOGEUSDT',
+  'ETCUSDT',
+  'EGLDUSDT',
+  'ENSUSDT',
+  'FILUSDT',
+  'GMXUSDT',
+  'GASUSDT',
+  'GRAMUSDT',
+  'GRASSUSDT',
+  'HYPEUSDT',
+  'ILVUSDT',
+  'INJUSDT',
+  'HBARUSDT',
+  'ICPUSDT',
+  'KSMUSDT',
+  'LINKUSDT',
+  'LPTUSDT',
+  'LTCUSDT',
+  'LITUSDT',
+  'MOVRUSDT',
+  'METISUSDT',
+  'NMRUSDT',
+  'NEARUSDT',
+  'NEOUSDT',
+  'ORDIUSDT',
+  'OPUSDT',
+  'PENDLEUSDT',
+  'QNTUSDT',
+  'RENDERUSDT',
+  'RIVERUSDT',
+  'RPLUSDT',
+  'RAYDIUMUSDT',
+  'SSVUSDT',
+  'SUIUSDT',
+  'SHIB1000USDT',
+  'TAOUSDT',
+  'TRUMPUSDT',
+  'TRXUSDT',
+  'TRBUSDT',
+  '1000TURBOUSDT',
+  'TIAUSDT',
+  'UNIUSDT',
+  'XRPUSDT',
+  'XMRUSDT',
+  'XVSUSDT',
+  'ZECUSDT',
+  'ZENUSDT',
+  'VVVUSDT',
+  'ASTERUSDT',
+  'FLUIDUSDT',
+  'API3USDT',
+  '1000FLOKIUSDT',
+  'WLDUSDT',
+  'XAUUSDT',
+  'ZROUSDT',
+] as const;
+
+export function isLegacyDefaultWatchlistSymbols(
+  symbols: readonly string[] | undefined | null
+): boolean {
+  if (!Array.isArray(symbols) || symbols.length !== LEGACY_DEFAULT_WATCHLIST_SYMBOLS.length) {
+    return false;
+  }
+  return LEGACY_DEFAULT_WATCHLIST_SYMBOLS.every((sym, idx) => symbols[idx] === sym);
+}
+
+export function upgradeDefaultWatchlistSymbolsIfNeeded(symbols: string[]): {
+  symbols: string[];
+  upgraded: boolean;
+} {
+  if (isLegacyDefaultWatchlistSymbols(symbols)) {
+    return { symbols: [...DEFAULT_WATCHLIST_SYMBOLS], upgraded: true };
+  }
+  const isLegacy72Or73 = symbols.length === 72 || symbols.length === 73;
+  const hasDefaultMarkers =
+    symbols.includes('BTCUSDT') &&
+    symbols.includes('WLDUSDT') &&
+    symbols.includes('FLUIDUSDT');
+  if (isLegacy72Or73 && hasDefaultMarkers) {
+    const next = [...symbols];
+    let changed = false;
+    for (const sym of ['XAUUSDT', 'ZROUSDT']) {
+      if (!next.includes(sym)) {
+        next.push(sym);
+        changed = true;
+      }
+    }
+    if (changed) {
+      return { symbols: next, upgraded: true };
+    }
+  }
+  return { symbols, upgraded: false };
+}
 
 export interface BybitPerpInstrument {
   symbol: string;
@@ -906,7 +1020,7 @@ export const DEFAULT_WATCHLIST_COLLECTIONS: WatchlistCollection[] = [
   {
     id: 'list-1',
     label: '1',
-    symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'],
+    symbols: [...DEFAULT_WATCHLIST_SYMBOLS],
   },
   {
     id: 'list-2',
@@ -919,6 +1033,26 @@ export const DEFAULT_WATCHLIST_COLLECTIONS: WatchlistCollection[] = [
     symbols: ['LINKUSDT', 'ADAUSDT', 'NEARUSDT', 'APTUSDT'],
   },
 ];
+
+export function upgradeDefaultWatchlistCollectionsIfNeeded(
+  collections: WatchlistCollection[]
+): {
+  collections: WatchlistCollection[];
+  upgraded: boolean;
+} {
+  let upgraded = false;
+  const next = collections.map((col) => {
+    if (col.id === 'list-1') {
+      const res = upgradeDefaultWatchlistSymbolsIfNeeded(col.symbols);
+      if (res.upgraded) {
+        upgraded = true;
+        return { ...col, symbols: res.symbols };
+      }
+    }
+    return col;
+  });
+  return { collections: upgraded ? next : collections, upgraded };
+}
 
 export type TradeSizingMode =
   | 'units'

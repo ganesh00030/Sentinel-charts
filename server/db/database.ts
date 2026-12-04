@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_WATCHLIST_SYMBOLS,
+  upgradeDefaultWatchlistSymbolsIfNeeded,
   type AlertLogRecord,
   type AlertRuleRecord,
   type AlertTriggerFrequency,
@@ -272,8 +273,18 @@ export class AppDatabase {
 
     try {
       const parsed = JSON.parse(row.symbols_json);
+      if (Array.isArray(parsed)) {
+        const upgraded = upgradeDefaultWatchlistSymbolsIfNeeded(parsed);
+        if (upgraded.upgraded) {
+          return this.saveWatchlist(userId, upgraded.symbols);
+        }
+        return {
+          symbols: parsed,
+          updatedAt: row.updated_at,
+        };
+      }
       return {
-        symbols: Array.isArray(parsed) ? parsed : [...DEFAULT_WATCHLIST_SYMBOLS],
+        symbols: [...DEFAULT_WATCHLIST_SYMBOLS],
         updatedAt: row.updated_at,
       };
     } catch {
