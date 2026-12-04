@@ -6,6 +6,7 @@ import {
   DEFAULT_WATCHLIST_SYMBOLS,
   type AlertLogRecord,
   type AlertRuleRecord,
+  type AlertTriggerFrequency,
   type AnalysisNoteRecord,
   type ChartLayoutRecord,
   type DrawingRecord,
@@ -113,6 +114,7 @@ export class AppDatabase {
         condition_type TEXT NOT NULL,
         threshold_value REAL NOT NULL,
         channels_json TEXT NOT NULL DEFAULT '["in_app"]',
+        trigger_frequency TEXT NOT NULL DEFAULT 'every_time',
         active INTEGER NOT NULL DEFAULT 1,
         triggered_count INTEGER NOT NULL DEFAULT 0,
         last_triggered_at TEXT,
@@ -191,6 +193,12 @@ export class AppDatabase {
     const pushCols = this.db.prepare('PRAGMA table_info(push_devices)').all() as Array<{ name: string }>;
     if (!pushCols.some((c) => c.name === 'telegram_auto_topics')) {
       this.db.exec('ALTER TABLE push_devices ADD COLUMN telegram_auto_topics INTEGER NOT NULL DEFAULT 1');
+    }
+    const alertCols = this.db.prepare('PRAGMA table_info(alert_rules)').all() as Array<{ name: string }>;
+    if (!alertCols.some((c) => c.name === 'trigger_frequency')) {
+      this.db.exec(
+        "ALTER TABLE alert_rules ADD COLUMN trigger_frequency TEXT NOT NULL DEFAULT 'every_time'"
+      );
     }
   }
 
@@ -619,7 +627,7 @@ export class AppDatabase {
   public listAlerts(userId: string): AlertRuleRecord[] {
     const rows = this.db
       .prepare(
-        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE user_id = ? ORDER BY created_at DESC'
+        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, trigger_frequency, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE user_id = ? ORDER BY created_at DESC'
       )
       .all(userId) as Array<Record<string, unknown>>;
 
@@ -629,7 +637,7 @@ export class AppDatabase {
   public listAllActiveAlerts(): Array<AlertRuleRecord & { userId: string }> {
     const rows = this.db
       .prepare(
-        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE active = 1'
+        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, trigger_frequency, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE active = 1'
       )
       .all() as Array<Record<string, unknown>>;
 
@@ -639,7 +647,7 @@ export class AppDatabase {
   public findAlertById(userId: string, alertId: string): AlertRuleRecord | undefined {
     const row = this.db
       .prepare(
-        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE id = ? AND user_id = ?'
+        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, trigger_frequency, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE id = ? AND user_id = ?'
       )
       .get(alertId, userId) as Record<string, unknown> | undefined;
     return row ? this.mapAlertRow(row) : undefined;
@@ -654,6 +662,7 @@ export class AppDatabase {
       conditionType: String(r.condition_type) as AlertRuleRecord['conditionType'],
       thresholdValue: Number(r.threshold_value),
       channelsJson: String(r.channels_json),
+      frequency: r.trigger_frequency === 'once' ? 'once' : 'every_time',
       active: Boolean(r.active),
       triggeredCount: Number(r.triggered_count),
       lastTriggeredAt: r.last_triggered_at ? String(r.last_triggered_at) : null,
@@ -669,16 +678,18 @@ export class AppDatabase {
       conditionType: AlertRuleRecord['conditionType'];
       thresholdValue: number;
       channels: string[];
+      frequency?: AlertTriggerFrequency;
     }
   ): AlertRuleRecord {
     const id = randomUUID();
     const now = new Date().toISOString();
     const channelsJson = JSON.stringify(input.channels);
+    const frequency: AlertTriggerFrequency = input.frequency === 'once' ? 'once' : 'every_time';
 
     this.db
       .prepare(
-        `INSERT INTO alert_rules (id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, active, triggered_count, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`
+        `INSERT INTO alert_rules (id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, trigger_frequency, active, triggered_count, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`
       )
       .run(
         id,
@@ -688,6 +699,7 @@ export class AppDatabase {
         input.conditionType,
         input.thresholdValue,
         channelsJson,
+        frequency,
         now
       );
     this.notifyMutated();
@@ -700,6 +712,7 @@ export class AppDatabase {
       conditionType: input.conditionType,
       thresholdValue: input.thresholdValue,
       channelsJson,
+      frequency,
       active: true,
       triggeredCount: 0,
       lastTriggeredAt: null,
@@ -731,6 +744,7 @@ export class AppDatabase {
     triggerPrice: number;
     message: string;
     deliveredChannels: string[];
+    disarmRule?: boolean;
   }): {
     id: string;
     alertId: string;
@@ -739,10 +753,12 @@ export class AppDatabase {
     message: string;
     deliveredChannels: string[];
     triggeredAt: string;
+    disarmed?: boolean;
   } {
     const id = randomUUID();
     const now = new Date().toISOString();
     const channelsJson = JSON.stringify(input.deliveredChannels);
+    const shouldDisarm = Boolean(input.disarmRule);
 
     const tx = this.db.transaction(() => {
       this.db
@@ -761,13 +777,23 @@ export class AppDatabase {
           now
         );
 
-      this.db
-        .prepare(
-          `UPDATE alert_rules
-           SET triggered_count = triggered_count + 1, last_triggered_at = ?
-           WHERE id = ?`
-        )
-        .run(now, input.alertId);
+      if (shouldDisarm) {
+        this.db
+          .prepare(
+            `UPDATE alert_rules
+             SET triggered_count = triggered_count + 1, last_triggered_at = ?, active = 0
+             WHERE id = ?`
+          )
+          .run(now, input.alertId);
+      } else {
+        this.db
+          .prepare(
+            `UPDATE alert_rules
+             SET triggered_count = triggered_count + 1, last_triggered_at = ?
+             WHERE id = ?`
+          )
+          .run(now, input.alertId);
+      }
     });
     tx();
 
@@ -779,6 +805,7 @@ export class AppDatabase {
       message: input.message,
       deliveredChannels: input.deliveredChannels,
       triggeredAt: now,
+      ...(shouldDisarm ? { disarmed: true } : {}),
     };
   }
 

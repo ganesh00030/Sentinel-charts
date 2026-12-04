@@ -109,6 +109,7 @@ import {
   normalizeRsiConfig,
   type AlertConditionType,
   type AlertRuleRecord,
+  type AlertTriggerFrequency,
   type BybitInterval,
   type BybitKline,
   type BybitPerpInstrument,
@@ -263,6 +264,7 @@ interface TradingChartPaneProps {
     conditionType: AlertConditionType;
     thresholdValue: number;
     channels: string[];
+    frequency?: AlertTriggerFrequency;
   }) => Promise<void> | void;
   onDeleteAlert?: (id: string) => Promise<void> | void;
   onAdjustTradeLevel?: (level: 'entry' | 'tp' | 'sl', nextPrice: number) => void;
@@ -420,6 +422,7 @@ export function TradingChartPane({
     y: number;
     priceStr: string;
     conditionType: 'price_above' | 'price_below' | 'candle_close_above' | 'candle_close_below';
+    frequency: AlertTriggerFrequency;
     channels: string[];
     saving: boolean;
     errorMsg?: string | null;
@@ -2097,9 +2100,10 @@ export function TradingChartPane({
               const ps = priceScaleRef.current;
               setAlertDraft({
                 x: Math.max(12 + toolbarGutterRef.current, Math.min((rect.width || 420) - 272, (rect.width || 420) / 2 - 130)),
-                y: Math.max(48, Math.min((rect.height || 320) - 185, (rect.height || 320) / 2 - 80)),
+                y: Math.max(48, Math.min((rect.height || 320) - 235, (rect.height || 320) / 2 - 80)),
                 priceStr: price.toFixed(ps),
                 conditionType: price >= refPx ? 'price_above' : 'price_below',
+                frequency: 'once',
                 channels: ['in_app', 'telegram'],
                 saving: false,
               });
@@ -2464,12 +2468,18 @@ export function TradingChartPane({
                 dayOfWeek: true,
               }
             );
+            futureEl.style.display = 'inline-flex';
+            const chipW = futureEl.offsetWidth || 136;
             const snappedFutureX = vp.coords.logicalToX(Math.round(logical));
             const anchorX = Number.isFinite(snappedFutureX) ? snappedFutureX : x;
-            const maxLeft = Math.max(gutter + 8, container.clientWidth - rightW - 150);
-            const pillLeft = Math.max(gutter + 6, Math.min(maxLeft, gutter + anchorX - 68));
-            futureEl.style.display = 'block';
-            futureEl.style.left = `${Math.round(pillLeft)}px`;
+            const minLeft = gutter;
+            const maxLeft = Math.max(gutter, gutter + vp.width - chipW);
+            const chipLeft = Math.max(
+              minLeft,
+              Math.min(maxLeft, Math.round(gutter + anchorX - chipW / 2))
+            );
+            const chipTop = container.offsetTop + container.clientHeight - 21;
+            futureEl.style.transform = `translate3d(${chipLeft}px, ${chipTop}px, 0)`;
           } else if (futureEl) {
             futureEl.style.display = 'none';
           }
@@ -4812,9 +4822,10 @@ export function TradingChartPane({
     const maxH = Math.max(240, rect.height || 320);
     setAlertDraft({
       x: Math.max(8, Math.min(maxW - 268, Math.max(toolbarGutterRef.current, localX - 120))),
-      y: Math.max(40, Math.min(maxH - 210, localY + 12)),
+      y: Math.max(40, Math.min(maxH - 245, localY + 12)),
       priceStr: targetPrice.toFixed(priceScale),
       conditionType: inferredCondition,
+      frequency: 'once',
       channels: ['in_app', 'telegram'],
       saving: false,
       errorMsg: null,
@@ -4846,6 +4857,7 @@ export function TradingChartPane({
         conditionType: alertDraft.conditionType,
         thresholdValue,
         channels: alertDraft.channels.length > 0 ? alertDraft.channels : ['in_app'],
+        frequency: alertDraft.frequency,
       });
       void triggerHaptic('medium');
       setAlertDraft(null);
@@ -6064,11 +6076,18 @@ export function TradingChartPane({
         </div>
       )}
 
-      {/* Future Crosshair Timestamp Pill on Time Axis */}
+      {/* Future Crosshair Timestamp Chip on Time Axis (matches Vela past-candle time layout) */}
       <div
         ref={futureTimeElRef}
         data-testid={`future-time-pill-${paneId}`}
-        className="pointer-events-none absolute bottom-[3px] lg:bottom-[35px] z-30 px-2 py-0.5 rounded bg-[#161e2e] border border-[#334155] text-[#f1f5f9] font-mono-tabular text-[10px] font-semibold whitespace-nowrap shadow-lg"
+        style={{
+          display: 'none',
+          top: 0,
+          left: 0,
+          willChange: 'transform',
+          fontFamily: "'Chakra Petch', 'JetBrains Mono', monospace",
+        }}
+        className="pointer-events-none absolute z-30 h-[16px] px-1 pt-[2px] bg-[#161e2e] text-[#ffffff] text-[11px] font-normal leading-none whitespace-nowrap items-center justify-center"
       />
 
       {/* Vela-Replenished Hover (+) Quick Alert / Order / H-Line Button beside Right Price Axis */}
@@ -6125,6 +6144,7 @@ export function TradingChartPane({
               conditionType: cond,
               thresholdValue: Number(cur.price.toFixed(priceScale)),
               channels: ['in_app', 'telegram'],
+              frequency: 'once',
             });
             void triggerHaptic('medium');
             setPlusMenu(null);
@@ -6232,8 +6252,9 @@ export function TradingChartPane({
                     toolbarGutterPx + mobileCrosshair.x - 68
                   )
                 ),
+                fontFamily: "'Chakra Petch', 'JetBrains Mono', monospace",
               }}
-              className="pointer-events-none absolute bottom-[3px] z-30 px-2 py-0.5 rounded bg-[#1e293b] border border-[#3b82f6]/60 text-[#f1f5f9] font-mono-tabular text-[10px] font-semibold whitespace-nowrap shadow-lg"
+              className="pointer-events-none absolute bottom-[5px] z-30 h-[16px] px-1 pt-[2px] bg-[#161e2e] text-[#ffffff] text-[11px] font-normal leading-none inline-flex items-center justify-center whitespace-nowrap"
             >
               {mobileCrosshair.timeLabel}
             </div>
@@ -6292,6 +6313,7 @@ export function TradingChartPane({
                 conditionType: cond,
                 thresholdValue: Number(plusMenu.price.toFixed(priceScale)),
                 channels: ['in_app', 'telegram'],
+                frequency: 'once',
               });
               void triggerHaptic('medium');
               setPlusMenu(null);
@@ -6319,9 +6341,10 @@ export function TradingChartPane({
               const cond = plusMenu.price >= liveRefPrice ? 'price_above' : 'price_below';
               setAlertDraft({
                 x: Math.max(12 + toolbarGutterRef.current, Math.min(w - 272, w - plusMenu.rightOffset - 268)),
-                y: Math.max(44, Math.min(h - 190, plusMenu.y - 40)),
+                y: Math.max(44, Math.min(h - 245, plusMenu.y - 40)),
                 priceStr: plusMenu.price.toFixed(priceScale),
                 conditionType: cond,
+                frequency: 'once',
                 channels: ['in_app', 'telegram'],
                 saving: false,
               });
@@ -6352,6 +6375,7 @@ export function TradingChartPane({
                 conditionType: cond,
                 thresholdValue: Number(plusMenu.price.toFixed(priceScale)),
                 channels: ['in_app', 'telegram'],
+                frequency: 'once',
               });
               void triggerHaptic('medium');
               setPlusMenu(null);
@@ -7125,6 +7149,35 @@ export function TradingChartPane({
                 <option value="candle_close_below">Close Below ▼</option>
               </select>
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1">
+            {(
+              [
+                { id: 'once', label: 'One time' },
+                { id: 'every_time', label: 'Every time' },
+              ] as const
+            ).map((opt) => {
+              const selected = alertDraft.frequency === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`chart-alert-freq-${opt.id}-${paneId}`}
+                  aria-pressed={selected}
+                  onClick={() =>
+                    setAlertDraft((prev) => (prev ? { ...prev, frequency: opt.id } : prev))
+                  }
+                  className={`py-1 text-[10px] font-semibold rounded border transition-colors cursor-pointer ${
+                    selected
+                      ? 'bg-[#f59e0b]/18 border-[#f59e0b]/70 text-[#f59e0b]'
+                      : 'bg-[#07090e] border-[#1e293b] text-[#8b96a8]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
 
           <div className="flex items-center gap-1">

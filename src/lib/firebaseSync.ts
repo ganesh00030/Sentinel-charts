@@ -16,6 +16,7 @@ import {
 import type {
   AlertConditionType,
   AlertRuleRecord,
+  AlertTriggerFrequency,
   AnalysisNoteRecord,
   BybitInterval,
   MultiChartLayoutType,
@@ -428,6 +429,7 @@ export function subscribeFirebaseAlerts(
             conditionType,
             thresholdValue: typeof d.targetPrice === 'number' ? d.targetPrice : 0,
             channelsJson: JSON.stringify(['in_app']),
+            frequency: (d.frequency === 'once' ? 'once' : 'every_time') as AlertTriggerFrequency,
             active: typeof d.active === 'boolean' ? d.active : true,
             triggeredCount: 0,
             lastTriggeredAt: null,
@@ -456,6 +458,7 @@ export async function createFirebaseAlert(
     conditionType: AlertConditionType;
     thresholdValue: number;
     message?: string;
+    frequency?: AlertTriggerFrequency;
   }
 ): Promise<string> {
   const safeUid = sanitizeId(uid, 'u');
@@ -472,12 +475,14 @@ export async function createFirebaseAlert(
   const symbol = sanitizeSymbol(alert.symbol);
   const interval = sanitizeInterval(alert.timeframe);
   const defaultMsg = `${symbol} ${interval} ${conditionType}`;
+  const frequency: AlertTriggerFrequency = alert.frequency === 'once' ? 'once' : 'every_time';
 
   const payload: Record<string, unknown> = {
     uid: safeUid,
     symbol,
     interval,
     conditionType,
+    frequency,
     message: (alert.message?.trim() || defaultMsg).slice(0, MAX_ALERT_MESSAGE_LENGTH),
     active: true,
     createdAt: serverTimestamp(),

@@ -1278,10 +1278,18 @@ export default function App() {
         setAlerts((prev) =>
           prev.map((a) =>
             a.id === msg.log.alertId
-              ? { ...a, triggeredCount: a.triggeredCount + 1, lastTriggeredAt: msg.log.triggeredAt }
+              ? {
+                  ...a,
+                  triggeredCount: a.triggeredCount + 1,
+                  lastTriggeredAt: msg.log.triggeredAt,
+                  active: msg.log.disarmed ? false : a.active,
+                }
               : a
           )
         );
+        if (msg.log.disarmed && firebaseUser && userDocReady) {
+          void toggleFirebaseAlert(firebaseUser.uid, msg.log.alertId, false).catch(() => {});
+        }
         return;
       }
 
@@ -1866,52 +1874,61 @@ export default function App() {
     conditionType: AlertConditionType;
     thresholdValue: number;
     channels: string[];
+    frequency?: 'once' | 'every_time';
   }) => {
+    const frequency: 'once' | 'every_time' = input.frequency === 'once' ? 'once' : 'every_time';
+    let createdBackendAlert: AlertRuleRecord | null = null;
+
+    if (user && (!firebaseUser || user.id !== firebaseUser.uid)) {
+      try {
+        const res = await createUserAlert({ ...input, frequency });
+        createdBackendAlert = res.alert;
+      } catch {
+        // Fall back to Firestore or local alert record if session expired or offline
+      }
+    }
+
     if (firebaseUser && userDocReady) {
       try {
         const alertId = await createFirebaseAlert(firebaseUser.uid, {
+          ...(createdBackendAlert ? { id: createdBackendAlert.id } : {}),
           symbol: input.symbol,
           timeframe: input.timeframe,
           conditionType: input.conditionType,
           thresholdValue: input.thresholdValue,
+          frequency,
         });
         setSyncNotice(`Alert synced to Firebase (${input.symbol})`);
-        if (!user || user.id === firebaseUser.uid) {
-          setAlerts((prev) =>
-            prev.some((a) => a.id === alertId)
-              ? prev
-              : [
-                  {
-                    id: alertId,
-                    userId: firebaseUser.uid,
-                    symbol: input.symbol,
-                    timeframe: input.timeframe,
-                    conditionType: input.conditionType,
-                    thresholdValue: input.thresholdValue,
-                    channelsJson: JSON.stringify(input.channels),
-                    active: true,
-                    triggeredCount: 0,
-                    lastTriggeredAt: null,
-                    createdAt: new Date().toISOString(),
-                  },
-                  ...prev,
-                ]
-          );
-          return;
-        }
+        const syncedRecord: AlertRuleRecord = createdBackendAlert ?? {
+          id: alertId,
+          userId: firebaseUser.uid,
+          symbol: input.symbol,
+          timeframe: input.timeframe,
+          conditionType: input.conditionType,
+          thresholdValue: input.thresholdValue,
+          channelsJson: JSON.stringify(input.channels),
+          frequency,
+          active: true,
+          triggeredCount: 0,
+          lastTriggeredAt: null,
+          createdAt: new Date().toISOString(),
+        };
+        setAlerts((prev) =>
+          prev.some((a) => a.id === syncedRecord.id) ? prev : [syncedRecord, ...prev]
+        );
+        return;
       } catch {
         // Surface via handleFirestoreError log and continue fallback
       }
     }
 
-    if (user && (!firebaseUser || user.id !== firebaseUser.uid)) {
-      try {
-        const res = await createUserAlert(input);
-        setAlerts((prev) => [res.alert, ...prev]);
-        return;
-      } catch {
-        // Fall back to local alert record if session expired or offline
-      }
+    if (createdBackendAlert) {
+      setAlerts((prev) =>
+        prev.some((a) => a.id === createdBackendAlert!.id)
+          ? prev
+          : [createdBackendAlert!, ...prev]
+      );
+      return;
     }
 
     const localAlert: AlertRuleRecord = {
@@ -1921,6 +1938,7 @@ export default function App() {
       conditionType: input.conditionType,
       thresholdValue: input.thresholdValue,
       channelsJson: JSON.stringify(input.channels),
+      frequency,
       active: true,
       triggeredCount: 0,
       lastTriggeredAt: null,
@@ -3817,7 +3835,19 @@ export default function App() {
     });
 
     const unsubAlerts = subscribeFirebaseAlerts(uid, (cloudAlerts) => {
-      setAlerts(cloudAlerts);
+      setAlerts((prev) => {
+        const prevById = new Map(prev.map((a) => [a.id, a]));
+        return cloudAlerts.map((ca) => {
+          const existing = prevById.get(ca.id);
+          if (!existing) return ca;
+          return {
+            ...ca,
+            channelsJson: existing.channelsJson || ca.channelsJson,
+            triggeredCount: Math.max(existing.triggeredCount, ca.triggeredCount),
+            lastTriggeredAt: existing.lastTriggeredAt ?? ca.lastTriggeredAt,
+          };
+        });
+      });
     });
 
     return () => {
@@ -4366,15 +4396,10 @@ export default function App() {
                 activeTool={velaDrawingUi.activeTool}
                 activeMode={velaDrawingUi.activeMode}
                 priceAlertActive={priceAlertToolActive}
-                autoLock={velaDrawingUi.autoLock}
                 canUndo={velaDrawingUi.canUndo}
                 canRedo={velaDrawingUi.canRedo}
                 onSelectTool={handleSelectVelaTool}
-                onSelectMode={handleSelectVelaMode}
                 onTogglePriceAlert={handleTogglePriceAlertTool}
-                onToggleAutoLock={() =>
-                  drawingControllerRef.current?.setAutoLock(!velaDrawingUi.autoLock)
-                }
                 onUndo={() => drawingControllerRef.current?.undo()}
                 onRedo={() => drawingControllerRef.current?.redo()}
               />

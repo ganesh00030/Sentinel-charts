@@ -651,6 +651,7 @@ export async function createUserAlert(input: {
   conditionType: AlertConditionType;
   thresholdValue: number;
   channels: string[];
+  frequency?: 'once' | 'every_time';
 }): Promise<{ alert: AlertRuleRecord }> {
   return apiFetch('/api/user/alerts', {
     method: 'POST',

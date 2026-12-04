@@ -246,6 +246,11 @@
           "type": "boolean",
           "description": "Whether the alert rule is currently armed."
         },
+        "frequency": {
+          "type": "string",
+          "enum": ["once", "every_time"],
+          "description": "Trigger frequency mode: once (auto-disarms after firing) or every_time."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

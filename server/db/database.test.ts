@@ -38,3 +38,50 @@ test('AppDatabase initializes default watchlist and enforces per-user isolation'
     db.close();
   }
 });
+
+test('AppDatabase persists trigger_frequency and atomically disarms one-time alerts on trigger', () => {
+  const db = new AppDatabase(':memory:');
+  try {
+    const user = db.createUser('alerts@example.com', 'Alerts Trader', 'scrypt:salt:hash');
+    const onceRule = db.createAlert(user.id, {
+      symbol: 'BTCUSDT',
+      timeframe: '15',
+      conditionType: 'price_above',
+      thresholdValue: 100000,
+      channels: ['in_app'],
+      frequency: 'once',
+    });
+    const everyRule = db.createAlert(user.id, {
+      symbol: 'ETHUSDT',
+      timeframe: '15',
+      conditionType: 'price_below',
+      thresholdValue: 3000,
+      channels: ['in_app'],
+      frequency: 'every_time',
+    });
+
+    assert.equal(onceRule.frequency, 'once');
+    assert.equal(everyRule.frequency, 'every_time');
+    assert.equal(db.listAllActiveAlerts().length, 2);
+
+    const logOnce = db.recordAlertTrigger({
+      alertId: onceRule.id,
+      userId: user.id,
+      symbol: 'BTCUSDT',
+      triggerPrice: 100050,
+      message: 'BTC crossed above 100000',
+      deliveredChannels: ['in_app'],
+      disarmRule: true,
+    });
+    assert.equal(logOnce.disarmed, true);
+
+    const updatedOnce = db.findAlertById(user.id, onceRule.id);
+    assert.equal(updatedOnce?.active, false);
+    assert.equal(updatedOnce?.triggeredCount, 1);
+    assert.equal(db.listAllActiveAlerts().length, 1);
+    assert.equal(db.listAllActiveAlerts()[0]?.id, everyRule.id);
+  } finally {
+    db.close();
+  }
+});
+

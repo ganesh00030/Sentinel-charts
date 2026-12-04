@@ -1537,6 +1537,14 @@ export class AlertWorker {
     message: string,
     skipCooldown = false
   ): Promise<AlertLogRecord> {
+    const shouldDisarm = !skipCooldown && rule.frequency === 'once';
+    if (shouldDisarm) {
+      // Disarm synchronously in memory and SQLite before any async Telegram/FCM I/O so rapid
+      // consecutive ticks/bars or concurrent refresh() calls cannot re-trigger a One-time alert.
+      rule.active = false;
+      this.activeRules = this.activeRules.filter((r) => r.id !== rule.id);
+      this.db.toggleAlert(rule.userId, rule.id, false);
+    }
     if (!skipCooldown) {
       this.cooldowns.set(rule.id, Date.now());
     }
@@ -1585,11 +1593,13 @@ export class AlertWorker {
       triggerPrice,
       message,
       deliveredChannels: deliveredChannels.length > 0 ? deliveredChannels : ['in_app'],
+      disarmRule: shouldDisarm,
     });
 
     const isPriceCond = PRICE_CONDITIONS.has(rule.conditionType);
     const enrichedLog: AlertLogRecord = {
       ...baseLog,
+      ...(shouldDisarm ? { disarmed: true } : {}),
       ruleName: `${rule.symbol} ${formatConditionLabel(rule.conditionType)}`,
       ruleIds: [rule.id],
       eventIds: [isPriceCond ? rule.conditionType : rule.conditionType],

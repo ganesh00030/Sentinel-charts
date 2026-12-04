@@ -28,6 +28,7 @@ import {
   type AlertConditionType,
   type AlertLogRecord,
   type AlertRuleRecord,
+  type AlertTriggerFrequency,
   type BybitInterval,
   type BybitPerpInstrument,
   type BybitTicker,
@@ -103,6 +104,7 @@ interface SmcAlertsPanelProps {
     conditionType: AlertConditionType;
     thresholdValue: number;
     channels: string[];
+    frequency?: AlertTriggerFrequency;
   }) => Promise<void> | void;
   onToggleAlert: (id: string, active: boolean) => Promise<void> | void;
   onDeleteAlert: (id: string) => Promise<void> | void;
@@ -261,6 +263,7 @@ export function SmcAlertsPanel({
   const [conditionType, setConditionType] = useState<AlertConditionType>('price_above');
   const [alertInterval, setAlertInterval] = useState<BybitInterval>(interval);
   const [thresholdText, setThresholdText] = useState('');
+  const [frequency, setFrequency] = useState<AlertTriggerFrequency>('once');
   const [channels, setChannels] = useState<string[]>(['in_app']);
   const [submitting, setSubmitting] = useState(false);
   const [priceAlertError, setPriceAlertError] = useState<string | null>(null);
@@ -575,6 +578,7 @@ export function SmcAlertsPanel({
         conditionType,
         thresholdValue: threshold,
         channels,
+        frequency,
       });
       setThresholdText(
         currentPrice !== undefined && Number.isFinite(currentPrice) && currentPrice > 0
@@ -1611,6 +1615,44 @@ export function SmcAlertsPanel({
               </div>
             </div>
 
+            {/* Trigger Frequency (One time vs Every time) */}
+            <div className="space-y-1 min-w-0 w-full">
+              <div className="flex items-center justify-between gap-2 text-[10px] text-[#8fa3c4]">
+                <span>Trigger</span>
+                <span className="font-mono-tabular text-[#64779a]">
+                  {frequency === 'once' ? 'Disarms after firing' : 'Repeats every cross'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 min-w-0 w-full">
+                {(
+                  [
+                    { id: 'once', label: 'One time' },
+                    { id: 'every_time', label: 'Every time' },
+                  ] as const
+                ).map((opt) => {
+                  const selected = frequency === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={
+                        opt.id === 'once' ? 'price-alert-freq-once' : 'price-alert-freq-every'
+                      }
+                      aria-pressed={selected}
+                      onClick={() => setFrequency(opt.id)}
+                      className={`min-h-[34px] min-w-0 px-2 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-[#f5bf35]/14 border-[#f5bf35]/65 text-[#f5bf35]'
+                          : 'bg-[#04060d] border-[rgba(110,150,215,0.24)] text-[#93a7c8]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Delivery Channels */}
             <div className="grid grid-cols-3 gap-1.5 min-w-0 w-full">
               {(
@@ -1729,6 +1771,8 @@ export function SmcAlertsPanel({
                 const isTesting = testingPriceAlertId === alert.id;
                 const triggeredText = formatTriggeredTime(alert.lastTriggeredAt);
                 const hasTriggered = Boolean(alert.lastTriggeredAt);
+                const isOnce = (alert.frequency ?? 'every_time') === 'once';
+                const isDisarmedOnce = !alert.active && hasTriggered && isOnce;
                 return (
                   <div
                     key={alert.id}
@@ -1738,7 +1782,7 @@ export function SmcAlertsPanel({
                         : 'bg-[#060a15] border-[rgba(110,150,215,0.14)] opacity-65'
                     }`}
                   >
-                    {/* Row 1: Symbol + Timeframe on left, Triggered Time side-by-side on right */}
+                    {/* Row 1: Symbol + Timeframe + Frequency on left, Triggered Time side-by-side on right */}
                     <div className="flex items-center justify-between gap-2 min-w-0">
                       <button
                         type="button"
@@ -1751,6 +1795,17 @@ export function SmcAlertsPanel({
                         <span className="px-1 py-0.5 rounded bg-[#00e0ff]/10 text-[#00e0ff] font-mono-tabular text-[9.5px] font-semibold shrink-0">
                           {INTERVAL_LABELS[alert.timeframe as BybitInterval] ?? alert.timeframe}
                         </span>
+                        <span
+                          className={`px-1 py-0.5 rounded font-mono-tabular text-[9px] font-semibold shrink-0 ${
+                            isDisarmedOnce
+                              ? 'bg-[#64779a]/15 text-[#94a3b8]'
+                              : isOnce
+                                ? 'bg-[#f5bf35]/12 text-[#f5bf35]'
+                                : 'bg-[#00ff9d]/10 text-[#00ff9d]'
+                          }`}
+                        >
+                          {isDisarmedOnce ? 'Disarmed' : isOnce ? 'One time' : 'Every time'}
+                        </span>
                       </button>
 
                       <span
@@ -1759,7 +1814,7 @@ export function SmcAlertsPanel({
                         }`}
                         title={
                           hasTriggered
-                            ? `Last triggered: ${new Date(alert.lastTriggeredAt!).toLocaleString()}`
+                            ? `${isDisarmedOnce ? 'Triggered & disarmed' : 'Last triggered'}: ${new Date(alert.lastTriggeredAt!).toLocaleString()}`
                             : 'Armed and waiting for trigger'
                         }
                       >

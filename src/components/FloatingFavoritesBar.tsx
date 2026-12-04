@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BellPlus, Eraser, GripVertical, Lock, Redo2, Ruler, Undo2, Unlock } from 'lucide-react';
+import { BellPlus, GripVertical, Redo2, Undo2 } from 'lucide-react';
 import type { DrawingTypeKey } from '@luxalgo/vela';
 import {
   getVelaToolIcon,
@@ -11,15 +11,12 @@ import { VelaToolIcon } from './VelaToolIcon';
 interface FloatingFavoritesBarProps {
   favoriteTools: DrawingTypeKey[];
   activeTool: DrawingTypeKey | null;
-  activeMode: VelaToolbarMode;
+  activeMode?: VelaToolbarMode;
   priceAlertActive?: boolean;
-  autoLock?: boolean;
   canUndo?: boolean;
   canRedo?: boolean;
   onSelectTool: (tool: DrawingTypeKey | null) => void;
-  onSelectMode?: (mode: VelaToolbarMode) => void;
   onTogglePriceAlert?: () => void;
-  onToggleAutoLock?: () => void;
   onUndo?: () => void;
   onRedo?: () => void;
 }
@@ -29,15 +26,12 @@ const POSITION_STORAGE_KEY = 'sentinel_floating_favs_pos_v2';
 export function FloatingFavoritesBar({
   favoriteTools,
   activeTool,
-  activeMode,
+  activeMode = null,
   priceAlertActive = false,
-  autoLock = false,
   canUndo = false,
   canRedo = false,
   onSelectTool,
-  onSelectMode,
   onTogglePriceAlert,
-  onToggleAutoLock,
   onUndo,
   onRedo,
 }: FloatingFavoritesBarProps) {
@@ -57,7 +51,7 @@ export function FloatingFavoritesBar({
       if (raw) {
         const parsed = JSON.parse(raw) as { x?: number; y?: number };
         if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-          return { x: Math.max(6, parsed.x), y: Math.max(6, parsed.y) };
+          return { x: Math.max(4, parsed.x), y: Math.max(4, parsed.y) };
         }
       }
     } catch {
@@ -71,19 +65,19 @@ export function FloatingFavoritesBar({
   const clampToParent = useCallback((x: number, y: number) => {
     const bar = barRef.current;
     const parent = bar?.parentElement;
-    if (!bar || !parent) return { x: Math.max(6, Math.round(x)), y: Math.max(6, Math.round(y)) };
+    if (!bar || !parent) return { x: Math.max(4, Math.round(x)), y: Math.max(4, Math.round(y)) };
     const parentW = parent.clientWidth;
     const parentH = parent.clientHeight;
     const barW = bar.offsetWidth;
     const barH = bar.offsetHeight;
     if (parentW <= 0 || parentH <= 0 || barW <= 0 || barH <= 0) {
-      return { x: Math.max(6, Math.round(x)), y: Math.max(6, Math.round(y)) };
+      return { x: Math.max(4, Math.round(x)), y: Math.max(4, Math.round(y)) };
     }
-    const maxX = Math.max(6, parentW - barW - 6);
-    const maxY = Math.max(6, parentH - barH - 6);
+    const maxX = Math.max(4, parentW - barW - 4);
+    const maxY = Math.max(4, parentH - barH - 4);
     return {
-      x: Math.max(6, Math.min(maxX, Math.round(x))),
-      y: Math.max(6, Math.min(maxY, Math.round(y))),
+      x: Math.max(4, Math.min(maxX, Math.round(x))),
+      y: Math.max(4, Math.min(maxY, Math.round(y))),
     };
   }, []);
 
@@ -164,6 +158,8 @@ export function FloatingFavoritesBar({
 
   if (favoriteTools.length === 0) return null;
 
+  const hasTrailingActions = Boolean(onUndo || onRedo || onTogglePriceAlert);
+
   return (
     <div
       ref={barRef}
@@ -173,7 +169,7 @@ export function FloatingFavoritesBar({
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
       style={{ left: pos.x, top: pos.y }}
-      className={`sentinel-panel flex items-center gap-0.5 max-w-[calc(100%-12px)] rounded-lg px-1 py-1 select-none !absolute z-30 ${
+      className={`sentinel-panel flex items-center gap-0.5 max-w-[calc(100%-8px)] h-6 rounded-md px-1 py-0 select-none !absolute z-30 ${
         dragging ? 'ring-1 ring-[#00e0ff]/75' : ''
       }`}
     >
@@ -187,9 +183,9 @@ export function FloatingFavoritesBar({
         onPointerMove={handleGripPointerMove}
         onPointerUp={handleGripPointerEnd}
         onPointerCancel={handleGripPointerEnd}
-        className="touch-none shrink-0 w-5 h-7 flex items-center justify-center rounded text-[#64779a] hover:text-[#00e0ff] cursor-grab active:cursor-grabbing"
+        className="touch-none shrink-0 w-4 h-5 flex items-center justify-center rounded text-[#64779a] hover:text-[#00e0ff] cursor-grab active:cursor-grabbing"
       >
-        <GripVertical className="w-3.5 h-3.5" aria-hidden="true" />
+        <GripVertical className="w-3 h-3" aria-hidden="true" />
       </button>
 
       {/* Compact Scrollable Row of Starred Vela Tool Icons */}
@@ -207,80 +203,20 @@ export function FloatingFavoritesBar({
               aria-pressed={isActive}
               title={label}
               onClick={() => onSelectTool(isActive ? null : tool)}
-              className={`shrink-0 w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+              className={`shrink-0 w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer ${
                 isActive
                   ? 'bg-[#00e0ff]/18 text-[#00e0ff] ring-1 ring-[#00e0ff]/60'
                   : 'text-[#e6eefc] hover:text-[#00e0ff] hover:bg-[#162442]/70'
               }`}
             >
-              <VelaToolIcon svg={svg} className="w-[15px] h-[15px]" />
+              <VelaToolIcon svg={svg} className="w-[13px] h-[13px]" />
             </button>
           );
         })}
       </div>
 
-      {onSelectMode && (
-        <>
-          <span className="h-4 w-px bg-[rgba(110,150,215,0.22)] mx-0.5 shrink-0" aria-hidden="true" />
-          <button
-            type="button"
-            aria-label="Measure Ruler"
-            aria-pressed={activeMode === 'measure'}
-            title="Measure Ruler (Shift+Click)"
-            onClick={() => onSelectMode(activeMode === 'measure' ? null : 'measure')}
-            className={`shrink-0 w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
-              activeMode === 'measure'
-                ? 'bg-[#00e0ff]/18 text-[#00e0ff] ring-1 ring-[#00e0ff]/60'
-                : 'text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#162442]/70'
-            }`}
-          >
-            <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            aria-label="Eraser"
-            aria-pressed={activeMode === 'eraser'}
-            title="Eraser (Click or drag across drawings to delete)"
-            onClick={() => onSelectMode(activeMode === 'eraser' ? null : 'eraser')}
-            className={`shrink-0 w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
-              activeMode === 'eraser'
-                ? 'bg-[#f43f5e]/18 text-[#f43f5e] ring-1 ring-[#f43f5e]/60'
-                : 'text-[#93a7c8] hover:text-[#f43f5e] hover:bg-[#162442]/70'
-            }`}
-          >
-            <Eraser className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-        </>
-      )}
-
-      {onToggleAutoLock && (
-        <button
-          type="button"
-          data-testid="floating-fav-autolock-btn"
-          aria-label={
-            autoLock
-              ? 'Auto-Lock: ON (Click to unlock drawings)'
-              : 'Auto-Lock Drawings (Prevent moving or deleting)'
-          }
-          aria-pressed={autoLock}
-          title={
-            autoLock
-              ? 'Auto-Lock: ON — Drawings locked (Click to unlock)'
-              : 'Auto-Lock Drawings (Prevent moving or deleting)'
-          }
-          onClick={onToggleAutoLock}
-          className={`shrink-0 w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
-            autoLock
-              ? 'bg-[#f5bf35]/20 text-[#f5bf35] ring-1 ring-[#f5bf35]/60'
-              : 'text-[#93a7c8] hover:text-[#f5bf35] hover:bg-[#162442]/70'
-          }`}
-        >
-          {autoLock ? (
-            <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-          ) : (
-            <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
-          )}
-        </button>
+      {hasTrailingActions && (
+        <span className="h-3.5 w-px bg-[rgba(110,150,215,0.22)] mx-0.5 shrink-0" aria-hidden="true" />
       )}
 
       {onUndo && (
@@ -291,9 +227,9 @@ export function FloatingFavoritesBar({
           aria-label="Undo last drawing"
           title="Undo Drawing (Ctrl+Z)"
           onClick={onUndo}
-          className="shrink-0 w-7 h-7 rounded-md flex items-center justify-center text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/70 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+          className="shrink-0 w-5 h-5 rounded flex items-center justify-center text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/70 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
         >
-          <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+          <Undo2 className="w-3 h-3" aria-hidden="true" />
         </button>
       )}
 
@@ -305,9 +241,9 @@ export function FloatingFavoritesBar({
           aria-label="Redo last drawing"
           title="Redo Drawing (Ctrl+Y)"
           onClick={onRedo}
-          className="shrink-0 w-7 h-7 rounded-md flex items-center justify-center text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/70 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+          className="shrink-0 w-5 h-5 rounded flex items-center justify-center text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/70 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
         >
-          <Redo2 className="w-3.5 h-3.5" aria-hidden="true" />
+          <Redo2 className="w-3 h-3" aria-hidden="true" />
         </button>
       )}
 
@@ -318,13 +254,13 @@ export function FloatingFavoritesBar({
           aria-pressed={priceAlertActive}
           title="Price Alert Line (Alt+A)"
           onClick={onTogglePriceAlert}
-          className={`shrink-0 w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+          className={`shrink-0 w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer ${
             priceAlertActive
               ? 'bg-[#f5bf35]/20 text-[#f5bf35] ring-1 ring-[#f5bf35]/60'
               : 'text-[#f5bf35]/85 hover:text-[#f5bf35] hover:bg-[#162442]/70'
           }`}
         >
-          <BellPlus className="w-3.5 h-3.5" aria-hidden="true" />
+          <BellPlus className="w-3 h-3" aria-hidden="true" />
         </button>
       )}
     </div>

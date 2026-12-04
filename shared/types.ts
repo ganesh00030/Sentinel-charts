@@ -171,6 +171,8 @@ export type AlertConditionType =
 
 export type AlertChannel = 'in_app' | 'telegram' | 'fcm';
 
+export type AlertTriggerFrequency = 'once' | 'every_time';
+
 export interface AlertRuleRecord {
   id: string;
   userId?: string;
@@ -179,6 +181,7 @@ export interface AlertRuleRecord {
   conditionType: AlertConditionType;
   thresholdValue: number;
   channelsJson: string;
+  frequency?: AlertTriggerFrequency;
   active: boolean;
   triggeredCount: number;
   lastTriggeredAt: string | null;
@@ -193,6 +196,7 @@ export interface AlertLogRecord {
   message: string;
   deliveredChannels: string[];
   triggeredAt: string;
+  disarmed?: boolean;
   ruleName?: string;
   ruleIds?: string[];
   eventIds?: string[];

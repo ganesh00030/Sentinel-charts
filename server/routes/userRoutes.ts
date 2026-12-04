@@ -644,6 +644,7 @@ export function createUserRouter(
       )
     );
     if (channels.length === 0) channels.push('in_app');
+    const frequency = req.body?.frequency === 'once' ? 'once' : 'every_time';
 
     const alert = db.createAlert(req.user!.id, {
       symbol,
@@ -651,6 +652,7 @@ export function createUserRouter(
       conditionType,
       thresholdValue,
       channels,
+      frequency,
     });
     alertWorker?.refresh();
     res.status(201).json({ alert });
