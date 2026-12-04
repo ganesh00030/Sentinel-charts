@@ -2986,6 +2986,14 @@ export default function App() {
       sourceLabel?: string;
     }) => {
       const rich = parseFirebaseUiStateJson(input.uiStateJson);
+      if (
+        (firebaseWorkspaceHydratedRef.current || backendUiHydratedRef.current) &&
+        typeof rich?.sourceClientId === 'string' &&
+        rich.sourceClientId === paperSyncClientIdRef.current
+      ) {
+        return;
+      }
+
       const effectiveUpdatedAtMs =
         typeof input.updatedAtMs === 'number' && Number.isFinite(input.updatedAtMs)
           ? input.updatedAtMs
@@ -3001,28 +3009,69 @@ export default function App() {
         return;
       }
 
+      const syncedTabs = rich ? normalizeDesktopTabsForSync(rich.desktopTabs) : null;
+      let resolvedActiveSymbol = input.activeSymbol;
+      let resolvedActiveInterval = input.activeInterval;
+      let resolvedLayoutType = input.layoutType;
+
+      if (syncedTabs && syncedTabs.length > 0) {
+        const targetTab =
+          (typeof rich?.activeDesktopTabId === 'string'
+            ? syncedTabs.find((t) => t.id === rich.activeDesktopTabId)
+            : undefined) ?? syncedTabs[0];
+        if (!resolvedLayoutType) {
+          resolvedLayoutType = targetTab.layoutType;
+        }
+        const prefix = targetTab.id === 'dtab-1' ? '' : `${targetTab.id}-`;
+        const desiredPaneId =
+          typeof rich?.activePaneId === 'string' ? rich.activePaneId : targetTab.activePaneId;
+        const activeIdx = targetTab.panes.findIndex(
+          (_, idx) => `${prefix}pane-${idx + 1}` === desiredPaneId
+        );
+        const targetPane = targetTab.panes[activeIdx >= 0 ? activeIdx : 0] ?? targetTab.panes[0];
+        if (targetPane) {
+          if (!resolvedActiveSymbol) resolvedActiveSymbol = targetPane.symbol;
+          if (!resolvedActiveInterval) resolvedActiveInterval = targetPane.interval;
+        }
+      }
+
       const fallbackSymbol =
-        input.activeSymbol ??
+        resolvedActiveSymbol ??
         (Array.isArray(rich?.panes) &&
         rich.panes[0] &&
         typeof (rich.panes[0] as Record<string, unknown>).symbol === 'string'
           ? String((rich.panes[0] as Record<string, unknown>).symbol)
           : activeSymbolRef.current);
       const fallbackInterval =
-        input.activeInterval ??
+        resolvedActiveInterval ??
         (Array.isArray(rich?.panes) &&
         rich.panes[0] &&
         typeof (rich.panes[0] as Record<string, unknown>).interval === 'string'
           ? ((rich.panes[0] as Record<string, unknown>).interval as BybitInterval)
           : '15');
-      const fallbackLayout = input.layoutType ?? '1x1';
+      const fallbackLayout = resolvedLayoutType ?? '1x1';
+
+      const richWatchlists =
+        Array.isArray(rich?.watchlists) && rich.watchlists.length > 0
+          ? (rich.watchlists as WatchlistCollection[])
+          : null;
+      const fallbackWatchlistSymbols =
+        input.watchlistSymbols ??
+        richWatchlists?.find((w) => w.id === 'list-1' || (!w.isRedFlag && w.id !== 'red'))
+          ?.symbols ??
+        [];
+      const fallbackRedFlagSymbols =
+        input.redFlagSymbols ??
+        richWatchlists?.find((w) => w.isRedFlag || w.id === 'red' || w.id === 'list-red')
+          ?.symbols ??
+        [];
 
       const contentSig = buildCanonicalWorkspaceSig({
         activeSymbol: fallbackSymbol,
         activeInterval: fallbackInterval,
         layoutType: fallbackLayout,
-        watchlistSymbols: input.watchlistSymbols ?? [],
-        redFlagSymbols: input.redFlagSymbols ?? [],
+        watchlistSymbols: fallbackWatchlistSymbols,
+        redFlagSymbols: fallbackRedFlagSymbols,
         uiStateJson: input.uiStateJson ?? undefined,
       });
 
@@ -3053,7 +3102,6 @@ export default function App() {
 
       let appliedDesktopTabs = false;
       if (rich) {
-        const syncedTabs = normalizeDesktopTabsForSync(rich.desktopTabs);
         if (syncedTabs && syncedTabs.length > 0) {
           appliedDesktopTabs = true;
           const preliminaryTabs: DesktopChartTab[] = syncedTabs.map((t) => {
@@ -3091,8 +3139,10 @@ export default function App() {
             return t;
           });
           activeDesktopTabIdRef.current = targetTabId;
-          setDesktopTabs(restoredTabs);
-          setActiveDesktopTabId(targetTabId);
+          setDesktopTabs((prev) =>
+            JSON.stringify(prev) === JSON.stringify(restoredTabs) ? prev : restoredTabs
+          );
+          setActiveDesktopTabId((prev) => (prev === targetTabId ? prev : targetTabId));
         } else {
           const normalizedPanes = normalizeWorkspacePanesForSync(rich.panes);
           if (normalizedPanes) {
@@ -3119,7 +3169,9 @@ export default function App() {
         }
 
         if (typeof rich.rightSidebarOpen === 'boolean') {
-          setRightSidebarOpen(rich.rightSidebarOpen);
+          setRightSidebarOpen((prev) =>
+            prev === rich.rightSidebarOpen ? prev : (rich.rightSidebarOpen as boolean)
+          );
         }
         if (
           typeof rich.rightTab === 'string' &&
@@ -3127,52 +3179,81 @@ export default function App() {
             rich.rightTab
           )
         ) {
-          setRightTab(rich.rightTab as RightTab);
+          setRightTab((prev) => (prev === rich.rightTab ? prev : (rich.rightTab as RightTab)));
         }
         if (typeof rich.bottomDrawerOpen === 'boolean') {
-          setBottomDrawerOpen(rich.bottomDrawerOpen);
+          setBottomDrawerOpen((prev) =>
+            prev === rich.bottomDrawerOpen ? prev : (rich.bottomDrawerOpen as boolean)
+          );
         }
         if (
           typeof rich.bottomTab === 'string' &&
           ['paper', 'notes', 'alerts'].includes(rich.bottomTab)
         ) {
-          setBottomTab(rich.bottomTab as BottomDrawerTab);
+          setBottomTab((prev) =>
+            prev === rich.bottomTab ? prev : (rich.bottomTab as BottomDrawerTab)
+          );
         }
         if (typeof rich.showFloatingFavoritesDesktop === 'boolean') {
-          setShowFloatingFavoritesDesktop(rich.showFloatingFavoritesDesktop);
+          setShowFloatingFavoritesDesktop((prev) =>
+            prev === rich.showFloatingFavoritesDesktop
+              ? prev
+              : (rich.showFloatingFavoritesDesktop as boolean)
+          );
         }
         if (typeof rich.showFloatingFavoritesMobile === 'boolean') {
-          setShowFloatingFavoritesMobile(rich.showFloatingFavoritesMobile);
+          setShowFloatingFavoritesMobile((prev) =>
+            prev === rich.showFloatingFavoritesMobile
+              ? prev
+              : (rich.showFloatingFavoritesMobile as boolean)
+          );
         }
         if (rich.syncConfig && typeof rich.syncConfig === 'object') {
-          setSyncConfig(rich.syncConfig as LayoutSyncConfig);
+          const nextSync = rich.syncConfig as LayoutSyncConfig;
+          setSyncConfig((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextSync) ? prev : nextSync
+          );
         }
         if (rich.indicators && typeof rich.indicators === 'object') {
           const incomingInd = rich.indicators as Partial<IndicatorSettings>;
-          setIndicators({
+          const nextInd: IndicatorSettings = {
             ...INITIAL_INDICATORS,
             ...incomingInd,
             rsiConfig: normalizeRsiConfig(incomingInd.rsiConfig),
             smc: { ...INITIAL_INDICATORS.smc, ...(incomingInd.smc ?? {}) },
-          });
+          };
+          setIndicators((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextInd) ? prev : nextInd
+          );
         }
         if (rich.candleStyle && typeof rich.candleStyle === 'object') {
-          setCandleStyle(rich.candleStyle as CandleStyleConfig);
+          const nextStyle = rich.candleStyle as CandleStyleConfig;
+          setCandleStyle((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextStyle) ? prev : nextStyle
+          );
         }
         if (Array.isArray(rich.indicatorPresets)) {
-          setIndicatorPresets(rich.indicatorPresets as IndicatorPreset[]);
+          const nextPresets = rich.indicatorPresets as IndicatorPreset[];
+          setIndicatorPresets((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextPresets) ? prev : nextPresets
+          );
         }
         if (Array.isArray(rich.watchlists) && rich.watchlists.length > 0) {
-          setWatchlists(rich.watchlists as WatchlistCollection[]);
+          const nextWl = rich.watchlists as WatchlistCollection[];
+          setWatchlists((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextWl) ? prev : nextWl
+          );
           if (typeof rich.activeWatchlistId === 'string' && rich.activeWatchlistId) {
-            setActiveWatchlistId(rich.activeWatchlistId);
+            setActiveWatchlistId((prev) =>
+              prev === rich.activeWatchlistId ? prev : (rich.activeWatchlistId as string)
+            );
           }
         } else if (
           (input.watchlistSymbols && input.watchlistSymbols.length > 0) ||
           (input.redFlagSymbols && input.redFlagSymbols.length > 0)
         ) {
-          setWatchlists((prev) =>
-            prev.map((w) => {
+          setWatchlists((prev) => {
+            const nextWl = prev.map((w) => {
               if (w.id === 'list-1' && input.watchlistSymbols && input.watchlistSymbols.length > 0) {
                 return { ...w, symbols: input.watchlistSymbols };
               }
@@ -3183,21 +3264,31 @@ export default function App() {
                 return { ...w, symbols: input.redFlagSymbols };
               }
               return w;
-            })
-          );
+            });
+            return JSON.stringify(prev) === JSON.stringify(nextWl) ? prev : nextWl;
+          });
         }
         if (rich.sessionSettings && typeof rich.sessionSettings === 'object') {
           const ss = rich.sessionSettings as Partial<TradingSessionSettings>;
-          setSessionSettings({
+          const nextSession: TradingSessionSettings = {
             showClock: typeof ss.showClock === 'boolean' ? ss.showClock : true,
             showSessionBoxes: Boolean(ss.showSessionBoxes),
-          });
+          };
+          setSessionSettings((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextSession) ? prev : nextSession
+          );
         }
         if (rich.chartSettings && typeof rich.chartSettings === 'object') {
-          setChartSettings(mergeChartSettings(rich.chartSettings as Partial<ChartSettings>));
+          const nextChartSettings = mergeChartSettings(rich.chartSettings as Partial<ChartSettings>);
+          setChartSettings((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextChartSettings) ? prev : nextChartSettings
+          );
         }
         if (Array.isArray(rich.favoriteTimeframes) && rich.favoriteTimeframes.length > 0) {
-          setFavoriteTimeframes(rich.favoriteTimeframes as BybitInterval[]);
+          const nextFavTf = rich.favoriteTimeframes as BybitInterval[];
+          setFavoriteTimeframes((prev) =>
+            JSON.stringify(prev) === JSON.stringify(nextFavTf) ? prev : nextFavTf
+          );
         }
         if (rich.paperAccount && typeof rich.paperAccount === 'object') {
           const incomingPaper = sanitizePaperAccountState(rich.paperAccount);
@@ -3209,11 +3300,25 @@ export default function App() {
           }
         }
         if (Array.isArray(rich.smcRules) && rich.smcRules.length > 0) {
-          saveSmcSentinelRules(rich.smcRules as SmcSentinelAlertRule[]);
+          const incomingRules = rich.smcRules as SmcSentinelAlertRule[];
+          const currentRules = loadSmcSentinelRules();
+          const rulesChanged =
+            JSON.stringify(incomingRules) !== JSON.stringify(currentRules);
+          let wlChanged = false;
           if (Array.isArray(rich.smcWatchlist)) {
-            saveAlertsWatchlist(rich.smcWatchlist as string[]);
+            const incomingWl = rich.smcWatchlist as string[];
+            const currentWl = loadAlertsWatchlist();
+            wlChanged = JSON.stringify(incomingWl) !== JSON.stringify(currentWl);
+            if (wlChanged) {
+              saveAlertsWatchlist(incomingWl);
+            }
           }
-          setSmcConfigSyncVersion((v) => v + 1);
+          if (rulesChanged) {
+            saveSmcSentinelRules(incomingRules);
+          }
+          if (rulesChanged || wlChanged) {
+            setSmcConfigSyncVersion((v) => v + 1);
+          }
         }
       } else {
         if (input.activeSymbol && input.activeInterval) {
@@ -3229,8 +3334,8 @@ export default function App() {
           (input.watchlistSymbols && input.watchlistSymbols.length > 0) ||
           (input.redFlagSymbols && input.redFlagSymbols.length > 0)
         ) {
-          setWatchlists((prev) =>
-            prev.map((w) => {
+          setWatchlists((prev) => {
+            const nextWl = prev.map((w) => {
               if (w.id === 'list-1' && input.watchlistSymbols && input.watchlistSymbols.length > 0) {
                 return { ...w, symbols: input.watchlistSymbols };
               }
@@ -3241,8 +3346,9 @@ export default function App() {
                 return { ...w, symbols: input.redFlagSymbols };
               }
               return w;
-            })
-          );
+            });
+            return JSON.stringify(prev) === JSON.stringify(nextWl) ? prev : nextWl;
+          });
         }
       }
 
@@ -3250,7 +3356,7 @@ export default function App() {
         setLayoutType(input.layoutType);
       }
       if (input.sourceLabel) {
-        setSyncNotice(input.sourceLabel);
+        setSyncNotice((prev) => (prev === input.sourceLabel ? prev : input.sourceLabel!));
       }
     },
     []
@@ -3459,6 +3565,14 @@ export default function App() {
   const handleAuthenticatedRef = useRef(handleAuthenticated);
   handleAuthenticatedRef.current = handleAuthenticated;
 
+  const handleCloseAuthModal = useCallback(() => {
+    setAuthModalOpen(false);
+  }, []);
+
+  const handleModalAuthenticated = useCallback((auth: AuthResponse) => {
+    void handleAuthenticatedRef.current(auth);
+  }, []);
+
   const buildFirebaseWorkspacePayload = useCallback((): FirebaseWorkspaceData => {
     const primarySymbols =
       watchlists.find((w) => w.id === 'list-1' || (!w.isRedFlag && w.id !== 'red'))?.symbols ?? [];
@@ -3578,7 +3692,7 @@ export default function App() {
     if (!authReady) return;
     if (!firebaseUser) {
       firebaseWorkspaceHydratedRef.current = false;
-      setFirebaseWorkspaceHydrated(false);
+      setFirebaseWorkspaceHydrated((prev) => (prev ? false : prev));
       lastFirebaseWsSigRef.current = '';
       lastAppliedFirebaseWsTsRef.current = 0;
       suppressFirebaseWsPushUntilMsRef.current = 0;
@@ -3621,13 +3735,13 @@ export default function App() {
             void saveFirebaseWorkspace(uid, seedPayload).catch(() => {});
           }
           firebaseWorkspaceHydratedRef.current = true;
-          setFirebaseWorkspaceHydrated(true);
+          setFirebaseWorkspaceHydrated((prev) => (prev ? prev : true));
           return;
         }
 
         const wasHydrated = firebaseWorkspaceHydratedRef.current;
         firebaseWorkspaceHydratedRef.current = true;
-        setFirebaseWorkspaceHydrated(true);
+        setFirebaseWorkspaceHydrated((prev) => (prev ? prev : true));
 
         // Ignore our own write echo once already hydrated
         if (wasHydrated && ws.sourceClientId === paperSyncClientIdRef.current) {
@@ -5203,12 +5317,12 @@ export default function App() {
 
       <AuthModal
         open={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-        onAuthenticated={(auth) => void handleAuthenticated(auth)}
+        onClose={handleCloseAuthModal}
+        onAuthenticated={handleModalAuthenticated}
       />
 
       <GoogleHandoffOverlay
-        onAuthenticated={(auth) => void handleAuthenticated(auth)}
+        onAuthenticated={handleModalAuthenticated}
       />
 
       <MobileDrawingsSheet

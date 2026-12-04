@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Smartphone, X } from 'lucide-react';
 import type { AuthResponse, UserProfile } from '../../shared/types';
 import {
@@ -27,6 +27,11 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
     signInWithGoogleCredential,
     getLastGoogleOAuthTokens,
   } = useFirebase();
+
+  const onAuthenticatedRef = useRef(onAuthenticated);
+  onAuthenticatedRef.current = onAuthenticated;
+  const signInWithGoogleCredentialRef = useRef(signInWithGoogleCredential);
+  signInWithGoogleCredentialRef.current = signInWithGoogleCredential;
 
   const [urlHandoffId, setUrlHandoffId] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
@@ -75,11 +80,11 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
             // ignore
           }
           if (res.googleIdToken || res.googleAccessToken) {
-            await signInWithGoogleCredential(res.googleIdToken, res.googleAccessToken).catch(
-              () => null
-            );
+            await signInWithGoogleCredentialRef
+              .current(res.googleIdToken, res.googleAccessToken)
+              .catch(() => null);
           }
-          onAuthenticated({ token: res.token, user: res.user });
+          onAuthenticatedRef.current({ token: res.token, user: res.user });
         }
       } catch {
         // Keep polling across app resume
@@ -108,12 +113,14 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
         document.removeEventListener('visibilitychange', onFocusOrVisible);
       }
     };
-  }, [urlHandoffId, onAuthenticated, signInWithGoogleCredential]);
+  }, [urlHandoffId]);
+
+  const firebaseUid = firebaseUser?.uid ?? null;
 
   // 2. Detect pending Android Google Sign-In request on an already-signed-in Desktop/Chrome session
   useEffect(() => {
-    if (urlHandoffId || isNativeAndroid() || !authReady || !firebaseUser) {
-      setRemotePendingHandoffId(null);
+    if (urlHandoffId || isNativeAndroid() || !authReady || !firebaseUid) {
+      setRemotePendingHandoffId((prev) => (prev === null ? prev : null));
       return;
     }
 
@@ -125,11 +132,9 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
         const localOwnId = window.localStorage.getItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
         const res = await fetchPendingGoogleHandoff();
         if (disposed) return;
-        if (res.handoffId && res.handoffId !== localOwnId) {
-          setRemotePendingHandoffId(res.handoffId);
-        } else {
-          setRemotePendingHandoffId(null);
-        }
+        const nextId =
+          res.handoffId && res.handoffId !== localOwnId ? res.handoffId : null;
+        setRemotePendingHandoffId((prev) => (prev === nextId ? prev : nextId));
       } catch {
         // ignore transient errors
       }
@@ -145,7 +150,7 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
       clearInterval(timer);
       window.removeEventListener('focus', checkRemotePending);
     };
-  }, [urlHandoffId, authReady, firebaseUser]);
+  }, [urlHandoffId, authReady, firebaseUid]);
 
   const finishHandoffWithUser = useCallback(
     async (handoffId: string, fbUser: NonNullable<typeof firebaseUser>) => {

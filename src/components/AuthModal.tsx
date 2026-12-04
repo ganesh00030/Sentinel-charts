@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ExternalLink, RefreshCw, X } from 'lucide-react';
 import firebaseConfig from '../../firebase-applet-config.json';
 import type { AuthResponse } from '../../shared/types';
@@ -49,6 +49,14 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
     firebaseError,
     clearFirebaseError,
   } = useFirebase();
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const onAuthenticatedRef = useRef(onAuthenticated);
+  onAuthenticatedRef.current = onAuthenticated;
+  const signInWithGoogleCredentialRef = useRef(signInWithGoogleCredential);
+  signInWithGoogleCredentialRef.current = signInWithGoogleCredential;
+
   const [startingHandoff, setStartingHandoff] = useState(false);
   const [pendingHandoffId, setPendingHandoffId] = useState<string | null>(() => {
     try {
@@ -65,46 +73,43 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open]);
 
-  const checkPendingHandoff = useCallback(
-    async (handoffId: string) => {
-      try {
-        const res = await pollGoogleHandoff(handoffId);
-        if (res.status === 'expired') {
-          try {
-            window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
-          } catch {
-            // ignore
-          }
-          setPendingHandoffId(null);
-          return;
+  const checkPendingHandoff = useCallback(async (handoffId: string) => {
+    try {
+      const res = await pollGoogleHandoff(handoffId);
+      if (res.status === 'expired') {
+        try {
+          window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
+        } catch {
+          // ignore
         }
-        if (res.status === 'completed' && res.token && res.user) {
-          try {
-            window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
-          } catch {
-            // ignore
-          }
-          setPendingHandoffId(null);
-          if (res.googleIdToken || res.googleAccessToken) {
-            await signInWithGoogleCredential(res.googleIdToken, res.googleAccessToken).catch(
-              () => null
-            );
-          }
-          onAuthenticated({ token: res.token, user: res.user });
-          onClose();
-        }
-      } catch {
-        // Keep polling across transient network switches while returning from browser
+        setPendingHandoffId((prev) => (prev === null ? prev : null));
+        return;
       }
-    },
-    [onAuthenticated, onClose, signInWithGoogleCredential]
-  );
+      if (res.status === 'completed' && res.token && res.user) {
+        try {
+          window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+        setPendingHandoffId((prev) => (prev === null ? prev : null));
+        if (res.googleIdToken || res.googleAccessToken) {
+          await signInWithGoogleCredentialRef
+            .current(res.googleIdToken, res.googleAccessToken)
+            .catch(() => null);
+        }
+        onAuthenticatedRef.current({ token: res.token, user: res.user });
+        onCloseRef.current();
+      }
+    } catch {
+      // Keep polling across transient network switches while returning from browser
+    }
+  }, []);
 
   useEffect(() => {
     if (!open || !pendingHandoffId) return;

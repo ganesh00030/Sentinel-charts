@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Minus, RotateCcw, SlidersHorizontal, TrendingUp, X } from 'lucide-react';
 import {
   DEFAULT_DRAWING_DEFAULTS,
@@ -229,25 +229,29 @@ export function DrawingSettingsModal({
   onClose,
 }: DrawingSettingsModalProps) {
   const [draft, setDraft] = useState<DrawingDefaultsConfig>(defaults);
+  const wasOpenRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setDraft({
         trendline: { ...defaults.trendline },
         hline: { ...defaults.hline },
         position: defaults.position ? { ...defaults.position } : DEFAULT_DRAWING_DEFAULTS.position,
       });
     }
+    wasOpenRef.current = open;
   }, [open, defaults]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

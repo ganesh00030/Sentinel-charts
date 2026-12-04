@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Calendar,
@@ -66,11 +66,13 @@ export function ChartSettingsModal({
 }: ChartSettingsModalProps) {
   const [activeTab, setActiveTab] = useState<SettingsTabId>('symbol');
   const [draft, setDraft] = useState<ChartSettings>(() => cloneSettings(settings));
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setDraft(cloneSettings(settings));
     }
+    wasOpenRef.current = open;
   }, [open, settings]);
 
   if (!open) return null;
