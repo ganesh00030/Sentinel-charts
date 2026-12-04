@@ -13,10 +13,17 @@ COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/shared ./shared
 COPY --from=builder /app/package.json ./package.json
-COPY server.ts tsconfig.json ./
+COPY server.ts tsconfig.json firebase-applet-config.json ./
 
-ENV PORT=3000
+# Hugging Face Spaces runs containers as UID 1000 (node) and routes traffic to port 7860 by default.
+# Render/Koyeb automatically override PORT via environment variable at runtime.
+RUN mkdir -p /app/data /data && chown -R node:node /app /data && chmod -R 775 /app/data /data
+
 ENV NODE_ENV=production
-EXPOSE 3000
+ENV PORT=7860
+ENV SQLITE_DB_PATH=/app/data/perpview.sqlite
+EXPOSE 7860 3000
 
-CMD ["npx", "tsx", "server.ts"]
+USER node
+CMD ["npm", "start"]
+

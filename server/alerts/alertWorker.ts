@@ -536,7 +536,7 @@ export class AlertWorker {
   public async ensureCandleBuffer(
     symbol: string,
     interval: BybitInterval,
-    options?: { force?: boolean; bypassCache?: boolean; preferRestBarTime?: number }
+    options?: { force?: boolean; bypassCache?: boolean; preferRestBarTime?: number; limit?: number }
   ): Promise<void> {
     const key = `${symbol}:${interval}`;
     if (!options?.force && this.hydratedBufferKeys.has(key)) return;
@@ -553,7 +553,7 @@ export class AlertWorker {
         const result = await this.bybitRest.getKlines({
           symbol,
           interval,
-          limit: PRELOAD_CANDLE_LIMIT,
+          limit: options?.limit ?? PRELOAD_CANDLE_LIMIT,
           ...(options?.bypassCache ? { bypassCache: true } : {}),
         });
         const mergedByTime = new Map<number, BybitKline>();
@@ -809,10 +809,13 @@ export class AlertWorker {
     this.reconcilingKeys.add(flightKey);
     this.activeReconcilesByBarKey.set(barKey, (this.activeReconcilesByBarKey.get(barKey) ?? 0) + 1);
     try {
+      const alreadyHydrated =
+        this.hydratedBufferKeys.has(key) && (this.candleBuffers.get(key)?.length ?? 0) >= 50;
       await this.ensureCandleBuffer(symbol, interval, {
         force: true,
         bypassCache: true,
         preferRestBarTime: closedBarTime,
+        limit: alreadyHydrated ? 5 : PRELOAD_CANDLE_LIMIT,
       });
       if ((this.evaluatedClosedBarTimeByKey.get(key) ?? 0) >= closedBarTime) {
         return false;

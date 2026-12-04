@@ -33,6 +33,15 @@ import {
   isNativeAndroid,
   resolveApiUrl,
 } from './nativeBridge';
+import {
+  computeNextScrollBackEndMs,
+  parseFullTicker,
+  parseLinearPerpInstruments,
+  parseOrderbookLevels,
+  parseRestKlines,
+  type RawBybitInstrument,
+  type RawBybitTicker,
+} from '../../server/bybit/parser';
 
 // Stored strictly in memory (never localStorage/sessionStorage) for secure Bearer auth.
 let accessToken: string | null = null;
@@ -95,42 +104,129 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+const DIRECT_BYBIT_PUBLIC_BASES = ['https://api.bybit.com', 'https://api.bytick.com'];
+let preferredBybitBaseIdx = 0;
+let cachedDirectInstruments: { list: BybitPerpInstrument[]; fetchedAt: number } | null = null;
+const DIRECT_INSTRUMENTS_TTL_MS = 15 * 60 * 1000;
+
+async function fetchBybitPublicJson<T>(pathWithQuery: string, timeoutMs = 6_000): Promise<T> {
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < DIRECT_BYBIT_PUBLIC_BASES.length; attempt += 1) {
+    const idx = (preferredBybitBaseIdx + attempt) % DIRECT_BYBIT_PUBLIC_BASES.length;
+    const base = DIRECT_BYBIT_PUBLIC_BASES[idx];
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${base}${pathWithQuery}`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        throw new Error(`Bybit direct HTTP ${res.status}`);
+      }
+      const json = (await res.json()) as { retCode?: number; retMsg?: string; result?: T };
+      if (json.retCode !== 0 || !json.result) {
+        throw new Error(`Bybit direct retCode ${json.retCode}: ${json.retMsg ?? 'error'}`);
+      }
+      preferredBybitBaseIdx = idx;
+      return json.result;
+    } catch (err) {
+      lastErr = err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Direct Bybit request failed');
+}
+
 export async function fetchInstruments(search = '', quote = ''): Promise<{
   exchange: string;
   count: number;
   instruments: BybitPerpInstrument[];
 }> {
-  const params = new URLSearchParams();
-  if (search) params.set('search', search);
-  if (quote) params.set('quote', quote);
-  const query = params.toString();
-  const res = await apiFetch<{
-    exchange?: string;
-    count?: number;
-    instruments?: BybitPerpInstrument[];
-  }>(`/api/market/instruments${query ? `?${query}` : ''}`);
-  const instruments = Array.isArray(res?.instruments) ? res.instruments : [];
-  return {
-    exchange: typeof res?.exchange === 'string' ? res.exchange : 'bybit',
-    count: typeof res?.count === 'number' ? res.count : instruments.length,
-    instruments,
-  };
+  const normSearch = search.trim().toUpperCase();
+  const normQuote = quote.trim().toUpperCase();
+
+  try {
+    const now = Date.now();
+    let allInstruments: BybitPerpInstrument[];
+    if (cachedDirectInstruments && now - cachedDirectInstruments.fetchedAt < DIRECT_INSTRUMENTS_TTL_MS) {
+      allInstruments = cachedDirectInstruments.list;
+    } else {
+      const result = await fetchBybitPublicJson<{ list?: RawBybitInstrument[] }>(
+        '/v5/market/instruments-info?category=linear&limit=1000'
+      );
+      allInstruments = parseLinearPerpInstruments(Array.isArray(result.list) ? result.list : []);
+      if (allInstruments.length > 0) {
+        cachedDirectInstruments = { list: allInstruments, fetchedAt: now };
+      }
+    }
+    let filtered = allInstruments;
+    if (normQuote === 'USDT' || normQuote === 'USDC') {
+      filtered = filtered.filter((i) => i.quoteCoin === normQuote);
+    }
+    if (normSearch) {
+      filtered = filtered.filter(
+        (i) => i.symbol.includes(normSearch) || i.baseCoin.includes(normSearch)
+      );
+    }
+    return {
+      exchange: 'Bybit V5 Linear Perpetual',
+      count: filtered.length,
+      instruments: filtered,
+    };
+  } catch {
+    const params = new URLSearchParams();
+    if (search) params.set('search', search);
+    if (quote) params.set('quote', quote);
+    const query = params.toString();
+    const res = await apiFetch<{
+      exchange?: string;
+      count?: number;
+      instruments?: BybitPerpInstrument[];
+    }>(`/api/market/instruments${query ? `?${query}` : ''}`);
+    const instruments = Array.isArray(res?.instruments) ? res.instruments : [];
+    return {
+      exchange: typeof res?.exchange === 'string' ? res.exchange : 'bybit',
+      count: typeof res?.count === 'number' ? res.count : instruments.length,
+      instruments,
+    };
+  }
 }
 
 export async function fetchTickers(symbols: string[]): Promise<{
   count: number;
   tickers: BybitTicker[];
 }> {
-  const query = symbols.length > 0 ? `?symbols=${encodeURIComponent(symbols.join(','))}` : '';
-  const res = await apiFetch<{
-    count?: number;
-    tickers?: BybitTicker[];
-  }>(`/api/market/tickers${query}`);
-  const tickers = Array.isArray(res?.tickers) ? res.tickers : [];
-  return {
-    count: typeof res?.count === 'number' ? res.count : tickers.length,
-    tickers,
-  };
+  try {
+    const result = await fetchBybitPublicJson<{ list?: RawBybitTicker[] }>(
+      '/v5/market/tickers?category=linear'
+    );
+    const now = Date.now();
+    const allowSet =
+      symbols.length > 0 ? new Set(symbols.map((s) => s.trim().toUpperCase())) : null;
+    const tickers: BybitTicker[] = [];
+    for (const raw of Array.isArray(result.list) ? result.list : []) {
+      const parsed = parseFullTicker(raw, now);
+      if (!parsed) continue;
+      if (!allowSet || allowSet.has(parsed.symbol)) {
+        tickers.push(parsed);
+      }
+    }
+    return { count: tickers.length, tickers };
+  } catch {
+    const query = symbols.length > 0 ? `?symbols=${encodeURIComponent(symbols.join(','))}` : '';
+    const res = await apiFetch<{
+      count?: number;
+      tickers?: BybitTicker[];
+    }>(`/api/market/tickers${query}`);
+    const tickers = Array.isArray(res?.tickers) ? res.tickers : [];
+    return {
+      count: typeof res?.count === 'number' ? res.count : tickers.length,
+      tickers,
+    };
+  }
 }
 
 export async function fetchKlines(params: {
@@ -145,39 +241,85 @@ export async function fetchKlines(params: {
   nextEndMs: number | null;
   hasMore: boolean;
 }> {
+  const clampedLimit = Math.max(1, Math.min(1000, Math.trunc(params.limit ?? 100)));
   const qs = new URLSearchParams({
+    category: 'linear',
     symbol: params.symbol,
     interval: params.interval,
-    limit: String(params.limit ?? 100),
+    limit: String(clampedLimit),
   });
-  if (params.end !== undefined) qs.set('end', String(params.end));
-  const res = await apiFetch<{
-    symbol?: string;
-    interval?: BybitInterval;
-    klines?: BybitKline[];
-    nextEndMs?: number | null;
-    hasMore?: boolean;
-  }>(`/api/market/klines?${qs.toString()}`);
-  const klines = Array.isArray(res?.klines) ? res.klines : [];
-  return {
-    symbol: typeof res?.symbol === 'string' ? res.symbol : params.symbol,
-    interval: res?.interval ?? params.interval,
-    klines,
-    nextEndMs: typeof res?.nextEndMs === 'number' ? res.nextEndMs : null,
-    hasMore: Boolean(res?.hasMore),
-  };
+  if (params.end !== undefined) qs.set('end', String(Math.trunc(params.end)));
+
+  try {
+    const result = await fetchBybitPublicJson<{ list?: string[][] }>(
+      `/v5/market/kline?${qs.toString()}`
+    );
+    const rawList = Array.isArray(result.list) ? result.list : [];
+    const klines = parseRestKlines(rawList);
+    const nextEndMs = computeNextScrollBackEndMs(klines);
+    return {
+      symbol: params.symbol,
+      interval: params.interval,
+      klines,
+      nextEndMs,
+      hasMore: rawList.length >= Math.min(clampedLimit, 20) && nextEndMs !== null,
+    };
+  } catch {
+    const fallbackQs = new URLSearchParams({
+      symbol: params.symbol,
+      interval: params.interval,
+      limit: String(params.limit ?? 100),
+    });
+    if (params.end !== undefined) fallbackQs.set('end', String(params.end));
+    const res = await apiFetch<{
+      symbol?: string;
+      interval?: BybitInterval;
+      klines?: BybitKline[];
+      nextEndMs?: number | null;
+      hasMore?: boolean;
+    }>(`/api/market/klines?${fallbackQs.toString()}`);
+    const klines = Array.isArray(res?.klines) ? res.klines : [];
+    return {
+      symbol: typeof res?.symbol === 'string' ? res.symbol : params.symbol,
+      interval: res?.interval ?? params.interval,
+      klines,
+      nextEndMs: typeof res?.nextEndMs === 'number' ? res.nextEndMs : null,
+      hasMore: Boolean(res?.hasMore),
+    };
+  }
 }
 
 export async function fetchOrderbook(symbol: string, limit = 50): Promise<BybitOrderbookSnapshot> {
-  const qs = new URLSearchParams({ symbol, limit: String(limit) });
-  const res = await apiFetch<Partial<BybitOrderbookSnapshot>>(`/api/market/orderbook?${qs.toString()}`);
-  return {
-    symbol: typeof res?.symbol === 'string' ? res.symbol : symbol,
-    bids: Array.isArray(res?.bids) ? res.bids : [],
-    asks: Array.isArray(res?.asks) ? res.asks : [],
-    updateId: typeof res?.updateId === 'number' ? res.updateId : 0,
-    timestamp: typeof res?.timestamp === 'number' ? res.timestamp : Date.now(),
-  };
+  const clampedLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
+  try {
+    const result = await fetchBybitPublicJson<{
+      s?: string;
+      b?: unknown;
+      a?: unknown;
+      u?: number;
+      ts?: number;
+    }>(
+      `/v5/market/orderbook?category=linear&symbol=${encodeURIComponent(symbol)}&limit=${clampedLimit}`,
+      4_500
+    );
+    return {
+      symbol,
+      bids: parseOrderbookLevels(result.b),
+      asks: parseOrderbookLevels(result.a),
+      updateId: Number(result.u ?? 0),
+      timestamp: Number(result.ts ?? Date.now()),
+    };
+  } catch {
+    const qs = new URLSearchParams({ symbol, limit: String(limit) });
+    const res = await apiFetch<Partial<BybitOrderbookSnapshot>>(`/api/market/orderbook?${qs.toString()}`);
+    return {
+      symbol: typeof res?.symbol === 'string' ? res.symbol : symbol,
+      bids: Array.isArray(res?.bids) ? res.bids : [],
+      asks: Array.isArray(res?.asks) ? res.asks : [],
+      updateId: typeof res?.updateId === 'number' ? res.updateId : 0,
+      timestamp: typeof res?.timestamp === 'number' ? res.timestamp : Date.now(),
+    };
+  }
 }
 
 export async function fetchLiquidationHeatmap(params: {

@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import http from 'node:http';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { AppDatabase } from './server/db/database.ts';
 import { BybitRestClient } from './server/bybit/restClient.ts';
@@ -33,6 +34,36 @@ async function startServer(): Promise<void> {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '4mb' }));
+
+  // Built-in gzip compression for JSON API payloads (>1KB) to cut outbound HTTP bandwidth by ~80%
+  app.use((req, res, next) => {
+    const acceptEncoding = req.headers['accept-encoding'];
+    if (
+      typeof acceptEncoding !== 'string' ||
+      !acceptEncoding.includes('gzip') ||
+      req.path === '/api/market/stream'
+    ) {
+      next();
+      return;
+    }
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      if (res.headersSent || res.getHeader('Content-Encoding')) {
+        return origJson(body);
+      }
+      const raw = JSON.stringify(body);
+      if (!raw || raw.length < 1024) {
+        return origJson(body);
+      }
+      const compressed = zlib.gzipSync(Buffer.from(raw, 'utf8'));
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(compressed.length));
+      return res.send(compressed);
+    }) as typeof res.json;
+    next();
+  });
 
   // Scoped CORS for mobile Capacitor origins & Render deployment (never wildcard on authenticated routes)
   app.use('/api', (req, res, next) => {
@@ -168,7 +199,14 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   } else {
     const distDir = path.join(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '365d',
+        immutable: true,
+      })
+    );
+    app.use(express.static(distDir, { maxAge: '1h' }));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });

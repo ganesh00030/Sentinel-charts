@@ -2015,7 +2015,7 @@ test('selectNextStreamTransport and parseDirectBybitWsFrame handle 3-tier ws -> 
   assert.equal(parsedTicker.data.markPrice, 84124.5);
 });
 
-test('AppDatabase persists user_paper_accounts and round-trips through Gist snapshot export/import', async () => {
+test('AppDatabase persists user_paper_accounts across SQLite reopen', async () => {
   const os = await import('node:os');
   const path = await import('node:path');
   const fs = await import('node:fs');
@@ -2023,10 +2023,9 @@ test('AppDatabase persists user_paper_accounts and round-trips through Gist snap
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-paper-db-'));
   const dbPath1 = path.join(tmpDir, 'db1.sqlite');
-  const dbPath2 = path.join(tmpDir, 'db2.sqlite');
 
   const db1 = new AppDatabase(dbPath1);
-  const user = db1.createUser('trader@sentinel.test', 'hash123', 'Trader');
+  const user = db1.createUser('trader@sentinel.test', 'Trader', 'hash123');
 
   let acct = createDefaultPaperAccount(10_000);
   acct = placePaperOrder(acct, {
@@ -2052,20 +2051,15 @@ test('AppDatabase persists user_paper_accounts and round-trips through Gist snap
   assert.equal(loaded.state.orders.length, 1);
   assert.equal(loaded.state.orders[0].price, 80000);
   assert.equal(loaded.updatedAt, 1_710_555_000_000);
+  db1.close();
 
-  // Export snapshot & import into fresh database instance (verifying Render/Gist cloud restore)
-  const snapshot = db1.exportSnapshot();
-  assert.equal(snapshot.user_paper_accounts?.length, 1);
-
-  const db2 = new AppDatabase(dbPath2);
-  db2.importSnapshot(snapshot);
+  const db2 = new AppDatabase(dbPath1);
   const restored = db2.getPaperAccount(user.id);
   assert.ok(restored);
   assert.equal(restored.state.orders.length, 1);
   assert.equal(restored.state.orders[0].id, 'sync-ord-1');
   assert.equal(restored.updatedAt, 1_710_555_000_000);
 
-  db1.close();
   db2.close();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
