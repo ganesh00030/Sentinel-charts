@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import type { AppDatabase } from '../db/database.ts';
 import {
@@ -8,6 +9,7 @@ import {
   verifyPassword,
   type AuthenticatedRequest,
 } from '../auth/authService.ts';
+import { verifyFirebaseIdToken } from '../auth/firebaseTokenVerifier.ts';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const AUTH_WINDOW_MS = 15 * 60 * 1000;
@@ -131,7 +133,15 @@ export function createAuthRouter(db: AppDatabase): Router {
 
     const existing = db.findUserByEmail(email);
     if (existing) {
-      res.status(409).json({ error: 'An account with this email already exists.' });
+      if (existing.password_hash.startsWith('oauth-only:')) {
+        res.status(409).json({
+          error:
+            'This email is connected via Google Sign-In without a Terminal Password yet. Sign in with Google on Desktop or Chrome, then set a Terminal Password in Workspace Settings.',
+          code: 'OAUTH_NO_PASSWORD',
+        });
+        return;
+      }
+      res.status(409).json({ error: 'An account with this email already exists.', code: 'EMAIL_EXISTS' });
       return;
     }
 
@@ -158,10 +168,17 @@ export function createAuthRouter(db: AppDatabase): Router {
     }
 
     const userRow = db.findUserByEmail(email);
-    const valid = Boolean(userRow && verifyPassword(password, userRow.password_hash));
-
-    if (!userRow || !valid) {
-      res.status(401).json({ error: 'Invalid email or password.' });
+    if (!userRow) {
+      res.status(401).json({ error: 'Invalid email or password.', code: 'ACCOUNT_NOT_FOUND' });
+      return;
+    }
+    if (userRow.password_hash.startsWith('oauth-only:')) {
+      res.status(401).json({ error: 'Invalid email or password.', code: 'OAUTH_NO_PASSWORD' });
+      return;
+    }
+    const valid = verifyPassword(password, userRow.password_hash);
+    if (!valid) {
+      res.status(401).json({ error: 'Invalid email or password.', code: 'INVALID_PASSWORD' });
       return;
     }
 
@@ -174,6 +191,58 @@ export function createAuthRouter(db: AppDatabase): Router {
     const token = signAccessToken(user);
     setSessionCookie(req, res, token);
     res.json({ token, user });
+  });
+
+  router.post('/firebase-session', async (req, res) => {
+    if (!checkRateLimit(req.ip ?? 'unknown')) {
+      res.status(429).json({ error: 'Too many authentication attempts. Please try again later.' });
+      return;
+    }
+
+    const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '';
+    if (!idToken) {
+      res.status(400).json({ error: 'Firebase idToken is required.' });
+      return;
+    }
+
+    try {
+      const claims = await verifyFirebaseIdToken(idToken);
+      const existing = db.findUserByEmail(claims.email);
+      const user = existing
+        ? {
+            id: existing.id,
+            email: existing.email,
+            displayName: existing.display_name,
+            createdAt: existing.created_at,
+          }
+        : db.createUser(
+            claims.email,
+            claims.name.length >= 2 ? claims.name : 'Trader',
+            `oauth-only:${crypto.randomBytes(24).toString('hex')}`
+          );
+
+      const token = signAccessToken(user);
+      setSessionCookie(req, res, token);
+      res.json({ token, user });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Firebase token verification failed.';
+      res.status(401).json({ error: message, code: 'INVALID_FIREBASE_TOKEN' });
+    }
+  });
+
+  router.post('/terminal-password', requireAuth, (req: AuthenticatedRequest, res) => {
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
+      return;
+    }
+
+    const updated = db.updateUserPassword(req.user!.id, hashPassword(password));
+    if (!updated) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   router.get('/session', async (req, res) => {

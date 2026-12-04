@@ -45,6 +45,18 @@ export function getAccessToken(): string | null {
   return accessToken;
 }
 
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (isNativeAndroid() && !getApiBaseUrl()) {
     throw new Error('Backend server URL (VITE_API_BASE_URL) is not configured for this APK.');
@@ -77,7 +89,8 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (!response.ok) {
     const message = typeof data.error === 'string' ? data.error : `Request failed (${response.status})`;
-    throw new Error(message);
+    const code = typeof data.code === 'string' ? data.code : undefined;
+    throw new ApiError(message, response.status, code);
   }
   return data as T;
 }
@@ -208,6 +221,24 @@ export async function loginUser(input: { email: string; password: string }): Pro
   });
 }
 
+export async function exchangeFirebaseSession(idToken: string): Promise<AuthResponse> {
+  return apiFetch('/api/auth/firebase-session', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'X-Requested-With': 'SentinelChart' },
+    body: JSON.stringify({ idToken }),
+  });
+}
+
+export async function setTerminalPassword(password: string): Promise<{ ok: boolean }> {
+  return apiFetch('/api/auth/terminal-password', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'X-Requested-With': 'SentinelChart' },
+    body: JSON.stringify({ password }),
+  });
+}
+
 export async function fetchCurrentUser(): Promise<{ user: UserProfile }> {
   return apiFetch('/api/auth/me');
 }
@@ -325,11 +356,25 @@ export async function savePaperAccountCloud(
   });
 }
 
+export async function fetchUserLayouts(): Promise<{
+  layouts: Array<{
+    id: string;
+    name: string;
+    layoutType: '1x1' | '1x2' | '2x1' | '2x2';
+    configJson: string;
+    updatedAt: string;
+  }>;
+}> {
+  return apiFetch('/api/user/layouts');
+}
+
 export async function saveUserLayout(input: {
   id?: string;
   name: string;
   layoutType: '1x1' | '1x2' | '2x1' | '2x2';
   configJson: string;
+  sourceClientId?: string;
+  updatedAtMs?: number;
 }): Promise<{ layout: { id: string; name: string; layoutType: string; configJson: string; updatedAt: string } }> {
   return apiFetch('/api/user/layouts', {
     method: 'POST',

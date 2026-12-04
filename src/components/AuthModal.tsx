@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Eye, EyeOff, X } from 'lucide-react';
 import type { AuthResponse } from '../../shared/types';
-import { loginUser, registerUser } from '../lib/api';
+import { ApiError, loginUser, registerUser } from '../lib/api';
 import { isNativeAndroid } from '../lib/nativeBridge';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { SentinelBotLogo } from './SentinelLogoIcon';
@@ -10,6 +10,13 @@ interface AuthModalProps {
   open: boolean;
   onClose: () => void;
   onAuthenticated: (auth: AuthResponse) => void;
+}
+
+function deriveDisplayNameFromEmail(email: string): string {
+  const local = email.split('@')[0] ?? '';
+  const cleaned = local.replace(/[^a-zA-Z0-9._ -]/g, '').trim();
+  if (cleaned.length >= 2) return cleaned.slice(0, 48);
+  return 'Trader';
 }
 
 export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
@@ -21,6 +28,7 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
   const [displayName, setDisplayName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [accountNotFoundEmail, setAccountNotFoundEmail] = useState<string | null>(null);
   const nativeAndroid = isNativeAndroid();
 
   useEffect(() => {
@@ -36,6 +44,7 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
 
   async function handleGoogleSignIn(): Promise<void> {
     setError(null);
+    setAccountNotFoundEmail(null);
     clearFirebaseError();
     try {
       const fbUser = await signInWithGoogle();
@@ -47,25 +56,72 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
     }
   }
 
+  async function handleQuickRegisterWithCurrentCredentials(): Promise<void> {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail || password.length < 8) {
+      setMode('register');
+      if (!displayName.trim() && normalizedEmail) {
+        setDisplayName(deriveDisplayNameFromEmail(normalizedEmail));
+      }
+      setAccountNotFoundEmail(null);
+      setError('Enter a password (minimum 8 characters) to create your Terminal Account.');
+      return;
+    }
+
+    const name = displayName.trim() || deriveDisplayNameFromEmail(normalizedEmail);
+    setError(null);
+    setAccountNotFoundEmail(null);
+    setSubmitting(true);
+    try {
+      const auth = await registerUser({
+        email: normalizedEmail,
+        password,
+        displayName: name,
+      });
+      onAuthenticated(auth);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Registration failed');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function handleSubmit(e: FormEvent): Promise<void> {
     e.preventDefault();
     setError(null);
+    setAccountNotFoundEmail(null);
     clearFirebaseError();
     setSubmitting(true);
 
+    const normalizedEmail = email.trim().toLowerCase();
     try {
-      const normalizedEmail = email.trim().toLowerCase();
       const auth =
         mode === 'register'
           ? await registerUser({
               email: normalizedEmail,
               password,
-              displayName: displayName.trim(),
+              displayName: displayName.trim() || deriveDisplayNameFromEmail(normalizedEmail),
             })
           : await loginUser({ email: normalizedEmail, password });
       onAuthenticated(auth);
       onClose();
     } catch (err) {
+      if (err instanceof ApiError && mode === 'login') {
+        if (err.code === 'ACCOUNT_NOT_FOUND') {
+          setAccountNotFoundEmail(normalizedEmail);
+          setError(
+            `No Terminal Account exists yet for ${normalizedEmail}. Google passwords do not automatically sign in here — create a Terminal Account below to sync with your other devices.`
+          );
+          return;
+        }
+        if (err.code === 'OAUTH_NO_PASSWORD') {
+          setError(
+            `${normalizedEmail} is linked to Google Sign-In without a Terminal Password yet. On Desktop or Chrome where you use Google Sign-In, open Settings → Android & Terminal Password to set one.`
+          );
+          return;
+        }
+      }
       setError(err instanceof Error ? err.message : 'Authentication failed');
     } finally {
       setSubmitting(false);
@@ -108,17 +164,19 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
 
         <div className="p-5 space-y-4">
           <p className="text-xs text-[#8b96a8]">
-            Sign in with Google to sync your charts, watchlists, drawings, indicators, notes, and
-            alerts in real time across Desktop &amp; Mobile via Firebase Cloud Firestore.
+            Sign in with the same email on Desktop &amp; Mobile to sync your charts, watchlists,
+            drawings, indicators, notes, paper account, and alerts in real time.
           </p>
 
           {nativeAndroid ? (
             <div className="rounded-md bg-[#1a2232] border border-[#f59e0b]/40 px-3 py-2.5 text-xs text-[#fbbf24] space-y-1">
               <p className="font-semibold">Android App Notice</p>
               <p className="text-[#cbd5e1] leading-relaxed">
-                Android WebView blocks Google OAuth popups from returning from external browsers.
-                Use your <span className="text-white font-medium">Terminal Account</span> below, or
-                open this URL in Chrome / Brave (with Shields off for this site) for Google Sign-In.
+                Android WebView blocks Google OAuth popups. Use your{' '}
+                <span className="text-white font-medium">Terminal Account</span> below with the same
+                email (tap <span className="text-white font-medium">Register</span> once if new, or
+                set a Terminal Password from Desktop Settings if you sign in via Google), or open
+                this URL in Chrome for Google Sign-In.
               </p>
             </div>
           ) : (
@@ -169,6 +227,7 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
               onClick={() => {
                 setMode('login');
                 setError(null);
+                setAccountNotFoundEmail(null);
               }}
               className={`flex-1 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
                 mode === 'login'
@@ -183,6 +242,10 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
               onClick={() => {
                 setMode('register');
                 setError(null);
+                setAccountNotFoundEmail(null);
+                if (!displayName.trim() && email.trim()) {
+                  setDisplayName(deriveDisplayNameFromEmail(email.trim()));
+                }
               }}
               className={`flex-1 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
                 mode === 'register'
@@ -229,7 +292,10 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
                 autoComplete="email"
                 inputMode="email"
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  setAccountNotFoundEmail(null);
+                }}
                 placeholder="trader@example.com"
                 className="w-full bg-[#0b0e14] border border-[#242e40] rounded-md px-3 py-2 text-sm text-[#e6edf3] focus:outline-none focus:border-[#3b82f6]"
               />
@@ -250,7 +316,10 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
                   spellCheck={false}
                   autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    setAccountNotFoundEmail(null);
+                  }}
                   placeholder="Minimum 8 characters"
                   className="w-full bg-[#0b0e14] border border-[#242e40] rounded-md pl-3 pr-10 py-2 text-sm text-[#e6edf3] focus:outline-none focus:border-[#3b82f6]"
                 />
@@ -270,9 +339,38 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
             </div>
 
             {error && (
-              <p className="text-xs text-[#ef4444]" role="alert">
-                {error}
-              </p>
+              <div className="space-y-2" role="alert">
+                <p className="text-xs text-[#ef4444] leading-relaxed">{error}</p>
+                {accountNotFoundEmail && mode === 'login' && (
+                  <div className="flex flex-col gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="quick-register-btn"
+                      disabled={submitting}
+                      onClick={() => void handleQuickRegisterWithCurrentCredentials()}
+                      className="w-full py-2 px-3 text-xs font-semibold text-[#07090e] bg-[#10b981] hover:bg-[#0ea572] disabled:opacity-50 rounded-md transition-colors cursor-pointer"
+                    >
+                      {submitting
+                        ? 'Creating Account...'
+                        : `Create Terminal Account for ${accountNotFoundEmail}`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('register');
+                        setError(null);
+                        setAccountNotFoundEmail(null);
+                        if (!displayName.trim()) {
+                          setDisplayName(deriveDisplayNameFromEmail(accountNotFoundEmail));
+                        }
+                      }}
+                      className="text-[11px] text-[#93c5fd] hover:underline self-start cursor-pointer"
+                    >
+                      Edit display name first
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
 
             <button

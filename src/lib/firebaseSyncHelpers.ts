@@ -79,12 +79,20 @@ export function parseFirebaseUiStateJson(
   return null;
 }
 
-export const VALID_CHART_TYPES = new Set(['candles', 'hollow', 'heikin_ashi', 'line', 'area']);
+export const VALID_CHART_TYPES = new Set([
+  'candles',
+  'volume_candles',
+  'hollow',
+  'bars',
+  'line',
+  'area',
+  'heikin_ashi',
+]);
 
 export interface SyncedPaneSlot {
   symbol: string;
   interval: BybitInterval;
-  chartType: 'candles' | 'hollow' | 'heikin_ashi' | 'line' | 'area';
+  chartType: 'candles' | 'volume_candles' | 'hollow' | 'bars' | 'line' | 'area' | 'heikin_ashi';
 }
 
 export function normalizeWorkspacePanesForSync(rawPanes: unknown): SyncedPaneSlot[] | null {

@@ -60,11 +60,13 @@ import {
   deleteUserAlert,
   deleteUserNote,
   deleteUserScript,
+  exchangeFirebaseSession,
   fetchInstruments,
   fetchNotificationSettings,
   fetchOrderbook,
   fetchPaperAccount,
   fetchTickers,
+  fetchUserLayouts,
   fetchUserWorkspace,
   getAccessToken,
   logoutUser,
@@ -199,6 +201,7 @@ import { FloatingFavoritesBar } from './components/FloatingFavoritesBar';
 import { LiquidationHeatmapPanel } from './components/LiquidationHeatmapPanel';
 import { useFirebase } from './contexts/FirebaseContext';
 import {
+  buildBoundedUiStateJson,
   buildCanonicalDrawingsSig,
   buildCanonicalWorkspaceSig,
   createFirebaseAlert,
@@ -730,6 +733,24 @@ export default function App() {
   const firebaseDrawingsHydratedRef = useRef(false);
   const lastFirebaseDrawingsSigRef = useRef<string>('');
   const buildFirebaseWorkspacePayloadRef = useRef<(() => FirebaseWorkspaceData) | null>(null);
+  const applyRemoteWorkspaceUiRef = useRef<
+    ((input: {
+      uiStateJson?: string | null;
+      layoutType?: MultiChartLayoutType;
+      activeSymbol?: string;
+      activeInterval?: BybitInterval;
+      watchlistSymbols?: string[];
+      redFlagSymbols?: string[];
+      updatedAtMs?: number;
+      sourceLabel?: string;
+    }) => void) | null
+  >(null);
+  const backendUiHydratedRef = useRef(false);
+  const [backendUiHydrated, setBackendUiHydrated] = useState(false);
+  const lastBackendUiSigRef = useRef<string>('');
+  const lastAppliedBackendUiTsRef = useRef<number>(0);
+  const suppressBackendUiPushUntilMsRef = useRef<number>(0);
+  const bridgedFirebaseUidRef = useRef<string | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileViewTab>('chart');
   const [indicatorsModalOpen, setIndicatorsModalOpen] = useState(false);
   const [symbolSearchOpen, setSymbolSearchOpen] = useState(false);
@@ -1275,6 +1296,22 @@ export default function App() {
         lastSyncedPaperSigRef.current = sig;
         savePaperAccount(incoming);
         setPaperAccount(incoming);
+        return;
+      }
+
+      if (msg.type === 'workspace_ui_updated') {
+        if (msg.sourceClientId && msg.sourceClientId === paperSyncClientIdRef.current) {
+          return;
+        }
+        applyRemoteWorkspaceUiRef.current?.({
+          uiStateJson: msg.configJson,
+          layoutType: msg.layoutType,
+          updatedAtMs:
+            typeof msg.updatedAtMs === 'number' && Number.isFinite(msg.updatedAtMs)
+              ? msg.updatedAtMs
+              : Date.parse(msg.updatedAt) || Date.now(),
+          sourceLabel: 'Synced across devices',
+        });
         return;
       }
 
@@ -2664,33 +2701,43 @@ export default function App() {
     setSaveStatus('Saving...');
     try {
       const saveTasks: Promise<unknown>[] = [];
-      if (firebaseUser && userDocReady && buildFirebaseWorkspacePayloadRef.current) {
-        const payload = buildFirebaseWorkspacePayloadRef.current();
-        lastFirebaseWsSigRef.current = buildCanonicalWorkspaceSig(payload);
-        lastAppliedFirebaseWsTsRef.current = payload.updatedAtMs ?? Date.now();
+      const payload = buildFirebaseWorkspacePayloadRef.current?.();
+      const contentSig = payload ? buildCanonicalWorkspaceSig(payload) : '';
+      const nowMs = payload?.updatedAtMs ?? Date.now();
+      const allDrawings = loadAllVelaDrawingsDocs();
+      if (firebaseUser && userDocReady && payload) {
+        lastFirebaseWsSigRef.current = contentSig;
+        lastAppliedFirebaseWsTsRef.current = nowMs;
         saveTasks.push(saveFirebaseWorkspace(firebaseUser.uid, payload));
-        const allDrawings = loadAllVelaDrawingsDocs();
         saveTasks.push(
           saveFirebaseDrawings(firebaseUser.uid, allDrawings, paperSyncClientIdRef.current)
         );
       }
-      if (user && getAccessToken()) {
+      if (user && getAccessToken() && payload) {
+        lastBackendUiSigRef.current = contentSig;
+        lastAppliedBackendUiTsRef.current = nowMs;
+        const boundedJson =
+          buildBoundedUiStateJson(payload.uiStateJson) ??
+          payload.uiStateJson ??
+          JSON.stringify({
+            panes,
+            syncConfig,
+            indicators,
+            candleStyle,
+            indicatorPresets,
+            watchlists,
+            activeWatchlistId,
+            sessionSettings,
+            chartSettings,
+          });
         saveTasks.push(
           saveUserLayout({
             id: `default-workstation:${user.id}`,
             name: 'SMC Sentinel Workstation',
             layoutType,
-            configJson: JSON.stringify({
-              panes,
-              syncConfig,
-              indicators,
-              candleStyle,
-              indicatorPresets,
-              watchlists,
-              activeWatchlistId,
-              sessionSettings,
-              chartSettings,
-            }),
+            configJson: boundedJson,
+            sourceClientId: paperSyncClientIdRef.current,
+            updatedAtMs: nowMs,
           })
         );
         void saveUserWatchlist(watchlist).catch(() => {});
@@ -2768,17 +2815,15 @@ export default function App() {
       // Ignore storage quota issues
     }
 
-    if (firebaseUser && userDocReady && buildFirebaseWorkspacePayloadRef.current) {
-      void saveFirebaseWorkspace(firebaseUser.uid, buildFirebaseWorkspacePayloadRef.current()).catch(
-        () => {}
-      );
+    const payload = buildFirebaseWorkspacePayloadRef.current?.();
+    if (firebaseUser && userDocReady && payload) {
+      void saveFirebaseWorkspace(firebaseUser.uid, payload).catch(() => {});
     }
-    if (user && getAccessToken()) {
-      void saveUserLayout({
-        id: `default-workstation:${user.id}`,
-        name: 'SMC Sentinel Workstation',
-        layoutType,
-        configJson: JSON.stringify({
+    if (user && getAccessToken() && payload) {
+      const boundedJson =
+        buildBoundedUiStateJson(payload.uiStateJson) ??
+        payload.uiStateJson ??
+        JSON.stringify({
           panes,
           syncConfig,
           indicators,
@@ -2788,7 +2833,14 @@ export default function App() {
           activeWatchlistId,
           sessionSettings,
           chartSettings,
-        }),
+        });
+      void saveUserLayout({
+        id: `default-workstation:${user.id}`,
+        name: 'SMC Sentinel Workstation',
+        layoutType,
+        configJson: boundedJson,
+        sourceClientId: paperSyncClientIdRef.current,
+        updatedAtMs: payload.updatedAtMs ?? Date.now(),
       }).catch(() => {});
       void saveUserWatchlist(watchlist).catch(() => {});
     }
@@ -2805,6 +2857,8 @@ export default function App() {
     sessionSettings,
     chartSettings,
     user,
+    firebaseUser,
+    userDocReady,
   ]);
 
   const autoSaveFnRef = useRef(performBackgroundAutoSave);
@@ -2918,8 +2972,296 @@ export default function App() {
     [handleSaveScript]
   );
 
+  // Unified cross-device UI state applicator shared by Firebase Firestore, Express /ws broadcasts, and REST login/poll
+  const applyRemoteWorkspaceUi = useCallback(
+    (input: {
+      uiStateJson?: string | null;
+      layoutType?: MultiChartLayoutType;
+      activeSymbol?: string;
+      activeInterval?: BybitInterval;
+      watchlistSymbols?: string[];
+      redFlagSymbols?: string[];
+      updatedAtMs?: number;
+      sourceLabel?: string;
+    }) => {
+      const rich = parseFirebaseUiStateJson(input.uiStateJson);
+      const effectiveUpdatedAtMs =
+        typeof input.updatedAtMs === 'number' && Number.isFinite(input.updatedAtMs)
+          ? input.updatedAtMs
+          : typeof rich?.updatedAtMs === 'number' && Number.isFinite(rich.updatedAtMs)
+            ? Number(rich.updatedAtMs)
+            : 0;
+
+      const mostRecentAppliedTs = Math.max(
+        lastAppliedFirebaseWsTsRef.current,
+        lastAppliedBackendUiTsRef.current
+      );
+      if (effectiveUpdatedAtMs > 0 && mostRecentAppliedTs > 0 && effectiveUpdatedAtMs < mostRecentAppliedTs) {
+        return;
+      }
+
+      const fallbackSymbol =
+        input.activeSymbol ??
+        (Array.isArray(rich?.panes) &&
+        rich.panes[0] &&
+        typeof (rich.panes[0] as Record<string, unknown>).symbol === 'string'
+          ? String((rich.panes[0] as Record<string, unknown>).symbol)
+          : activeSymbolRef.current);
+      const fallbackInterval =
+        input.activeInterval ??
+        (Array.isArray(rich?.panes) &&
+        rich.panes[0] &&
+        typeof (rich.panes[0] as Record<string, unknown>).interval === 'string'
+          ? ((rich.panes[0] as Record<string, unknown>).interval as BybitInterval)
+          : '15');
+      const fallbackLayout = input.layoutType ?? '1x1';
+
+      const contentSig = buildCanonicalWorkspaceSig({
+        activeSymbol: fallbackSymbol,
+        activeInterval: fallbackInterval,
+        layoutType: fallbackLayout,
+        watchlistSymbols: input.watchlistSymbols ?? [],
+        redFlagSymbols: input.redFlagSymbols ?? [],
+        uiStateJson: input.uiStateJson ?? undefined,
+      });
+
+      if (
+        contentSig === lastFirebaseWsSigRef.current &&
+        contentSig === lastBackendUiSigRef.current
+      ) {
+        return;
+      }
+
+      lastFirebaseWsSigRef.current = contentSig;
+      lastBackendUiSigRef.current = contentSig;
+      if (effectiveUpdatedAtMs > 0) {
+        lastAppliedFirebaseWsTsRef.current = Math.max(
+          lastAppliedFirebaseWsTsRef.current,
+          effectiveUpdatedAtMs
+        );
+        lastAppliedBackendUiTsRef.current = Math.max(
+          lastAppliedBackendUiTsRef.current,
+          effectiveUpdatedAtMs
+        );
+      }
+
+      // Suppress bouncing an echo write longer than push debounce (600ms) while applying remote snapshot
+      const suppressUntil = Date.now() + 1_300;
+      suppressFirebaseWsPushUntilMsRef.current = suppressUntil;
+      suppressBackendUiPushUntilMsRef.current = suppressUntil;
+
+      let appliedDesktopTabs = false;
+      if (rich) {
+        const syncedTabs = normalizeDesktopTabsForSync(rich.desktopTabs);
+        if (syncedTabs && syncedTabs.length > 0) {
+          appliedDesktopTabs = true;
+          const preliminaryTabs: DesktopChartTab[] = syncedTabs.map((t) => {
+            const prefix = t.id === 'dtab-1' ? '' : `${t.id}-`;
+            const fullPanes: ChartPaneConfig[] = t.panes.map((slot, idx) => ({
+              id: `${prefix}pane-${idx + 1}`,
+              symbol: slot.symbol,
+              interval: slot.interval,
+              chartType: slot.chartType,
+            }));
+            const validActivePaneId = fullPanes.some((p) => p.id === t.activePaneId)
+              ? t.activePaneId
+              : fullPanes[0].id;
+            return {
+              id: t.id,
+              slot: t.slot,
+              layoutType: t.layoutType,
+              panes: fullPanes,
+              activePaneId: validActivePaneId,
+            };
+          });
+          const targetTabId =
+            typeof rich.activeDesktopTabId === 'string' &&
+            preliminaryTabs.some((t) => t.id === rich.activeDesktopTabId)
+              ? rich.activeDesktopTabId
+              : preliminaryTabs[0].id;
+          const restoredTabs: DesktopChartTab[] = preliminaryTabs.map((t) => {
+            if (
+              t.id === targetTabId &&
+              typeof rich.activePaneId === 'string' &&
+              t.panes.some((p) => p.id === rich.activePaneId)
+            ) {
+              return { ...t, activePaneId: rich.activePaneId };
+            }
+            return t;
+          });
+          activeDesktopTabIdRef.current = targetTabId;
+          setDesktopTabs(restoredTabs);
+          setActiveDesktopTabId(targetTabId);
+        } else {
+          const normalizedPanes = normalizeWorkspacePanesForSync(rich.panes);
+          if (normalizedPanes) {
+            setPanes((prev) =>
+              prev.map((p, idx) => ({
+                ...p,
+                symbol: normalizedPanes[idx].symbol,
+                interval: normalizedPanes[idx].interval,
+                chartType: normalizedPanes[idx].chartType,
+              }))
+            );
+          } else if (input.activeSymbol && input.activeInterval) {
+            setPanes((prev) =>
+              prev.map((p, idx) =>
+                idx === 0
+                  ? { ...p, symbol: input.activeSymbol!, interval: input.activeInterval! }
+                  : p
+              )
+            );
+          }
+          if (typeof rich.activePaneId === 'string') {
+            setActivePaneId(rich.activePaneId);
+          }
+        }
+
+        if (typeof rich.rightSidebarOpen === 'boolean') {
+          setRightSidebarOpen(rich.rightSidebarOpen);
+        }
+        if (
+          typeof rich.rightTab === 'string' &&
+          ['watchlist', 'trade', 'alerts', 'heatmap', 'notes', 'objects', 'depth', 'presets'].includes(
+            rich.rightTab
+          )
+        ) {
+          setRightTab(rich.rightTab as RightTab);
+        }
+        if (typeof rich.bottomDrawerOpen === 'boolean') {
+          setBottomDrawerOpen(rich.bottomDrawerOpen);
+        }
+        if (
+          typeof rich.bottomTab === 'string' &&
+          ['paper', 'notes', 'alerts'].includes(rich.bottomTab)
+        ) {
+          setBottomTab(rich.bottomTab as BottomDrawerTab);
+        }
+        if (typeof rich.showFloatingFavoritesDesktop === 'boolean') {
+          setShowFloatingFavoritesDesktop(rich.showFloatingFavoritesDesktop);
+        }
+        if (typeof rich.showFloatingFavoritesMobile === 'boolean') {
+          setShowFloatingFavoritesMobile(rich.showFloatingFavoritesMobile);
+        }
+        if (rich.syncConfig && typeof rich.syncConfig === 'object') {
+          setSyncConfig(rich.syncConfig as LayoutSyncConfig);
+        }
+        if (rich.indicators && typeof rich.indicators === 'object') {
+          const incomingInd = rich.indicators as Partial<IndicatorSettings>;
+          setIndicators({
+            ...INITIAL_INDICATORS,
+            ...incomingInd,
+            rsiConfig: normalizeRsiConfig(incomingInd.rsiConfig),
+            smc: { ...INITIAL_INDICATORS.smc, ...(incomingInd.smc ?? {}) },
+          });
+        }
+        if (rich.candleStyle && typeof rich.candleStyle === 'object') {
+          setCandleStyle(rich.candleStyle as CandleStyleConfig);
+        }
+        if (Array.isArray(rich.indicatorPresets)) {
+          setIndicatorPresets(rich.indicatorPresets as IndicatorPreset[]);
+        }
+        if (Array.isArray(rich.watchlists) && rich.watchlists.length > 0) {
+          setWatchlists(rich.watchlists as WatchlistCollection[]);
+          if (typeof rich.activeWatchlistId === 'string' && rich.activeWatchlistId) {
+            setActiveWatchlistId(rich.activeWatchlistId);
+          }
+        } else if (
+          (input.watchlistSymbols && input.watchlistSymbols.length > 0) ||
+          (input.redFlagSymbols && input.redFlagSymbols.length > 0)
+        ) {
+          setWatchlists((prev) =>
+            prev.map((w) => {
+              if (w.id === 'list-1' && input.watchlistSymbols && input.watchlistSymbols.length > 0) {
+                return { ...w, symbols: input.watchlistSymbols };
+              }
+              if (
+                (w.isRedFlag || w.id === 'red' || w.id === 'list-red') &&
+                input.redFlagSymbols
+              ) {
+                return { ...w, symbols: input.redFlagSymbols };
+              }
+              return w;
+            })
+          );
+        }
+        if (rich.sessionSettings && typeof rich.sessionSettings === 'object') {
+          const ss = rich.sessionSettings as Partial<TradingSessionSettings>;
+          setSessionSettings({
+            showClock: typeof ss.showClock === 'boolean' ? ss.showClock : true,
+            showSessionBoxes: Boolean(ss.showSessionBoxes),
+          });
+        }
+        if (rich.chartSettings && typeof rich.chartSettings === 'object') {
+          setChartSettings(mergeChartSettings(rich.chartSettings as Partial<ChartSettings>));
+        }
+        if (Array.isArray(rich.favoriteTimeframes) && rich.favoriteTimeframes.length > 0) {
+          setFavoriteTimeframes(rich.favoriteTimeframes as BybitInterval[]);
+        }
+        if (rich.paperAccount && typeof rich.paperAccount === 'object') {
+          const incomingPaper = sanitizePaperAccountState(rich.paperAccount);
+          const incomingSig = paperAccountContentSig(incomingPaper);
+          if (incomingSig !== paperAccountContentSig(paperAccountRef.current)) {
+            lastSyncedPaperSigRef.current = incomingSig;
+            savePaperAccount(incomingPaper);
+            setPaperAccount(incomingPaper);
+          }
+        }
+        if (Array.isArray(rich.smcRules) && rich.smcRules.length > 0) {
+          saveSmcSentinelRules(rich.smcRules as SmcSentinelAlertRule[]);
+          if (Array.isArray(rich.smcWatchlist)) {
+            saveAlertsWatchlist(rich.smcWatchlist as string[]);
+          }
+          setSmcConfigSyncVersion((v) => v + 1);
+        }
+      } else {
+        if (input.activeSymbol && input.activeInterval) {
+          setPanes((prev) =>
+            prev.map((p, idx) =>
+              idx === 0
+                ? { ...p, symbol: input.activeSymbol!, interval: input.activeInterval! }
+                : p
+            )
+          );
+        }
+        if (
+          (input.watchlistSymbols && input.watchlistSymbols.length > 0) ||
+          (input.redFlagSymbols && input.redFlagSymbols.length > 0)
+        ) {
+          setWatchlists((prev) =>
+            prev.map((w) => {
+              if (w.id === 'list-1' && input.watchlistSymbols && input.watchlistSymbols.length > 0) {
+                return { ...w, symbols: input.watchlistSymbols };
+              }
+              if (
+                (w.isRedFlag || w.id === 'red' || w.id === 'list-red') &&
+                input.redFlagSymbols
+              ) {
+                return { ...w, symbols: input.redFlagSymbols };
+              }
+              return w;
+            })
+          );
+        }
+      }
+
+      if (!appliedDesktopTabs && input.layoutType) {
+        setLayoutType(input.layoutType);
+      }
+      if (input.sourceLabel) {
+        setSyncNotice(input.sourceLabel);
+      }
+    },
+    []
+  );
+
+  applyRemoteWorkspaceUiRef.current = applyRemoteWorkspaceUi;
+
   // Auth & Full Cloud Workspace Hydration (+ WS session binding for live alert push)
-  const handleAuthenticated = async (auth: AuthResponse, options?: { isRestore?: boolean }) => {
+  const handleAuthenticated = async (
+    auth: AuthResponse,
+    options?: { isRestore?: boolean; isFirebaseBridge?: boolean }
+  ) => {
     setAccessToken(auth.token);
     setUser(auth.user);
     void saveNativeAuthToken(auth.token);
@@ -2960,41 +3302,35 @@ export default function App() {
       }
       if (Array.isArray(ws?.layouts) && ws.layouts.length > 0) {
         const latest = ws.layouts[0];
-        if (latest?.layoutType) setLayoutType(latest.layoutType);
-        try {
-          const parsed = JSON.parse(latest.configJson) as {
-            panes?: ChartPaneConfig[];
-            syncConfig?: LayoutSyncConfig;
-            indicators?: IndicatorSettings;
-            candleStyle?: CandleStyleConfig;
-            indicatorPresets?: IndicatorPreset[];
-            watchlists?: WatchlistCollection[];
-            activeWatchlistId?: string;
-            sessionSettings?: TradingSessionSettings;
-            chartSettings?: Partial<ChartSettings>;
-          };
-          if (Array.isArray(parsed.panes) && parsed.panes.length === 4) setPanes(parsed.panes);
-          if (parsed.syncConfig) setSyncConfig(parsed.syncConfig);
-          if (parsed.indicators) {
-            setIndicators({
-              ...INITIAL_INDICATORS,
-              ...parsed.indicators,
-              rsiConfig: normalizeRsiConfig(parsed.indicators.rsiConfig),
-              smc: { ...INITIAL_INDICATORS.smc, ...(parsed.indicators.smc ?? {}) },
-            });
-          }
-          if (parsed.candleStyle) setCandleStyle(parsed.candleStyle);
-          if (Array.isArray(parsed.indicatorPresets)) setIndicatorPresets(parsed.indicatorPresets);
-          if (Array.isArray(parsed.watchlists) && parsed.watchlists.length > 0) {
-            setWatchlists(parsed.watchlists);
-            if (parsed.activeWatchlistId) setActiveWatchlistId(parsed.activeWatchlistId);
-          }
-          if (parsed.sessionSettings) setSessionSettings(parsed.sessionSettings);
-          if (parsed.chartSettings) setChartSettings(mergeChartSettings(parsed.chartSettings));
-        } catch {
-          // Keep current state if saved JSON malformed
+        if (latest) {
+          applyRemoteWorkspaceUi({
+            uiStateJson: latest.configJson,
+            layoutType: latest.layoutType,
+            watchlistSymbols: ws.watchlist?.symbols,
+            updatedAtMs: Date.parse(latest.updatedAt) || undefined,
+          });
+        }
+      } else if (buildFirebaseWorkspacePayloadRef.current) {
+        // First time this account connects to backend: seed current workspace layout immediately
+        const seedPayload = buildFirebaseWorkspacePayloadRef.current();
+        const sig = buildCanonicalWorkspaceSig(seedPayload);
+        lastBackendUiSigRef.current = sig;
+        lastAppliedBackendUiTsRef.current = seedPayload.updatedAtMs ?? Date.now();
+        const boundedJson = buildBoundedUiStateJson(seedPayload.uiStateJson) ?? seedPayload.uiStateJson;
+        if (boundedJson) {
+          void saveUserLayout({
+            id: `default-workstation:${auth.user.id}`,
+            name: 'SMC Sentinel Workstation',
+            layoutType: seedPayload.layoutType,
+            configJson: boundedJson,
+            sourceClientId: paperSyncClientIdRef.current,
+            updatedAtMs: seedPayload.updatedAtMs ?? Date.now(),
+          }).catch(() => {});
         }
       }
+      backendUiHydratedRef.current = true;
+      setBackendUiHydrated(true);
+
       if (Array.isArray(ws?.drawings) && ws.drawings.length > 0) {
         const grouped = new Map<string, ChartDrawing[]>();
         for (const rec of ws.drawings) {
@@ -3050,8 +3386,10 @@ export default function App() {
         }
       }
       if (Array.isArray(ws?.scripts) && ws.scripts.length > 0) setCustomScripts(ws.scripts);
-      if (Array.isArray(ws?.notes)) setNotes(ws.notes);
-      if (Array.isArray(ws?.alerts)) setAlerts(ws.alerts);
+      if (!firebaseUser || !userDocReady) {
+        if (Array.isArray(ws?.notes)) setNotes(ws.notes);
+        if (Array.isArray(ws?.alerts)) setAlerts(ws.alerts);
+      }
       if (Array.isArray(ws?.alertLogs)) setAlertLogs(ws.alertLogs);
       if (
         ws?.smcEventConfig &&
@@ -3104,12 +3442,14 @@ export default function App() {
         void savePaperAccountCloud(mergedPaper.state, paperSyncClientIdRef.current).catch(() => {});
       }
 
-      if (!options?.isRestore) {
+      if (!options?.isRestore && !options?.isFirebaseBridge) {
         setSyncNotice('Signed in · Cloud workspace & 24/7 alerts synced');
       }
     } catch {
       paperCloudHydratedRef.current = true;
-      if (!options?.isRestore) {
+      backendUiHydratedRef.current = true;
+      setBackendUiHydrated(true);
+      if (!options?.isRestore && !options?.isFirebaseBridge) {
         setSyncNotice('Signed in');
       }
     }
@@ -3131,6 +3471,7 @@ export default function App() {
         chartType: p.chartType,
       }));
     const syncedDesktopTabs = normalizeDesktopTabsForSync(desktopTabs);
+    const nowMs = Date.now();
     const uiStateJson = JSON.stringify({
       panes: syncedPanes,
       desktopTabs: syncedDesktopTabs ?? undefined,
@@ -3154,6 +3495,8 @@ export default function App() {
       paperAccount,
       smcRules: loadSmcSentinelRules(),
       smcWatchlist: loadAlertsWatchlist(),
+      updatedAtMs: nowMs,
+      sourceClientId: paperSyncClientIdRef.current,
     });
     return {
       activeSymbol,
@@ -3163,7 +3506,7 @@ export default function App() {
       redFlagSymbols: redSymbols,
       uiStateJson,
       sourceClientId: paperSyncClientIdRef.current,
-      updatedAtMs: Date.now(),
+      updatedAtMs: nowMs,
     };
   }, [
     watchlists,
@@ -3194,6 +3537,41 @@ export default function App() {
 
   buildFirebaseWorkspacePayloadRef.current = buildFirebaseWorkspacePayload;
 
+  // Bridge Firebase Google Sign-In with Express backend session by email so Desktop Google login & Android Terminal Account share the exact same backend user and real-time /ws channel
+  useEffect(() => {
+    if (!authReady) return;
+    if (!firebaseUser) {
+      bridgedFirebaseUidRef.current = null;
+      return;
+    }
+    if (bridgedFirebaseUidRef.current === firebaseUser.uid) {
+      return;
+    }
+
+    let cancelled = false;
+    void firebaseUser
+      .getIdToken()
+      .then((idToken) => {
+        if (cancelled || !idToken) return null;
+        return exchangeFirebaseSession(idToken);
+      })
+      .then(async (authRes) => {
+        if (cancelled || !authRes) return;
+        bridgedFirebaseUidRef.current = firebaseUser.uid;
+        await handleAuthenticatedRef.current(authRes, {
+          isRestore: true,
+          isFirebaseBridge: true,
+        });
+      })
+      .catch(() => {
+        // Non-fatal: Firestore direct sync still operates even if backend token bridge is unreachable
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, firebaseUser]);
+
   // Firebase Auth & Real-Time Firestore Listeners (attached ONLY when authReady && firebaseUser && userDocReady)
   useEffect(() => {
     if (!authReady) return;
@@ -3214,14 +3592,13 @@ export default function App() {
     setUser((prev) => {
       if (
         prev &&
-        prev.id === firebaseUser.uid &&
-        prev.email === nextEmail &&
+        prev.email.toLowerCase() === nextEmail.toLowerCase() &&
         prev.displayName === nextDisplayName
       ) {
         return prev;
       }
       return {
-        id: firebaseUser.uid,
+        id: prev?.id ?? firebaseUser.uid,
         email: nextEmail,
         displayName: nextDisplayName,
         createdAt: prev?.createdAt ?? firebaseUser.metadata?.creationTime ?? new Date().toISOString(),
@@ -3256,203 +3633,16 @@ export default function App() {
           return;
         }
 
-        // Ignore older snapshots than a newer local edit already pushed/hydrated
-        if (
-          wasHydrated &&
-          typeof ws.updatedAtMs === 'number' &&
-          lastAppliedFirebaseWsTsRef.current > 0 &&
-          ws.updatedAtMs < lastAppliedFirebaseWsTsRef.current
-        ) {
-          return;
-        }
-
-        const contentSig = buildCanonicalWorkspaceSig(ws);
-        if (contentSig === lastFirebaseWsSigRef.current) return;
-        lastFirebaseWsSigRef.current = contentSig;
-        if (typeof ws.updatedAtMs === 'number') {
-          lastAppliedFirebaseWsTsRef.current = ws.updatedAtMs;
-        }
-        // Suppress bouncing an echo write longer than push debounce (600ms) while applying remote snapshot
-        suppressFirebaseWsPushUntilMsRef.current = Date.now() + 1_200;
-
-        const rich = parseFirebaseUiStateJson(ws.uiStateJson);
-        let appliedDesktopTabs = false;
-        if (rich) {
-          const syncedTabs = normalizeDesktopTabsForSync(rich.desktopTabs);
-          if (syncedTabs && syncedTabs.length > 0) {
-            appliedDesktopTabs = true;
-            const restoredTabs: DesktopChartTab[] = syncedTabs.map((t) => {
-              const prefix = t.id === 'dtab-1' ? '' : `${t.id}-`;
-              const fullPanes: ChartPaneConfig[] = t.panes.map((slot, idx) => ({
-                id: `${prefix}pane-${idx + 1}`,
-                symbol: slot.symbol,
-                interval: slot.interval,
-                chartType: slot.chartType,
-              }));
-              const validActivePaneId = fullPanes.some((p) => p.id === t.activePaneId)
-                ? t.activePaneId
-                : fullPanes[0].id;
-              return {
-                id: t.id,
-                slot: t.slot,
-                layoutType: t.layoutType,
-                panes: fullPanes,
-                activePaneId: validActivePaneId,
-              };
-            });
-            setDesktopTabs(restoredTabs);
-            const targetTabId =
-              typeof rich.activeDesktopTabId === 'string' &&
-              restoredTabs.some((t) => t.id === rich.activeDesktopTabId)
-                ? rich.activeDesktopTabId
-                : restoredTabs[0].id;
-            setActiveDesktopTabId(targetTabId);
-            if (typeof rich.activePaneId === 'string') {
-              setActivePaneId(rich.activePaneId);
-            }
-          } else {
-            const normalizedPanes = normalizeWorkspacePanesForSync(rich.panes);
-            if (normalizedPanes) {
-              setPanes((prev) =>
-                prev.map((p, idx) => ({
-                  ...p,
-                  symbol: normalizedPanes[idx].symbol,
-                  interval: normalizedPanes[idx].interval,
-                  chartType: normalizedPanes[idx].chartType,
-                }))
-              );
-            } else {
-              setPanes((prev) =>
-                prev.map((p, idx) =>
-                  idx === 0
-                    ? { ...p, symbol: ws.activeSymbol, interval: ws.activeInterval }
-                    : p
-                )
-              );
-            }
-            if (typeof rich.activePaneId === 'string') {
-              setActivePaneId(rich.activePaneId);
-            }
-          }
-
-          if (typeof rich.rightSidebarOpen === 'boolean') {
-            setRightSidebarOpen(rich.rightSidebarOpen);
-          }
-          if (
-            typeof rich.rightTab === 'string' &&
-            ['watchlist', 'trade', 'alerts', 'heatmap', 'notes', 'objects', 'depth', 'presets'].includes(
-              rich.rightTab
-            )
-          ) {
-            setRightTab(rich.rightTab as RightTab);
-          }
-          if (typeof rich.bottomDrawerOpen === 'boolean') {
-            setBottomDrawerOpen(rich.bottomDrawerOpen);
-          }
-          if (
-            typeof rich.bottomTab === 'string' &&
-            ['paper', 'notes', 'alerts'].includes(rich.bottomTab)
-          ) {
-            setBottomTab(rich.bottomTab as BottomDrawerTab);
-          }
-          if (typeof rich.showFloatingFavoritesDesktop === 'boolean') {
-            setShowFloatingFavoritesDesktop(rich.showFloatingFavoritesDesktop);
-          }
-          if (typeof rich.showFloatingFavoritesMobile === 'boolean') {
-            setShowFloatingFavoritesMobile(rich.showFloatingFavoritesMobile);
-          }
-          if (rich.syncConfig && typeof rich.syncConfig === 'object') {
-            setSyncConfig(rich.syncConfig as LayoutSyncConfig);
-          }
-          if (rich.indicators && typeof rich.indicators === 'object') {
-            const incomingInd = rich.indicators as Partial<IndicatorSettings>;
-            setIndicators({
-              ...INITIAL_INDICATORS,
-              ...incomingInd,
-              rsiConfig: normalizeRsiConfig(incomingInd.rsiConfig),
-              smc: { ...INITIAL_INDICATORS.smc, ...(incomingInd.smc ?? {}) },
-            });
-          }
-          if (rich.candleStyle && typeof rich.candleStyle === 'object') {
-            setCandleStyle(rich.candleStyle as CandleStyleConfig);
-          }
-          if (Array.isArray(rich.indicatorPresets)) {
-            setIndicatorPresets(rich.indicatorPresets as IndicatorPreset[]);
-          }
-          if (Array.isArray(rich.watchlists) && rich.watchlists.length > 0) {
-            setWatchlists(rich.watchlists as WatchlistCollection[]);
-            if (typeof rich.activeWatchlistId === 'string' && rich.activeWatchlistId) {
-              setActiveWatchlistId(rich.activeWatchlistId);
-            }
-          } else if (ws.watchlistSymbols.length > 0 || ws.redFlagSymbols.length > 0) {
-            setWatchlists((prev) =>
-              prev.map((w) => {
-                if (w.id === 'list-1' && ws.watchlistSymbols.length > 0) {
-                  return { ...w, symbols: ws.watchlistSymbols };
-                }
-                if (w.isRedFlag || w.id === 'red' || w.id === 'list-red') {
-                  return { ...w, symbols: ws.redFlagSymbols };
-                }
-                return w;
-              })
-            );
-          }
-          if (rich.sessionSettings && typeof rich.sessionSettings === 'object') {
-            const ss = rich.sessionSettings as Partial<TradingSessionSettings>;
-            setSessionSettings({
-              showClock: typeof ss.showClock === 'boolean' ? ss.showClock : true,
-              showSessionBoxes: Boolean(ss.showSessionBoxes),
-            });
-          }
-          if (rich.chartSettings && typeof rich.chartSettings === 'object') {
-            setChartSettings(mergeChartSettings(rich.chartSettings as Partial<ChartSettings>));
-          }
-          if (Array.isArray(rich.favoriteTimeframes) && rich.favoriteTimeframes.length > 0) {
-            setFavoriteTimeframes(rich.favoriteTimeframes as BybitInterval[]);
-          }
-          if (rich.paperAccount && typeof rich.paperAccount === 'object') {
-            const incomingPaper = sanitizePaperAccountState(rich.paperAccount);
-            const incomingSig = paperAccountContentSig(incomingPaper);
-            if (incomingSig !== paperAccountContentSig(paperAccountRef.current)) {
-              savePaperAccount(incomingPaper);
-              setPaperAccount(incomingPaper);
-            }
-          }
-          if (Array.isArray(rich.smcRules) && rich.smcRules.length > 0) {
-            saveSmcSentinelRules(rich.smcRules as SmcSentinelAlertRule[]);
-            if (Array.isArray(rich.smcWatchlist)) {
-              saveAlertsWatchlist(rich.smcWatchlist as string[]);
-            }
-            setSmcConfigSyncVersion((v) => v + 1);
-          }
-        } else {
-          // Legacy workspace document (without uiStateJson)
-          setPanes((prev) =>
-            prev.map((p, idx) =>
-              idx === 0
-                ? { ...p, symbol: ws.activeSymbol, interval: ws.activeInterval }
-                : p
-            )
-          );
-          if (ws.watchlistSymbols.length > 0 || ws.redFlagSymbols.length > 0) {
-            setWatchlists((prev) =>
-              prev.map((w) => {
-                if (w.id === 'list-1' && ws.watchlistSymbols.length > 0) {
-                  return { ...w, symbols: ws.watchlistSymbols };
-                }
-                if (w.isRedFlag || w.id === 'red' || w.id === 'list-red') {
-                  return { ...w, symbols: ws.redFlagSymbols };
-                }
-                return w;
-              })
-            );
-          }
-        }
-
-        if (!appliedDesktopTabs) {
-          setLayoutType(ws.layoutType);
-        }
-        setSyncNotice('Synced across devices · Firebase');
+        applyRemoteWorkspaceUiRef.current?.({
+          uiStateJson: ws.uiStateJson,
+          layoutType: ws.layoutType,
+          activeSymbol: ws.activeSymbol,
+          activeInterval: ws.activeInterval,
+          watchlistSymbols: ws.watchlistSymbols,
+          redFlagSymbols: ws.redFlagSymbols,
+          updatedAtMs: ws.updatedAtMs,
+          sourceLabel: 'Synced across devices · Firebase',
+        });
       },
       (err) => {
         setSyncNotice(err.message.slice(0, 120));
@@ -3557,6 +3747,94 @@ export default function App() {
     buildFirebaseWorkspacePayload,
   ]);
 
+  // Real-time debounced Backend / WebSocket UI sync for Terminal Accounts & Google-bridged sessions (syncs Desktop <-> Android App)
+  useEffect(() => {
+    if (!user || !backendUiHydrated || !getAccessToken()) {
+      return;
+    }
+    const payload = buildFirebaseWorkspacePayload();
+    const contentSig = buildCanonicalWorkspaceSig(payload);
+    if (Date.now() <= suppressBackendUiPushUntilMsRef.current) {
+      lastBackendUiSigRef.current = contentSig;
+      return;
+    }
+    if (contentSig === lastBackendUiSigRef.current) return;
+
+    const timer = setTimeout(() => {
+      if (Date.now() <= suppressBackendUiPushUntilMsRef.current) {
+        lastBackendUiSigRef.current = contentSig;
+        return;
+      }
+      if (!getAccessToken()) return;
+      lastBackendUiSigRef.current = contentSig;
+      const nowMs = payload.updatedAtMs ?? Date.now();
+      lastAppliedBackendUiTsRef.current = nowMs;
+      const boundedJson =
+        buildBoundedUiStateJson(payload.uiStateJson) ?? payload.uiStateJson;
+      if (!boundedJson) return;
+      void saveUserLayout({
+        id: `default-workstation:${user.id}`,
+        name: 'SMC Sentinel Workstation',
+        layoutType: payload.layoutType,
+        configJson: boundedJson,
+        sourceClientId: paperSyncClientIdRef.current,
+        updatedAtMs: nowMs,
+      }).catch(() => {});
+    }, 600);
+
+    return () => clearTimeout(timer);
+  }, [user, backendUiHydrated, buildFirebaseWorkspacePayload]);
+
+  // Reconcile cloud workspace layout on app/tab focus or network restore so Android/Mobile reflects Desktop changes even after sleep
+  useEffect(() => {
+    if (!user) return;
+    let disposed = false;
+
+    const pullRemoteWorkspaceLayout = () => {
+      if (disposed || !backendUiHydratedRef.current || !getAccessToken()) return;
+      void fetchUserLayouts()
+        .then((res) => {
+          if (disposed || !Array.isArray(res?.layouts) || res.layouts.length === 0) return;
+          const latest = res.layouts[0];
+          if (!latest?.configJson) return;
+          const parsed = parseFirebaseUiStateJson(latest.configJson);
+          if (parsed?.sourceClientId === paperSyncClientIdRef.current) return;
+          applyRemoteWorkspaceUiRef.current?.({
+            uiStateJson: latest.configJson,
+            layoutType: latest.layoutType,
+            updatedAtMs:
+              typeof parsed?.updatedAtMs === 'number'
+                ? Number(parsed.updatedAtMs)
+                : Date.parse(latest.updatedAt) || undefined,
+          });
+        })
+        .catch(() => {
+          // Non-fatal background sync check
+        });
+    };
+
+    const onFocusOrVisible = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        pullRemoteWorkspaceLayout();
+      }
+    };
+
+    window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('online', onFocusOrVisible);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onFocusOrVisible);
+    }
+
+    return () => {
+      disposed = true;
+      window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('online', onFocusOrVisible);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onFocusOrVisible);
+      }
+    };
+  }, [user]);
+
   const handleLogout = () => {
     void logoutUser();
     if (firebaseUser) {
@@ -3568,6 +3846,14 @@ export default function App() {
     firebaseWorkspaceHydratedRef.current = false;
     setFirebaseWorkspaceHydrated(false);
     lastFirebaseWsSigRef.current = '';
+    lastAppliedFirebaseWsTsRef.current = 0;
+    suppressFirebaseWsPushUntilMsRef.current = 0;
+    backendUiHydratedRef.current = false;
+    setBackendUiHydrated(false);
+    lastBackendUiSigRef.current = '';
+    lastAppliedBackendUiTsRef.current = 0;
+    suppressBackendUiPushUntilMsRef.current = 0;
+    bridgedFirebaseUidRef.current = null;
     firebaseDrawingsHydratedRef.current = false;
     lastFirebaseDrawingsSigRef.current = '';
     setUser(null);
@@ -5016,6 +5302,8 @@ export default function App() {
         lastAutoSaveAt={lastAutoSaveAt}
         autoSaveEnabled={autoSaveEnabled}
         sessionSettings={sessionSettings}
+        userEmail={user?.email ?? firebaseUser?.email ?? null}
+        hasBackendSession={Boolean(user && getAccessToken())}
         onToggleAutoSave={() => setAutoSaveEnabled((v) => !v)}
         onTriggerAutoSaveNow={performBackgroundAutoSave}
         onChangeSessionSettings={setSessionSettings}

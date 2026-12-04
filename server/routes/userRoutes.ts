@@ -386,12 +386,29 @@ export function createUserRouter(
       return;
     }
 
+    const sourceClientId =
+      typeof req.body?.sourceClientId === 'string' && req.body.sourceClientId.trim()
+        ? req.body.sourceClientId.trim().slice(0, 80)
+        : undefined;
+    const updatedAtMs =
+      typeof req.body?.updatedAtMs === 'number' && Number.isFinite(req.body.updatedAtMs)
+        ? Math.round(req.body.updatedAtMs)
+        : Date.now();
+
     try {
       const saved = db.upsertLayout(req.user!.id, {
         id: typeof req.body?.id === 'string' ? req.body.id : undefined,
         name,
         layoutType,
         configJson,
+      });
+      wsHub?.sendToUser(req.user!.id, {
+        type: 'workspace_ui_updated',
+        layoutType,
+        configJson,
+        updatedAt: saved.updatedAt,
+        updatedAtMs,
+        sourceClientId,
       });
       res.status(201).json({ layout: saved });
     } catch (err) {

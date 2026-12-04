@@ -353,6 +353,17 @@ export class AppDatabase {
     };
   }
 
+  public updateUserPassword(userId: string, passwordHash: string): boolean {
+    const result = this.db
+      .prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+      .run(passwordHash, userId);
+    if (result.changes > 0) {
+      this.notifyMutated();
+      return true;
+    }
+    return false;
+  }
+
   public getWatchlist(userId: string): { symbols: string[]; updatedAt: string } {
     const row = this.db
       .prepare('SELECT symbols_json, updated_at FROM user_watchlists WHERE user_id = ?')

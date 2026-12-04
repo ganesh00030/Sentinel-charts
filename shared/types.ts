@@ -307,6 +307,14 @@ export type ServerWsMessage =
       state: PaperAccountState;
       updatedAt: number;
       sourceClientId?: string;
+    }
+  | {
+      type: 'workspace_ui_updated';
+      layoutType: MultiChartLayoutType;
+      configJson: string;
+      updatedAt: string;
+      updatedAtMs?: number;
+      sourceClientId?: string;
     };
 
 export type ChartType =

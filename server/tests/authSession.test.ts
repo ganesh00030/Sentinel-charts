@@ -1,9 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import express from 'express';
 import http from 'node:http';
 import { AppDatabase } from '../db/database.ts';
 import { createAuthRouter } from '../routes/authRoutes.ts';
+import { verifyFirebaseIdToken } from '../auth/firebaseTokenVerifier.ts';
+import { signAccessToken } from '../auth/authService.ts';
+import { createUserRouter } from '../routes/userRoutes.ts';
 
 async function withAuthServer(
   run: (baseUrl: string, db: AppDatabase) => Promise<void>
@@ -128,3 +132,196 @@ test('POST /api/auth/logout enforces CSRF origin/header guard and clears session
     assert.match(allowedRes.headers.get('set-cookie') ?? '', /Max-Age=0/);
   });
 });
+
+test('POST /api/auth/login returns structured ACCOUNT_NOT_FOUND, OAUTH_NO_PASSWORD, and INVALID_PASSWORD codes, and /api/auth/terminal-password unlocks Android login', async () => {
+  await withAuthServer(async (baseUrl, db) => {
+    // 1. Unknown email returns 401 + ACCOUNT_NOT_FOUND
+    const unknownRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'ganesh00030@gmail.com',
+        password: 'SomePassword123!',
+      }),
+    });
+    assert.equal(unknownRes.status, 401);
+    const unknownData = (await unknownRes.json()) as { error: string; code: string };
+    assert.equal(unknownData.error, 'Invalid email or password.');
+    assert.equal(unknownData.code, 'ACCOUNT_NOT_FOUND');
+
+    // 2. Simulate Google-bridged account (oauth-only hash)
+    const oauthUser = db.createUser('ganesh00030@gmail.com', 'Ganesh', 'oauth-only:google-sub');
+    const oauthUserId = oauthUser.id;
+
+    const oauthLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'ganesh00030@gmail.com',
+        password: 'SomePassword123!',
+      }),
+    });
+    assert.equal(oauthLoginRes.status, 401);
+    const oauthLoginData = (await oauthLoginRes.json()) as { error: string; code: string };
+    assert.equal(oauthLoginData.error, 'Invalid email or password.');
+    assert.equal(oauthLoginData.code, 'OAUTH_NO_PASSWORD');
+
+    // 3. Set Terminal Password via authenticated POST /api/auth/terminal-password
+    const bridgeToken = signAccessToken({ id: oauthUserId, email: 'ganesh00030@gmail.com' });
+    const setPwRes = await fetch(`${baseUrl}/api/auth/terminal-password`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bridgeToken}`,
+      },
+      body: JSON.stringify({ password: 'AndroidTerminalPass99!' }),
+    });
+    assert.equal(setPwRes.status, 200);
+
+    // 4. Wrong password now returns INVALID_PASSWORD
+    const wrongPwRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'ganesh00030@gmail.com',
+        password: 'WrongPassword123!',
+      }),
+    });
+    assert.equal(wrongPwRes.status, 401);
+    const wrongPwData = (await wrongPwRes.json()) as { error: string; code: string };
+    assert.equal(wrongPwData.code, 'INVALID_PASSWORD');
+
+    // 5. Correct Terminal Password succeeds on Android login
+    const okLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'ganesh00030@gmail.com',
+        password: 'AndroidTerminalPass99!',
+      }),
+    });
+    assert.equal(okLoginRes.status, 200);
+    const okLoginData = (await okLoginRes.json()) as { token: string; user: { id: string; email: string } };
+    assert.equal(okLoginData.user.id, oauthUserId);
+    assert.equal(okLoginData.user.email, 'ganesh00030@gmail.com');
+  });
+});
+
+test('verifyFirebaseIdToken validates RS256 signature and claims', async () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+
+  const projectId = 'useful-autumn-r4cnq';
+  const nowSec = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'test-kid-1', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({
+      iss: `https://securetoken.google.com/${projectId}`,
+      aud: projectId,
+      sub: 'firebase-uid-123',
+      iat: nowSec - 10,
+      auth_time: nowSec - 10,
+      exp: nowSec + 3600,
+      email: 'Ganesh00030@gmail.com',
+      email_verified: true,
+      name: 'Ganesh Trader',
+    })
+  ).toString('base64url');
+
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(`${header}.${payload}`);
+  signer.end();
+  const signature = signer.sign(privateKey).toString('base64url');
+  const idToken = `${header}.${payload}.${signature}`;
+
+  const claims = await verifyFirebaseIdToken(idToken, {
+    projectId,
+    certsOverride: { 'test-kid-1': publicKey },
+  });
+
+  assert.equal(claims.uid, 'firebase-uid-123');
+  assert.equal(claims.email, 'ganesh00030@gmail.com');
+  assert.equal(claims.emailVerified, true);
+  assert.equal(claims.name, 'Ganesh Trader');
+});
+
+test('POST /api/user/layouts saves full UI layout JSON and broadcasts workspace_ui_updated to user room', async () => {
+  const db = new AppDatabase(':memory:');
+  const createdUser = db.createUser('ganesh00030@gmail.com', 'Ganesh', 'hash');
+  const userId = createdUser.id;
+
+  const broadcasts: Array<{ userId: string; message: unknown }> = [];
+  const mockWsHub = {
+    sendToUser(targetUserId: string, message: unknown) {
+      broadcasts.push({ userId: targetUserId, message });
+    },
+  };
+
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/api/user',
+    createUserRouter(
+      db,
+      undefined as unknown as Parameters<typeof createUserRouter>[1],
+      undefined,
+      undefined,
+      mockWsHub as unknown as Parameters<typeof createUserRouter>[4]
+    )
+  );
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const token = signAccessToken({ id: userId, email: 'ganesh00030@gmail.com' });
+    const configJson = JSON.stringify({
+      version: 2,
+      activeSymbol: 'ETHUSDT',
+      activeTimeframe: '15',
+      layoutMode: '2v',
+    });
+
+    const res = await fetch(`${baseUrl}/api/user/layouts`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        id: 'live-ui-sync',
+        name: 'Live Workspace Sync',
+        layoutType: '1x2',
+        configJson,
+        sourceClientId: 'client-desktop-1',
+        updatedAtMs: 1733290000000,
+      }),
+    });
+    assert.equal(res.status, 201);
+    assert.equal(broadcasts.length, 1);
+    assert.equal(broadcasts[0].userId, userId);
+    const msg = broadcasts[0].message as {
+      type: string;
+      layoutType: string;
+      configJson: string;
+      sourceClientId: string;
+      updatedAtMs: number;
+    };
+    assert.equal(msg.type, 'workspace_ui_updated');
+    assert.equal(msg.layoutType, '1x2');
+    assert.equal(msg.configJson, configJson);
+    assert.equal(msg.sourceClientId, 'client-desktop-1');
+    assert.equal(msg.updatedAtMs, 1733290000000);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    db.close();
+  }
+});
+
+
