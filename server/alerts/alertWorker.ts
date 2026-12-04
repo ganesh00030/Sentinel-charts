@@ -275,9 +275,15 @@ export class AlertWorker {
       }
     }
 
-    // Notify Telegram on every server boot / deploy / restart without creating duplicate topics
+    // 1. Hydrate existing topics from Telegram supergroup (pinned registry / description) & send Connected ping.
+    // 2. Then ensure only missing active-rule topics once-and-for-all (matching smc_bot's ensure_topics lifecycle).
     void this.telegram
       .notifyStartup(this.activeRules, { defaultChat: defaultChatExtra, byUser })
+      .then(() => {
+        if (this.telegram.isServerConfigured()) {
+          return this.syncTelegramTopicsForActiveRules();
+        }
+      })
       .catch((err) => {
         console.warn('[AlertWorker] Startup Telegram notification error:', err);
       });

@@ -769,7 +769,7 @@ export function createUserRouter(
       telegramAutoTopics,
     });
 
-    alertWorker?.refresh(false);
+    alertWorker?.refresh(Boolean(saved.telegramAutoTopics && isSupergroupChatId(saved.telegramChatId || tg.getDefaultChatId())));
 
     const effectiveChatId = saved.telegramChatId || tg.getDefaultChatId();
     res.json({
@@ -840,6 +840,10 @@ export function createUserRouter(
         error: diag.hint ? `${diag.error} ${diag.hint}` : diag.error ?? 'Failed to reach Telegram chat.',
       });
       return;
+    }
+
+    if (diag.isForum && telegramAutoTopics && isSupergroupChatId(chatId)) {
+      alertWorker?.refresh(true);
     }
 
     const topics = tg.getMergedTopics(chatId);
@@ -922,8 +926,8 @@ export function createUserRouter(
 
     const specs = tg.buildSetupTopicSpecs(rawTfs, includePrice);
     const result = await tg.ensureTopics(chatId, specs, { allowAuto: true, forceRetry: true });
-    if (result.created.length > 0) {
-      void tg.syncTopicsToChatDescription(chatId).catch(() => {});
+    if (result.created.length === 0 && Object.keys(result.topics).length > 0) {
+      void tg.persistTopicsToTelegram(chatId).catch(() => {});
     }
 
     if (result.error && result.created.length === 0) {

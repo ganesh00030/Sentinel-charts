@@ -247,8 +247,18 @@ test('sendAlert recreates stale Price Alerts topic instead of falling back to Ge
     process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_VALUE';
     db.upsertTelegramTopic('-1001234567890', 'price', 99, 'Price Alerts');
 
+    let pinnedMessageId: number | null = null;
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/getChat')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: { id: -1001234567890, type: 'supergroup', title: 'Sentinel Group', is_forum: true },
+          }),
+          { status: 200 }
+        );
+      }
       if (url.endsWith('/createForumTopic')) {
         const body = JSON.parse(String(init?.body ?? '{}')) as { name?: string };
         createdTopicName = body.name ?? '';
@@ -257,8 +267,22 @@ test('sendAlert recreates stale Price Alerts topic instead of falling back to Ge
           { status: 200 }
         );
       }
+      if (url.endsWith('/pinChatMessage')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { message_id?: number };
+        pinnedMessageId = body.message_id ?? null;
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      if (url.endsWith('/setChatDescription')) {
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
       if (url.endsWith('/sendMessage')) {
-        const body = JSON.parse(String(init?.body ?? '{}')) as { message_thread_id?: number };
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          message_thread_id?: number;
+          text?: string;
+        };
+        if (body.text?.includes('Sentinel Topic Registry')) {
+          return new Response(JSON.stringify({ ok: true, result: { message_id: 500 } }), { status: 200 });
+        }
         threadIdsSent.push(body.message_thread_id);
         if (body.message_thread_id === 99) {
           return new Response(
@@ -290,6 +314,7 @@ test('sendAlert recreates stale Price Alerts topic instead of falling back to Ge
     assert.equal(createdTopicName, 'Price Alerts');
     assert.deepEqual(threadIdsSent, [99, 777]);
     assert.equal(db.getTelegramTopics('-1001234567890').price?.threadId, 777);
+    assert.equal(pinnedMessageId, 500);
   } finally {
     globalThis.fetch = prevFetch;
     if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
@@ -466,14 +491,32 @@ test('deliverSmcGroupAlert breaks stale TELEGRAM_TOPICS env deadlock by recreati
 
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/getChat')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: { id: -1001234567890, type: 'supergroup', title: 'Sentinel Group', is_forum: true },
+          }),
+          { status: 200 }
+        );
+      }
       if (url.endsWith('/createForumTopic')) {
         return new Response(
           JSON.stringify({ ok: true, result: { message_thread_id: 888, name: 'H1 Bullish' } }),
           { status: 200 }
         );
       }
+      if (url.endsWith('/pinChatMessage') || url.endsWith('/setChatDescription')) {
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
       if (url.endsWith('/sendMessage')) {
-        const body = JSON.parse(String(init?.body ?? '{}')) as { message_thread_id?: number };
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          message_thread_id?: number;
+          text?: string;
+        };
+        if (body.text?.includes('Sentinel Topic Registry')) {
+          return new Response(JSON.stringify({ ok: true, result: { message_id: 501 } }), { status: 200 });
+        }
         threadIdsSent.push(body.message_thread_id);
         if (body.message_thread_id === 55) {
           return new Response(
@@ -649,4 +692,200 @@ test('fresh ephemeral deploy reuses built-in -1005890714640 topics and recovers 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('once-and-for-all Telegram-native persistence: creates topics once, survives ephemeral redeploys with 0 duplicates, and edits pinned registry in-place', async () => {
+  const tmpDir1 = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-deploy1-'));
+  const tmpDir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-deploy2-'));
+  const db1 = new AppDatabase(path.join(tmpDir1, 'test.sqlite'));
+  const db2 = new AppDatabase(path.join(tmpDir2, 'test.sqlite'));
+
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevTopics = process.env.TELEGRAM_TOPICS;
+  const prevAuto = process.env.TELEGRAM_AUTO_TOPICS;
+  const prevFetch = globalThis.fetch;
+
+  const chatId = '-1009876543210';
+  let nextThreadId = 200;
+  let nextMsgId = 900;
+  let pinnedMessage: { message_id: number; text: string } | undefined;
+  let groupDescription = 'Sentinel Alerts Supergroup';
+  const createdTopicsDeploy1: string[] = [];
+  const createdTopicsDeploy2: string[] = [];
+  let currentDeploy = 1;
+  let pinCalls = 0;
+  let editCalls = 0;
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_VALUE';
+    process.env.TELEGRAM_AUTO_TOPICS = 'on';
+    delete process.env.TELEGRAM_TOPICS;
+
+    const stripHtml = (html: string) => html.replace(/<[^>]+>/g, '');
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/getChat')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              id: Number(chatId),
+              type: 'supergroup',
+              title: 'Sentinel Alerts',
+              is_forum: true,
+              description: groupDescription,
+              ...(pinnedMessage ? { pinned_message: pinnedMessage } : {}),
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/createForumTopic')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { name?: string };
+        const name = body.name ?? 'Topic';
+        const threadId = ++nextThreadId;
+        if (currentDeploy === 1) createdTopicsDeploy1.push(name);
+        else createdTopicsDeploy2.push(name);
+        return new Response(
+          JSON.stringify({ ok: true, result: { message_thread_id: threadId, name } }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/sendMessage')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { text?: string };
+        const message_id = ++nextMsgId;
+        // Temporarily stash latest message text until pinChatMessage binds it
+        if (body.text?.includes('Sentinel Topic Registry')) {
+          pinnedMessage = { message_id, text: stripHtml(body.text) };
+        }
+        return new Response(JSON.stringify({ ok: true, result: { message_id } }), { status: 200 });
+      }
+      if (url.endsWith('/pinChatMessage')) {
+        pinCalls += 1;
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      if (url.endsWith('/editMessageText')) {
+        editCalls += 1;
+        const body = JSON.parse(String(init?.body ?? '{}')) as { message_id?: number; text?: string };
+        if (pinnedMessage && body.message_id === pinnedMessage.message_id && body.text) {
+          pinnedMessage = { message_id: pinnedMessage.message_id, text: stripHtml(body.text) };
+        }
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      if (url.endsWith('/setChatDescription')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { description?: string };
+        groupDescription = body.description ?? groupDescription;
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      throw new Error(`Unexpected Telegram API call: ${url}`);
+    }) as typeof fetch;
+
+    const { TelegramService } = await import('../alerts/telegramService.ts');
+
+    // --- DEPLOY 1: Brand-new supergroup, NO TELEGRAM_TOPICS env var ---
+    const tg1 = new TelegramService(db1);
+    const specs1 = tg1.buildSetupTopicSpecs(['15m', '1h'], true);
+    const res1 = await tg1.ensureTopics(chatId, specs1, { allowAuto: true, createDelayMs: 0 });
+
+    assert.deepEqual(createdTopicsDeploy1, [
+      '15m Bullish',
+      '15m Bearish',
+      'H1 Bullish',
+      'H1 Bearish',
+      'Price Alerts',
+    ]);
+    assert.equal(res1.created.length, 5);
+    assert.equal(pinCalls, 1, 'Should pin the Sentinel Topic Registry message once');
+    assert.ok(pinnedMessage?.text.includes('[ST:'), 'Pinned registry should contain [ST:...] tag');
+    assert.ok(
+      groupDescription.startsWith('Sentinel Alerts Supergroup [ST:'),
+      'Group description should preserve user text and mirror [ST:...]'
+    );
+
+    // --- DEPLOY 2: Simulated Render redeploy with completely wiped ephemeral SQLite DB ---
+    currentDeploy = 2;
+    const tg2 = new TelegramService(db2);
+    const res2 = await tg2.ensureTopics(chatId, specs1, { allowAuto: true, createDelayMs: 0 });
+
+    assert.equal(createdTopicsDeploy2.length, 0, 'Deploy #2 must create 0 duplicate topics');
+    assert.equal(res2.created.length, 0);
+    assert.equal(res2.topics['15m_bullish']?.threadId, res1.topics['15m_bullish']?.threadId);
+    assert.equal(res2.topics['1h_bearish']?.threadId, res1.topics['1h_bearish']?.threadId);
+    assert.equal(res2.topics.price?.threadId, res1.topics.price?.threadId);
+    assert.equal(pinCalls, 1, 'Deploy #2 must not send or pin a new message');
+
+    // --- Later: User enables H4 rule -> creates ONLY H4 topics and edits pinned registry in-place ---
+    const specsWithH4 = tg2.buildSetupTopicSpecs(['15m', '1h', '4h'], true);
+    const res3 = await tg2.ensureTopics(chatId, specsWithH4, { allowAuto: true, createDelayMs: 0 });
+    assert.deepEqual(createdTopicsDeploy2, ['H4 Bullish', 'H4 Bearish']);
+    assert.equal(res3.created.length, 2);
+    assert.equal(pinCalls, 1, 'Updating registry must NOT pin a second message');
+    assert.equal(editCalls, 1, 'Updating registry must edit existing pinned message in-place');
+    assert.ok(pinnedMessage?.text.includes('4h_bull='));
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    if (prevTopics === undefined) delete process.env.TELEGRAM_TOPICS;
+    else process.env.TELEGRAM_TOPICS = prevTopics;
+    if (prevAuto === undefined) delete process.env.TELEGRAM_AUTO_TOPICS;
+    else process.env.TELEGRAM_AUTO_TOPICS = prevAuto;
+    db1.close();
+    db2.close();
+    fs.rmSync(tmpDir1, { recursive: true, force: true });
+    fs.rmSync(tmpDir2, { recursive: true, force: true });
+  }
+});
+
+test('ensureTopics refuses to create duplicate topics when getChat fails transiently on cold boot', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-netfail-'));
+  const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevFetch = globalThis.fetch;
+  let createCalls = 0;
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_VALUE';
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/getChat')) {
+        throw new TypeError('fetch failed');
+      }
+      if (url.endsWith('/createForumTopic')) {
+        createCalls += 1;
+        return new Response(JSON.stringify({ ok: true, result: { message_thread_id: 999 } }), {
+          status: 200,
+        });
+      }
+      throw new Error(`Unexpected Telegram API call: ${url}`);
+    }) as typeof fetch;
+
+    const { TelegramService } = await import('../alerts/telegramService.ts');
+    const tg = new TelegramService(db);
+    // Use direct hydration with 0 retries first to keep test fast, then ensureTopics
+    const hyd = await tg.hydrateTopicsFromTelegram('-1009991112223', { retries: 0, retryDelayMs: 50 });
+    assert.equal(hyd.ok, false);
+
+    // Override hydrateTopicsFromTelegram retry behavior via fast mock failure on ensureTopics
+    // Note: ensureTopics will call hydrateTopicsFromTelegram and must refuse createForumTopic
+    const origHydrate = tg.hydrateTopicsFromTelegram.bind(tg);
+    tg.hydrateTopicsFromTelegram = (cid, opts) => origHydrate(cid, { ...opts, retries: 0, retryDelayMs: 50 });
+
+    const ensured = await tg.ensureTopics(
+      '-1009991112223',
+      tg.buildSetupTopicSpecs(['15m'], false),
+      { allowAuto: true, createDelayMs: 0 }
+    );
+    assert.equal(createCalls, 0, 'Must never call createForumTopic when getChat hydration fails');
+    assert.equal(ensured.created.length, 0);
+    assert.ok(ensured.error);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 

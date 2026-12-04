@@ -1948,7 +1948,7 @@ export function SmcAlertsPanel({
                     className="w-full min-w-0 h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] focus:outline-none focus:border-[#00e0ff]"
                   />
                   <p className="text-[10px] text-[#64779a] leading-snug break-words">
-                    For auto-sorted topics, add your bot as Admin (with Manage Topics) in a Supergroup with Topics ON.
+                    Add your bot as Admin with <b>Manage Topics</b> + <b>Pin Messages</b> (or <b>Change Group Info</b>) in a Supergroup with Topics ON. Topics are created once and remembered automatically across Render restarts — no <code className="font-mono-tabular">TELEGRAM_TOPICS</code> env var needed.
                   </p>
                 </div>
 
@@ -1959,7 +1959,7 @@ export function SmcAlertsPanel({
                       Auto-Create & Sort Forum Topics
                     </span>
                     <span className="block text-[10px] text-[#64779a] leading-snug mt-0.5 break-words">
-                      Routes SMC alerts into &lt;TF&gt; Bullish / Bearish topics &amp; price alerts into Price Alerts.
+                      Creates missing &lt;TF&gt; Bullish / Bearish &amp; Price Alerts topics once and saves their IDs inside your Telegram supergroup.
                     </span>
                   </span>
                   <input
@@ -2038,15 +2038,15 @@ export function SmcAlertsPanel({
                               void navigator.clipboard.writeText(json).then(() => {
                                 setTgStatus({
                                   tone: 'success',
-                                  text: 'Copied TELEGRAM_TOPICS JSON. Paste it into your Render/server TELEGRAM_TOPICS env var so topic IDs survive restarts.',
+                                  text: 'Copied topic map JSON (optional backup — topics are already persisted automatically inside your Telegram supergroup).',
                                 });
                               });
                             }
                           }}
                           className="px-1.5 py-0.5 rounded bg-[#00e0ff]/10 border border-[#00e0ff]/35 text-[#00e0ff] hover:bg-[#00e0ff]/20 text-[9.5px] font-semibold cursor-pointer normal-case tracking-normal"
-                          title="Copy JSON for TELEGRAM_TOPICS environment variable"
+                          title="Copy optional JSON backup of topic IDs"
                         >
-                          Copy TELEGRAM_TOPICS
+                          Copy JSON Backup
                         </button>
                       </div>
                       <div className="flex flex-wrap gap-1 min-w-0">
