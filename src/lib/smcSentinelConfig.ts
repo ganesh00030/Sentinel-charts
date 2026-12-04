@@ -5,7 +5,7 @@ import {
   type SmcSentinelAlertRule,
   type SmcSentinelTimeframe,
   type SmcTrendFilter,
-} from '../../shared/types';
+} from '../../shared/types.ts';
 
 export type {
   SmcCombineMode,
