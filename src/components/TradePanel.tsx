@@ -262,9 +262,11 @@ export function TradePanel({
         Number.isFinite(paperAccount.balanceUsd) && paperAccount.balanceUsd > 0
           ? paperAccount.balanceUsd
           : DEFAULT_PAPER_BALANCE_USD;
-      setBalanceStr(bal.toFixed(2));
+      const nextStr = bal.toFixed(2);
+      setBalanceStr((cur) => (cur === nextStr ? cur : nextStr));
     } else if (dashboard?.wallet.totalEquity && dashboard.wallet.totalEquity > 0) {
-      setBalanceStr(dashboard.wallet.totalEquity.toFixed(2));
+      const nextStr = dashboard.wallet.totalEquity.toFixed(2);
+      setBalanceStr((cur) => (cur === nextStr ? cur : nextStr));
     } else {
       // Fallback to positive reference balance so Risk Calculator still computes Units when Bybit API isn't connected yet
       setBalanceStr((cur) => {
@@ -444,7 +446,8 @@ export function TradePanel({
   // Keep R:R text field synced when TP/SL change directly (unless user is actively typing in R:R box)
   useEffect(() => {
     if (!editingRr) {
-      setCustomRrInput(riskCalc.riskReward !== null ? riskCalc.riskReward.toFixed(2) : '');
+      const nextRr = riskCalc.riskReward !== null ? riskCalc.riskReward.toFixed(2) : '';
+      setCustomRrInput((cur) => (cur === nextRr ? cur : nextRr));
     }
   }, [riskCalc.riskReward, editingRr]);
 
@@ -478,15 +481,20 @@ export function TradePanel({
   const onPreviewChangeRef = useRef(onPreviewChange);
   onPreviewChangeRef.current = onPreviewChange;
 
+  const lastEmittedPreviewSigRef = useRef<string>('');
+
   // Emit live chart projection lines (Entry / TP / SL) to TradingChartPane
   useEffect(() => {
     const emit = onPreviewChangeRef.current;
     if (!emit) return;
     if (!effectiveEntry || !Number.isFinite(effectiveEntry) || effectiveEntry <= 0) {
-      emit(null);
+      if (lastEmittedPreviewSigRef.current !== 'null') {
+        lastEmittedPreviewSigRef.current = 'null';
+        emit(null);
+      }
       return;
     }
-    emit({
+    const nextPreview: TradeChartPreview = {
       symbol,
       side,
       orderType,
@@ -498,7 +506,11 @@ export function TradePanel({
       rewardUsd: riskCalc.rewardUsd,
       riskReward: riskCalc.riskReward,
       sourceDrawingId: linkedDrawingId ?? undefined,
-    });
+    };
+    const sig = JSON.stringify(nextPreview);
+    if (sig === lastEmittedPreviewSigRef.current) return;
+    lastEmittedPreviewSigRef.current = sig;
+    emit(nextPreview);
   }, [
     symbol,
     side,

@@ -732,7 +732,14 @@ export function loadSmcSentinelRules(): SmcSentinelAlertRule[] {
 
 export function saveSmcSentinelRules(rules: SmcSentinelAlertRule[]): void {
   try {
-    localStorage.setItem(RULES_STORAGE_KEY, JSON.stringify(rules));
+    const normalized = Array.isArray(rules)
+      ? rules
+          .map((r) => normalizeSmcSentinelRule(r))
+          .filter((r): r is SmcSentinelAlertRule => r !== null)
+      : [];
+    const finalRules =
+      normalized.length > 0 ? upgradeDefaultSmcRulesIfNeeded(normalized).rules : rules;
+    localStorage.setItem(RULES_STORAGE_KEY, JSON.stringify(finalRules));
   } catch {
     // Ignore storage errors
   }
@@ -762,7 +769,15 @@ export function loadAlertsWatchlist(): string[] {
 
 export function saveAlertsWatchlist(symbols: string[]): void {
   try {
-    localStorage.setItem(ALERTS_WATCHLIST_STORAGE_KEY, JSON.stringify(symbols));
+    const cleaned = Array.isArray(symbols)
+      ? symbols
+          .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+          .map((s) => s.trim().toUpperCase())
+      : [];
+    const deduped = Array.from(new Set(cleaned));
+    const finalWl =
+      deduped.length > 0 ? upgradeDefaultAlertsWatchlistIfNeeded(deduped).watchlist : symbols;
+    localStorage.setItem(ALERTS_WATCHLIST_STORAGE_KEY, JSON.stringify(finalWl));
   } catch {
     // Ignore storage errors
   }

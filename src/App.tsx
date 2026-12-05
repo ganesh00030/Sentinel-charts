@@ -91,6 +91,7 @@ import {
 import {
   loadAlertsWatchlist,
   loadSmcSentinelRules,
+  normalizeSmcSentinelRule,
   saveAlertsWatchlist,
   saveSmcSentinelRules,
   upgradeDefaultAlertsWatchlistIfNeeded,
@@ -1091,8 +1092,10 @@ export default function App() {
     const updateOrientation = () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
-      setIsDesktopViewport(w >= 1024);
-      setIsLandscapeMobile(w < 1024 && h < 500 && w > h);
+      const nextDesktop = w >= 1024;
+      const nextLandscape = w < 1024 && h < 500 && w > h;
+      setIsDesktopViewport((prev) => (prev === nextDesktop ? prev : nextDesktop));
+      setIsLandscapeMobile((prev) => (prev === nextLandscape ? prev : nextLandscape));
     };
     updateOrientation();
     window.addEventListener('resize', updateOrientation);
@@ -1174,7 +1177,7 @@ export default function App() {
     tradeModalOpen || (rightSidebarOpen && rightTab === 'trade' && !chartFullscreen);
   useEffect(() => {
     if (!isTradePanelVisible) {
-      setTradePreview(null);
+      setTradePreview((prev) => (prev === null ? prev : null));
     }
   }, [isTradePanelVisible]);
 
@@ -3440,13 +3443,26 @@ export default function App() {
           }
         }
         if (Array.isArray(rich.smcRules) && rich.smcRules.length > 0) {
-          const incomingRules = rich.smcRules as SmcSentinelAlertRule[];
+          const rawIncomingRules = (rich.smcRules as SmcSentinelAlertRule[])
+            .map((r) => normalizeSmcSentinelRule(r))
+            .filter((r): r is SmcSentinelAlertRule => r !== null);
+          const incomingRules =
+            rawIncomingRules.length > 0
+              ? upgradeDefaultSmcRulesIfNeeded(rawIncomingRules).rules
+              : (rich.smcRules as SmcSentinelAlertRule[]);
           const currentRules = loadSmcSentinelRules();
           const rulesChanged =
             JSON.stringify(incomingRules) !== JSON.stringify(currentRules);
           let wlChanged = false;
           if (Array.isArray(rich.smcWatchlist)) {
-            const incomingWl = rich.smcWatchlist as string[];
+            const cleanedWl = (rich.smcWatchlist as unknown[])
+              .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+              .map((s) => s.trim().toUpperCase());
+            const dedupedWl = Array.from(new Set(cleanedWl));
+            const incomingWl =
+              dedupedWl.length > 0
+                ? upgradeDefaultAlertsWatchlistIfNeeded(dedupedWl).watchlist
+                : (rich.smcWatchlist as string[]);
             const currentWl = loadAlertsWatchlist();
             wlChanged = JSON.stringify(incomingWl) !== JSON.stringify(currentWl);
             if (wlChanged) {
@@ -3959,13 +3975,15 @@ export default function App() {
     });
 
     const unsubNotes = subscribeFirebaseNotes(uid, (cloudNotes) => {
-      setNotes(cloudNotes);
+      setNotes((prev) =>
+        JSON.stringify(prev) === JSON.stringify(cloudNotes) ? prev : cloudNotes
+      );
     });
 
     const unsubAlerts = subscribeFirebaseAlerts(uid, (cloudAlerts) => {
       setAlerts((prev) => {
         const prevById = new Map(prev.map((a) => [a.id, a]));
-        return cloudAlerts.map((ca) => {
+        const next = cloudAlerts.map((ca) => {
           const existing = prevById.get(ca.id);
           if (!existing) return ca;
           return {
@@ -3975,6 +3993,7 @@ export default function App() {
             lastTriggeredAt: existing.lastTriggeredAt ?? ca.lastTriggeredAt,
           };
         });
+        return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
       });
     });
 

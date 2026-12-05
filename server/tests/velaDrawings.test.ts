@@ -2245,3 +2245,155 @@ test('computePositionPriceProgress tracks pending, live open price movement, TP 
   assert.equal(shortHitSl.endPrice, 108);
   assert.equal(shortHitSl.pnlPoints, -6);
 });
+
+test('computeAdaptivePriceAxisWidth normalizes proportional digits to 8 and applies hysteresis to prevent drag wiggling', async () => {
+  const { computeAdaptivePriceAxisWidth, normalizeNumericTemplateForWidth } = await import(
+    '../../src/chart/velaDrawings.ts'
+  );
+
+  assert.equal(normalizeNumericTemplateForWidth('68111.11'), '88888.88');
+  assert.equal(normalizeNumericTemplateForWidth('01:11'), '88:88');
+
+  // Simulate proportional font like Chakra Petch where '1' is 4.5px wide and '8' is 6.8px wide
+  const proportionalMeasure = (text: string): number => {
+    let w = 0;
+    for (const ch of text) {
+      if (ch === '1') w += 4.5;
+      else if (ch === '.') w += 3.2;
+      else w += 6.8;
+    }
+    return w;
+  };
+
+  const wNarrowDigits = computeAdaptivePriceAxisWidth({
+    samplePrices: [61111.11, 61115.11],
+    priceScale: 2,
+    measureTextPx: proportionalMeasure,
+  });
+  const wWideDigits = computeAdaptivePriceAxisWidth({
+    samplePrices: [68888.88, 68899.88],
+    priceScale: 2,
+    measureTextPx: proportionalMeasure,
+  });
+
+  // Because digits are normalized to '8', 61111.11 and 68888.88 produce the EXACT same axis width (0px wiggle!)
+  assert.equal(wNarrowDigits, wWideDigits);
+
+  // Hysteresis: small 1-5px decreases keep previousWidthPx, while increases or >=6px full-digit drops update immediately
+  const heldWidth = computeAdaptivePriceAxisWidth({
+    samplePrices: [68888.88],
+    priceScale: 2,
+    measureTextPx: proportionalMeasure,
+    previousWidthPx: wWideDigits + 3,
+  });
+  assert.equal(heldWidth, wWideDigits + 3);
+
+  const shrunkWidth = computeAdaptivePriceAxisWidth({
+    samplePrices: [88.88],
+    priceScale: 2,
+    measureTextPx: proportionalMeasure,
+    previousWidthPx: wWideDigits,
+  });
+  assert.ok(shrunkWidth < wWideDigits);
+});
+
+test('installVelaSmoothDragSupport eliminates 2px DRAG_SLOP autoscale snap, syncs startRightOffset, and eases autoscale steps during drag', async () => {
+  const {
+    installVelaSmoothDragSupport,
+    isVelaChartDragging,
+    invalidateVelaScene,
+  } = await import('../../src/chart/velaDrawings.ts');
+
+  let beginPricePanCalls: Array<{ y: number; createIfAuto?: boolean }> = [];
+  let invalidatedLevels: number[] = [];
+  let autoScaleLocked = false;
+
+  const fakeNative = {
+    input: {
+      dragging: false,
+      verticalPan: false,
+      freePending: false,
+      startX: 0,
+      startY: 0,
+      startRightOffset: 0,
+      deps: {
+        getViewport: () => ({ barSpacing: 10, rightOffset: 12.5 }),
+        beginPricePan: (y: number, createIfAuto?: boolean) => {
+          beginPricePanCalls.push({ y, createIfAuto });
+          return true;
+        },
+      },
+      onDown(_e: PointerEvent) {
+        // Simulate Vela's native InputController.onDown reading an unclamped rightOffset (18)
+        // and deferring verticalPan behind freePending = true when manualScale is null
+        this.dragging = true;
+        this.startX = 200;
+        this.startY = 140;
+        this.startRightOffset = 18;
+        this.verticalPan = false;
+        this.freePending = true;
+      },
+    },
+    panes: [
+      {
+        kind: 'price',
+        heightPx: 400,
+        scale: { min: 100, max: 200 },
+        scaleTarget: { min: 100, max: 200 },
+        manualScale: null as { min: number; max: number } | null,
+      },
+    ],
+    computeScales() {
+      // Simulate Vela's native computeScales snapping pane.scale to scaleTarget when an edge candle enters view
+      for (const p of this.panes) {
+        if (p.manualScale === null) {
+          p.scale = { ...p.scaleTarget };
+        }
+      }
+    },
+    scheduler: {
+      invalidate(lvl: number) {
+        invalidatedLevels.push(lvl);
+      },
+    },
+  };
+
+  const fakeChart = { rendererPort: fakeNative };
+
+  assert.equal(isVelaChartDragging(fakeChart), false);
+  assert.equal(invalidateVelaScene(fakeChart, 3), true);
+  assert.deepEqual(invalidatedLevels, [3]);
+
+  const uninstall = installVelaSmoothDragSupport(fakeChart, {
+    isAutoScaleLocked: () => autoScaleLocked,
+  });
+
+  // 1. When Auto-Scale is OFF (free 2D pan mode), pointerdown immediately locks startRightOffset to 12.5
+  // and activates beginPricePan(140, true) with 0px slop (freePending = false, verticalPan = true)
+  fakeNative.input.onDown({} as PointerEvent);
+  assert.equal(isVelaChartDragging(fakeChart), true);
+  assert.equal(fakeNative.input.startRightOffset, 12.5);
+  assert.equal(fakeNative.input.verticalPan, true);
+  assert.equal(fakeNative.input.freePending, false);
+  assert.deepEqual(beginPricePanCalls, [{ y: 140, createIfAuto: true }]);
+
+  // 2. When Auto-Scale is locked ON, pointerdown keeps Auto-Scale active (verticalPan = false, freePending = false)
+  // and computeScales smoothly interpolates pane.scale instead of snapping 100% in 1 frame
+  autoScaleLocked = true;
+  beginPricePanCalls = [];
+  fakeNative.input.onDown({} as PointerEvent);
+  assert.equal(fakeNative.input.verticalPan, false);
+  assert.equal(fakeNative.input.freePending, false);
+  assert.equal(beginPricePanCalls.length, 0);
+
+  fakeNative.panes[0].scale = { min: 100, max: 200 };
+  fakeNative.panes[0].scaleTarget = { min: 90, max: 220 };
+  fakeNative.computeScales();
+
+  // Eased scale moves 32% toward target instead of jumping directly to [90, 220]
+  assert.ok(fakeNative.panes[0].scale.min < 100 && fakeNative.panes[0].scale.min > 90);
+  assert.ok(fakeNative.panes[0].scale.max > 200 && fakeNative.panes[0].scale.max < 220);
+
+  uninstall();
+});
+

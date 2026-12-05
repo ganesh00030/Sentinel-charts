@@ -3328,8 +3328,11 @@ export function installVelaCrosshairSmoothing(
     lastFrameTs = now;
 
     // Vertical crosshair axis sticks magnetically to each individual candle center (zero X drift);
-    // horizontal axis eases smoothly unless instant-locked during drawing handle edits.
-    if (!smoothed || validOverride?.instant) {
+    // horizontal axis eases smoothly unless instant-locked during drawing handle edits or active chart drag.
+    const isDraggingChart = Boolean(
+      (native as { input?: { dragging?: boolean } }).input?.dragging
+    );
+    if (!smoothed || validOverride?.instant || isDraggingChart) {
       stopLoop();
       smoothed = { x: targetX, y: targetY };
     } else {
@@ -5130,6 +5133,7 @@ export interface AdaptivePriceAxisWidthInput {
   countdownText?: string | null;
   fontSize?: number;
   measureTextPx?: (text: string, bold: boolean, fontSize: number) => number;
+  previousWidthPx?: number | null;
 }
 
 const DEFAULT_ADAPTIVE_AXIS_WIDTH_PX = 48;
@@ -5154,6 +5158,15 @@ function estimateMonospacePx(text: string, bold: boolean, fontSize: number): num
 }
 
 /**
+ * Normalizes all numeric digits (0-9) to widest digit '8' so proportional font measurements
+ * (such as Chakra Petch where '1' is narrower than '8') produce an invariant width for a given
+ * digit count and decimal format, completely preventing 1-4px right-axis resize jitter while panning.
+ */
+export function normalizeNumericTemplateForWidth(text: string): string {
+  return text.replace(/\d/g, '8');
+}
+
+/**
  * Computes the compact right price-level panel width tailored to the active symbol's
  * formatted price digits (and optional bar countdown), trimming unused horizontal whitespace
  * on low-digit pairs while expanding automatically for high-digit or 8-decimal pairs.
@@ -5171,7 +5184,8 @@ export function computeAdaptivePriceAxisWidth(input: AdaptivePriceAxisWidthInput
   for (const p of input.samplePrices) {
     if (!Number.isFinite(p)) continue;
     const formatted = formatPrice(p, input.priceScale);
-    const w = measure(formatted, true, fontSize);
+    const template = normalizeNumericTemplateForWidth(formatted);
+    const w = measure(template, true, fontSize);
     if (Number.isFinite(w) && w > maxPriceTextW) {
       maxPriceTextW = w;
     }
@@ -5180,7 +5194,8 @@ export function computeAdaptivePriceAxisWidth(input: AdaptivePriceAxisWidthInput
   let maxCountdownW = 0;
   if (input.countdownText && input.countdownText.trim()) {
     const cdFontSize = Math.max(8.5, fontSize * 0.86);
-    maxCountdownW = measure(input.countdownText.trim(), true, cdFontSize);
+    const cdTemplate = normalizeNumericTemplateForWidth(input.countdownText.trim());
+    maxCountdownW = measure(cdTemplate, true, cdFontSize);
   }
 
   if (maxPriceTextW <= 0 && maxCountdownW <= 0) {
@@ -5194,10 +5209,212 @@ export function computeAdaptivePriceAxisWidth(input: AdaptivePriceAxisWidthInput
     maxCountdownW > 0 ? Math.ceil(maxCountdownW + 8) : 0
   );
 
-  return Math.max(
+  const clamped = Math.max(
     MIN_ADAPTIVE_AXIS_WIDTH_PX,
     Math.min(MAX_ADAPTIVE_AXIS_WIDTH_PX, required)
   );
+
+  const prev = input.previousWidthPx;
+  if (typeof prev === 'number' && Number.isFinite(prev) && prev >= MIN_ADAPTIVE_AXIS_WIDTH_PX) {
+    // Expand immediately when digit count increases, but require >= 6px reduction (a full digit drop)
+    // before shrinking so sub-pixel rounding never oscillates between two widths during chart panning.
+    if (clamped < prev && prev - clamped < 6) {
+      return Math.min(MAX_ADAPTIVE_AXIS_WIDTH_PX, Math.round(prev));
+    }
+  }
+
+  return clamped;
+}
+
+/**
+ * Returns true when Vela's InputController is actively panning/dragging the chart or price/time scale.
+ */
+export function isVelaChartDragging(chart: unknown): boolean {
+  const native = getVelaNativeRenderer(chart) as {
+    input?: {
+      dragging?: boolean;
+      axisDragPane?: unknown;
+      ownAxisDrag?: unknown;
+      timeAxisDragging?: boolean;
+      sepDragging?: boolean;
+    };
+  } | null;
+  const inp = native?.input;
+  if (!inp) return false;
+  return Boolean(
+    inp.dragging ||
+      inp.axisDragPane !== null && inp.axisDragPane !== undefined ||
+      inp.ownAxisDrag !== null && inp.ownAxisDrag !== undefined ||
+      inp.timeAxisDragging ||
+      inp.sepDragging
+  );
+}
+
+/**
+ * Directly invalidates Vela's RenderScheduler at the requested level (default 3 = Light)
+ * to repaint custom canvas layers (`sentinel.overlay`, `sentinel.dual-rsi`) without triggering
+ * structural `handle.setInputs(...)` / `mountIndicator` DOM and axis rebuilds.
+ */
+export function invalidateVelaScene(chart: unknown, level = 3): boolean {
+  const native = getVelaNativeRenderer(chart) as {
+    scheduler?: { invalidate?: (lvl: number) => void };
+  } | null;
+  if (typeof native?.scheduler?.invalidate === 'function') {
+    native.scheduler.invalidate(level);
+    return true;
+  }
+  return false;
+}
+
+interface VelaSmoothDragInputControllerLike {
+  dragging?: boolean;
+  verticalPan?: boolean;
+  freePending?: boolean;
+  startX?: number;
+  startY?: number;
+  startRightOffset?: number;
+  onDown?: (e: PointerEvent) => void;
+  onMove?: (e: PointerEvent) => void;
+  deps?: {
+    getViewport?: () => { barSpacing: number; rightOffset: number };
+    beginPricePan?: (y: number, createIfAuto?: boolean) => boolean;
+    panPriceBy?: (dy: number) => void;
+  };
+}
+
+interface VelaSmoothDragPaneLike {
+  kind?: string;
+  heightPx?: number;
+  scale?: { min: number; max: number };
+  scaleTarget?: { min: number; max: number };
+  manualScale?: { min: number; max: number } | null;
+}
+
+interface VelaSmoothDragNativeLike {
+  input?: VelaSmoothDragInputControllerLike;
+  panes?: VelaSmoothDragPaneLike[];
+  computeScales?: () => void;
+  scheduler?: { invalidate?: (lvl: number) => void };
+}
+
+export interface VelaSmoothDragOptions {
+  /**
+   * Returns true when the user has explicitly locked Auto-Scale ON (`A` badge active).
+   * When false (default manual/free pan mode), dragging starts 2D horizontal + vertical pan
+   * immediately from frame 0 on both desktop mouse and mobile touch without Vela's 2px DRAG_SLOP jump.
+   */
+  isAutoScaleLocked?: () => boolean;
+}
+
+/**
+ * Eliminates Vela InputController drag wiggling on both desktop mouse and mobile single-finger touch:
+ * 1. Re-synchronizes `input.startRightOffset` to the post-clamp viewport rightOffset on `pointerdown`
+ *    so the first `pointermove` never jumps by an unclamped offset delta.
+ * 2. When Auto-Scale is OFF (`!isAutoScaleLocked()`), immediately activates `beginPricePan(y, true)`
+ *    on `pointerdown` for both mouse and touch (`verticalPan = true`, `freePending = false`),
+ *    eliminating the 2px `DRAG_SLOP` autoscale snap and enabling smooth 2D touch panning.
+ * 3. When Auto-Scale is ON (`isAutoScaleLocked()`), keeps `freePending = false` during horizontal
+ *    drags so normal hand tremor doesn't accidentally break Auto-Scale, and smoothly interpolates
+ *    `pane.scale` toward `pane.scaleTarget` during drag instead of hard-stepping at integer bar boundaries.
+ */
+export function installVelaSmoothDragSupport(
+  chart: unknown,
+  options?: VelaSmoothDragOptions
+): () => void {
+  const native = getVelaNativeRenderer(chart) as VelaSmoothDragNativeLike | null;
+  const input = native?.input;
+  if (!native || !input || typeof input.onDown !== 'function') {
+    return () => {};
+  }
+
+  const origOnDown = input.onDown;
+  const origComputeScales =
+    typeof native.computeScales === 'function' ? native.computeScales : null;
+
+  input.onDown = function patchedOnDown(this: VelaSmoothDragInputControllerLike, e: PointerEvent) {
+    origOnDown.call(this, e);
+    if (!this.dragging) return;
+
+    // 1. Sync startRightOffset to post-clamp viewport rightOffset so frame 1 never jumps horizontally
+    const vp = this.deps?.getViewport?.();
+    if (vp && Number.isFinite(vp.rightOffset)) {
+      this.startRightOffset = vp.rightOffset;
+    }
+
+    const autoLocked = options?.isAutoScaleLocked?.() ?? false;
+    if (!autoLocked) {
+      // 2. Free 2D pan mode (Auto-Scale OFF): lock manual price pan immediately at pointerdown (0px slop)
+      // on both desktop mouse and mobile single-finger touch so computeScales() never snaps at 2px.
+      if (!this.verticalPan && typeof this.deps?.beginPricePan === 'function') {
+        const sy = typeof this.startY === 'number' ? this.startY : 0;
+        this.verticalPan = this.deps.beginPricePan(sy, true);
+      }
+      this.freePending = false;
+    } else {
+      // 3. Auto-Scale locked ON: keep Auto-Scale active during horizontal dragging instead of
+      // unlocking manualScale on a 2px vertical tremor.
+      this.freePending = false;
+    }
+  };
+
+  if (origComputeScales) {
+    native.computeScales = function patchedComputeScales(this: VelaSmoothDragNativeLike) {
+      // Capture pre-step scales while actively dragging with Auto-Scale ON
+      const isDraggingNow = Boolean(this.input?.dragging);
+      const prevScales =
+        isDraggingNow && Array.isArray(this.panes)
+          ? this.panes.map((p) =>
+              p.manualScale === null &&
+              p.scale &&
+              Number.isFinite(p.scale.min) &&
+              Number.isFinite(p.scale.max) &&
+              p.scale.max > p.scale.min
+                ? { min: p.scale.min, max: p.scale.max }
+                : null
+            )
+          : null;
+
+      origComputeScales.call(this);
+
+      if (isDraggingNow && prevScales && Array.isArray(this.panes)) {
+        let needsFollowupFrame = false;
+        for (let i = 0; i < this.panes.length; i += 1) {
+          const pane = this.panes[i];
+          const prev = prevScales[i];
+          const target = pane?.scaleTarget;
+          if (!pane || pane.manualScale !== null || !prev || !target) continue;
+          const span = target.max - target.min;
+          if (!Number.isFinite(span) || span <= 0) continue;
+          const dMin = target.min - prev.min;
+          const dMax = target.max - prev.max;
+          if (Math.abs(dMin) > span * 1e-4 || Math.abs(dMax) > span * 1e-4) {
+            const alpha = 0.32;
+            pane.scale = {
+              min: prev.min + dMin * alpha,
+              max: prev.max + dMax * alpha,
+            };
+            if (Math.abs(dMin) > span * 1.5e-3 || Math.abs(dMax) > span * 1.5e-3) {
+              needsFollowupFrame = true;
+            }
+          }
+        }
+        if (needsFollowupFrame) {
+          this.scheduler?.invalidate?.(4);
+        }
+      }
+    };
+  }
+
+  return () => {
+    try {
+      input.onDown = origOnDown;
+      if (origComputeScales) {
+        native.computeScales = origComputeScales;
+      }
+    } catch {
+      // Safe guard
+    }
+  };
 }
 
 interface VelaAxisScaleButtonsLike {
