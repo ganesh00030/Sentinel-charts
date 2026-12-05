@@ -610,84 +610,168 @@ test('sendMessage automatically reopens a TOPIC_CLOSED forum topic instead of fa
   }
 });
 
-test('fresh ephemeral deploy reuses built-in -1005890714640 topics and recovers [ST:...] chat description topics without calling createForumTopic', async () => {
+test('fresh ephemeral deploy discovers existing topics from Telegram (description, bot description, and getUpdates) and only creates missing topics', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-ephemeral-'));
   const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
 
   const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevBotId = process.env.TELEGRAM_BOT_ID;
+  const prevChat = process.env.TELEGRAM_CHAT_ID;
+  const prevSupergroup = process.env.TELEGRAM_SUPERGROUP_ID;
   const prevTopics = process.env.TELEGRAM_TOPICS;
+  const prevAuto = process.env.TELEGRAM_AUTO_TOPICS;
   const prevFetch = globalThis.fetch;
-  const sentThreads: Array<number | undefined> = [];
-  let createCalls = 0;
+  const createdNames: string[] = [];
 
   try {
-    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_VALUE';
+    // Verify Render env var aliases work when only TELEGRAM_BOT_ID and TELEGRAM_SUPERGROUP_ID are set
+    delete process.env.TELEGRAM_BOT_TOKEN;
+    delete process.env.TELEGRAM_CHAT_ID;
     delete process.env.TELEGRAM_TOPICS;
+    delete process.env.TELEGRAM_AUTO_TOPICS;
+    process.env.TELEGRAM_BOT_ID = '123456:TEST_TOKEN_VALUE';
+    process.env.TELEGRAM_SUPERGROUP_ID = '-1001122334455';
 
     const {
       TelegramService,
+      encodeTopicsToBotDescriptionTag,
       encodeTopicsToChatDescriptionTag,
+      parseTopicsFromBotDescription,
       parseTopicsFromChatDescription,
     } = await import('../alerts/telegramService.ts');
     const tg = new TelegramService(db);
 
-    const builtIn = tg.getMergedTopics('-1005890714640');
-    assert.equal(builtIn['15m_bullish']?.threadId, 1896);
-    assert.equal(builtIn['15m_bearish']?.threadId, 1895);
-    assert.equal(builtIn['1h_bullish']?.threadId, 1881);
-    assert.equal(builtIn.price?.threadId, 1891);
-    assert.equal(Object.keys(builtIn).length, 13);
+    assert.equal(tg.getBotToken(), '123456:TEST_TOKEN_VALUE');
+    assert.equal(tg.getDefaultChatId(), '-1001122334455');
+    assert.equal(tg.isEnvAutoTopicsEnabled(), true);
 
-    const tag = encodeTopicsToChatDescriptionTag(builtIn);
+    const sampleMap = {
+      '15m_bullish': { threadId: 101, topicName: '15m Bullish' },
+      price: { threadId: 109, topicName: 'Price Alerts' },
+    };
+    const tag = encodeTopicsToChatDescriptionTag(sampleMap);
     assert.ok(tag.startsWith('[ST:') && tag.length <= 200);
     const parsedFromDesc = parseTopicsFromChatDescription(`24/7 SMC Alerts ${tag}`);
-    assert.equal(parsedFromDesc['15m_bullish'], 1896);
-    assert.equal(parsedFromDesc.price, 1891);
+    assert.equal(parsedFromDesc['15m_bullish'], 101);
+    assert.equal(parsedFromDesc.price, 109);
 
+    const botTag = encodeTopicsToBotDescriptionTag('-1001122334455', sampleMap);
+    const parsedFromBotDesc = parseTopicsFromBotDescription(
+      `Sentinel Bot ${botTag}`,
+      '-1001122334455'
+    );
+    assert.equal(parsedFromBotDesc['15m_bullish'], 101);
+    assert.equal(parsedFromBotDesc.price, 109);
+
+    let nextThreadId = 300;
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.endsWith('/createForumTopic')) {
-        createCalls += 1;
+      if (url.includes('/getChat')) {
         return new Response(
-          JSON.stringify({ ok: true, result: { message_thread_id: 9999 } }),
+          JSON.stringify({
+            ok: true,
+            result: {
+              id: -1001122334455,
+              type: 'supergroup',
+              title: 'Sentinel Forum',
+              is_forum: true,
+              description: 'SMC Alerts [ST:15m_bull=101]',
+            },
+          }),
           { status: 200 }
         );
       }
-      if (url.endsWith('/sendMessage')) {
-        const body = JSON.parse(String(init?.body ?? '{}')) as { message_thread_id?: number };
-        sentThreads.push(body.message_thread_id);
-        // Simulate 1896 being deleted by user in Telegram so candidate failover selects 1900 without createForumTopic
-        if (body.message_thread_id === 1896) {
-          return new Response(
-            JSON.stringify({ ok: false, description: 'Bad Request: message thread not found' }),
-            { status: 400 }
-          );
-        }
-        return new Response(JSON.stringify({ ok: true, result: { message_id: 101 } }), { status: 200 });
+      if (url.endsWith('/getMyDescription')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              description: 'Bot [ST:-1001122334455:15m_bull=101,15m_bear=102]',
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/getUpdates')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: [
+              {
+                update_id: 1,
+                message: {
+                  chat: { id: -1001122334455 },
+                  message_thread_id: 103,
+                  forum_topic_created: { name: 'H1 Bullish' },
+                },
+              },
+              {
+                update_id: 2,
+                message: {
+                  chat: { id: -1001122334455 },
+                  message_thread_id: 109,
+                  forum_topic_created: { name: 'Price Alerts' },
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/createForumTopic')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { name?: string };
+        const name = body.name ?? 'Topic';
+        createdNames.push(name);
+        return new Response(
+          JSON.stringify({ ok: true, result: { message_thread_id: ++nextThreadId, name } }),
+          { status: 200 }
+        );
+      }
+      if (
+        url.endsWith('/sendMessage') ||
+        url.endsWith('/pinChatMessage') ||
+        url.endsWith('/setChatDescription') ||
+        url.endsWith('/setMyDescription')
+      ) {
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 700 } }), { status: 200 });
       }
       throw new Error(`Unexpected Telegram API call: ${url}`);
     }) as typeof fetch;
 
-    const res = await tg.deliverSmcGroupAlert({
-      chatId: '-1005890714640',
-      autoTopics: true,
-      timeframe: '15',
-      direction: 'bullish',
-      combo: ['internal_bos_first'],
-      symbols: ['BTCUSDT'],
-      closeTimeMs: Date.UTC(2026, 11, 4, 8, 0, 0),
-    });
+    // Request 15m Bullish (in description=101), 15m Bearish (in botDescription=102),
+    // H1 Bullish (in getUpdates=103), H1 Bearish (MISSING -> should be created), and Price Alerts (in getUpdates=109)
+    const specs = tg.buildSetupTopicSpecs(['15m', '1h'], true);
+    // Fire two concurrent ensureTopics calls to verify the per-chat lock prevents duplicate creation
+    const [resA, resB] = await Promise.all([
+      tg.ensureTopics('-1001122334455', specs, { allowAuto: true, createDelayMs: 0 }),
+      tg.ensureTopics('-1001122334455', specs, { allowAuto: true, createDelayMs: 0 }),
+    ]);
 
-    assert.equal(res.ok, true);
-    assert.equal(res.threadId, 1900);
-    assert.equal(createCalls, 0, 'Must fail over from 1896 to 1900 without calling createForumTopic');
-    assert.deepEqual(sentThreads, [1896, 1900]);
+    assert.deepEqual(
+      createdNames,
+      ['H1 Bearish'],
+      'Must select existing topics (15m Bullish, 15m Bearish, H1 Bullish, Price Alerts) and create ONLY missing H1 Bearish once'
+    );
+    assert.equal(resA.topics['15m_bullish']?.threadId, 101);
+    assert.equal(resA.topics['15m_bearish']?.threadId, 102);
+    assert.equal(resA.topics['1h_bullish']?.threadId, 103);
+    assert.equal(resA.topics['1h_bearish']?.threadId, 301);
+    assert.equal(resA.topics.price?.threadId, 109);
+    assert.equal(resB.topics['1h_bearish']?.threadId, 301);
   } finally {
     globalThis.fetch = prevFetch;
     if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
     else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    if (prevBotId === undefined) delete process.env.TELEGRAM_BOT_ID;
+    else process.env.TELEGRAM_BOT_ID = prevBotId;
+    if (prevChat === undefined) delete process.env.TELEGRAM_CHAT_ID;
+    else process.env.TELEGRAM_CHAT_ID = prevChat;
+    if (prevSupergroup === undefined) delete process.env.TELEGRAM_SUPERGROUP_ID;
+    else process.env.TELEGRAM_SUPERGROUP_ID = prevSupergroup;
     if (prevTopics === undefined) delete process.env.TELEGRAM_TOPICS;
     else process.env.TELEGRAM_TOPICS = prevTopics;
+    if (prevAuto === undefined) delete process.env.TELEGRAM_AUTO_TOPICS;
+    else process.env.TELEGRAM_AUTO_TOPICS = prevAuto;
     db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
