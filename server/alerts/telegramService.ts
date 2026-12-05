@@ -129,20 +129,6 @@ export const DEFAULT_SETUP_TIMEFRAMES = ['15m', '1h', '4h', '1d'] as const;
 export const BUILTIN_SUPERGROUP_TOPIC_CANDIDATES: Readonly<
   Record<string, Readonly<Record<string, readonly number[]>>>
 > = {
-  '-1005890714640': {
-    '15m_bearish': [1895],
-    '15m_bullish': [1896, 1900],
-    '1h_bullish': [1881],
-    '1h_bearish': [1882],
-    '4h_bullish': [1883],
-    '4h_bearish': [1884],
-    '1d_bullish': [1885],
-    '1d_bearish': [1886],
-    '1w_bullish': [1887],
-    '1w_bearish': [1888],
-    M_bullish: [1889],
-    M_bearish: [1890],
-    price: [1891],
   },
 };
 
