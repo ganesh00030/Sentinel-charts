@@ -1476,16 +1476,27 @@ export function installVelaTemplateMenuSupport(
 
   const commitTemplatesMap = (nextMap: VelaToolTemplatesMap) => {
     const normalized = normalizeVelaToolTemplatesMap(nextMap);
+    const nextSig = JSON.stringify(normalized);
     saveVelaToolTemplates(normalized);
+    let emittedViaChart = false;
     try {
       const c = chart as {
-        drawings?: { setToolTemplates?: (map: VelaToolTemplatesMap) => void };
+        drawings?: {
+          toolTemplates?: () => VelaToolTemplatesMap;
+          setToolTemplates?: (map: VelaToolTemplatesMap) => void;
+        };
       };
-      c?.drawings?.setToolTemplates?.(normalized);
+      if (typeof c?.drawings?.setToolTemplates === 'function') {
+        const prevSig = JSON.stringify(
+          normalizeVelaToolTemplatesMap(c.drawings.toolTemplates?.())
+        );
+        c.drawings.setToolTemplates(normalized);
+        emittedViaChart = prevSig !== nextSig;
+      }
     } catch {
       // Safe guard
     }
-    if (typeof window !== 'undefined') {
+    if (!emittedViaChart && typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('sentinel:vela-templates-updated', {
           detail: { paneId: options?.paneId, templates: normalized },

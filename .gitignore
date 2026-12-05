@@ -14,3 +14,7 @@ data/
 public/assets/aistudio/
 /public/assets/aistudio/
 android/app/src/main/assets/public/assets/aistudio/
+firebase-applet-config.json
+/firebase-applet-config.json
+android/app/google-services.json
+/android/app/google-services.json

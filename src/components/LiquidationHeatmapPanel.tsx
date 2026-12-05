@@ -221,7 +221,7 @@ export function LiquidationHeatmapPanel({
 
   useEffect(() => {
     if (activeSymbol) {
-      setSelectedSymbol(activeSymbol);
+      setSelectedSymbol((prev) => (prev === activeSymbol ? prev : activeSymbol));
     }
   }, [activeSymbol]);
 

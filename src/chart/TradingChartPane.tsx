@@ -512,6 +512,8 @@ export function TradingChartPane({
   const lastBroadcastCrosshairRef = useRef<{ time: number | null; price: number | null } | null>(null);
   const autoLockRef = useRef<boolean>(loadVelaAutoLock());
   const autoLockSupportRef = useRef<VelaAutoLockControllerHandle | null>(null);
+  const suppressTemplatesBroadcastRef = useRef<boolean>(false);
+  const lastTemplatesSigRef = useRef<string>('');
 
   // High-frequency DOM refs updated without triggering React re-renders
   const overlayRafRef = useRef<number | null>(null);
@@ -705,12 +707,12 @@ export function TradingChartPane({
       if (opts?.broadcast !== false && typeof window !== 'undefined') {
         window.dispatchEvent(
           new CustomEvent('sentinel:vela-autolock-updated', {
-            detail: { paneId, autoLock: nextOn },
+            detail: { paneId: bridgeIdRef.current, autoLock: nextOn },
           })
         );
       }
     },
-    [paneId, emitDrawingUiState]
+    [emitDrawingUiState]
   );
 
   // Auto-hide timezone popover & (+) price action menu on outside click or Escape
@@ -1939,7 +1941,9 @@ export function TradingChartPane({
     autoLockSupportRef.current = autoLockSupport;
 
     // Install TradingView-style Drawing Templates (⊞+) button & dropdown directly in .vela-dpop after the drag grip
-    const templateMenuSupport = installVelaTemplateMenuSupport(chart, { paneId });
+    const templateMenuSupport = installVelaTemplateMenuSupport(chart, {
+      paneId: bridgeIdRef.current,
+    });
 
     // Guard against Vela's built-in double-tap pane-maximize flicker and touch synthetic dblclick double-fire
     const uninstallDoubleTapGuard = installVelaDoubleTapGuard(chart);
@@ -2257,11 +2261,15 @@ export function TradingChartPane({
         saveVelaToolDefaults(chart.drawings.toolDefaults());
       }),
       chart.on('drawing:templates', () => {
+        if (suppressTemplatesBroadcastRef.current) return;
         const nextTemplates = normalizeVelaToolTemplatesMap(chart.drawings.toolTemplates());
+        const nextSig = JSON.stringify(nextTemplates);
+        if (nextSig === lastTemplatesSigRef.current) return;
+        lastTemplatesSigRef.current = nextSig;
         saveVelaToolTemplates(nextTemplates);
         window.dispatchEvent(
           new CustomEvent('sentinel:vela-templates-updated', {
-            detail: { paneId, templates: nextTemplates },
+            detail: { paneId: bridgeIdRef.current, templates: nextTemplates },
           })
         );
       }),
@@ -2269,20 +2277,30 @@ export function TradingChartPane({
 
     const onExternalTemplatesSync = (evt: Event) => {
       const custom = evt as CustomEvent<{ paneId?: string; templates?: VelaToolTemplatesMap }>;
-      if (custom.detail?.paneId === paneId) return;
-      const incoming = custom.detail?.templates ?? loadVelaToolTemplates();
-      if (!incoming) return;
+      if (custom.detail?.paneId === bridgeIdRef.current) return;
+      const rawIncoming = custom.detail?.templates ?? loadVelaToolTemplates();
+      if (!rawIncoming) return;
+      const incoming = normalizeVelaToolTemplatesMap(rawIncoming);
+      const incomingSig = JSON.stringify(incoming);
+      if (incomingSig === lastTemplatesSigRef.current) return;
+      lastTemplatesSigRef.current = incomingSig;
+      suppressTemplatesBroadcastRef.current = true;
       try {
         chart.drawings.setToolTemplates(incoming);
       } catch {
         // Safe guard
+      } finally {
+        suppressTemplatesBroadcastRef.current = false;
       }
     };
     window.addEventListener('sentinel:vela-templates-updated', onExternalTemplatesSync);
 
     const onExternalAutoLockSync = (evt: Event) => {
       const custom = evt as CustomEvent<{ paneId?: string; autoLock?: boolean }>;
-      if (custom.detail?.paneId === paneId || typeof custom.detail?.autoLock !== 'boolean') {
+      if (
+        custom.detail?.paneId === bridgeIdRef.current ||
+        typeof custom.detail?.autoLock !== 'boolean'
+      ) {
         return;
       }
       applyAutoLockState(custom.detail.autoLock, { broadcast: false, syncDrawings: true });
@@ -4026,7 +4044,7 @@ export function TradingChartPane({
               if (!autoScalePrefRef.current) {
                 try {
                   chart.renderer.set('autoScale', false);
-                  setAutoScale(false);
+                  setAutoScale((prev) => (prev === false ? prev : false));
                 } catch {
                   // Safe guard
                 }

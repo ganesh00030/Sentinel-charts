@@ -1,4 +1,4 @@
-import { getApp, getApps, initializeApp } from 'firebase/app';
+import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
   browserLocalPersistence,
@@ -16,28 +16,25 @@ import {
   initializeFirestore,
   type Firestore,
 } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import { isFirebaseConfigured, resolvedFirebaseConfig } from './lib/firebaseConfig';
 
-const customAuthDomain = (
-  (import.meta as ImportMeta & { env?: Record<string, unknown> }).env?.VITE_FIREBASE_AUTH_DOMAIN as
-    | string
-    | undefined
-)?.trim();
+export { isFirebaseConfigured, resolvedFirebaseConfig };
 
-const resolvedFirebaseConfig = customAuthDomain
-  ? { ...firebaseConfig, authDomain: customAuthDomain }
-  : firebaseConfig;
+export const firebaseApp: FirebaseApp | null = isFirebaseConfigured
+  ? getApps().length > 0
+    ? getApp()
+    : initializeApp(resolvedFirebaseConfig)
+  : null;
 
-export const firebaseApp =
-  getApps().length > 0 ? getApp() : initializeApp(resolvedFirebaseConfig);
-
-function createFirestoreDb(): Firestore {
+function createFirestoreDb(app: FirebaseApp | null): Firestore | null {
+  if (!app) return null;
+  const databaseId = resolvedFirebaseConfig.firestoreDatabaseId;
   if (typeof window === 'undefined') {
-    return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+    return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
   }
   try {
     return initializeFirestore(
-      firebaseApp,
+      app,
       {
         experimentalForceLongPolling: true,
         experimentalLongPollingOptions: {
@@ -45,34 +42,37 @@ function createFirestoreDb(): Firestore {
         },
         ignoreUndefinedProperties: true,
       },
-      firebaseConfig.firestoreDatabaseId
+      databaseId
     );
   } catch {
     // Already initialized (e.g. hot reload)
-    return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+    return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
   }
 }
 
-export const db = createFirestoreDb();
+export const db: Firestore | null = createFirestoreDb(firebaseApp);
 
-function createPersistentAuth(): Auth {
+function createPersistentAuth(app: FirebaseApp | null): Auth | null {
+  if (!app) return null;
   if (typeof window === 'undefined') {
-    return getAuth(firebaseApp);
+    return getAuth(app);
   }
   try {
-    return initializeAuth(firebaseApp, {
+    return initializeAuth(app, {
       persistence: [indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence],
       popupRedirectResolver: browserPopupRedirectResolver,
     });
   } catch {
     // Already initialized (e.g. hot reload)
-    return getAuth(firebaseApp);
+    return getAuth(app);
   }
 }
 
-export const auth = createPersistentAuth();
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
+export const auth: Auth | null = createPersistentAuth(firebaseApp);
+export const googleProvider: GoogleAuthProvider | null = auth ? new GoogleAuthProvider() : null;
+if (googleProvider) {
+  googleProvider.setCustomParameters({ prompt: 'select_account' });
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -105,16 +105,17 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const currentUser = auth?.currentUser ?? null;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: currentUser?.uid,
+      email: currentUser?.email,
+      emailVerified: currentUser?.emailVerified,
+      isAnonymous: currentUser?.isAnonymous,
+      tenantId: currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -127,11 +128,12 @@ export function handleFirestoreError(
 }
 
 async function probeFirestoreServer(): Promise<void> {
+  if (!db) return;
   await getDocFromServer(doc(db, 'test', 'connection'));
 }
 
 async function testConnection(): Promise<void> {
-  if (typeof window === 'undefined') return;
+  if (!db || typeof window === 'undefined') return;
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     window.addEventListener(
       'online',
@@ -161,4 +163,6 @@ async function testConnection(): Promise<void> {
   }
 }
 
-void testConnection();
+if (isFirebaseConfigured && db) {
+  void testConnection();
+}

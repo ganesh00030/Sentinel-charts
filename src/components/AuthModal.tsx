@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ExternalLink, RefreshCw, X } from 'lucide-react';
-import firebaseConfig from '../../firebase-applet-config.json';
 import type { AuthResponse } from '../../shared/types';
 import {
   exchangeFirebaseSession,
   pollGoogleHandoff,
   startGoogleHandoff,
 } from '../lib/api';
+import { resolvedFirebaseConfig } from '../lib/firebaseConfig';
 import { getApiBaseUrl, isNativeAndroid } from '../lib/nativeBridge';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { SentinelBotLogo } from './SentinelLogoIcon';
@@ -19,7 +19,10 @@ export function buildExternalGoogleHandoffUrl(handoffId: string): string {
     (typeof window !== 'undefined' ? window.location.origin : '')
   ).replace(/\/+$/, '');
   const targetUrl = `${baseOrigin}/?google_handoff=${encodeURIComponent(handoffId)}`;
-  const authDomain = firebaseConfig.authDomain || 'useful-autumn-r4cnq.firebaseapp.com';
+  const authDomain = resolvedFirebaseConfig.authDomain?.trim();
+  if (!authDomain) {
+    return targetUrl;
+  }
 
   // On Capacitor Android APK, navigating to firebaseapp.com (a host outside allowNavigation)
   // triggers Capacitor's Bridge.launchIntent to open the system browser (Chrome/Brave) while

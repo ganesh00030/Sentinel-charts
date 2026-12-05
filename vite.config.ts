@@ -4,11 +4,39 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+const VIRTUAL_FIREBASE_CONFIG_ID = 'virtual:firebase-applet-config';
+const RESOLVED_VIRTUAL_FIREBASE_CONFIG_ID = `\0${VIRTUAL_FIREBASE_CONFIG_ID}`;
+
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'optional-firebase-applet-config',
+        resolveId(id: string): string | null {
+          if (id === VIRTUAL_FIREBASE_CONFIG_ID) {
+            return RESOLVED_VIRTUAL_FIREBASE_CONFIG_ID;
+          }
+          return null;
+        },
+        load(id: string): string | null {
+          if (id !== RESOLVED_VIRTUAL_FIREBASE_CONFIG_ID) {
+            return null;
+          }
+          const cfgPath = path.resolve(import.meta.dirname, 'firebase-applet-config.json');
+          if (!fs.existsSync(cfgPath)) {
+            return 'export default {};';
+          }
+          try {
+            const raw = fs.readFileSync(cfgPath, 'utf8');
+            const parsed = JSON.parse(raw);
+            return `export default ${JSON.stringify(parsed)};`;
+          } catch {
+            return 'export default {};';
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

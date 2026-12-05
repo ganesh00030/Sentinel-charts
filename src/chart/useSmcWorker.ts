@@ -30,7 +30,7 @@ export function useSmcWorker(
   // Tear down worker when disabled or unmounted
   useEffect(() => {
     if (!enabled) {
-      setResult(null);
+      setResult((prev) => (prev === null ? prev : null));
       pendingJobRef.current = null;
       inFlightRef.current = false;
       if (workerRef.current) {
@@ -90,7 +90,7 @@ export function useSmcWorker(
   // Dispatch SMC analysis whenever klines, period levels, or smc.py parameters update
   useEffect(() => {
     if (!enabled || klines.length === 0) {
-      setResult(null);
+      setResult((prev) => (prev === null ? prev : null));
       return;
     }
 

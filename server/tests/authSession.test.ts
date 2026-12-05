@@ -214,7 +214,7 @@ test('verifyFirebaseIdToken validates RS256 signature and claims', async () => {
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   });
 
-  const projectId = 'useful-autumn-r4cnq';
+  const projectId = 'test-firebase-project';
   const nowSec = Math.floor(Date.now() / 1000);
   const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid: 'test-kid-1', typ: 'JWT' })).toString('base64url');
   const payload = Buffer.from(
@@ -330,7 +330,7 @@ test('Google OAuth Handoff endpoints complete passwordless Gmail login for Andro
     publicKeyEncoding: { type: 'spki', format: 'pem' },
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   });
-  const projectId = 'useful-autumn-r4cnq';
+  const projectId = 'test-firebase-project';
 
   const db = new AppDatabase(':memory:');
   const app = express();

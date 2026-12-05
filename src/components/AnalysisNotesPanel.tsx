@@ -157,13 +157,14 @@ export function AnalysisNotesPanel({
   // Sync active chart symbol into selected pair unless user is actively editing another note
   useEffect(() => {
     if (!editingId) {
-      setSelectedPair(symbol);
+      setSelectedPair((prev) => (prev === symbol ? prev : symbol));
     }
   }, [symbol, editingId]);
 
   useEffect(() => {
     if (!editingId) {
-      setNoteTf(intervalToNoteTf(interval));
+      const nextTf = intervalToNoteTf(interval);
+      setNoteTf((prev) => (prev === nextTf ? prev : nextTf));
     }
   }, [interval, editingId]);
 

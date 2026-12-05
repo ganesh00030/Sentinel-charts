@@ -743,6 +743,8 @@ export default function App() {
     EMPTY_VELA_DRAWING_UI_STATE
   );
   const [priceAlertToolActive, setPriceAlertToolActive] = useState(false);
+  const priceAlertToolActiveRef = useRef(priceAlertToolActive);
+  priceAlertToolActiveRef.current = priceAlertToolActive;
 
   // Phase 3: Alerts, Alert Logs, Notes & Notification Settings
   const [alerts, setAlerts] = useState<AlertRuleRecord[]>(() => {
@@ -780,6 +782,8 @@ export default function App() {
 
   // Phase 3: Historical Bar Replay & Paper Trading Simulator
   const [replayActive, setReplayActive] = useState(false);
+  const replayActiveRef = useRef(replayActive);
+  replayActiveRef.current = replayActive;
   const [replayStartPreset, setReplayStartPreset] = useState<ReplayStartPreset>(() => {
     try {
       const saved = window.localStorage.getItem(REPLAY_START_PRESET_STORAGE_KEY);
@@ -790,9 +794,13 @@ export default function App() {
     return 'pct_50';
   });
   const [replayVisibleCount, setReplayVisibleCount] = useState<number>(60);
+  const replayVisibleCountRef = useRef(replayVisibleCount);
+  replayVisibleCountRef.current = replayVisibleCount;
   const [replayPlaying, setReplayPlaying] = useState(false);
   const [replaySpeedMs, setReplaySpeedMs] = useState<number>(900);
   const [replayPositions, setReplayPositions] = useState<ReplayPosition[]>([]);
+  const replayPositionsRef = useRef<ReplayPosition[]>(replayPositions);
+  replayPositionsRef.current = replayPositions;
   const [replayClosedTrades, setReplayClosedTrades] = useState<ReplayClosedTrade[]>([]);
 
   // Live Depth for active symbol
@@ -1006,12 +1014,13 @@ export default function App() {
 
   const updateMutedAlertFilters = useCallback(
     (updater: (prev: MutedAlertFilters) => MutedAlertFilters) => {
-      setMutedAlertFilters((prev) => {
-        const next = updater(prev);
-        mutedAlertFiltersRef.current = next;
-        saveMutedAlertFilters(next);
-        setToasts((cur) => cur.filter((t) => !isAlertLogMuted(t, next)));
-        return next;
+      const next = updater(mutedAlertFiltersRef.current);
+      mutedAlertFiltersRef.current = next;
+      saveMutedAlertFilters(next);
+      setMutedAlertFilters(next);
+      setToasts((cur) => {
+        const filtered = cur.filter((t) => !isAlertLogMuted(t, next));
+        return filtered.length === cur.length ? cur : filtered;
       });
     },
     []
@@ -1174,7 +1183,9 @@ export default function App() {
 
   // Clear chart trade preview overlay when Trade Panel is closed on both Desktop & Mobile
   const isTradePanelVisible =
-    tradeModalOpen || (rightSidebarOpen && rightTab === 'trade' && !chartFullscreen);
+    tradeModalOpen ||
+    (!isDesktopViewport && mobileTab === 'trade') ||
+    (isDesktopViewport && rightSidebarOpen && rightTab === 'trade' && !chartFullscreen);
   useEffect(() => {
     if (!isTradePanelVisible) {
       setTradePreview((prev) => (prev === null ? prev : null));
@@ -1379,17 +1390,29 @@ export default function App() {
     wsRef.current = wsClient;
 
     const unsubConn = wsClient.onConnectionChange((isConn) => {
-      if (!isConn) setStreamConnected(false);
+      if (!isConn) setStreamConnected((prev) => (prev ? false : prev));
     });
 
     const unsubHealth = wsClient.onHealthChange((health) => {
-      setStreamHealth(health);
-      setStreamConnected(health.connected);
+      setStreamHealth((prev) =>
+        prev.state === health.state &&
+        prev.transport === health.transport &&
+        prev.connected === health.connected &&
+        prev.stalled === health.stalled &&
+        prev.reconnectAttempt === health.reconnectAttempt &&
+        prev.nextRetryDelayMs === health.nextRetryDelayMs &&
+        prev.latencyMs === health.latencyMs &&
+        prev.lastDataAt === health.lastDataAt &&
+        prev.heartbeatSeq === health.heartbeatSeq
+          ? prev
+          : health
+      );
+      setStreamConnected((prev) => (prev === health.connected ? prev : health.connected));
     });
 
     const unsubMsg = wsClient.onMessage((msg) => {
       if (msg.type === 'status') {
-        setStreamConnected(msg.connected);
+        setStreamConnected((prev) => (prev === msg.connected ? prev : msg.connected));
         return;
       }
 
@@ -1898,41 +1921,42 @@ export default function App() {
   );
 
   const toggleReplayMode = useCallback(() => {
-    setReplayActive((prev) => {
-      if (!prev) {
-        const startCount = computeReplayStartCount(activeKlines.length, replayStartPreset);
-        setReplayVisibleCount(startCount);
-        setReplayPlaying(false);
-        setBottomTab('replay');
-        setBottomDrawerOpen(true);
-        return true;
-      }
-      setReplayPlaying(false);
-      return false;
-    });
+    const nextActive = !replayActiveRef.current;
+    replayActiveRef.current = nextActive;
+    setReplayActive(nextActive);
+    setReplayPlaying(false);
+    if (nextActive) {
+      const startCount = computeReplayStartCount(activeKlines.length, replayStartPreset);
+      replayVisibleCountRef.current = startCount;
+      setReplayVisibleCount(startCount);
+      setBottomTab('replay');
+      setBottomDrawerOpen(true);
+    }
   }, [activeKlines.length, replayStartPreset]);
 
   const handleStepForward = useCallback(() => {
     if (activeKlines.length === 0) return;
-    setReplayVisibleCount((prev) => {
-      if (prev >= activeKlines.length) {
-        setReplayPlaying(false);
-        return prev;
+    const prevCount = replayVisibleCountRef.current;
+    if (prevCount >= activeKlines.length) {
+      setReplayPlaying(false);
+      return;
+    }
+    const nextCount = prevCount + 1;
+    replayVisibleCountRef.current = nextCount;
+    setReplayVisibleCount(nextCount);
+    const revealedCandle = activeKlines[nextCount - 1];
+    if (revealedCandle && replayPositionsRef.current.length > 0) {
+      const result = stepReplayCandle(
+        replayPositionsRef.current,
+        revealedCandle,
+        activeSymbolRef.current
+      );
+      replayPositionsRef.current = result.remainingPositions;
+      setReplayPositions(result.remainingPositions);
+      if (result.closedTrades.length > 0) {
+        setReplayClosedTrades((closed) => [...result.closedTrades, ...closed]);
       }
-      const nextCount = prev + 1;
-      const revealedCandle = activeKlines[nextCount - 1];
-      if (revealedCandle) {
-        setReplayPositions((openPos) => {
-          if (openPos.length === 0) return openPos;
-          const result = stepReplayCandle(openPos, revealedCandle, activeSymbolRef.current);
-          if (result.closedTrades.length > 0) {
-            setReplayClosedTrades((closed) => [...result.closedTrades, ...closed]);
-          }
-          return result.remainingPositions;
-        });
-      }
-      return nextCount;
-    });
+    }
   }, [activeKlines]);
 
   const handleStepBack = useCallback(() => {
@@ -1972,19 +1996,19 @@ export default function App() {
   };
 
   const handleCloseReplayPosition = (positionId: string) => {
-    setReplayPositions((prev) => {
-      const target = prev.find((p) => p.id === positionId);
-      if (!target) return prev;
-      const exitPrice = currentPricesBySymbol[target.symbol] ?? target.entryPrice;
-      const closed = closeReplayPosition(
-        target,
-        exitPrice,
-        replayCandle?.time ?? Math.floor(Date.now() / 1000),
-        'manual'
-      );
-      setReplayClosedTrades((trades) => [closed, ...trades]);
-      return prev.filter((p) => p.id !== positionId);
-    });
+    const target = replayPositionsRef.current.find((p) => p.id === positionId);
+    if (!target) return;
+    const exitPrice = currentPricesBySymbol[target.symbol] ?? target.entryPrice;
+    const closed = closeReplayPosition(
+      target,
+      exitPrice,
+      replayCandle?.time ?? Math.floor(Date.now() / 1000),
+      'manual'
+    );
+    const remaining = replayPositionsRef.current.filter((p) => p.id !== positionId);
+    replayPositionsRef.current = remaining;
+    setReplayPositions(remaining);
+    setReplayClosedTrades((trades) => [closed, ...trades]);
   };
 
   // --- Phase 3: Alerts CRUD & Test Fire ---
@@ -2465,14 +2489,13 @@ export default function App() {
   }, []);
 
   const handleTogglePriceAlertTool = useCallback(() => {
-    setPriceAlertToolActive((prev) => {
-      const next = !prev;
-      if (next) {
-        drawingControllerRef.current?.setTool(null);
-        drawingControllerRef.current?.setMode(null);
-      }
-      return next;
-    });
+    const next = !priceAlertToolActiveRef.current;
+    priceAlertToolActiveRef.current = next;
+    setPriceAlertToolActive(next);
+    if (next) {
+      drawingControllerRef.current?.setTool(null);
+      drawingControllerRef.current?.setMode(null);
+    }
   }, []);
 
   const handleCycleVelaSnapMode = useCallback(() => {
@@ -4839,7 +4862,7 @@ export default function App() {
         </div>
 
         {/* Mobile Full-Height Dedicated Views (Watchlist, Trade, Positions, Alerts, Notes) */}
-        {mobileTab === 'markets' && (
+        {!isDesktopViewport && mobileTab === 'markets' && (
           <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
             <WatchlistPanel
               watchlists={watchlists}
@@ -4867,7 +4890,7 @@ export default function App() {
           </div>
         )}
 
-        {mobileTab === 'trade' && (
+        {!isDesktopViewport && mobileTab === 'trade' && (
           <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
             <TradePanel
               symbol={activeSymbol}
@@ -4885,7 +4908,7 @@ export default function App() {
           </div>
         )}
 
-        {mobileTab === 'positions' && (
+        {!isDesktopViewport && mobileTab === 'positions' && (
           <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
             <MobilePositionsPanel
               activeSymbol={activeSymbol}
@@ -4909,7 +4932,7 @@ export default function App() {
           </div>
         )}
 
-        {mobileTab === 'presets' && (
+        {!isDesktopViewport && mobileTab === 'presets' && (
           <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
             <IndicatorPresetsSidebar
               presets={indicatorPresets}
@@ -4923,7 +4946,7 @@ export default function App() {
           </div>
         )}
 
-        {mobileTab === 'alerts' && (
+        {!isDesktopViewport && mobileTab === 'alerts' && (
           <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
             <SmcAlertsPanel
               symbol={activeSymbol}
@@ -4958,7 +4981,7 @@ export default function App() {
           </div>
         )}
 
-        {mobileTab === 'heatmap' && (
+        {!isDesktopViewport && mobileTab === 'heatmap' && (
           <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
             <LiquidationHeatmapPanel
               activeSymbol={activeSymbol}
@@ -4968,7 +4991,7 @@ export default function App() {
           </div>
         )}
 
-        {mobileTab === 'notes' && (
+        {!isDesktopViewport && mobileTab === 'notes' && (
           <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
             <AnalysisNotesPanel
               symbol={activeSymbol}
@@ -4984,7 +5007,7 @@ export default function App() {
           </div>
         )}
 
-        {mobileTab === 'depth' && (
+        {!isDesktopViewport && mobileTab === 'depth' && (
           <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden overflow-y-auto p-3 lg:hidden bg-[#04060d]">
             <OrderbookAndLiqPanel
               symbol={activeSymbol}
@@ -4998,7 +5021,7 @@ export default function App() {
         )}
 
         {/* Desktop Drag-Resizable Chart / Right Sidebar Splitter */}
-        {rightSidebarOpen && !chartFullscreen && (
+        {isDesktopViewport && rightSidebarOpen && !chartFullscreen && (
           <div
             role="separator"
             aria-orientation="vertical"
@@ -5030,7 +5053,7 @@ export default function App() {
         )}
 
         {/* Desktop Right Collapsible Panel Drawer (starts hidden/collapsed by default) */}
-        {rightSidebarOpen && !chartFullscreen && (
+        {isDesktopViewport && rightSidebarOpen && !chartFullscreen && (
           <aside
             aria-label="Right terminal sidebar"
             style={{

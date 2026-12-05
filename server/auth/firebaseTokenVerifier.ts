@@ -21,10 +21,23 @@ let cachedCerts: { certs: Record<string, string>; expiresAtMs: number } | null =
 
 export function getFirebaseProjectId(): string {
   if (cachedProjectId) return cachedProjectId;
-  const envId = process.env.FIREBASE_PROJECT_ID?.trim();
+  const envId =
+    process.env.FIREBASE_PROJECT_ID?.trim() || process.env.VITE_FIREBASE_PROJECT_ID?.trim();
   if (envId) {
     cachedProjectId = envId;
     return envId;
+  }
+  const envJson = process.env.FIREBASE_CONFIG_JSON || process.env.VITE_FIREBASE_CONFIG_JSON;
+  if (envJson) {
+    try {
+      const parsed = JSON.parse(envJson) as { projectId?: unknown };
+      if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+        cachedProjectId = parsed.projectId.trim();
+        return cachedProjectId;
+      }
+    } catch {
+      // ignore invalid JSON env
+    }
   }
   try {
     const cfgPath = path.resolve(__dirname, '../../firebase-applet-config.json');

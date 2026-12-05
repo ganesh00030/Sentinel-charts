@@ -286,7 +286,7 @@ export function SmcAlertsPanel({
   } | null>(null);
 
   useEffect(() => {
-    setAlertInterval(interval);
+    setAlertInterval((prev) => (prev === interval ? prev : interval));
   }, [interval]);
 
   useEffect(() => {
@@ -301,9 +301,12 @@ export function SmcAlertsPanel({
   }, [subTab, symbol, currentPrice, priceScale]);
 
   useEffect(() => {
-    setTelegramChatId(notificationSettings.telegramChatId);
-    setTelegramAutoTopics(notificationSettings.telegramAutoTopics !== false);
-    setFcmToken(notificationSettings.fcmToken);
+    const nextChatId = notificationSettings.telegramChatId;
+    const nextAutoTopics = notificationSettings.telegramAutoTopics !== false;
+    const nextFcmToken = notificationSettings.fcmToken;
+    setTelegramChatId((prev) => (prev === nextChatId ? prev : nextChatId));
+    setTelegramAutoTopics((prev) => (prev === nextAutoTopics ? prev : nextAutoTopics));
+    setFcmToken((prev) => (prev === nextFcmToken ? prev : nextFcmToken));
   }, [
     notificationSettings.telegramChatId,
     notificationSettings.telegramAutoTopics,

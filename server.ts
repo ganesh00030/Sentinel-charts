@@ -131,15 +131,54 @@ async function startServer(): Promise<void> {
   // Reverse-proxy Firebase Auth handler paths (/__/auth/* and /__/firebase/*) so self-hosted
   // deployments can set VITE_FIREBASE_AUTH_DOMAIN=<your-domain> for same-origin OAuth on Brave/Safari.
   let firebaseAuthOrigin = '';
-  try {
-    const fs = await import('node:fs');
-    const cfgRaw = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8');
-    const cfg = JSON.parse(cfgRaw) as { authDomain?: string };
-    if (cfg.authDomain && /^[a-z0-9.-]+$/i.test(cfg.authDomain.trim())) {
-      firebaseAuthOrigin = `https://${cfg.authDomain.trim()}`;
+  const resolveAuthHost = (candidate: unknown): string => {
+    if (typeof candidate !== 'string') return '';
+    const trimmed = candidate.trim();
+    return /^[a-z0-9.-]+$/i.test(trimmed) ? trimmed : '';
+  };
+
+  let authHost =
+    resolveAuthHost(process.env.FIREBASE_AUTH_DOMAIN) ||
+    resolveAuthHost(process.env.VITE_FIREBASE_AUTH_DOMAIN);
+
+  if (!authHost) {
+    const jsonEnv = process.env.FIREBASE_CONFIG_JSON || process.env.VITE_FIREBASE_CONFIG_JSON;
+    if (jsonEnv) {
+      try {
+        const parsed = JSON.parse(jsonEnv) as { authDomain?: unknown; projectId?: unknown };
+        authHost =
+          resolveAuthHost(parsed.authDomain) ||
+          (resolveAuthHost(parsed.projectId) ? `${resolveAuthHost(parsed.projectId)}.firebaseapp.com` : '');
+      } catch {
+        // ignore invalid JSON env
+      }
     }
-  } catch {
-    firebaseAuthOrigin = '';
+  }
+
+  if (!authHost) {
+    const envProjectId =
+      resolveAuthHost(process.env.FIREBASE_PROJECT_ID) ||
+      resolveAuthHost(process.env.VITE_FIREBASE_PROJECT_ID);
+    if (envProjectId) {
+      authHost = `${envProjectId}.firebaseapp.com`;
+    }
+  }
+
+  if (!authHost) {
+    try {
+      const fs = await import('node:fs');
+      const cfgRaw = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8');
+      const cfg = JSON.parse(cfgRaw) as { authDomain?: unknown; projectId?: unknown };
+      authHost =
+        resolveAuthHost(cfg.authDomain) ||
+        (resolveAuthHost(cfg.projectId) ? `${resolveAuthHost(cfg.projectId)}.firebaseapp.com` : '');
+    } catch {
+      authHost = '';
+    }
+  }
+
+  if (authHost) {
+    firebaseAuthOrigin = `https://${authHost}`;
   }
 
   if (firebaseAuthOrigin) {

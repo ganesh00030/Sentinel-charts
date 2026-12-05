@@ -104,6 +104,7 @@ function timestampToIso(value: unknown): string {
  * then synchronizes isolated PII at /users/{uid}/private/info.
  */
 export async function ensureFirebaseUserDocs(fbUser: FirebaseUser): Promise<void> {
+  if (!db) return;
   const uid = sanitizeId(fbUser.uid, 'u');
   const displayName = (fbUser.displayName?.trim() || fbUser.email?.split('@')[0] || 'Trader').slice(
     0,
@@ -166,6 +167,7 @@ export function subscribeFirebaseWorkspace(
   onData: (workspace: FirebaseWorkspaceData | null) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
+  if (!db) return () => {};
   const safeUid = sanitizeId(uid, 'u');
   const wsPath = `users/${safeUid}/workspaces/default`;
   const wsRef = doc(db, 'users', safeUid, 'workspaces', 'default');
@@ -208,6 +210,7 @@ export async function saveFirebaseWorkspace(
   uid: string,
   workspace: FirebaseWorkspaceData
 ): Promise<void> {
+  if (!db) return;
   const safeUid = sanitizeId(uid, 'u');
   const wsPath = `users/${safeUid}/workspaces/default`;
   const wsRef = doc(db, 'users', safeUid, 'workspaces', 'default');
@@ -248,6 +251,7 @@ export function subscribeFirebaseDrawings(
   onData: (snapshot: FirebaseDrawingsSnapshot | null) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
+  if (!db) return () => {};
   const safeUid = sanitizeId(uid, 'u');
   const drawPath = `users/${safeUid}/workspaces/drawings`;
   const drawRef = doc(db, 'users', safeUid, 'workspaces', 'drawings');
@@ -282,6 +286,7 @@ export async function saveFirebaseDrawings(
   drawingsBySymbol: Record<string, unknown>,
   sourceClientId?: string
 ): Promise<void> {
+  if (!db) return;
   const safeUid = sanitizeId(uid, 'u');
   const drawPath = `users/${safeUid}/workspaces/drawings`;
   const drawRef = doc(db, 'users', safeUid, 'workspaces', 'drawings');
@@ -308,6 +313,7 @@ export function subscribeFirebaseNotes(
   onData: (notes: AnalysisNoteRecord[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
+  if (!db) return () => {};
   const safeUid = sanitizeId(uid, 'u');
   const notesPath = `users/${safeUid}/notes`;
   const q = query(collection(db, 'users', safeUid, 'notes'), where('uid', '==', safeUid));
@@ -357,6 +363,7 @@ export async function saveFirebaseNote(
     note.id || `note_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     'note'
   );
+  if (!db) return noteId;
   const notePath = `users/${safeUid}/notes/${noteId}`;
   const noteRef = doc(db, 'users', safeUid, 'notes', noteId);
 
@@ -393,6 +400,7 @@ export async function saveFirebaseNote(
 }
 
 export async function deleteFirebaseNote(uid: string, noteId: string): Promise<void> {
+  if (!db) return;
   const safeUid = sanitizeId(uid, 'u');
   const safeNoteId = sanitizeId(noteId, 'note');
   const notePath = `users/${safeUid}/notes/${safeNoteId}`;
@@ -408,6 +416,7 @@ export function subscribeFirebaseAlerts(
   onData: (alerts: AlertRuleRecord[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
+  if (!db) return () => {};
   const safeUid = sanitizeId(uid, 'u');
   const alertsPath = `users/${safeUid}/alerts`;
   const q = query(collection(db, 'users', safeUid, 'alerts'), where('uid', '==', safeUid));
@@ -466,6 +475,7 @@ export async function createFirebaseAlert(
     alert.id || `alert_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     'alert'
   );
+  if (!db) return alertId;
   const alertPath = `users/${safeUid}/alerts/${alertId}`;
   const alertRef = doc(db, 'users', safeUid, 'alerts', alertId);
 
@@ -505,6 +515,7 @@ export async function toggleFirebaseAlert(
   alertId: string,
   active: boolean
 ): Promise<void> {
+  if (!db) return;
   const safeUid = sanitizeId(uid, 'u');
   const safeAlertId = sanitizeId(alertId, 'alert');
   const alertPath = `users/${safeUid}/alerts/${safeAlertId}`;
@@ -519,6 +530,7 @@ export async function toggleFirebaseAlert(
 }
 
 export async function deleteFirebaseAlert(uid: string, alertId: string): Promise<void> {
+  if (!db) return;
   const safeUid = sanitizeId(uid, 'u');
   const safeAlertId = sanitizeId(alertId, 'alert');
   const alertPath = `users/${safeUid}/alerts/${safeAlertId}`;

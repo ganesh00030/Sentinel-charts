@@ -18,7 +18,7 @@ import {
   signOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
-import { auth, googleProvider } from '../firebase';
+import { auth, googleProvider, isFirebaseConfigured } from '../firebase';
 import { ensureFirebaseUserDocs } from '../lib/firebaseSync';
 
 export interface GoogleOAuthTokenPair {
@@ -74,7 +74,7 @@ function formatGoogleAuthError(err: unknown): string {
 
 export function FirebaseProvider({ children }: { children: ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
-  const [authReady, setAuthReady] = useState(false);
+  const [authReady, setAuthReady] = useState(!isFirebaseConfigured);
   const [userDocReady, setUserDocReady] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [firebaseError, setFirebaseError] = useState<string | null>(null);
@@ -113,10 +113,15 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (!isFirebaseConfigured || !auth) {
+      setAuthReady(true);
+      return;
+    }
+    const activeAuth = auth;
     let cancelled = false;
 
     // Complete any pending mobile redirect sign-in on startup
-    void getRedirectResult(auth)
+    void getRedirectResult(activeAuth)
       .then(async (result) => {
         if (cancelled || !result?.user) return;
         const cred = GoogleAuthProvider.credentialFromResult(result);
@@ -139,14 +144,14 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
 
     const handleOnlineRecovery = () => {
       if (cancelled) return;
-      const current = auth.currentUser;
+      const current = activeAuth.currentUser;
       if (current && readyUidRef.current !== current.uid) {
         void ensureUserDocsOnce(current).catch(() => {});
       }
     };
     window.addEventListener('online', handleOnlineRecovery);
 
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+    const unsubscribe = onAuthStateChanged(activeAuth, (nextUser) => {
       if (cancelled) return;
       setFirebaseUser((prev) => (prev?.uid === nextUser?.uid && prev === nextUser ? prev : nextUser));
       setAuthReady(true);
@@ -177,6 +182,13 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   }, [ensureUserDocsOnce]);
 
   const signInWithGoogle = useCallback(async (): Promise<FirebaseUser | null> => {
+    if (!isFirebaseConfigured || !auth || !googleProvider) {
+      const message =
+        'Firebase authentication is not configured in this deployment. Set VITE_FIREBASE_* environment variables to enable Google Sign-In.';
+      setFirebaseError(message);
+      throw new Error(message);
+    }
+
     setSigningIn(true);
     setFirebaseError(null);
 
@@ -225,6 +237,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
       googleIdToken?: string | null,
       googleAccessToken?: string | null
     ): Promise<FirebaseUser | null> => {
+      if (!isFirebaseConfigured || !auth) return null;
       if (!googleIdToken && !googleAccessToken) return null;
       try {
         const credential = GoogleAuthProvider.credential(
@@ -252,7 +265,9 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     ensuringRef.current = null;
     lastGoogleTokensRef.current = { idToken: null, accessToken: null };
     setUserDocReady(false);
-    await signOut(auth);
+    if (auth) {
+      await signOut(auth);
+    }
   }, []);
 
   const clearFirebaseError = useCallback(() => setFirebaseError(null), []);

@@ -13,7 +13,7 @@ COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/shared ./shared
 COPY --from=builder /app/package.json ./package.json
-COPY server.ts tsconfig.json firebase-applet-config.json ./
+COPY server.ts tsconfig.json ./
 
 # Hugging Face Spaces runs containers as UID 1000 (node) and routes traffic to port 7860 by default.
 # Render/Koyeb automatically override PORT via environment variable at runtime.
