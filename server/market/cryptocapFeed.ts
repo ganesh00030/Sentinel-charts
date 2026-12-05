@@ -161,6 +161,23 @@ export function scannerRowToTicker(row: unknown[], now = Date.now()): BybitTicke
   };
 }
 
+export function safeCloseWebSocket(ws: WebSocket | null | undefined): void {
+  if (!ws) return;
+  try {
+    ws.removeAllListeners();
+    // Always keep an error handler attached: `ws` emits an async 'error' event
+    // when closed or terminated while still in WebSocket.CONNECTING state.
+    ws.on('error', () => {});
+    if (ws.readyState === WebSocket.CONNECTING) {
+      ws.terminate();
+    } else if (ws.readyState === WebSocket.OPEN) {
+      ws.close();
+    }
+  } catch {
+    // ignore socket teardown errors
+  }
+}
+
 export class CryptocapUsdtDFeed {
   private readonly tickerListeners = new Set<CryptocapTickerCallback>();
   private readonly klineListeners = new Set<CryptocapKlineCallback>();
@@ -374,13 +391,9 @@ export class CryptocapUsdtDFeed {
       this.scannerFallbackTimer = null;
     }
     if (this.streamWs) {
-      try {
-        this.streamWs.removeAllListeners();
-        this.streamWs.close();
-      } catch {
-        // ignore
-      }
+      const ws = this.streamWs;
       this.streamWs = null;
+      safeCloseWebSocket(ws);
     }
     this.streamConnected = false;
     this.quoteSubscribed = false;
@@ -754,12 +767,7 @@ export class CryptocapUsdtDFeed {
 
       const cleanup = () => {
         clearTimeout(timer);
-        try {
-          ws.removeAllListeners();
-          ws.close();
-        } catch {
-          // ignore
-        }
+        safeCloseWebSocket(ws);
       };
 
       const finishOk = () => {

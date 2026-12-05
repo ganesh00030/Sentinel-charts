@@ -13,10 +13,14 @@ import {
   normalizeSymbol,
   parseKlineTopic,
 } from '../bybit/parser.ts';
+import net from 'node:net';
+import WebSocket from 'ws';
 import {
+  CryptocapUsdtDFeed,
   decodeTradingViewFrames,
   encodeTradingViewPacket,
   parseTradingViewBars,
+  safeCloseWebSocket,
   scannerRowToTicker,
   toTradingViewInterval,
 } from '../market/cryptocapFeed.ts';
@@ -226,5 +230,32 @@ test('Desktop shortcuts match Shift+Digit codes, Alt combos, conflicts, and conf
     ),
     true
   );
+});
+
+test('safeCloseWebSocket and CryptocapUsdtDFeed teardown while CONNECTING do not crash with unhandled error', async () => {
+  // Open a local TCP server that accepts connections without completing the WS HTTP upgrade,
+  // keeping the client socket in WebSocket.CONNECTING until closed.
+  const server = net.createServer((socket) => {
+    socket.on('error', () => {});
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+
+  try {
+    const ws = new WebSocket(`ws://127.0.0.1:${address.port}`);
+    assert.equal(ws.readyState, WebSocket.CONNECTING);
+    safeCloseWebSocket(ws);
+
+    const feed = new CryptocapUsdtDFeed();
+    feed.syncDesiredTopics([`tickers.${CRYPTOCAP_USDTD_SYMBOL}`]);
+    feed.syncDesiredTopics([]);
+    feed.dispose();
+
+    // Yield to nextTick and I/O timers so async abortHandshake error events flush cleanly
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 

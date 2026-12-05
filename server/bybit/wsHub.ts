@@ -842,7 +842,20 @@ export class BybitWsHub {
       sink.close?.();
     }
     this.sseClients.clear();
-    this.upstream?.close();
+    if (this.upstream) {
+      const ws = this.upstream;
+      this.upstream = null;
+      try {
+        ws.on('error', () => {});
+        if (ws.readyState === WebSocket.CONNECTING) {
+          ws.terminate();
+        } else if (ws.readyState === WebSocket.OPEN) {
+          ws.close();
+        }
+      } catch {
+        // ignore
+      }
+    }
     this.wss?.close();
   }
 }
