@@ -1,9 +1,18 @@
 import {
   CRYPTOCAP_USDTD_SYMBOL,
   isCryptocapUsdtD,
+  upgradeDefaultWatchlistCollectionsIfNeeded,
+  upgradeDefaultWatchlistSymbolsIfNeeded,
   type BybitInterval,
   type MultiChartLayoutType,
+  type WatchlistCollection,
 } from '../../shared/types';
+import {
+  normalizeSmcSentinelRule,
+  upgradeDefaultAlertsWatchlistIfNeeded,
+  upgradeDefaultSmcRulesIfNeeded,
+  type SmcSentinelAlertRule,
+} from './smcSentinelConfig';
 
 export const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 export const SYMBOL_PATTERN = /^(?:CRYPTOCAP:USDT\.D|[A-Z0-9]+)$/;
@@ -255,13 +264,41 @@ export function buildCanonicalWorkspaceSig(ws: WorkspaceSigInput): string {
     if ('paperAccount' in copy) {
       copy.paperAccount = stripVolatilePaperFields(copy.paperAccount);
     }
+    if (Array.isArray(copy.watchlists) && copy.watchlists.length > 0) {
+      copy.watchlists = upgradeDefaultWatchlistCollectionsIfNeeded(
+        copy.watchlists as WatchlistCollection[]
+      ).collections;
+    }
+    if (Array.isArray(copy.smcWatchlist)) {
+      const cleanedWl = (copy.smcWatchlist as unknown[])
+        .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        .map((s) => s.trim().toUpperCase());
+      const dedupedWl = Array.from(new Set(cleanedWl));
+      copy.smcWatchlist =
+        dedupedWl.length > 0
+          ? upgradeDefaultAlertsWatchlistIfNeeded(dedupedWl).watchlist
+          : copy.smcWatchlist;
+    }
+    if (Array.isArray(copy.smcRules) && copy.smcRules.length > 0) {
+      const normalizedRules = (copy.smcRules as unknown[])
+        .map((r) => normalizeSmcSentinelRule(r))
+        .filter((r): r is SmcSentinelAlertRule => r !== null);
+      const upgradedRules =
+        normalizedRules.length > 0
+          ? upgradeDefaultSmcRulesIfNeeded(normalizedRules).rules
+          : normalizedRules;
+      copy.smcRules = upgradedRules.map(({ updatedAt: _u, ...rest }) => rest);
+    }
     normalizedRich = copy;
   }
+  const normalizedWatchlistSymbols = upgradeDefaultWatchlistSymbolsIfNeeded(
+    sanitizeSymbolList(ws.watchlistSymbols ?? [])
+  ).symbols;
   return canonicalJsonStringify({
     activeSymbol: sanitizeSymbol(ws.activeSymbol),
     activeInterval: sanitizeInterval(String(ws.activeInterval)),
     layoutType: sanitizeLayout(String(ws.layoutType)),
-    watchlistSymbols: sanitizeSymbolList(ws.watchlistSymbols ?? []),
+    watchlistSymbols: normalizedWatchlistSymbols,
     redFlagSymbols: sanitizeSymbolList(ws.redFlagSymbols ?? []),
     uiState: normalizedRich,
   });

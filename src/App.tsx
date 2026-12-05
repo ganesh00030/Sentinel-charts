@@ -3563,9 +3563,10 @@ export default function App() {
 
       if (Array.isArray(ws?.watchlist?.symbols) && ws.watchlist.symbols.length > 0) {
         const nextSymbols = upgradeDefaultWatchlistSymbolsIfNeeded(ws.watchlist.symbols).symbols;
-        setWatchlists((prev) =>
-          prev.map((w) => (w.id === 'list-1' ? { ...w, symbols: nextSymbols } : w))
-        );
+        setWatchlists((prev) => {
+          const nextWl = prev.map((w) => (w.id === 'list-1' ? { ...w, symbols: nextSymbols } : w));
+          return JSON.stringify(prev) === JSON.stringify(nextWl) ? prev : nextWl;
+        });
       }
       if (Array.isArray(ws?.layouts) && ws.layouts.length > 0) {
         const latest = ws.layouts[0];

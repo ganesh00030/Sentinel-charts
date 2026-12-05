@@ -10,4 +10,7 @@ data/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
-
+.aistudio/
+public/assets/aistudio/
+/public/assets/aistudio/
+android/app/src/main/assets/public/assets/aistudio/
