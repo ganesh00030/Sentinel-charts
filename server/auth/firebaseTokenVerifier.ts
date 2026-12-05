@@ -1,10 +1,5 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { resolveServerFirebasePublicConfig } from './runtimeFirebaseConfig.ts';
 
 const GOOGLE_SECURETOKEN_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
@@ -21,37 +16,11 @@ let cachedCerts: { certs: Record<string, string>; expiresAtMs: number } | null =
 
 export function getFirebaseProjectId(): string {
   if (cachedProjectId) return cachedProjectId;
-  const envId =
-    process.env.FIREBASE_PROJECT_ID?.trim() || process.env.VITE_FIREBASE_PROJECT_ID?.trim();
-  if (envId) {
-    cachedProjectId = envId;
-    return envId;
+  const resolved = resolveServerFirebasePublicConfig().projectId?.trim() ?? '';
+  if (resolved) {
+    cachedProjectId = resolved;
   }
-  const envJson = process.env.FIREBASE_CONFIG_JSON || process.env.VITE_FIREBASE_CONFIG_JSON;
-  if (envJson) {
-    try {
-      const parsed = JSON.parse(envJson) as { projectId?: unknown };
-      if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
-        cachedProjectId = parsed.projectId.trim();
-        return cachedProjectId;
-      }
-    } catch {
-      // ignore invalid JSON env
-    }
-  }
-  try {
-    const cfgPath = path.resolve(__dirname, '../../firebase-applet-config.json');
-    const raw = fs.readFileSync(cfgPath, 'utf8');
-    const parsed = JSON.parse(raw) as { projectId?: unknown };
-    if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
-      cachedProjectId = parsed.projectId.trim();
-      return cachedProjectId;
-    }
-  } catch {
-    // fallback below
-  }
-  cachedProjectId = '';
-  return cachedProjectId;
+  return resolved;
 }
 
 function parseMaxAgeMs(cacheControl: string | null): number {

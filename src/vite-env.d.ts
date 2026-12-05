@@ -17,3 +17,7 @@ declare module 'virtual:firebase-applet-config' {
   const firebaseAppletConfig: VirtualFirebaseAppletConfig;
   export default firebaseAppletConfig;
 }
+
+interface Window {
+  __SENTINEL_FIREBASE_CONFIG__?: import('../shared/firebasePublicConfig').ResolvedFirebaseConfig;
+}

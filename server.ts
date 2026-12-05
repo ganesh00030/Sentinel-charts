@@ -15,6 +15,10 @@ import { createAiRouter } from './server/routes/aiRoutes.ts';
 import { AlertWorker } from './server/alerts/alertWorker.ts';
 import { TelegramService } from './server/alerts/telegramService.ts';
 import { CryptocapUsdtDFeed } from './server/market/cryptocapFeed.ts';
+import {
+  renderRuntimeFirebaseConfigScript,
+  resolveServerFirebasePublicConfig,
+} from './server/auth/runtimeFirebaseConfig.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -128,6 +132,15 @@ async function startServer(): Promise<void> {
   app.use('/api/trade', createTradeRouter(db));
   app.use('/api/ai', createAiRouter());
 
+  // Expose strictly public Firebase Web SDK identifiers at runtime so Render deployments
+  // work seamlessly with single-JSON/runtime env vars even without a frontend rebuild.
+  app.get('/runtime-firebase-config.js', (_req, res) => {
+    const publicConfig = resolveServerFirebasePublicConfig();
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.send(renderRuntimeFirebaseConfigScript(publicConfig));
+  });
+
   // Reverse-proxy Firebase Auth handler paths (/__/auth/* and /__/firebase/*) so self-hosted
   // deployments can set VITE_FIREBASE_AUTH_DOMAIN=<your-domain> for same-origin OAuth on Brave/Safari.
   let firebaseAuthOrigin = '';
@@ -137,45 +150,12 @@ async function startServer(): Promise<void> {
     return /^[a-z0-9.-]+$/i.test(trimmed) ? trimmed : '';
   };
 
-  let authHost =
-    resolveAuthHost(process.env.FIREBASE_AUTH_DOMAIN) ||
-    resolveAuthHost(process.env.VITE_FIREBASE_AUTH_DOMAIN);
-
-  if (!authHost) {
-    const jsonEnv = process.env.FIREBASE_CONFIG_JSON || process.env.VITE_FIREBASE_CONFIG_JSON;
-    if (jsonEnv) {
-      try {
-        const parsed = JSON.parse(jsonEnv) as { authDomain?: unknown; projectId?: unknown };
-        authHost =
-          resolveAuthHost(parsed.authDomain) ||
-          (resolveAuthHost(parsed.projectId) ? `${resolveAuthHost(parsed.projectId)}.firebaseapp.com` : '');
-      } catch {
-        // ignore invalid JSON env
-      }
-    }
-  }
-
-  if (!authHost) {
-    const envProjectId =
-      resolveAuthHost(process.env.FIREBASE_PROJECT_ID) ||
-      resolveAuthHost(process.env.VITE_FIREBASE_PROJECT_ID);
-    if (envProjectId) {
-      authHost = `${envProjectId}.firebaseapp.com`;
-    }
-  }
-
-  if (!authHost) {
-    try {
-      const fs = await import('node:fs');
-      const cfgRaw = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8');
-      const cfg = JSON.parse(cfgRaw) as { authDomain?: unknown; projectId?: unknown };
-      authHost =
-        resolveAuthHost(cfg.authDomain) ||
-        (resolveAuthHost(cfg.projectId) ? `${resolveAuthHost(cfg.projectId)}.firebaseapp.com` : '');
-    } catch {
-      authHost = '';
-    }
-  }
+  const serverFirebaseConfig = resolveServerFirebasePublicConfig();
+  const authHost =
+    resolveAuthHost(serverFirebaseConfig.authDomain) ||
+    (resolveAuthHost(serverFirebaseConfig.projectId)
+      ? `${resolveAuthHost(serverFirebaseConfig.projectId)}.firebaseapp.com`
+      : '');
 
   if (authHost) {
     firebaseAuthOrigin = `https://${authHost}`;
