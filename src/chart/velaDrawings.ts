@@ -5670,3 +5670,18 @@ export function computeVelaPlusButtonState(
     rightScaleWidth,
   };
 }
+
+export function shouldSyncViewportOverlays(flags: {
+  hasTradePreview: boolean;
+  priceAlertCount: number;
+  paperPositionCount: number;
+  paperOrderCount: number;
+}): boolean {
+  return (
+    flags.hasTradePreview ||
+    flags.priceAlertCount > 0 ||
+    flags.paperPositionCount > 0 ||
+    flags.paperOrderCount > 0
+  );
+}
+

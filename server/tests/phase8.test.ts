@@ -484,5 +484,56 @@ test('closeAllPaperPositionsForSymbol liquidates all open positions for the acti
   assert.equal(noop, afterCloseBtc);
 });
 
+test('shouldSyncViewportOverlays keeps chart DOM overlays synced for placed paper orders/positions even without trade preview', async () => {
+  const { shouldSyncViewportOverlays } = await import('../../src/chart/velaDrawings');
+
+  assert.equal(
+    shouldSyncViewportOverlays({
+      hasTradePreview: false,
+      priceAlertCount: 0,
+      paperPositionCount: 0,
+      paperOrderCount: 0,
+    }),
+    false
+  );
+  assert.equal(
+    shouldSyncViewportOverlays({
+      hasTradePreview: false,
+      priceAlertCount: 0,
+      paperPositionCount: 0,
+      paperOrderCount: 1,
+    }),
+    true
+  );
+  assert.equal(
+    shouldSyncViewportOverlays({
+      hasTradePreview: false,
+      priceAlertCount: 0,
+      paperPositionCount: 1,
+      paperOrderCount: 0,
+    }),
+    true
+  );
+  assert.equal(
+    shouldSyncViewportOverlays({
+      hasTradePreview: true,
+      priceAlertCount: 0,
+      paperPositionCount: 0,
+      paperOrderCount: 0,
+    }),
+    true
+  );
+  assert.equal(
+    shouldSyncViewportOverlays({
+      hasTradePreview: false,
+      priceAlertCount: 2,
+      paperPositionCount: 0,
+      paperOrderCount: 0,
+    }),
+    true
+  );
+});
+
+
 
 

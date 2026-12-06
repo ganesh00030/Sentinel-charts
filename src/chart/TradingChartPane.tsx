@@ -74,6 +74,7 @@ import {
   saveVelaStayMode,
   saveVelaToolDefaults,
   saveVelaToolTemplates,
+  shouldSyncViewportOverlays,
   type VelaAutoLockControllerHandle,
   type VelaDrawingControllerHandle,
   type VelaDrawingUiState,
@@ -496,6 +497,11 @@ export function TradingChartPane({
   priceAlertToolActiveRef.current = priceAlertToolActive;
   const activeTradePreviewRef = useRef<TradeChartPreview | null>(null);
   const symbolPriceAlertsRef = useRef<AlertRuleRecord[]>([]);
+  const symbolPaperCountRef = useRef<{ positions: number; orders: number }>({
+    positions: 0,
+    orders: 0,
+  });
+  const paperPillElMapRef = useRef<Map<string, { el: HTMLDivElement; price: number }>>(new Map());
   const onTradeFromDrawingRef = useRef(onTradeFromDrawing);
   onTradeFromDrawingRef.current = onTradeFromDrawing;
   const onCreateAlertRef = useRef(onCreateAlert);
@@ -544,6 +550,7 @@ export function TradingChartPane({
   const scheduleViewportTickRef = useRef<() => void>(() => {});
   const applyDefaultPaneWeightsRef = useRef<(forceAll?: boolean) => void>(() => {});
   const lastYBoundsRef = useRef<{ top: number; bottom: number } | null>(null);
+  const lastViewportBoxRef = useRef<{ height: number; top: number } | null>(null);
   const countdownElRef = useRef<HTMLDivElement | null>(null);
   const countdownPriceTextRef = useRef<HTMLDivElement | null>(null);
   const posTpAxisTagRef = useRef<HTMLDivElement | null>(null);
@@ -1460,9 +1467,17 @@ export function TradingChartPane({
         return Number.isFinite(py) ? py : null;
       };
 
-      // Track Y-axis price-scale bounds on every paint frame so DOM alert pills / trade handles stay locked during vertical price-panel scroll
+      // Track Y-axis price-scale bounds & pane box on every paint frame so DOM alert pills, trade handles & paper order/position pills stay locked during scroll/zoom/autoscale
+      const prevBox = lastViewportBoxRef.current;
+      const boxChanged =
+        !prevBox || prevBox.height !== h || prevBox.top !== vp.bounds.top;
+      if (boxChanged) {
+        lastViewportBoxRef.current = { height: h, top: vp.bounds.top };
+      }
+
       const yTopPrice = vp.coords.yToPrice(vp.bounds.top, vp.scale, vp.bounds);
       const yBottomPrice = vp.coords.yToPrice(vp.bounds.top + h, vp.scale, vp.bounds);
+      let yBoundsChanged = false;
       if (Number.isFinite(yTopPrice) && Number.isFinite(yBottomPrice)) {
         const prevY = lastYBoundsRef.current;
         if (
@@ -1470,16 +1485,39 @@ export function TradingChartPane({
           Math.abs(prevY.top - yTopPrice) > 1e-9 ||
           Math.abs(prevY.bottom - yBottomPrice) > 1e-9
         ) {
+          yBoundsChanged = true;
           lastYBoundsRef.current = { top: yTopPrice, bottom: yBottomPrice };
           if (!isVelaChartDragging(chartRef.current)) {
             scheduleAdaptiveAxisWidthSync(lastYBoundsRef.current);
           }
-          if (activeTradePreviewRef.current || symbolPriceAlertsRef.current.length > 0) {
-            scheduleViewportTickRef.current();
-          }
         }
       } else if (lastAdaptiveAxisWidthRef.current === null) {
         scheduleAdaptiveAxisWidthSync(null);
+      }
+
+      if (
+        (yBoundsChanged || boxChanged) &&
+        shouldSyncViewportOverlays({
+          hasTradePreview: Boolean(activeTradePreviewRef.current),
+          priceAlertCount: symbolPriceAlertsRef.current.length,
+          paperPositionCount: symbolPaperCountRef.current.positions,
+          paperOrderCount: symbolPaperCountRef.current.orders,
+        })
+      ) {
+        scheduleViewportTickRef.current();
+      }
+
+      // Synchronously lock mounted paper position/order/TP/SL pills on the exact paint frame (zero-frame lag)
+      if (paperPillElMapRef.current.size > 0) {
+        for (const entry of paperPillElMapRef.current.values()) {
+          const py = priceToY(entry.price);
+          if (py !== null && Number.isFinite(py) && py > 8 && py < h - 8) {
+            entry.el.style.top = `${Math.round(py - 11)}px`;
+            entry.el.style.visibility = 'visible';
+          } else {
+            entry.el.style.visibility = 'hidden';
+          }
+        }
       }
 
       // Update unified 2-row Price + Countdown badge directly on DOM (matches active candle bull/bear color!)
@@ -2332,7 +2370,14 @@ export function TradingChartPane({
         const isAuto = Boolean(chart.renderer.get('autoScale'));
         autoScalePrefRef.current = isAuto;
         setAutoScale((prev) => (prev === isAuto ? prev : isAuto));
-        if (activeTradePreviewRef.current || symbolPriceAlertsRef.current.length > 0) {
+        if (
+          shouldSyncViewportOverlays({
+            hasTradePreview: Boolean(activeTradePreviewRef.current),
+            priceAlertCount: symbolPriceAlertsRef.current.length,
+            paperPositionCount: symbolPaperCountRef.current.positions,
+            paperOrderCount: symbolPaperCountRef.current.orders,
+          })
+        ) {
           scheduleViewportTick();
         }
       } catch {
@@ -2633,7 +2678,14 @@ export function TradingChartPane({
     resizeObserver.observe(container);
 
     const unsubViewport = chart.on('viewport:changed', () => {
-      if (activeTradePreviewRef.current || symbolPriceAlertsRef.current.length > 0) {
+      if (
+        shouldSyncViewportOverlays({
+          hasTradePreview: Boolean(activeTradePreviewRef.current),
+          priceAlertCount: symbolPriceAlertsRef.current.length,
+          paperPositionCount: symbolPaperCountRef.current.positions,
+          paperOrderCount: symbolPaperCountRef.current.orders,
+        })
+      ) {
         scheduleViewportTick();
       }
       const total = klinesRef.current.length;
@@ -4147,6 +4199,10 @@ export function TradingChartPane({
     () => paperOrders.filter((o) => o.symbol === symbol),
     [paperOrders, symbol]
   );
+  symbolPaperCountRef.current = {
+    positions: symbolPaperPositions.length,
+    orders: symbolPaperOrders.length,
+  };
 
   useEffect(() => {
     const nextLines: VelaGuideLine[] = [];
@@ -4206,6 +4262,9 @@ export function TradingChartPane({
     }
     paperGuideLinesRef.current = nextLines;
     scheduleOverlayDraw();
+    if (nextLines.length > 0) {
+      scheduleViewportTickRef.current();
+    }
   }, [symbolPaperPositions, symbolPaperOrders, symbol, seriesVersion, scheduleOverlayDraw]);
 
   // 5D. Sync active SMC / Price Alert horizontal lines onto Vela overlay
@@ -4715,7 +4774,8 @@ export function TradingChartPane({
       const vp = bridgeRef.current?.viewport;
       if (!container || !vp) return;
       const rect = container.getBoundingClientRect();
-      const y = Math.max(8, Math.min(rect.height - 28, e.clientY - rect.top));
+      const maxY = Math.max(8, (vp.height || rect.height) - 8);
+      const y = Math.max(8, Math.min(maxY, e.clientY - rect.top));
       const rawPrice = vp.coords.yToPrice(y + vp.bounds.top, vp.scale, vp.bounds);
       if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
       const snapped = Number(
@@ -6107,6 +6167,13 @@ export function TradingChartPane({
         return (
           <div
             key={item.key}
+            ref={(el) => {
+              if (el) {
+                paperPillElMapRef.current.set(item.key, { el, price: item.price });
+              } else {
+                paperPillElMapRef.current.delete(item.key);
+              }
+            }}
             data-testid={`paper-chart-pill-${item.kind}-${item.id}`}
             style={{
               top: Math.round(item.y - 11),
