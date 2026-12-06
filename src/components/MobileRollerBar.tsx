@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   BellPlus,
@@ -67,7 +67,7 @@ const MAGNET_OPTIONS: ReadonlyArray<{
  * Left: Compact rollable USDT perpetual pairs + rollable FAVORITE timeframes only.
  * Right: Horizontally scrollable quick-action strip (including contextual Magnet left of Drawings when drawing) + pinned horizontal 3-dots (⋯) All Settings trigger.
  */
-export function MobileRollerBar({
+export const MobileRollerBar = memo(function MobileRollerBar({
   watchlist,
   favoriteTimeframes,
   activeSymbol,
@@ -157,7 +157,7 @@ export function MobileRollerBar({
     holdTimerRef.current = window.setTimeout(() => {
       holdTimerRef.current = null;
       holdTriggeredRef.current = true;
-      void triggerHaptic('medium');
+      void triggerHaptic('light');
       openMagnetMenuAtButton();
     }, 280);
   };
@@ -174,7 +174,6 @@ export function MobileRollerBar({
       holdTriggeredRef.current = false;
       return;
     }
-    void triggerHaptic('light');
     if (magnetMenuOpen) {
       setMagnetMenuOpen(false);
     } else {
@@ -322,7 +321,6 @@ export function MobileRollerBar({
               data-testid="mobile-roller-undo-btn"
               disabled={!canUndo}
               onClick={() => {
-                void triggerHaptic('light');
                 onUndo();
               }}
               aria-label="Undo last drawing"
@@ -339,7 +337,6 @@ export function MobileRollerBar({
               data-testid="mobile-roller-redo-btn"
               disabled={!canRedo}
               onClick={() => {
-                void triggerHaptic('light');
                 onRedo();
               }}
               aria-label="Redo last drawing"
@@ -475,7 +472,6 @@ export function MobileRollerBar({
                   role="menuitemradio"
                   aria-checked={isSelected}
                   onClick={() => {
-                    void triggerHaptic('light');
                     onSelectSnapMode(opt.mode);
                     setMagnetMenuOpen(false);
                   }}
@@ -502,5 +498,5 @@ export function MobileRollerBar({
       )}
     </div>
   );
-}
+});
 

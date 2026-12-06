@@ -6301,41 +6301,6 @@ export function formatVelaPriceAxisTicks(
   return null;
 }
 
-export interface TimeScrollToolbarInput {
-  isProgrammatic: boolean;
-  isViewingPast: boolean;
-  liveBarOffscreen: boolean;
-  horizontalShiftBars: number;
-  horizontalWheelScroll: boolean;
-  isVerticalResizeSettle: boolean;
-}
-
-export interface TimeScrollToolbarResult {
-  action: 'hide' | 'reveal' | 'ignore';
-  scheduleIdleReveal: boolean;
-}
-
-export function evaluateTimeScrollToolbarHidden(
-  input: TimeScrollToolbarInput
-): TimeScrollToolbarResult {
-  if (input.isProgrammatic) {
-    return { action: 'ignore', scheduleIdleReveal: false };
-  }
-  if (input.isViewingPast || input.liveBarOffscreen) {
-    return { action: 'hide', scheduleIdleReveal: false };
-  }
-  if (
-    !input.isVerticalResizeSettle &&
-    (input.horizontalWheelScroll || input.horizontalShiftBars >= 0.45)
-  ) {
-    return { action: 'hide', scheduleIdleReveal: true };
-  }
-  if (!input.isVerticalResizeSettle) {
-    return { action: 'reveal', scheduleIdleReveal: false };
-  }
-  return { action: 'ignore', scheduleIdleReveal: false };
-}
-
 /**
  * Converts a horizontal drag delta (px) on the crosshair pan grab handle into a signed
  * Vela `chart.panBy(fraction)` step: dragging right pulls historical bars in (`fraction < 0`),

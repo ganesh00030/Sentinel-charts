@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   BarChart2,
@@ -102,7 +102,7 @@ const CHART_TYPES: Array<{ id: ChartType; label: string }> = [
   { id: 'heikin_ashi', label: 'Heikin Ashi' },
 ];
 
-export function WorkstationTopToolbar({
+export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
   symbol,
   interval,
   favoriteTimeframes = ['1', '5', '15', '60', '240', 'D'],
@@ -837,4 +837,4 @@ export function WorkstationTopToolbar({
       </div>
     </header>
   );
-}
+});

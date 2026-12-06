@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -31,35 +31,14 @@ import {
   computeTickerChange24h,
   formatPriceChange,
   getUngroupedWatchlistSymbols,
+  loadSavedWatchlistSort,
   nextWatchlistSort,
   normalizeWatchlistCollection,
+  saveWatchlistSort,
   sortWatchlistSymbols,
   type WatchlistSortKey,
   type WatchlistSortState,
 } from '../lib/watchlistSort';
-
-const WATCHLIST_SORT_STORAGE_KEY = 'sentinel_watchlist_sort_v1';
-
-function loadSavedSort(): WatchlistSortState | null {
-  try {
-    const raw = window.localStorage.getItem(WATCHLIST_SORT_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<WatchlistSortState> | null;
-    if (
-      parsed &&
-      (parsed.key === 'symbol' ||
-        parsed.key === 'last' ||
-        parsed.key === 'chg' ||
-        parsed.key === 'chgPct') &&
-      (parsed.dir === 'asc' || parsed.dir === 'desc')
-    ) {
-      return { key: parsed.key, dir: parsed.dir };
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return null;
-}
 
 interface WatchlistPanelProps {
   watchlists: WatchlistCollection[];
@@ -70,6 +49,8 @@ interface WatchlistPanelProps {
   instrumentsBySymbol: Map<string, BybitPerpInstrument>;
   tickers: Record<string, BybitTicker>;
   syncNotice: string | null;
+  sortState?: WatchlistSortState | null;
+  onChangeSortState?: (next: WatchlistSortState | null) => void;
   onSelectWatchlist: (id: string) => void;
   onCreateWatchlist: (label?: string) => void;
   onRenameWatchlist: (id: string, label: string) => void;
@@ -85,7 +66,7 @@ interface WatchlistPanelProps {
   onMoveSymbolToSection?: (symbol: string, sectionId: string | null) => void;
 }
 
-export function WatchlistPanel({
+export const WatchlistPanel = memo(function WatchlistPanel({
   watchlists,
   activeWatchlistId,
   watchlist,
@@ -94,6 +75,8 @@ export function WatchlistPanel({
   instrumentsBySymbol,
   tickers,
   syncNotice,
+  sortState: controlledSortState,
+  onChangeSortState,
   onSelectWatchlist,
   onCreateWatchlist,
   onRenameWatchlist,
@@ -111,7 +94,11 @@ export function WatchlistPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [manageOpen, setManageOpen] = useState(false);
   const [newListName, setNewListName] = useState('');
-  const [sortState, setSortState] = useState<WatchlistSortState | null>(() => loadSavedSort());
+  const [uncontrolledSortState, setUncontrolledSortState] = useState<WatchlistSortState | null>(() =>
+    loadSavedWatchlistSort()
+  );
+  const isControlledSort = onChangeSortState !== undefined;
+  const sortState = isControlledSort ? (controlledSortState ?? null) : uncontrolledSortState;
   const [addingSection, setAddingSection] = useState(false);
   const [newSectionName, setNewSectionName] = useState('');
   const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
@@ -129,16 +116,9 @@ export function WatchlistPanel({
   } = useLongPressRedListMenu();
 
   useEffect(() => {
-    try {
-      if (sortState) {
-        window.localStorage.setItem(WATCHLIST_SORT_STORAGE_KEY, JSON.stringify(sortState));
-      } else {
-        window.localStorage.removeItem(WATCHLIST_SORT_STORAGE_KEY);
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, [sortState]);
+    if (isControlledSort) return;
+    saveWatchlistSort(uncontrolledSortState);
+  }, [isControlledSort, uncontrolledSortState]);
 
   useEffect(() => {
     if (addingSection) {
@@ -160,7 +140,12 @@ export function WatchlistPanel({
   }, [activeWatchlistId]);
 
   const handleToggleSort = (key: WatchlistSortKey) => {
-    setSortState((prev) => nextWatchlistSort(prev, key));
+    const next = nextWatchlistSort(sortState, key);
+    if (isControlledSort) {
+      onChangeSortState?.(next);
+    } else {
+      setUncontrolledSortState(next);
+    }
   };
 
   const watchlistSet = useMemo(() => new Set(watchlist), [watchlist]);
@@ -1031,4 +1016,4 @@ export function WatchlistPanel({
       />
     </div>
   );
-}
+});

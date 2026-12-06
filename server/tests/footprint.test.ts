@@ -4,6 +4,7 @@ import type { BybitKline, BybitTradePrint } from '../../shared/types.ts';
 import {
   TickFootprintStore,
   buildCandleFootprintBars,
+  computeFootprintHeatmapColor,
   computeFootprintRowStep,
   computeFootprintSlot,
   computeTickLevelDeltaSeries,
@@ -207,3 +208,28 @@ test('computeGrabHandlePanFraction maps drag delta cleanly to Vela viewport frac
   assert.equal(computeGrabHandlePanFraction(-80, 400), 0.2);
   assert.equal(computeGrabHandlePanFraction(0, 400), 0);
 });
+
+test('computeFootprintHeatmapColor increases saturation and opacity monotonically with volume and maintains readable peak text contrast', () => {
+  for (const side of ['buy', 'sell', 'total'] as const) {
+    const low = computeFootprintHeatmapColor({ intensity: 0.05, side });
+    const mid = computeFootprintHeatmapColor({ intensity: 0.45, side });
+    const high = computeFootprintHeatmapColor({ intensity: 0.98, side });
+
+    assert.ok(high.saturation > mid.saturation, `${side}: high saturation should exceed mid`);
+    assert.ok(mid.saturation > low.saturation, `${side}: mid saturation should exceed low`);
+    assert.ok(high.alpha > mid.alpha && mid.alpha > low.alpha, `${side}: alpha should increase monotonically`);
+    assert.match(high.fill, /^rgba\(\d+, \d+, \d+, [0-9.]+\)$/);
+    assert.match(high.trackFill, /^rgba\(\d+, \d+, \d+, [0-9.]+\)$/);
+  }
+
+  // Peak luminous buy cell switches to dark text for crisp legibility
+  const buyPeak = computeFootprintHeatmapColor({ intensity: 1.0, side: 'buy' });
+  assert.equal(buyPeak.textColor, '#04060d');
+
+  // Imbalance accent preserved on mid-intensity cells
+  const buyImb = computeFootprintHeatmapColor({ intensity: 0.35, side: 'buy', isImbalance: true });
+  assert.equal(buyImb.textColor, '#a7f3d0');
+  const sellImb = computeFootprintHeatmapColor({ intensity: 0.35, side: 'sell', isImbalance: true });
+  assert.equal(sellImb.textColor, '#fecdd3');
+});
+

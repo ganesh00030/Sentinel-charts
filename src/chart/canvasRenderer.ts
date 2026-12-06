@@ -18,12 +18,18 @@ import { formatPrice } from '../lib/format';
 import { computeSessionBoxes } from '../lib/sessions';
 import {
   buildCandleFootprintBars,
+  computeFootprintHeatmapColor,
   computeFootprintRowStep,
   computeFootprintSlot,
   computeTickLevelDeltaSeries,
   formatFootprintCompactNumber,
+  sharedFootprintStore,
+  type CandleFootprintBar,
   type FootprintMode,
 } from './footprint';
+
+let cachedFootprintKey = '';
+let cachedFootprintBars: CandleFootprintBar[] = [];
 
 const SENTINEL_HUD_FONT = '"Chakra Petch", "Space Grotesk", "JetBrains Mono", sans-serif';
 
@@ -702,12 +708,40 @@ function renderFootprintCandles(
     minRowPx: 14,
   });
 
-  const fpBars = buildCandleFootprintBars({
-    symbol: opts.symbol,
-    klines: visible.map((v) => v.candle),
-    intervalSec: opts.intervalSec,
-    rowStep,
-  });
+  const firstVisibleCandle = visible[0].candle;
+  const lastVisibleCandle = visible[visible.length - 1].candle;
+  const fpCacheKey = `${opts.symbol}|${opts.intervalSec}|${rowStep}|${sharedFootprintStore.getVersion(opts.symbol)}|${visible.length}|${firstVisibleCandle.time}|${lastVisibleCandle.time}|${lastVisibleCandle.close}|${lastVisibleCandle.high}|${lastVisibleCandle.low}|${lastVisibleCandle.volume}`;
+  let fpBars: CandleFootprintBar[];
+  if (fpCacheKey === cachedFootprintKey) {
+    fpBars = cachedFootprintBars;
+  } else {
+    fpBars = buildCandleFootprintBars({
+      symbol: opts.symbol,
+      klines: visible.map((v) => v.candle),
+      intervalSec: opts.intervalSec,
+      rowStep,
+    });
+    cachedFootprintKey = fpCacheKey;
+    cachedFootprintBars = fpBars;
+  }
+
+  // Compute screen-wide peaks so high-volume institutional candles glow more saturated than quiet bars
+  let screenMaxSide = 0;
+  let screenMaxTotal = 0;
+  let screenMaxDelta = 0;
+  let screenMaxCumDelta = 0;
+  for (let i = 0; i < fpBars.length; i += 1) {
+    const b = fpBars[i];
+    if (b.loudestLevel > screenMaxSide) screenMaxSide = b.loudestLevel;
+    if (b.loudestTotal > screenMaxTotal) screenMaxTotal = b.loudestTotal;
+    if (b.loudestDelta > screenMaxDelta) screenMaxDelta = b.loudestDelta;
+    if (b.loudestCumDelta > screenMaxCumDelta) screenMaxCumDelta = b.loudestCumDelta;
+  }
+  const blendIntensity = (val: number, localMax: number, screenMax: number): number => {
+    const localRatio = localMax > 0 ? Math.min(1, val / localMax) : 0;
+    const screenRatio = screenMax > 0 ? Math.min(1, val / screenMax) : localRatio;
+    return Math.max(0, Math.min(1, localRatio * 0.68 + screenRatio * 0.32));
+  };
 
   const upColor = opts.bodyUpColor || '#10b981';
   const downColor = opts.bodyDownColor || '#f43f5e';
@@ -748,7 +782,7 @@ function renderFootprintCandles(
       ctx.fillStyle = hexToRgba(candleTone, 0.88);
       ctx.fillRect(slot.candleLeft, bodyTop, slot.candleWidth, bodyH);
     } else {
-      // Zoomed out fallback: clean delta-accented candlestick
+      // Zoomed out fallback: heat-map saturated candlestick scaled by visible volume
       const cw = Math.max(2, Math.min(14, slot.slotWidth));
       const wickX = Math.round(xCenter) + 0.5;
       ctx.strokeStyle = candleTone;
@@ -760,7 +794,13 @@ function renderFootprintCandles(
 
       const bodyTop = Math.min(yOpen, yClose);
       const bodyH = Math.max(1.5, Math.abs(yClose - yOpen));
-      ctx.fillStyle = hexToRgba(bar.delta >= 0 ? upColor : downColor, 0.72);
+      const barIntensity =
+        screenMaxTotal > 0 ? Math.min(1, bar.loudestTotal / screenMaxTotal) : 0.5;
+      const heat = computeFootprintHeatmapColor({
+        intensity: barIntensity,
+        side: bar.delta >= 0 ? 'buy' : 'sell',
+      });
+      ctx.fillStyle = heat.fill;
       ctx.fillRect(xCenter - cw / 2, bodyTop, cw, bodyH);
       continue;
     }
@@ -779,7 +819,7 @@ function renderFootprintCandles(
       }
     }
 
-    // 3. Footprint Price Rows
+    // 3. Footprint Price Rows with Heat-Map Gradient Volume Saturation
     const isSplit = opts.mode === 'split';
     const halfGap = 1;
     const halfW = Math.max(4, Math.floor((slot.cellsWidth - halfGap) / 2));
@@ -797,20 +837,28 @@ function renderFootprintCandles(
       const showLabel = cellH >= 10.5 && (isSplit ? halfW >= 22 : singleW >= 26);
 
       if (isSplit) {
-        const sellRatio = bar.loudestLevel > 0 ? Math.min(1, row.sell / bar.loudestLevel) : 0;
-        const buyRatio = bar.loudestLevel > 0 ? Math.min(1, row.buy / bar.loudestLevel) : 0;
-        const sellAlpha = (52 + 190 * Math.sqrt(sellRatio)) / 255;
-        const buyAlpha = (52 + 190 * Math.sqrt(buyRatio)) / 255;
+        const sellIntensity = blendIntensity(row.sell, bar.loudestLevel, screenMaxSide);
+        const buyIntensity = blendIntensity(row.buy, bar.loudestLevel, screenMaxSide);
+        const sellHeat = computeFootprintHeatmapColor({
+          intensity: sellIntensity,
+          side: 'sell',
+          isImbalance: row.sellImbalance,
+        });
+        const buyHeat = computeFootprintHeatmapColor({
+          intensity: buyIntensity,
+          side: 'buy',
+          isImbalance: row.buyImbalance,
+        });
 
         const leftX = slot.cellsLeft;
         const rightX = slot.cellsLeft + halfW + halfGap;
 
         if (row.sell > 0) {
-          ctx.fillStyle = `rgba(244, 63, 94, ${sellAlpha.toFixed(3)})`;
+          ctx.fillStyle = sellHeat.fill;
           ctx.fillRect(leftX, top, halfW, cellH);
         }
         if (row.buy > 0) {
-          ctx.fillStyle = `rgba(16, 185, 129, ${buyAlpha.toFixed(3)})`;
+          ctx.fillStyle = buyHeat.fill;
           ctx.fillRect(rightX, top, halfW, cellH);
         }
 
@@ -826,29 +874,30 @@ function renderFootprintCandles(
 
         if (showLabel) {
           if (row.sell > 0) {
-            ctx.fillStyle = row.sellImbalance ? '#fecdd3' : '#f1f5f9';
+            ctx.fillStyle = sellHeat.textColor;
             ctx.textAlign = 'right';
             ctx.fillText(formatFootprintCompactNumber(row.sell), leftX + halfW - 2, top + cellH / 2);
           }
           if (row.buy > 0) {
-            ctx.fillStyle = row.buyImbalance ? '#a7f3d0' : '#f1f5f9';
+            ctx.fillStyle = buyHeat.textColor;
             ctx.textAlign = 'left';
             ctx.fillText(formatFootprintCompactNumber(row.buy), rightX + 2, top + cellH / 2);
           }
         }
       } else if (opts.mode === 'delta' || opts.mode === 'ladder') {
         const val = opts.mode === 'ladder' ? row.cumDelta : row.delta;
-        const denom = opts.mode === 'ladder' ? bar.loudestCumDelta : bar.loudestDelta;
-        const ratio = denom > 0 ? Math.min(1, Math.abs(val) / denom) : 0;
-        const alpha = (56 + 188 * Math.sqrt(ratio)) / 255;
-        ctx.fillStyle =
-          val >= 0
-            ? `rgba(16, 185, 129, ${alpha.toFixed(3)})`
-            : `rgba(244, 63, 94, ${alpha.toFixed(3)})`;
+        const localMax = opts.mode === 'ladder' ? bar.loudestCumDelta : bar.loudestDelta;
+        const screenMax = opts.mode === 'ladder' ? screenMaxCumDelta : screenMaxDelta;
+        const intensity = blendIntensity(Math.abs(val), localMax, screenMax);
+        const heat = computeFootprintHeatmapColor({
+          intensity,
+          side: val >= 0 ? 'buy' : 'sell',
+        });
+        ctx.fillStyle = heat.fill;
         ctx.fillRect(slot.cellsLeft, top, singleW, cellH);
 
         if (showLabel) {
-          ctx.fillStyle = '#f8fafc';
+          ctx.fillStyle = heat.textColor;
           ctx.textAlign = 'center';
           ctx.fillText(
             `${val > 0 ? '+' : ''}${formatFootprintCompactNumber(val)}`,
@@ -857,16 +906,21 @@ function renderFootprintCandles(
           );
         }
       } else if (opts.mode === 'cluster') {
-        const ratio = bar.loudestTotal > 0 ? Math.min(1, row.total / bar.loudestTotal) : 0;
-        const barW = Math.max(2, singleW * ratio);
+        const localRatio = bar.loudestTotal > 0 ? Math.min(1, row.total / bar.loudestTotal) : 0;
+        const intensity = blendIntensity(row.total, bar.loudestTotal, screenMaxTotal);
+        const barW = Math.max(2, singleW * localRatio);
         const dominantBull = row.buy >= row.sell;
-        ctx.fillStyle = dominantBull ? 'rgba(16, 185, 129, 0.22)' : 'rgba(244, 63, 94, 0.22)';
+        const heat = computeFootprintHeatmapColor({
+          intensity,
+          side: dominantBull ? 'buy' : 'sell',
+        });
+        ctx.fillStyle = heat.trackFill;
         ctx.fillRect(slot.cellsLeft, top, singleW, cellH);
-        ctx.fillStyle = dominantBull ? 'rgba(16, 185, 129, 0.78)' : 'rgba(244, 63, 94, 0.78)';
+        ctx.fillStyle = heat.fill;
         ctx.fillRect(slot.cellsLeft, top, barW, cellH);
 
         if (showLabel) {
-          ctx.fillStyle = '#f8fafc';
+          ctx.fillStyle = localRatio >= 0.55 ? heat.textColor : '#f8fafc';
           ctx.textAlign = 'center';
           ctx.fillText(
             formatFootprintCompactNumber(row.total),
@@ -875,14 +929,17 @@ function renderFootprintCandles(
           );
         }
       } else {
-        // 'total'
-        const ratio = bar.loudestTotal > 0 ? Math.min(1, row.total / bar.loudestTotal) : 0;
-        const alpha = (52 + 190 * Math.sqrt(ratio)) / 255;
-        ctx.fillStyle = `rgba(56, 189, 248, ${alpha.toFixed(3)})`;
+        // 'total' — thermal heat-map gradient (slate-indigo -> cyan -> amber -> molten orange)
+        const intensity = blendIntensity(row.total, bar.loudestTotal, screenMaxTotal);
+        const heat = computeFootprintHeatmapColor({
+          intensity,
+          side: 'total',
+        });
+        ctx.fillStyle = heat.fill;
         ctx.fillRect(slot.cellsLeft, top, singleW, cellH);
 
         if (showLabel) {
-          ctx.fillStyle = '#f8fafc';
+          ctx.fillStyle = heat.textColor;
           ctx.textAlign = 'center';
           ctx.fillText(
             formatFootprintCompactNumber(row.total),

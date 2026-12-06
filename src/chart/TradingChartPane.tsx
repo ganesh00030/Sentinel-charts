@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Vela,
   type DrawingActionView,
@@ -41,7 +41,6 @@ import {
   computePriceScaleHoverLabel,
   computeVelaPlusButtonState,
   enforceAutoLockOnDoc,
-  evaluateTimeScrollToolbarHidden,
   extractVelaPositionSetup,
   findPositionDrawingAtPoint,
   formatVelaPriceAxisTicks,
@@ -294,8 +293,6 @@ interface TradingChartPaneProps {
   onToggleMaximizePane?: () => void;
   maximizeShortcutHint?: string;
   doubleClickHudToMaximize?: boolean;
-  topToolbarHidden?: boolean;
-  onTimeScrollToolbarHiddenChange?: (hidden: boolean) => void;
 }
 
 const MTF_INTERVALS: readonly BybitInterval[] = ['15', '60', '240', 'D'];
@@ -307,7 +304,7 @@ const PRICE_ALERT_CONDITIONS: ReadonlySet<AlertConditionType> = new Set([
   'candle_close_below',
 ]);
 
-export function TradingChartPane({
+export const TradingChartPane = memo(function TradingChartPane({
   paneId,
   isActive,
   isMultiPane,
@@ -364,8 +361,6 @@ export function TradingChartPane({
   onToggleMaximizePane,
   maximizeShortcutHint,
   doubleClickHudToMaximize = true,
-  topToolbarHidden,
-  onTimeScrollToolbarHiddenChange,
 }: TradingChartPaneProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const paneRootRef = useRef<HTMLDivElement | null>(null);
@@ -461,7 +456,6 @@ export function TradingChartPane({
   const [isViewingPast, setIsViewingPast] = useState(false);
   const [logScale, setLogScale] = useState(false);
   const [percentScale, setPercentScale] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [tzPopoverOpen, setTzPopoverOpen] = useState(false);
   const [rsiPaneTopPx, setRsiPaneTopPx] = useState<number | null>(null);
   const lastRsiPaneTopPxRef = useRef<number | null>(null);
@@ -556,58 +550,6 @@ export function TradingChartPane({
   onRegisterSnapshotterRef.current = onRegisterSnapshotter;
   const onKlinesChangeRef = useRef(onKlinesChange);
   onKlinesChangeRef.current = onKlinesChange;
-  const onTimeScrollToolbarHiddenChangeRef = useRef(onTimeScrollToolbarHiddenChange);
-  onTimeScrollToolbarHiddenChangeRef.current = onTimeScrollToolbarHiddenChange;
-  const timeScrollSentinelRootRef = useRef<HTMLDivElement | null>(null);
-  const liveBarAnchorRef = useRef<HTMLDivElement | null>(null);
-  const liveBarOffscreenRef = useRef<boolean>(false);
-  const isViewingPastRef = useRef<boolean>(false);
-  const prevVisibleLogicalRef = useRef<{ from: number; to: number } | null>(null);
-  const lastContainerHeightRef = useRef<number | null>(null);
-  const lastVerticalResizeAtRef = useRef<number>(0);
-  const timeScrollRevealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastEmittedToolbarHiddenRef = useRef<boolean>(false);
-
-  useEffect(() => {
-    if (topToolbarHidden === undefined) return;
-    lastEmittedToolbarHiddenRef.current = topToolbarHidden;
-  }, [topToolbarHidden]);
-
-  const emitTimeScrollToolbarHidden = useCallback((hidden: boolean) => {
-    if (hidden && !isActiveRef.current) return;
-    if (lastEmittedToolbarHiddenRef.current === hidden) return;
-    lastEmittedToolbarHiddenRef.current = hidden;
-    onTimeScrollToolbarHiddenChangeRef.current?.(hidden);
-  }, []);
-
-  const applyTimeScrollToolbarHidden = useCallback(
-    (hidden: boolean, scheduleIdleReveal: boolean) => {
-      if (hidden) {
-        if (scheduleIdleReveal) {
-          if (timeScrollRevealTimerRef.current !== null) {
-            clearTimeout(timeScrollRevealTimerRef.current);
-          }
-          timeScrollRevealTimerRef.current = setTimeout(() => {
-            timeScrollRevealTimerRef.current = null;
-            if (!isViewingPastRef.current && !liveBarOffscreenRef.current) {
-              emitTimeScrollToolbarHidden(false);
-            }
-          }, 1300);
-        } else if (timeScrollRevealTimerRef.current !== null) {
-          clearTimeout(timeScrollRevealTimerRef.current);
-          timeScrollRevealTimerRef.current = null;
-        }
-        emitTimeScrollToolbarHidden(true);
-      } else {
-        if (timeScrollRevealTimerRef.current !== null) {
-          clearTimeout(timeScrollRevealTimerRef.current);
-          timeScrollRevealTimerRef.current = null;
-        }
-        emitTimeScrollToolbarHidden(false);
-      }
-    },
-    [emitTimeScrollToolbarHidden]
-  );
 
   const lastDrawingUiSigRef = useRef<string>('');
   const lastBroadcastCrosshairRef = useRef<{ time: number | null; price: number | null } | null>(null);
@@ -648,6 +590,10 @@ export function TradingChartPane({
   const lastViewportBoxRef = useRef<{ height: number; top: number } | null>(null);
   const countdownElRef = useRef<HTMLDivElement | null>(null);
   const countdownPriceTextRef = useRef<HTMLDivElement | null>(null);
+  const countdownTimeTextRef = useRef<HTMLDivElement | null>(null);
+  const liveClockTextRef = useRef<HTMLSpanElement | null>(null);
+  const liveTickCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingLivePriceRef = useRef<{ symbol: string; interval: BybitInterval; price: number } | null>(null);
   const posTpAxisTagRef = useRef<HTMLDivElement | null>(null);
   const posEntryAxisTagRef = useRef<HTMLDivElement | null>(null);
   const posSlAxisTagRef = useRef<HTMLDivElement | null>(null);
@@ -883,13 +829,44 @@ export function TradingChartPane({
     };
   }, [positionLongPressMenu]);
 
-  // 1-second live bar countdown clock (paused during Replay mode)
+  // 1-second live bar countdown & timezone clock updated directly via DOM refs (zero 1Hz React re-renders)
   useEffect(() => {
-    if (replayActive) return;
-    setNowMs(Date.now());
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    const updateClockDom = () => {
+      const now = Date.now();
+      const latest = klinesRef.current[klinesRef.current.length - 1] ?? null;
+      const cd = !replayActiveRef.current
+        ? formatBarCountdown(latest?.time, intervalRef.current, now)
+        : null;
+      barCountdownTextRef.current = cd;
+      if (countdownTimeTextRef.current) {
+        countdownTimeTextRef.current.textContent = cd ?? '';
+      }
+      if (countdownElRef.current) {
+        if (cd) {
+          countdownElRef.current.setAttribute('aria-label', `Bar closes in ${cd}`);
+        } else {
+          countdownElRef.current.removeAttribute('aria-label');
+        }
+      }
+      if (liveClockTextRef.current) {
+        const s = chartSettingsRef.current;
+        liveClockTextRef.current.textContent = formatLiveClockInTimezone(
+          now,
+          s.symbol.timezone,
+          s.scales.timeHoursFormat
+        );
+      }
+    };
+    updateClockDom();
+    const id = setInterval(updateClockDom, 1000);
     return () => clearInterval(id);
-  }, [replayActive, interval, symbol]);
+  }, [
+    replayActive,
+    interval,
+    symbol,
+    chartSettings.symbol.timezone,
+    chartSettings.scales.timeHoursFormat,
+  ]);
 
   // In Replay mode, slice historical Bybit candles to the current stepped bar index
   const displayedKlines = useMemo(() => {
@@ -1727,23 +1704,6 @@ export function TradingChartPane({
           }
         } else {
           badgeEl.style.display = 'none';
-        }
-      }
-
-      // Keep live-bar sentinel anchor aligned with the latest bar X coordinate for IntersectionObserver time-scroll detection
-      const sentinelRoot = timeScrollSentinelRootRef.current;
-      const anchorEl = liveBarAnchorRef.current;
-      if (sentinelRoot && anchorEl) {
-        sentinelRoot.style.left = `${Math.max(0, Math.round(toolbarGutterRef.current))}px`;
-        sentinelRoot.style.right = `${Math.max(0, Math.round(rightScaleWidth))}px`;
-        const arr = klinesRef.current;
-        if (arr.length > 0) {
-          const rawLiveX = vp.coords.logicalToX(arr.length - 1);
-          if (Number.isFinite(rawLiveX)) {
-            anchorEl.style.transform = `translate3d(${Math.round(rawLiveX)}px, 0, 0)`;
-          }
-        } else {
-          anchorEl.style.transform = 'translate3d(0px, 0, 0)';
         }
       }
 
@@ -2849,20 +2809,6 @@ export function TradingChartPane({
           const onPlot = vp ? relX >= 0 && relX <= vp.width : true;
           if (onPlot) {
             userInteractedWithViewportRef.current = true;
-            const res = evaluateTimeScrollToolbarHidden({
-              isProgrammatic:
-                marketSwitchingRef.current ||
-                temporarilyAutoScalingRef.current ||
-                replayActiveRef.current,
-              isViewingPast: isViewingPastRef.current,
-              liveBarOffscreen: liveBarOffscreenRef.current,
-              horizontalShiftBars: 0,
-              horizontalWheelScroll: true,
-              isVerticalResizeSettle: false,
-            });
-            if (res.action === 'hide') {
-              applyTimeScrollToolbarHidden(true, res.scheduleIdleReveal);
-            }
           }
         }
       } else {
@@ -2900,65 +2846,10 @@ export function TradingChartPane({
     pointerHost.addEventListener('pointermove', onContainerPointerMove, { passive: true });
     pointerHost.addEventListener('pointerleave', onContainerPointerLeave, { passive: true });
 
-    let liveBarObserver: IntersectionObserver | null = null;
-    if (
-      typeof IntersectionObserver !== 'undefined' &&
-      timeScrollSentinelRootRef.current &&
-      liveBarAnchorRef.current
-    ) {
-      liveBarObserver = new IntersectionObserver(
-        (entries) => {
-          const entry = entries[0];
-          if (!entry || !entry.rootBounds || entry.rootBounds.width <= 0 || entry.rootBounds.height <= 0) {
-            return;
-          }
-          const offscreen = !entry.isIntersecting;
-          liveBarOffscreenRef.current = offscreen;
-          if (
-            !userInteractedWithViewportRef.current ||
-            marketSwitchingRef.current ||
-            temporarilyAutoScalingRef.current ||
-            replayActiveRef.current ||
-            klinesRef.current.length <= 5
-          ) {
-            return;
-          }
-          const wasViewingPastOrOffscreen = isViewingPastRef.current;
-          const res = evaluateTimeScrollToolbarHidden({
-            isProgrammatic: false,
-            isViewingPast: isViewingPastRef.current,
-            liveBarOffscreen: offscreen,
-            horizontalShiftBars: 0,
-            horizontalWheelScroll: false,
-            isVerticalResizeSettle: false,
-          });
-          if (res.action === 'hide') {
-            applyTimeScrollToolbarHidden(true, res.scheduleIdleReveal);
-          } else if (res.action === 'reveal') {
-            if (wasViewingPastOrOffscreen || timeScrollRevealTimerRef.current === null) {
-              applyTimeScrollToolbarHidden(false, false);
-            }
-          }
-        },
-        {
-          root: timeScrollSentinelRootRef.current,
-          threshold: 0,
-        }
-      );
-      liveBarObserver.observe(liveBarAnchorRef.current);
-    }
-
     const resizeObserver = new ResizeObserver(() => {
       if (!containerRef.current || !chartRef.current) return;
       const { width, height } = containerRef.current.getBoundingClientRect();
       if (width > 0 && height > 0) {
-        if (
-          lastContainerHeightRef.current !== null &&
-          Math.abs(height - lastContainerHeightRef.current) > 1
-        ) {
-          lastVerticalResizeAtRef.current = performance.now();
-        }
-        lastContainerHeightRef.current = height;
         chartRef.current.resize();
         readToolbarGutter();
         scheduleViewportTick();
@@ -2981,43 +2872,7 @@ export function TradingChartPane({
       const vp = bridge.viewport;
       const vis = vp ? vp.coords.visibleLogicalRange() : null;
       const viewingPast = total > 5 && vis !== null && vis.to < total - 2;
-      const prevVis = prevVisibleLogicalRef.current;
-      prevVisibleLogicalRef.current = vis ? { from: vis.from, to: vis.to } : null;
-      const horizontalShiftBars =
-        prevVis && vis
-          ? Math.max(Math.abs(vis.from - prevVis.from), Math.abs(vis.to - prevVis.to))
-          : 0;
-      const isVerticalResizeSettle =
-        performance.now() - lastVerticalResizeAtRef.current < 260 &&
-        horizontalShiftBars < 0.75;
-      const wasViewingPastOrOffscreen =
-        isViewingPastRef.current || liveBarOffscreenRef.current;
-      isViewingPastRef.current = viewingPast;
       setIsViewingPast((prev) => (prev === viewingPast ? prev : viewingPast));
-
-      if (
-        userInteractedWithViewportRef.current &&
-        !replayActiveRef.current &&
-        !marketSwitchingRef.current &&
-        !temporarilyAutoScalingRef.current &&
-        total > 5
-      ) {
-        const res = evaluateTimeScrollToolbarHidden({
-          isProgrammatic: false,
-          isViewingPast: viewingPast,
-          liveBarOffscreen: liveBarOffscreenRef.current,
-          horizontalShiftBars,
-          horizontalWheelScroll: false,
-          isVerticalResizeSettle,
-        });
-        if (res.action === 'hide') {
-          applyTimeScrollToolbarHidden(true, res.scheduleIdleReveal);
-        } else if (res.action === 'reveal') {
-          if (wasViewingPastOrOffscreen || timeScrollRevealTimerRef.current === null) {
-            applyTimeScrollToolbarHidden(false, false);
-          }
-        }
-      }
 
       if (
         !replayActiveRef.current &&
@@ -3162,13 +3017,6 @@ export function TradingChartPane({
         smcPulseRafRef.current = null;
       }
       smcPulseMapRef.current.clear();
-      if (timeScrollRevealTimerRef.current !== null) {
-        clearTimeout(timeScrollRevealTimerRef.current);
-        timeScrollRevealTimerRef.current = null;
-      }
-      lastEmittedToolbarHiddenRef.current = false;
-      onTimeScrollToolbarHiddenChangeRef.current?.(false);
-      liveBarObserver?.disconnect();
       resizeObserver.disconnect();
       applyDefaultPaneWeightsRef.current = () => {};
       unsubPaneChanged();
@@ -3208,14 +3056,10 @@ export function TradingChartPane({
     applyAutoLockState,
     syncAdaptivePriceAxisWidth,
     scheduleAdaptiveAxisWidthSync,
-    applyTimeScrollToolbarHidden,
   ]);
 
   // Show Vela's docked left drawing toolbar ONLY on the active, non-fullscreen pane
   useEffect(() => {
-    if (!isActive) {
-      applyTimeScrollToolbarHidden(false, false);
-    }
     const chart = chartRef.current;
     if (!chart) return;
     try {
@@ -3223,7 +3067,7 @@ export function TradingChartPane({
     } catch {
       // Safe guard
     }
-  }, [isActive, chartFullscreen, applyTimeScrollToolbarHidden]);
+  }, [isActive, chartFullscreen]);
 
   // 1B. Live-apply TradingView-style Chart Settings & Chart Style (Canvas, Scales, Timezone, Crosshair, Candle Cosmetics) without remounting
   useEffect(() => {
@@ -3601,10 +3445,6 @@ export function TradingChartPane({
     }
     setError(null);
     setIsViewingPast(false);
-    isViewingPastRef.current = false;
-    liveBarOffscreenRef.current = false;
-    prevVisibleLogicalRef.current = null;
-    applyTimeScrollToolbarHidden(false, false);
     // Temporarily enable autoScale while the new symbol/timeframe frames its full present swing; Effect 5B locks it back OFF after setMarket resolves
     chartRef.current?.renderer.set('autoScale', true);
     nextEndMsRef.current = null;
@@ -3803,34 +3643,17 @@ export function TradingChartPane({
       });
     };
 
-    const syncLivePriceTick = (reqSym: string, reqTf: BybitInterval, px: number) => {
-      if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) return;
-      const nowSec = Math.floor(Date.now() / 1000);
-      const currentBucketSec = getUtcBarStartSeconds(nowSec, reqTf);
-
+    const flushPendingLivePrice = () => {
+      const pending = pendingLivePriceRef.current;
+      pendingLivePriceRef.current = null;
+      if (!pending) return;
+      const { symbol: reqSym, interval: reqTf, price: px } = pending;
       setKlineState((prev) => {
         if (prev.symbol !== reqSym || prev.interval !== reqTf || prev.items.length === 0) {
           return prev;
         }
         const items = prev.items;
         const last = items[items.length - 1];
-        const nextOpenSec = getUtcBarCloseSeconds(last.time, reqTf);
-        const maxSyntheticOpenSec = getUtcBarCloseSeconds(nextOpenSec, reqTf);
-        if (currentBucketSec >= nextOpenSec && currentBucketSec <= maxSyntheticOpenSec) {
-          const openPx = last.close;
-          const newBar: BybitKline = {
-            startTimeMs: currentBucketSec * 1000,
-            time: currentBucketSec,
-            open: openPx,
-            high: Math.max(openPx, px),
-            low: Math.min(openPx, px),
-            close: px,
-            volume: 0,
-            turnover: 0,
-            confirm: false,
-          };
-          return { symbol: reqSym, interval: reqTf, items: [...items, newBar] };
-        }
         if (last.close === px && px <= last.high && px >= last.low) {
           return prev;
         }
@@ -3844,6 +3667,81 @@ export function TradingChartPane({
         copy.push(updatedLast);
         return { symbol: reqSym, interval: reqTf, items: copy };
       });
+    };
+
+    const syncLivePriceTick = (reqSym: string, reqTf: BybitInterval, px: number) => {
+      if (typeof px !== 'number' || !Number.isFinite(px) || px <= 0) return;
+      const nowSec = Math.floor(Date.now() / 1000);
+      const currentBucketSec = getUtcBarStartSeconds(nowSec, reqTf);
+
+      const curItems = klinesRef.current;
+      const curLast = curItems.length > 0 ? curItems[curItems.length - 1] : null;
+      if (curLast) {
+        const nextOpenSec = getUtcBarCloseSeconds(curLast.time, reqTf);
+        const maxSyntheticOpenSec = getUtcBarCloseSeconds(nextOpenSec, reqTf);
+        if (currentBucketSec >= nextOpenSec && currentBucketSec <= maxSyntheticOpenSec) {
+          if (liveTickCommitTimerRef.current) {
+            clearTimeout(liveTickCommitTimerRef.current);
+            liveTickCommitTimerRef.current = null;
+          }
+          pendingLivePriceRef.current = null;
+          setKlineState((prev) => {
+            if (prev.symbol !== reqSym || prev.interval !== reqTf || prev.items.length === 0) {
+              return prev;
+            }
+            const items = prev.items;
+            const last = items[items.length - 1];
+            const prevNextOpen = getUtcBarCloseSeconds(last.time, reqTf);
+            const prevMaxSynth = getUtcBarCloseSeconds(prevNextOpen, reqTf);
+            if (currentBucketSec >= prevNextOpen && currentBucketSec <= prevMaxSynth) {
+              const openPx = last.close;
+              const newBar: BybitKline = {
+                startTimeMs: currentBucketSec * 1000,
+                time: currentBucketSec,
+                open: openPx,
+                high: Math.max(openPx, px),
+                low: Math.min(openPx, px),
+                close: px,
+                volume: 0,
+                turnover: 0,
+                confirm: false,
+              };
+              return { symbol: reqSym, interval: reqTf, items: [...items, newBar] };
+            }
+            return prev;
+          });
+          return;
+        }
+
+        // Fast-path 60fps canvas + axis price update without triggering React indicator recompute storm
+        if (curLast.close === px && px <= curLast.high && px >= curLast.low) {
+          return;
+        }
+        const updatedLast: BybitKline = {
+          ...curLast,
+          close: px,
+          high: Math.max(curLast.high, px),
+          low: Math.min(curLast.low, px),
+        };
+        try {
+          feedRef.current?.pushBar(updatedLast);
+        } catch {
+          // Safe guard
+        }
+        if (countdownPriceTextRef.current) {
+          countdownPriceTextRef.current.textContent = formatPrice(px, priceScaleRef.current);
+        }
+        scheduleOverlayDraw();
+
+        pendingLivePriceRef.current = { symbol: reqSym, interval: reqTf, price: px };
+        if (!liveTickCommitTimerRef.current) {
+          liveTickCommitTimerRef.current = setTimeout(() => {
+            liveTickCommitTimerRef.current = null;
+            flushPendingLivePrice();
+          }, 220);
+        }
+        return;
+      }
     };
 
     const unsub = wsClient.onMessage((msg) => {
@@ -3913,6 +3811,11 @@ export function TradingChartPane({
     }, 1_000);
 
     return () => {
+      if (liveTickCommitTimerRef.current) {
+        clearTimeout(liveTickCommitTimerRef.current);
+        liveTickCommitTimerRef.current = null;
+      }
+      pendingLivePriceRef.current = null;
       clearInterval(watchdogTimer);
       unsub();
       wsClient.unsubscribe([topic]);
@@ -4321,7 +4224,7 @@ export function TradingChartPane({
     });
     syncHandle('ema200', showInd && indicators.ema200, 'sentinel.ema', {
       key: 'ema200',
-      color: '#a855f7',
+      color: '#ef4444',
       width: 2,
     });
     syncHandle('sma50', showInd && indicators.sma50, 'sentinel.sma', {
@@ -4610,7 +4513,7 @@ export function TradingChartPane({
       };
       bump(h.ema20, { key: 'ema20', color: '#38bdf8', width: 1.5 });
       bump(h.ema50, { key: 'ema50', color: '#f59e0b', width: 1.5 });
-      bump(h.ema200, { key: 'ema200', color: '#a855f7', width: 2 });
+      bump(h.ema200, { key: 'ema200', color: '#ef4444', width: 2 });
       bump(h.sma50, { color: '#cbd5e1', width: 1.5 });
       bump(h.vwap, { color: '#06b6d4', width: 1.5 });
       bump(h.bb);
@@ -5569,7 +5472,6 @@ export function TradingChartPane({
     autoScalePrefRef.current = next;
     chart.renderer.set('autoScale', next);
     setAutoScale(next);
-    void triggerHaptic('light');
     scheduleOverlayDraw();
   };
 
@@ -5583,7 +5485,6 @@ export function TradingChartPane({
     });
     setLogScale(next);
     if (next) setPercentScale(false);
-    void triggerHaptic('light');
     scheduleOverlayDraw();
   };
 
@@ -5597,7 +5498,6 @@ export function TradingChartPane({
     });
     setPercentScale(next);
     if (next) setLogScale(false);
-    void triggerHaptic('light');
     scheduleOverlayDraw();
   };
 
@@ -5638,11 +5538,7 @@ export function TradingChartPane({
     } else {
       chart.panBy(1000);
     }
-    isViewingPastRef.current = false;
-    liveBarOffscreenRef.current = false;
     setIsViewingPast(false);
-    applyTimeScrollToolbarHidden(false, false);
-    void triggerHaptic('light');
     scheduleOverlayDraw();
   };
 
@@ -5695,13 +5591,12 @@ export function TradingChartPane({
   const livePriceLabelBg = latestBull ? bullCandleColor : bearCandleColor;
   const livePriceLabelFg = getContrastTextColor(livePriceLabelBg);
   const barCountdownText = !replayActive
-    ? formatBarCountdown(latestCandle?.time, interval, nowMs)
+    ? formatBarCountdown(latestCandle?.time, interval, Date.now())
     : null;
   barCountdownTextRef.current = barCountdownText;
 
   // Magic button handler: cleanly hides/restores ALL indicators + ALL Vela drawings on this chart
   const handleToggleMagicHide = useCallback(() => {
-    void triggerHaptic('light');
     const chart = chartRef.current;
     const nextHidden = !magicHiddenRef.current;
     magicHiddenRef.current = nextHidden;
@@ -6184,18 +6079,6 @@ export function TradingChartPane({
         </div>
       )}
 
-      {/* IntersectionObserver sentinel tracking whether the live candle stays inside the plot viewport */}
-      <div
-        ref={timeScrollSentinelRootRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute top-0 bottom-0 left-0 right-0 overflow-hidden"
-      >
-        <div
-          ref={liveBarAnchorRef}
-          className="absolute top-0 bottom-0 left-0 w-px opacity-0"
-        />
-      </div>
-
       {/* @luxalgo/vela mount container (hosts WebGL/Canvas2D plot + Vela native docked drawing toolbar + native drawing overlays/popups) */}
       <div ref={containerRef} className="w-full h-full flex-1 min-h-0 touch-none" />
 
@@ -6553,7 +6436,10 @@ export function TradingChartPane({
             ref={countdownPriceTextRef}
             className="text-[11px] font-bold leading-[13px] tracking-tight whitespace-nowrap"
           />
-          <div className="text-[9.5px] font-semibold leading-[11px] opacity-90 whitespace-nowrap">
+          <div
+            ref={countdownTimeTextRef}
+            className="text-[9.5px] font-semibold leading-[11px] opacity-90 whitespace-nowrap"
+          >
             {barCountdownText ?? ''}
           </div>
         </div>
@@ -6686,7 +6572,6 @@ export function TradingChartPane({
             onPointerDown={(e) => {
               e.stopPropagation();
               e.preventDefault();
-              void triggerHaptic('light');
               setDraggingTradeLevel(handle.level);
             }}
             onClick={(e) => e.stopPropagation()}
@@ -6751,7 +6636,6 @@ export function TradingChartPane({
                 if (!item.draggable || !item.dragTarget) return;
                 e.stopPropagation();
                 e.preventDefault();
-                void triggerHaptic('light');
                 setDraggingPaperTarget(item.dragTarget);
               }}
               title={
@@ -7615,7 +7499,6 @@ export function TradingChartPane({
                 runGuarded(() => {
                   chart.drawings.clone(targetDrawing.id);
                   setPositionLongPressMenu(null);
-                  void triggerHaptic('light');
                 })
               }
               className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
@@ -7632,7 +7515,6 @@ export function TradingChartPane({
                 runGuarded(() => {
                   chart.drawings.lock(targetDrawing.id, !isLocked);
                   setPositionLongPressMenu(null);
-                  void triggerHaptic('light');
                 })
               }
               className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
@@ -7653,7 +7535,6 @@ export function TradingChartPane({
                 runGuarded(() => {
                   chart.drawings.show(targetDrawing.id, false);
                   setPositionLongPressMenu(null);
-                  void triggerHaptic('light');
                 })
               }
               className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
@@ -7670,7 +7551,6 @@ export function TradingChartPane({
                 runGuarded(() => {
                   chart.drawings.bringToFront(targetDrawing.id);
                   setPositionLongPressMenu(null);
-                  void triggerHaptic('light');
                 })
               }
               className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
@@ -7687,7 +7567,6 @@ export function TradingChartPane({
                 runGuarded(() => {
                   chart.drawings.sendToBack(targetDrawing.id);
                   setPositionLongPressMenu(null);
-                  void triggerHaptic('light');
                 })
               }
               className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
@@ -7855,9 +7734,9 @@ export function TradingChartPane({
                 className="inline-flex items-center gap-1 px-1.5 h-6 rounded text-[11.5px] font-mono-tabular font-semibold text-[#e2e8f0] hover:text-[#00e0ff] hover:bg-[#0c1326] transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Clock className="w-3 h-3 text-[#64748b]" aria-hidden="true" />
-                <span>
+                <span ref={liveClockTextRef}>
                   {formatLiveClockInTimezone(
-                    nowMs,
+                    Date.now(),
                     chartSettings.symbol.timezone,
                     chartSettings.scales.timeHoursFormat
                   )}
@@ -8185,4 +8064,4 @@ export function TradingChartPane({
       )}
     </div>
   );
-}
+});

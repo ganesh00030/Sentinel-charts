@@ -317,7 +317,7 @@ export function IndicatorsModal({
                 [
                   { key: 'ema20', label: 'EMA 20', color: '#38bdf8' },
                   { key: 'ema50', label: 'EMA 50', color: '#f59e0b' },
-                  { key: 'ema200', label: 'EMA 200', color: '#a855f7' },
+                  { key: 'ema200', label: 'EMA 200', color: '#ef4444' },
                   { key: 'sma50', label: 'SMA 50', color: '#cbd5e1' },
                   { key: 'vwap', label: 'Session VWAP', color: '#06b6d4' },
                   { key: 'bb', label: 'Bollinger (20, 2)', color: '#94a3b8' },

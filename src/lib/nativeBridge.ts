@@ -83,27 +83,54 @@ export async function initNativeAndroidShell(): Promise<void> {
   }
 }
 
+export const HAPTIC_COOLDOWN_MS = 120;
+export const SCROLL_TICK_HAPTIC_COOLDOWN_MS = 110;
+
+let lastHapticAt = 0;
+let lastScrollTickHapticAt = 0;
+
+export function shouldAllowHapticTick(
+  now: number,
+  lastAt: number,
+  cooldownMs: number
+): boolean {
+  return now - lastAt >= cooldownMs;
+}
+
 export async function triggerHaptic(intensity: 'light' | 'medium' = 'light'): Promise<void> {
   if (!isNativeAndroid()) return;
+  const now = Date.now();
+  if (!shouldAllowHapticTick(now, lastHapticAt, HAPTIC_COOLDOWN_MS)) return;
+  lastHapticAt = now;
+
+  if (intensity === 'light') {
+    try {
+      await SentinelDevice.tickHaptic();
+      return;
+    } catch {
+      // Fallback for older native APK shells
+    }
+  }
+
   try {
     await Haptics.impact({
-      style: intensity === 'medium' ? ImpactStyle.Medium : ImpactStyle.Light,
+      style: ImpactStyle.Light,
     });
   } catch {
     // Ignore unsupported devices
   }
 }
 
-let lastScrollTickHapticAt = 0;
-
 /**
- * Tiny crisp tick vibration for vertical scroll wheel detents (USDT pairs & timeframes).
- * Uses Android's native VibrationEffect.EFFECT_TICK (with 8ms Capacitor Haptics fallback
- * for older APK shells) and navigator.vibrate(6) on mobile web/PWA browsers.
+ * Subtle, heavily throttled tick vibration for vertical scroll wheel detents (USDT pairs & timeframes).
+ * Uses Android's native VibrationEffect.EFFECT_TICK (with 3ms Capacitor Haptics fallback
+ * for older APK shells) and navigator.vibrate(2) on mobile web/PWA browsers.
  */
 export async function triggerScrollTickHaptic(): Promise<void> {
   const now = Date.now();
-  if (now - lastScrollTickHapticAt < 22) return;
+  if (!shouldAllowHapticTick(now, lastScrollTickHapticAt, SCROLL_TICK_HAPTIC_COOLDOWN_MS)) {
+    return;
+  }
   lastScrollTickHapticAt = now;
 
   if (isNativeAndroid()) {
@@ -114,7 +141,7 @@ export async function triggerScrollTickHaptic(): Promise<void> {
       // Fallback for older native APK builds without tickHaptic()
     }
     try {
-      await Haptics.vibrate({ duration: 8 });
+      await Haptics.vibrate({ duration: 3 });
     } catch {
       // Ignore unsupported devices
     }
@@ -123,7 +150,7 @@ export async function triggerScrollTickHaptic(): Promise<void> {
 
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      navigator.vibrate(6);
+      navigator.vibrate(2);
     }
   } catch {
     // Ignore browsers blocking vibration outside user gesture

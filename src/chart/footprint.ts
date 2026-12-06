@@ -808,3 +808,166 @@ export function computeTickLevelDeltaSeries(params: {
     };
   });
 }
+
+export type FootprintHeatmapSide = 'buy' | 'sell' | 'total';
+
+export interface FootprintHeatmapColorInput {
+  /** Normalized volume ratio in [0, 1] (0 = lowest volume, 1 = peak volume) */
+  intensity: number;
+  /** Directional or total volume palette */
+  side: FootprintHeatmapSide;
+  /** Whether the level is a diagonal 2.5x imbalance */
+  isImbalance?: boolean;
+}
+
+export interface FootprintHeatmapColorResult {
+  fill: string;
+  trackFill: string;
+  textColor: string;
+  level: number;
+  alpha: number;
+  saturation: number;
+}
+
+interface HeatmapHslStop {
+  t: number;
+  h: number;
+  s: number;
+  l: number;
+  a: number;
+}
+
+const BUY_HEATMAP_STOPS: readonly HeatmapHslStop[] = [
+  { t: 0.0, h: 170, s: 24, l: 16, a: 0.24 },
+  { t: 0.35, h: 164, s: 58, l: 28, a: 0.5 },
+  { t: 0.7, h: 158, s: 84, l: 42, a: 0.78 },
+  { t: 1.0, h: 154, s: 100, l: 50, a: 0.94 },
+];
+
+const SELL_HEATMAP_STOPS: readonly HeatmapHslStop[] = [
+  { t: 0.0, h: 342, s: 24, l: 17, a: 0.24 },
+  { t: 0.35, h: 346, s: 58, l: 32, a: 0.5 },
+  { t: 0.7, h: 349, s: 84, l: 48, a: 0.78 },
+  { t: 1.0, h: 352, s: 100, l: 58, a: 0.94 },
+];
+
+// Thermal Inferno-inspired ramp: cool desaturated indigo -> violet -> crimson -> vivid saturated molten amber-orange
+const TOTAL_HEATMAP_STOPS: readonly HeatmapHslStop[] = [
+  { t: 0.0, h: 232, s: 26, l: 18, a: 0.24 },
+  { t: 0.35, h: 286, s: 60, l: 34, a: 0.52 },
+  { t: 0.7, h: 346, s: 86, l: 48, a: 0.8 },
+  { t: 1.0, h: 388, s: 100, l: 56, a: 0.95 },
+];
+
+function hslToRgb(hDeg: number, sPct: number, lPct: number): { r: number; g: number; b: number } {
+  const h = ((hDeg % 360) + 360) % 360;
+  const s = Math.max(0, Math.min(1, sPct / 100));
+  const l = Math.max(0, Math.min(1, lPct / 100));
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = l - c / 2;
+  let rp = 0;
+  let gp = 0;
+  let bp = 0;
+  if (h < 60) {
+    rp = c;
+    gp = x;
+  } else if (h < 120) {
+    rp = x;
+    gp = c;
+  } else if (h < 180) {
+    gp = c;
+    bp = x;
+  } else if (h < 240) {
+    gp = x;
+    bp = c;
+  } else if (h < 300) {
+    rp = x;
+    bp = c;
+  } else {
+    rp = c;
+    bp = x;
+  }
+  return {
+    r: Math.round((rp + m) * 255),
+    g: Math.round((gp + m) * 255),
+    b: Math.round((bp + m) * 255),
+  };
+}
+
+function sampleHeatmapRamp(stops: readonly HeatmapHslStop[], t: number): {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+  s: number;
+} {
+  const clamped = Math.max(0, Math.min(1, t));
+  for (let i = 0; i < stops.length - 1; i += 1) {
+    const s0 = stops[i];
+    const s1 = stops[i + 1];
+    if (clamped <= s1.t || i === stops.length - 2) {
+      const span = Math.max(1e-6, s1.t - s0.t);
+      const u = Math.max(0, Math.min(1, (clamped - s0.t) / span));
+      const h = s0.h + (s1.h - s0.h) * u;
+      const s = s0.s + (s1.s - s0.s) * u;
+      const l = s0.l + (s1.l - s0.l) * u;
+      const a = s0.a + (s1.a - s0.a) * u;
+      const rgb = hslToRgb(h, s, l);
+      return { ...rgb, a, s: s / 100 };
+    }
+  }
+  const last = stops[stops.length - 1];
+  const rgb = hslToRgb(last.h, last.s, last.l);
+  return { ...rgb, a: last.a, s: last.s / 100 };
+}
+
+/**
+ * Maps a normalized footprint volume intensity `[0, 1]` to a multi-stop HSL heat-map gradient
+ * where low-volume levels appear muted/desaturated and peak-volume areas glow saturated,
+ * with automatic foreground text contrast switching at luminous peaks.
+ */
+export function computeFootprintHeatmapColor(
+  input: FootprintHeatmapColorInput
+): FootprintHeatmapColorResult {
+  const raw = Number.isFinite(input.intensity) ? Math.max(0, Math.min(1, input.intensity)) : 0;
+  const level = raw > 0 ? Math.pow(raw, 0.72) : 0;
+  const stops =
+    input.side === 'buy'
+      ? BUY_HEATMAP_STOPS
+      : input.side === 'sell'
+        ? SELL_HEATMAP_STOPS
+        : TOTAL_HEATMAP_STOPS;
+
+  const { r, g, b, a, s } = sampleHeatmapRamp(stops, level);
+  const alpha = Number(a.toFixed(3));
+  const trackAlpha = Number(Math.max(0.1, a * 0.28).toFixed(3));
+  const saturation = Number(s.toFixed(4));
+
+  // Perceived relative luminance composited over Sentinel dark canvas (#04060d)
+  const compR = r * a + 4 * (1 - a);
+  const compG = g * a + 6 * (1 - a);
+  const compB = b * a + 13 * (1 - a);
+  const luminance = (0.299 * compR + 0.587 * compG + 0.114 * compB) / 255;
+
+  let textColor: string;
+  if (luminance >= 0.56) {
+    textColor = '#04060d';
+  } else if (input.isImbalance) {
+    textColor = input.side === 'buy' ? '#a7f3d0' : input.side === 'sell' ? '#fecdd3' : '#fef3c7';
+  } else if (level < 0.16) {
+    textColor = '#cbd5e1';
+  } else {
+    textColor = '#f8fafc';
+  }
+
+  return {
+    fill: `rgba(${r}, ${g}, ${b}, ${alpha})`,
+    trackFill: `rgba(${r}, ${g}, ${b}, ${trackAlpha})`,
+    textColor,
+    level,
+    alpha,
+    saturation,
+  };
+}
+

@@ -7,7 +7,6 @@ import {
   SmcNotesIcon,
   SmcReplayIcon,
 } from './SentinelLogoIcon';
-import { triggerHaptic } from '../lib/nativeBridge';
 
 export type MobileViewTab =
   | 'markets'
@@ -98,7 +97,6 @@ export function MobileBottomNav({
               type="button"
               data-testid={`mobile-nav-${item.id}`}
               onClick={() => {
-                void triggerHaptic('light');
                 onSelectTab(item.id);
               }}
               aria-label={item.label}

@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react';
-import { triggerHaptic, triggerScrollTickHaptic } from '../lib/nativeBridge';
+import { useEffect, useRef, useState } from 'react';
+import { triggerScrollTickHaptic } from '../lib/nativeBridge';
 
 export interface WheelItem<T extends string> {
   value: T;
@@ -20,7 +20,7 @@ const ITEM_HEIGHT = 18;
 /**
  * TradingView-style vertical rollable drum picker for mobile USDT pairs & timeframes.
  * Shows faded previous/next items above and below the active centered item.
- * Supports touch swipe-scroll with snap, tiny haptic tick per crossed item, mouse wheel rolling, and tap-active-to-open-modal.
+ * Supports touch swipe-scroll with snap, throttled light tick on detents, mouse wheel rolling, and tap-active-to-open-modal.
  */
 export function VerticalWheelPicker<T extends string>({
   ariaLabel,
@@ -34,15 +34,28 @@ export function VerticalWheelPicker<T extends string>({
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const programmaticTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isProgrammaticRef = useRef(false);
+  const isUserScrollingRef = useRef(false);
+  const latestItemsRef = useRef(items);
+  latestItemsRef.current = items;
+
+  // Freeze item list order while the user is actively dragging/flinging the wheel so live ticker re-sorts never jump under their finger
+  const [renderedItems, setRenderedItems] = useState<ReadonlyArray<WheelItem<T>>>(items);
+  useEffect(() => {
+    if (!isUserScrollingRef.current) {
+      setRenderedItems(items);
+    }
+  }, [items]);
 
   const activeIndex = Math.max(
     0,
-    items.findIndex((i) => i.value === value)
+    renderedItems.findIndex((i) => i.value === value)
   );
+  const prevValueRef = useRef<T>(value);
   const lastSnappedIndexRef = useRef<number>(activeIndex);
   const tickedDuringScrollRef = useRef(false);
 
-  const clampIndex = (rawIdx: number) => Math.max(0, Math.min(items.length - 1, rawIdx));
+  const clampIndex = (rawIdx: number, len = renderedItems.length) =>
+    Math.max(0, Math.min(len - 1, rawIdx));
 
   useEffect(() => {
     return () => {
@@ -51,26 +64,35 @@ export function VerticalWheelPicker<T extends string>({
     };
   }, []);
 
-  // Keep scroll position aligned when value changes externally (e.g., symbol search or watchlist click)
+  // Keep scroll position aligned when value changes externally or when live sort reorders the list
   useEffect(() => {
+    const valueChanged = prevValueRef.current !== value;
+    prevValueRef.current = value;
     lastSnappedIndexRef.current = activeIndex;
     const el = scrollerRef.current;
     if (!el) return;
     const targetTop = activeIndex * ITEM_HEIGHT;
     if (Math.abs(el.scrollTop - targetTop) > 2) {
       isProgrammaticRef.current = true;
-      el.scrollTo({ top: targetTop, behavior: 'smooth' });
+      if (valueChanged) {
+        el.scrollTo({ top: targetTop, behavior: 'smooth' });
+      } else {
+        el.scrollTop = targetTop;
+      }
       if (programmaticTimerRef.current) clearTimeout(programmaticTimerRef.current);
-      programmaticTimerRef.current = setTimeout(() => {
-        isProgrammaticRef.current = false;
-        programmaticTimerRef.current = null;
-      }, 220);
+      programmaticTimerRef.current = setTimeout(
+        () => {
+          isProgrammaticRef.current = false;
+          programmaticTimerRef.current = null;
+        },
+        valueChanged ? 220 : 90
+      );
     }
-  }, [activeIndex]);
+  }, [activeIndex, value]);
 
   const commitIndex = (idx: number, emitTick = true) => {
     const clamped = clampIndex(idx);
-    const item = items[clamped];
+    const item = renderedItems[clamped];
     if (item && item.value !== value) {
       if (emitTick) {
         void triggerScrollTickHaptic();
@@ -80,6 +102,7 @@ export function VerticalWheelPicker<T extends string>({
   };
 
   const handleUserScrollStart = () => {
+    isUserScrollingRef.current = true;
     isProgrammaticRef.current = false;
     if (programmaticTimerRef.current) {
       clearTimeout(programmaticTimerRef.current);
@@ -96,6 +119,7 @@ export function VerticalWheelPicker<T extends string>({
     const el = scrollerRef.current;
     if (!el) return;
 
+    isUserScrollingRef.current = true;
     const currentIdx = clampIndex(Math.round(el.scrollTop / ITEM_HEIGHT));
     if (currentIdx !== lastSnappedIndexRef.current) {
       lastSnappedIndexRef.current = currentIdx;
@@ -105,12 +129,17 @@ export function VerticalWheelPicker<T extends string>({
 
     if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
     settleTimerRef.current = setTimeout(() => {
+      isUserScrollingRef.current = false;
       const targetEl = scrollerRef.current;
-      if (!targetEl) return;
+      if (!targetEl) {
+        setRenderedItems(latestItemsRef.current);
+        return;
+      }
       const idx = clampIndex(Math.round(targetEl.scrollTop / ITEM_HEIGHT));
       const alreadyTicked = tickedDuringScrollRef.current;
       tickedDuringScrollRef.current = false;
       commitIndex(idx, !alreadyTicked);
+      setRenderedItems(latestItemsRef.current);
     }, 90);
   };
 
@@ -161,7 +190,7 @@ export function VerticalWheelPicker<T extends string>({
         className="h-full overflow-y-auto snap-y snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         style={{ paddingTop: 13, paddingBottom: 13 }}
       >
-        {items.map((item, idx) => {
+        {renderedItems.map((item, idx) => {
           const isSelected = idx === activeIndex;
           return (
             <button
@@ -171,7 +200,6 @@ export function VerticalWheelPicker<T extends string>({
               aria-selected={isSelected}
               onClick={() => {
                 if (isSelected && onTapActive) {
-                  void triggerHaptic('light');
                   onTapActive();
                   return;
                 }

@@ -160,10 +160,14 @@ import { WatchlistPanel } from './components/WatchlistPanel';
 import {
   createWatchlistSection,
   deleteWatchlistSection,
+  getSortedWatchlistCollectionSymbols,
+  loadSavedWatchlistSort,
   moveSymbolToWatchlistSection,
   removeSymbolFromWatchlistCollection,
   renameWatchlistSection,
+  saveWatchlistSort,
   toggleWatchlistSectionCollapsed,
+  type WatchlistSortState,
 } from './lib/watchlistSort';
 import { ObjectTreePanel } from './components/ObjectTreePanel';
 import { OrderbookAndLiqPanel } from './components/OrderbookAndLiqPanel';
@@ -397,10 +401,23 @@ export default function App() {
     return 'list-1';
   });
 
+  const [watchlistSort, setWatchlistSort] = useState<WatchlistSortState | null>(() =>
+    loadSavedWatchlistSort()
+  );
+  useEffect(() => {
+    saveWatchlistSort(watchlistSort);
+  }, [watchlistSort]);
+
+  const activeWatchlistCollection = useMemo(
+    () => watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0] ?? null,
+    [watchlists, activeWatchlistId]
+  );
+
   const watchlist = useMemo(() => {
-    const active = watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0];
-    return active ? active.symbols : [...DEFAULT_WATCHLIST_SYMBOLS];
-  }, [watchlists, activeWatchlistId]);
+    return activeWatchlistCollection
+      ? activeWatchlistCollection.symbols
+      : [...DEFAULT_WATCHLIST_SYMBOLS];
+  }, [activeWatchlistCollection]);
 
   const redFlagSymbols = useMemo(() => {
     const red = watchlists.find((w) => w.isRedFlag || w.id === 'red');
@@ -415,6 +432,16 @@ export default function App() {
   const [tickers, setTickers] = useState<Record<string, BybitTicker>>(
     () => readCachedTickers() ?? {}
   );
+
+  const sortedWatchlist = useMemo(() => {
+    if (!activeWatchlistCollection) return watchlist;
+    return getSortedWatchlistCollectionSymbols(
+      activeWatchlistCollection,
+      tickers,
+      watchlistSort
+    );
+  }, [activeWatchlistCollection, tickers, watchlistSort, watchlist]);
+
   const [isLandscapeMobile, setIsLandscapeMobile] = useState(false);
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
@@ -920,8 +947,6 @@ export default function App() {
     return [...DEFAULT_FAVORITE_TIMEFRAMES];
   });
   const [chartFullscreen, setChartFullscreen] = useState(false);
-  const [timeScrollToolbarHidden, setTimeScrollToolbarHidden] = useState(false);
-  const [toolbarOverflowVisible, setToolbarOverflowVisible] = useState(true);
   const [snapshotModalOpen, setSnapshotModalOpen] = useState(false);
   const [snapshotDataUrl, setSnapshotDataUrl] = useState<string | null>(null);
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
@@ -970,6 +995,13 @@ export default function App() {
     dirty: boolean;
   }>({ symbol: '', bids: [], asks: [], dirty: false });
   const orderbookFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingTickersRef = useRef<Record<string, Partial<BybitTicker>>>({});
+  const tickerFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const depthPanelVisible = isDesktopViewport
+    ? rightSidebarOpen && rightTab === 'depth' && !chartFullscreen
+    : mobileTab === 'depth';
+  const depthPanelVisibleRef = useRef(depthPanelVisible);
+  depthPanelVisibleRef.current = depthPanelVisible;
 
   const handleToggleSync = useCallback((key: keyof LayoutSyncConfig) => {
     setSyncConfig((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -1337,7 +1369,7 @@ export default function App() {
     };
   }, [monitoredSymbols]);
 
-  // 3. Hydrate Orderbook snapshot when active symbol changes + 1-second live DOM sync matching candle speed
+  // 3. Hydrate Orderbook snapshot ONLY when Depth panel is visible to eliminate background 10Hz DOM re-renders
   useEffect(() => {
     let cancelled = false;
     let orderbookInFlight = false;
@@ -1346,22 +1378,25 @@ export default function App() {
       orderbookFlushTimerRef.current = null;
     }
     orderbookBufferRef.current = { symbol: activeSymbol, bids: [], asks: [], dirty: false };
-    setBids([]);
-    setAsks([]);
     lastLiveOrderbookWsAtRef.current = null;
 
-    if (isCryptocapUsdtD(activeSymbol)) {
+    if (!depthPanelVisible || isCryptocapUsdtD(activeSymbol)) {
+      setBids((prev) => (prev.length === 0 ? prev : []));
+      setAsks((prev) => (prev.length === 0 ? prev : []));
       return () => {
         cancelled = true;
       };
     }
 
+    setBids([]);
+    setAsks([]);
+
     const syncOrderbookSnapshot = () => {
-      if (cancelled || orderbookInFlight) return;
+      if (cancelled || orderbookInFlight || !depthPanelVisibleRef.current) return;
       orderbookInFlight = true;
       fetchOrderbook(activeSymbol, 50)
         .then((snap) => {
-          if (cancelled || activeSymbolRef.current !== activeSymbol) return;
+          if (cancelled || activeSymbolRef.current !== activeSymbol || !depthPanelVisibleRef.current) return;
           const safeBids = Array.isArray(snap?.bids) ? snap.bids : [];
           const safeAsks = Array.isArray(snap?.asks) ? snap.asks : [];
           orderbookBufferRef.current = {
@@ -1383,7 +1418,7 @@ export default function App() {
 
     // Live DOM REST backfill only when WS orderbook stream has been quiet >4s and tab is visible
     const domSyncTimer = setInterval(() => {
-      if (cancelled || orderbookInFlight) return;
+      if (cancelled || orderbookInFlight || !depthPanelVisibleRef.current) return;
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const lastWs = lastLiveOrderbookWsAtRef.current;
@@ -1400,7 +1435,7 @@ export default function App() {
       cancelled = true;
       clearInterval(domSyncTimer);
     };
-  }, [activeSymbol]);
+  }, [activeSymbol, depthPanelVisible]);
 
   // 4. Mount multiplexed Bybit V5 WebSocket client (+ real-time alert_triggered & stream health listener)
   useEffect(() => {
@@ -1418,9 +1453,7 @@ export default function App() {
         prev.stalled === health.stalled &&
         prev.reconnectAttempt === health.reconnectAttempt &&
         prev.nextRetryDelayMs === health.nextRetryDelayMs &&
-        prev.latencyMs === health.latencyMs &&
-        prev.lastDataAt === health.lastDataAt &&
-        prev.heartbeatSeq === health.heartbeatSeq
+        prev.latencyMs === health.latencyMs
           ? prev
           : health
       );
@@ -1485,34 +1518,69 @@ export default function App() {
       }
 
       if (msg.type === 'ticker') {
-        setTickers((prev) => {
-          const existing = prev[msg.symbol];
-          const merged: BybitTicker = {
-            symbol: msg.symbol,
-            lastPrice: existing?.lastPrice ?? 0,
-            markPrice: existing?.markPrice ?? 0,
-            indexPrice: existing?.indexPrice ?? 0,
-            price24hPcnt: existing?.price24hPcnt ?? 0,
-            highPrice24h: existing?.highPrice24h ?? 0,
-            lowPrice24h: existing?.lowPrice24h ?? 0,
-            volume24h: existing?.volume24h ?? 0,
-            turnover24h: existing?.turnover24h ?? 0,
-            openInterest: existing?.openInterest ?? 0,
-            openInterestValue: existing?.openInterestValue ?? 0,
-            fundingRate: existing?.fundingRate ?? 0,
-            nextFundingTime: existing?.nextFundingTime ?? 0,
-            bid1Price: existing?.bid1Price ?? 0,
-            ask1Price: existing?.ask1Price ?? 0,
-            updatedAt: existing?.updatedAt ?? Date.now(),
-            ...msg.data,
-          };
-          return { ...prev, [msg.symbol]: merged };
-        });
+        const queued = pendingTickersRef.current[msg.symbol];
+        pendingTickersRef.current[msg.symbol] = queued
+          ? { ...queued, ...msg.data }
+          : { ...msg.data };
+        if (!tickerFlushTimerRef.current) {
+          tickerFlushTimerRef.current = setTimeout(() => {
+            tickerFlushTimerRef.current = null;
+            const batch = pendingTickersRef.current;
+            pendingTickersRef.current = {};
+            const symbols = Object.keys(batch);
+            if (symbols.length === 0) return;
+            setTickers((prev) => {
+              let changed = false;
+              let next: Record<string, BybitTicker> | null = null;
+              const now = Date.now();
+              for (let i = 0; i < symbols.length; i += 1) {
+                const sym = symbols[i];
+                const patch = batch[sym];
+                const existing = prev[sym];
+                if (
+                  existing &&
+                  (patch.lastPrice === undefined || patch.lastPrice === existing.lastPrice) &&
+                  (patch.markPrice === undefined || patch.markPrice === existing.markPrice) &&
+                  (patch.price24hPcnt === undefined || patch.price24hPcnt === existing.price24hPcnt) &&
+                  (patch.highPrice24h === undefined || patch.highPrice24h === existing.highPrice24h) &&
+                  (patch.lowPrice24h === undefined || patch.lowPrice24h === existing.lowPrice24h) &&
+                  (patch.fundingRate === undefined || patch.fundingRate === existing.fundingRate) &&
+                  (patch.bid1Price === undefined || patch.bid1Price === existing.bid1Price) &&
+                  (patch.ask1Price === undefined || patch.ask1Price === existing.ask1Price)
+                ) {
+                  continue;
+                }
+                if (!next) next = { ...prev };
+                next[sym] = {
+                  symbol: sym,
+                  lastPrice: existing?.lastPrice ?? 0,
+                  markPrice: existing?.markPrice ?? 0,
+                  indexPrice: existing?.indexPrice ?? 0,
+                  price24hPcnt: existing?.price24hPcnt ?? 0,
+                  highPrice24h: existing?.highPrice24h ?? 0,
+                  lowPrice24h: existing?.lowPrice24h ?? 0,
+                  volume24h: existing?.volume24h ?? 0,
+                  turnover24h: existing?.turnover24h ?? 0,
+                  openInterest: existing?.openInterest ?? 0,
+                  openInterestValue: existing?.openInterestValue ?? 0,
+                  fundingRate: existing?.fundingRate ?? 0,
+                  nextFundingTime: existing?.nextFundingTime ?? 0,
+                  bid1Price: existing?.bid1Price ?? 0,
+                  ask1Price: existing?.ask1Price ?? 0,
+                  updatedAt: existing?.updatedAt ?? now,
+                  ...patch,
+                };
+                changed = true;
+              }
+              return changed && next ? next : prev;
+            });
+          }, 300);
+        }
         return;
       }
 
       if (msg.type === 'orderbook') {
-        if (msg.symbol !== activeSymbolRef.current) return;
+        if (!depthPanelVisibleRef.current || msg.symbol !== activeSymbolRef.current) return;
         lastLiveOrderbookWsAtRef.current = {
           symbol: msg.symbol,
           atMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
@@ -1535,11 +1603,17 @@ export default function App() {
           orderbookFlushTimerRef.current = setTimeout(() => {
             orderbookFlushTimerRef.current = null;
             const current = orderbookBufferRef.current;
-            if (!current.dirty || current.symbol !== activeSymbolRef.current) return;
+            if (
+              !depthPanelVisibleRef.current ||
+              !current.dirty ||
+              current.symbol !== activeSymbolRef.current
+            ) {
+              return;
+            }
             current.dirty = false;
             setBids(current.bids);
             setAsks(current.asks);
-          }, 100);
+          }, 120);
         }
         return;
       }
@@ -1552,6 +1626,11 @@ export default function App() {
         clearTimeout(orderbookFlushTimerRef.current);
         orderbookFlushTimerRef.current = null;
       }
+      if (tickerFlushTimerRef.current) {
+        clearTimeout(tickerFlushTimerRef.current);
+        tickerFlushTimerRef.current = null;
+      }
+      pendingTickersRef.current = {};
       unsubConn();
       unsubHealth();
       unsubMsg();
@@ -1622,17 +1701,17 @@ export default function App() {
     };
   }, [streamHealth.state, streamHealth.connected, monitoredSymbols]);
 
-  // Subscribe to tickers + active orderbook depth
+  // Subscribe to tickers + active orderbook depth (only when Depth panel is visible)
   useEffect(() => {
     const topics = monitoredSymbols.map((sym) => `tickers.${sym}`);
-    if (!isCryptocapUsdtD(activeSymbol)) {
+    if (depthPanelVisible && !isCryptocapUsdtD(activeSymbol)) {
       topics.push(`orderbook.50.${activeSymbol}`);
     }
     wsClient.subscribe(topics);
     return () => {
       wsClient.unsubscribe(topics);
     };
-  }, [wsClient, monitoredSymbols, activeSymbol]);
+  }, [wsClient, monitoredSymbols, activeSymbol, depthPanelVisible]);
 
   // --- Phase 3: Bar Replay Mechanics & Paper Trading ---
   const replayCandle = useMemo(() => {
@@ -4599,139 +4678,73 @@ export default function App() {
         )
       : rightSidebarWidth;
 
-  useEffect(() => {
-    setTimeScrollToolbarHidden(false);
-  }, [
-    activePane.symbol,
-    activePane.interval,
-    activeDesktopTabId,
-    chartFullscreen,
-    isLandscapeMobile,
-    mobileTab,
-  ]);
-
   return (
     <div className="relative h-[100dvh] w-screen overflow-hidden flex flex-col sentinel-bg text-[#e6eefc]">
       <div className="pointer-events-none absolute inset-0 sentinel-grid opacity-75" aria-hidden="true" />
-      {/* Top Workstation Toolbar (auto-hides smoothly on time scroll, hidden in Chart Fullscreen or mobile landscape HUD) */}
+      {/* Top Workstation Toolbar (hidden in Chart Fullscreen or mobile landscape HUD) */}
       {!isLandscapeMobile && !chartFullscreen && (
-        <>
-          <motion.div
-            data-testid="top-toolbar-motion-wrapper"
-            initial={false}
-            animate={{
-              height: timeScrollToolbarHidden ? 0 : 'auto',
-              opacity: timeScrollToolbarHidden ? 0 : 1,
-              y: timeScrollToolbarHidden ? -6 : 0,
-            }}
-            transition={{ type: 'spring', stiffness: 420, damping: 38, mass: 0.7 }}
-            onAnimationStart={() => {
-              if (timeScrollToolbarHidden) {
-                setToolbarOverflowVisible(false);
-              }
-            }}
-            onAnimationComplete={() => {
-              if (!timeScrollToolbarHidden) {
-                setToolbarOverflowVisible(true);
-              }
-            }}
-            style={{
-              overflow:
-                timeScrollToolbarHidden || !toolbarOverflowVisible ? 'hidden' : 'visible',
-            }}
-            className={`relative z-30 shrink-0 ${
-              timeScrollToolbarHidden ? 'pointer-events-none' : ''
-            }`}
-          >
-            <WorkstationTopToolbar
-              symbol={activePane.symbol}
-              interval={activePane.interval}
-              favoriteTimeframes={favoriteTimeframes}
-              chartType={activePane.chartType}
-              instrument={activeInstrument}
-              ticker={tickers[activePane.symbol]}
-              streamConnected={streamConnected}
-              streamHealth={streamHealth}
-              onReconnectStream={() => wsClient.reconnectNow()}
-              layoutType={layoutType}
-              syncConfig={syncConfig}
-              activeIndicatorCount={activeIndicatorCount}
-              activeAlertCount={activeAlertCount}
-              replayActive={replayActive}
-              rightSidebarOpen={rightSidebarOpen}
-              saveStatus={saveStatus}
-              user={user}
-              isMultiPane={visiblePanes.length > 1}
-              isPaneMaximized={Boolean(effectiveMaximizedPaneId)}
-              onToggleMaximizePane={() => handleToggleMaximizePane()}
-              onOpenShortcuts={() => setShortcutsModalOpen(true)}
-              maximizeShortcutHint={maximizeShortcutHint}
-              shortcutsHint={shortcutsHint}
-              onOpenSymbolSearch={() => {
-                setSymbolSearchInitialQuery('');
-                setSymbolSearchOpen(true);
-              }}
-              onChangeInterval={handleChangeInterval}
-              onToggleFavoriteTimeframe={handleToggleFavoriteTimeframe}
-              onChangeChartType={handleChangeChartType}
-              onOpenIndicators={() => setIndicatorsModalOpen(true)}
-              onChangeLayoutType={(lt) => {
-                setLayoutType(lt);
-                const count = getVisiblePaneCount(lt);
-                if (!panes.slice(0, count).some((p) => p.id === activePaneId)) {
-                  setActivePaneId(panes[0]?.id ?? 'pane-1');
-                }
-              }}
-              onToggleSync={handleToggleSync}
-              onToggleReplay={toggleReplayMode}
-              onOpenAlerts={() => {
-                if (isDesktopViewport) {
-                  setBottomTab('alerts');
-                  setBottomDrawerOpen(true);
-                } else {
-                  setMobileTab('alerts');
-                }
-              }}
-              onOpenAiBot={() => setAiBotOpen(true)}
-              onOpenTradePanel={() => {
-                setRightSidebarOpen(true);
-                setRightTab('trade');
-              }}
-              onOpenSnapshot={handleOpenSnapshotModal}
-              onToggleFullscreen={() => setChartFullscreen((v) => !v)}
-              onOpenSettings={() => setSettingsModalOpen(true)}
-              onSaveLayout={() => void handleSaveLayout()}
-              onToggleRightSidebar={() => setRightSidebarOpen((v) => !v)}
-              onOpenAuth={() => setAuthModalOpen(true)}
-              onLogout={handleLogout}
-            />
-          </motion.div>
-
-          <AnimatePresence>
-            {timeScrollToolbarHidden && (
-              <motion.div
-                key="toolbar-reveal-trigger"
-                initial={{ opacity: 0, y: -10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -10 }}
-                transition={{ duration: 0.18 }}
-                onMouseEnter={() => setTimeScrollToolbarHidden(false)}
-                className="fixed top-0 left-1/2 -translate-x-1/2 z-40 px-8 pb-2"
-              >
-                <button
-                  type="button"
-                  data-testid="reveal-top-toolbar-btn"
-                  onClick={() => setTimeScrollToolbarHidden(false)}
-                  aria-label="Show top toolbar"
-                  title="Show top toolbar"
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-b-md bg-[#0d1118]/90 hover:bg-[#141c2b] border border-t-0 border-[#1e293b] text-[10px] font-sentinel tracking-wider uppercase text-[#8b96a8] hover:text-[#00e0ff] shadow-md backdrop-blur-sm transition-colors cursor-pointer"
-                >
-                  <span>Show Toolbar</span>
-                </button>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </>
+        <WorkstationTopToolbar
+          symbol={activePane.symbol}
+          interval={activePane.interval}
+          favoriteTimeframes={favoriteTimeframes}
+          chartType={activePane.chartType}
+          instrument={activeInstrument}
+          ticker={tickers[activePane.symbol]}
+          streamConnected={streamConnected}
+          streamHealth={streamHealth}
+          onReconnectStream={() => wsClient.reconnectNow()}
+          layoutType={layoutType}
+          syncConfig={syncConfig}
+          activeIndicatorCount={activeIndicatorCount}
+          activeAlertCount={activeAlertCount}
+          replayActive={replayActive}
+          rightSidebarOpen={rightSidebarOpen}
+          saveStatus={saveStatus}
+          user={user}
+          isMultiPane={visiblePanes.length > 1}
+          isPaneMaximized={Boolean(effectiveMaximizedPaneId)}
+          onToggleMaximizePane={() => handleToggleMaximizePane()}
+          onOpenShortcuts={() => setShortcutsModalOpen(true)}
+          maximizeShortcutHint={maximizeShortcutHint}
+          shortcutsHint={shortcutsHint}
+          onOpenSymbolSearch={() => {
+            setSymbolSearchInitialQuery('');
+            setSymbolSearchOpen(true);
+          }}
+          onChangeInterval={handleChangeInterval}
+          onToggleFavoriteTimeframe={handleToggleFavoriteTimeframe}
+          onChangeChartType={handleChangeChartType}
+          onOpenIndicators={() => setIndicatorsModalOpen(true)}
+          onChangeLayoutType={(lt) => {
+            setLayoutType(lt);
+            const count = getVisiblePaneCount(lt);
+            if (!panes.slice(0, count).some((p) => p.id === activePaneId)) {
+              setActivePaneId(panes[0]?.id ?? 'pane-1');
+            }
+          }}
+          onToggleSync={handleToggleSync}
+          onToggleReplay={toggleReplayMode}
+          onOpenAlerts={() => {
+            if (isDesktopViewport) {
+              setBottomTab('alerts');
+              setBottomDrawerOpen(true);
+            } else {
+              setMobileTab('alerts');
+            }
+          }}
+          onOpenAiBot={() => setAiBotOpen(true)}
+          onOpenTradePanel={() => {
+            setRightSidebarOpen(true);
+            setRightTab('trade');
+          }}
+          onOpenSnapshot={handleOpenSnapshotModal}
+          onToggleFullscreen={() => setChartFullscreen((v) => !v)}
+          onOpenSettings={() => setSettingsModalOpen(true)}
+          onSaveLayout={() => void handleSaveLayout()}
+          onToggleRightSidebar={() => setRightSidebarOpen((v) => !v)}
+          onOpenAuth={() => setAuthModalOpen(true)}
+          onLogout={handleLogout}
+        />
       )}
 
       {/* Main Middle Row: Desktop Pro Layout + Seamless Mobile Tab Views */}
@@ -4894,10 +4907,6 @@ export default function App() {
                         onToggleMaximizePane={() => handleToggleMaximizePane(tab.id, pane.id)}
                         maximizeShortcutHint={maximizeShortcutHint}
                         doubleClickHudToMaximize={shortcutConfig.options.doubleClickHudToMaximize}
-                        topToolbarHidden={isPaneActive ? timeScrollToolbarHidden : false}
-                        onTimeScrollToolbarHiddenChange={
-                          isPaneActive ? setTimeScrollToolbarHidden : undefined
-                        }
                       />
                     );
                   })}
@@ -5013,6 +5022,8 @@ export default function App() {
               onToggleSectionCollapsed={handleToggleWatchlistSectionCollapsed}
               onDeleteSection={handleDeleteWatchlistSection}
               onMoveSymbolToSection={handleMoveSymbolToWatchlistSection}
+              sortState={watchlistSort}
+              onChangeSortState={setWatchlistSort}
             />
           </div>
         )}
@@ -5252,6 +5263,8 @@ export default function App() {
                   onToggleSectionCollapsed={handleToggleWatchlistSectionCollapsed}
                   onDeleteSection={handleDeleteWatchlistSection}
                   onMoveSymbolToSection={handleMoveSymbolToWatchlistSection}
+                  sortState={watchlistSort}
+                  onChangeSortState={setWatchlistSort}
                 />
               )}
 
@@ -5531,7 +5544,7 @@ export default function App() {
       {(chartFullscreen ||
         (!isLandscapeMobile && (mobileTab === 'chart' || mobileTab === 'replay'))) && (
         <MobileRollerBar
-          watchlist={watchlist}
+          watchlist={sortedWatchlist}
           favoriteTimeframes={favoriteTimeframes}
           activeSymbol={activePane.symbol}
           activeInterval={activePane.interval}

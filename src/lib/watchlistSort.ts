@@ -8,6 +8,43 @@ export interface WatchlistSortState {
   dir: WatchlistSortDir;
 }
 
+export const WATCHLIST_SORT_STORAGE_KEY = 'sentinel_watchlist_sort_v1';
+
+export function loadSavedWatchlistSort(): WatchlistSortState | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(WATCHLIST_SORT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<WatchlistSortState> | null;
+    if (
+      parsed &&
+      (parsed.key === 'symbol' ||
+        parsed.key === 'last' ||
+        parsed.key === 'chg' ||
+        parsed.key === 'chgPct') &&
+      (parsed.dir === 'asc' || parsed.dir === 'desc')
+    ) {
+      return { key: parsed.key, dir: parsed.dir };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+export function saveWatchlistSort(sort: WatchlistSortState | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (sort) {
+      window.localStorage.setItem(WATCHLIST_SORT_STORAGE_KEY, JSON.stringify(sort));
+    } else {
+      window.localStorage.removeItem(WATCHLIST_SORT_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 /**
  * Computes the absolute 24h price change from `prevPrice24h` when available,
  * or derives it accurately from `lastPrice` and Bybit's `price24hPcnt` ratio.
@@ -156,6 +193,32 @@ export function getUngroupedWatchlistSymbols(col: WatchlistCollection): string[]
     }
   }
   return col.symbols.filter((s) => !assigned.has(s));
+}
+
+/**
+ * Produces the flattened top-to-bottom symbol order of a watchlist collection
+ * matching the Watchlist panel (ungrouped symbols first, then each section's symbols,
+ * all sorted by the active WatchlistSortState).
+ */
+export function getSortedWatchlistCollectionSymbols(
+  col: WatchlistCollection | undefined,
+  tickers: Record<string, BybitTicker>,
+  sort: WatchlistSortState | null
+): string[] {
+  if (!col) return [];
+  const normalized = normalizeWatchlistCollection(col);
+  if (!normalized.sections || normalized.sections.length === 0) {
+    return sortWatchlistSymbols(normalized.symbols, tickers, sort);
+  }
+  const ungrouped = sortWatchlistSymbols(
+    getUngroupedWatchlistSymbols(normalized),
+    tickers,
+    sort
+  );
+  const sectioned = normalized.sections.flatMap((sec) =>
+    sortWatchlistSymbols(sec.symbols, tickers, sort)
+  );
+  return [...ungrouped, ...sectioned];
 }
 
 export function createWatchlistSection(

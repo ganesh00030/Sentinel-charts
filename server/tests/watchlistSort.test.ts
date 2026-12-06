@@ -6,6 +6,7 @@ import {
   createWatchlistSection,
   deleteWatchlistSection,
   formatPriceChange,
+  getSortedWatchlistCollectionSymbols,
   getUngroupedWatchlistSymbols,
   moveSymbolToWatchlistSection,
   nextWatchlistSort,
@@ -15,6 +16,7 @@ import {
   sortWatchlistSymbols,
   toggleWatchlistSectionCollapsed,
 } from '../../src/lib/watchlistSort.ts';
+import { shouldAllowHapticTick } from '../../src/lib/nativeBridge.ts';
 import { parseFullTicker } from '../bybit/parser.ts';
 
 function makeTicker(
@@ -233,5 +235,48 @@ test('Watchlist 1 defaults to all 74 USDT pairs from Events Watchlist and auto-u
     'CRYPTOCAP:USDT.D',
   ]);
 });
+
+test('getSortedWatchlistCollectionSymbols orders ungrouped and section symbols by the last selected sort for mobile roller', () => {
+  const col: WatchlistCollection = {
+    id: 'list-1',
+    label: '1',
+    symbols: ['SOLUSDT', 'BTCUSDT', 'ETHUSDT', 'XRPUSDT'],
+    sections: [{ id: 'majors', name: 'Majors', symbols: ['ETHUSDT', 'BTCUSDT'] }],
+  };
+  const tickers: Record<string, BybitTicker> = {
+    SOLUSDT: makeTicker('SOLUSDT', 72.05, 0.05),
+    XRPUSDT: makeTicker('XRPUSDT', 0.52, -0.02),
+    ETHUSDT: makeTicker('ETHUSDT', 1675.97, 0.01),
+    BTCUSDT: makeTicker('BTCUSDT', 60493.8, 0.03),
+  };
+
+  // Custom order (no sort): ungrouped first in original order, then sections
+  assert.deepEqual(getSortedWatchlistCollectionSymbols(col, tickers, null), [
+    'SOLUSDT',
+    'XRPUSDT',
+    'ETHUSDT',
+    'BTCUSDT',
+  ]);
+
+  // Sorted by 24h % desc: applies within ungrouped and within each section
+  assert.deepEqual(
+    getSortedWatchlistCollectionSymbols(col, tickers, { key: 'chgPct', dir: 'desc' }),
+    ['SOLUSDT', 'XRPUSDT', 'BTCUSDT', 'ETHUSDT']
+  );
+
+  // Sorted by Last asc
+  assert.deepEqual(
+    getSortedWatchlistCollectionSymbols(col, tickers, { key: 'last', dir: 'asc' }),
+    ['XRPUSDT', 'SOLUSDT', 'ETHUSDT', 'BTCUSDT']
+  );
+});
+
+test('shouldAllowHapticTick enforces cooldown throttling to prevent excessive mobile vibration', () => {
+  assert.equal(shouldAllowHapticTick(1000, 0, 120), true);
+  assert.equal(shouldAllowHapticTick(1050, 1000, 120), false);
+  assert.equal(shouldAllowHapticTick(1119, 1000, 120), false);
+  assert.equal(shouldAllowHapticTick(1120, 1000, 120), true);
+});
+
 
 

@@ -133,10 +133,10 @@ public class MainActivity extends BridgeActivity {
                             vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK));
                             performed = true;
                         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            vibrator.vibrate(VibrationEffect.createOneShot(8, 72));
+                            vibrator.vibrate(VibrationEffect.createOneShot(4, 40));
                             performed = true;
                         } else {
-                            vibrator.vibrate(8);
+                            vibrator.vibrate(4);
                             performed = true;
                         }
                     }
