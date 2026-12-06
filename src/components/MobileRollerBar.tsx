@@ -1,6 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeftRight,
   BellPlus,
   Bot,
   Calendar,
@@ -20,7 +19,7 @@ import { BYBIT_INTERVALS, type BybitInterval } from '../../shared/types';
 import { INTERVAL_LABELS } from '../lib/format';
 import { triggerHaptic } from '../lib/nativeBridge';
 import { VerticalWheelPicker, type WheelItem } from './VerticalWheelPicker';
-import { SentinelBotLogo, TradingViewIndicatorsIcon } from './SentinelLogoIcon';
+import { SentinelBotLogo } from './SentinelLogoIcon';
 
 interface MobileRollerBarProps {
   watchlist: string[];
@@ -40,12 +39,10 @@ interface MobileRollerBarProps {
   onSelectInterval: (interval: BybitInterval) => void;
   onOpenDrawings: () => void;
   onTogglePriceAlertTool: () => void;
-  onOpenTradePanel: () => void;
   onOpenAiBot: () => void;
   onToggleFullscreen: () => void;
   onOpenSnapshot: () => void;
   onOpenGoToDate: () => void;
-  onOpenIndicators: () => void;
   onOpenAlerts: () => void;
   onOpenSymbolSearch: () => void;
   onOpenTimeframePicker: () => void;
@@ -85,12 +82,10 @@ export const MobileRollerBar = memo(function MobileRollerBar({
   onSelectInterval,
   onOpenDrawings,
   onTogglePriceAlertTool,
-  onOpenTradePanel,
   onOpenAiBot,
   onToggleFullscreen,
   onOpenSnapshot,
   onOpenGoToDate,
-  onOpenIndicators,
   onOpenAlerts,
   onOpenSymbolSearch,
   onOpenTimeframePicker,
@@ -297,22 +292,21 @@ export const MobileRollerBar = memo(function MobileRollerBar({
 
           <button
             type="button"
-            onClick={onOpenIndicators}
-            aria-label="Open SMC Sentinel indicators"
-            title="Indicators & SMC"
-            className="w-8 h-8 rounded-md shrink-0 flex items-center justify-center text-[#00e0ff] hover:bg-[#00e0ff]/15 transition-colors cursor-pointer"
+            onClick={onToggleFullscreen}
+            aria-pressed={isFullscreen}
+            aria-label={isFullscreen ? 'Exit chart full screen' : 'Enter chart full screen'}
+            title={isFullscreen ? 'Exit Full Screen' : 'Full Screen Chart'}
+            className={`w-8 h-8 rounded-md shrink-0 flex items-center justify-center transition-colors cursor-pointer ${
+              isFullscreen
+                ? 'sentinel-grad-btn'
+                : 'text-[#e6eefc] hover:text-[#00e0ff] hover:bg-[#162442]/60'
+            }`}
           >
-            <TradingViewIndicatorsIcon className="w-[18px] h-[18px]" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenTradePanel}
-            aria-label="Open Trade Panel"
-            title="Trade Panel (Paper & Bybit)"
-            className="w-8 h-8 rounded-md shrink-0 flex items-center justify-center text-[#00ff9d] hover:bg-[#00ff9d]/12 transition-colors cursor-pointer"
-          >
-            <ArrowLeftRight className="w-[16px] h-[16px]" aria-hidden="true" />
+            {isFullscreen ? (
+              <Minimize2 className="w-[16px] h-[16px]" aria-hidden="true" />
+            ) : (
+              <Maximize2 className="w-[16px] h-[16px]" aria-hidden="true" />
+            )}
           </button>
 
           {onUndo && (
@@ -360,41 +354,22 @@ export const MobileRollerBar = memo(function MobileRollerBar({
 
           <button
             type="button"
-            onClick={onOpenAiBot}
-            aria-label="Open Sentinel AI Chart Bot"
-            title="AI Chart Bot"
-            className="w-8 h-8 rounded-md shrink-0 flex items-center justify-center text-[#8b5cf6] hover:text-[#00e0ff] hover:bg-[#8b5cf6]/15 transition-colors cursor-pointer"
-          >
-            <Bot className="w-[16px] h-[16px]" aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onToggleFullscreen}
-            aria-pressed={isFullscreen}
-            aria-label={isFullscreen ? 'Exit chart full screen' : 'Enter chart full screen'}
-            title={isFullscreen ? 'Exit Full Screen' : 'Full Screen Chart'}
-            className={`w-8 h-8 rounded-md shrink-0 flex items-center justify-center transition-colors cursor-pointer ${
-              isFullscreen
-                ? 'sentinel-grad-btn'
-                : 'text-[#e6eefc] hover:text-[#00e0ff] hover:bg-[#162442]/60'
-            }`}
-          >
-            {isFullscreen ? (
-              <Minimize2 className="w-[16px] h-[16px]" aria-hidden="true" />
-            ) : (
-              <Maximize2 className="w-[16px] h-[16px]" aria-hidden="true" />
-            )}
-          </button>
-
-          <button
-            type="button"
             onClick={onOpenSnapshot}
             aria-label="Capture, save, or share chart snapshot"
             title="Snapshot (Save / Share)"
             className="w-8 h-8 rounded-md shrink-0 flex items-center justify-center text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#162442]/60 transition-colors cursor-pointer"
           >
             <Camera className="w-[16px] h-[16px]" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenAiBot}
+            aria-label="Open Sentinel AI Chart Bot"
+            title="AI Chart Bot"
+            className="w-8 h-8 rounded-md shrink-0 flex items-center justify-center text-[#8b5cf6] hover:text-[#00e0ff] hover:bg-[#8b5cf6]/15 transition-colors cursor-pointer"
+          >
+            <Bot className="w-[16px] h-[16px]" aria-hidden="true" />
           </button>
 
           <button

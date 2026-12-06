@@ -442,7 +442,6 @@ export default function App() {
     );
   }, [activeWatchlistCollection, tickers, watchlistSort, watchlist]);
 
-  const [isLandscapeMobile, setIsLandscapeMobile] = useState(false);
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
@@ -1143,16 +1142,12 @@ export default function App() {
     [scheduleToastAutoDismiss]
   );
 
-  // 0. Initialize Android native shell (OLED StatusBar + Landscape Edge-to-Edge HUD listener)
+  // 0. Initialize Android native shell (OLED StatusBar + viewport listener)
   useEffect(() => {
     void initNativeAndroidShell();
     const updateOrientation = () => {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      const nextDesktop = w >= 1024;
-      const nextLandscape = w < 1024 && h < 500 && w > h;
+      const nextDesktop = window.innerWidth >= 1024;
       setIsDesktopViewport((prev) => (prev === nextDesktop ? prev : nextDesktop));
-      setIsLandscapeMobile((prev) => (prev === nextLandscape ? prev : nextLandscape));
     };
     updateOrientation();
     window.addEventListener('resize', updateOrientation);
@@ -4681,8 +4676,8 @@ export default function App() {
   return (
     <div className="relative h-[100dvh] w-screen overflow-hidden flex flex-col sentinel-bg text-[#e6eefc]">
       <div className="pointer-events-none absolute inset-0 sentinel-grid opacity-75" aria-hidden="true" />
-      {/* Top Workstation Toolbar (hidden in Chart Fullscreen or mobile landscape HUD) */}
-      {!isLandscapeMobile && !chartFullscreen && (
+      {/* Top Workstation Toolbar (always visible unless user toggles Chart Fullscreen) */}
+      {!chartFullscreen && (
         <WorkstationTopToolbar
           symbol={activePane.symbol}
           interval={activePane.interval}
@@ -5541,8 +5536,7 @@ export default function App() {
       </div>
 
       {/* Rollable Pair + Timeframe + Sideways Scrollable Actions Bar (Shown on mobile chart AND Fullscreen mode) */}
-      {(chartFullscreen ||
-        (!isLandscapeMobile && (mobileTab === 'chart' || mobileTab === 'replay'))) && (
+      {(chartFullscreen || mobileTab === 'chart' || mobileTab === 'replay') && (
         <MobileRollerBar
           watchlist={sortedWatchlist}
           favoriteTimeframes={favoriteTimeframes}
@@ -5563,12 +5557,10 @@ export default function App() {
           onSelectInterval={handleChangeInterval}
           onOpenDrawings={() => setDrawingsSheetOpen(true)}
           onTogglePriceAlertTool={handleTogglePriceAlertTool}
-          onOpenTradePanel={() => setTradeModalOpen(true)}
           onOpenAiBot={() => setAiBotOpen(true)}
           onToggleFullscreen={() => setChartFullscreen((v) => !v)}
           onOpenSnapshot={handleOpenSnapshotModal}
           onOpenGoToDate={() => setGoToDateModalOpen(true)}
-          onOpenIndicators={() => setIndicatorsModalOpen(true)}
           onOpenAlerts={() => {
             setChartFullscreen(false);
             if (isDesktopViewport) {
@@ -5587,8 +5579,8 @@ export default function App() {
         />
       )}
 
-      {/* Mobile Side-Scrolling Bottom Navigation (hidden in Chart Fullscreen and mobile landscape HUD) */}
-      {!isLandscapeMobile && !chartFullscreen && (
+      {/* Mobile Side-Scrolling Bottom Navigation (hidden only in Chart Fullscreen) */}
+      {!chartFullscreen && (
         <MobileBottomNav
           activeTab={mobileTab}
           positionCount={
