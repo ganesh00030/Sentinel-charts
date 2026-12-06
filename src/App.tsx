@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Bell,
   BellOff,
@@ -311,6 +312,7 @@ const INITIAL_INDICATORS: IndicatorSettings = {
   volume: false,
   volumeProfile: false,
   priceHeatmap: false,
+  tickLevel: false,
   rsi: false,
   rsiConfig: { ...DEFAULT_RSI_CONFIG },
   macd: false,
@@ -918,6 +920,8 @@ export default function App() {
     return [...DEFAULT_FAVORITE_TIMEFRAMES];
   });
   const [chartFullscreen, setChartFullscreen] = useState(false);
+  const [timeScrollToolbarHidden, setTimeScrollToolbarHidden] = useState(false);
+  const [toolbarOverflowVisible, setToolbarOverflowVisible] = useState(true);
   const [snapshotModalOpen, setSnapshotModalOpen] = useState(false);
   const [snapshotDataUrl, setSnapshotDataUrl] = useState<string | null>(null);
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
@@ -1013,6 +1017,7 @@ export default function App() {
       'volume',
       'volumeProfile',
       'priceHeatmap',
+      'tickLevel',
       'rsi',
       'macd',
       'atr',
@@ -1688,9 +1693,11 @@ export default function App() {
     };
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
     return () => {
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
     };
   }, [isResizingRightSidebar]);
 
@@ -4578,73 +4585,153 @@ export default function App() {
     ? formatShortcutCombo(shortcutConfig.bindings.openShortcuts)
     : undefined;
 
+  const effectiveRightSidebarWidth =
+    rightTab === 'heatmap'
+      ? Math.max(
+          rightSidebarWidth,
+          Math.min(
+            940,
+            Math.max(
+              680,
+              typeof window !== 'undefined' ? window.innerWidth - 360 : 840
+            )
+          )
+        )
+      : rightSidebarWidth;
+
+  useEffect(() => {
+    setTimeScrollToolbarHidden(false);
+  }, [
+    activePane.symbol,
+    activePane.interval,
+    activeDesktopTabId,
+    chartFullscreen,
+    isLandscapeMobile,
+    mobileTab,
+  ]);
+
   return (
     <div className="relative h-[100dvh] w-screen overflow-hidden flex flex-col sentinel-bg text-[#e6eefc]">
       <div className="pointer-events-none absolute inset-0 sentinel-grid opacity-75" aria-hidden="true" />
-      {/* Top Workstation Toolbar (hidden in Chart Fullscreen or mobile landscape HUD) */}
+      {/* Top Workstation Toolbar (auto-hides smoothly on time scroll, hidden in Chart Fullscreen or mobile landscape HUD) */}
       {!isLandscapeMobile && !chartFullscreen && (
-        <WorkstationTopToolbar
-          symbol={activePane.symbol}
-          interval={activePane.interval}
-          favoriteTimeframes={favoriteTimeframes}
-          chartType={activePane.chartType}
-          instrument={activeInstrument}
-          ticker={tickers[activePane.symbol]}
-          streamConnected={streamConnected}
-          streamHealth={streamHealth}
-          onReconnectStream={() => wsClient.reconnectNow()}
-          layoutType={layoutType}
-          syncConfig={syncConfig}
-          activeIndicatorCount={activeIndicatorCount}
-          activeAlertCount={activeAlertCount}
-          replayActive={replayActive}
-          rightSidebarOpen={rightSidebarOpen}
-          saveStatus={saveStatus}
-          user={user}
-          isMultiPane={visiblePanes.length > 1}
-          isPaneMaximized={Boolean(effectiveMaximizedPaneId)}
-          onToggleMaximizePane={() => handleToggleMaximizePane()}
-          onOpenShortcuts={() => setShortcutsModalOpen(true)}
-          maximizeShortcutHint={maximizeShortcutHint}
-          shortcutsHint={shortcutsHint}
-          onOpenSymbolSearch={() => {
-            setSymbolSearchInitialQuery('');
-            setSymbolSearchOpen(true);
-          }}
-          onChangeInterval={handleChangeInterval}
-          onToggleFavoriteTimeframe={handleToggleFavoriteTimeframe}
-          onChangeChartType={handleChangeChartType}
-          onOpenIndicators={() => setIndicatorsModalOpen(true)}
-          onChangeLayoutType={(lt) => {
-            setLayoutType(lt);
-            const count = getVisiblePaneCount(lt);
-            if (!panes.slice(0, count).some((p) => p.id === activePaneId)) {
-              setActivePaneId(panes[0]?.id ?? 'pane-1');
-            }
-          }}
-          onToggleSync={handleToggleSync}
-          onToggleReplay={toggleReplayMode}
-          onOpenAlerts={() => {
-            if (isDesktopViewport) {
-              setBottomTab('alerts');
-              setBottomDrawerOpen(true);
-            } else {
-              setMobileTab('alerts');
-            }
-          }}
-          onOpenAiBot={() => setAiBotOpen(true)}
-          onOpenTradePanel={() => {
-            setRightSidebarOpen(true);
-            setRightTab('trade');
-          }}
-          onOpenSnapshot={handleOpenSnapshotModal}
-          onToggleFullscreen={() => setChartFullscreen((v) => !v)}
-          onOpenSettings={() => setSettingsModalOpen(true)}
-          onSaveLayout={() => void handleSaveLayout()}
-          onToggleRightSidebar={() => setRightSidebarOpen((v) => !v)}
-          onOpenAuth={() => setAuthModalOpen(true)}
-          onLogout={handleLogout}
-        />
+        <>
+          <motion.div
+            data-testid="top-toolbar-motion-wrapper"
+            initial={false}
+            animate={{
+              height: timeScrollToolbarHidden ? 0 : 'auto',
+              opacity: timeScrollToolbarHidden ? 0 : 1,
+              y: timeScrollToolbarHidden ? -6 : 0,
+            }}
+            transition={{ type: 'spring', stiffness: 420, damping: 38, mass: 0.7 }}
+            onAnimationStart={() => {
+              if (timeScrollToolbarHidden) {
+                setToolbarOverflowVisible(false);
+              }
+            }}
+            onAnimationComplete={() => {
+              if (!timeScrollToolbarHidden) {
+                setToolbarOverflowVisible(true);
+              }
+            }}
+            style={{
+              overflow:
+                timeScrollToolbarHidden || !toolbarOverflowVisible ? 'hidden' : 'visible',
+            }}
+            className={`relative z-30 shrink-0 ${
+              timeScrollToolbarHidden ? 'pointer-events-none' : ''
+            }`}
+          >
+            <WorkstationTopToolbar
+              symbol={activePane.symbol}
+              interval={activePane.interval}
+              favoriteTimeframes={favoriteTimeframes}
+              chartType={activePane.chartType}
+              instrument={activeInstrument}
+              ticker={tickers[activePane.symbol]}
+              streamConnected={streamConnected}
+              streamHealth={streamHealth}
+              onReconnectStream={() => wsClient.reconnectNow()}
+              layoutType={layoutType}
+              syncConfig={syncConfig}
+              activeIndicatorCount={activeIndicatorCount}
+              activeAlertCount={activeAlertCount}
+              replayActive={replayActive}
+              rightSidebarOpen={rightSidebarOpen}
+              saveStatus={saveStatus}
+              user={user}
+              isMultiPane={visiblePanes.length > 1}
+              isPaneMaximized={Boolean(effectiveMaximizedPaneId)}
+              onToggleMaximizePane={() => handleToggleMaximizePane()}
+              onOpenShortcuts={() => setShortcutsModalOpen(true)}
+              maximizeShortcutHint={maximizeShortcutHint}
+              shortcutsHint={shortcutsHint}
+              onOpenSymbolSearch={() => {
+                setSymbolSearchInitialQuery('');
+                setSymbolSearchOpen(true);
+              }}
+              onChangeInterval={handleChangeInterval}
+              onToggleFavoriteTimeframe={handleToggleFavoriteTimeframe}
+              onChangeChartType={handleChangeChartType}
+              onOpenIndicators={() => setIndicatorsModalOpen(true)}
+              onChangeLayoutType={(lt) => {
+                setLayoutType(lt);
+                const count = getVisiblePaneCount(lt);
+                if (!panes.slice(0, count).some((p) => p.id === activePaneId)) {
+                  setActivePaneId(panes[0]?.id ?? 'pane-1');
+                }
+              }}
+              onToggleSync={handleToggleSync}
+              onToggleReplay={toggleReplayMode}
+              onOpenAlerts={() => {
+                if (isDesktopViewport) {
+                  setBottomTab('alerts');
+                  setBottomDrawerOpen(true);
+                } else {
+                  setMobileTab('alerts');
+                }
+              }}
+              onOpenAiBot={() => setAiBotOpen(true)}
+              onOpenTradePanel={() => {
+                setRightSidebarOpen(true);
+                setRightTab('trade');
+              }}
+              onOpenSnapshot={handleOpenSnapshotModal}
+              onToggleFullscreen={() => setChartFullscreen((v) => !v)}
+              onOpenSettings={() => setSettingsModalOpen(true)}
+              onSaveLayout={() => void handleSaveLayout()}
+              onToggleRightSidebar={() => setRightSidebarOpen((v) => !v)}
+              onOpenAuth={() => setAuthModalOpen(true)}
+              onLogout={handleLogout}
+            />
+          </motion.div>
+
+          <AnimatePresence>
+            {timeScrollToolbarHidden && (
+              <motion.div
+                key="toolbar-reveal-trigger"
+                initial={{ opacity: 0, y: -10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                transition={{ duration: 0.18 }}
+                onMouseEnter={() => setTimeScrollToolbarHidden(false)}
+                className="fixed top-0 left-1/2 -translate-x-1/2 z-40 px-8 pb-2"
+              >
+                <button
+                  type="button"
+                  data-testid="reveal-top-toolbar-btn"
+                  onClick={() => setTimeScrollToolbarHidden(false)}
+                  aria-label="Show top toolbar"
+                  title="Show top toolbar"
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-b-md bg-[#0d1118]/90 hover:bg-[#141c2b] border border-t-0 border-[#1e293b] text-[10px] font-sentinel tracking-wider uppercase text-[#8b96a8] hover:text-[#00e0ff] shadow-md backdrop-blur-sm transition-colors cursor-pointer"
+                >
+                  <span>Show Toolbar</span>
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </>
       )}
 
       {/* Main Middle Row: Desktop Pro Layout + Seamless Mobile Tab Views */}
@@ -4807,6 +4894,10 @@ export default function App() {
                         onToggleMaximizePane={() => handleToggleMaximizePane(tab.id, pane.id)}
                         maximizeShortcutHint={maximizeShortcutHint}
                         doubleClickHudToMaximize={shortcutConfig.options.doubleClickHudToMaximize}
+                        topToolbarHidden={isPaneActive ? timeScrollToolbarHidden : false}
+                        onTimeScrollToolbarHiddenChange={
+                          isPaneActive ? setTimeScrollToolbarHidden : undefined
+                        }
                       />
                     );
                   })}
@@ -5056,230 +5147,230 @@ export default function App() {
           </div>
         )}
 
-        {/* Desktop Drag-Resizable Chart / Right Sidebar Splitter */}
-        {isDesktopViewport && rightSidebarOpen && !chartFullscreen && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="Resize chart and right sidebar width"
-            title="Drag to resize sidebar width (double-click to reset)"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              rightResizeStartRef.current = {
-                startX: e.clientX,
-                startWidth: rightSidebarWidth,
-              };
-              setIsResizingRightSidebar(true);
-            }}
-            onDoubleClick={() => setRightSidebarWidth(DEFAULT_RIGHT_SIDEBAR_WIDTH)}
-            className={`hidden lg:flex w-1.5 -ml-[3px] z-30 cursor-col-resize items-center justify-center shrink-0 select-none group transition-colors ${
-              isResizingRightSidebar
-                ? 'bg-[#00e0ff]/35'
-                : 'bg-transparent hover:bg-[#00e0ff]/20'
-            }`}
-          >
-            <span
-              className={`w-[2px] h-14 rounded-full transition-colors ${
+        {/* Desktop Drag-Resizable Chart / Right Sidebar Splitter + Spring-Animated Collapsible Panel Drawer */}
+        <AnimatePresence initial={false}>
+          {isDesktopViewport && rightSidebarOpen && !chartFullscreen && (
+            <motion.div
+              key="desktop-right-splitter"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize chart and right sidebar width"
+              title="Drag to resize sidebar width (double-click to reset)"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.15 }}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                rightResizeStartRef.current = {
+                  startX: e.clientX,
+                  startWidth: rightSidebarWidth,
+                };
+                setIsResizingRightSidebar(true);
+              }}
+              onDoubleClick={() => setRightSidebarWidth(DEFAULT_RIGHT_SIDEBAR_WIDTH)}
+              className={`hidden lg:flex w-1.5 -ml-[3px] z-30 cursor-col-resize items-center justify-center shrink-0 select-none group transition-colors ${
                 isResizingRightSidebar
-                  ? 'bg-[#00e0ff]'
-                  : 'bg-[rgba(110,150,215,0.28)] group-hover:bg-[#00e0ff]'
+                  ? 'bg-[#00e0ff]/35'
+                  : 'bg-transparent hover:bg-[#00e0ff]/20'
               }`}
-            />
-          </div>
-        )}
-
-        {/* Desktop Right Collapsible Panel Drawer (starts hidden/collapsed by default) */}
-        {isDesktopViewport && rightSidebarOpen && !chartFullscreen && (
-          <aside
-            aria-label="Right terminal sidebar"
-            style={{
-              width: `${
-                rightTab === 'heatmap'
-                  ? Math.max(
-                      rightSidebarWidth,
-                      Math.min(
-                        940,
-                        Math.max(
-                          680,
-                          typeof window !== 'undefined' ? window.innerWidth - 360 : 840
-                        )
-                      )
-                    )
-                  : rightSidebarWidth
-              }px`,
-            }}
-            className="hidden lg:flex border-l border-[rgba(110,150,215,0.22)] bg-[#04060d] flex-col min-h-0 min-w-0 shrink-0 overflow-x-hidden"
-          >
-            <div className="px-3.5 py-2 border-b border-[rgba(110,150,215,0.22)] bg-[#090f1e] flex items-center justify-between shrink-0">
-              <span className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#e6eefc]">
-                {rightTab === 'watchlist'
-                  ? 'Charts Watchlist'
-                  : rightTab === 'trade'
-                    ? 'Bybit Trade'
-                    : rightTab === 'alerts'
-                      ? 'SMC Sentinel Alerts'
-                      : rightTab === 'heatmap'
-                        ? 'Liquidation Heatmap'
-                        : rightTab === 'notes'
-                          ? 'Sentinel Notes'
-                          : rightTab === 'objects'
-                            ? 'Object Tree'
-                            : rightTab === 'presets'
-                              ? 'Indicator Presets'
-                              : 'Orderbook & DOM'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setRightSidebarOpen(false)}
-                aria-label="Collapse right sidebar"
-                title="Hide panel"
-                className="p-1 rounded text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442] cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-
-            {rightTab === 'watchlist' && (
-              <WatchlistPanel
-                watchlists={watchlists}
-                activeWatchlistId={activeWatchlistId}
-                watchlist={watchlist}
-                activeSymbol={activeSymbol}
-                instruments={instruments}
-                instrumentsBySymbol={instrumentsBySymbol}
-                tickers={tickers}
-                syncNotice={syncNotice}
-                onSelectWatchlist={handleSelectWatchlist}
-                onCreateWatchlist={handleCreateWatchlist}
-                onRenameWatchlist={handleRenameWatchlist}
-                onDeleteWatchlist={handleDeleteWatchlist}
-                onToggleRedFlagSymbol={handleToggleRedFlagSymbol}
-                onSelectSymbol={handleSelectSymbol}
-                onAddSymbol={handleAddSymbol}
-                onRemoveSymbol={handleRemoveSymbol}
-                onCreateSection={handleCreateWatchlistSection}
-                onRenameSection={handleRenameWatchlistSection}
-                onToggleSectionCollapsed={handleToggleWatchlistSectionCollapsed}
-                onDeleteSection={handleDeleteWatchlistSection}
-                onMoveSymbolToSection={handleMoveSymbolToWatchlistSection}
+            >
+              <span
+                className={`w-[2px] h-14 rounded-full transition-colors ${
+                  isResizingRightSidebar
+                    ? 'bg-[#00e0ff]'
+                    : 'bg-[rgba(110,150,215,0.28)] group-hover:bg-[#00e0ff]'
+                }`}
               />
-            )}
+            </motion.div>
+          )}
 
-            {rightTab === 'trade' && (
-              <TradePanel
-                symbol={activeSymbol}
-                currentPrice={tickers[activeSymbol]?.lastPrice}
-                ticker={tickers[activeSymbol]}
-                instrument={activeInstrument}
-                user={user}
-                tradeDraft={tradeDraft}
-                tradeLevelPatch={tradeLevelPatch}
-                paperAccount={paperAccount}
-                onPaperAccountChange={setPaperAccount}
-                onPreviewChange={handleTradePreviewChange}
-                onOpenAuth={() => setAuthModalOpen(true)}
-              />
-            )}
+          {isDesktopViewport && rightSidebarOpen && !chartFullscreen && (
+            <motion.aside
+              key="desktop-right-sidebar"
+              data-testid="desktop-right-sidebar"
+              aria-label="Right terminal sidebar"
+              initial={{ width: 0, opacity: 0 }}
+              animate={{ width: effectiveRightSidebarWidth, opacity: 1 }}
+              exit={{ width: 0, opacity: 0 }}
+              transition={
+                isResizingRightSidebar
+                  ? { duration: 0 }
+                  : { type: 'spring', stiffness: 360, damping: 34, mass: 0.85 }
+              }
+              className="hidden lg:flex border-l border-[rgba(110,150,215,0.22)] bg-[#04060d] flex-col min-h-0 min-w-0 shrink-0 overflow-hidden"
+            >
+              <div className="px-3.5 py-2 border-b border-[rgba(110,150,215,0.22)] bg-[#090f1e] flex items-center justify-between shrink-0">
+                <span className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#e6eefc] truncate">
+                  {rightTab === 'watchlist'
+                    ? 'Charts Watchlist'
+                    : rightTab === 'trade'
+                      ? 'Bybit Trade'
+                      : rightTab === 'alerts'
+                        ? 'SMC Sentinel Alerts'
+                        : rightTab === 'heatmap'
+                          ? 'Liquidation Heatmap'
+                          : rightTab === 'notes'
+                            ? 'Sentinel Notes'
+                            : rightTab === 'objects'
+                              ? 'Object Tree'
+                              : rightTab === 'presets'
+                                ? 'Indicator Presets'
+                                : 'Orderbook & DOM'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setRightSidebarOpen(false)}
+                  aria-label="Collapse right sidebar"
+                  title="Hide panel"
+                  className="p-1 rounded text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442] cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
 
-            {rightTab === 'alerts' && (
-              <SmcAlertsPanel
-                symbol={activeSymbol}
-                interval={activePane.interval}
-                currentPrice={tickers[activeSymbol]?.lastPrice}
-                priceScale={activePriceScale}
-                user={user}
-                alerts={alerts}
-                alertLogs={alertLogs}
-                notificationSettings={notificationSettings}
-                instruments={instruments}
-                tickers={tickers}
-                onSelectSymbol={handleSelectSymbol}
-                onCreateAlert={handleCreateAlert}
-                onToggleAlert={handleToggleAlert}
-                onDeleteAlert={handleDeleteAlert}
-                onTestAlert={handleTestAlert}
-                onTestSmcRule={handleTestSmcRule}
-                smcSyncVersion={smcConfigSyncVersion}
-                mutedAlertFilters={mutedAlertFilters}
-                onUnmuteAlertRule={handleUnmuteAlertRule}
-                onUnmuteAlertEvent={handleUnmuteAlertEvent}
-                onClearMutedAlertFilters={handleClearMutedAlertFilters}
-                onSaveNotificationSettings={handleSaveNotificationSettings}
-                onVerifyTelegram={handleVerifyTelegram}
-                onSetupTelegramTopics={handleSetupTelegramTopics}
-                onOpenAuth={() => setAuthModalOpen(true)}
-              />
-            )}
+              {rightTab === 'watchlist' && (
+                <WatchlistPanel
+                  watchlists={watchlists}
+                  activeWatchlistId={activeWatchlistId}
+                  watchlist={watchlist}
+                  activeSymbol={activeSymbol}
+                  instruments={instruments}
+                  instrumentsBySymbol={instrumentsBySymbol}
+                  tickers={tickers}
+                  syncNotice={syncNotice}
+                  onSelectWatchlist={handleSelectWatchlist}
+                  onCreateWatchlist={handleCreateWatchlist}
+                  onRenameWatchlist={handleRenameWatchlist}
+                  onDeleteWatchlist={handleDeleteWatchlist}
+                  onToggleRedFlagSymbol={handleToggleRedFlagSymbol}
+                  onSelectSymbol={handleSelectSymbol}
+                  onAddSymbol={handleAddSymbol}
+                  onRemoveSymbol={handleRemoveSymbol}
+                  onCreateSection={handleCreateWatchlistSection}
+                  onRenameSection={handleRenameWatchlistSection}
+                  onToggleSectionCollapsed={handleToggleWatchlistSectionCollapsed}
+                  onDeleteSection={handleDeleteWatchlistSection}
+                  onMoveSymbolToSection={handleMoveSymbolToWatchlistSection}
+                />
+              )}
 
-            {rightTab === 'heatmap' && (
-              <LiquidationHeatmapPanel
-                activeSymbol={activeSymbol}
-                instruments={instruments}
-              />
-            )}
+              {rightTab === 'trade' && (
+                <TradePanel
+                  symbol={activeSymbol}
+                  currentPrice={tickers[activeSymbol]?.lastPrice}
+                  ticker={tickers[activeSymbol]}
+                  instrument={activeInstrument}
+                  user={user}
+                  tradeDraft={tradeDraft}
+                  tradeLevelPatch={tradeLevelPatch}
+                  paperAccount={paperAccount}
+                  onPaperAccountChange={setPaperAccount}
+                  onPreviewChange={handleTradePreviewChange}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                />
+              )}
 
-            {rightTab === 'notes' && (
-              <AnalysisNotesPanel
-                symbol={activeSymbol}
-                interval={activePane.interval}
-                user={user}
-                notes={notes}
-                onCaptureSnapshot={captureActiveChartSnapshot}
-                onSaveNote={handleSaveNote}
-                onDeleteNote={handleDeleteNote}
-                onSelectSymbol={handleSelectSymbol}
-                onOpenAuth={() => setAuthModalOpen(true)}
-              />
-            )}
+              {rightTab === 'alerts' && (
+                <SmcAlertsPanel
+                  symbol={activeSymbol}
+                  interval={activePane.interval}
+                  currentPrice={tickers[activeSymbol]?.lastPrice}
+                  priceScale={activePriceScale}
+                  user={user}
+                  alerts={alerts}
+                  alertLogs={alertLogs}
+                  notificationSettings={notificationSettings}
+                  instruments={instruments}
+                  tickers={tickers}
+                  onSelectSymbol={handleSelectSymbol}
+                  onCreateAlert={handleCreateAlert}
+                  onToggleAlert={handleToggleAlert}
+                  onDeleteAlert={handleDeleteAlert}
+                  onTestAlert={handleTestAlert}
+                  onTestSmcRule={handleTestSmcRule}
+                  smcSyncVersion={smcConfigSyncVersion}
+                  mutedAlertFilters={mutedAlertFilters}
+                  onUnmuteAlertRule={handleUnmuteAlertRule}
+                  onUnmuteAlertEvent={handleUnmuteAlertEvent}
+                  onClearMutedAlertFilters={handleClearMutedAlertFilters}
+                  onSaveNotificationSettings={handleSaveNotificationSettings}
+                  onVerifyTelegram={handleVerifyTelegram}
+                  onSetupTelegramTopics={handleSetupTelegramTopics}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                />
+              )}
 
-            {rightTab === 'objects' && (
-              <ObjectTreePanel
-                symbol={activeSymbol}
-                priceScale={activePriceScale}
-                drawings={velaDrawingUi.drawings}
-                selectedIds={velaDrawingUi.selectedIds}
-                onSelect={(id) => drawingControllerRef.current?.select(id)}
-                onOpenSettings={(id) => drawingControllerRef.current?.openSettings(id)}
-                onToggleVisible={(id, nextVisible) =>
-                  drawingControllerRef.current?.show(id, nextVisible)
-                }
-                onToggleLocked={(id, nextLocked) =>
-                  drawingControllerRef.current?.lock(id, nextLocked)
-                }
-                onClone={(id) => drawingControllerRef.current?.clone(id)}
-                onBringToFront={(id) => drawingControllerRef.current?.bringToFront(id)}
-                onSendToBack={(id) => drawingControllerRef.current?.sendToBack(id)}
-                onDelete={(id) => drawingControllerRef.current?.remove(id)}
-                onClearAll={() => drawingControllerRef.current?.clear()}
-              />
-            )}
+              {rightTab === 'heatmap' && (
+                <LiquidationHeatmapPanel
+                  activeSymbol={activeSymbol}
+                  instruments={instruments}
+                />
+              )}
 
-            {rightTab === 'depth' && (
-              <div className="flex-1 overflow-y-auto p-3">
-                <OrderbookAndLiqPanel
+              {rightTab === 'notes' && (
+                <AnalysisNotesPanel
+                  symbol={activeSymbol}
+                  interval={activePane.interval}
+                  user={user}
+                  notes={notes}
+                  onCaptureSnapshot={captureActiveChartSnapshot}
+                  onSaveNote={handleSaveNote}
+                  onDeleteNote={handleDeleteNote}
+                  onSelectSymbol={handleSelectSymbol}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                />
+              )}
+
+              {rightTab === 'objects' && (
+                <ObjectTreePanel
                   symbol={activeSymbol}
                   priceScale={activePriceScale}
-                  tickSize={activeInstrument?.tickSize}
-                  ticker={tickers[activeSymbol]}
-                  bids={bids}
-                  asks={asks}
+                  drawings={velaDrawingUi.drawings}
+                  selectedIds={velaDrawingUi.selectedIds}
+                  onSelect={(id) => drawingControllerRef.current?.select(id)}
+                  onOpenSettings={(id) => drawingControllerRef.current?.openSettings(id)}
+                  onToggleVisible={(id, nextVisible) =>
+                    drawingControllerRef.current?.show(id, nextVisible)
+                  }
+                  onToggleLocked={(id, nextLocked) =>
+                    drawingControllerRef.current?.lock(id, nextLocked)
+                  }
+                  onClone={(id) => drawingControllerRef.current?.clone(id)}
+                  onBringToFront={(id) => drawingControllerRef.current?.bringToFront(id)}
+                  onSendToBack={(id) => drawingControllerRef.current?.sendToBack(id)}
+                  onDelete={(id) => drawingControllerRef.current?.remove(id)}
+                  onClearAll={() => drawingControllerRef.current?.clear()}
                 />
-              </div>
-            )}
+              )}
 
-            {rightTab === 'presets' && (
-              <IndicatorPresetsSidebar
-                presets={indicatorPresets}
-                indicators={indicators}
-                onApplyPreset={handleApplyIndicatorPreset}
-                onSavePreset={handleSaveIndicatorPreset}
-                onSetDefaultPreset={handleSetDefaultIndicatorPreset}
-                onDeletePreset={handleDeleteIndicatorPreset}
-                onOpenIndicatorsModal={() => setIndicatorsModalOpen(true)}
-              />
-            )}
-          </aside>
-        )}
+              {rightTab === 'depth' && (
+                <div className="flex-1 overflow-y-auto p-3">
+                  <OrderbookAndLiqPanel
+                    symbol={activeSymbol}
+                    priceScale={activePriceScale}
+                    tickSize={activeInstrument?.tickSize}
+                    ticker={tickers[activeSymbol]}
+                    bids={bids}
+                    asks={asks}
+                  />
+                </div>
+              )}
+
+              {rightTab === 'presets' && (
+                <IndicatorPresetsSidebar
+                  presets={indicatorPresets}
+                  indicators={indicators}
+                  onApplyPreset={handleApplyIndicatorPreset}
+                  onSavePreset={handleSaveIndicatorPreset}
+                  onSetDefaultPreset={handleSetDefaultIndicatorPreset}
+                  onDeletePreset={handleDeleteIndicatorPreset}
+                  onOpenIndicatorsModal={() => setIndicatorsModalOpen(true)}
+                />
+              )}
+            </motion.aside>
+          )}
+        </AnimatePresence>
 
         {/* Desktop Vertical Right-Side Dock Rail (Watch, Trade, Alerts, Notes, Obj, DOM, Presets) */}
         {!chartFullscreen && (
@@ -5501,17 +5592,17 @@ export default function App() {
       )}
 
       {/* In-App Live Alert Notification Toasts (SMC_bot grouped styling + direct Rule/Event mute filter toggle) */}
-      {toasts.length > 0 && (
-        <div
-          aria-live="polite"
-          aria-label="Triggered alert notifications"
-          style={
-            isDesktopViewport
-              ? { right: rightSidebarOpen ? `${rightSidebarWidth + 60}px` : '64px' }
-              : undefined
-          }
-          className="fixed bottom-16 right-3 lg:bottom-12 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-24px)]"
-        >
+      <div
+        aria-live="polite"
+        aria-label="Triggered alert notifications"
+        style={
+          isDesktopViewport
+            ? { right: rightSidebarOpen ? `${effectiveRightSidebarWidth + 60}px` : '64px' }
+            : undefined
+        }
+        className="pointer-events-none fixed bottom-16 right-3 lg:bottom-12 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-24px)] transition-[right] duration-300 ease-out"
+      >
+        <AnimatePresence initial={false}>
           {toasts.map((t) => {
             const view = formatAlertToastDisplay(t);
             const filterOpen = expandedToastFilterId === t.id;
@@ -5535,11 +5626,16 @@ export default function App() {
                   : 'bg-[#f5bf35]';
 
             return (
-              <div
+              <motion.div
                 key={t.id}
+                layout="position"
+                initial={{ opacity: 0, y: 12, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                 role="status"
                 data-testid={`alert-toast-${t.id}`}
-                className={`bg-[#080e1c]/95 backdrop-blur-md border border-l-[3px] ${accentBorder} text-[#e6eefc] shadow-[0_14px_34px_rgba(0,0,0,0.65)] rounded-lg px-3 py-2.5 space-y-2`}
+                className={`pointer-events-auto bg-[#080e1c]/95 backdrop-blur-md border border-l-[3px] ${accentBorder} text-[#e6eefc] shadow-[0_14px_34px_rgba(0,0,0,0.65)] rounded-lg px-3 py-2.5 space-y-2`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2 min-w-0">
@@ -5667,11 +5763,11 @@ export default function App() {
                     </div>
                   </div>
                 )}
-              </div>
+              </motion.div>
             );
           })}
-        </div>
-      )}
+        </AnimatePresence>
+      </div>
 
       {/* Modals */}
       <SymbolSearchModal

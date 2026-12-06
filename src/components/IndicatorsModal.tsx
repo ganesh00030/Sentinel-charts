@@ -324,12 +324,13 @@ export function IndicatorsModal({
                   { key: 'volume', label: 'Volume Bars', color: '#22c55e' },
                   { key: 'volumeProfile', label: 'Volume Profile (VPVR)', color: '#9ca3af' },
                   { key: 'priceHeatmap', label: 'Price Heatmap', color: '#f97316' },
+                  { key: 'tickLevel', label: 'Tick-Level Delta (Sub-Graph)', color: '#10b981' },
                   { key: 'rsi', label: `RSI 1 (${rsiCfg.rsi1Length}) & RSI 2 (${rsiCfg.rsi2Length})`, color: rsiCfg.rsi1Color },
                   { key: 'macd', label: 'MACD 12/26/9 (Pane)', color: '#38bdf8' },
                   { key: 'atr', label: 'ATR 14 (Pane)', color: '#fbbf24' },
                 ] as const
               ).map((item) => {
-                const enabled = indicators[item.key];
+                const enabled = Boolean(indicators[item.key]);
                 return (
                   <button
                     key={item.key}

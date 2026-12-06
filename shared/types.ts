@@ -257,6 +257,17 @@ export interface BybitLiquidationEvent {
   updatedTime: number;
 }
 
+export interface BybitTradePrint {
+  symbol: string;
+  timeMs: number;
+  price: number;
+  qty: number;
+  side: 'Buy' | 'Sell';
+  tradeId?: string;
+}
+
+export type FootprintMode = 'split' | 'delta' | 'total' | 'cluster' | 'ladder';
+
 export interface UserProfile {
   id: string;
   email: string;
@@ -455,6 +466,7 @@ export type ServerWsMessage =
       ts: number;
     }
   | { type: 'liquidation'; symbol: string; data: BybitLiquidationEvent }
+  | { type: 'trade'; symbol: string; data: BybitTradePrint[] }
   | { type: 'alert_triggered'; log: AlertLogRecord }
   | {
       type: 'paper_account_updated';
@@ -474,6 +486,7 @@ export type ServerWsMessage =
 export type ChartType =
   | 'candles'
   | 'volume_candles'
+  | 'footprint'
   | 'hollow'
   | 'bars'
   | 'line'
@@ -843,6 +856,7 @@ export interface IndicatorSettings {
   volume: boolean;
   volumeProfile: boolean;
   priceHeatmap: boolean;
+  tickLevel?: boolean;
   rsi: boolean;
   rsiConfig?: RsiConfig;
   macd: boolean;

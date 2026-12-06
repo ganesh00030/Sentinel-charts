@@ -9,6 +9,7 @@ import {
   parseTickerDelta,
   parseWsKline,
   parseWsLiquidation,
+  parseWsTrades,
   type RawBybitTicker,
 } from './parser.ts';
 import { verifyAccessToken } from '../auth/authService.ts';
@@ -795,6 +796,15 @@ export class BybitWsHub {
         if (parsed) {
           this.fanOut(subscribers, { type: 'liquidation', symbol, data: parsed });
         }
+      }
+      return;
+    }
+
+    if (topic.startsWith('publicTrade.')) {
+      const symbol = topic.slice('publicTrade.'.length);
+      const trades = parseWsTrades(msg.data, symbol);
+      if (trades.length > 0) {
+        this.fanOut(subscribers, { type: 'trade', symbol, data: trades });
       }
     }
   }

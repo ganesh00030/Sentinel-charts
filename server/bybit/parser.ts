@@ -7,6 +7,7 @@ import {
   type BybitLiquidationEvent,
   type BybitPerpInstrument,
   type BybitTicker,
+  type BybitTradePrint,
   type OrderbookLevel,
 } from '../../shared/types.ts';
 
@@ -14,7 +15,7 @@ const SYMBOL_REGEX = /^(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24})$/;
 const INTERVAL_SET = new Set<string>(BYBIT_INTERVALS);
 
 const WS_TOPIC_REGEX =
-  /^(?:kline\.(1|3|5|15|30|60|120|240|360|720|D|W|M)\.(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24})|tickers\.(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24})|orderbook\.50\.(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24})|allLiquidation\.(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24}))$/;
+  /^(?:kline\.(1|3|5|15|30|60|120|240|360|720|D|W|M)\.(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24})|tickers\.(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24})|orderbook\.50\.(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24})|allLiquidation\.(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24})|publicTrade\.(?:CRYPTOCAP:USDT\.D|[A-Z0-9]{2,24}))$/;
 
 export function isValidSymbol(value: unknown): value is string {
   return typeof value === 'string' && SYMBOL_REGEX.test(value);
@@ -51,6 +52,7 @@ export function isCryptocapTopic(topic: string): boolean {
   if (topic === `tickers.${CRYPTOCAP_USDTD_SYMBOL}`) return true;
   if (topic === `orderbook.50.${CRYPTOCAP_USDTD_SYMBOL}`) return true;
   if (topic === `allLiquidation.${CRYPTOCAP_USDTD_SYMBOL}`) return true;
+  if (topic === `publicTrade.${CRYPTOCAP_USDTD_SYMBOL}`) return true;
   const parsed = parseKlineTopic(topic);
   return parsed ? parsed.symbol === CRYPTOCAP_USDTD_SYMBOL : false;
 }
@@ -277,4 +279,59 @@ export function parseWsLiquidation(raw: {
     price: toFiniteNumber(raw.p),
     updatedTime: Math.trunc(toFiniteNumber(raw.T, Date.now())),
   };
+}
+
+export function parseWsTrades(
+  rawList: unknown,
+  fallbackSymbol?: string
+): BybitTradePrint[] {
+  const list = Array.isArray(rawList) ? rawList : rawList ? [rawList] : [];
+  const out: BybitTradePrint[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const sym = isValidSymbol(row.s) ? row.s : fallbackSymbol;
+    if (!sym || !isValidSymbol(sym)) continue;
+    const side = row.S === 'Buy' || row.side === 'Buy'
+      ? 'Buy'
+      : row.S === 'Sell' || row.side === 'Sell'
+        ? 'Sell'
+        : null;
+    if (!side) continue;
+    const price = toFiniteNumber(row.p ?? row.price, NaN);
+    const qty = toFiniteNumber(row.v ?? row.size, NaN);
+    const timeMs = Math.trunc(toFiniteNumber(row.T ?? row.time, NaN));
+    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(timeMs) || timeMs <= 0) {
+      continue;
+    }
+    const tradeId = typeof row.i === 'string' && row.i ? row.i : undefined;
+    out.push({ symbol: sym, timeMs, price, qty, side, ...(tradeId ? { tradeId } : {}) });
+  }
+  return out;
+}
+
+export function parseRestRecentTrades(
+  rawList: unknown,
+  fallbackSymbol?: string
+): BybitTradePrint[] {
+  const list = Array.isArray(rawList) ? rawList : [];
+  const out: BybitTradePrint[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const sym = isValidSymbol(row.symbol) ? row.symbol : fallbackSymbol;
+    if (!sym || !isValidSymbol(sym)) continue;
+    const side = row.side === 'Buy' ? 'Buy' : row.side === 'Sell' ? 'Sell' : null;
+    if (!side) continue;
+    const price = toFiniteNumber(row.price, NaN);
+    const qty = toFiniteNumber(row.size, NaN);
+    const timeMs = Math.trunc(toFiniteNumber(row.time, NaN));
+    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(timeMs) || timeMs <= 0) {
+      continue;
+    }
+    const tradeId = typeof row.execId === 'string' && row.execId ? row.execId : undefined;
+    out.push({ symbol: sym, timeMs, price, qty, side, ...(tradeId ? { tradeId } : {}) });
+  }
+  out.sort((a, b) => a.timeMs - b.timeMs);
+  return out;
 }

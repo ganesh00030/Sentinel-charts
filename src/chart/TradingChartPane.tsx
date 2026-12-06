@@ -36,12 +36,16 @@ import {
   buildSentinelVelaToolbarOption,
   computeAdaptivePriceAxisWidth,
   computeAutoLockBulkPatches,
+  computeGrabHandlePanFraction,
   computeHandleReadoutPosition,
   computePriceScaleHoverLabel,
   computeVelaPlusButtonState,
   enforceAutoLockOnDoc,
+  evaluateTimeScrollToolbarHidden,
   extractVelaPositionSetup,
   findPositionDrawingAtPoint,
+  formatVelaPriceAxisTicks,
+  formatVelaPriceSurface,
   getContrastTextColor,
   getVelaNativeRenderer,
   installVelaAutoLockSupport,
@@ -98,6 +102,7 @@ import {
   Copy,
   Crosshair,
   EyeOff,
+  GripHorizontal,
   GripVertical,
   Lock,
   Maximize2,
@@ -127,6 +132,7 @@ import {
   type ChartSettings,
   type ChartType,
   type CustomIndicatorScript,
+  type FootprintMode,
   type GoToDateRequest,
   type IndicatorSettings,
   type PaperOrder,
@@ -138,8 +144,9 @@ import {
   type TradeSetupDraft,
 } from '../../shared/types';
 import { computePaperPositionPnl } from '../lib/paperTrading';
-import { fetchKlines } from '../lib/api';
+import { fetchKlines, fetchRecentTrades } from '../lib/api';
 import { readCachedKlines, writeCachedKlines } from '../lib/offlineCache';
+import { sharedFootprintStore } from './footprint';
 import { triggerHaptic } from '../lib/nativeBridge';
 import type { PerpWsClient } from '../lib/wsClient';
 import {
@@ -180,6 +187,7 @@ import {
   getUtcBarCloseSeconds,
   getUtcBarStartSeconds,
   INTERVAL_LABELS,
+  resolveInstrumentPricePrecision,
 } from '../lib/format';
 import {
   TIMEZONE_OPTIONS,
@@ -286,6 +294,8 @@ interface TradingChartPaneProps {
   onToggleMaximizePane?: () => void;
   maximizeShortcutHint?: string;
   doubleClickHudToMaximize?: boolean;
+  topToolbarHidden?: boolean;
+  onTimeScrollToolbarHiddenChange?: (hidden: boolean) => void;
 }
 
 const MTF_INTERVALS: readonly BybitInterval[] = ['15', '60', '240', 'D'];
@@ -354,6 +364,8 @@ export function TradingChartPane({
   onToggleMaximizePane,
   maximizeShortcutHint,
   doubleClickHudToMaximize = true,
+  topToolbarHidden,
+  onTimeScrollToolbarHiddenChange,
 }: TradingChartPaneProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const paneRootRef = useRef<HTMLDivElement | null>(null);
@@ -483,6 +495,10 @@ export function TradingChartPane({
     level: 'price' | 'tp' | 'sl';
   } | null>(null);
 
+  const [footprintMode, setFootprintMode] = useState<FootprintMode>('split');
+  const [footprintShowVa, setFootprintShowVa] = useState(true);
+  const [isGrabPanning, setIsGrabPanning] = useState(false);
+
   const isActiveRef = useRef(isActive);
   isActiveRef.current = isActive;
   const chartFullscreenRef = useRef(chartFullscreen);
@@ -493,8 +509,32 @@ export function TradingChartPane({
   syncCrosshairEnabledRef.current = syncCrosshairEnabled;
   const chartSettingsRef = useRef(chartSettings);
   chartSettingsRef.current = chartSettings;
+  const footprintModeRef = useRef<FootprintMode>(footprintMode);
+  footprintModeRef.current = footprintMode;
+  const footprintShowVaRef = useRef(footprintShowVa);
+  footprintShowVaRef.current = footprintShowVa;
+  const hoveredCandleTimeRef = useRef<number | null>(null);
   const mobileCrosshairRef = useRef(mobileCrosshair);
   mobileCrosshairRef.current = mobileCrosshair;
+  const updateMobileCrosshair = useCallback(
+    (
+      next: {
+        x: number;
+        y: number;
+        price: number;
+        timeLabel: string;
+        rightScaleWidth: number;
+      } | null
+    ) => {
+      mobileCrosshairRef.current = next;
+      if (next === null) {
+        mobileCrosshairDraggingRef.current = false;
+        setIsGrabPanning(false);
+      }
+      setMobileCrosshair(next);
+    },
+    []
+  );
   const priceAlertToolActiveRef = useRef(priceAlertToolActive);
   priceAlertToolActiveRef.current = priceAlertToolActive;
   const activeTradePreviewRef = useRef<TradeChartPreview | null>(null);
@@ -516,6 +556,59 @@ export function TradingChartPane({
   onRegisterSnapshotterRef.current = onRegisterSnapshotter;
   const onKlinesChangeRef = useRef(onKlinesChange);
   onKlinesChangeRef.current = onKlinesChange;
+  const onTimeScrollToolbarHiddenChangeRef = useRef(onTimeScrollToolbarHiddenChange);
+  onTimeScrollToolbarHiddenChangeRef.current = onTimeScrollToolbarHiddenChange;
+  const timeScrollSentinelRootRef = useRef<HTMLDivElement | null>(null);
+  const liveBarAnchorRef = useRef<HTMLDivElement | null>(null);
+  const liveBarOffscreenRef = useRef<boolean>(false);
+  const isViewingPastRef = useRef<boolean>(false);
+  const prevVisibleLogicalRef = useRef<{ from: number; to: number } | null>(null);
+  const lastContainerHeightRef = useRef<number | null>(null);
+  const lastVerticalResizeAtRef = useRef<number>(0);
+  const timeScrollRevealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastEmittedToolbarHiddenRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (topToolbarHidden === undefined) return;
+    lastEmittedToolbarHiddenRef.current = topToolbarHidden;
+  }, [topToolbarHidden]);
+
+  const emitTimeScrollToolbarHidden = useCallback((hidden: boolean) => {
+    if (hidden && !isActiveRef.current) return;
+    if (lastEmittedToolbarHiddenRef.current === hidden) return;
+    lastEmittedToolbarHiddenRef.current = hidden;
+    onTimeScrollToolbarHiddenChangeRef.current?.(hidden);
+  }, []);
+
+  const applyTimeScrollToolbarHidden = useCallback(
+    (hidden: boolean, scheduleIdleReveal: boolean) => {
+      if (hidden) {
+        if (scheduleIdleReveal) {
+          if (timeScrollRevealTimerRef.current !== null) {
+            clearTimeout(timeScrollRevealTimerRef.current);
+          }
+          timeScrollRevealTimerRef.current = setTimeout(() => {
+            timeScrollRevealTimerRef.current = null;
+            if (!isViewingPastRef.current && !liveBarOffscreenRef.current) {
+              emitTimeScrollToolbarHidden(false);
+            }
+          }, 1300);
+        } else if (timeScrollRevealTimerRef.current !== null) {
+          clearTimeout(timeScrollRevealTimerRef.current);
+          timeScrollRevealTimerRef.current = null;
+        }
+        emitTimeScrollToolbarHidden(true);
+      } else {
+        if (timeScrollRevealTimerRef.current !== null) {
+          clearTimeout(timeScrollRevealTimerRef.current);
+          timeScrollRevealTimerRef.current = null;
+        }
+        emitTimeScrollToolbarHidden(false);
+      }
+    },
+    [emitTimeScrollToolbarHidden]
+  );
+
   const lastDrawingUiSigRef = useRef<string>('');
   const lastBroadcastCrosshairRef = useRef<{ time: number | null; price: number | null } | null>(null);
   const autoLockRef = useRef<boolean>(loadVelaAutoLock());
@@ -616,6 +709,11 @@ export function TradingChartPane({
   const lastIndicatorConfigSigRef = useRef<string>('');
 
   const isExternalCrosshairRef = useRef(false);
+  const crosshairPaneKindRef = useRef<'price' | 'study' | null>(null);
+  const priceAxisTicksHookRef = useRef<
+    ((ctx: PriceAxisTickContext) => ReturnType<typeof formatVelaPriceAxisTicks>) | null
+  >(null);
+  const lastSyncedPrecisionRef = useRef<{ priceScale: number; tickSize: number } | null>(null);
   const symbolRef = useRef(symbol);
   const intervalRef = useRef(interval);
   const replayActiveRef = useRef(replayActive);
@@ -804,15 +902,12 @@ export function TradingChartPane({
 
   klinesRef.current = displayedKlines;
 
-  const basePriceScale = instrument?.priceScale ?? (isCryptocapUsdtD(symbol) ? 3 : 2);
-  const priceScale =
-    chartSettings.symbol.precision === 'default'
-      ? basePriceScale
-      : Math.max(0, Math.min(8, Number(chartSettings.symbol.precision)));
-  const tickSize =
-    chartSettings.symbol.precision === 'default'
-      ? (instrument?.tickSize ?? Math.pow(10, -basePriceScale))
-      : Math.pow(10, -priceScale);
+  const activeInstrument = instrument;
+  const { priceScale, tickSize } = resolveInstrumentPricePrecision({
+    activeInstrument,
+    symbol,
+    precisionSetting: chartSettings.symbol.precision,
+  });
 
   const activeTradePreview = useMemo(() => {
     void drawingsVersion;
@@ -1000,7 +1095,7 @@ export function TradingChartPane({
     const handle: VelaDrawingControllerHandle = {
       setTool: (type) => {
         if (type !== null) {
-          setMobileCrosshair(null);
+          updateMobileCrosshair(null);
         }
         chartRef.current?.drawings.setTool(type);
         emitDrawingUiState();
@@ -1321,7 +1416,24 @@ export function TradingChartPane({
           klines: klinesRef.current,
           visibleRange: visibleTimeRange,
         },
-        activeSmcPulse
+        activeSmcPulse,
+        {
+          enabled: chartTypeRef.current === 'footprint',
+          symbol: symbolRef.current,
+          intervalSec: Math.max(60, intervalToSeconds(intervalRef.current)),
+          klines: klinesRef.current,
+          mode: footprintModeRef.current,
+          showValueArea: footprintShowVaRef.current,
+          bodyUpColor: cfg.symbol.bodyUpColor,
+          bodyDownColor: cfg.symbol.bodyDownColor,
+        },
+        {
+          enabled: !hideAll && Boolean(curInd.tickLevel),
+          symbol: symbolRef.current,
+          intervalSec: Math.max(60, intervalToSeconds(intervalRef.current)),
+          klines: klinesRef.current,
+          hoveredTimeSec: hoveredCandleTimeRef.current,
+        }
       );
     },
     []
@@ -1615,6 +1727,23 @@ export function TradingChartPane({
           }
         } else {
           badgeEl.style.display = 'none';
+        }
+      }
+
+      // Keep live-bar sentinel anchor aligned with the latest bar X coordinate for IntersectionObserver time-scroll detection
+      const sentinelRoot = timeScrollSentinelRootRef.current;
+      const anchorEl = liveBarAnchorRef.current;
+      if (sentinelRoot && anchorEl) {
+        sentinelRoot.style.left = `${Math.max(0, Math.round(toolbarGutterRef.current))}px`;
+        sentinelRoot.style.right = `${Math.max(0, Math.round(rightScaleWidth))}px`;
+        const arr = klinesRef.current;
+        if (arr.length > 0) {
+          const rawLiveX = vp.coords.logicalToX(arr.length - 1);
+          if (Number.isFinite(rawLiveX)) {
+            anchorEl.style.transform = `translate3d(${Math.round(rawLiveX)}px, 0, 0)`;
+          }
+        } else {
+          anchorEl.style.transform = 'translate3d(0px, 0, 0)';
         }
       }
 
@@ -1919,23 +2048,13 @@ export function TradingChartPane({
     }
     feedRef.current = feed;
 
-    // Format Dual RSI study pane axis ticks as integers while removing 60/40 (upper/lower) tick labels
-    const priceAxisTicks = (ctx: PriceAxisTickContext) => {
-      if (ctx.pane.kind === 'study' && ctx.min >= -15 && ctx.max <= 115) {
-        const upper = Math.round(rsiCfgRef.current.upperLevel);
-        const lower = Math.round(rsiCfgRef.current.lowerLevel);
-        const seen = new Set<number>();
-        const out: Array<{ price: number; label: string; major?: boolean }> = [];
-        for (const t of ctx.defaults) {
-          const rounded = Math.round(t.price);
-          if (rounded === upper || rounded === lower) continue;
-          if (seen.has(rounded)) continue;
-          seen.add(rounded);
-          out.push({ price: t.price, label: String(rounded), major: t.major });
-        }
-        return out;
-      }
-      return null;
+    // Format price pane ticks with activeInstrument.priceScale and Dual RSI study pane ticks as integers
+    const priceAxisTicks = (ctx: PriceAxisTickContext) =>
+      formatVelaPriceAxisTicks(ctx, priceScaleRef.current, rsiCfgRef.current);
+    priceAxisTicksHookRef.current = priceAxisTicks;
+    lastSyncedPrecisionRef.current = {
+      priceScale: priceScaleRef.current,
+      tickSize: tickSizeRef.current,
     };
 
     const initCfg = chartSettingsRef.current;
@@ -1962,6 +2081,15 @@ export function TradingChartPane({
         logScale: false,
         hourCycle: initCfg.scales.timeHoursFormat === '12h' ? 'h12' : 'h23',
         formatters: {
+          price: (value, ctx) =>
+            formatVelaPriceSurface({
+              value,
+              priceScale: priceScaleRef.current,
+              mode: ctx.mode,
+              surface: ctx.surface,
+              crosshairPaneKind: crosshairPaneKindRef.current,
+              fallback: ctx.fallback,
+            }),
           timeStamp: (ms, ctx) =>
             formatChartTimestampInTimezone(Math.round(ms / 1000), ctx.timeZone || initCfg.symbol.timezone || 'UTC', {
               timeHoursFormat: chartSettingsRef.current.scales.timeHoursFormat,
@@ -1995,6 +2123,8 @@ export function TradingChartPane({
       countdown: false,
       attribution: false,
     });
+
+    getVelaNativeRenderer(chart)?.setPricePrecision?.(tickSizeRef.current);
 
     lastAdaptiveAxisWidthRef.current = null;
     syncAdaptivePriceAxisWidth(null);
@@ -2058,8 +2188,10 @@ export function TradingChartPane({
     const uninstallDoubleTapGuard = installVelaDoubleTapGuard(chart);
 
     // Eliminate 2px DRAG_SLOP autoscale snap, unclamped rightOffset jump, and integer-bar scale steps during chart dragging
+    // Also freeze chart pan/zoom/scale/fling gestures whenever precision mobile crosshair is active
     const uninstallSmoothDrag = installVelaSmoothDragSupport(chart, {
       isAutoScaleLocked: () => autoScalePrefRef.current,
+      isViewportLocked: () => Boolean(mobileCrosshairRef.current),
     });
 
     // Adaptive layout mode + default study pane sizing:
@@ -2457,10 +2589,12 @@ export function TradingChartPane({
     };
 
     const onContainerPointerDown = () => {
+      if (mobileCrosshairRef.current) return;
       userInteractedWithViewportRef.current = true;
     };
 
     const onContainerPointerUpOrCancel = () => {
+      if (mobileCrosshairRef.current) return;
       syncAutoScaleState();
       scheduleAdaptiveAxisWidthSync(lastYBoundsRef.current);
       if (
@@ -2692,6 +2826,12 @@ export function TradingChartPane({
     };
 
     const onContainerWheelOrScroll = (e: Event) => {
+      const targetEl = e.target instanceof Element ? e.target : null;
+      const inPopup = Boolean(
+        targetEl?.closest(
+          '.vela-dpop, .vela-popover, .vela-dialog, [data-slot="popover"], [data-slot="dialog-content"]'
+        )
+      );
       if (e instanceof WheelEvent) {
         lastPointerEventRef.current = {
           clientX: e.clientX,
@@ -2702,6 +2842,29 @@ export function TradingChartPane({
           -24,
           Math.min(24, priceScaleScrollOffsetRef.current - e.deltaY * 0.08)
         );
+        if (!inPopup && (Math.abs(e.deltaX) > 2 || (e.shiftKey && Math.abs(e.deltaY) > 2))) {
+          const rect = container.getBoundingClientRect();
+          const vp = bridge.viewport;
+          const relX = e.clientX - rect.left - toolbarGutterRef.current;
+          const onPlot = vp ? relX >= 0 && relX <= vp.width : true;
+          if (onPlot) {
+            userInteractedWithViewportRef.current = true;
+            const res = evaluateTimeScrollToolbarHidden({
+              isProgrammatic:
+                marketSwitchingRef.current ||
+                temporarilyAutoScalingRef.current ||
+                replayActiveRef.current,
+              isViewingPast: isViewingPastRef.current,
+              liveBarOffscreen: liveBarOffscreenRef.current,
+              horizontalShiftBars: 0,
+              horizontalWheelScroll: true,
+              isVerticalResizeSettle: false,
+            });
+            if (res.action === 'hide') {
+              applyTimeScrollToolbarHidden(true, res.scheduleIdleReveal);
+            }
+          }
+        }
       } else {
         const scrollTop = (e.target as HTMLElement | null)?.scrollTop ?? container.scrollTop ?? 0;
         priceScaleScrollOffsetRef.current = -scrollTop;
@@ -2737,10 +2900,65 @@ export function TradingChartPane({
     pointerHost.addEventListener('pointermove', onContainerPointerMove, { passive: true });
     pointerHost.addEventListener('pointerleave', onContainerPointerLeave, { passive: true });
 
+    let liveBarObserver: IntersectionObserver | null = null;
+    if (
+      typeof IntersectionObserver !== 'undefined' &&
+      timeScrollSentinelRootRef.current &&
+      liveBarAnchorRef.current
+    ) {
+      liveBarObserver = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (!entry || !entry.rootBounds || entry.rootBounds.width <= 0 || entry.rootBounds.height <= 0) {
+            return;
+          }
+          const offscreen = !entry.isIntersecting;
+          liveBarOffscreenRef.current = offscreen;
+          if (
+            !userInteractedWithViewportRef.current ||
+            marketSwitchingRef.current ||
+            temporarilyAutoScalingRef.current ||
+            replayActiveRef.current ||
+            klinesRef.current.length <= 5
+          ) {
+            return;
+          }
+          const wasViewingPastOrOffscreen = isViewingPastRef.current;
+          const res = evaluateTimeScrollToolbarHidden({
+            isProgrammatic: false,
+            isViewingPast: isViewingPastRef.current,
+            liveBarOffscreen: offscreen,
+            horizontalShiftBars: 0,
+            horizontalWheelScroll: false,
+            isVerticalResizeSettle: false,
+          });
+          if (res.action === 'hide') {
+            applyTimeScrollToolbarHidden(true, res.scheduleIdleReveal);
+          } else if (res.action === 'reveal') {
+            if (wasViewingPastOrOffscreen || timeScrollRevealTimerRef.current === null) {
+              applyTimeScrollToolbarHidden(false, false);
+            }
+          }
+        },
+        {
+          root: timeScrollSentinelRootRef.current,
+          threshold: 0,
+        }
+      );
+      liveBarObserver.observe(liveBarAnchorRef.current);
+    }
+
     const resizeObserver = new ResizeObserver(() => {
       if (!containerRef.current || !chartRef.current) return;
       const { width, height } = containerRef.current.getBoundingClientRect();
       if (width > 0 && height > 0) {
+        if (
+          lastContainerHeightRef.current !== null &&
+          Math.abs(height - lastContainerHeightRef.current) > 1
+        ) {
+          lastVerticalResizeAtRef.current = performance.now();
+        }
+        lastContainerHeightRef.current = height;
         chartRef.current.resize();
         readToolbarGutter();
         scheduleViewportTick();
@@ -2763,7 +2981,43 @@ export function TradingChartPane({
       const vp = bridge.viewport;
       const vis = vp ? vp.coords.visibleLogicalRange() : null;
       const viewingPast = total > 5 && vis !== null && vis.to < total - 2;
+      const prevVis = prevVisibleLogicalRef.current;
+      prevVisibleLogicalRef.current = vis ? { from: vis.from, to: vis.to } : null;
+      const horizontalShiftBars =
+        prevVis && vis
+          ? Math.max(Math.abs(vis.from - prevVis.from), Math.abs(vis.to - prevVis.to))
+          : 0;
+      const isVerticalResizeSettle =
+        performance.now() - lastVerticalResizeAtRef.current < 260 &&
+        horizontalShiftBars < 0.75;
+      const wasViewingPastOrOffscreen =
+        isViewingPastRef.current || liveBarOffscreenRef.current;
+      isViewingPastRef.current = viewingPast;
       setIsViewingPast((prev) => (prev === viewingPast ? prev : viewingPast));
+
+      if (
+        userInteractedWithViewportRef.current &&
+        !replayActiveRef.current &&
+        !marketSwitchingRef.current &&
+        !temporarilyAutoScalingRef.current &&
+        total > 5
+      ) {
+        const res = evaluateTimeScrollToolbarHidden({
+          isProgrammatic: false,
+          isViewingPast: viewingPast,
+          liveBarOffscreen: liveBarOffscreenRef.current,
+          horizontalShiftBars,
+          horizontalWheelScroll: false,
+          isVerticalResizeSettle,
+        });
+        if (res.action === 'hide') {
+          applyTimeScrollToolbarHidden(true, res.scheduleIdleReveal);
+        } else if (res.action === 'reveal') {
+          if (wasViewingPastOrOffscreen || timeScrollRevealTimerRef.current === null) {
+            applyTimeScrollToolbarHidden(false, false);
+          }
+        }
+      }
 
       if (
         !replayActiveRef.current &&
@@ -2786,9 +3040,15 @@ export function TradingChartPane({
       // Skip full React component re-renders (`setHoverInfo`) on every bar crossed while actively panning/dragging
       const draggingNow = isVelaChartDragging(chart);
 
+      crosshairPaneKindRef.current = ev.paneKind ?? null;
+
       if (ev.time === null) {
+        hoveredCandleTimeRef.current = null;
         if (!draggingNow) {
           setHoverInfo((prev) => (prev === null ? prev : null));
+        }
+        if (curIndTickLevelActiveRef.current) {
+          scheduleOverlayDraw();
         }
         if (isMultiPaneRef.current && syncCrosshairEnabledRef.current) {
           const prevB = lastBroadcastCrosshairRef.current;
@@ -2807,6 +3067,10 @@ export function TradingChartPane({
       }
 
       const sec = Math.round(ev.time / 1000);
+      hoveredCandleTimeRef.current = Number.isFinite(sec) ? sec : null;
+      if (curIndTickLevelActiveRef.current) {
+        scheduleOverlayDraw();
+      }
       if (!draggingNow) {
         const arr = klinesRef.current;
         const found = arr.find((c) => c.time === sec) ?? null;
@@ -2898,6 +3162,13 @@ export function TradingChartPane({
         smcPulseRafRef.current = null;
       }
       smcPulseMapRef.current.clear();
+      if (timeScrollRevealTimerRef.current !== null) {
+        clearTimeout(timeScrollRevealTimerRef.current);
+        timeScrollRevealTimerRef.current = null;
+      }
+      lastEmittedToolbarHiddenRef.current = false;
+      onTimeScrollToolbarHiddenChangeRef.current?.(false);
+      liveBarObserver?.disconnect();
       resizeObserver.disconnect();
       applyDefaultPaneWeightsRef.current = () => {};
       unsubPaneChanged();
@@ -2921,6 +3192,9 @@ export function TradingChartPane({
       chartRef.current = null;
       feedRef.current = null;
       bridgeRef.current = null;
+      priceAxisTicksHookRef.current = null;
+      crosshairPaneKindRef.current = null;
+      lastSyncedPrecisionRef.current = null;
       handlesRef.current = {};
     };
   }, [
@@ -2934,10 +3208,14 @@ export function TradingChartPane({
     applyAutoLockState,
     syncAdaptivePriceAxisWidth,
     scheduleAdaptiveAxisWidthSync,
+    applyTimeScrollToolbarHidden,
   ]);
 
   // Show Vela's docked left drawing toolbar ONLY on the active, non-fullscreen pane
   useEffect(() => {
+    if (!isActive) {
+      applyTimeScrollToolbarHidden(false, false);
+    }
     const chart = chartRef.current;
     if (!chart) return;
     try {
@@ -2945,7 +3223,7 @@ export function TradingChartPane({
     } catch {
       // Safe guard
     }
-  }, [isActive, chartFullscreen]);
+  }, [isActive, chartFullscreen, applyTimeScrollToolbarHidden]);
 
   // 1B. Live-apply TradingView-style Chart Settings & Chart Style (Canvas, Scales, Timezone, Crosshair, Candle Cosmetics) without remounting
   useEffect(() => {
@@ -2973,7 +3251,7 @@ export function TradingChartPane({
               ? 'area'
               : 'candles';
 
-    const isVolCandles = chartType === 'volume_candles';
+    const isVolCandles = chartType === 'volume_candles' || chartType === 'footprint';
     const isHollow = chartType === 'hollow';
     const upBody = isHollow ? canvas.bgColor : symOpt.bodyUpColor;
 
@@ -3061,6 +3339,15 @@ export function TradingChartPane({
       chart.setLocale({
         hourCycle: scales.timeHoursFormat === '12h' ? 'h12' : 'h23',
         formatters: {
+          price: (value, ctx) =>
+            formatVelaPriceSurface({
+              value,
+              priceScale: priceScaleRef.current,
+              mode: ctx.mode,
+              surface: ctx.surface,
+              crosshairPaneKind: crosshairPaneKindRef.current,
+              fallback: ctx.fallback,
+            }),
           timeStamp: (ms, ctx) =>
             formatChartTimestampInTimezone(Math.round(ms / 1000), ctx.timeZone || symOpt.timezone || 'UTC', {
               timeHoursFormat: scales.timeHoursFormat,
@@ -3082,6 +3369,75 @@ export function TradingChartPane({
     replayActive,
     scheduleOverlayDraw,
     scheduleAdaptiveAxisWidthSync,
+  ]);
+
+  // 1B-2. Immediately resync Vela precision, axis ticks, localization formatters & adaptive axis width when activeInstrument.priceScale or user precision updates
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const prev = lastSyncedPrecisionRef.current;
+    if (prev && prev.priceScale === priceScale && prev.tickSize === tickSize) {
+      return;
+    }
+    lastSyncedPrecisionRef.current = { priceScale, tickSize };
+
+    feedRef.current?.setTickSize(tickSize);
+    const native = getVelaNativeRenderer(chart);
+    native?.setPricePrecision?.(tickSize);
+    if (priceAxisTicksHookRef.current) {
+      try {
+        chart.renderer.set('priceAxisTicks', priceAxisTicksHookRef.current);
+      } catch {
+        // Safe guard
+      }
+    }
+    const curCfg = chartSettingsRef.current;
+    try {
+      chart.setLocale({
+        hourCycle: curCfg.scales.timeHoursFormat === '12h' ? 'h12' : 'h23',
+        formatters: {
+          price: (value, ctx) =>
+            formatVelaPriceSurface({
+              value,
+              priceScale: priceScaleRef.current,
+              mode: ctx.mode,
+              surface: ctx.surface,
+              crosshairPaneKind: crosshairPaneKindRef.current,
+              fallback: ctx.fallback,
+            }),
+          timeStamp: (ms, ctx) =>
+            formatChartTimestampInTimezone(
+              Math.round(ms / 1000),
+              ctx.timeZone || curCfg.symbol.timezone || 'UTC',
+              {
+                timeHoursFormat: curCfg.scales.timeHoursFormat,
+                dayOfWeek: true,
+                includeTime: ctx.withTime,
+              }
+            ),
+        },
+      });
+    } catch {
+      // Safe guard
+    }
+    try {
+      native?.userDrawings?.render?.();
+    } catch {
+      // Safe guard
+    }
+    invalidateVelaScene(chart);
+    syncAdaptivePriceAxisWidth(lastYBoundsRef.current);
+    const vp = bridgeRef.current?.viewport;
+    if (vp) {
+      syncDomOverlaysAfterRender(vp);
+    }
+    scheduleOverlayDraw();
+  }, [
+    priceScale,
+    tickSize,
+    syncAdaptivePriceAxisWidth,
+    syncDomOverlaysAfterRender,
+    scheduleOverlayDraw,
   ]);
 
   // 1C. Handle Go to Specific Date / Custom Range navigation (auto-fetches Bybit historical klines if needed)
@@ -3245,6 +3601,10 @@ export function TradingChartPane({
     }
     setError(null);
     setIsViewingPast(false);
+    isViewingPastRef.current = false;
+    liveBarOffscreenRef.current = false;
+    prevVisibleLogicalRef.current = null;
+    applyTimeScrollToolbarHidden(false, false);
     // Temporarily enable autoScale while the new symbol/timeframe frames its full present swing; Effect 5B locks it back OFF after setMarket resolves
     chartRef.current?.renderer.set('autoScale', true);
     nextEndMsRef.current = null;
@@ -3558,6 +3918,53 @@ export function TradingChartPane({
       wsClient.unsubscribe([topic]);
     };
   }, [wsClient, symbol, interval]);
+
+  // 3B. Subscribe to real-time Bybit V5 publicTrade tape + backfill recent trades when Footprint OR Tick-Level Delta is active
+  const curIndTickLevelActiveRef = useRef(Boolean(indicators.tickLevel));
+  curIndTickLevelActiveRef.current = Boolean(indicators.tickLevel);
+  const wantsTickTape =
+    !isCryptocapUsdtD(symbol) &&
+    (chartType === 'footprint' || Boolean(indicators.tickLevel));
+
+  useEffect(() => {
+    if (!wantsTickTape) return;
+    let cancelled = false;
+    const reqSym = symbol;
+
+    void fetchRecentTrades(reqSym, 1000)
+      .then((trades) => {
+        if (cancelled || symbolRef.current !== reqSym || trades.length === 0) return;
+        const added = sharedFootprintStore.ingestTrades(trades, tickSizeRef.current);
+        if (added > 0) {
+          scheduleOverlayDraw();
+        }
+      })
+      .catch(() => {});
+
+    if (!wsClient) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const tradeTopic = `publicTrade.${reqSym}`;
+    wsClient.subscribe([tradeTopic]);
+    const unsubTrade = wsClient.onMessage((msg) => {
+      if (replayActiveRef.current) return;
+      if (msg.type === 'trade' && msg.symbol === symbolRef.current) {
+        const added = sharedFootprintStore.ingestTrades(msg.data, tickSizeRef.current);
+        if (added > 0) {
+          scheduleOverlayDraw();
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubTrade();
+      wsClient.unsubscribe([tradeTopic]);
+    };
+  }, [wsClient, symbol, wantsTickTape, scheduleOverlayDraw]);
 
   // 3A. Sync forming candle close/high/low immediately whenever parent ticker prop updates
   useEffect(() => {
@@ -3999,8 +4406,9 @@ export function TradingChartPane({
     if (canIncrementalUpdate) {
       feed.setTickSize(tickSize);
       feed.pushBar(lastCandle);
-      // Sync live Long/Short position diagonal arrow & open PnL pill immediately on candle tick
+      // Sync live priceMintick & Long/Short position diagonal arrow + open PnL pill immediately on candle tick
       const native = getVelaNativeRenderer(chart);
+      native?.setPricePrecision?.(tickSize);
       const drawings = native?.userDrawings?.drawings;
       if (
         Array.isArray(drawings) &&
@@ -4217,6 +4625,7 @@ export function TradingChartPane({
     displayedKlines,
     symbol,
     interval,
+    priceScale,
     tickSize,
     indicatorSeriesData,
     customScripts,
@@ -4504,6 +4913,9 @@ export function TradingChartPane({
     indicators.priceHeatmap,
     indicators.volumeProfile,
     indicators.volume,
+    indicators.tickLevel,
+    footprintMode,
+    footprintShowVa,
     showSessionBoxes,
     mobileCrosshair,
     chartType,
@@ -4577,7 +4989,7 @@ export function TradingChartPane({
     const targetEl = e.target as HTMLElement | null;
     if (
       targetEl?.closest(
-        '.vela-dpop, .vela-dialog, .vela-popover, [data-slot="popover"], [data-slot="dialog-content"], textarea, input, button'
+        '.vela-dpop, .vela-dialog, .vela-popover, [data-slot="popover"], [data-slot="dialog-content"], [role="menu"], [data-testid^="price-plus-menu-"], [data-testid^="mobile-position-longpress-menu-"], [data-testid^="crosshair-pan-grab-"], [data-testid^="footprint-mode-bar-"], textarea, input, button'
       )
     ) {
       return;
@@ -4607,7 +5019,7 @@ export function TradingChartPane({
       container &&
       vp &&
       chart &&
-      !mobileCrosshair
+      !mobileCrosshairRef.current
     ) {
       const rect = container.getBoundingClientRect();
       const localX = t.clientX - rect.left - toolbarGutterRef.current;
@@ -4634,7 +5046,7 @@ export function TradingChartPane({
             // Safe guard
           }
           awaitingLongPressReleaseRef.current = true;
-          setMobileCrosshair(null);
+          updateMobileCrosshair(null);
           setPlusMenu(null);
           setPositionLongPressMenu({
             drawingId: hitPosition.id,
@@ -4646,10 +5058,10 @@ export function TradingChartPane({
       }
     }
 
-    if (mobileCrosshair) {
+    if (mobileCrosshairRef.current) {
       mobileCrosshairDraggingRef.current = true;
       const next = computeMobileCrosshairAt(t.clientX, t.clientY);
-      if (next) setMobileCrosshair(next);
+      if (next) updateMobileCrosshair(next);
       return;
     }
 
@@ -4663,7 +5075,7 @@ export function TradingChartPane({
       if (next) {
         void triggerHaptic('medium');
         mobileCrosshairDraggingRef.current = true;
-        setMobileCrosshair(next);
+        updateMobileCrosshair(next);
       }
     }, 380);
   };
@@ -4679,7 +5091,7 @@ export function TradingChartPane({
     const t = e.touches[0];
     if (mobileCrosshairDraggingRef.current && mobileCrosshairRef.current) {
       const next = computeMobileCrosshairAt(t.clientX, t.clientY);
-      if (next) setMobileCrosshair(next);
+      if (next) updateMobileCrosshair(next);
       return;
     }
     if (longPressTimerRef.current && touchOriginRef.current) {
@@ -5226,7 +5638,10 @@ export function TradingChartPane({
     } else {
       chart.panBy(1000);
     }
+    isViewingPastRef.current = false;
+    liveBarOffscreenRef.current = false;
     setIsViewingPast(false);
+    applyTimeScrollToolbarHidden(false, false);
     void triggerHaptic('light');
     scheduleOverlayDraw();
   };
@@ -5246,7 +5661,7 @@ export function TradingChartPane({
       mobileCrosshairRef.current &&
       !plusMenuOpenRef.current &&
       !targetEl?.closest(
-        'button, [role="menu"], [role="menuitem"], [data-testid^="price-plus-menu-"], [data-testid^="mobile-crosshair-plus-"], [data-testid^="crosshair-plus-btn-"], [aria-label="Set Price Alert on Chart"]'
+        'button, [role="menu"], [role="menuitem"], [data-testid^="price-plus-menu-"], [data-testid^="mobile-crosshair-plus-"], [data-testid^="crosshair-plus-btn-"], [data-testid^="crosshair-pan-grab-"], [data-testid^="footprint-mode-bar-"], [aria-label="Set Price Alert on Chart"]'
       )
     ) {
       cursorTapCandidateRef.current = {
@@ -5266,7 +5681,7 @@ export function TradingChartPane({
     const moved = Math.hypot(e.clientX - tap.clientX, e.clientY - tap.clientY);
     const elapsed = Date.now() - tap.time;
     if (moved <= 8 && elapsed <= 400) {
-      setMobileCrosshair(null);
+      updateMobileCrosshair(null);
     }
   };
 
@@ -5637,6 +6052,57 @@ export function TradingChartPane({
             {jumpingDate ? 'Jumping to date...' : 'Loading history...'}
           </span>
         )}
+        {chartType === 'footprint' && !magicHidden && (
+          <div
+            data-testid={`footprint-mode-bar-${paneId}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className="pointer-events-auto inline-flex items-center gap-0.5 bg-[#0b0e14]/90 border border-[#1f293b] rounded px-1 py-0.5"
+          >
+            {(
+              [
+                { id: 'split', label: 'Split' },
+                { id: 'delta', label: 'Δ' },
+                { id: 'cluster', label: 'Cluster' },
+                { id: 'total', label: 'Vol' },
+                { id: 'ladder', label: 'Ladder' },
+              ] as const
+            ).map((m) => {
+              const active = footprintMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setFootprintMode(m.id);
+                  }}
+                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#00e0ff]/20 text-[#00e0ff]'
+                      : 'text-[#8b96a8] hover:text-[#e2e8f0]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setFootprintShowVa((v) => !v);
+              }}
+              aria-pressed={footprintShowVa}
+              title="Toggle 70% Value Area bracket"
+              className={`ml-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-semibold border-l border-[#1e293b] transition-colors cursor-pointer ${
+                footprintShowVa ? 'text-[#fbbf24]' : 'text-[#64748b] hover:text-[#cbd5e1]'
+              }`}
+            >
+              VA
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Optional Background Symbol Watermark */}
@@ -5718,8 +6184,20 @@ export function TradingChartPane({
         </div>
       )}
 
+      {/* IntersectionObserver sentinel tracking whether the live candle stays inside the plot viewport */}
+      <div
+        ref={timeScrollSentinelRootRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0 bottom-0 left-0 right-0 overflow-hidden"
+      >
+        <div
+          ref={liveBarAnchorRef}
+          className="absolute top-0 bottom-0 left-0 w-px opacity-0"
+        />
+      </div>
+
       {/* @luxalgo/vela mount container (hosts WebGL/Canvas2D plot + Vela native docked drawing toolbar + native drawing overlays/popups) */}
-      <div ref={containerRef} className="w-full h-full flex-1 min-h-0" />
+      <div ref={containerRef} className="w-full h-full flex-1 min-h-0 touch-none" />
 
       {/* RSI Details Layout pinned at Top-Left of the RSI Panel cleanly below Vela's Dual RSI native legend row so Close (x) & Eye never overlap or flicker */}
       {!magicHidden && indicators.rsi && rsiPaneTopPx !== null && (
@@ -6622,7 +7100,7 @@ export function TradingChartPane({
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              setMobileCrosshair(null);
+              updateMobileCrosshair(null);
               setPlusMenu(null);
             }}
             style={{ left: leftHudOffsetPx }}
@@ -6631,6 +7109,101 @@ export function TradingChartPane({
             <span>Crosshair · Drag or tap +</span>
             <X className="w-3 h-3 text-[#f43f5e]" aria-hidden="true" />
           </button>
+
+          {/* Subtle Crosshair-Only Pan "Grab" Handle: manually pan chart while crosshair lock suppresses auto-scrolling */}
+          <div
+            role="slider"
+            tabIndex={0}
+            aria-label="Grab handle to manually pan chart while crosshair is active"
+            aria-orientation="horizontal"
+            aria-valuenow={0}
+            data-testid={`crosshair-pan-grab-${paneId}`}
+            style={{
+              left: '50%',
+              transform: 'translateX(-50%)',
+            }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              const chart = chartRef.current;
+              const container = containerRef.current;
+              if (!chart || !container) return;
+              setIsGrabPanning(true);
+              void triggerHaptic('light');
+
+              let prevX = e.clientX;
+              const pointerId = e.pointerId;
+              const el = e.currentTarget;
+              try {
+                el.setPointerCapture(pointerId);
+              } catch {
+                // Safe guard on synthetic pointer events
+              }
+
+              const onMove = (ev: PointerEvent) => {
+                if (ev.pointerId !== pointerId) return;
+                const dx = ev.clientX - prevX;
+                if (Math.abs(dx) < 0.5) return;
+                prevX = ev.clientX;
+                const vp = bridgeRef.current?.viewport;
+                const vpWidth = vp?.width || Math.max(180, container.clientWidth - (vp?.rightScaleWidth ?? 64));
+                const fraction = computeGrabHandlePanFraction(dx, vpWidth);
+                if (fraction !== 0) {
+                  userInteractedWithViewportRef.current = true;
+                  try {
+                    chart.panBy(fraction);
+                  } catch {
+                    // Safe guard
+                  }
+                  const activeCross = mobileCrosshairRef.current;
+                  if (activeCross && containerRef.current) {
+                    const rect = containerRef.current.getBoundingClientRect();
+                    const updated = computeMobileCrosshairAt(
+                      rect.left + toolbarGutterRef.current + activeCross.x,
+                      rect.top + activeCross.y
+                    );
+                    if (updated) {
+                      updateMobileCrosshair({
+                        ...activeCross,
+                        timeLabel: updated.timeLabel,
+                      });
+                    }
+                  }
+                  scheduleOverlayDraw();
+                }
+              };
+
+              const onUp = (ev: PointerEvent) => {
+                if (ev.pointerId !== pointerId) return;
+                setIsGrabPanning(false);
+                try {
+                  el.releasePointerCapture(pointerId);
+                } catch {
+                  // Safe guard
+                }
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+                window.removeEventListener('pointercancel', onUp);
+              };
+
+              window.addEventListener('pointermove', onMove);
+              window.addEventListener('pointerup', onUp);
+              window.addEventListener('pointercancel', onUp);
+            }}
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchMove={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            title="Drag horizontally to pan chart while crosshair is active"
+            className={`absolute bottom-7 z-[31] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full backdrop-blur-md border text-[10px] font-medium tracking-wide shadow-lg touch-none select-none transition-colors ${
+              isGrabPanning
+                ? 'bg-[#131d2f]/95 border-[#00e0ff]/75 text-[#e2e8f0] cursor-grabbing'
+                : 'bg-[#0d1118]/78 hover:bg-[#141c2b]/92 border-[#2a364d]/80 text-[#94a3b8] hover:text-[#e2e8f0] cursor-grab'
+            }`}
+          >
+            <GripHorizontal className="w-3.5 h-3.5 text-[#00e0ff]/80 shrink-0" aria-hidden="true" />
+            <span>Grab to pan</span>
+          </div>
         </>
       )}
 
@@ -6674,7 +7247,7 @@ export function TradingChartPane({
               });
               void triggerHaptic('medium');
               setPlusMenu(null);
-              setMobileCrosshair(null);
+              updateMobileCrosshair(null);
             }}
             className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center justify-between gap-2 cursor-pointer"
           >
@@ -6708,7 +7281,7 @@ export function TradingChartPane({
               });
               void triggerHaptic('light');
               setPlusMenu(null);
-              setMobileCrosshair(null);
+              updateMobileCrosshair(null);
             }}
             className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center justify-between gap-2 cursor-pointer"
           >
@@ -6737,7 +7310,7 @@ export function TradingChartPane({
               });
               void triggerHaptic('medium');
               setPlusMenu(null);
-              setMobileCrosshair(null);
+              updateMobileCrosshair(null);
             }}
             className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center gap-2 cursor-pointer"
           >
@@ -6765,7 +7338,7 @@ export function TradingChartPane({
                     stopLoss: null,
                   });
                   setPlusMenu(null);
-                  setMobileCrosshair(null);
+                  updateMobileCrosshair(null);
                 }}
                 className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center gap-2 text-[#f87171] cursor-pointer"
               >
@@ -6790,7 +7363,7 @@ export function TradingChartPane({
                     stopLoss: null,
                   });
                   setPlusMenu(null);
-                  setMobileCrosshair(null);
+                  updateMobileCrosshair(null);
                 }}
                 className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center gap-2 text-[#38bdf8] cursor-pointer"
               >
@@ -6814,7 +7387,7 @@ export function TradingChartPane({
                     stopLoss: null,
                   });
                   setPlusMenu(null);
-                  setMobileCrosshair(null);
+                  updateMobileCrosshair(null);
                 }}
                 className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center justify-between gap-2 cursor-pointer"
               >
@@ -6846,7 +7419,7 @@ export function TradingChartPane({
               });
               void triggerHaptic('light');
               setPlusMenu(null);
-              setMobileCrosshair(null);
+              updateMobileCrosshair(null);
             }}
             className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center justify-between gap-2 cursor-pointer"
           >

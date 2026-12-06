@@ -16,6 +16,14 @@ import {
 import { computeVisibleVolumeProfile } from './indicators';
 import { formatPrice } from '../lib/format';
 import { computeSessionBoxes } from '../lib/sessions';
+import {
+  buildCandleFootprintBars,
+  computeFootprintRowStep,
+  computeFootprintSlot,
+  computeTickLevelDeltaSeries,
+  formatFootprintCompactNumber,
+  type FootprintMode,
+} from './footprint';
 
 const SENTINEL_HUD_FONT = '"Chakra Petch", "Space Grotesk", "JetBrains Mono", sans-serif';
 
@@ -104,6 +112,25 @@ export interface VolumeCandlesOptions {
   wickUpColor: string;
   wickDownColor: string;
   colorBarsOnPrevClose: boolean;
+}
+
+export interface FootprintCandlesOptions {
+  enabled: boolean;
+  symbol: string;
+  intervalSec: number;
+  klines: BybitKline[];
+  mode: FootprintMode;
+  showValueArea?: boolean;
+  bodyUpColor: string;
+  bodyDownColor: string;
+}
+
+export interface TickLevelDeltaOptions {
+  enabled: boolean;
+  symbol: string;
+  intervalSec: number;
+  klines: BybitKline[];
+  hoveredTimeSec?: number | null;
 }
 
 export interface MobileCrosshairOverlay {
@@ -635,6 +662,471 @@ function renderTradePreviewOverlay(
   ctx.restore();
 }
 
+function renderFootprintCandles(
+  ctx: CanvasRenderingContext2D,
+  mapper: CoordMapper,
+  opts: FootprintCandlesOptions
+): void {
+  const { width, height, priceScale, timeToX, priceToY } = mapper;
+  const klines = opts.klines;
+  if (klines.length === 0) return;
+
+  const visible: Array<{ candle: BybitKline; x: number }> = [];
+  for (let i = 0; i < klines.length; i += 1) {
+    const c = klines[i];
+    const x = timeToX(c.time);
+    if (x === null || x < -48 || x > width + 48) continue;
+    visible.push({ candle: c, x });
+  }
+  if (visible.length === 0) return;
+
+  let barSpacing = 12;
+  if (visible.length >= 2) {
+    let minDx = Infinity;
+    for (let i = 1; i < visible.length; i += 1) {
+      const dx = Math.abs(visible[i].x - visible[i - 1].x);
+      if (dx > 0.5 && dx < minDx) minDx = dx;
+    }
+    if (Number.isFinite(minDx)) barSpacing = minDx;
+  }
+
+  const refPrice = visible[visible.length - 1].candle.close || mapper.livePrice || 1;
+  const inferredTick =
+    mapper.tickSize && mapper.tickSize > 0
+      ? mapper.tickSize
+      : Math.pow(10, -Math.max(0, Math.min(8, priceScale)));
+  const rowStep = computeFootprintRowStep({
+    baseTick: inferredTick,
+    referencePrice: refPrice,
+    priceToY,
+    minRowPx: 14,
+  });
+
+  const fpBars = buildCandleFootprintBars({
+    symbol: opts.symbol,
+    klines: visible.map((v) => v.candle),
+    intervalSec: opts.intervalSec,
+    rowStep,
+  });
+
+  const upColor = opts.bodyUpColor || '#10b981';
+  const downColor = opts.bodyDownColor || '#f43f5e';
+  const showVa = opts.showValueArea !== false;
+
+  ctx.save();
+  ctx.font = '600 9px "JetBrains Mono", monospace';
+  ctx.textBaseline = 'middle';
+
+  for (let idx = 0; idx < fpBars.length; idx += 1) {
+    const bar = fpBars[idx];
+    const c = bar.candle;
+    const xCenter = visible[idx].x;
+    const slot = computeFootprintSlot(xCenter, barSpacing);
+
+    const yOpen = priceToY(c.open);
+    const yClose = priceToY(c.close);
+    const yHigh = priceToY(c.high);
+    const yLow = priceToY(c.low);
+    if (yOpen === null || yClose === null || yHigh === null || yLow === null) continue;
+    if (Math.max(yLow, yHigh) < -20 || Math.min(yLow, yHigh) > height + 20) continue;
+
+    const isBull = c.close >= c.open;
+    const candleTone = isBull ? upColor : downColor;
+
+    // 1. Slim Tradoor-style OHLC candle on left of slot (or crisp full candle when zoomed out)
+    if (slot.candleWidth > 0) {
+      const wickX = Math.round(slot.candleLeft + slot.candleWidth / 2) + 0.5;
+      ctx.strokeStyle = candleTone;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(wickX, yHigh);
+      ctx.lineTo(wickX, yLow);
+      ctx.stroke();
+
+      const bodyTop = Math.min(yOpen, yClose);
+      const bodyH = Math.max(1.5, Math.abs(yClose - yOpen));
+      ctx.fillStyle = hexToRgba(candleTone, 0.88);
+      ctx.fillRect(slot.candleLeft, bodyTop, slot.candleWidth, bodyH);
+    } else {
+      // Zoomed out fallback: clean delta-accented candlestick
+      const cw = Math.max(2, Math.min(14, slot.slotWidth));
+      const wickX = Math.round(xCenter) + 0.5;
+      ctx.strokeStyle = candleTone;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(wickX, yHigh);
+      ctx.lineTo(wickX, yLow);
+      ctx.stroke();
+
+      const bodyTop = Math.min(yOpen, yClose);
+      const bodyH = Math.max(1.5, Math.abs(yClose - yOpen));
+      ctx.fillStyle = hexToRgba(bar.delta >= 0 ? upColor : downColor, 0.72);
+      ctx.fillRect(xCenter - cw / 2, bodyTop, cw, bodyH);
+      continue;
+    }
+
+    // 2. Value Area (70%) subtle bracket behind footprint cells
+    if (showVa && bar.vahPrice !== null && bar.valPrice !== null) {
+      const yVaTop = priceToY(bar.vahPrice + rowStep);
+      const yVaBot = priceToY(bar.valPrice);
+      if (yVaTop !== null && yVaBot !== null) {
+        const vaTop = Math.min(yVaTop, yVaBot);
+        const vaH = Math.max(2, Math.abs(yVaBot - yVaTop));
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.05)';
+        ctx.fillRect(slot.cellsLeft, vaTop, slot.cellsWidth, vaH);
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.45)';
+        ctx.fillRect(slot.cellsLeft - 1, vaTop, 1.5, vaH);
+      }
+    }
+
+    // 3. Footprint Price Rows
+    const isSplit = opts.mode === 'split';
+    const halfGap = 1;
+    const halfW = Math.max(4, Math.floor((slot.cellsWidth - halfGap) / 2));
+    const singleW = slot.cellsWidth;
+
+    for (let rIdx = 0; rIdx < bar.rows.length; rIdx += 1) {
+      const row = bar.rows[rIdx];
+      const yRowTop = priceToY(row.price + rowStep);
+      const yRowBot = priceToY(row.price);
+      if (yRowTop === null || yRowBot === null) continue;
+      const top = Math.min(yRowTop, yRowBot);
+      const rawH = Math.abs(yRowBot - yRowTop);
+      if (top + rawH < 0 || top > height) continue;
+      const cellH = Math.max(1.5, rawH - 1);
+      const showLabel = cellH >= 10.5 && (isSplit ? halfW >= 22 : singleW >= 26);
+
+      if (isSplit) {
+        const sellRatio = bar.loudestLevel > 0 ? Math.min(1, row.sell / bar.loudestLevel) : 0;
+        const buyRatio = bar.loudestLevel > 0 ? Math.min(1, row.buy / bar.loudestLevel) : 0;
+        const sellAlpha = (52 + 190 * Math.sqrt(sellRatio)) / 255;
+        const buyAlpha = (52 + 190 * Math.sqrt(buyRatio)) / 255;
+
+        const leftX = slot.cellsLeft;
+        const rightX = slot.cellsLeft + halfW + halfGap;
+
+        if (row.sell > 0) {
+          ctx.fillStyle = `rgba(244, 63, 94, ${sellAlpha.toFixed(3)})`;
+          ctx.fillRect(leftX, top, halfW, cellH);
+        }
+        if (row.buy > 0) {
+          ctx.fillStyle = `rgba(16, 185, 129, ${buyAlpha.toFixed(3)})`;
+          ctx.fillRect(rightX, top, halfW, cellH);
+        }
+
+        // Stacked Imbalance Rails (3+ consecutive diagonal 2.5x imbalances)
+        if (row.stackedSell) {
+          ctx.fillStyle = '#fb7185';
+          ctx.fillRect(leftX, top, 2, cellH);
+        }
+        if (row.stackedBuy) {
+          ctx.fillStyle = '#34d399';
+          ctx.fillRect(rightX + halfW - 2, top, 2, cellH);
+        }
+
+        if (showLabel) {
+          if (row.sell > 0) {
+            ctx.fillStyle = row.sellImbalance ? '#fecdd3' : '#f1f5f9';
+            ctx.textAlign = 'right';
+            ctx.fillText(formatFootprintCompactNumber(row.sell), leftX + halfW - 2, top + cellH / 2);
+          }
+          if (row.buy > 0) {
+            ctx.fillStyle = row.buyImbalance ? '#a7f3d0' : '#f1f5f9';
+            ctx.textAlign = 'left';
+            ctx.fillText(formatFootprintCompactNumber(row.buy), rightX + 2, top + cellH / 2);
+          }
+        }
+      } else if (opts.mode === 'delta' || opts.mode === 'ladder') {
+        const val = opts.mode === 'ladder' ? row.cumDelta : row.delta;
+        const denom = opts.mode === 'ladder' ? bar.loudestCumDelta : bar.loudestDelta;
+        const ratio = denom > 0 ? Math.min(1, Math.abs(val) / denom) : 0;
+        const alpha = (56 + 188 * Math.sqrt(ratio)) / 255;
+        ctx.fillStyle =
+          val >= 0
+            ? `rgba(16, 185, 129, ${alpha.toFixed(3)})`
+            : `rgba(244, 63, 94, ${alpha.toFixed(3)})`;
+        ctx.fillRect(slot.cellsLeft, top, singleW, cellH);
+
+        if (showLabel) {
+          ctx.fillStyle = '#f8fafc';
+          ctx.textAlign = 'center';
+          ctx.fillText(
+            `${val > 0 ? '+' : ''}${formatFootprintCompactNumber(val)}`,
+            slot.cellsLeft + singleW / 2,
+            top + cellH / 2
+          );
+        }
+      } else if (opts.mode === 'cluster') {
+        const ratio = bar.loudestTotal > 0 ? Math.min(1, row.total / bar.loudestTotal) : 0;
+        const barW = Math.max(2, singleW * ratio);
+        const dominantBull = row.buy >= row.sell;
+        ctx.fillStyle = dominantBull ? 'rgba(16, 185, 129, 0.22)' : 'rgba(244, 63, 94, 0.22)';
+        ctx.fillRect(slot.cellsLeft, top, singleW, cellH);
+        ctx.fillStyle = dominantBull ? 'rgba(16, 185, 129, 0.78)' : 'rgba(244, 63, 94, 0.78)';
+        ctx.fillRect(slot.cellsLeft, top, barW, cellH);
+
+        if (showLabel) {
+          ctx.fillStyle = '#f8fafc';
+          ctx.textAlign = 'center';
+          ctx.fillText(
+            formatFootprintCompactNumber(row.total),
+            slot.cellsLeft + singleW / 2,
+            top + cellH / 2
+          );
+        }
+      } else {
+        // 'total'
+        const ratio = bar.loudestTotal > 0 ? Math.min(1, row.total / bar.loudestTotal) : 0;
+        const alpha = (52 + 190 * Math.sqrt(ratio)) / 255;
+        ctx.fillStyle = `rgba(56, 189, 248, ${alpha.toFixed(3)})`;
+        ctx.fillRect(slot.cellsLeft, top, singleW, cellH);
+
+        if (showLabel) {
+          ctx.fillStyle = '#f8fafc';
+          ctx.textAlign = 'center';
+          ctx.fillText(
+            formatFootprintCompactNumber(row.total),
+            slot.cellsLeft + singleW / 2,
+            top + cellH / 2
+          );
+        }
+      }
+
+      // Gold POC outline on highest-volume level inside candle
+      if (row.isPoc) {
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(
+          slot.cellsLeft + 0.5,
+          top + 0.5,
+          Math.max(2, slot.cellsWidth - 1),
+          Math.max(1.5, cellH - 1)
+        );
+      }
+    }
+
+    // 4. Per-candle Delta Footer badge directly below bar low
+    if (slot.cellsWidth >= 26 && yLow + 14 < height - 10) {
+      const deltaStr = `${bar.delta >= 0 ? '+' : ''}${formatFootprintCompactNumber(bar.delta)}`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = bar.delta >= 0 ? '#34d399' : '#fb7185';
+      ctx.fillText(deltaStr, slot.cellsLeft + slot.cellsWidth / 2, yLow + 9);
+      if (bar.isTickExact) {
+        ctx.fillStyle = '#00e0ff';
+        ctx.beginPath();
+        ctx.arc(slot.candleLeft + slot.candleWidth / 2, yLow + 9, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
+function renderTickLevelDeltaSubgraph(
+  ctx: CanvasRenderingContext2D,
+  mapper: CoordMapper,
+  opts: TickLevelDeltaOptions
+): void {
+  const { width, height, timeToX } = mapper;
+  const klines = opts.klines;
+  if (klines.length === 0 || height < 150) return;
+
+  const bandH = Math.min(96, Math.max(68, Math.round(height * 0.22)));
+  const bandTop = height - bandH;
+  const plotTop = bandTop + 18;
+  const plotBot = height - 8;
+  const plotH = Math.max(24, plotBot - plotTop);
+  const zeroY = Math.round(plotTop + plotH / 2) + 0.5;
+  const halfH = Math.max(10, plotH / 2 - 2);
+
+  const series = computeTickLevelDeltaSeries({
+    symbol: opts.symbol,
+    klines,
+    intervalSec: opts.intervalSec,
+  });
+
+  const visible: Array<{ x: number; pt: (typeof series)[number] }> = [];
+  let maxAbsDelta = 0;
+  let maxBuySellSide = 0;
+  let minCvd = Infinity;
+  let maxCvd = -Infinity;
+
+  for (let i = 0; i < series.length; i += 1) {
+    const pt = series[i];
+    const x = timeToX(pt.time);
+    if (x === null || x < -32 || x > width + 32) continue;
+    visible.push({ x, pt });
+    const peakExcursion = Math.max(Math.abs(pt.delta), Math.abs(pt.maxDelta), Math.abs(pt.minDelta));
+    if (peakExcursion > maxAbsDelta) maxAbsDelta = peakExcursion;
+    if (pt.buyVolume > maxBuySellSide) maxBuySellSide = pt.buyVolume;
+    if (pt.sellVolume > maxBuySellSide) maxBuySellSide = pt.sellVolume;
+    if (pt.cumDelta < minCvd) minCvd = pt.cumDelta;
+    if (pt.cumDelta > maxCvd) maxCvd = pt.cumDelta;
+  }
+  if (visible.length === 0) return;
+
+  let barSpacing = 10;
+  if (visible.length >= 2) {
+    let minDx = Infinity;
+    for (let i = 1; i < visible.length; i += 1) {
+      const dx = Math.abs(visible[i].x - visible[i - 1].x);
+      if (dx > 0.5 && dx < minDx) minDx = dx;
+    }
+    if (Number.isFinite(minDx)) barSpacing = minDx;
+  }
+  const colW = Math.max(2, Math.min(28, barSpacing * 0.68));
+  const scaleDenom = Math.max(1e-9, maxAbsDelta, maxBuySellSide * 0.45);
+
+  ctx.save();
+  // Translucent backdrop directly below candles cleanly separating Tick-Level sub-graph
+  ctx.fillStyle = 'rgba(7, 9, 14, 0.80)';
+  ctx.fillRect(0, bandTop, width, bandH);
+  ctx.strokeStyle = 'rgba(51, 65, 85, 0.65)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, Math.round(bandTop) + 0.5);
+  ctx.lineTo(width, Math.round(bandTop) + 0.5);
+  ctx.stroke();
+
+  // Zero-delta horizontal axis
+  ctx.strokeStyle = 'rgba(100, 116, 139, 0.35)';
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath();
+  ctx.moveTo(0, zeroY);
+  ctx.lineTo(width, zeroY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Render Buy/Sell background capsules, Net Delta bars & intrabar MaxΔ/MinΔ footprint wicks
+  const showBarText = colW >= 24;
+  ctx.font = '600 8.5px "JetBrains Mono", monospace';
+  ctx.textAlign = 'center';
+
+  for (let i = 0; i < visible.length; i += 1) {
+    const { x, pt } = visible[i];
+    const left = x - colW / 2;
+
+    // 1) Faint footprint capsule: Aggressive Buy above zero, Aggressive Sell below zero
+    if (maxBuySellSide > 0) {
+      const buyH = Math.min(halfH, (pt.buyVolume / maxBuySellSide) * halfH * 0.92);
+      const sellH = Math.min(halfH, (pt.sellVolume / maxBuySellSide) * halfH * 0.92);
+      if (buyH > 0.5) {
+        ctx.fillStyle = 'rgba(16, 185, 129, 0.16)';
+        ctx.fillRect(left, zeroY - buyH, colW, buyH);
+      }
+      if (sellH > 0.5) {
+        ctx.fillStyle = 'rgba(244, 63, 94, 0.16)';
+        ctx.fillRect(left, zeroY, colW, sellH);
+      }
+    }
+
+    // 2) Intrabar MaxΔ / MinΔ footprint excursion wick
+    const yMax = zeroY - Math.min(halfH, (Math.max(0, pt.maxDelta) / scaleDenom) * halfH);
+    const yMin = zeroY + Math.min(halfH, (Math.max(0, -pt.minDelta) / scaleDenom) * halfH);
+    const xCenter = Math.round(x) + 0.5;
+    if (yMin - yMax > 1.5) {
+      ctx.strokeStyle = pt.delta >= 0 ? 'rgba(52, 211, 153, 0.55)' : 'rgba(251, 113, 133, 0.55)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(xCenter, yMax);
+      ctx.lineTo(xCenter, yMin);
+      ctx.stroke();
+    }
+
+    // 3) Solid Net Delta column aligned directly under candle center
+    const deltaMag = Math.min(halfH, (Math.abs(pt.delta) / scaleDenom) * halfH);
+    const innerW = Math.max(1.5, colW * 0.64);
+    const innerLeft = x - innerW / 2;
+    if (pt.delta >= 0) {
+      ctx.fillStyle = pt.isTickExact ? 'rgba(16, 185, 129, 0.95)' : 'rgba(16, 185, 129, 0.72)';
+      ctx.fillRect(innerLeft, zeroY - Math.max(1, deltaMag), innerW, Math.max(1, deltaMag));
+    } else {
+      ctx.fillStyle = pt.isTickExact ? 'rgba(244, 63, 94, 0.95)' : 'rgba(244, 63, 94, 0.72)';
+      ctx.fillRect(innerLeft, zeroY, innerW, Math.max(1, deltaMag));
+    }
+
+    if (pt.isTickExact && colW >= 4) {
+      ctx.fillStyle = '#00e0ff';
+      ctx.fillRect(x - 1, bandTop + 14, 2, 2);
+    }
+
+    if (showBarText) {
+      ctx.fillStyle = pt.delta >= 0 ? '#6ee7b7' : '#fda4af';
+      const label = `${pt.delta >= 0 ? '+' : ''}${formatFootprintCompactNumber(pt.delta)}`;
+      ctx.textBaseline = pt.delta >= 0 ? 'bottom' : 'top';
+      const labelY =
+        pt.delta >= 0
+          ? Math.max(plotTop + 7, zeroY - deltaMag - 1)
+          : Math.min(plotBot - 7, zeroY + deltaMag + 1);
+      ctx.fillText(label, x, labelY);
+    }
+  }
+
+  // 4) Smooth CVD (Cumulative Delta) Line across visible columns
+  const cvdSpan = maxCvd - minCvd;
+  if (visible.length >= 2 && Number.isFinite(cvdSpan) && cvdSpan > 1e-9) {
+    ctx.strokeStyle = 'rgba(0, 224, 255, 0.85)';
+    ctx.lineWidth = 1.35;
+    ctx.beginPath();
+    for (let i = 0; i < visible.length; i += 1) {
+      const { x, pt } = visible[i];
+      const norm = (pt.cumDelta - minCvd) / cvdSpan;
+      const y = plotBot - norm * plotH;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  // 5) Crisp Header Readout inside Sub-Graph (active hovered candle or latest bar)
+  const focusItem =
+    opts.hoveredTimeSec !== null && opts.hoveredTimeSec !== undefined
+      ? visible.find((v) => v.pt.time === opts.hoveredTimeSec)?.pt ??
+        visible[visible.length - 1].pt
+      : visible[visible.length - 1].pt;
+
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+  const hdrY = bandTop + 9;
+  const tagText = 'TICK-LEVEL Δ';
+  ctx.font = `700 9.5px ${SENTINEL_HUD_FONT}`;
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillText(tagText, 10, hdrY);
+  let cursorX = 10 + ctx.measureText(tagText).width + 8;
+
+  ctx.font = '600 9.5px "JetBrains Mono", monospace';
+  const buyTxt = `B:${formatFootprintCompactNumber(focusItem.buyVolume)}`;
+  const sellTxt = `S:${formatFootprintCompactNumber(focusItem.sellVolume)}`;
+  const netTxt = `Δ:${focusItem.delta >= 0 ? '+' : ''}${formatFootprintCompactNumber(focusItem.delta)}`;
+  const cvdTxt = `CVD:${focusItem.cumDelta >= 0 ? '+' : ''}${formatFootprintCompactNumber(focusItem.cumDelta)}`;
+
+  ctx.fillStyle = '#10b981';
+  ctx.fillText(buyTxt, cursorX, hdrY);
+  cursorX += ctx.measureText(buyTxt).width + 7;
+
+  ctx.fillStyle = '#f43f5e';
+  ctx.fillText(sellTxt, cursorX, hdrY);
+  cursorX += ctx.measureText(sellTxt).width + 7;
+
+  ctx.fillStyle = focusItem.delta >= 0 ? '#34d399' : '#fb7185';
+  ctx.fillText(netTxt, cursorX, hdrY);
+  cursorX += ctx.measureText(netTxt).width + 7;
+
+  ctx.fillStyle = '#00e0ff';
+  ctx.fillText(cvdTxt, cursorX, hdrY);
+  cursorX += ctx.measureText(cvdTxt).width + 8;
+
+  const srcBadge = focusItem.isTickExact ? 'LIVE TICK' : 'OHLC EST';
+  ctx.font = `700 8.5px ${SENTINEL_HUD_FONT}`;
+  ctx.fillStyle = focusItem.isTickExact ? '#00e0ff' : '#64748b';
+  if (cursorX + 44 < width - 8) {
+    ctx.fillText(srcBadge, cursorX, hdrY);
+  }
+
+  ctx.restore();
+}
+
 function renderVolumeCandles(
   ctx: CanvasRenderingContext2D,
   mapper: CoordMapper,
@@ -763,7 +1255,9 @@ export function renderChartOverlay(
   mobileCrosshair?: MobileCrosshairOverlay | null,
   drawingDefaults?: DrawingDefaultsConfig,
   volumeProfile?: VolumeProfileOptions,
-  smcPulse?: SmcStructurePulseOverlay | null
+  smcPulse?: SmcStructurePulseOverlay | null,
+  footprintCandles?: FootprintCandlesOptions,
+  tickLevelDelta?: TickLevelDeltaOptions
 ): void {
   const { width, height, priceScale, timeToX, priceToY } = mapper;
   ctx.clearRect(0, 0, width, height);
@@ -791,6 +1285,16 @@ export function renderChartOverlay(
   // 0b-2. Render Volume-Proportional Candles when Volume Candles chart style is active
   if (volumeCandles?.enabled && volumeCandles.klines.length > 0) {
     renderVolumeCandles(ctx, mapper, volumeCandles);
+  }
+
+  // 0b-3. Render Footprint Orderflow Candles when Footprint chart style is active
+  if (footprintCandles?.enabled && footprintCandles.klines.length > 0) {
+    renderFootprintCandles(ctx, mapper, footprintCandles);
+  }
+
+  // 0b-4. Render Tick-Level Delta Sub-Graph directly below each candle
+  if (tickLevelDelta?.enabled && tickLevelDelta.klines.length > 0) {
+    renderTickLevelDeltaSubgraph(ctx, mapper, tickLevelDelta);
   }
 
   // 0c. Render Trade Panel Entry/TP/SL Shaded Preview Zone

@@ -6,6 +6,7 @@ import {
   parseLinearPerpInstruments,
   parseOrderbookLevels,
   parseRestKlines,
+  parseRestRecentTrades,
   type RawBybitInstrument,
   type RawBybitTicker,
 } from './parser.ts';
@@ -17,6 +18,7 @@ import {
   type BybitOrderbookSnapshot,
   type BybitPerpInstrument,
   type BybitTicker,
+  type BybitTradePrint,
 } from '../../shared/types.ts';
 import type { CryptocapUsdtDFeed } from '../market/cryptocapFeed.ts';
 
@@ -94,6 +96,12 @@ export class BybitRestClient {
     { data: BybitOrderbookSnapshot; fetchedAt: number }
   >();
   private readonly orderbookInFlight = new Map<string, Promise<BybitOrderbookSnapshot>>();
+
+  private readonly recentTradesCache = new Map<
+    string,
+    { data: BybitTradePrint[]; fetchedAt: number }
+  >();
+  private readonly recentTradesInFlight = new Map<string, Promise<BybitTradePrint[]>>();
 
   private activeRequests = 0;
   private lastRequestStartAt = 0;
@@ -568,6 +576,53 @@ export class BybitRestClient {
     })();
 
     this.orderbookInFlight.set(cacheKey, promise);
+    return promise;
+  }
+
+  public async getRecentTrades(symbol: string, limit = 1000): Promise<BybitTradePrint[]> {
+    const norm = normalizeSymbol(symbol);
+    if (!norm) throw new Error('Invalid symbol parameter');
+    if (isCryptocapUsdtD(norm)) {
+      return [];
+    }
+    const clampedLimit = Math.max(1, Math.min(1000, Math.trunc(limit)));
+    const cacheKey = `${norm}:${clampedLimit}`;
+    const now = Date.now();
+    const cached = this.recentTradesCache.get(cacheKey);
+    if (cached && now - cached.fetchedAt < ORDERBOOK_TTL_MS) {
+      return cached.data;
+    }
+
+    const existingFlight = this.recentTradesInFlight.get(cacheKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
+
+    const params = new URLSearchParams({
+      category: 'linear',
+      symbol: norm,
+      limit: String(clampedLimit),
+    });
+
+    const promise = (async () => {
+      try {
+        const envelope = await this.fetchJson<{ list?: unknown[] }>(
+          `/v5/market/recent-trade?${params.toString()}`
+        );
+        const trades = parseRestRecentTrades(envelope.result?.list ?? [], norm);
+        this.recentTradesCache.set(cacheKey, { data: trades, fetchedAt: Date.now() });
+        return trades;
+      } catch (err) {
+        if (cached) {
+          return cached.data;
+        }
+        throw err;
+      } finally {
+        this.recentTradesInFlight.delete(cacheKey);
+      }
+    })();
+
+    this.recentTradesInFlight.set(cacheKey, promise);
     return promise;
   }
 }

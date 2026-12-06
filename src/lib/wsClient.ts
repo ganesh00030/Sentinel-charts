@@ -3,6 +3,7 @@ import type {
   BybitKline,
   BybitLiquidationEvent,
   BybitTicker,
+  BybitTradePrint,
   ClientWsMessage,
   OrderbookLevel,
   ServerWsMessage,
@@ -254,6 +255,46 @@ export function parseDirectBybitWsFrame(rawText: string, nowMs = Date.now()): Se
       out.push({ type: 'liquidation', symbol, data: ev });
     }
     return out;
+  }
+
+  if (topic.startsWith('publicTrade.')) {
+    const symbol = topic.slice('publicTrade.'.length);
+    const list = Array.isArray(msg.data) ? msg.data : msg.data ? [msg.data] : [];
+    const trades: BybitTradePrint[] = [];
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const row = item as Record<string, unknown>;
+      const side =
+        row.S === 'Buy' || row.side === 'Buy'
+          ? 'Buy'
+          : row.S === 'Sell' || row.side === 'Sell'
+            ? 'Sell'
+            : null;
+      if (!side) continue;
+      const price = Number(row.p ?? row.price);
+      const qty = Number(row.v ?? row.size);
+      const timeMs = Number(row.T ?? row.time ?? ts);
+      if (
+        !Number.isFinite(price) ||
+        price <= 0 ||
+        !Number.isFinite(qty) ||
+        qty <= 0 ||
+        !Number.isFinite(timeMs) ||
+        timeMs <= 0
+      ) {
+        continue;
+      }
+      const tradeId = typeof row.i === 'string' && row.i ? row.i : undefined;
+      trades.push({
+        symbol: typeof row.s === 'string' && row.s ? row.s : symbol,
+        timeMs: Math.trunc(timeMs),
+        price,
+        qty,
+        side,
+        ...(tradeId ? { tradeId } : {}),
+      });
+    }
+    return trades.length > 0 ? [{ type: 'trade', symbol, data: trades }] : [];
   }
 
   return [];
@@ -741,7 +782,8 @@ export class PerpWsClient {
       parsed.type === 'kline' ||
       parsed.type === 'ticker' ||
       parsed.type === 'orderbook' ||
-      parsed.type === 'liquidation'
+      parsed.type === 'liquidation' ||
+      parsed.type === 'trade'
     ) {
       this.lastDataAt = now;
       this.upstreamConnected = true;

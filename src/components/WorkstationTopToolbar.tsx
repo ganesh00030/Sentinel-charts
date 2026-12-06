@@ -94,6 +94,7 @@ interface WorkstationTopToolbarProps {
 const CHART_TYPES: Array<{ id: ChartType; label: string }> = [
   { id: 'candles', label: 'Candles' },
   { id: 'volume_candles', label: 'Volume Candles' },
+  { id: 'footprint', label: 'Footprint' },
   { id: 'hollow', label: 'Hollow Candles' },
   { id: 'bars', label: 'OHLC Bars' },
   { id: 'line', label: 'Line' },

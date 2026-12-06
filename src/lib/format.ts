@@ -1,10 +1,71 @@
-import type { BybitInterval } from '../../shared/types';
+import { isCryptocapUsdtD, type BybitInterval, type ChartSettings } from '../../shared/types';
+
+export function clampPriceScale(scale: number): number {
+  if (!Number.isFinite(scale)) return 2;
+  return Math.max(0, Math.min(8, Math.trunc(scale)));
+}
+
+export function deriveDecimalsFromTickSize(tickSize: number | undefined): number | null {
+  if (typeof tickSize !== 'number' || !Number.isFinite(tickSize) || tickSize <= 0) {
+    return null;
+  }
+  const exp = -Math.log10(tickSize);
+  if (Number.isFinite(exp)) {
+    const rounded = Math.round(exp);
+    if (Math.abs(Math.pow(10, -rounded) - tickSize) / tickSize < 0.5) {
+      return clampPriceScale(rounded);
+    }
+  }
+  const fixed = tickSize.toFixed(10).replace(/0+$/, '');
+  const dot = fixed.indexOf('.');
+  return dot === -1 ? 0 : clampPriceScale(fixed.length - dot - 1);
+}
+
+export function resolveInstrumentPricePrecision(params: {
+  activeInstrument?: { priceScale?: number; tickSize?: number } | null;
+  symbol: string;
+  precisionSetting?: ChartSettings['symbol']['precision'];
+}): { priceScale: number; tickSize: number } {
+  const { activeInstrument, symbol, precisionSetting } = params;
+  if (precisionSetting !== undefined && precisionSetting !== 'default') {
+    const numericSetting = Number(precisionSetting);
+    if (Number.isFinite(numericSetting)) {
+      const priceScale = clampPriceScale(numericSetting);
+      return { priceScale, tickSize: Math.pow(10, -priceScale) };
+    }
+  }
+
+  const fallbackScale = isCryptocapUsdtD(symbol) ? 3 : 2;
+  if (activeInstrument) {
+    const hasExplicitScale =
+      typeof activeInstrument.priceScale === 'number' &&
+      Number.isFinite(activeInstrument.priceScale) &&
+      activeInstrument.priceScale >= 0;
+    const derivedFromTick = deriveDecimalsFromTickSize(activeInstrument.tickSize);
+    const priceScale = hasExplicitScale
+      ? clampPriceScale(activeInstrument.priceScale!)
+      : (derivedFromTick ?? fallbackScale);
+    const tickSize =
+      typeof activeInstrument.tickSize === 'number' &&
+      Number.isFinite(activeInstrument.tickSize) &&
+      activeInstrument.tickSize > 0
+        ? activeInstrument.tickSize
+        : Math.pow(10, -priceScale);
+    return { priceScale, tickSize };
+  }
+
+  return {
+    priceScale: fallbackScale,
+    tickSize: Math.pow(10, -fallbackScale),
+  };
+}
 
 export function formatPrice(price: number | undefined, priceScale = 2): string {
   if (price === undefined || !Number.isFinite(price)) return '—';
+  const safeScale = clampPriceScale(priceScale);
   return price.toLocaleString('en-US', {
-    minimumFractionDigits: priceScale,
-    maximumFractionDigits: priceScale,
+    minimumFractionDigits: safeScale,
+    maximumFractionDigits: safeScale,
   });
 }
 

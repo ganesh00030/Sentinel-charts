@@ -15,6 +15,7 @@ import {
   type BybitPerpInstrument,
   type BybitTicker,
   type BybitTradeDashboard,
+  type BybitTradePrint,
   type BybitTradeStatus,
   type CoinglassHeatmapModel,
   type CoinglassHeatmapRange,
@@ -42,6 +43,7 @@ import {
   parseLinearPerpInstruments,
   parseOrderbookLevels,
   parseRestKlines,
+  parseRestRecentTrades,
   type RawBybitInstrument,
   type RawBybitTicker,
 } from '../../server/bybit/parser';
@@ -385,6 +387,24 @@ export async function fetchOrderbook(symbol: string, limit = 50): Promise<BybitO
       updateId: typeof res?.updateId === 'number' ? res.updateId : 0,
       timestamp: typeof res?.timestamp === 'number' ? res.timestamp : Date.now(),
     };
+  }
+}
+
+export async function fetchRecentTrades(symbol: string, limit = 1000): Promise<BybitTradePrint[]> {
+  if (isCryptocapUsdtD(symbol)) return [];
+  const clampedLimit = Math.max(1, Math.min(1000, Math.trunc(limit)));
+  try {
+    const result = await fetchBybitPublicJson<{ list?: unknown[] }>(
+      `/v5/market/recent-trade?category=linear&symbol=${encodeURIComponent(symbol)}&limit=${clampedLimit}`,
+      4_500
+    );
+    return parseRestRecentTrades(result.list ?? [], symbol);
+  } catch {
+    const qs = new URLSearchParams({ symbol, limit: String(clampedLimit) });
+    const res = await apiFetch<{ trades?: BybitTradePrint[] }>(
+      `/api/market/recent-trades?${qs.toString()}`
+    );
+    return Array.isArray(res?.trades) ? res.trades : [];
   }
 }
 

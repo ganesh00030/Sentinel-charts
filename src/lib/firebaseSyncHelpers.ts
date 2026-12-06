@@ -96,6 +96,7 @@ export function parseFirebaseUiStateJson(
 export const VALID_CHART_TYPES = new Set([
   'candles',
   'volume_candles',
+  'footprint',
   'hollow',
   'bars',
   'line',
@@ -106,7 +107,15 @@ export const VALID_CHART_TYPES = new Set([
 export interface SyncedPaneSlot {
   symbol: string;
   interval: BybitInterval;
-  chartType: 'candles' | 'volume_candles' | 'hollow' | 'bars' | 'line' | 'area' | 'heikin_ashi';
+  chartType:
+    | 'candles'
+    | 'volume_candles'
+    | 'footprint'
+    | 'hollow'
+    | 'bars'
+    | 'line'
+    | 'area'
+    | 'heikin_ashi';
 }
 
 export function normalizeWorkspacePanesForSync(rawPanes: unknown): SyncedPaneSlot[] | null {

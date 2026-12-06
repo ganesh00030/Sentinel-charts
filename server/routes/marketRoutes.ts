@@ -126,6 +126,23 @@ export function createMarketRouter(bybitRest: BybitRestClient, wsHub: BybitWsHub
     }
   });
 
+  router.get('/recent-trades', async (req, res) => {
+    const symbol = normalizeSymbol(req.query.symbol);
+    const limit = req.query.limit !== undefined ? Number(req.query.limit) : 1000;
+
+    if (!symbol) {
+      res.status(400).json({ error: 'Valid Bybit linear perpetual symbol is required.' });
+      return;
+    }
+
+    try {
+      const trades = await bybitRest.getRecentTrades(symbol, limit);
+      res.json({ symbol, count: trades.length, trades });
+    } catch (err) {
+      sendMarketError(res, err, 'Failed to fetch recent Bybit trades');
+    }
+  });
+
   router.get('/coinglass/liquidation-heatmap', async (req, res) => {
     const symbol = normalizeSymbol(req.query.symbol) ?? 'BTCUSDT';
     const model = parseHeatmapModel(req.query.model);

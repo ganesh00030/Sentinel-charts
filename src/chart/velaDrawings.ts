@@ -2762,6 +2762,7 @@ interface VelaNativeRendererLike {
   plot?: HTMLElement | null;
   maximizedPaneId?: string | null;
   dataDblClick?: (x: number, y: number) => void;
+  setPricePrecision?: (mintick: number | undefined) => void;
   input?: {
     deps?: {
       dataDblClick?: (x: number, y: number) => void;
@@ -5707,18 +5708,30 @@ export function invalidateVelaScene(chart: unknown, level = 3): boolean {
 }
 
 interface VelaSmoothDragInputControllerLike {
+  el?: HTMLElement | null;
   dragging?: boolean;
+  region?: string;
   verticalPan?: boolean;
   freePending?: boolean;
   startX?: number;
   startY?: number;
   startRightOffset?: number;
+  touches?: Map<number, { x: number; y: number }>;
   onDown?: (e: PointerEvent) => void;
   onMove?: (e: PointerEvent) => void;
+  onUp?: (e: PointerEvent) => void;
+  onCancel?: (e: PointerEvent) => void;
+  onWheel?: (e: WheelEvent) => void;
+  onDblClick?: (e: MouseEvent) => void;
+  cancelLongPress?: () => void;
+  endGesture?: (e: PointerEvent) => void;
+  attach?: (el: HTMLElement) => void;
+  detach?: () => void;
   deps?: {
     getViewport?: () => { barSpacing: number; rightOffset: number };
     beginPricePan?: (y: number, createIfAuto?: boolean) => boolean;
     panPriceBy?: (dy: number) => void;
+    onPointerMove?: (x: number | null, y: number | null) => void;
   };
 }
 
@@ -5744,10 +5757,16 @@ export interface VelaSmoothDragOptions {
    * immediately from frame 0 on both desktop mouse and mobile touch without Vela's 2px DRAG_SLOP jump.
    */
   isAutoScaleLocked?: () => boolean;
+  /**
+   * Returns true when all chart pan/zoom/scale/fling gestures must stay frozen
+   * (e.g., while precision mobile crosshair is active so finger drags only move the crosshair).
+   */
+  isViewportLocked?: () => boolean;
 }
 
 /**
- * Eliminates Vela InputController drag wiggling on both desktop mouse and mobile single-finger touch:
+ * Eliminates Vela InputController drag wiggling on both desktop mouse and mobile single-finger touch,
+ * and enforces viewport locking whenever mobile crosshair mode is active:
  * 1. Re-synchronizes `input.startRightOffset` to the post-clamp viewport rightOffset on `pointerdown`
  *    so the first `pointermove` never jumps by an unclamped offset delta.
  * 2. When Auto-Scale is OFF (`!isAutoScaleLocked()`), immediately activates `beginPricePan(y, true)`
@@ -5756,6 +5775,8 @@ export interface VelaSmoothDragOptions {
  * 3. When Auto-Scale is ON (`isAutoScaleLocked()`), keeps `freePending = false` during horizontal
  *    drags so normal hand tremor doesn't accidentally break Auto-Scale, and smoothly interpolates
  *    `pane.scale` toward `pane.scaleTarget` during drag instead of hard-stepping at integer bar boundaries.
+ * 4. When `isViewportLocked()` is true (e.g. mobile crosshair active), blocks `onDown`, `onMove`,
+ *    `onUp`, `onCancel`, `onWheel`, and `onDblClick` so charts never pan, zoom, scale, or fling under the finger.
  */
 export function installVelaSmoothDragSupport(
   chart: unknown,
@@ -5767,35 +5788,127 @@ export function installVelaSmoothDragSupport(
     return () => {};
   }
 
+  const attachedEl = input.el ?? null;
+  const canRebindEl =
+    Boolean(attachedEl) &&
+    typeof input.detach === 'function' &&
+    typeof input.attach === 'function';
+  if (canRebindEl) {
+    input.detach!();
+  }
+
   const origOnDown = input.onDown;
+  const origOnMove = typeof input.onMove === 'function' ? input.onMove : null;
+  const origOnUp = typeof input.onUp === 'function' ? input.onUp : null;
+  const origOnCancel = typeof input.onCancel === 'function' ? input.onCancel : null;
+  const origOnWheel = typeof input.onWheel === 'function' ? input.onWheel : null;
+  const origOnDblClick = typeof input.onDblClick === 'function' ? input.onDblClick : null;
   const origComputeScales =
     typeof native.computeScales === 'function' ? native.computeScales : null;
 
-  input.onDown = function patchedOnDown(this: VelaSmoothDragInputControllerLike, e: PointerEvent) {
-    origOnDown.call(this, e);
-    if (!this.dragging) return;
+  const resetLockedGesture = (ev?: PointerEvent) => {
+    input.cancelLongPress?.();
+    input.touches?.clear?.();
+    if (input.dragging) {
+      if (ev && typeof input.endGesture === 'function') {
+        input.endGesture(ev);
+      } else {
+        input.dragging = false;
+        input.freePending = false;
+      }
+    }
+    input.verticalPan = false;
+    input.deps?.onPointerMove?.(null, null);
+  };
+
+  // Use arrow functions bound lexically to `input` (never `this`), because DOM addEventListener
+  // invokes registered handlers with `this === canvasEl` rather than the InputController instance.
+  input.onDown = (e: PointerEvent) => {
+    if (options?.isViewportLocked?.()) {
+      resetLockedGesture(e);
+      return;
+    }
+
+    origOnDown.call(input, e);
+    if (!input.dragging) return;
+    if (input.region && input.region !== 'data') return;
 
     // 1. Sync startRightOffset to post-clamp viewport rightOffset so frame 1 never jumps horizontally
-    const vp = this.deps?.getViewport?.();
+    const vp = input.deps?.getViewport?.();
     if (vp && Number.isFinite(vp.rightOffset)) {
-      this.startRightOffset = vp.rightOffset;
+      input.startRightOffset = vp.rightOffset;
     }
 
     const autoLocked = options?.isAutoScaleLocked?.() ?? false;
     if (!autoLocked) {
       // 2. Free 2D pan mode (Auto-Scale OFF): lock manual price pan immediately at pointerdown (0px slop)
       // on both desktop mouse and mobile single-finger touch so computeScales() never snaps at 2px.
-      if (!this.verticalPan && typeof this.deps?.beginPricePan === 'function') {
-        const sy = typeof this.startY === 'number' ? this.startY : 0;
-        this.verticalPan = this.deps.beginPricePan(sy, true);
+      if (!input.verticalPan && typeof input.deps?.beginPricePan === 'function') {
+        const sy = typeof input.startY === 'number' ? input.startY : 0;
+        input.verticalPan = input.deps.beginPricePan(sy, true);
       }
-      this.freePending = false;
+      input.freePending = false;
     } else {
       // 3. Auto-Scale locked ON: keep Auto-Scale active during horizontal dragging instead of
       // unlocking manualScale on a 2px vertical tremor.
-      this.freePending = false;
+      input.freePending = false;
     }
   };
+
+  if (origOnMove) {
+    input.onMove = (e: PointerEvent) => {
+      if (options?.isViewportLocked?.()) {
+        if (input.dragging) {
+          resetLockedGesture(e);
+        }
+        return;
+      }
+      origOnMove.call(input, e);
+    };
+  }
+
+  if (origOnUp) {
+    input.onUp = (e: PointerEvent) => {
+      if (options?.isViewportLocked?.()) {
+        resetLockedGesture(e);
+        return;
+      }
+      origOnUp.call(input, e);
+    };
+  }
+
+  if (origOnCancel) {
+    input.onCancel = (e: PointerEvent) => {
+      if (options?.isViewportLocked?.()) {
+        resetLockedGesture(e);
+        return;
+      }
+      origOnCancel.call(input, e);
+    };
+  }
+
+  if (origOnWheel) {
+    input.onWheel = (e: WheelEvent) => {
+      if (options?.isViewportLocked?.()) {
+        e.preventDefault();
+        return;
+      }
+      origOnWheel.call(input, e);
+    };
+  }
+
+  if (origOnDblClick) {
+    input.onDblClick = (e: MouseEvent) => {
+      if (options?.isViewportLocked?.()) {
+        return;
+      }
+      origOnDblClick.call(input, e);
+    };
+  }
+
+  if (canRebindEl && attachedEl) {
+    input.attach!(attachedEl);
+  }
 
   if (origComputeScales) {
     native.computeScales = function patchedComputeScales(this: VelaSmoothDragNativeLike) {
@@ -5847,7 +5960,23 @@ export function installVelaSmoothDragSupport(
 
   return () => {
     try {
+      const currentEl = input.el ?? null;
+      const canRestoreEl =
+        Boolean(currentEl) &&
+        typeof input.detach === 'function' &&
+        typeof input.attach === 'function';
+      if (canRestoreEl) {
+        input.detach!();
+      }
       input.onDown = origOnDown;
+      if (origOnMove) input.onMove = origOnMove;
+      if (origOnUp) input.onUp = origOnUp;
+      if (origOnCancel) input.onCancel = origOnCancel;
+      if (origOnWheel) input.onWheel = origOnWheel;
+      if (origOnDblClick) input.onDblClick = origOnDblClick;
+      if (canRestoreEl && currentEl) {
+        input.attach!(currentEl);
+      }
       if (origComputeScales) {
         native.computeScales = origComputeScales;
       }
@@ -6113,4 +6242,115 @@ export function shouldSyncViewportOverlays(flags: {
     flags.paperOrderCount > 0
   );
 }
+
+export function formatVelaPriceSurface(params: {
+  value: number;
+  priceScale: number;
+  mode: 'price' | 'percent' | 'indexed';
+  surface: string;
+  crosshairPaneKind: 'price' | 'study' | null;
+  fallback: () => string;
+}): string {
+  const { value, priceScale, mode, surface, crosshairPaneKind, fallback } = params;
+  if (mode !== 'price' || !Number.isFinite(value)) {
+    return fallback();
+  }
+  if (surface === 'lastPrice' || surface === 'drawing') {
+    return formatPrice(value, priceScale);
+  }
+  if (surface === 'crosshair') {
+    return crosshairPaneKind === 'study' ? fallback() : formatPrice(value, priceScale);
+  }
+  return fallback();
+}
+
+export function formatVelaPriceAxisTicks(
+  ctx: {
+    pane: { kind: 'price' | 'study' };
+    min: number;
+    max: number;
+    mode: 'price' | 'percent' | 'indexed';
+    defaults: ReadonlyArray<{ price: number; label: string; major?: boolean }>;
+  },
+  priceScale: number,
+  rsiCfg: { upperLevel: number; lowerLevel: number }
+): Array<{ price: number; label: string; major?: boolean }> | null {
+  if (ctx.pane.kind === 'study' && ctx.min >= -15 && ctx.max <= 115) {
+    const upper = Math.round(rsiCfg.upperLevel);
+    const lower = Math.round(rsiCfg.lowerLevel);
+    const seen = new Set<number>();
+    const out: Array<{ price: number; label: string; major?: boolean }> = [];
+    for (const t of ctx.defaults) {
+      const rounded = Math.round(t.price);
+      if (rounded === upper || rounded === lower) continue;
+      if (seen.has(rounded)) continue;
+      seen.add(rounded);
+      out.push({ price: t.price, label: String(rounded), major: t.major });
+    }
+    return out;
+  }
+
+  if (ctx.pane.kind === 'price' && ctx.mode === 'price') {
+    return ctx.defaults.map((t) => ({
+      price: t.price,
+      label: formatPrice(t.price, priceScale),
+      major: t.major,
+    }));
+  }
+
+  return null;
+}
+
+export interface TimeScrollToolbarInput {
+  isProgrammatic: boolean;
+  isViewingPast: boolean;
+  liveBarOffscreen: boolean;
+  horizontalShiftBars: number;
+  horizontalWheelScroll: boolean;
+  isVerticalResizeSettle: boolean;
+}
+
+export interface TimeScrollToolbarResult {
+  action: 'hide' | 'reveal' | 'ignore';
+  scheduleIdleReveal: boolean;
+}
+
+export function evaluateTimeScrollToolbarHidden(
+  input: TimeScrollToolbarInput
+): TimeScrollToolbarResult {
+  if (input.isProgrammatic) {
+    return { action: 'ignore', scheduleIdleReveal: false };
+  }
+  if (input.isViewingPast || input.liveBarOffscreen) {
+    return { action: 'hide', scheduleIdleReveal: false };
+  }
+  if (
+    !input.isVerticalResizeSettle &&
+    (input.horizontalWheelScroll || input.horizontalShiftBars >= 0.45)
+  ) {
+    return { action: 'hide', scheduleIdleReveal: true };
+  }
+  if (!input.isVerticalResizeSettle) {
+    return { action: 'reveal', scheduleIdleReveal: false };
+  }
+  return { action: 'ignore', scheduleIdleReveal: false };
+}
+
+/**
+ * Converts a horizontal drag delta (px) on the crosshair pan grab handle into a signed
+ * Vela `chart.panBy(fraction)` step: dragging right pulls historical bars in (`fraction < 0`),
+ * dragging left advances toward newer bars (`fraction > 0`).
+ */
+export function computeGrabHandlePanFraction(
+  dxPx: number,
+  viewportWidthPx: number
+): number {
+  if (!Number.isFinite(dxPx) || dxPx === 0) return 0;
+  const safeWidth = Math.max(120, Number.isFinite(viewportWidthPx) ? viewportWidthPx : 360);
+  const clampedDx = Math.max(-safeWidth, Math.min(safeWidth, dxPx));
+  return -clampedDx / safeWidth;
+}
+
+
+
 

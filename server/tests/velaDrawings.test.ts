@@ -2629,4 +2629,429 @@ test('spreadSelectedAxisTagPositions separates colliding box/level badges cleanl
   assert.ok(bottomEdge[1].adjustedY - bottomEdge[0].adjustedY >= 19);
 });
 
+test('installVelaSmoothDragSupport locks pan, pinch, fling, wheel, and dblclick when mobile crosshair is active even when invoked with DOM element as this', async () => {
+  const { installVelaSmoothDragSupport } = await import('../../src/chart/velaDrawings.ts');
+
+  let viewportLocked = false;
+  let downCalls = 0;
+  let moveCalls = 0;
+  let upCalls = 0;
+  let cancelCalls = 0;
+  let wheelCalls = 0;
+  let dblClickCalls = 0;
+  let detachCalls = 0;
+  let attachCalls = 0;
+  let cancelLongPressCalls = 0;
+  let endGestureCalls = 0;
+  const pointerMoveArgs: Array<[number | null, number | null]> = [];
+  const fakeEl = {} as HTMLElement;
+  const touches = new Map<number, { x: number; y: number }>([[1, { x: 100, y: 120 }]]);
+
+  const input: Record<string, unknown> = {
+    el: fakeEl,
+    dragging: false,
+    region: 'data',
+    verticalPan: false,
+    freePending: false,
+    startX: 0,
+    startY: 0,
+    startRightOffset: 0,
+    touches,
+    deps: {
+      getViewport: () => ({ barSpacing: 10, rightOffset: 5 }),
+      beginPricePan: () => true,
+      onPointerMove: (x: number | null, y: number | null) => {
+        pointerMoveArgs.push([x, y]);
+      },
+    },
+    cancelLongPress() {
+      cancelLongPressCalls += 1;
+    },
+    endGesture() {
+      endGestureCalls += 1;
+      (this as { dragging: boolean; freePending: boolean }).dragging = false;
+      (this as { dragging: boolean; freePending: boolean }).freePending = false;
+    },
+    attach(el: HTMLElement) {
+      attachCalls += 1;
+      (this as { el: HTMLElement }).el = el;
+    },
+    detach() {
+      detachCalls += 1;
+    },
+    onDown() {
+      assert.equal(this, input);
+      downCalls += 1;
+      (this as { dragging: boolean }).dragging = true;
+    },
+    onMove() {
+      assert.equal(this, input);
+      moveCalls += 1;
+    },
+    onUp() {
+      assert.equal(this, input);
+      upCalls += 1;
+      (this as { dragging: boolean }).dragging = false;
+    },
+    onCancel() {
+      assert.equal(this, input);
+      cancelCalls += 1;
+      (this as { dragging: boolean }).dragging = false;
+    },
+    onWheel() {
+      assert.equal(this, input);
+      wheelCalls += 1;
+    },
+    onDblClick() {
+      assert.equal(this, input);
+      dblClickCalls += 1;
+    },
+  };
+
+  const uninstall = installVelaSmoothDragSupport(
+    { rendererPort: { input } },
+    {
+      isAutoScaleLocked: () => false,
+      isViewportLocked: () => viewportLocked,
+    }
+  );
+
+  assert.equal(detachCalls, 1);
+  assert.equal(attachCalls, 1);
+
+  // Invoke listeners with `fakeEl` as `this` (exact browser DOM addEventListener semantics)
+  const invokeAsDomListener = <E,>(fn: unknown, ev: E) =>
+    (fn as (this: HTMLElement, e: E) => void).call(fakeEl, ev);
+
+  // 1. Unlocked (crosshair invisible): normal drag passes through with `this === input`
+  invokeAsDomListener(input.onDown, {} as PointerEvent);
+  invokeAsDomListener(input.onMove, {} as PointerEvent);
+  assert.equal(downCalls, 1);
+  assert.equal(moveCalls, 1);
+  assert.equal(input.dragging, true);
+  assert.equal(input.verticalPan, true);
+
+  // 2. Crosshair turns visible mid-gesture -> onMove resets `input` (NOT `fakeEl`) immediately
+  viewportLocked = true;
+  invokeAsDomListener(input.onMove, {} as PointerEvent);
+  assert.equal(moveCalls, 1);
+  assert.equal(input.dragging, false);
+  assert.equal(endGestureCalls, 1);
+  assert.equal(cancelLongPressCalls, 1);
+  assert.equal(touches.size, 0);
+  assert.deepEqual(pointerMoveArgs.at(-1), [null, null]);
+
+  // 3. Subsequent touch/drag/pinch/cancel/wheel/dblclick while crosshair is visible stay locked
+  invokeAsDomListener(input.onDown, {} as PointerEvent);
+  invokeAsDomListener(input.onMove, {} as PointerEvent);
+  invokeAsDomListener(input.onUp, {} as PointerEvent);
+  invokeAsDomListener(input.onCancel, {} as PointerEvent);
+  let wheelPrevented = false;
+  invokeAsDomListener(input.onWheel, {
+    preventDefault: () => {
+      wheelPrevented = true;
+    },
+  } as unknown as WheelEvent);
+  invokeAsDomListener(input.onDblClick, {} as MouseEvent);
+
+  assert.equal(downCalls, 1);
+  assert.equal(moveCalls, 1);
+  assert.equal(upCalls, 0);
+  assert.equal(cancelCalls, 0);
+  assert.equal(wheelCalls, 0);
+  assert.equal(wheelPrevented, true);
+  assert.equal(dblClickCalls, 0);
+
+  // 4. Crosshair turns invisible -> chart automatically unlocks on the very next interaction
+  viewportLocked = false;
+  invokeAsDomListener(input.onDown, {} as PointerEvent);
+  invokeAsDomListener(input.onMove, {} as PointerEvent);
+  invokeAsDomListener(input.onUp, {} as PointerEvent);
+  assert.equal(downCalls, 2);
+  assert.equal(moveCalls, 2);
+  assert.equal(upCalls, 1);
+  assert.equal(input.dragging, false);
+
+  uninstall();
+  assert.equal(detachCalls, 2);
+  assert.equal(attachCalls, 2);
+});
+
+test('resolveInstrumentPricePrecision respects activeInstrument.priceScale across diverse crypto pairs and overrides', async () => {
+  const { resolveInstrumentPricePrecision, formatPrice } = await import('../../src/lib/format.ts');
+
+  // BTCUSDT (priceScale: 1, tickSize: 0.1)
+  const btc = resolveInstrumentPricePrecision({
+    activeInstrument: { priceScale: 1, tickSize: 0.1 },
+    symbol: 'BTCUSDT',
+    precisionSetting: 'default',
+  });
+  assert.equal(btc.priceScale, 1);
+  assert.equal(btc.tickSize, 0.1);
+  assert.equal(formatPrice(94250.5, btc.priceScale), '94,250.5');
+
+  // DOGEUSDT (priceScale: 5, tickSize: 0.00001)
+  const doge = resolveInstrumentPricePrecision({
+    activeInstrument: { priceScale: 5, tickSize: 0.00001 },
+    symbol: 'DOGEUSDT',
+    precisionSetting: 'default',
+  });
+  assert.equal(doge.priceScale, 5);
+  assert.equal(doge.tickSize, 0.00001);
+  assert.equal(formatPrice(0.18452, doge.priceScale), '0.18452');
+
+  // 1000PEPEUSDT (priceScale: 7, tickSize: 0.0000001)
+  const pepe = resolveInstrumentPricePrecision({
+    activeInstrument: { priceScale: 7, tickSize: 0.0000001 },
+    symbol: '1000PEPEUSDT',
+    precisionSetting: 'default',
+  });
+  assert.equal(pepe.priceScale, 7);
+  assert.equal(formatPrice(0.0084123, pepe.priceScale), '0.0084123');
+
+  // Zero-decimal pair (priceScale: 0, tickSize: 1)
+  const zeroDec = resolveInstrumentPricePrecision({
+    activeInstrument: { priceScale: 0, tickSize: 1 },
+    symbol: 'SHIB1000USDT',
+    precisionSetting: 'default',
+  });
+  assert.equal(zeroDec.priceScale, 0);
+  assert.equal(formatPrice(1234, zeroDec.priceScale), '1,234');
+
+  // Explicit chart settings override wins over instrument default
+  const overridden = resolveInstrumentPricePrecision({
+    activeInstrument: { priceScale: 5, tickSize: 0.00001 },
+    symbol: 'DOGEUSDT',
+    precisionSetting: '3',
+  });
+  assert.equal(overridden.priceScale, 3);
+  assert.equal(formatPrice(0.18452, overridden.priceScale), '0.185');
+
+  // CRYPTOCAP:USDT.D fallback before instruments load
+  const usdtD = resolveInstrumentPricePrecision({
+    activeInstrument: undefined,
+    symbol: 'CRYPTOCAP:USDT.D',
+    precisionSetting: 'default',
+  });
+  assert.equal(usdtD.priceScale, 3);
+  assert.equal(formatPrice(4.567, usdtD.priceScale), '4.567');
+});
+
+test('formatVelaPriceSurface and formatVelaPriceAxisTicks enforce priceScale on price pane while preserving study & percent modes', async () => {
+  const { formatVelaPriceAxisTicks, formatVelaPriceSurface } = await import('../../src/chart/velaDrawings.ts');
+
+  const fallback = () => 'FALLBACK';
+
+  // Price pane surfaces use activeInstrument priceScale
+  assert.equal(
+    formatVelaPriceSurface({
+      value: 0.18452,
+      priceScale: 5,
+      mode: 'price',
+      surface: 'crosshair',
+      crosshairPaneKind: 'price',
+      fallback,
+    }),
+    '0.18452'
+  );
+  assert.equal(
+    formatVelaPriceSurface({
+      value: 94250.5,
+      priceScale: 1,
+      mode: 'price',
+      surface: 'lastPrice',
+      crosshairPaneKind: null,
+      fallback,
+    }),
+    '94,250.5'
+  );
+  assert.equal(
+    formatVelaPriceSurface({
+      value: 2.3456,
+      priceScale: 4,
+      mode: 'price',
+      surface: 'drawing',
+      crosshairPaneKind: 'price',
+      fallback,
+    }),
+    '2.3456'
+  );
+
+  // Study pane crosshair & percent/indexed modes delegate cleanly to Vela fallback
+  assert.equal(
+    formatVelaPriceSurface({
+      value: 62.4,
+      priceScale: 5,
+      mode: 'price',
+      surface: 'crosshair',
+      crosshairPaneKind: 'study',
+      fallback,
+    }),
+    'FALLBACK'
+  );
+  assert.equal(
+    formatVelaPriceSurface({
+      value: 12.34,
+      priceScale: 5,
+      mode: 'percent',
+      surface: 'crosshair',
+      crosshairPaneKind: 'price',
+      fallback,
+    }),
+    'FALLBACK'
+  );
+
+  // Axis ticks format price pane ticks using instrument priceScale
+  const priceTicks = formatVelaPriceAxisTicks(
+    {
+      pane: { kind: 'price' },
+      min: 0.18,
+      max: 0.19,
+      mode: 'price',
+      defaults: [
+        { price: 0.182, label: '0.18', major: true },
+        { price: 0.18654, label: '0.19' },
+      ],
+    },
+    5,
+    { upperLevel: 60, lowerLevel: 40 }
+  );
+  assert.deepEqual(priceTicks, [
+    { price: 0.182, label: '0.18200', major: true },
+    { price: 0.18654, label: '0.18654', major: undefined },
+  ]);
+
+  // RSI study pane still formats integer ticks and omits upper/lower bands
+  const rsiTicks = formatVelaPriceAxisTicks(
+    {
+      pane: { kind: 'study' },
+      min: 0,
+      max: 100,
+      mode: 'price',
+      defaults: [
+        { price: 20, label: '20.00' },
+        { price: 40, label: '40.00' },
+        { price: 60, label: '60.00' },
+        { price: 80, label: '80.00', major: true },
+      ],
+    },
+    5,
+    { upperLevel: 60, lowerLevel: 40 }
+  );
+  assert.deepEqual(rsiTicks, [
+    { price: 20, label: '20', major: undefined },
+    { price: 80, label: '80', major: true },
+  ]);
+
+  // Percent mode or non-RSI study panes return null for native Vela rendering
+  assert.equal(
+    formatVelaPriceAxisTicks(
+      {
+        pane: { kind: 'price' },
+        min: -5,
+        max: 5,
+        mode: 'percent',
+        defaults: [{ price: 1, label: '+1.00%' }],
+      },
+      5,
+      { upperLevel: 60, lowerLevel: 40 }
+    ),
+    null
+  );
+});
+
+test('evaluateTimeScrollToolbarHidden hides on time scroll, ignores resize settle/programmatic transitions, and reveals at present', async () => {
+  const { evaluateTimeScrollToolbarHidden } = await import('../../src/chart/velaDrawings.ts');
+
+  // Programmatic chart transitions (market switch, replay, temporary autoscale) never toggle toolbar
+  assert.deepEqual(
+    evaluateTimeScrollToolbarHidden({
+      isProgrammatic: true,
+      isViewingPast: true,
+      liveBarOffscreen: true,
+      horizontalShiftBars: 12,
+      horizontalWheelScroll: true,
+      isVerticalResizeSettle: false,
+    }),
+    { action: 'ignore', scheduleIdleReveal: false }
+  );
+
+  // Scrolling back into past bars or pushing live bar offscreen hides toolbar persistently until returning to present
+  assert.deepEqual(
+    evaluateTimeScrollToolbarHidden({
+      isProgrammatic: false,
+      isViewingPast: true,
+      liveBarOffscreen: false,
+      horizontalShiftBars: 0,
+      horizontalWheelScroll: false,
+      isVerticalResizeSettle: false,
+    }),
+    { action: 'hide', scheduleIdleReveal: false }
+  );
+  assert.deepEqual(
+    evaluateTimeScrollToolbarHidden({
+      isProgrammatic: false,
+      isViewingPast: false,
+      liveBarOffscreen: true,
+      horizontalShiftBars: 0,
+      horizontalWheelScroll: false,
+      isVerticalResizeSettle: true,
+    }),
+    { action: 'hide', scheduleIdleReveal: false }
+  );
+
+  // Horizontal time scroll near live edge hides toolbar temporarily and schedules idle reveal
+  assert.deepEqual(
+    evaluateTimeScrollToolbarHidden({
+      isProgrammatic: false,
+      isViewingPast: false,
+      liveBarOffscreen: false,
+      horizontalShiftBars: 1.2,
+      horizontalWheelScroll: false,
+      isVerticalResizeSettle: false,
+    }),
+    { action: 'hide', scheduleIdleReveal: true }
+  );
+  assert.deepEqual(
+    evaluateTimeScrollToolbarHidden({
+      isProgrammatic: false,
+      isViewingPast: false,
+      liveBarOffscreen: false,
+      horizontalShiftBars: 0,
+      horizontalWheelScroll: true,
+      isVerticalResizeSettle: false,
+    }),
+    { action: 'hide', scheduleIdleReveal: true }
+  );
+
+  // Toolbar-height resize feedback loop settles at present are ignored
+  assert.deepEqual(
+    evaluateTimeScrollToolbarHidden({
+      isProgrammatic: false,
+      isViewingPast: false,
+      liveBarOffscreen: false,
+      horizontalShiftBars: 0.1,
+      horizontalWheelScroll: false,
+      isVerticalResizeSettle: true,
+    }),
+    { action: 'ignore', scheduleIdleReveal: false }
+  );
+
+  // Returning to present bars reveals the toolbar cleanly
+  assert.deepEqual(
+    evaluateTimeScrollToolbarHidden({
+      isProgrammatic: false,
+      isViewingPast: false,
+      liveBarOffscreen: false,
+      horizontalShiftBars: 0.1,
+      horizontalWheelScroll: false,
+      isVerticalResizeSettle: false,
+    }),
+    { action: 'reveal', scheduleIdleReveal: false }
+  );
+});
+
+
+
+
 

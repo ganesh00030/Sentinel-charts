@@ -51,6 +51,7 @@ interface MobileAllSettingsSheetProps {
 const CHART_TYPE_OPTIONS: Array<{ id: ChartType; label: string }> = [
   { id: 'candles', label: 'Candles' },
   { id: 'volume_candles', label: 'Volume Candles' },
+  { id: 'footprint', label: 'Footprint' },
   { id: 'hollow', label: 'Hollow' },
   { id: 'bars', label: 'Bars' },
   { id: 'line', label: 'Line' },
