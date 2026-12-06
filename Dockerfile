@@ -1,14 +1,14 @@
-FROM node:20-alpine AS builder
+FROM node:24-slim AS builder
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci
+RUN npm ci --include=dev || npm install --include=dev
 COPY . .
 RUN npm run build
 
-FROM node:20-alpine
+FROM node:24-slim
 WORKDIR /app
 COPY package*.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev || npm install --omit=dev
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/shared ./shared
@@ -26,4 +26,3 @@ EXPOSE 7860 3000
 
 USER node
 CMD ["npm", "start"]
-

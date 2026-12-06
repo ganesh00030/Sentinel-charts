@@ -1,0 +1,78 @@
+name: Sync to Hugging Face Spaces
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  sync-to-hf-space:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Hugging Face configuration
+        id: check_hf
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE_ID: ${{ vars.HF_SPACE_ID || secrets.HF_SPACE_ID }}
+          HF_USERNAME: ${{ vars.HF_USERNAME || secrets.HF_USERNAME }}
+          HF_SPACE_NAME: ${{ vars.HF_SPACE_NAME || secrets.HF_SPACE_NAME }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          SPACE_ID="${HF_SPACE_ID}"
+          if [ -z "$SPACE_ID" ] && [ -n "$HF_USERNAME" ] && [ -n "$HF_SPACE_NAME" ]; then
+            SPACE_ID="${HF_USERNAME}/${HF_SPACE_NAME}"
+          fi
+          if [ -z "$HF_TOKEN" ] || [ -z "$SPACE_ID" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Missing HF_TOKEN secret or HF_SPACE_ID variable (format: username/space-name)."
+              exit 1
+            fi
+            echo "Skipping Hugging Face Spaces sync (HF_TOKEN secret or HF_SPACE_ID variable not configured yet)."
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "space_id=${SPACE_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Install huggingface_hub
+        if: steps.check_hf.outputs.enabled == 'true'
+        run: python3 -m pip install --quiet --upgrade huggingface_hub
+
+      - name: Upload repository to Hugging Face Space
+        if: steps.check_hf.outputs.enabled == 'true'
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE_ID: ${{ steps.check_hf.outputs.space_id }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          api = HfApi(token=os.environ["HF_TOKEN"].strip())
+          space_id = os.environ["HF_SPACE_ID"].strip()
+          sha = os.environ.get("GITHUB_SHA", "")[:7]
+
+          api.upload_folder(
+              folder_path=".",
+              repo_id=space_id,
+              repo_type="space",
+              commit_message=f"Sync Sentinel Chart from GitHub ({sha})" if sha else "Sync Sentinel Chart from GitHub",
+              ignore_patterns=[
+                  ".git/**",
+                  ".github/**",
+                  "android/**",
+                  "node_modules/**",
+                  "dist/**",
+                  ".aistudio/**",
+                  "public/assets/aistudio/**",
+                  "data/**",
+                  "*.sqlite*",
+                  "firebase-applet-config.json",
+              ],
+              delete_patterns=["*"],
+          )
+          print(f"Synced to Hugging Face Space: https://huggingface.co/spaces/{space_id}")
+          PY
