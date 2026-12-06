@@ -221,8 +221,10 @@ import {
   deleteFirebaseAlert,
   deleteFirebaseNote,
   normalizeDesktopTabsForSync,
+  normalizeScopedChartViewportState,
   normalizeWorkspacePanesForSync,
   parseFirebaseUiStateJson,
+  resolveScopedWorkspaceChartUpdate,
   saveFirebaseDrawings,
   saveFirebaseNote,
   saveFirebaseWorkspace,
@@ -232,6 +234,8 @@ import {
   subscribeFirebaseWorkspace,
   toggleFirebaseAlert,
   type FirebaseWorkspaceData,
+  type ScopedChartViewportState,
+  type WorkspaceDeviceKind,
 } from './lib/firebaseSync';
 import {
   cancelPaperOrder,
@@ -861,6 +865,13 @@ export default function App() {
   const lastBackendUiSigRef = useRef<string>('');
   const lastAppliedBackendUiTsRef = useRef<number>(0);
   const suppressBackendUiPushUntilMsRef = useRef<number>(0);
+  const [workspaceDeviceKind] = useState<WorkspaceDeviceKind>(() =>
+    typeof window !== 'undefined' && (isNativeAndroid() || window.innerWidth < 1024)
+      ? 'mobile'
+      : 'desktop'
+  );
+  const remoteDesktopChartStateRef = useRef<ScopedChartViewportState | null>(null);
+  const remoteMobileChartStateRef = useRef<ScopedChartViewportState | null>(null);
   const bridgedFirebaseUidRef = useRef<string | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileViewTab>('chart');
   const [indicatorsModalOpen, setIndicatorsModalOpen] = useState(false);
@@ -3176,47 +3187,33 @@ export default function App() {
         return;
       }
 
-      const syncedTabs = rich ? normalizeDesktopTabsForSync(rich.desktopTabs) : null;
-      let resolvedActiveSymbol = input.activeSymbol;
-      let resolvedActiveInterval = input.activeInterval;
-      let resolvedLayoutType = input.layoutType;
+      const {
+        applyChartState,
+        remoteDesktopChartState,
+        remoteMobileChartState,
+      } = resolveScopedWorkspaceChartUpdate({
+        rich,
+        deviceKind: workspaceDeviceKind,
+        activeSymbol: input.activeSymbol,
+        activeInterval: input.activeInterval,
+        layoutType: input.layoutType,
+      });
 
-      if (syncedTabs && syncedTabs.length > 0) {
-        const targetTab =
-          (typeof rich?.activeDesktopTabId === 'string'
-            ? syncedTabs.find((t) => t.id === rich.activeDesktopTabId)
-            : undefined) ?? syncedTabs[0];
-        if (!resolvedLayoutType) {
-          resolvedLayoutType = targetTab.layoutType;
-        }
-        const prefix = targetTab.id === 'dtab-1' ? '' : `${targetTab.id}-`;
-        const desiredPaneId =
-          typeof rich?.activePaneId === 'string' ? rich.activePaneId : targetTab.activePaneId;
-        const activeIdx = targetTab.panes.findIndex(
-          (_, idx) => `${prefix}pane-${idx + 1}` === desiredPaneId
-        );
-        const targetPane = targetTab.panes[activeIdx >= 0 ? activeIdx : 0] ?? targetTab.panes[0];
-        if (targetPane) {
-          if (!resolvedActiveSymbol) resolvedActiveSymbol = targetPane.symbol;
-          if (!resolvedActiveInterval) resolvedActiveInterval = targetPane.interval;
-        }
-      }
+      const sigTopLevel =
+        remoteDesktopChartState ??
+        normalizeScopedChartViewportState({
+          activeSymbol: input.activeSymbol,
+          activeInterval: input.activeInterval,
+          layoutType: input.layoutType,
+          activeDesktopTabId: rich?.activeDesktopTabId,
+          activePaneId: rich?.activePaneId,
+          panes: rich?.panes,
+          desktopTabs: rich?.desktopTabs,
+        });
 
-      const fallbackSymbol =
-        resolvedActiveSymbol ??
-        (Array.isArray(rich?.panes) &&
-        rich.panes[0] &&
-        typeof (rich.panes[0] as Record<string, unknown>).symbol === 'string'
-          ? String((rich.panes[0] as Record<string, unknown>).symbol)
-          : activeSymbolRef.current);
-      const fallbackInterval =
-        resolvedActiveInterval ??
-        (Array.isArray(rich?.panes) &&
-        rich.panes[0] &&
-        typeof (rich.panes[0] as Record<string, unknown>).interval === 'string'
-          ? ((rich.panes[0] as Record<string, unknown>).interval as BybitInterval)
-          : '15');
-      const fallbackLayout = resolvedLayoutType ?? '1x1';
+      const fallbackSymbol = input.activeSymbol ?? sigTopLevel?.activeSymbol ?? activeSymbolRef.current;
+      const fallbackInterval = input.activeInterval ?? sigTopLevel?.activeInterval ?? '15';
+      const fallbackLayout = input.layoutType ?? sigTopLevel?.layoutType ?? '1x1';
 
       const richWatchlists =
         Array.isArray(rich?.watchlists) && rich.watchlists.length > 0
@@ -3249,6 +3246,13 @@ export default function App() {
         return;
       }
 
+      if (remoteDesktopChartState) {
+        remoteDesktopChartStateRef.current = remoteDesktopChartState;
+      }
+      if (remoteMobileChartState) {
+        remoteMobileChartStateRef.current = remoteMobileChartState;
+      }
+
       lastFirebaseWsSigRef.current = contentSig;
       lastBackendUiSigRef.current = contentSig;
       if (effectiveUpdatedAtMs > 0) {
@@ -3268,10 +3272,10 @@ export default function App() {
       suppressBackendUiPushUntilMsRef.current = suppressUntil;
 
       let appliedDesktopTabs = false;
-      if (rich) {
-        if (syncedTabs && syncedTabs.length > 0) {
+      if (applyChartState) {
+        if (applyChartState.desktopTabs && applyChartState.desktopTabs.length > 0) {
           appliedDesktopTabs = true;
-          const preliminaryTabs: DesktopChartTab[] = syncedTabs.map((t) => {
+          const preliminaryTabs: DesktopChartTab[] = applyChartState.desktopTabs.map((t) => {
             const prefix = t.id === 'dtab-1' ? '' : `${t.id}-`;
             const fullPanes: ChartPaneConfig[] = t.panes.map((slot, idx) => ({
               id: `${prefix}pane-${idx + 1}`,
@@ -3291,17 +3295,17 @@ export default function App() {
             };
           });
           const targetTabId =
-            typeof rich.activeDesktopTabId === 'string' &&
-            preliminaryTabs.some((t) => t.id === rich.activeDesktopTabId)
-              ? rich.activeDesktopTabId
+            applyChartState.activeDesktopTabId &&
+            preliminaryTabs.some((t) => t.id === applyChartState.activeDesktopTabId)
+              ? applyChartState.activeDesktopTabId
               : preliminaryTabs[0].id;
           const restoredTabs: DesktopChartTab[] = preliminaryTabs.map((t) => {
             if (
               t.id === targetTabId &&
-              typeof rich.activePaneId === 'string' &&
-              t.panes.some((p) => p.id === rich.activePaneId)
+              applyChartState.activePaneId &&
+              t.panes.some((p) => p.id === applyChartState.activePaneId)
             ) {
-              return { ...t, activePaneId: rich.activePaneId };
+              return { ...t, activePaneId: applyChartState.activePaneId };
             }
             return t;
           });
@@ -3311,29 +3315,37 @@ export default function App() {
           );
           setActiveDesktopTabId((prev) => (prev === targetTabId ? prev : targetTabId));
         } else {
-          const normalizedPanes = normalizeWorkspacePanesForSync(rich.panes);
-          if (normalizedPanes) {
+          if (applyChartState.panes) {
+            const scopedPanes = applyChartState.panes;
             setPanes((prev) =>
               prev.map((p, idx) => ({
                 ...p,
-                symbol: normalizedPanes[idx].symbol,
-                interval: normalizedPanes[idx].interval,
-                chartType: normalizedPanes[idx].chartType,
+                symbol: scopedPanes[idx].symbol,
+                interval: scopedPanes[idx].interval,
+                chartType: scopedPanes[idx].chartType,
               }))
             );
-          } else if (input.activeSymbol && input.activeInterval) {
+          } else {
             setPanes((prev) =>
               prev.map((p, idx) =>
                 idx === 0
-                  ? { ...p, symbol: input.activeSymbol!, interval: input.activeInterval! }
+                  ? {
+                      ...p,
+                      symbol: applyChartState.activeSymbol,
+                      interval: applyChartState.activeInterval,
+                    }
                   : p
               )
             );
           }
-          if (typeof rich.activePaneId === 'string') {
-            setActivePaneId(rich.activePaneId);
+          if (applyChartState.activePaneId) {
+            const nextPaneId = applyChartState.activePaneId;
+            setActivePaneId(nextPaneId);
           }
         }
+      }
+
+      if (rich) {
 
         if (typeof rich.rightSidebarOpen === 'boolean') {
           setRightSidebarOpen((prev) =>
@@ -3506,15 +3518,6 @@ export default function App() {
           }
         }
       } else {
-        if (input.activeSymbol && input.activeInterval) {
-          setPanes((prev) =>
-            prev.map((p, idx) =>
-              idx === 0
-                ? { ...p, symbol: input.activeSymbol!, interval: input.activeInterval! }
-                : p
-            )
-          );
-        }
         if (
           (input.watchlistSymbols && input.watchlistSymbols.length > 0) ||
           (input.redFlagSymbols && input.redFlagSymbols.length > 0)
@@ -3540,14 +3543,14 @@ export default function App() {
         }
       }
 
-      if (!appliedDesktopTabs && input.layoutType) {
-        setLayoutType(input.layoutType);
+      if (applyChartState && !appliedDesktopTabs) {
+        setLayoutType(applyChartState.layoutType);
       }
       if (input.sourceLabel) {
         setSyncNotice((prev) => (prev === input.sourceLabel ? prev : input.sourceLabel!));
       }
     },
-    []
+    [workspaceDeviceKind]
   );
 
   applyRemoteWorkspaceUiRef.current = applyRemoteWorkspaceUi;
@@ -3778,12 +3781,36 @@ export default function App() {
         chartType: p.chartType,
       }));
     const syncedDesktopTabs = normalizeDesktopTabsForSync(desktopTabs);
-    const nowMs = Date.now();
-    const uiStateJson = JSON.stringify({
-      panes: syncedPanes,
-      desktopTabs: syncedDesktopTabs ?? undefined,
+    const localChartState: ScopedChartViewportState = {
+      activeSymbol,
+      activeInterval: activePane.interval,
+      layoutType,
       activeDesktopTabId,
       activePaneId,
+      panes: syncedPanes,
+      ...(syncedDesktopTabs ? { desktopTabs: syncedDesktopTabs } : {}),
+    };
+    const desktopChartState =
+      workspaceDeviceKind === 'desktop'
+        ? localChartState
+        : (remoteDesktopChartStateRef.current ?? undefined);
+    const mobileChartState =
+      workspaceDeviceKind === 'mobile'
+        ? localChartState
+        : (remoteMobileChartStateRef.current ?? undefined);
+    const primaryTopLevel =
+      workspaceDeviceKind === 'desktop'
+        ? localChartState
+        : (desktopChartState ?? localChartState);
+    const nowMs = Date.now();
+    const uiStateJson = JSON.stringify({
+      sourceDevice: workspaceDeviceKind,
+      ...(desktopChartState ? { desktopChartState } : {}),
+      ...(mobileChartState ? { mobileChartState } : {}),
+      panes: primaryTopLevel.panes ?? syncedPanes,
+      desktopTabs: primaryTopLevel.desktopTabs ?? syncedDesktopTabs ?? undefined,
+      activeDesktopTabId: primaryTopLevel.activeDesktopTabId ?? activeDesktopTabId,
+      activePaneId: primaryTopLevel.activePaneId ?? activePaneId,
       rightSidebarOpen,
       rightTab,
       bottomDrawerOpen,
@@ -3806,9 +3833,9 @@ export default function App() {
       sourceClientId: paperSyncClientIdRef.current,
     });
     return {
-      activeSymbol,
-      activeInterval: activePane.interval,
-      layoutType,
+      activeSymbol: primaryTopLevel.activeSymbol,
+      activeInterval: primaryTopLevel.activeInterval,
+      layoutType: primaryTopLevel.layoutType,
       watchlistSymbols: primarySymbols,
       redFlagSymbols: redSymbols,
       uiStateJson,
@@ -3816,6 +3843,7 @@ export default function App() {
       updatedAtMs: nowMs,
     };
   }, [
+    workspaceDeviceKind,
     watchlists,
     activeWatchlistId,
     panes,
@@ -3890,6 +3918,8 @@ export default function App() {
       suppressFirebaseWsPushUntilMsRef.current = 0;
       firebaseDrawingsHydratedRef.current = false;
       lastFirebaseDrawingsSigRef.current = '';
+      remoteDesktopChartStateRef.current = null;
+      remoteMobileChartStateRef.current = null;
       return;
     }
 

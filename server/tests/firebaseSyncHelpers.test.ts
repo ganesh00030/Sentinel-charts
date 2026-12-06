@@ -4,8 +4,10 @@ import {
   buildBoundedDrawingsJson,
   buildCanonicalDrawingsSig,
   buildCanonicalWorkspaceSig,
+  normalizeScopedChartViewportState,
   normalizeWorkspacePanesForSync,
   parseFirebaseUiStateJson,
+  resolveScopedWorkspaceChartUpdate,
   sanitizeInterval,
   sanitizeLayout,
   sanitizeSymbol,
@@ -150,3 +152,176 @@ test('buildCanonicalDrawingsSig is invariant to symbol key insertion order', () 
   };
   assert.equal(buildCanonicalDrawingsSig(docA), buildCanonicalDrawingsSig(docB));
 });
+
+test('resolveScopedWorkspaceChartUpdate isolates Desktop and Mobile USDT pairs independently', () => {
+  const samplePanes = (sym: string, tf: string) => [
+    { id: 'pane-1', symbol: sym, interval: tf, chartType: 'candles' },
+    { id: 'pane-2', symbol: 'BTCUSDT', interval: '60', chartType: 'candles' },
+    { id: 'pane-3', symbol: 'ETHUSDT', interval: '240', chartType: 'candles' },
+    { id: 'pane-4', symbol: 'SOLUSDT', interval: 'D', chartType: 'candles' },
+  ];
+
+  // 1. Desktop changes to ETHUSDT before Mobile has ever written -> Mobile stays untouched
+  const desktopOnlySnapshot = {
+    sourceDevice: 'desktop',
+    desktopChartState: {
+      activeSymbol: 'ETHUSDT',
+      activeInterval: '60',
+      layoutType: '2x2',
+      panes: samplePanes('ETHUSDT', '60'),
+    },
+  };
+  const mobileFromDesktopOnly = resolveScopedWorkspaceChartUpdate({
+    rich: desktopOnlySnapshot,
+    deviceKind: 'mobile',
+    activeSymbol: 'ETHUSDT',
+    activeInterval: '60',
+    layoutType: '2x2',
+  });
+  assert.equal(mobileFromDesktopOnly.applyChartState, null);
+  assert.equal(mobileFromDesktopOnly.remoteDesktopChartState?.activeSymbol, 'ETHUSDT');
+  assert.equal(mobileFromDesktopOnly.remoteMobileChartState, null);
+
+  // 2. Mobile writes SOLUSDT before Desktop has written -> Desktop stays untouched
+  const mobileOnlySnapshot = {
+    sourceDevice: 'mobile',
+    mobileChartState: {
+      activeSymbol: 'SOLUSDT',
+      activeInterval: '15',
+      layoutType: '1x1',
+      panes: samplePanes('SOLUSDT', '15'),
+    },
+  };
+  const desktopFromMobileOnly = resolveScopedWorkspaceChartUpdate({
+    rich: mobileOnlySnapshot,
+    deviceKind: 'desktop',
+    activeSymbol: 'SOLUSDT',
+    activeInterval: '15',
+    layoutType: '1x1',
+  });
+  assert.equal(desktopFromMobileOnly.applyChartState, null);
+  assert.equal(desktopFromMobileOnly.remoteMobileChartState?.activeSymbol, 'SOLUSDT');
+  assert.equal(desktopFromMobileOnly.remoteDesktopChartState, null);
+
+  // 3. Both scoped states exist -> Desktop applies desktopChartState, Mobile applies mobileChartState
+  const dualSnapshot = {
+    sourceDevice: 'desktop',
+    desktopChartState: desktopOnlySnapshot.desktopChartState,
+    mobileChartState: mobileOnlySnapshot.mobileChartState,
+  };
+  const desktopRes = resolveScopedWorkspaceChartUpdate({
+    rich: dualSnapshot,
+    deviceKind: 'desktop',
+  });
+  const mobileRes = resolveScopedWorkspaceChartUpdate({
+    rich: dualSnapshot,
+    deviceKind: 'mobile',
+  });
+  assert.equal(desktopRes.applyChartState?.activeSymbol, 'ETHUSDT');
+  assert.equal(desktopRes.applyChartState?.layoutType, '2x2');
+  assert.equal(mobileRes.applyChartState?.activeSymbol, 'SOLUSDT');
+  assert.equal(mobileRes.applyChartState?.layoutType, '1x1');
+
+  // 4. Legacy pre-upgrade snapshot -> Desktop migrates cleanly while Mobile ignores
+  const legacyRich = {
+    panes: samplePanes('XRPUSDT', '240'),
+    activePaneId: 'pane-1',
+  };
+  const desktopLegacy = resolveScopedWorkspaceChartUpdate({
+    rich: legacyRich,
+    deviceKind: 'desktop',
+    activeSymbol: 'XRPUSDT',
+    activeInterval: '240',
+    layoutType: '1x2',
+  });
+  const mobileLegacy = resolveScopedWorkspaceChartUpdate({
+    rich: legacyRich,
+    deviceKind: 'mobile',
+    activeSymbol: 'XRPUSDT',
+    activeInterval: '240',
+    layoutType: '1x2',
+  });
+  assert.equal(desktopLegacy.applyChartState?.activeSymbol, 'XRPUSDT');
+  assert.equal(desktopLegacy.applyChartState?.layoutType, '1x2');
+  assert.equal(mobileLegacy.applyChartState, null);
+});
+
+test('normalizeScopedChartViewportState derives symbol/interval from tabs when missing', () => {
+  const normalized = normalizeScopedChartViewportState({
+    activeDesktopTabId: 'dtab-2',
+    activePaneId: 'dtab-2-pane-2',
+    desktopTabs: [
+      {
+        id: 'dtab-1',
+        slot: 1,
+        layoutType: '1x1',
+        activePaneId: 'pane-1',
+        panes: [
+          { id: 'pane-1', symbol: 'BTCUSDT', interval: '15', chartType: 'candles' },
+          { id: 'pane-2', symbol: 'ETHUSDT', interval: '60', chartType: 'candles' },
+          { id: 'pane-3', symbol: 'SOLUSDT', interval: '240', chartType: 'candles' },
+          { id: 'pane-4', symbol: 'XRPUSDT', interval: 'D', chartType: 'candles' },
+        ],
+      },
+      {
+        id: 'dtab-2',
+        slot: 2,
+        layoutType: '2x1',
+        activePaneId: 'dtab-2-pane-2',
+        panes: [
+          { id: 'dtab-2-pane-1', symbol: 'AVAXUSDT', interval: '30', chartType: 'candles' },
+          { id: 'dtab-2-pane-2', symbol: 'dogeusdt', interval: '60', chartType: 'candles' },
+          { id: 'dtab-2-pane-3', symbol: 'LINKUSDT', interval: '240', chartType: 'candles' },
+          { id: 'dtab-2-pane-4', symbol: 'ADAUSDT', interval: 'D', chartType: 'candles' },
+        ],
+      },
+    ],
+  });
+  assert.ok(normalized);
+  assert.equal(normalized.activeSymbol, 'DOGEUSDT');
+  assert.equal(normalized.activeInterval, '60');
+  assert.equal(normalized.layoutType, '2x1');
+});
+
+test('buildCanonicalWorkspaceSig ignores sourceDevice to prevent Desktop/Mobile ping-pong', () => {
+  const baseUi = {
+    desktopChartState: {
+      activeSymbol: 'ETHUSDT',
+      activeInterval: '60',
+      layoutType: '2x2',
+    },
+    mobileChartState: {
+      activeSymbol: 'SOLUSDT',
+      activeInterval: '15',
+      layoutType: '1x1',
+    },
+    watchlists: [{ id: 'list-1', name: 'Main', symbols: ['BTCUSDT', 'ETHUSDT'] }],
+  };
+  const desktopPayload = {
+    activeSymbol: 'ETHUSDT',
+    activeInterval: '60' as const,
+    layoutType: '2x2' as const,
+    watchlistSymbols: ['BTCUSDT', 'ETHUSDT'],
+    redFlagSymbols: [],
+    uiStateJson: JSON.stringify({ ...baseUi, sourceDevice: 'desktop' }),
+  };
+  const mobilePayload = {
+    ...desktopPayload,
+    uiStateJson: JSON.stringify({ ...baseUi, sourceDevice: 'mobile' }),
+  };
+  assert.equal(buildCanonicalWorkspaceSig(desktopPayload), buildCanonicalWorkspaceSig(mobilePayload));
+
+  const mobileChanged = {
+    ...mobilePayload,
+    uiStateJson: JSON.stringify({
+      ...baseUi,
+      sourceDevice: 'mobile',
+      mobileChartState: { activeSymbol: 'XRPUSDT', activeInterval: '15', layoutType: '1x1' },
+    }),
+  };
+  assert.notEqual(
+    buildCanonicalWorkspaceSig(desktopPayload),
+    buildCanonicalWorkspaceSig(mobileChanged)
+  );
+});
+

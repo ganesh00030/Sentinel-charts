@@ -65,6 +65,7 @@ import {
   registerSentinelDrawingIcons,
   resolveActiveHandleReadout,
   resolveActivePositionCrosshair,
+  resolveLiveSelectedDrawingAxisTags,
   resolveLiveSelectedPositionAxisLevels,
   resolveVisibleTradePreview,
   saveVelaAutoLock,
@@ -75,6 +76,7 @@ import {
   saveVelaToolDefaults,
   saveVelaToolTemplates,
   shouldSyncViewportOverlays,
+  spreadSelectedAxisTagPositions,
   type VelaAutoLockControllerHandle,
   type VelaDrawingControllerHandle,
   type VelaDrawingUiState,
@@ -556,6 +558,7 @@ export function TradingChartPane({
   const posTpAxisTagRef = useRef<HTMLDivElement | null>(null);
   const posEntryAxisTagRef = useRef<HTMLDivElement | null>(null);
   const posSlAxisTagRef = useRef<HTMLDivElement | null>(null);
+  const drawingAxisTagPoolRef = useRef<Array<HTMLDivElement | null>>([]);
   const handleReadoutElRef = useRef<HTMLDivElement | null>(null);
   const handleReadoutTagRef = useRef<HTMLSpanElement | null>(null);
   const handleReadoutPriceRef = useRef<HTMLSpanElement | null>(null);
@@ -1324,15 +1327,24 @@ export function TradingChartPane({
     []
   );
 
-  // Sync selected Long/Short (`position`) drawing TP, Entry, and SL price badges onto the right price-axis bar
+  // Sync selected drawing price levels (Long/Short TP/Entry/SL + boxes, lines, Fibs, channels, etc.)
+  // onto the right price-axis bar strictly when selected (unselected/hovered drawings show nothing)
   const syncSelectedPositionAxisTags = useCallback((vp: VelaViewportSnapshot | null) => {
     const tpEl = posTpAxisTagRef.current;
     const entryEl = posEntryAxisTagRef.current;
     const slEl = posSlAxisTagRef.current;
+    const poolEls = drawingAxisTagPoolRef.current;
+    const hidePoolFrom = (startIdx: number) => {
+      for (let i = startIdx; i < poolEls.length; i += 1) {
+        const el = poolEls[i];
+        if (el) el.style.display = 'none';
+      }
+    };
     const hideAll = () => {
       if (tpEl) tpEl.style.display = 'none';
       if (entryEl) entryEl.style.display = 'none';
       if (slEl) slEl.style.display = 'none';
+      hidePoolFrom(0);
     };
 
     if (!vp || magicHiddenRef.current || !chartRef.current) {
@@ -1344,7 +1356,16 @@ export function TradingChartPane({
       chartRef.current,
       selectedVelaIdsRef.current
     );
-    if (!levels) {
+    const extraTags = resolveLiveSelectedDrawingAxisTags(
+      chartRef.current,
+      selectedVelaIdsRef.current,
+      {
+        excludeDrawingIds: levels ? [levels.drawingId] : undefined,
+        paneId: 'price',
+      }
+    );
+
+    if (!levels && extraTags.length === 0) {
       hideAll();
       return;
     }
@@ -1357,7 +1378,16 @@ export function TradingChartPane({
       return Number.isFinite(py) ? py : null;
     };
 
-    const applyTag = (
+    interface PendingAxisTag {
+      el: HTMLDivElement;
+      price: number;
+      bgColor: string;
+      textColor: string;
+      y: number;
+    }
+    const pendingTags: PendingAxisTag[] = [];
+
+    const tryPushTag = (
       el: HTMLDivElement | null,
       price: number,
       bgColor: string,
@@ -1366,21 +1396,59 @@ export function TradingChartPane({
       if (!el) return;
       const y = priceToY(price);
       if (y !== null && y >= 6 && y <= h - 8) {
-        el.textContent = formatPrice(price, curPriceScale);
-        el.style.display = 'flex';
-        el.style.top = '0px';
-        el.style.transform = `translate3d(0, ${Math.round(y - 9)}px, 0)`;
-        el.style.width = tagWidth;
-        el.style.backgroundColor = bgColor;
-        el.style.color = textColor;
+        pendingTags.push({ el, price, bgColor, textColor, y });
       } else {
         el.style.display = 'none';
       }
     };
 
-    applyTag(tpEl, levels.targetPrice, levels.tpBgColor, levels.tpTextColor);
-    applyTag(entryEl, levels.entryPrice, levels.entryBgColor, levels.entryTextColor);
-    applyTag(slEl, levels.stopPrice, levels.slBgColor, levels.slTextColor);
+    if (levels) {
+      tryPushTag(tpEl, levels.targetPrice, levels.tpBgColor, levels.tpTextColor);
+      tryPushTag(entryEl, levels.entryPrice, levels.entryBgColor, levels.entryTextColor);
+      tryPushTag(slEl, levels.stopPrice, levels.slBgColor, levels.slTextColor);
+    } else {
+      if (tpEl) tpEl.style.display = 'none';
+      if (entryEl) entryEl.style.display = 'none';
+      if (slEl) slEl.style.display = 'none';
+    }
+
+    let poolIdx = 0;
+    for (let i = 0; i < extraTags.length && poolIdx < poolEls.length; i += 1) {
+      const tag = extraTags[i];
+      const y = priceToY(tag.price);
+      if (y === null || y < 6 || y > h - 8) continue;
+      const el = poolEls[poolIdx];
+      if (el) {
+        pendingTags.push({
+          el,
+          price: tag.price,
+          bgColor: tag.bgColor,
+          textColor: tag.textColor,
+          y,
+        });
+      }
+      poolIdx += 1;
+    }
+    hidePoolFrom(poolIdx);
+
+    if (pendingTags.length === 0) return;
+
+    const placedTags = spreadSelectedAxisTagPositions(
+      pendingTags,
+      9,
+      Math.max(9, h - 10),
+      19
+    );
+    for (const tag of placedTags) {
+      const { el } = tag;
+      el.textContent = formatPrice(tag.price, curPriceScale);
+      el.style.display = 'flex';
+      el.style.top = '0px';
+      el.style.transform = `translate3d(0, ${Math.round(tag.adjustedY - 9)}px, 0)`;
+      el.style.width = tagWidth;
+      el.style.backgroundColor = tag.bgColor;
+      el.style.color = tag.textColor;
+    }
   }, []);
 
   // Sync floating visual coordinate readout (price + timestamp + role badge) near the crosshair
@@ -1739,6 +1807,9 @@ export function TradingChartPane({
     if (posTpAxisTagRef.current) posTpAxisTagRef.current.style.display = 'none';
     if (posEntryAxisTagRef.current) posEntryAxisTagRef.current.style.display = 'none';
     if (posSlAxisTagRef.current) posSlAxisTagRef.current.style.display = 'none';
+    for (const el of drawingAxisTagPoolRef.current) {
+      if (el) el.style.display = 'none';
+    }
     if (priceScaleHoverLabelRef.current) priceScaleHoverLabelRef.current.style.display = 'none';
     if (futureTimeElRef.current) futureTimeElRef.current.style.display = 'none';
     if (desktopPlusBtnRef.current) desktopPlusBtnRef.current.style.display = 'none';
@@ -6028,6 +6099,19 @@ export function TradingChartPane({
           style={{ display: 'none', willChange: 'transform', top: 0 }}
           className="pointer-events-none absolute right-0 z-[25] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
         />
+
+        {/* Selected Drawing (Box / Line / Fib / Channel / Range / Zone) Price Level Tags (60fps DOM Pool) */}
+        {Array.from({ length: 16 }).map((_, idx) => (
+          <div
+            key={idx}
+            ref={(el) => {
+              drawingAxisTagPoolRef.current[idx] = el;
+            }}
+            data-testid={`drawing-axis-tag-${paneId}-${idx}`}
+            style={{ display: 'none', willChange: 'transform', top: 0 }}
+            className="pointer-events-none absolute right-0 z-[25] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
+          />
+        ))}
 
         {/* Floating Exact-Price Cursor Label when hovering over the Right Price Scale */}
         <div

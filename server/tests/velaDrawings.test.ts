@@ -16,9 +16,13 @@ import {
   getContrastTextColor,
   installVelaAutoLockSupport,
   removeDrawingTemplate,
+  resolveLiveSelectedDrawingAxisTags,
+  resolveOpaqueAxisTagColor,
+  resolveSelectedDrawingAxisTags,
   resolveSelectedPositionAxisLevels,
   resolveVisibleTradePreview,
   shouldRenderPositionDetails,
+  spreadSelectedAxisTagPositions,
   stepSmoothedCrosshair,
   upsertDrawingTemplate,
 } from '../../src/chart/velaDrawings.ts';
@@ -2396,4 +2400,233 @@ test('installVelaSmoothDragSupport eliminates 2px DRAG_SLOP autoscale snap, sync
 
   uninstall();
 });
+
+test('resolveSelectedDrawingAxisTags shows price levels strictly for selected drawings (including boxes) and hides unselected/time-only/subpane drawings', () => {
+  const box: SerializedDrawing = {
+    id: 'box-1',
+    type: 'box',
+    paneId: 'price',
+    anchors: [
+      { time: 1000, price: 95.5 },
+      { time: 2000, price: 102.25 },
+    ],
+    style: { lineColor: '#38bdf880', fillColor: 'rgba(56, 189, 248, 0.15)', lineWidth: 1, lineStyle: 'solid' },
+    zIndex: 1,
+    visible: true,
+    locked: false,
+    createdAt: 1_700_000_000_000,
+  };
+  const flatBox: SerializedDrawing = {
+    id: 'box-flat',
+    type: 'box',
+    paneId: 'price',
+    anchors: [
+      { time: 1000, price: 100 },
+      { time: 2000, price: 100 },
+    ],
+    style: { lineColor: '#f59e0b', lineWidth: 1, lineStyle: 'solid' },
+    zIndex: 1,
+    visible: true,
+    locked: false,
+    createdAt: 1_700_000_000_001,
+  };
+  const hline: SerializedDrawing = {
+    id: 'hl-1',
+    type: 'hline',
+    paneId: 'price',
+    anchors: [{ time: 1000, price: 88.4 }],
+    style: { lineColor: '#10b981', lineWidth: 1, lineStyle: 'solid' },
+    zIndex: 1,
+    visible: true,
+    locked: false,
+    createdAt: 1_700_000_000_002,
+  };
+  const vline: SerializedDrawing = {
+    id: 'vl-1',
+    type: 'vline',
+    paneId: 'price',
+    anchors: [{ time: 1500, price: 99 }],
+    style: { lineColor: '#ffffff', lineWidth: 1, lineStyle: 'solid' },
+    zIndex: 1,
+    visible: true,
+    locked: false,
+    createdAt: 1_700_000_000_003,
+  };
+  const rsiLine: SerializedDrawing = {
+    id: 'rsi-hl',
+    type: 'hline',
+    paneId: 'rsi',
+    anchors: [{ time: 1000, price: 70 }],
+    style: { lineColor: '#a855f7', lineWidth: 1, lineStyle: 'solid' },
+    zIndex: 1,
+    visible: true,
+    locked: false,
+    createdAt: 1_700_000_000_004,
+  };
+  const hiddenBox: SerializedDrawing = {
+    ...box,
+    id: 'box-hidden',
+    visible: false,
+  };
+
+  const all = [box, flatBox, hline, vline, rsiLine, hiddenBox];
+
+  // Unselected returns nothing
+  assert.deepEqual(resolveSelectedDrawingAxisTags(all, []), []);
+
+  // Selected box returns [top, bottom] with opaque border color and readable ink
+  const boxTags = resolveSelectedDrawingAxisTags(all, ['box-1']);
+  assert.equal(boxTags.length, 2);
+  assert.deepEqual(
+    boxTags.map((t) => t.price),
+    [102.25, 95.5]
+  );
+  assert.equal(boxTags[0].bgColor, '#38bdf8');
+  assert.equal(boxTags[0].textColor, getContrastTextColor('#38bdf8'));
+
+  // Zero-height box deduplicates to 1 price level
+  const flatTags = resolveSelectedDrawingAxisTags(all, ['box-flat']);
+  assert.equal(flatTags.length, 1);
+  assert.equal(flatTags[0].price, 100);
+
+  // hline works; vline (time-only), rsi-pane drawing, and hidden drawing produce zero tags
+  const mixedTags = resolveSelectedDrawingAxisTags(all, ['hl-1', 'vl-1', 'rsi-hl', 'box-hidden']);
+  assert.equal(mixedTags.length, 1);
+  assert.equal(mixedTags[0].drawingId, 'hl-1');
+  assert.equal(mixedTags[0].price, 88.4);
+  assert.equal(mixedTags[0].bgColor, '#10b981');
+});
+
+test('resolveOpaqueAxisTagColor strips translucency and handles transparent fallbacks', () => {
+  assert.equal(resolveOpaqueAxisTagColor('#2962FF26'), '#2962ff');
+  assert.equal(resolveOpaqueAxisTagColor('rgba(16, 185, 129, 0.25)'), '#10b981');
+  assert.equal(resolveOpaqueAxisTagColor('#fff'), '#ffffff');
+  assert.equal(resolveOpaqueAxisTagColor('rgba(0, 0, 0, 0)', '#f43f5e'), '#f43f5e');
+  assert.equal(resolveOpaqueAxisTagColor('transparent', '#38bdf8'), '#38bdf8');
+});
+
+test('resolveLiveSelectedDrawingAxisTags tracks live drags and Ctrl+drag clones while ignoring hover-only drawings', () => {
+  const liveBox = {
+    id: 'box-live',
+    type: 'box',
+    paneId: 'price',
+    visible: true,
+    anchors: [
+      { time: 1000, price: 210 },
+      { time: 2000, price: 230 },
+    ],
+    style: { lineColor: '#38bdf8', fillColor: '#38bdf826' },
+  };
+  const hoveredOnlyTrend = {
+    id: 'tl-hovered',
+    type: 'trendline',
+    paneId: 'price',
+    visible: true,
+    anchors: [
+      { time: 1000, price: 205 },
+      { time: 2000, price: 225 },
+    ],
+    style: { lineColor: '#f59e0b' },
+  };
+  const selectedPos = {
+    id: 'pos-live',
+    type: 'longposition',
+    paneId: 'price',
+    visible: true,
+    anchors: [
+      { time: 1000, price: 200 },
+      { time: 2000, price: 190 },
+      { time: 2000, price: 240 },
+    ],
+  };
+
+  const fakeChart = {
+    rendererPort: {
+      userDrawings: {
+        drawings: [liveBox, hoveredOnlyTrend, selectedPos],
+        selectedIds: new Set<string>(),
+        painter: { targets: { hovered: 'tl-hovered', selected: new Set<string>() } },
+        interaction: { state: { kind: 'idle' } as Record<string, unknown> },
+      },
+    },
+  };
+
+  // Hover-only must produce zero tags
+  assert.deepEqual(resolveLiveSelectedDrawingAxisTags(fakeChart, ['box-live']), []);
+
+  // Selecting box-live + pos-live excludes pos-live when requested and tracks live anchor mutations
+  fakeChart.rendererPort.userDrawings.selectedIds = new Set(['box-live', 'pos-live']);
+  liveBox.anchors[1].price = 236.5;
+
+  const tags = resolveLiveSelectedDrawingAxisTags(fakeChart, undefined, {
+    excludeDrawingIds: ['pos-live'],
+  });
+  assert.deepEqual(
+    tags.map((t) => [t.drawingId, t.price]),
+    [
+      ['box-live', 236.5],
+      ['box-live', 210],
+    ]
+  );
+
+  // Active Ctrl+drag clone overrides source geometry mid-drag
+  fakeChart.rendererPort.userDrawings.interaction.state = {
+    kind: 'pressed',
+    moved: true,
+    clones: [
+      {
+        d: {
+          id: 'box-clone',
+          type: 'box',
+          paneId: 'price',
+          visible: true,
+          anchors: [
+            { time: 1000, price: 250 },
+            { time: 2000, price: 265 },
+          ],
+          style: { lineColor: '#10b981' },
+        },
+      },
+    ],
+  };
+
+  const cloneTags = resolveLiveSelectedDrawingAxisTags(fakeChart);
+  assert.deepEqual(
+    cloneTags.map((t) => [t.drawingId, t.price, t.bgColor]),
+    [
+      ['box-clone', 265, '#10b981'],
+      ['box-clone', 250, '#10b981'],
+    ]
+  );
+});
+
+test('spreadSelectedAxisTagPositions separates colliding box/level badges cleanly within pane bounds', () => {
+  const spaced = spreadSelectedAxisTagPositions(
+    [{ id: 'a', y: 100 }, { id: 'b', y: 160 }],
+    9,
+    400,
+    19
+  );
+  assert.equal(spaced[0].adjustedY, 100);
+  assert.equal(spaced[1].adjustedY, 160);
+
+  const colliding = spreadSelectedAxisTagPositions(
+    [{ id: 'top', y: 120 }, { id: 'bot', y: 124 }],
+    9,
+    400,
+    19
+  );
+  assert.ok(colliding[1].adjustedY - colliding[0].adjustedY >= 19);
+
+  const bottomEdge = spreadSelectedAxisTagPositions(
+    [{ id: 'a', y: 394 }, { id: 'b', y: 398 }],
+    9,
+    400,
+    19
+  );
+  assert.ok(bottomEdge[1].adjustedY <= 400);
+  assert.ok(bottomEdge[0].adjustedY >= 9);
+  assert.ok(bottomEdge[1].adjustedY - bottomEdge[0].adjustedY >= 19);
+});
+
 

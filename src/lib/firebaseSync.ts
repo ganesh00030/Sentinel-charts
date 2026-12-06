@@ -29,13 +29,17 @@ import {
   buildCanonicalDrawingsSig,
   buildCanonicalWorkspaceSig,
   normalizeDesktopTabsForSync,
+  normalizeScopedChartViewportState,
   normalizeWorkspacePanesForSync,
   parseFirebaseUiStateJson,
+  resolveScopedWorkspaceChartUpdate,
   sanitizeId,
   sanitizeInterval,
   sanitizeLayout,
   sanitizeSymbol,
   sanitizeSymbolList,
+  type ScopedChartViewportState,
+  type WorkspaceDeviceKind,
 } from './firebaseSyncHelpers';
 
 export {
@@ -44,8 +48,12 @@ export {
   buildCanonicalDrawingsSig,
   buildCanonicalWorkspaceSig,
   normalizeDesktopTabsForSync,
+  normalizeScopedChartViewportState,
   normalizeWorkspacePanesForSync,
   parseFirebaseUiStateJson,
+  resolveScopedWorkspaceChartUpdate,
+  type ScopedChartViewportState,
+  type WorkspaceDeviceKind,
 };
 
 // Blueprint-synchronized validation constants (matching firebase-blueprint.json & firestore.rules)

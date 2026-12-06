@@ -241,10 +241,150 @@ export function buildBoundedUiStateJson(
   return serialized.length <= maxChars ? serialized : undefined;
 }
 
+export type WorkspaceDeviceKind = 'desktop' | 'mobile';
+
+export interface ScopedChartViewportState {
+  activeSymbol: string;
+  activeInterval: BybitInterval;
+  layoutType: MultiChartLayoutType;
+  activeDesktopTabId?: string;
+  activePaneId?: string;
+  panes?: SyncedPaneSlot[];
+  desktopTabs?: SyncedDesktopTab[];
+}
+
+export function normalizeScopedChartViewportState(raw: unknown): ScopedChartViewportState | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const desktopTabs = normalizeDesktopTabsForSync(rec.desktopTabs);
+  const panes = normalizeWorkspacePanesForSync(rec.panes);
+  const activeDesktopTabId =
+    typeof rec.activeDesktopTabId === 'string' && rec.activeDesktopTabId.trim()
+      ? sanitizeId(rec.activeDesktopTabId.trim(), 'dtab')
+      : undefined;
+  const activePaneId =
+    typeof rec.activePaneId === 'string' && rec.activePaneId.trim()
+      ? sanitizeId(rec.activePaneId.trim(), 'pane')
+      : undefined;
+
+  let resolvedSymbol =
+    typeof rec.activeSymbol === 'string' && rec.activeSymbol.trim()
+      ? sanitizeSymbol(rec.activeSymbol)
+      : '';
+  let resolvedInterval =
+    typeof rec.activeInterval === 'string' && VALID_INTERVALS.has(rec.activeInterval as BybitInterval)
+      ? (rec.activeInterval as BybitInterval)
+      : ('' as BybitInterval | '');
+  let resolvedLayout =
+    typeof rec.layoutType === 'string' && VALID_LAYOUTS.has(rec.layoutType as MultiChartLayoutType)
+      ? (rec.layoutType as MultiChartLayoutType)
+      : ('' as MultiChartLayoutType | '');
+
+  if (desktopTabs && desktopTabs.length > 0) {
+    const targetTab =
+      (activeDesktopTabId ? desktopTabs.find((t) => t.id === activeDesktopTabId) : undefined) ??
+      desktopTabs[0];
+    if (!resolvedLayout) resolvedLayout = targetTab.layoutType;
+    const prefix = targetTab.id === 'dtab-1' ? '' : `${targetTab.id}-`;
+    const desiredPaneId = activePaneId ?? targetTab.activePaneId;
+    const activeIdx = targetTab.panes.findIndex((_, idx) => `${prefix}pane-${idx + 1}` === desiredPaneId);
+    const targetPane = targetTab.panes[activeIdx >= 0 ? activeIdx : 0] ?? targetTab.panes[0];
+    if (targetPane) {
+      if (!resolvedSymbol) resolvedSymbol = targetPane.symbol;
+      if (!resolvedInterval) resolvedInterval = targetPane.interval;
+    }
+  } else if (panes && panes.length > 0) {
+    const match = /^pane-([1-4])$/.exec(activePaneId ?? '');
+    const idx = match ? Number(match[1]) - 1 : 0;
+    const targetPane = panes[idx] ?? panes[0];
+    if (!resolvedSymbol) resolvedSymbol = targetPane.symbol;
+    if (!resolvedInterval) resolvedInterval = targetPane.interval;
+  }
+
+  if (!resolvedSymbol && !desktopTabs && !panes) {
+    return null;
+  }
+
+  return {
+    activeSymbol: resolvedSymbol || 'BTCUSDT',
+    activeInterval: resolvedInterval || '15',
+    layoutType: resolvedLayout || '1x1',
+    ...(activeDesktopTabId ? { activeDesktopTabId } : {}),
+    ...(activePaneId ? { activePaneId } : {}),
+    ...(panes ? { panes } : {}),
+    ...(desktopTabs ? { desktopTabs } : {}),
+  };
+}
+
+/**
+ * Resolves which chart viewport (symbol, timeframe, panes, tabs) a device should apply from a
+ * remote workspace snapshot. Desktop (`desktopChartState`) and Mobile (`mobileChartState`) stay
+ * completely independent so changing a USDT pair on Desktop never forces Mobile to switch (and
+ * vice versa), while preserving both states across writes.
+ */
+export function resolveScopedWorkspaceChartUpdate(params: {
+  rich: Record<string, unknown> | null;
+  deviceKind: WorkspaceDeviceKind;
+  activeSymbol?: string;
+  activeInterval?: BybitInterval;
+  layoutType?: MultiChartLayoutType;
+}): {
+  applyChartState: ScopedChartViewportState | null;
+  remoteDesktopChartState: ScopedChartViewportState | null;
+  remoteMobileChartState: ScopedChartViewportState | null;
+} {
+  const { rich, deviceKind } = params;
+  const remoteDesktopChartState = normalizeScopedChartViewportState(rich?.desktopChartState);
+  const remoteMobileChartState = normalizeScopedChartViewportState(rich?.mobileChartState);
+  const sourceDevice =
+    rich?.sourceDevice === 'desktop' || rich?.sourceDevice === 'mobile'
+      ? (rich.sourceDevice as WorkspaceDeviceKind)
+      : null;
+
+  const buildLegacyChartState = (): ScopedChartViewportState | null => {
+    if (rich) {
+      const fromLegacyRich = normalizeScopedChartViewportState({
+        activeSymbol: params.activeSymbol,
+        activeInterval: params.activeInterval,
+        layoutType: params.layoutType,
+        activeDesktopTabId: rich.activeDesktopTabId,
+        activePaneId: rich.activePaneId,
+        panes: rich.panes,
+        desktopTabs: rich.desktopTabs,
+      });
+      if (fromLegacyRich) return fromLegacyRich;
+    }
+    if (params.activeSymbol || params.activeInterval || params.layoutType) {
+      return normalizeScopedChartViewportState({
+        activeSymbol: params.activeSymbol ?? 'BTCUSDT',
+        activeInterval: params.activeInterval ?? '15',
+        layoutType: params.layoutType ?? '1x1',
+      });
+    }
+    return null;
+  };
+
+  if (deviceKind === 'mobile') {
+    return {
+      applyChartState: remoteMobileChartState,
+      remoteDesktopChartState,
+      remoteMobileChartState,
+    };
+  }
+
+  const applyChartState =
+    remoteDesktopChartState ?? (sourceDevice === 'mobile' ? null : buildLegacyChartState());
+  return {
+    applyChartState,
+    remoteDesktopChartState,
+    remoteMobileChartState,
+  };
+}
+
 /**
  * Computes a deterministic workspace content signature that ignores volatile local fields
  * (local pane IDs like `tab-1-pane-1` vs `pane-1`, `paperAccount.updatedAt`, `updatedAtMs`, `sourceClientId`,
- * and object key order) so hydrating a remote Firebase snapshot never bounces an echo write back to Firestore.
+ * `sourceDevice`, and object key order) so hydrating a remote Firebase snapshot never bounces an echo write back to Firestore.
  */
 export function buildCanonicalWorkspaceSig(ws: WorkspaceSigInput): string {
   const rich = parseFirebaseUiStateJson(ws.uiStateJson);
@@ -253,6 +393,7 @@ export function buildCanonicalWorkspaceSig(ws: WorkspaceSigInput): string {
     const copy: Record<string, unknown> = { ...rich };
     delete copy.updatedAtMs;
     delete copy.sourceClientId;
+    delete copy.sourceDevice;
     const normalizedPanes = normalizeWorkspacePanesForSync(copy.panes);
     if (normalizedPanes) {
       copy.panes = normalizedPanes;
@@ -260,6 +401,22 @@ export function buildCanonicalWorkspaceSig(ws: WorkspaceSigInput): string {
     const normalizedTabs = normalizeDesktopTabsForSync(copy.desktopTabs);
     if (normalizedTabs) {
       copy.desktopTabs = normalizedTabs;
+    }
+    if ('desktopChartState' in copy) {
+      const normalizedDesktop = normalizeScopedChartViewportState(copy.desktopChartState);
+      if (normalizedDesktop) {
+        copy.desktopChartState = normalizedDesktop;
+      } else {
+        delete copy.desktopChartState;
+      }
+    }
+    if ('mobileChartState' in copy) {
+      const normalizedMobile = normalizeScopedChartViewportState(copy.mobileChartState);
+      if (normalizedMobile) {
+        copy.mobileChartState = normalizedMobile;
+      } else {
+        delete copy.mobileChartState;
+      }
     }
     if ('paperAccount' in copy) {
       copy.paperAccount = stripVolatilePaperFields(copy.paperAccount);

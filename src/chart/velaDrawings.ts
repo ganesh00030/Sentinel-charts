@@ -2890,15 +2890,23 @@ export function resolveLiveSelectedPositionAxisLevels(
   const native = getVelaNativeRenderer(chart);
   const ud = native?.userDrawings;
   if (ud && Array.isArray(ud.drawings)) {
+    const st = ud.interaction?.state;
+    const activeClones =
+      st?.kind === 'pressed' && st.moved && Array.isArray(st.clones) && st.clones.length > 0
+        ? st.clones.map((c) => c?.d as Record<string, unknown> | undefined).filter((c): c is Record<string, unknown> => Boolean(c))
+        : [];
+    const pool = activeClones.length > 0 ? activeClones : ud.drawings;
     const ids =
-      ud.selectedIds instanceof Set
-        ? Array.from(ud.selectedIds)
-        : Array.isArray(ud.selectedIds)
-          ? ud.selectedIds
-          : fallbackSelectedIds ?? [];
+      activeClones.length > 0
+        ? activeClones.map((c) => String(c.id ?? '')).filter(Boolean)
+        : ud.selectedIds instanceof Set
+          ? Array.from(ud.selectedIds)
+          : Array.isArray(ud.selectedIds)
+            ? ud.selectedIds
+            : fallbackSelectedIds ?? [];
     for (let i = ids.length - 1; i >= 0; i -= 1) {
       const id = ids[i];
-      const d = ud.drawings.find(
+      const d = pool.find(
         (item) => item?.id === id && isVelaPositionType(typeof item?.type === 'string' ? item.type : null) && item?.visible !== false
       );
       if (!d) continue;
@@ -2940,6 +2948,427 @@ export function resolveLiveSelectedPositionAxisLevels(
     return resolveSelectedPositionAxisLevels(drawingsApi.all(), fallbackSelectedIds);
   }
   return null;
+}
+
+export interface SelectedDrawingAxisTag {
+  drawingId: string;
+  drawingType: string;
+  price: number;
+  bgColor: string;
+  textColor: string;
+}
+
+export interface ResolveSelectedDrawingAxisTagsOptions {
+  excludeDrawingIds?: ReadonlySet<string> | readonly string[];
+  paneId?: string;
+}
+
+const TIME_ONLY_AXIS_DRAWING_TYPES = new Set([
+  'vline',
+  'fibtimezones',
+  'trendfibtime',
+]);
+
+const RANGE_MIN_MAX_AXIS_DRAWING_TYPES = new Set([
+  'box',
+  'datepricerange',
+  'ellipse',
+  'circle',
+  'magnifier',
+  'rotatedrect',
+  'anchoredvwap',
+  'fixedrangevp',
+  'orderblock',
+  'fairvaluegap',
+  'freehand',
+  'highlighter',
+]);
+
+/**
+ * Normalizes any `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`, `rgb(...)`, or `rgba(...)` string
+ * into an opaque solid badge color so translucent fills/borders render legibly on the price axis.
+ */
+export function resolveOpaqueAxisTagColor(
+  rawColor: unknown,
+  fallbackColor = '#2962ff'
+): string {
+  if (typeof rawColor !== 'string') return fallbackColor;
+  const trimmed = rawColor.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'transparent') return fallbackColor;
+
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(trimmed);
+  if (hexMatch) {
+    const raw = hexMatch[1];
+    if (raw.length === 3 || raw.length === 4) {
+      if (raw.length === 4 && raw[3] === '0') return fallbackColor;
+      return `#${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`.toLowerCase();
+    }
+    if (raw.length === 8 && raw.slice(6, 8) === '00') {
+      return fallbackColor;
+    }
+    return `#${raw.slice(0, 6)}`.toLowerCase();
+  }
+
+  const rgbaMatch =
+    /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i.exec(
+      trimmed
+    );
+  if (rgbaMatch) {
+    const alphaRaw = rgbaMatch[4];
+    if (alphaRaw !== undefined) {
+      const alpha = alphaRaw.endsWith('%') ? parseFloat(alphaRaw) / 100 : parseFloat(alphaRaw);
+      if (!Number.isFinite(alpha) || alpha <= 0.01) return fallbackColor;
+    }
+    const r = Math.max(0, Math.min(255, Math.round(Number(rgbaMatch[1]))));
+    const g = Math.max(0, Math.min(255, Math.round(Number(rgbaMatch[2]))));
+    const b = Math.max(0, Math.min(255, Math.round(Number(rgbaMatch[3]))));
+    if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+      const toHex = (n: number) => n.toString(16).padStart(2, '0');
+      return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+    }
+  }
+
+  return trimmed;
+}
+
+function deduplicateAxisPrices(prices: readonly number[]): number[] {
+  const out: number[] = [];
+  for (const p of prices) {
+    if (typeof p !== 'number' || !Number.isFinite(p)) continue;
+    if (!out.some((existing) => Math.abs(existing - p) <= 1e-9)) {
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+interface AxisDrawingLike {
+  id?: unknown;
+  type?: unknown;
+  paneId?: unknown;
+  visible?: unknown;
+  anchors?: Array<{ price?: unknown }>;
+  style?: { lineColor?: unknown; fillColor?: unknown; textColor?: unknown };
+  props?: Record<string, unknown>;
+  profitColor?: unknown;
+  lossColor?: unknown;
+  priceRange?: () => { min?: number; max?: number } | null;
+  prices?: () => { entry: number; stop: number; target: number } | null;
+  candles?: (proj: VelaProjectionLike) => { bars?: unknown[]; at?: number } | null;
+  formation?: (
+    bars: unknown[],
+    at: number
+  ) => { top?: number; bottom?: number; bull?: boolean } | null;
+  settings?: () => { upColor?: unknown; downColor?: unknown } | null;
+  state?: (proj: VelaProjectionLike) => { price?: number } | null;
+}
+
+function extractDrawingAxisTagsForItem(
+  d: AxisDrawingLike,
+  proj: VelaProjectionLike | null,
+  targetPaneId: string
+): SelectedDrawingAxisTag[] {
+  if (!d || d.visible === false) return [];
+  const id = typeof d.id === 'string' ? d.id : '';
+  const rawType = typeof d.type === 'string' ? d.type.trim().toLowerCase() : '';
+  if (!id || !rawType || TIME_ONLY_AXIS_DRAWING_TYPES.has(rawType)) return [];
+
+  const drawingPane =
+    typeof d.paneId === 'string' && d.paneId.trim().length > 0 ? d.paneId.trim() : 'price';
+  if (drawingPane !== targetPaneId) return [];
+
+  const anchors = Array.isArray(d.anchors) ? d.anchors : [];
+  const anchorPrices = anchors
+    .map((a) => a?.price)
+    .filter((p): p is number => typeof p === 'number' && Number.isFinite(p));
+
+  if (isVelaPositionType(rawType)) {
+    const p =
+      typeof d.prices === 'function'
+        ? d.prices()
+        : anchorPrices.length >= 3
+          ? { entry: anchorPrices[0], stop: anchorPrices[1], target: anchorPrices[2] }
+          : null;
+    if (!p || !Number.isFinite(p.entry) || !Number.isFinite(p.stop) || !Number.isFinite(p.target)) {
+      return [];
+    }
+    const rawProfit =
+      typeof d.profitColor === 'string' && d.profitColor.trim()
+        ? d.profitColor
+        : typeof d.props?.profitColor === 'string'
+          ? d.props.profitColor
+          : '#2962FF';
+    const rawLoss =
+      typeof d.lossColor === 'string' && d.lossColor.trim()
+        ? d.lossColor
+        : typeof d.props?.lossColor === 'string'
+          ? d.props.lossColor
+          : '#787B86';
+    const tpBg = resolveOpaqueAxisTagColor(rawProfit, '#2962ff');
+    const slOpaque = resolveOpaqueAxisTagColor(rawLoss, '#787b86');
+    const isDefaultGreyLoss = slOpaque.toLowerCase() === '#787b86';
+    const slBg = isDefaultGreyLoss ? '#b2b5be' : slOpaque;
+    return [
+      {
+        drawingId: id,
+        drawingType: rawType,
+        price: p.target,
+        bgColor: tpBg,
+        textColor: getContrastTextColor(tpBg),
+      },
+      {
+        drawingId: id,
+        drawingType: rawType,
+        price: p.entry,
+        bgColor: '#787b86',
+        textColor: '#ffffff',
+      },
+      {
+        drawingId: id,
+        drawingType: rawType,
+        price: p.stop,
+        bgColor: slBg,
+        textColor: isDefaultGreyLoss ? '#0b0e14' : getContrastTextColor(slBg),
+      },
+    ];
+  }
+
+  let rawPrices: number[] = [];
+  let zoneBull: boolean | null = null;
+  let zoneSettings: { upColor?: unknown; downColor?: unknown } | null = null;
+
+  if ((rawType === 'orderblock' || rawType === 'fairvaluegap') && proj) {
+    try {
+      const candles = typeof d.candles === 'function' ? d.candles(proj) : null;
+      const formation =
+        candles?.bars && typeof candles.at === 'number' && typeof d.formation === 'function'
+          ? d.formation(candles.bars, candles.at)
+          : null;
+      if (
+        formation &&
+        typeof formation.top === 'number' &&
+        Number.isFinite(formation.top) &&
+        typeof formation.bottom === 'number' &&
+        Number.isFinite(formation.bottom)
+      ) {
+        rawPrices = [
+          Math.max(formation.top, formation.bottom),
+          Math.min(formation.top, formation.bottom),
+        ];
+        zoneBull = typeof formation.bull === 'boolean' ? formation.bull : null;
+        zoneSettings = typeof d.settings === 'function' ? d.settings() : null;
+      }
+    } catch {
+      // Fall back to priceRange / anchors below
+    }
+  } else if (rawType === 'liquidity' && proj) {
+    try {
+      const st = typeof d.state === 'function' ? d.state(proj) : null;
+      if (st && typeof st.price === 'number' && Number.isFinite(st.price)) {
+        rawPrices = [st.price];
+      }
+    } catch {
+      // Fall back to anchor price
+    }
+  }
+
+  if (rawPrices.length === 0) {
+    if (RANGE_MIN_MAX_AXIS_DRAWING_TYPES.has(rawType)) {
+      const pr = typeof d.priceRange === 'function' ? d.priceRange() : null;
+      if (
+        pr &&
+        typeof pr.max === 'number' &&
+        Number.isFinite(pr.max) &&
+        typeof pr.min === 'number' &&
+        Number.isFinite(pr.min)
+      ) {
+        rawPrices = [Math.max(pr.max, pr.min), Math.min(pr.max, pr.min)];
+      } else if (anchorPrices.length > 0) {
+        rawPrices = [Math.max(...anchorPrices), Math.min(...anchorPrices)];
+      }
+    } else if (anchorPrices.length > 5) {
+      rawPrices = [Math.max(...anchorPrices), Math.min(...anchorPrices)];
+    } else {
+      rawPrices = anchorPrices;
+    }
+  }
+
+  const uniquePrices = deduplicateAxisPrices(rawPrices);
+  if (uniquePrices.length === 0) return [];
+
+  let preferredColor: unknown = d.style?.lineColor;
+  if (rawType === 'datepricerange') {
+    const isUp = anchorPrices.length >= 2 ? anchorPrices[1] >= anchorPrices[0] : true;
+    preferredColor =
+      typeof d.style?.lineColor === 'string' && d.style.lineColor.trim()
+        ? d.style.lineColor
+        : isUp
+          ? '#10b981'
+          : '#f43f5e';
+  } else if (rawType === 'orderblock' || rawType === 'fairvaluegap') {
+    const propsObj = d.props ?? zoneSettings ?? null;
+    preferredColor =
+      zoneBull === false
+        ? (propsObj as { downColor?: unknown } | null)?.downColor ?? '#f43f5e'
+        : (propsObj as { upColor?: unknown } | null)?.upColor ?? '#10b981';
+  }
+
+  let bgColor = resolveOpaqueAxisTagColor(preferredColor, '');
+  if (!bgColor) {
+    bgColor = resolveOpaqueAxisTagColor(d.style?.textColor, '');
+  }
+  if (!bgColor) {
+    bgColor = resolveOpaqueAxisTagColor(d.style?.fillColor, '#2962ff');
+  }
+  const textColor = getContrastTextColor(bgColor);
+
+  return uniquePrices.map((price) => ({
+    drawingId: id,
+    drawingType: rawType,
+    price,
+    bgColor,
+    textColor,
+  }));
+}
+
+/**
+ * Resolves right price-axis badge metadata for **selected** user drawings (including `box`,
+ * `hline`, `trendline`, Fibs, channels, and price-action tools). Unselected or hovered-only
+ * drawings return no tags.
+ */
+export function resolveSelectedDrawingAxisTags(
+  drawings: readonly SerializedDrawing[],
+  selectedIds: readonly string[],
+  options?: ResolveSelectedDrawingAxisTagsOptions
+): SelectedDrawingAxisTag[] {
+  if (!Array.isArray(drawings) || drawings.length === 0 || !Array.isArray(selectedIds) || selectedIds.length === 0) {
+    return [];
+  }
+
+  const targetPaneId = options?.paneId ?? 'price';
+  const excludeSet =
+    options?.excludeDrawingIds instanceof Set
+      ? options.excludeDrawingIds
+      : Array.isArray(options?.excludeDrawingIds)
+        ? new Set(options.excludeDrawingIds)
+        : null;
+
+  const selectedSet = new Set(selectedIds.filter((id) => typeof id === 'string' && id.length > 0));
+  if (selectedSet.size === 0) return [];
+
+  const tags: SelectedDrawingAxisTag[] = [];
+  for (const d of drawings) {
+    if (!d || !selectedSet.has(d.id) || excludeSet?.has(d.id)) continue;
+    tags.push(...extractDrawingAxisTagsForItem(d as unknown as AxisDrawingLike, null, targetPaneId));
+  }
+  return tags;
+}
+
+/**
+ * Reads selected drawings directly from Vela's live `UserDrawingController` so `box` corners,
+ * trendline anchors, horizontal lines, Fib levels, and live drags reflect onto the right price
+ * scale at 60fps strictly when selected.
+ */
+export function resolveLiveSelectedDrawingAxisTags(
+  chart: unknown,
+  fallbackSelectedIds?: readonly string[],
+  options?: ResolveSelectedDrawingAxisTagsOptions
+): SelectedDrawingAxisTag[] {
+  const targetPaneId = options?.paneId ?? 'price';
+  const excludeSet =
+    options?.excludeDrawingIds instanceof Set
+      ? options.excludeDrawingIds
+      : Array.isArray(options?.excludeDrawingIds)
+        ? new Set(options.excludeDrawingIds)
+        : null;
+
+  const native = getVelaNativeRenderer(chart);
+  const ud = native?.userDrawings;
+  if (ud && Array.isArray(ud.drawings)) {
+    const st = ud.interaction?.state;
+    const activeClones =
+      st?.kind === 'pressed' && st.moved && Array.isArray(st.clones) && st.clones.length > 0
+        ? st.clones
+            .map((c) => c?.d as AxisDrawingLike | undefined)
+            .filter((c): c is AxisDrawingLike => Boolean(c))
+        : [];
+    const pool = activeClones.length > 0 ? activeClones : (ud.drawings as unknown as AxisDrawingLike[]);
+    const selectedList =
+      activeClones.length > 0
+        ? activeClones
+            .map((c) => (typeof c.id === 'string' ? c.id : ''))
+            .filter(Boolean)
+        : ud.selectedIds instanceof Set
+          ? Array.from(ud.selectedIds)
+          : Array.isArray(ud.selectedIds)
+            ? ud.selectedIds
+            : fallbackSelectedIds ?? [];
+    if (selectedList.length === 0) return [];
+
+    const selectedSet = new Set(selectedList);
+    const proj = ud.deps?.projector?.() ?? ud.interaction?.deps?.projector?.() ?? null;
+    const tags: SelectedDrawingAxisTag[] = [];
+    for (const d of pool) {
+      const id = typeof d?.id === 'string' ? d.id : '';
+      if (!id || !selectedSet.has(id) || excludeSet?.has(id)) continue;
+      tags.push(...extractDrawingAxisTagsForItem(d, proj, targetPaneId));
+    }
+    return tags;
+  }
+
+  const drawingsApi = (chart as { drawings?: { all?: () => SerializedDrawing[] } } | null)?.drawings;
+  if (drawingsApi && typeof drawingsApi.all === 'function' && fallbackSelectedIds?.length) {
+    return resolveSelectedDrawingAxisTags(drawingsApi.all(), fallbackSelectedIds, options);
+  }
+  return [];
+}
+
+/**
+ * Separates colliding vertical right-axis tag centers so adjacent badges (e.g. a narrow box's
+ * top & bottom border prices) remain individually readable inside `[minY, maxY]`.
+ */
+export function spreadSelectedAxisTagPositions<T extends { y: number }>(
+  items: readonly T[],
+  minY: number,
+  maxY: number,
+  minSpacingPx = 19
+): Array<T & { adjustedY: number }> {
+  if (items.length === 0) return [];
+  const lowBound = Math.min(minY, maxY);
+  const highBound = Math.max(minY, maxY);
+  const clamp = (v: number) => Math.max(lowBound, Math.min(highBound, v));
+
+  const indexed = items.map((item, idx) => ({
+    item,
+    idx,
+    adjustedY: clamp(item.y),
+  }));
+  indexed.sort((a, b) => (a.adjustedY !== b.adjustedY ? a.adjustedY - b.adjustedY : a.idx - b.idx));
+
+  for (let i = 1; i < indexed.length; i += 1) {
+    if (indexed[i].adjustedY < indexed[i - 1].adjustedY + minSpacingPx) {
+      indexed[i].adjustedY = indexed[i - 1].adjustedY + minSpacingPx;
+    }
+  }
+
+  const last = indexed.length - 1;
+  if (indexed[last].adjustedY > highBound) {
+    indexed[last].adjustedY = highBound;
+    for (let i = last - 1; i >= 0; i -= 1) {
+      if (indexed[i].adjustedY > indexed[i + 1].adjustedY - minSpacingPx) {
+        indexed[i].adjustedY = indexed[i + 1].adjustedY - minSpacingPx;
+      }
+    }
+  }
+
+  const result = new Array<T & { adjustedY: number }>(items.length);
+  for (const entry of indexed) {
+    result[entry.idx] = {
+      ...entry.item,
+      adjustedY: clamp(entry.adjustedY),
+    };
+  }
+  return result;
 }
 
 /**
