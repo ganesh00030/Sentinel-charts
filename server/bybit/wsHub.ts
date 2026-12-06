@@ -41,7 +41,7 @@ export interface DownstreamSink {
 }
 
 const SSE_CLIENT_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
-const SSE_KEEPALIVE_MS = 15_000;
+const SSE_KEEPALIVE_MS = 30_000;
 
 export class BybitWsHub {
   private wss: WebSocketServer | null = null;

@@ -358,11 +358,11 @@ export class CryptocapUsdtDFeed {
       this.scannerFallbackTimer = setInterval(() => {
         if (!this.wantTickerStream && this.desiredIntervals.size === 0) return;
         const stale =
-          !this.cachedTicker || Date.now() - this.cachedTicker.updatedAt > 4_000;
+          !this.cachedTicker || Date.now() - this.cachedTicker.updatedAt > 25_000;
         if (stale) {
           void this.getTicker(true).catch(() => {});
         }
-      }, 4_500);
+      }, 20_000);
       this.scannerFallbackTimer.unref?.();
     }
   }

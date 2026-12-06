@@ -51,9 +51,10 @@ const DEFAULT_SMC_BATCH_WINDOW_MS = 6_500;
 const DEFAULT_SMC_BATCH_DEBOUNCE_MS = 1_500;
 const DEFAULT_SMC_BATCH_MAX_WAIT_MS = 25_000;
 const SENT_SMC_BATCH_TTL_MS = 15 * 60_000;
-const RECONCILE_POLL_MS = 1_000;
-const RECONCILE_AFTER_CLOSE_DELAY_MS = 3_000;
+const RECONCILE_POLL_MS = 3_000;
+const RECONCILE_AFTER_CLOSE_DELAY_MS = 4_500;
 const RECONCILE_MAX_AGE_MS = 240_000;
+const RECONCILE_FAILURE_COOLDOWN_MS = 45_000;
 const RECONCILE_CONCURRENCY = 10;
 const ENV_DEFAULT_USER_ID = '__env_default__';
 
@@ -204,6 +205,7 @@ export class AlertWorker {
   private readonly evaluatedClosedBarTimeByKey = new Map<string, number>();
   private readonly pendingClosedBarByKey = new Map<string, number>();
   private readonly reconcilingKeys = new Set<string>();
+  private readonly reconcileCooldownUntil = new Map<string, number>();
   private readonly activeReconcilesByBarKey = new Map<string, number>();
   private reconciledMissedCloses = 0;
   private readonly cooldowns = new Map<string, number>();
@@ -741,6 +743,15 @@ export class AlertWorker {
     }
 
     if (!this.hydratedBufferKeys.has(key) || closedSlice.length < 15) {
+      if (this.hydratedBufferKeys.has(key)) {
+        // Buffer already completed full REST preload but exchange history genuinely has < 15 bars
+        // (e.g. recently listed perp on W/M timeframe). Mark evaluated so reconciler does not loop.
+        const prevEval = this.evaluatedClosedBarTimeByKey.get(key) ?? 0;
+        if (closedBarTime > prevEval) {
+          this.evaluatedClosedBarTimeByKey.set(key, closedBarTime);
+        }
+        return false;
+      }
       // Buffer is not hydrated with full REST history yet; queue this close so ensureCandleBuffer replays it
       const prevPending = this.pendingClosedBarByKey.get(key) ?? 0;
       if (closedBarTime > prevPending) this.pendingClosedBarByKey.set(key, closedBarTime);
@@ -842,8 +853,14 @@ export class AlertWorker {
       const evaluated = this.evaluateConfirmedClosedBar(symbol, interval, closedBarTime);
       if (evaluated) {
         this.reconciledMissedCloses += 1;
+        this.reconcileCooldownUntil.delete(flightKey);
+      } else if ((this.evaluatedClosedBarTimeByKey.get(key) ?? 0) < closedBarTime) {
+        this.reconcileCooldownUntil.set(flightKey, Date.now() + RECONCILE_FAILURE_COOLDOWN_MS);
       }
       return evaluated;
+    } catch {
+      this.reconcileCooldownUntil.set(flightKey, Date.now() + RECONCILE_FAILURE_COOLDOWN_MS);
+      return false;
     } finally {
       this.reconcilingKeys.delete(flightKey);
       const nextCount = (this.activeReconcilesByBarKey.get(barKey) ?? 1) - 1;
@@ -895,6 +912,12 @@ export class AlertWorker {
       }
     }
 
+    for (const [cooldownKey, untilMs] of this.reconcileCooldownUntil.entries()) {
+      if (nowMs >= untilMs) {
+        this.reconcileCooldownUntil.delete(cooldownKey);
+      }
+    }
+
     const due: Array<{ symbol: string; interval: BybitInterval; openSec: number }> = [];
     for (const [key, target] of targets.entries()) {
       const { openSec, closeMs } = getLastClosedBarBoundary(target.interval, nowMs);
@@ -909,6 +932,8 @@ export class AlertWorker {
       const ageMs = nowMs - closeMs;
       if (ageMs < RECONCILE_AFTER_CLOSE_DELAY_MS || ageMs > RECONCILE_MAX_AGE_MS) continue;
       if ((this.evaluatedClosedBarTimeByKey.get(key) ?? 0) >= openSec) continue;
+      if (nowMs < (this.failedPreloadUntil.get(key) ?? 0)) continue;
+      if (nowMs < (this.reconcileCooldownUntil.get(`${key}:${openSec}`) ?? 0)) continue;
       if (this.reconcilingKeys.has(`${key}:${openSec}`)) continue;
       due.push({ symbol: target.symbol, interval: target.interval, openSec });
     }

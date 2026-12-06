@@ -350,9 +350,24 @@ export class PerpWsClient {
   private sseClientId: string | null = null;
   private sseOpen = false;
   private sseConnecting = false;
-  private transport: WsStreamTransport = 'ws';
+  // Direct browser -> Bybit V5 Public WS keeps 100% of market ticks/orderbook/klines off backend bandwidth;
+  // falls back cleanly to Render SSE/WS if direct Bybit WS is blocked.
+  private transport: WsStreamTransport = 'direct-bybit';
   private transportOpened = false;
   private consecutiveFailures = 0;
+
+  // Lightweight secondary Render channel strictly for authenticated user pushes (alerts/paper sync)
+  // and CRYPTOCAP:USDT.D topics when direct-bybit handles Bybit market streams.
+  private sidecarWs: WebSocket | null = null;
+  private sidecarSseAbort: AbortController | null = null;
+  private sidecarSseClientId: string | null = null;
+  private sidecarMode: 'ws' | 'sse' = 'ws';
+  private sidecarOpen = false;
+  private sidecarConnecting = false;
+  private sidecarReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private sidecarPingTimer: ReturnType<typeof setInterval> | null = null;
+  private sidecarAttempt = 0;
+  private readonly sidecarTopics = new Set<string>();
 
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private handshakeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -391,6 +406,7 @@ export class PerpWsClient {
       this.sendHeartbeatPing();
       this.resubscribeAll();
     }
+    this.syncSidecarTransport();
   };
 
   private readonly handleVisibilityChange = () => {
@@ -421,6 +437,7 @@ export class PerpWsClient {
   public connect(): void {
     if (this.disposed) return;
     this.bindLifecycleListeners();
+    this.syncSidecarTransport();
     if (this.isTransportOpen() || this.isTransportConnecting()) {
       return;
     }
@@ -756,8 +773,9 @@ export class PerpWsClient {
     this.attempt = 0;
     this.consecutiveFailures = 0;
     this.nextRetryDelayMs = null;
-    this.transport = 'ws';
+    this.transport = 'direct-bybit';
     this.forceCycleSocket(false);
+    this.syncSidecarTransport();
   }
 
   /**
@@ -783,25 +801,41 @@ export class PerpWsClient {
     if (this.isTransportOpen() && this.transport !== 'direct-bybit') {
       this.send({ op: 'auth', token: token ?? '' });
     }
+    if (this.sidecarOpen) {
+      this.sendSidecar({ op: 'auth', token: token ?? '' });
+    }
+    this.syncSidecarTransport();
   }
 
   public subscribe(topics: string[]): void {
     const added: string[] = [];
+    const addedSidecar: string[] = [];
     for (const topic of topics) {
       const nextCount = (this.topicRefCounts.get(topic) ?? 0) + 1;
       this.topicRefCounts.set(topic, nextCount);
       if (!this.activeTopics.has(topic)) {
         this.activeTopics.add(topic);
         added.push(topic);
+        if (topic.includes('CRYPTOCAP:USDT.D')) {
+          this.sidecarTopics.add(topic);
+          addedSidecar.push(topic);
+        }
       }
     }
     if (added.length > 0 && this.isTransportOpen()) {
       this.send({ op: 'subscribe', topics: added });
     }
+    if (addedSidecar.length > 0) {
+      if (this.sidecarOpen) {
+        this.sendSidecar({ op: 'subscribe', topics: addedSidecar });
+      }
+      this.syncSidecarTransport();
+    }
   }
 
   public unsubscribe(topics: string[]): void {
     const removed: string[] = [];
+    const removedSidecar: string[] = [];
     for (const topic of topics) {
       const prevCount = this.topicRefCounts.get(topic) ?? 0;
       if (prevCount <= 1) {
@@ -809,12 +843,21 @@ export class PerpWsClient {
         if (this.activeTopics.delete(topic)) {
           removed.push(topic);
         }
+        if (this.sidecarTopics.delete(topic)) {
+          removedSidecar.push(topic);
+        }
       } else {
         this.topicRefCounts.set(topic, prevCount - 1);
       }
     }
     if (removed.length > 0 && this.isTransportOpen()) {
       this.send({ op: 'unsubscribe', topics: removed });
+    }
+    if (removedSidecar.length > 0) {
+      if (this.sidecarOpen) {
+        this.sendSidecar({ op: 'unsubscribe', topics: removedSidecar });
+      }
+      this.syncSidecarTransport();
     }
   }
 
@@ -929,10 +972,15 @@ export class PerpWsClient {
     if (!socketOpen) return;
 
     const now = Date.now();
+    const bybitTopicCount =
+      this.transport === 'direct-bybit'
+        ? Array.from(this.activeTopics).filter((t) => !t.includes('CRYPTOCAP:USDT.D')).length
+        : this.activeTopics.size;
+
     const evaluation = evaluateStreamStallState({
       socketOpen,
       upstreamConnected: this.upstreamConnected,
-      activeTopicCount: this.activeTopics.size,
+      activeTopicCount: bybitTopicCount,
       nowMs: now,
       connectedAtMs: this.connectedAt,
       lastDataAtMs: this.lastDataAt,
@@ -1008,6 +1056,9 @@ export class PerpWsClient {
     const switchingTransport = nextTransport !== prevTransport;
     this.transport = nextTransport;
 
+    // Close sidecar if main transport already connected to Render backend (/ws or /sse)
+    this.syncSidecarTransport();
+
     // Fast failover across transports (ws -> sse -> direct-bybit) in 250ms before counting full backoff retries
     const isInitialFailoverHop = switchingTransport && this.consecutiveFailures <= 2;
     let delay: number;
@@ -1026,6 +1077,273 @@ export class PerpWsClient {
       this.nextRetryDelayMs = null;
       this.connect();
     }, delay);
+  }
+
+  private needsSidecarBackend(): boolean {
+    if (this.disposed || this.transport !== 'direct-bybit') return false;
+    return Boolean(this.authToken) || this.sidecarTopics.size > 0;
+  }
+
+  private syncSidecarTransport(): void {
+    if (!this.needsSidecarBackend()) {
+      this.teardownSidecar();
+      return;
+    }
+    if (this.sidecarOpen || this.sidecarConnecting || this.sidecarReconnectTimer) {
+      return;
+    }
+    if (this.sidecarMode === 'sse') {
+      void this.connectSidecarSse();
+    } else {
+      this.connectSidecarWs();
+    }
+  }
+
+  private connectSidecarWs(): void {
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(resolveWsUrl());
+    } catch {
+      this.scheduleSidecarReconnect(true);
+      return;
+    }
+    this.sidecarWs = ws;
+    this.sidecarConnecting = true;
+    this.sidecarOpen = false;
+    let opened = false;
+
+    const handshakeTimer = setTimeout(() => {
+      if (this.sidecarWs === ws && ws.readyState === WebSocket.CONNECTING) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+    }, WS_HANDSHAKE_TIMEOUT_MS);
+
+    ws.onopen = () => {
+      clearTimeout(handshakeTimer);
+      if (this.sidecarWs !== ws || this.disposed) return;
+      opened = true;
+      this.sidecarConnecting = false;
+      this.sidecarOpen = true;
+      this.sidecarAttempt = 0;
+      if (this.authToken) {
+        this.sendSidecar({ op: 'auth', token: this.authToken });
+      }
+      if (this.sidecarTopics.size > 0) {
+        this.sendSidecar({ op: 'subscribe', topics: Array.from(this.sidecarTopics) });
+      }
+      this.startSidecarPing();
+    };
+
+    ws.onmessage = (event) => {
+      if (this.sidecarWs !== ws) return;
+      try {
+        const parsed = JSON.parse(String(event.data)) as ServerWsMessage;
+        this.handleSidecarMessage(parsed);
+      } catch {
+        // Ignore malformed frame
+      }
+    };
+
+    ws.onclose = () => {
+      clearTimeout(handshakeTimer);
+      if (this.sidecarWs !== ws) return;
+      this.sidecarWs = null;
+      this.sidecarConnecting = false;
+      this.sidecarOpen = false;
+      this.stopSidecarPing();
+      this.scheduleSidecarReconnect(!opened);
+    };
+
+    ws.onerror = () => {
+      // onclose handles reconnect
+    };
+  }
+
+  private async connectSidecarSse(): Promise<void> {
+    if (this.disposed) return;
+    const clientId = createStreamClientId();
+    const abort = new AbortController();
+    this.sidecarSseAbort = abort;
+    this.sidecarSseClientId = clientId;
+    this.sidecarConnecting = true;
+    this.sidecarOpen = false;
+    let opened = false;
+
+    const params = new URLSearchParams({ clientId });
+    if (this.sidecarTopics.size > 0) {
+      params.set('topics', Array.from(this.sidecarTopics).slice(0, 64).join(','));
+    }
+    const headers: Record<string, string> = { Accept: 'text/event-stream' };
+    if (this.authToken) {
+      headers.Authorization = `Bearer ${this.authToken}`;
+    }
+
+    try {
+      const response = await fetch(resolveApiUrl(`/api/market/stream?${params.toString()}`), {
+        method: 'GET',
+        headers,
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: abort.signal,
+      });
+      if (this.sidecarSseAbort !== abort || this.disposed) return;
+      const contentType = response.headers.get('content-type') ?? '';
+      if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
+        this.sidecarConnecting = false;
+        this.sidecarSseAbort = null;
+        this.sidecarSseClientId = null;
+        this.scheduleSidecarReconnect(true);
+        return;
+      }
+
+      opened = true;
+      this.sidecarConnecting = false;
+      this.sidecarOpen = true;
+      this.sidecarAttempt = 0;
+      this.startSidecarPing();
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (!this.disposed && this.sidecarSseAbort === abort) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        buffer += decoder.decode(value, { stream: true });
+        let splitIdx = buffer.indexOf('\n\n');
+        while (splitIdx !== -1) {
+          const rawEvent = buffer.slice(0, splitIdx);
+          buffer = buffer.slice(splitIdx + 2);
+          splitIdx = buffer.indexOf('\n\n');
+          const trimmed = rawEvent.trim();
+          if (!trimmed || trimmed.startsWith(':')) continue;
+          const dataLines: string[] = [];
+          for (const line of trimmed.split('\n')) {
+            if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+          }
+          if (dataLines.length > 0) {
+            try {
+              const parsed = JSON.parse(dataLines.join('\n')) as ServerWsMessage;
+              this.handleSidecarMessage(parsed);
+            } catch {
+              // Ignore malformed SSE event payload
+            }
+          }
+        }
+      }
+    } catch {
+      // handled in finally
+    } finally {
+      if (this.sidecarSseAbort === abort) {
+        this.sidecarSseAbort = null;
+        this.sidecarSseClientId = null;
+        this.sidecarConnecting = false;
+        this.sidecarOpen = false;
+        this.stopSidecarPing();
+        this.scheduleSidecarReconnect(!opened);
+      }
+    }
+  }
+
+  private handleSidecarMessage(parsed: ServerWsMessage): void {
+    if (parsed.type === 'pong' || parsed.type === 'status') return;
+    if (parsed.type === 'kline' || parsed.type === 'ticker') {
+      this.lastDataAt = Date.now();
+    }
+    for (const listener of this.messageListeners) {
+      listener(parsed);
+    }
+  }
+
+  private sendSidecar(msg: ClientWsMessage): void {
+    if (!this.sidecarOpen) return;
+    if (this.sidecarMode === 'sse') {
+      if (!this.sidecarSseClientId) return;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (this.authToken) {
+        headers.Authorization = `Bearer ${this.authToken}`;
+      }
+      void fetch(resolveApiUrl('/api/market/stream/control'), {
+        method: 'POST',
+        headers,
+        credentials: 'same-origin',
+        body: JSON.stringify({ clientId: this.sidecarSseClientId, ...msg }),
+      }).catch(() => {});
+      return;
+    }
+    if (this.sidecarWs?.readyState === WebSocket.OPEN) {
+      try {
+        this.sidecarWs.send(JSON.stringify(msg));
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private startSidecarPing(): void {
+    this.stopSidecarPing();
+    this.sidecarPingTimer = setInterval(() => {
+      if (this.sidecarOpen) {
+        this.sendSidecar({ op: 'ping' });
+      }
+    }, 30_000);
+  }
+
+  private stopSidecarPing(): void {
+    if (this.sidecarPingTimer) {
+      clearInterval(this.sidecarPingTimer);
+      this.sidecarPingTimer = null;
+    }
+  }
+
+  private scheduleSidecarReconnect(failedWithoutOpen: boolean): void {
+    if (!this.needsSidecarBackend() || this.sidecarReconnectTimer) return;
+    if (failedWithoutOpen && this.sidecarMode === 'ws') {
+      this.sidecarMode = 'sse';
+    } else if (failedWithoutOpen && this.sidecarMode === 'sse') {
+      this.sidecarMode = 'ws';
+    }
+    const delay = computeExponentialBackoffMs(this.sidecarAttempt, 2_000, 30_000);
+    this.sidecarAttempt += 1;
+    this.sidecarReconnectTimer = setTimeout(() => {
+      this.sidecarReconnectTimer = null;
+      this.syncSidecarTransport();
+    }, delay);
+  }
+
+  private teardownSidecar(): void {
+    this.stopSidecarPing();
+    if (this.sidecarReconnectTimer) {
+      clearTimeout(this.sidecarReconnectTimer);
+      this.sidecarReconnectTimer = null;
+    }
+    if (this.sidecarWs) {
+      try {
+        this.sidecarWs.onclose = null;
+        this.sidecarWs.onerror = null;
+        this.sidecarWs.onmessage = null;
+        this.sidecarWs.close();
+      } catch {
+        // ignore
+      }
+      this.sidecarWs = null;
+    }
+    if (this.sidecarSseAbort) {
+      try {
+        this.sidecarSseAbort.abort();
+      } catch {
+        // ignore
+      }
+      this.sidecarSseAbort = null;
+    }
+    this.sidecarSseClientId = null;
+    this.sidecarConnecting = false;
+    this.sidecarOpen = false;
+    this.sidecarAttempt = 0;
   }
 
   private bindLifecycleListeners(): void {
@@ -1101,6 +1419,7 @@ export class PerpWsClient {
 
   public dispose(): void {
     this.disposed = true;
+    this.teardownSidecar();
     this.unbindLifecycleListeners();
     this.clearHandshakeTimer();
     this.stopPingAndWatchdog();

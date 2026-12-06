@@ -1365,19 +1365,20 @@ export default function App() {
 
     syncOrderbookSnapshot();
 
-    // 1-second live DOM sync loop (identical cadence to 1-second live candle sync)
+    // Live DOM REST backfill only when WS orderbook stream has been quiet >4s and tab is visible
     const domSyncTimer = setInterval(() => {
       if (cancelled || orderbookInFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const lastWs = lastLiveOrderbookWsAtRef.current;
       const elapsedSinceWs =
         lastWs && lastWs.symbol === activeSymbol
           ? nowPerf - lastWs.atMs
           : Number.POSITIVE_INFINITY;
-      if (elapsedSinceWs > 1_000) {
+      if (elapsedSinceWs > 4_000) {
         syncOrderbookSnapshot();
       }
-    }, 1_000);
+    }, 2_500);
 
     return () => {
       cancelled = true;
@@ -1547,13 +1548,14 @@ export default function App() {
     };
   }, [wsClient]);
 
-  // Backfill REST tickers every 1s whenever stream recovers, detects a stall, or WS frames are quiet
+  // Backfill REST tickers gently only while tab is visible (8s when stream degraded, 30s when healthy)
   useEffect(() => {
     let cancelled = false;
     let inFlight = false;
 
     const refreshTickers = () => {
       if (cancelled || inFlight || monitoredSymbols.length === 0) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       inFlight = true;
       fetchTickers(monitoredSymbols)
         .then((res) => {
@@ -1589,19 +1591,20 @@ export default function App() {
         });
     };
 
-    if (streamHealth.state === 'stalled' || streamHealth.state === 'connected') {
+    if (streamHealth.state === 'stalled') {
       refreshTickers();
     }
 
+    const pollIntervalMs = streamHealth.connected ? 30_000 : 8_000;
     const pollTimer = setInterval(() => {
       refreshTickers();
-    }, 1_000);
+    }, pollIntervalMs);
 
     return () => {
       cancelled = true;
       clearInterval(pollTimer);
     };
-  }, [streamHealth.state, monitoredSymbols]);
+  }, [streamHealth.state, streamHealth.connected, monitoredSymbols]);
 
   // Subscribe to tickers + active orderbook depth
   useEffect(() => {
@@ -1767,7 +1770,10 @@ export default function App() {
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onFocusOrVisible);
     }
-    const pollId = setInterval(pullRemotePaperAccount, 10_000);
+    const pollId = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      pullRemotePaperAccount();
+    }, 60_000);
 
     return () => {
       disposed = true;

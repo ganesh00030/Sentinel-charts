@@ -30,7 +30,7 @@ export function isNativeAndroid(): boolean {
 }
 
 export function getApiBaseUrl(): string {
-  const configured = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
+  const configured = (import.meta.env?.VITE_API_BASE_URL as string | undefined)?.trim();
   if (configured) {
     return configured.replace(/\/+$/, '');
   }
@@ -53,7 +53,7 @@ export function resolveApiUrl(path: string): string {
 }
 
 export function resolveWsUrl(): string {
-  const configuredWs = (import.meta.env.VITE_WS_BASE_URL as string | undefined)?.trim();
+  const configuredWs = (import.meta.env?.VITE_WS_BASE_URL as string | undefined)?.trim();
   if (configuredWs) {
     return configuredWs.replace(/\/+$/, '');
   }

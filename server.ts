@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import http from 'node:http';
+import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
@@ -221,7 +222,109 @@ async function startServer(): Promise<void> {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.join(__dirname, 'dist');
+    const distDir = path.resolve(__dirname, 'dist');
+    const GZIP_MIN_BYTES = 1024;
+    const GZIP_MAX_BYTES = 16 * 1024 * 1024;
+    const STATIC_CONTENT_TYPES: Record<string, string> = {
+      '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.html': 'text/html; charset=utf-8',
+      '.svg': 'image/svg+xml; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.webmanifest': 'application/manifest+json; charset=utf-8',
+      '.txt': 'text/plain; charset=utf-8',
+    };
+    const staticGzipCache = new Map<string, { mtimeMs: number; size: number; gzip: Buffer }>();
+
+    const tryServeCompressedFile = (
+      req: express.Request,
+      res: express.Response,
+      resolvedPath: string,
+      cacheControl: string
+    ): boolean => {
+      const acceptEncoding = req.headers['accept-encoding'];
+      if (typeof acceptEncoding !== 'string' || !acceptEncoding.includes('gzip')) {
+        return false;
+      }
+      const ext = path.extname(resolvedPath).toLowerCase();
+      const contentType = STATIC_CONTENT_TYPES[ext];
+      if (!contentType) return false;
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(resolvedPath);
+      } catch {
+        return false;
+      }
+      if (!stat.isFile() || stat.size < GZIP_MIN_BYTES || stat.size > GZIP_MAX_BYTES) {
+        return false;
+      }
+
+      let cached = staticGzipCache.get(resolvedPath);
+      if (!cached || cached.mtimeMs !== stat.mtimeMs || cached.size !== stat.size) {
+        try {
+          const raw = fs.readFileSync(resolvedPath);
+          cached = {
+            mtimeMs: stat.mtimeMs,
+            size: stat.size,
+            gzip: zlib.gzipSync(raw),
+          };
+          if (staticGzipCache.size >= 128) {
+            const oldestKey = staticGzipCache.keys().next().value;
+            if (oldestKey !== undefined) staticGzipCache.delete(oldestKey);
+          }
+          staticGzipCache.set(resolvedPath, cached);
+        } catch {
+          return false;
+        }
+      }
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Cache-Control', cacheControl);
+      res.setHeader('Content-Length', String(cached.gzip.length));
+      if (req.method === 'HEAD') {
+        res.status(200).end();
+      } else {
+        res.status(200).send(cached.gzip);
+      }
+      return true;
+    };
+
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+      let decodedPath = '';
+      try {
+        decodedPath = decodeURIComponent(req.path);
+      } catch {
+        next();
+        return;
+      }
+      const relativePath = decodedPath.replace(/^\/+/, '');
+      if (!relativePath) {
+        next();
+        return;
+      }
+      const resolvedPath = path.resolve(distDir, relativePath);
+      if (!resolvedPath.startsWith(distDir + path.sep)) {
+        next();
+        return;
+      }
+      const cacheControl = req.path.startsWith('/assets/')
+        ? 'public, max-age=31536000, immutable'
+        : req.path.startsWith('/icons/')
+          ? 'public, max-age=604800'
+          : 'public, max-age=3600';
+      if (tryServeCompressedFile(req, res, resolvedPath, cacheControl)) {
+        return;
+      }
+      next();
+    });
+
     app.use(
       '/assets',
       express.static(path.join(distDir, 'assets'), {
@@ -229,9 +332,19 @@ async function startServer(): Promise<void> {
         immutable: true,
       })
     );
+    app.use(
+      '/icons',
+      express.static(path.join(distDir, 'icons'), {
+        maxAge: '7d',
+      })
+    );
     app.use(express.static(distDir, { maxAge: '1h' }));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.get('*', (req, res) => {
+      const indexPath = path.join(distDir, 'index.html');
+      if (tryServeCompressedFile(req, res, indexPath, 'public, max-age=300')) {
+        return;
+      }
+      res.sendFile(indexPath);
     });
   }
 
