@@ -48,6 +48,7 @@ const TABS: ReadonlyArray<{
 
 function cloneSettings(s: ChartSettings): ChartSettings {
   return {
+    colorDefaultsVersion: s.colorDefaultsVersion ?? DEFAULT_CHART_SETTINGS.colorDefaultsVersion,
     symbol: { ...s.symbol },
     statusLine: { ...s.statusLine },
     scales: { ...s.scales },
@@ -77,7 +78,7 @@ export function ChartSettingsModal({
 
   if (!open) return null;
 
-  const updateSection = <K extends keyof ChartSettings>(
+  const updateSection = <K extends SettingsTabId>(
     section: K,
     patch: Partial<ChartSettings[K]>
   ) => {
@@ -687,6 +688,23 @@ export function ChartSettingsModal({
                     <span>{label}</span>
                   </label>
                 ))}
+
+                <div className="grid grid-cols-[150px_1fr] items-center gap-3 pt-1">
+                  <label htmlFor="cs-order-align">Order &amp; position alignment</label>
+                  <select
+                    id="cs-order-align"
+                    value={draft.trading.orderPositionAlignment ?? 'left'}
+                    onChange={(e) =>
+                      updateSection('trading', {
+                        orderPositionAlignment: e.target.value as 'left' | 'right',
+                      })
+                    }
+                    className="bg-[#1e222d] border border-[#363a45] rounded-md px-2.5 py-1.5 text-xs text-[#f1f5f9]"
+                  >
+                    <option value="left">Left</option>
+                    <option value="right">Right</option>
+                  </select>
+                </div>
 
                 <div className="grid grid-cols-[150px_1fr] items-center gap-3 pt-1">
                   <label htmlFor="cs-pnl-mode">Profit and loss value</label>

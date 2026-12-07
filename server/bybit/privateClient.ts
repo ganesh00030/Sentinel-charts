@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import type {
+  BybitAccountEnvironment,
+  BybitExecutionFill,
   BybitOpenOrder,
   BybitPosition,
   BybitTradeDashboard,
@@ -7,11 +9,16 @@ import type {
   PlaceBybitOrderRequest,
 } from '../../shared/types.ts';
 
-const RECV_WINDOW = '5000';
-const MAINNET_BASE = 'https://api.bybit.com';
-const TESTNET_BASE = 'https://api-testnet.bybit.com';
+const RECV_WINDOW = '20000';
+const MAINNET_BASES = ['https://api.bybit.com', 'https://api.bytick.com'] as const;
+const DEMO_BASES = ['https://api-demo.bybit.com'] as const;
+const TESTNET_BASES = ['https://api-testnet.bybit.com'] as const;
+const USER_AGENT = 'SentinelCharts/1.0';
+const TIME_OFFSET_TTL_MS = 5 * 60 * 1000;
 
 const FALLBACK_EPHEMERAL_VAULT_SEED = crypto.randomBytes(32).toString('hex');
+
+const serverTimeOffsetCache = new Map<BybitAccountEnvironment, { offsetMs: number; syncedAt: number }>();
 
 function cleanKeyEnv(raw: string | undefined): string {
   if (!raw) return '';
@@ -23,6 +30,38 @@ function cleanKeyEnv(raw: string | undefined): string {
     val = val.slice(1, -1).trim();
   }
   return val;
+}
+
+export function sanitizeApiCredential(raw: string): string {
+  return raw.replace(/\s+/g, '');
+}
+
+export function resolveBybitEnvironment(
+  environment?: unknown,
+  testnet?: boolean
+): BybitAccountEnvironment {
+  if (environment === 'mainnet' || environment === 'demo' || environment === 'testnet') {
+    return environment;
+  }
+  if (typeof environment === 'string') {
+    const normalized = environment.trim().toLowerCase();
+    if (normalized === 'mainnet' || normalized === 'demo' || normalized === 'testnet') {
+      return normalized;
+    }
+  }
+  return testnet ? 'testnet' : 'mainnet';
+}
+
+export function getBybitBaseUrls(environment: BybitAccountEnvironment): readonly string[] {
+  if (environment === 'demo') return DEMO_BASES;
+  if (environment === 'testnet') return TESTNET_BASES;
+  return MAINNET_BASES;
+}
+
+export function formatBybitEnvironmentLabel(environment: BybitAccountEnvironment): string {
+  if (environment === 'demo') return 'Bybit Demo Trading';
+  if (environment === 'testnet') return 'Bybit Testnet';
+  return 'Bybit Mainnet';
 }
 
 function getVaultKey(): Buffer {
@@ -61,7 +100,7 @@ export function decryptVaultSecret(payload: string): string {
 }
 
 export function maskApiKey(apiKey: string): string {
-  const trimmed = apiKey.trim();
+  const trimmed = sanitizeApiCredential(apiKey);
   if (trimmed.length <= 6) return '••••••';
   return `${trimmed.slice(0, 4)}••••${trimmed.slice(-4)}`;
 }
@@ -81,7 +120,8 @@ export function signBybitV5Request(params: {
 export interface BybitPrivateCredentials {
   apiKey: string;
   apiSecret: string;
-  testnet: boolean;
+  testnet?: boolean;
+  environment?: BybitAccountEnvironment;
 }
 
 interface BybitV5Envelope<T> {
@@ -91,25 +131,150 @@ interface BybitV5Envelope<T> {
   time?: number;
 }
 
+export class BybitApiError extends Error {
+  public readonly httpStatus?: number;
+  public readonly retCode?: number;
+  public readonly retMsg?: string;
+  public readonly environment: BybitAccountEnvironment;
+
+  constructor(
+    message: string,
+    options: {
+      httpStatus?: number;
+      retCode?: number;
+      retMsg?: string;
+      environment: BybitAccountEnvironment;
+    }
+  ) {
+    super(message);
+    this.name = 'BybitApiError';
+    this.httpStatus = options.httpStatus;
+    this.retCode = options.retCode;
+    this.retMsg = options.retMsg;
+    this.environment = options.environment;
+  }
+}
+
+export function formatBybitApiError(params: {
+  httpStatus?: number;
+  retCode?: number;
+  retMsg?: string;
+  environment: BybitAccountEnvironment;
+}): string {
+  const envLabel = formatBybitEnvironmentLabel(params.environment);
+  const code = params.retCode;
+  const rawMsg = (params.retMsg || '').trim();
+
+  if (code === 10003) {
+    return `Invalid API key for ${envLabel}. Verify the key and make sure Mainnet / Demo / Testnet matches where you created it.`;
+  }
+  if (code === 10004) {
+    return `Invalid API secret (signature mismatch) for ${envLabel}. Re-copy your API Secret without extra spaces or line breaks.`;
+  }
+  if (code === 10005) {
+    return `API key lacks required Bybit permissions (${rawMsg || 'Permission denied'}). Enable Read-Write, Contract/Derivatives Orders & Positions, and Wallet Read.`;
+  }
+  if (code === 10010) {
+    return `IP address not whitelisted on this Bybit API key. Remove IP restrictions or whitelist this server IP in Bybit API Management.`;
+  }
+  if (code === 10002) {
+    return `Server clock sync mismatch with ${envLabel}. Please try again.`;
+  }
+  if (code === 33004) {
+    return `This Bybit API key has expired. Generate a new API key in Bybit API Management.`;
+  }
+  if (code === 10006) {
+    return `Bybit rate limit reached. Wait a moment and try again.`;
+  }
+  if (code !== undefined && code !== 0) {
+    return `Bybit API (${code}): ${rawMsg || 'Request rejected'}`;
+  }
+  if (params.httpStatus === 401) {
+    return `Bybit rejected these credentials on ${envLabel} (HTTP 401). Double-check your API Key, API Secret, and selected network (Mainnet / Demo / Testnet).`;
+  }
+  if (params.httpStatus === 403) {
+    return `Bybit edge host blocked the request (HTTP 403) on ${envLabel}. Check regional access or IP restrictions on your API key.`;
+  }
+  return `Bybit Private API HTTP ${params.httpStatus ?? 'error'}${rawMsg ? `: ${rawMsg}` : ''}`;
+}
+
+export function clearBybitTimeOffsetCache(): void {
+  serverTimeOffsetCache.clear();
+}
+
 export class BybitPrivateClient {
-  private readonly baseUrl: string;
+  private readonly baseUrls: readonly string[];
   private readonly apiKey: string;
   private readonly apiSecret: string;
+  public readonly environment: BybitAccountEnvironment;
   public readonly testnet: boolean;
+  private readonly fetchImpl: typeof fetch;
 
-  constructor(creds: BybitPrivateCredentials) {
-    this.apiKey = creds.apiKey.trim();
-    this.apiSecret = creds.apiSecret.trim();
-    this.testnet = creds.testnet;
-    this.baseUrl = creds.testnet ? TESTNET_BASE : MAINNET_BASE;
+  constructor(creds: BybitPrivateCredentials, fetchImpl: typeof fetch = fetch) {
+    this.apiKey = sanitizeApiCredential(creds.apiKey);
+    this.apiSecret = sanitizeApiCredential(creds.apiSecret);
+    this.environment = resolveBybitEnvironment(creds.environment, creds.testnet);
+    this.testnet = this.environment === 'testnet';
+    this.baseUrls = getBybitBaseUrls(this.environment);
+    this.fetchImpl = fetchImpl;
+  }
+
+  private async getServerTimeOffsetMs(forceSync = false): Promise<number> {
+    const cached = serverTimeOffsetCache.get(this.environment);
+    const now = Date.now();
+    if (!forceSync && cached && now - cached.syncedAt < TIME_OFFSET_TTL_MS) {
+      return cached.offsetMs;
+    }
+
+    for (const baseUrl of this.baseUrls) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5_000);
+      try {
+        const res = await this.fetchImpl(`${baseUrl}/v5/market/time`, {
+          method: 'GET',
+          signal: controller.signal,
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': USER_AGENT,
+          },
+        });
+        if (!res.ok) continue;
+        const json = (await res.json().catch(() => null)) as {
+          retCode?: number;
+          time?: number;
+          result?: { timeSecond?: string; timeNano?: string };
+        } | null;
+        const serverMs =
+          typeof json?.time === 'number' && Number.isFinite(json.time) && json.time > 0
+            ? json.time
+            : json?.result?.timeNano
+              ? Math.floor(Number(json.result.timeNano) / 1e6)
+              : json?.result?.timeSecond
+                ? Number(json.result.timeSecond) * 1000
+                : 0;
+        if (Number.isFinite(serverMs) && serverMs > 0) {
+          const offsetMs = Math.round(serverMs - Date.now());
+          serverTimeOffsetCache.set(this.environment, { offsetMs, syncedAt: Date.now() });
+          return offsetMs;
+        }
+      } catch {
+        // Try next failover host
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    return cached?.offsetMs ?? 0;
   }
 
   private async signedRequest<T>(
     method: 'GET' | 'POST',
     endpoint: string,
-    params?: Record<string, string | number | boolean | undefined>
+    params?: Record<string, string | number | boolean | undefined>,
+    retriedTimeSync = false
   ): Promise<T> {
-    const timestamp = String(Date.now());
+    const offsetMs = await this.getServerTimeOffsetMs(retriedTimeSync);
+    const timestamp = String(Date.now() + offsetMs);
     let queryStr = '';
     let bodyStr = '';
 
@@ -136,52 +301,172 @@ export class BybitPrivateClient {
       payload: payloadToSign,
     });
 
-    const url = `${this.baseUrl}${endpoint}${queryStr ? `?${queryStr}` : ''}`;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12_000);
+    let lastError: unknown = null;
 
-    try {
-      const res = await fetch(url, {
-        method,
-        signal: controller.signal,
-        headers: {
-          'Content-Type': 'application/json',
-          'X-BAPI-API-KEY': this.apiKey,
-          'X-BAPI-TIMESTAMP': timestamp,
-          'X-BAPI-RECV-WINDOW': RECV_WINDOW,
-          'X-BAPI-SIGN': signature,
-          'X-BAPI-SIGN-TYPE': '2',
-        },
-        body: method === 'POST' ? bodyStr : undefined,
-      });
+    for (let i = 0; i < this.baseUrls.length; i += 1) {
+      const baseUrl = this.baseUrls[i];
+      const hasFallbackHost = i < this.baseUrls.length - 1;
+      const url = `${baseUrl}${endpoint}${queryStr ? `?${queryStr}` : ''}`;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12_000);
 
-      const json = (await res.json().catch(() => null)) as BybitV5Envelope<T> | null;
-      if (!res.ok || !json) {
-        throw new Error(`Bybit Private API HTTP ${res.status}`);
+      try {
+        const res = await this.fetchImpl(url, {
+          method,
+          signal: controller.signal,
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            'User-Agent': USER_AGENT,
+            'X-BAPI-API-KEY': this.apiKey,
+            'X-BAPI-TIMESTAMP': timestamp,
+            'X-BAPI-RECV-WINDOW': RECV_WINDOW,
+            'X-BAPI-SIGN': signature,
+            'X-BAPI-SIGN-TYPE': '2',
+          },
+          body: method === 'POST' ? bodyStr : undefined,
+        });
+
+        const rawText = await res.text().catch(() => '');
+        let json: BybitV5Envelope<T> | null = null;
+        if (rawText) {
+          try {
+            const parsed = JSON.parse(rawText);
+            if (parsed && typeof parsed === 'object') {
+              json = parsed as BybitV5Envelope<T>;
+            }
+          } catch {
+            json = null;
+          }
+        }
+
+        if (json && typeof json.retCode === 'number' && json.retCode !== 0) {
+          if (json.retCode === 10002 && !retriedTimeSync) {
+            return await this.signedRequest<T>(method, endpoint, params, true);
+          }
+          const message = formatBybitApiError({
+            httpStatus: res.status,
+            retCode: json.retCode,
+            retMsg: json.retMsg,
+            environment: this.environment,
+          });
+          throw new BybitApiError(message, {
+            httpStatus: res.status,
+            retCode: json.retCode,
+            retMsg: json.retMsg,
+            environment: this.environment,
+          });
+        }
+
+        if (!res.ok || !json) {
+          if (hasFallbackHost && (res.status === 403 || res.status >= 500)) {
+            lastError = new BybitApiError(
+              formatBybitApiError({ httpStatus: res.status, environment: this.environment }),
+              { httpStatus: res.status, environment: this.environment }
+            );
+            continue;
+          }
+          const message = formatBybitApiError({
+            httpStatus: res.status,
+            environment: this.environment,
+          });
+          throw new BybitApiError(message, {
+            httpStatus: res.status,
+            environment: this.environment,
+          });
+        }
+
+        return json.result;
+      } catch (err) {
+        if (err instanceof BybitApiError) {
+          throw err;
+        }
+        lastError = err;
+        if (hasFallbackHost) {
+          continue;
+        }
+        const detail =
+          err instanceof Error && err.name === 'AbortError'
+            ? `Timed out reaching ${formatBybitEnvironmentLabel(this.environment)}.`
+            : err instanceof Error
+              ? err.message
+              : `Network error reaching ${formatBybitEnvironmentLabel(this.environment)}.`;
+        throw new BybitApiError(detail, { environment: this.environment });
+      } finally {
+        clearTimeout(timeout);
       }
-      if (json.retCode !== 0) {
-        throw new Error(`Bybit API (${json.retCode}): ${json.retMsg || 'Request rejected'}`);
-      }
-      return json.result;
-    } finally {
-      clearTimeout(timeout);
     }
+
+    if (lastError instanceof BybitApiError) {
+      throw lastError;
+    }
+    throw new BybitApiError(`Unable to reach ${formatBybitEnvironmentLabel(this.environment)}.`, {
+      environment: this.environment,
+    });
   }
 
   public async getWalletBalance(): Promise<BybitWalletSummary> {
-    const result = await this.signedRequest<{
-      list?: Array<Record<string, string>>;
-    }>('GET', '/v5/account/wallet-balance', { accountType: 'UNIFIED' });
+    let result: { list?: Array<Record<string, unknown>> };
+    try {
+      result = await this.signedRequest<{
+        list?: Array<Record<string, unknown>>;
+      }>('GET', '/v5/account/wallet-balance', { accountType: 'UNIFIED' });
+    } catch (err) {
+      if (err instanceof BybitApiError && err.retCode === 10001) {
+        result = await this.signedRequest<{
+          list?: Array<Record<string, unknown>>;
+        }>('GET', '/v5/account/wallet-balance', { accountType: 'CONTRACT', coin: 'USDT' });
+      } else {
+        throw err;
+      }
+    }
 
-    const acct = result.list?.[0];
+    const acct = result.list?.[0] as Record<string, unknown> | undefined;
+    const coinList = Array.isArray(acct?.coin)
+      ? (acct.coin as Array<Record<string, unknown>>)
+      : [];
+    const usdtCoin = coinList.find((c) => String(c.coin ?? '').toUpperCase() === 'USDT');
+
+    const totalEquity = Number(acct?.totalEquity ?? usdtCoin?.equity ?? 0) || 0;
+    const totalAvailableBalance =
+      Number(acct?.totalAvailableBalance ?? usdtCoin?.availableToWithdraw ?? usdtCoin?.walletBalance ?? 0) || 0;
+    const totalWalletBalance = Number(acct?.totalWalletBalance ?? usdtCoin?.walletBalance ?? 0) || 0;
+    const totalPerpUPL = Number(acct?.totalPerpUPL ?? usdtCoin?.unrealisedPnl ?? 0) || 0;
+
     return {
-      totalEquity: Number(acct?.totalEquity ?? 0) || 0,
-      totalAvailableBalance: Number(acct?.totalAvailableBalance ?? 0) || 0,
-      totalWalletBalance: Number(acct?.totalWalletBalance ?? 0) || 0,
-      totalPerpUPL: Number(acct?.totalPerpUPL ?? 0) || 0,
+      totalEquity,
+      totalAvailableBalance,
+      totalWalletBalance,
+      totalPerpUPL,
       accountIMRate: Number(acct?.accountIMRate ?? 0) || 0,
       accountMMRate: Number(acct?.accountMMRate ?? 0) || 0,
     };
+  }
+
+  public async verifyCredentials(): Promise<void> {
+    try {
+      await this.getWalletBalance();
+      return;
+    } catch (err) {
+      if (
+        err instanceof BybitApiError &&
+        (err.retCode === 10005 || err.retCode === 10001)
+      ) {
+        // Some traders create Derivatives-only API keys without Wallet Read permission.
+        // Fall back to /v5/user/query-api, then /v5/position/list.
+        try {
+          await this.signedRequest<Record<string, unknown>>('GET', '/v5/user/query-api');
+          return;
+        } catch (queryErr) {
+          if (queryErr instanceof BybitApiError && queryErr.retCode === 10005) {
+            await this.getPositions();
+            return;
+          }
+          throw err;
+        }
+      }
+      throw err;
+    }
   }
 
   public async getPositions(symbol?: string): Promise<BybitPosition[]> {
@@ -250,18 +535,66 @@ export class BybitPrivateClient {
     }));
   }
 
+  public async getExecutions(symbol?: string): Promise<BybitExecutionFill[]> {
+    const params: Record<string, string> = {
+      category: 'linear',
+      execType: 'Trade',
+      limit: '100',
+    };
+    if (symbol) {
+      params.symbol = symbol;
+    }
+
+    const result = await this.signedRequest<{
+      list?: Array<Record<string, string>>;
+    }>('GET', '/v5/execution/list', params);
+
+    return (result.list ?? [])
+      .map((r): BybitExecutionFill => ({
+        execId: String(r.execId ?? `${r.orderId ?? 'ord'}-${r.execTime ?? Date.now()}`),
+        orderId: String(r.orderId ?? ''),
+        symbol: String(r.symbol ?? ''),
+        side: r.side === 'Sell' ? 'Sell' : 'Buy',
+        execQty: Number(r.execQty ?? 0) || 0,
+        execPrice: Number(r.execPrice ?? 0) || 0,
+        execTime: Number(r.execTime ?? 0) || 0,
+        closedSize: Number(r.closedSize ?? 0) || 0,
+        execPnl: Number(r.execPnl ?? 0) || 0,
+        orderType: r.orderType === 'Limit' ? 'Limit' : r.orderType === 'Market' ? 'Market' : undefined,
+        execType: typeof r.execType === 'string' ? r.execType : undefined,
+      }))
+      .filter((f) => f.symbol.length > 0 && f.execQty > 0 && f.execPrice > 0 && f.execTime > 0);
+  }
+
   public async getDashboard(symbol?: string): Promise<BybitTradeDashboard> {
-    const [wallet, positions, openOrders] = await Promise.all([
-      this.getWalletBalance(),
+    const emptyWallet: BybitWalletSummary = {
+      totalEquity: 0,
+      totalAvailableBalance: 0,
+      totalWalletBalance: 0,
+      totalPerpUPL: 0,
+      accountIMRate: 0,
+      accountMMRate: 0,
+    };
+
+    const [wallet, positions, openOrders, executions] = await Promise.all([
+      this.getWalletBalance().catch((err) => {
+        if (err instanceof BybitApiError && err.retCode === 10005) {
+          return emptyWallet;
+        }
+        throw err;
+      }),
       this.getPositions(symbol),
       this.getOpenOrders(symbol),
+      this.getExecutions(symbol).catch(() => [] as BybitExecutionFill[]),
     ]);
 
     return {
       testnet: this.testnet,
+      environment: this.environment,
       wallet,
       positions,
       openOrders,
+      executions,
       updatedAt: new Date().toISOString(),
     };
   }
@@ -334,4 +667,26 @@ export class BybitPrivateClient {
     );
     return { ok: true };
   }
+}
+
+export async function detectAlternateBybitEnvironment(
+  apiKey: string,
+  apiSecret: string,
+  failedEnvironment: BybitAccountEnvironment,
+  fetchImpl: typeof fetch = fetch
+): Promise<BybitAccountEnvironment | null> {
+  const candidates: BybitAccountEnvironment[] = (['demo', 'testnet', 'mainnet'] as const).filter(
+    (env) => env !== failedEnvironment
+  );
+
+  for (const env of candidates) {
+    try {
+      const probe = new BybitPrivateClient({ apiKey, apiSecret, environment: env }, fetchImpl);
+      await probe.verifyCredentials();
+      return env;
+    } catch {
+      // Continue probing remaining allowlisted Bybit environments
+    }
+  }
+  return null;
 }

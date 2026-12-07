@@ -318,3 +318,172 @@ export function removeSymbolFromWatchlistCollection(
   };
 }
 
+export interface WatchlistVisibleOrderSnapshot {
+  ungrouped: readonly string[];
+  sections?: ReadonlyArray<{ id: string; symbols: readonly string[] }>;
+}
+
+function materializeVisibleOrder(
+  col: WatchlistCollection,
+  visibleOrder?: WatchlistVisibleOrderSnapshot
+): WatchlistCollection {
+  const normalized = normalizeWatchlistCollection(col);
+  if (!visibleOrder) return normalized;
+
+  const validSet = new Set(normalized.symbols);
+  const used = new Set<string>();
+
+  const nextSections = (normalized.sections ?? []).map((sec) => {
+    const snap = visibleOrder.sections?.find((s) => s.id === sec.id);
+    const ordered: string[] = [];
+    for (const s of snap?.symbols ?? sec.symbols) {
+      if (validSet.has(s) && !used.has(s)) {
+        used.add(s);
+        ordered.push(s);
+      }
+    }
+    for (const s of sec.symbols) {
+      if (validSet.has(s) && !used.has(s)) {
+        used.add(s);
+        ordered.push(s);
+      }
+    }
+    return { ...sec, symbols: ordered };
+  });
+
+  const nextUngrouped: string[] = [];
+  for (const s of visibleOrder.ungrouped) {
+    if (validSet.has(s) && !used.has(s)) {
+      used.add(s);
+      nextUngrouped.push(s);
+    }
+  }
+  for (const s of normalized.symbols) {
+    if (!used.has(s)) {
+      used.add(s);
+      nextUngrouped.push(s);
+    }
+  }
+
+  return {
+    ...normalized,
+    symbols: [...nextUngrouped, ...nextSections.flatMap((sec) => sec.symbols)],
+    ...(nextSections.length > 0 ? { sections: nextSections } : {}),
+  };
+}
+
+function insertRelativeToTarget(
+  list: string[],
+  sourceSymbol: string,
+  targetSymbol: string,
+  position: 'before' | 'after'
+): string[] {
+  const next = list.filter((s) => s !== sourceSymbol);
+  const targetIdx = next.indexOf(targetSymbol);
+  if (targetIdx === -1) {
+    return [...next, sourceSymbol];
+  }
+  const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+  next.splice(insertIdx, 0, sourceSymbol);
+  return next;
+}
+
+/**
+ * Reorders `sourceSymbol` directly before or after `targetSymbol` inside `targetSectionId`
+ * (or the top ungrouped list when `targetSectionId === null`). Supports dragging within the
+ * same list/section or across sections, and preserves visible order if transitioning from a
+ * column-sorted view into custom user order.
+ */
+export function reorderSymbolInWatchlistCollection(
+  col: WatchlistCollection,
+  sourceSymbol: string,
+  targetSymbol: string,
+  targetSectionId: string | null,
+  position: 'before' | 'after',
+  visibleOrder?: WatchlistVisibleOrderSnapshot
+): WatchlistCollection {
+  if (!sourceSymbol || !targetSymbol || sourceSymbol === targetSymbol) {
+    return col;
+  }
+  const base = materializeVisibleOrder(col, visibleOrder);
+  if (!base.symbols.includes(sourceSymbol)) {
+    return col;
+  }
+
+  const baseSections = base.sections ?? [];
+  let nextUngrouped = getUngroupedWatchlistSymbols(base).filter((s) => s !== sourceSymbol);
+  let nextSections = baseSections.map((sec) => ({
+    ...sec,
+    symbols: sec.symbols.filter((s) => s !== sourceSymbol),
+  }));
+
+  if (targetSectionId === null || !nextSections.some((sec) => sec.id === targetSectionId)) {
+    nextUngrouped = insertRelativeToTarget(nextUngrouped, sourceSymbol, targetSymbol, position);
+  } else {
+    nextSections = nextSections.map((sec) =>
+      sec.id === targetSectionId
+        ? {
+            ...sec,
+            collapsed: false,
+            symbols: insertRelativeToTarget(sec.symbols, sourceSymbol, targetSymbol, position),
+          }
+        : sec
+    );
+  }
+
+  return {
+    ...base,
+    symbols: [...nextUngrouped, ...nextSections.flatMap((sec) => sec.symbols)],
+    ...(nextSections.length > 0 ? { sections: nextSections } : {}),
+  };
+}
+
+/**
+ * Moves `symbol` one slot up or down within its current watchlist list or section.
+ */
+export function nudgeSymbolInWatchlistCollection(
+  col: WatchlistCollection,
+  symbol: string,
+  direction: 'up' | 'down',
+  visibleOrder?: WatchlistVisibleOrderSnapshot
+): WatchlistCollection {
+  const base = materializeVisibleOrder(col, visibleOrder);
+  if (!base.symbols.includes(symbol)) return col;
+
+  const delta = direction === 'up' ? -1 : 1;
+  const baseSections = base.sections ?? [];
+  const nextUngrouped = getUngroupedWatchlistSymbols(base);
+  const ungroupedIdx = nextUngrouped.indexOf(symbol);
+
+  if (ungroupedIdx !== -1) {
+    const swapIdx = ungroupedIdx + delta;
+    if (swapIdx < 0 || swapIdx >= nextUngrouped.length) return col;
+    const reordered = [...nextUngrouped];
+    [reordered[ungroupedIdx], reordered[swapIdx]] = [reordered[swapIdx], reordered[ungroupedIdx]];
+    return {
+      ...base,
+      symbols: [...reordered, ...baseSections.flatMap((sec) => sec.symbols)],
+      ...(baseSections.length > 0 ? { sections: baseSections } : {}),
+    };
+  }
+
+  let changed = false;
+  const nextSections = baseSections.map((sec) => {
+    const idx = sec.symbols.indexOf(symbol);
+    if (idx === -1) return sec;
+    const swapIdx = idx + delta;
+    if (swapIdx < 0 || swapIdx >= sec.symbols.length) return sec;
+    changed = true;
+    const reordered = [...sec.symbols];
+    [reordered[idx], reordered[swapIdx]] = [reordered[swapIdx], reordered[idx]];
+    return { ...sec, symbols: reordered };
+  });
+
+  if (!changed) return col;
+
+  return {
+    ...base,
+    symbols: [...nextUngrouped, ...nextSections.flatMap((sec) => sec.symbols)],
+    ...(nextSections.length > 0 ? { sections: nextSections } : {}),
+  };
+}

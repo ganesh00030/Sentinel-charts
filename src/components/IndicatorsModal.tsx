@@ -879,7 +879,7 @@ export function IndicatorsModal({
               </label>
               <button
                 type="button"
-                onClick={() => onChangeCandleStyle({ upColor: '#10b981', downColor: '#f43f5e' })}
+                onClick={() => onChangeCandleStyle({ upColor: '#ffffff', downColor: '#5a96ff' })}
                 className="text-xs text-[#3b82f6] hover:underline cursor-pointer"
               >
                 Reset Default Colors

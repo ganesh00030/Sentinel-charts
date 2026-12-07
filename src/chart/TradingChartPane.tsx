@@ -120,6 +120,7 @@ import {
   SlidersHorizontal,
   Trash2,
   Type,
+  Undo2,
   Unlock,
   WandSparkles,
   X,
@@ -149,6 +150,7 @@ import {
   type RsiConfig,
   type RsiSource,
   type TradeChartPreview,
+  type TradeExecutionMarker,
   type TradeSetupDraft,
 } from '../../shared/types';
 import { computePaperPositionPnl } from '../lib/paperTrading';
@@ -178,6 +180,26 @@ import {
 } from './smc';
 import { useSmcWorker } from './useSmcWorker';
 import { renderChartOverlay } from './canvasRenderer';
+import {
+  clusterExecutionArrows,
+  formatExecutionQty,
+  formatExecutionTimestamp,
+  hitTestExecutionArrow,
+  renderExecutionArrows,
+  type RenderedExecutionArrowCluster,
+} from './executionArrows';
+import {
+  applyBracketDragPrice,
+  computeBracketLevelUsdt,
+  createOrderBracketDraft,
+  formatSignedUsdtParts,
+  hasBracketDraftChanges,
+  removeBracketDraftLevel,
+  renderActiveBracketZones,
+  resolveActiveBracketAxisTags,
+  type BracketDragLevel,
+  type OrderBracketDraft,
+} from './orderBracketDraft';
 import {
   SMC_PULSE_DURATION_MS,
   detectNewLiveStructureBreaks,
@@ -256,6 +278,7 @@ interface TradingChartPaneProps {
   replayPositions?: ReplayPosition[];
   paperOrders?: PaperOrder[];
   paperPositions?: PaperPosition[];
+  executionMarkers?: TradeExecutionMarker[];
   onCancelPaperOrder?: (orderId: string) => void;
   onClosePaperPosition?: (positionId: string, markPrice: number) => void;
   onReversePaperPosition?: (positionId: string, markPrice: number) => void;
@@ -268,6 +291,14 @@ interface TradingChartPaneProps {
     positionId: string,
     level: 'tp' | 'sl',
     nextPrice: number | null
+  ) => void;
+  onBatchUpdatePaperOrderLevels?: (
+    orderId: string,
+    patch: { price?: number; takeProfit?: number | null; stopLoss?: number | null }
+  ) => void;
+  onBatchUpdatePaperPositionLevels?: (
+    positionId: string,
+    patch: { takeProfit?: number | null; stopLoss?: number | null }
   ) => void;
   alerts?: AlertRuleRecord[];
   chartSettings?: ChartSettings;
@@ -339,11 +370,14 @@ export const TradingChartPane = memo(function TradingChartPane({
   replayPositions = [],
   paperOrders = [],
   paperPositions = [],
+  executionMarkers = [],
   onCancelPaperOrder,
   onClosePaperPosition,
   onReversePaperPosition,
   onUpdatePaperOrderLevel,
   onUpdatePaperPositionLevel,
+  onBatchUpdatePaperOrderLevels,
+  onBatchUpdatePaperPositionLevels,
   alerts = [],
   chartSettings = DEFAULT_CHART_SETTINGS,
   tradePreview = null,
@@ -496,11 +530,26 @@ export const TradingChartPane = memo(function TradingChartPane({
     x: number;
     y: number;
   } | null>(null);
-  const [draggingPaperTarget, setDraggingPaperTarget] = useState<{
+  const [bracketDraft, setBracketDraft] = useState<OrderBracketDraft | null>(null);
+  const bracketDraftRef = useRef<OrderBracketDraft | null>(null);
+  bracketDraftRef.current = bracketDraft;
+  const [activeBracketEntityKey, setActiveBracketEntityKey] = useState<string | null>(null);
+  const activeBracketEntityKeyRef = useRef<string | null>(null);
+  activeBracketEntityKeyRef.current = activeBracketEntityKey;
+  const entryWasSelectedBeforePointerDownRef = useRef(false);
+  const suppressNextBracketClickRef = useRef(false);
+  const [hoveredBracketEntityKey, setHoveredBracketEntityKey] = useState<string | null>(null);
+  const bracketHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [draggingBracket, setDraggingBracket] = useState<{
     kind: 'order' | 'position';
     id: string;
-    level: 'price' | 'tp' | 'sl';
+    level: BracketDragLevel;
+    startClientY: number;
+    moved: boolean;
   } | null>(null);
+  const draggingBracketRef = useRef(draggingBracket);
+  draggingBracketRef.current = draggingBracket;
+  const isTouchInteractionRef = useRef(false);
 
   const [footprintMode, setFootprintMode] = useState<FootprintMode>('split');
   const [footprintShowVa, setFootprintShowVa] = useState(true);
@@ -561,6 +610,22 @@ export const TradingChartPane = memo(function TradingChartPane({
     positions: 0,
     orders: 0,
   });
+  const symbolPaperPositionsRef = useRef<PaperPosition[]>([]);
+  const symbolPaperOrdersRef = useRef<PaperOrder[]>([]);
+  const executionMarkersRef = useRef<TradeExecutionMarker[]>(executionMarkers);
+  executionMarkersRef.current = executionMarkers;
+  const renderedExecutionArrowsRef = useRef<RenderedExecutionArrowCluster[]>([]);
+  const [selectedExecutionCluster, setSelectedExecutionCluster] =
+    useState<RenderedExecutionArrowCluster | null>(null);
+  const selectedExecutionClusterIdRef = useRef<string | null>(null);
+  selectedExecutionClusterIdRef.current = selectedExecutionCluster?.id ?? null;
+  const executionArrowTapRef = useRef<{
+    clientX: number;
+    clientY: number;
+    time: number;
+    hit: RenderedExecutionArrowCluster | null;
+  } | null>(null);
+  const executionDetailCardRef = useRef<HTMLDivElement | null>(null);
   const paperPillElMapRef = useRef<Map<string, { el: HTMLDivElement; price: number }>>(new Map());
   const onTradeFromDrawingRef = useRef(onTradeFromDrawing);
   onTradeFromDrawingRef.current = onTradeFromDrawing;
@@ -621,6 +686,9 @@ export const TradingChartPane = memo(function TradingChartPane({
   const posTpAxisTagRef = useRef<HTMLDivElement | null>(null);
   const posEntryAxisTagRef = useRef<HTMLDivElement | null>(null);
   const posSlAxisTagRef = useRef<HTMLDivElement | null>(null);
+  const bracketEntryAxisTagRef = useRef<HTMLDivElement | null>(null);
+  const bracketTpAxisTagRef = useRef<HTMLDivElement | null>(null);
+  const bracketSlAxisTagRef = useRef<HTMLDivElement | null>(null);
   const drawingAxisTagPoolRef = useRef<Array<HTMLDivElement | null>>([]);
   const handleReadoutElRef = useRef<HTMLDivElement | null>(null);
   const handleReadoutTagRef = useRef<HTMLSpanElement | null>(null);
@@ -852,6 +920,30 @@ export const TradingChartPane = memo(function TradingChartPane({
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [positionLongPressMenu]);
+
+  // Dismiss execution arrow detail card & order/position bracket edits on Escape or symbol switch
+  useEffect(() => {
+    setSelectedExecutionCluster((prev) => (prev === null ? prev : null));
+    setBracketDraft(null);
+    setActiveBracketEntityKey(null);
+    setHoveredBracketEntityKey(null);
+    setDraggingBracket(null);
+  }, [symbol]);
+
+  useEffect(() => {
+    if (!selectedExecutionCluster && !bracketDraft && !activeBracketEntityKey) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedExecutionCluster(null);
+        setBracketDraft(null);
+        setActiveBracketEntityKey(null);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [selectedExecutionCluster, bracketDraft, activeBracketEntityKey]);
 
   // 1-second live bar countdown & timezone clock updated directly via DOM refs (zero 1Hz React re-renders)
   useEffect(() => {
@@ -1389,7 +1481,7 @@ export const TradingChartPane = memo(function TradingChartPane({
           color: cfg.events.sessionBreaksColor || '#38bdf8',
           klines: klinesRef.current,
         },
-        activeTradePreviewRef.current,
+        cfg.trading.extendedPriceLines ? activeTradePreviewRef.current : null,
         {
           enabled: chartTypeRef.current === 'volume_candles',
           klines: klinesRef.current,
@@ -1430,6 +1522,54 @@ export const TradingChartPane = memo(function TradingChartPane({
           hoveredTimeSec: hoveredCandleTimeRef.current,
         }
       );
+
+      // Active order/position TP/SL staging shaded zone & vertical bracket spine (only while editing/dragging)
+      const activeDraft = hideAll ? null : bracketDraftRef.current;
+      if (
+        activeDraft &&
+        (activeDraft.takeProfit !== null ||
+          activeDraft.stopLoss !== null ||
+          hasBracketDraftChanges(activeDraft))
+      ) {
+        const anchorCandle = klinesRef.current[klinesRef.current.length - 1] ?? null;
+        renderActiveBracketZones(
+          ctx,
+          {
+            width: w,
+            height: h,
+            timeToX: mapTimeToX,
+            priceToY,
+          },
+          {
+            side: activeDraft.side,
+            entryPrice: activeDraft.entryPrice,
+            takeProfit: activeDraft.takeProfit,
+            stopLoss: activeDraft.stopLoss,
+            anchorTimeSec: anchorCandle ? anchorCandle.time : null,
+            align: cfg.trading.orderPositionAlignment ?? 'left',
+          }
+        );
+      }
+
+      // Executed Paper / Bybit Buy & Sell arrows (strictly separated by active broker mode)
+      const arrowClusters = hideAll
+        ? []
+        : clusterExecutionArrows(
+            executionMarkersRef.current,
+            symbolRef.current,
+            klinesRef.current,
+            {
+              width: w,
+              height: h,
+              timeToX: mapTimeToX,
+              priceToY,
+            },
+            Math.max(60, intervalToSeconds(intervalRef.current))
+          );
+      renderedExecutionArrowsRef.current = arrowClusters;
+      if (arrowClusters.length > 0) {
+        renderExecutionArrows(ctx, arrowClusters, selectedExecutionClusterIdRef.current);
+      }
     },
     []
   );
@@ -1537,6 +1677,91 @@ export const TradingChartPane = memo(function TradingChartPane({
       poolIdx += 1;
     }
     hidePoolFrom(poolIdx);
+
+    if (pendingTags.length === 0) return;
+
+    const placedTags = spreadSelectedAxisTagPositions(
+      pendingTags,
+      9,
+      Math.max(9, h - 10),
+      19
+    );
+    for (const tag of placedTags) {
+      const { el } = tag;
+      el.textContent = formatPrice(tag.price, curPriceScale);
+      el.style.display = 'flex';
+      el.style.top = '0px';
+      el.style.transform = `translate3d(0, ${Math.round(tag.adjustedY - 9)}px, 0)`;
+      el.style.width = tagWidth;
+      el.style.backgroundColor = tag.bgColor;
+      el.style.color = tag.textColor;
+    }
+  }, []);
+
+  // Sync clicked / dragged Paper Order & Position price-level tags directly on the right price axis at 60fps
+  const syncActiveBracketAxisTags = useCallback((vp: VelaViewportSnapshot | null) => {
+    const entryEl = bracketEntryAxisTagRef.current;
+    const tpEl = bracketTpAxisTagRef.current;
+    const slEl = bracketSlAxisTagRef.current;
+    const hideAll = () => {
+      if (entryEl) entryEl.style.display = 'none';
+      if (tpEl) tpEl.style.display = 'none';
+      if (slEl) slEl.style.display = 'none';
+    };
+
+    if (!vp || !chartSettingsRef.current.trading.showPositionsAndOrders) {
+      hideAll();
+      return;
+    }
+
+    const curDrag = draggingBracketRef.current;
+    const draggingEntityKey = curDrag ? `${curDrag.kind}:${curDrag.id}` : null;
+    const specs = resolveActiveBracketAxisTags({
+      selectedEntityKey: activeBracketEntityKeyRef.current,
+      draggingEntityKey,
+      draft: bracketDraftRef.current,
+      positions: symbolPaperPositionsRef.current,
+      orders: symbolPaperOrdersRef.current,
+    });
+
+    if (specs.length === 0) {
+      hideAll();
+      return;
+    }
+
+    const h = vp.height;
+    const rightScaleWidth = vp.rightScaleWidth;
+    const curPriceScale = priceScaleRef.current;
+    const tagWidth = `${Math.max(40, Math.floor(rightScaleWidth))}px`;
+    const priceToY = (price: number): number | null => {
+      const y = vp.coords.priceToY(price, vp.scale, vp.bounds);
+      return Number.isFinite(y) ? y - vp.bounds.top : null;
+    };
+
+    hideAll();
+    const pendingTags: Array<{
+      el: HTMLDivElement;
+      price: number;
+      bgColor: string;
+      textColor: string;
+      y: number;
+    }> = [];
+
+    for (const spec of specs) {
+      const el =
+        spec.level === 'entry' ? entryEl : spec.level === 'tp' ? tpEl : slEl;
+      if (!el) continue;
+      const y = priceToY(spec.price);
+      if (y !== null && y >= 6 && y <= h - 8) {
+        pendingTags.push({
+          el,
+          price: spec.price,
+          bgColor: spec.bgColor,
+          textColor: spec.textColor,
+          y,
+        });
+      }
+    }
 
     if (pendingTags.length === 0) return;
 
@@ -1709,8 +1934,8 @@ export const TradingChartPane = memo(function TradingChartPane({
             const symColors = chartSettingsRef.current.symbol;
             const isBullBar = latest.close >= latest.open;
             const activeCandleColor = isBullBar
-              ? symColors.bodyUpColor || '#10b981'
-              : symColors.bodyDownColor || '#f43f5e';
+              ? symColors.bodyUpColor || '#ffffff'
+              : symColors.bodyDownColor || '#5a96ff';
             badgeEl.style.backgroundColor = activeCandleColor;
             badgeEl.style.color = getContrastTextColor(activeCandleColor);
             badgeEl.style.display = 'flex';
@@ -1725,11 +1950,17 @@ export const TradingChartPane = memo(function TradingChartPane({
         }
       }
 
-      // Keep selected Long/Short TP, Entry, SL price-axis badges & active handle coordinate tooltip synchronized at 60fps
+      // Keep selected Long/Short TP, Entry, SL price-axis badges, active order/position price tags & active handle coordinate tooltip synchronized at 60fps
       syncSelectedPositionAxisTags(vp);
+      syncActiveBracketAxisTags(vp);
       syncDrawingHandleReadout(vp);
     },
-    [syncSelectedPositionAxisTags, syncDrawingHandleReadout, scheduleAdaptiveAxisWidthSync]
+    [
+      syncSelectedPositionAxisTags,
+      syncActiveBracketAxisTags,
+      syncDrawingHandleReadout,
+      scheduleAdaptiveAxisWidthSync,
+    ]
   );
 
   // Sync Dual RSI pane top offset + integer-only RSI1/RSI2 right-axis tags directly via DOM refs (no decimals, no "rsi1 14"/"rsi2 88", no 60/40 labels)
@@ -1914,6 +2145,9 @@ export const TradingChartPane = memo(function TradingChartPane({
     if (posTpAxisTagRef.current) posTpAxisTagRef.current.style.display = 'none';
     if (posEntryAxisTagRef.current) posEntryAxisTagRef.current.style.display = 'none';
     if (posSlAxisTagRef.current) posSlAxisTagRef.current.style.display = 'none';
+    if (bracketEntryAxisTagRef.current) bracketEntryAxisTagRef.current.style.display = 'none';
+    if (bracketTpAxisTagRef.current) bracketTpAxisTagRef.current.style.display = 'none';
+    if (bracketSlAxisTagRef.current) bracketSlAxisTagRef.current.style.display = 'none';
     for (const el of drawingAxisTagPoolRef.current) {
       if (el) el.style.display = 'none';
     }
@@ -2080,12 +2314,12 @@ export const TradingChartPane = memo(function TradingChartPane({
           // Always pass an opaque dark hex color to Vela so Vela's UI chrome (drawing settings
           // dialogs, style/template menus, checkboxes, buttons, and callout/note canvas fills)
           // computes opaque dark surfaces and high-contrast ink instead of transparent bleed-through.
-          background: initCfg.canvas.bgColor || '#07090e',
+          background: initCfg.canvas.bgColor || '#000000',
           textColor: initCfg.canvas.scaleTextColor || '#8b96a8',
           gridColor: initCfg.canvas.vertGridColor || '#111724',
           borderColor: initCfg.canvas.scaleLineColor || '#1a2232',
-          upColor: initCfg.symbol.bodyUpColor || '#10b981',
-          downColor: initCfg.symbol.bodyDownColor || '#f43f5e',
+          upColor: initCfg.symbol.bodyUpColor || '#ffffff',
+          downColor: initCfg.symbol.bodyDownColor || '#5a96ff',
           fontFamily: "'Chakra Petch', 'JetBrains Mono', monospace",
         },
       },
@@ -3178,7 +3412,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     chart.renderer.applyConfig({
       layout: {
         // Keep Vela layout background opaque so drawing dialogs, popovers, and canvas labels never turn transparent
-        background: canvas.bgColor || '#07090e',
+        background: canvas.bgColor || '#000000',
         textColor: canvas.scaleTextColor,
         fontSize: canvas.scaleFontSize,
         fontFamily: "'Chakra Petch', 'JetBrains Mono', monospace",
@@ -3246,8 +3480,8 @@ export const TradingChartPane = memo(function TradingChartPane({
       area: {
         lineColor: symOpt.bodyUpColor,
         width: 2,
-        topColor: 'rgba(16, 185, 129, 0.25)',
-        bottomColor: 'rgba(16, 185, 129, 0.02)',
+        topColor: 'rgba(90, 150, 255, 0.24)',
+        bottomColor: 'rgba(90, 150, 255, 0.02)',
       },
       series: {
         style: velaPriceStyle,
@@ -4617,6 +4851,8 @@ export const TradingChartPane = memo(function TradingChartPane({
   // 5C. Sync Replay Paper Trade lines (Entry, SL, TP) onto Vela overlay without affecting autoscale
   useEffect(() => {
     const nextLines: VelaGuideLine[] = [];
+    const align = chartSettings.trading.orderPositionAlignment ?? 'left';
+    const extendLine = chartSettings.trading.extendedPriceLines === true;
     for (const pos of replayPositions) {
       if (pos.symbol !== symbol) continue;
       nextLines.push({
@@ -4625,6 +4861,8 @@ export const TradingChartPane = memo(function TradingChartPane({
         width: 2,
         lineStyle: 'solid',
         label: `${pos.side.toUpperCase()} $${pos.sizeUsdt}`,
+        align,
+        extendLine,
       });
       if (pos.stopLoss !== null) {
         nextLines.push({
@@ -4633,6 +4871,8 @@ export const TradingChartPane = memo(function TradingChartPane({
           width: 1,
           lineStyle: 'dashed',
           label: 'SL',
+          align,
+          extendLine,
         });
       }
       if (pos.takeProfit !== null) {
@@ -4642,12 +4882,21 @@ export const TradingChartPane = memo(function TradingChartPane({
           width: 1,
           lineStyle: 'dashed',
           label: 'TP',
+          align,
+          extendLine,
         });
       }
     }
     replayGuideLinesRef.current = nextLines;
     scheduleOverlayDraw();
-  }, [replayPositions, symbol, seriesVersion, scheduleOverlayDraw]);
+  }, [
+    replayPositions,
+    symbol,
+    seriesVersion,
+    chartSettings.trading.orderPositionAlignment,
+    chartSettings.trading.extendedPriceLines,
+    scheduleOverlayDraw,
+  ]);
 
   // 5C-2. Sync Vela Paper Trading Order & Position Lines (Entry, Limit/Stop, TP, SL) onto chart canvas
   const symbolPaperPositions = useMemo(
@@ -4662,8 +4911,22 @@ export const TradingChartPane = memo(function TradingChartPane({
     positions: symbolPaperPositions.length,
     orders: symbolPaperOrders.length,
   };
+  symbolPaperPositionsRef.current = symbolPaperPositions;
+  symbolPaperOrdersRef.current = symbolPaperOrders;
 
   useEffect(() => {
+    if (
+      !chartSettings.trading.showPositionsAndOrders ||
+      !chartSettings.trading.extendedPriceLines
+    ) {
+      paperGuideLinesRef.current = [];
+      scheduleOverlayDraw();
+      if (symbolPaperPositions.length > 0 || symbolPaperOrders.length > 0) {
+        scheduleViewportTickRef.current();
+      }
+      return;
+    }
+
     const nextLines: VelaGuideLine[] = [];
     for (const pos of symbolPaperPositions) {
       nextLines.push({
@@ -4724,7 +4987,34 @@ export const TradingChartPane = memo(function TradingChartPane({
     if (nextLines.length > 0) {
       scheduleViewportTickRef.current();
     }
-  }, [symbolPaperPositions, symbolPaperOrders, symbol, seriesVersion, scheduleOverlayDraw]);
+  }, [
+    symbolPaperPositions,
+    symbolPaperOrders,
+    symbol,
+    seriesVersion,
+    chartSettings.trading.showPositionsAndOrders,
+    chartSettings.trading.extendedPriceLines,
+    scheduleOverlayDraw,
+  ]);
+
+  // 5C-ii. Sync executed Paper / Bybit arrow markers onto overlay and auto-clear detail card on reset
+  useEffect(() => {
+    setSelectedExecutionCluster((prev) => {
+      if (!prev) return null;
+      const validIds = new Set(
+        executionMarkers.filter((m) => m.symbol === symbol).map((m) => m.id)
+      );
+      const remaining = prev.fills.filter((f) => validIds.has(f.id));
+      if (remaining.length === 0) return null;
+      if (remaining.length === prev.fills.length) return prev;
+      return { ...prev, fills: remaining };
+    });
+    scheduleOverlayDraw();
+  }, [executionMarkers, symbol, seriesVersion, scheduleOverlayDraw]);
+
+  useEffect(() => {
+    scheduleOverlayDraw();
+  }, [selectedExecutionCluster, scheduleOverlayDraw]);
 
   // 5D. Sync active SMC / Price Alert horizontal lines onto Vela overlay
   const symbolPriceAlerts = useMemo(
@@ -4762,12 +5052,13 @@ export const TradingChartPane = memo(function TradingChartPane({
 
   // 5E. Sync Trade Panel Live Order Preview Price Lines (Entry / TP / SL)
   useEffect(() => {
-    if (!activeTradePreview) {
+    if (!activeTradePreview || !chartSettings.trading.extendedPriceLines) {
       tradePreviewGuideLinesRef.current = [];
       scheduleOverlayDraw();
       return;
     }
 
+    const align = chartSettings.trading.orderPositionAlignment ?? 'left';
     const nextLines: VelaGuideLine[] = [];
     const qtyTag = activeTradePreview.qty > 0 ? `${activeTradePreview.qty}` : '';
     if (activeTradePreview.entryPrice > 0) {
@@ -4778,6 +5069,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         width: 2,
         lineStyle: 'solid',
         label: `${activeTradePreview.side.toUpperCase()} ${activeTradePreview.orderType.toUpperCase()}${qtyTag ? ` · ${qtyTag}` : ''}`,
+        align,
       });
     }
     if (activeTradePreview.takeProfit !== null && activeTradePreview.takeProfit > 0) {
@@ -4795,6 +5087,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         width: 2,
         lineStyle: 'dashed',
         label: `TP${rewPart}${rrPart}`,
+        align,
       });
     }
     if (activeTradePreview.stopLoss !== null && activeTradePreview.stopLoss > 0) {
@@ -4808,11 +5101,18 @@ export const TradingChartPane = memo(function TradingChartPane({
         width: 2,
         lineStyle: 'dashed',
         label: `SL${riskPart}`,
+        align,
       });
     }
     tradePreviewGuideLinesRef.current = nextLines;
     scheduleOverlayDraw();
-  }, [activeTradePreview, seriesVersion, scheduleOverlayDraw]);
+  }, [
+    activeTradePreview,
+    seriesVersion,
+    chartSettings.trading.extendedPriceLines,
+    chartSettings.trading.orderPositionAlignment,
+    scheduleOverlayDraw,
+  ]);
 
   // 5F. Sync Optional Scale Reference Lines (Prev Day Close, High/Low, Bid/Ask)
   useEffect(() => {
@@ -5252,31 +5552,215 @@ export const TradingChartPane = memo(function TradingChartPane({
     return handles;
   }, [activeTradePreview, onAdjustTradeLevel, displayedKlines, seriesVersion, viewportTick]);
 
-  // Interactive vertical drag handler for Vela Paper Trading Order / TP / SL chart lines
+  // Keep staged bracketDraft synced if the underlying position/order disappears (filled, closed, canceled, or reset)
   useEffect(() => {
-    if (!draggingPaperTarget) return;
+    if (!bracketDraft) return;
+    const exists =
+      bracketDraft.kind === 'position'
+        ? symbolPaperPositions.some((p) => p.id === bracketDraft.id)
+        : symbolPaperOrders.some((o) => o.id === bracketDraft.id);
+    if (!exists) {
+      setBracketDraft(null);
+      setDraggingBracket(null);
+    }
+  }, [bracketDraft, symbolPaperPositions, symbolPaperOrders]);
+
+  useEffect(() => {
+    scheduleOverlayDraw();
+  }, [bracketDraft, scheduleOverlayDraw]);
+
+  useEffect(() => {
+    return () => {
+      if (bracketHoverTimerRef.current) {
+        clearTimeout(bracketHoverTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleBracketMouseEnter = useCallback((entityKey: string) => {
+    if (isTouchInteractionRef.current) return;
+    if (bracketHoverTimerRef.current) {
+      clearTimeout(bracketHoverTimerRef.current);
+      bracketHoverTimerRef.current = null;
+    }
+    setHoveredBracketEntityKey(entityKey);
+  }, []);
+
+  const handleBracketMouseLeave = useCallback((entityKey: string) => {
+    if (bracketHoverTimerRef.current) {
+      clearTimeout(bracketHoverTimerRef.current);
+    }
+    bracketHoverTimerRef.current = setTimeout(() => {
+      bracketHoverTimerRef.current = null;
+      setHoveredBracketEntityKey((cur) => (cur === entityKey ? null : cur));
+    }, 260);
+  }, []);
+
+  const beginBracketDrag = useCallback(
+    (
+      entity: {
+        kind: 'order' | 'position';
+        id: string;
+        side: 'Buy' | 'Sell';
+        qty: number;
+        entryPrice: number;
+        takeProfit: number | null;
+        stopLoss: number | null;
+      },
+      level: BracketDragLevel,
+      e: React.PointerEvent
+    ) => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (e.pointerType === 'touch') {
+        isTouchInteractionRef.current = true;
+      }
+      const entityKey = `${entity.kind}:${entity.id}`;
+      setActiveBracketEntityKey(entityKey);
+      setBracketDraft((prev) => {
+        if (prev && prev.kind === entity.kind && prev.id === entity.id) {
+          return prev;
+        }
+        return createOrderBracketDraft(entity);
+      });
+      setDraggingBracket({
+        kind: entity.kind,
+        id: entity.id,
+        level,
+        startClientY: e.clientY,
+        moved: false,
+      });
+    },
+    []
+  );
+
+  const handleCommitBracketDraft = useCallback(() => {
+    const draft = bracketDraftRef.current;
+    if (!draft) return;
+    if (draft.kind === 'order') {
+      if (onBatchUpdatePaperOrderLevels) {
+        onBatchUpdatePaperOrderLevels(draft.id, {
+          price: draft.entryPrice,
+          takeProfit: draft.takeProfit,
+          stopLoss: draft.stopLoss,
+        });
+      } else {
+        if (Math.abs(draft.entryPrice - draft.baseEntry) >= 1e-9) {
+          onUpdatePaperOrderLevel?.(draft.id, 'price', draft.entryPrice);
+        }
+        onUpdatePaperOrderLevel?.(draft.id, 'tp', draft.takeProfit);
+        onUpdatePaperOrderLevel?.(draft.id, 'sl', draft.stopLoss);
+      }
+    } else {
+      if (onBatchUpdatePaperPositionLevels) {
+        onBatchUpdatePaperPositionLevels(draft.id, {
+          takeProfit: draft.takeProfit,
+          stopLoss: draft.stopLoss,
+        });
+      } else {
+        onUpdatePaperPositionLevel?.(draft.id, 'tp', draft.takeProfit);
+        onUpdatePaperPositionLevel?.(draft.id, 'sl', draft.stopLoss);
+      }
+    }
+    setBracketDraft(null);
+    setDraggingBracket(null);
+    setActiveBracketEntityKey(null);
+    triggerHaptic('light');
+  }, [
+    onBatchUpdatePaperOrderLevels,
+    onBatchUpdatePaperPositionLevels,
+    onUpdatePaperOrderLevel,
+    onUpdatePaperPositionLevel,
+  ]);
+
+  const handleRevertBracketDraft = useCallback(() => {
+    setBracketDraft(null);
+    setDraggingBracket(null);
+    setActiveBracketEntityKey(null);
+    triggerHaptic('light');
+  }, []);
+
+  const handleRemoveBracketLevel = useCallback(
+    (kind: 'order' | 'position', id: string, level: 'tp' | 'sl') => {
+      const activeDraft = bracketDraftRef.current;
+      if (activeDraft && activeDraft.kind === kind && activeDraft.id === id) {
+        const next = removeBracketDraftLevel(activeDraft, level);
+        setBracketDraft(hasBracketDraftChanges(next) ? next : null);
+        triggerHaptic('light');
+        return;
+      }
+      if (kind === 'position') {
+        onUpdatePaperPositionLevel?.(id, level, null);
+      } else {
+        onUpdatePaperOrderLevel?.(id, level, null);
+      }
+      triggerHaptic('light');
+    },
+    [onUpdatePaperOrderLevel, onUpdatePaperPositionLevel]
+  );
+
+  // Interactive vertical drag handler for Order Entry, TP, and SL (updates draft live without mutating saved state until OK ✓)
+  useEffect(() => {
+    if (!draggingBracket) return;
 
     const handleMove = (e: PointerEvent) => {
+      const curDrag = draggingBracketRef.current;
       const container = containerRef.current;
       const vp = bridgeRef.current?.viewport;
-      if (!container || !vp) return;
+      if (!curDrag || !container || !vp) return;
+      if (!curDrag.moved && Math.abs(e.clientY - curDrag.startClientY) >= 4) {
+        curDrag.moved = true;
+      }
       const rect = container.getBoundingClientRect();
       const maxY = Math.max(8, (vp.height || rect.height) - 8);
       const y = Math.max(8, Math.min(maxY, e.clientY - rect.top));
       const rawPrice = vp.coords.yToPrice(y + vp.bounds.top, vp.scale, vp.bounds);
       if (!Number.isFinite(rawPrice) || rawPrice <= 0) return;
-      const snapped = Number(
-        Math.max(tickSize, Math.round(rawPrice / tickSize) * tickSize).toFixed(priceScale)
-      );
-      if (draggingPaperTarget.kind === 'order') {
-        onUpdatePaperOrderLevel?.(draggingPaperTarget.id, draggingPaperTarget.level, snapped);
-      } else if (draggingPaperTarget.level === 'tp' || draggingPaperTarget.level === 'sl') {
-        onUpdatePaperPositionLevel?.(draggingPaperTarget.id, draggingPaperTarget.level, snapped);
-      }
+
+      setBracketDraft((prev) => {
+        if (!prev || prev.kind !== curDrag.kind || prev.id !== curDrag.id) return prev;
+        return applyBracketDragPrice(prev, curDrag.level, rawPrice, tickSize, priceScale);
+      });
     };
 
     const handleUp = () => {
-      setDraggingPaperTarget(null);
+      const curDrag = draggingBracketRef.current;
+      // Short click/tap on ghost TP/SL tag without dragging spawns a staged draggable TP/SL pill at a clean offset!
+      if (curDrag && !curDrag.moved && (curDrag.level === 'tp' || curDrag.level === 'sl')) {
+        const container = containerRef.current;
+        const vp = bridgeRef.current?.viewport;
+        setBracketDraft((prev) => {
+          if (!prev || prev.kind !== curDrag.kind || prev.id !== curDrag.id) return prev;
+          const alreadySet = curDrag.level === 'tp' ? prev.takeProfit !== null : prev.stopLoss !== null;
+          if (alreadySet) return prev;
+          let targetPrice: number | null = null;
+          if (vp && container) {
+            const entryY = vp.coords.priceToY(prev.entryPrice, vp.scale, vp.bounds);
+            const h = vp.height || container.clientHeight;
+            const profitUp = prev.side === 'Buy';
+            const moveUp = curDrag.level === 'tp' ? profitUp : !profitUp;
+            const offsetY = Math.max(
+              vp.bounds.top + 14,
+              Math.min(vp.bounds.top + h - 14, entryY + (moveUp ? -42 : 42))
+            );
+            const candidate = vp.coords.yToPrice(offsetY, vp.scale, vp.bounds);
+            if (Number.isFinite(candidate) && candidate > 0) {
+              targetPrice = candidate;
+            }
+          }
+          if (targetPrice === null) {
+            const pctDelta = prev.entryPrice * 0.005;
+            const profitUp = prev.side === 'Buy';
+            const moveUp = curDrag.level === 'tp' ? profitUp : !profitUp;
+            targetPrice = prev.entryPrice + (moveUp ? pctDelta : -pctDelta);
+          }
+          return applyBracketDragPrice(prev, curDrag.level, targetPrice, tickSize, priceScale);
+        });
+      }
+      if (curDrag?.moved) {
+        suppressNextBracketClickRef.current = true;
+      }
+      setDraggingBracket(null);
     };
 
     window.addEventListener('pointermove', handleMove);
@@ -5287,17 +5771,27 @@ export const TradingChartPane = memo(function TradingChartPane({
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
     };
+  }, [draggingBracket, tickSize, priceScale]);
+
+  // Immediately refresh right price-axis level badges when an order/position is clicked, dragged, or updated
+  useEffect(() => {
+    syncActiveBracketAxisTags(bridgeRef.current?.viewport ?? null);
   }, [
-    draggingPaperTarget,
-    onUpdatePaperOrderLevel,
-    onUpdatePaperPositionLevel,
-    tickSize,
+    activeBracketEntityKey,
+    draggingBracket,
+    bracketDraft,
+    symbolPaperPositions,
+    symbolPaperOrders,
     priceScale,
+    chartSettings.trading.showPositionsAndOrders,
+    syncActiveBracketAxisTags,
   ]);
 
-  // Compute screen coordinates for Vela Paper Trading interactive chart pills (Positions, Orders, TP/SL)
-  const paperChartOverlays = useMemo(() => {
+  // Compute screen coordinates for Vela Paper Trading interactive chart groups (Positions, Orders, TP/SL + Hover/Tap Ghost Tags)
+  const orderPositionAlignment = chartSettings.trading.orderPositionAlignment ?? 'left';
+  const paperChartGroups = useMemo(() => {
     void viewportTick;
+    if (!chartSettings.trading.showPositionsAndOrders) return [];
     if (symbolPaperPositions.length === 0 && symbolPaperOrders.length === 0) return [];
     const vp = bridgeRef.current?.viewport;
     const container = containerRef.current;
@@ -5308,160 +5802,144 @@ export const TradingChartPane = memo(function TradingChartPane({
     const liveMark =
       ticker?.lastPrice ?? klinesRef.current[klinesRef.current.length - 1]?.close ?? 0;
 
-    type PaperOverlayItem = {
-      key: string;
-      kind: 'position' | 'position_tp' | 'position_sl' | 'order' | 'order_tp' | 'order_sl';
+    type PaperChartGroup = {
+      entityKey: string;
+      kind: 'position' | 'order';
       id: string;
       side: 'Buy' | 'Sell';
-      y: number;
-      price: number;
-      label: string;
-      subLabel?: string;
-      pnlUsd?: number;
-      draggable: boolean;
-      dragTarget?: { kind: 'order' | 'position'; id: string; level: 'price' | 'tp' | 'sl' };
+      orderType?: 'Limit' | 'Stop';
+      qty: number;
+      entryPrice: number;
+      entryY: number;
+      entryVisible: boolean;
+      takeProfit: number | null;
+      tpY: number | null;
+      tpUsdt: number | null;
+      stopLoss: number | null;
+      slY: number | null;
+      slUsdt: number | null;
+      livePnlUsd: number;
+      isDirty: boolean;
       rightScaleWidth: number;
+      staggerPx: number;
+      rightOffset: number;
+      baseEntity: {
+        kind: 'order' | 'position';
+        id: string;
+        side: 'Buy' | 'Sell';
+        qty: number;
+        entryPrice: number;
+        takeProfit: number | null;
+        stopLoss: number | null;
+      };
     };
 
-    const items: PaperOverlayItem[] = [];
+    const rawGroups: Omit<PaperChartGroup, 'staggerPx' | 'rightOffset'>[] = [];
 
     for (const pos of symbolPaperPositions) {
-      const yEntry = priceToY(pos.entryPrice);
-      const mark = liveMark > 0 ? liveMark : pos.entryPrice;
-      const pnl = computePaperPositionPnl(pos, mark);
-      if (Number.isFinite(yEntry) && yEntry > 8 && yEntry < h - 8) {
-        items.push({
-          key: `pos-${pos.id}`,
+      const activeDraft =
+        bracketDraft && bracketDraft.kind === 'position' && bracketDraft.id === pos.id
+          ? bracketDraft
+          : null;
+      const effEntry = pos.entryPrice;
+      const effTp = activeDraft ? activeDraft.takeProfit : pos.takeProfit;
+      const effSl = activeDraft ? activeDraft.stopLoss : pos.stopLoss;
+      const entryY = priceToY(effEntry);
+      const tpY = effTp !== null && effTp > 0 ? priceToY(effTp) : null;
+      const slY = effSl !== null && effSl > 0 ? priceToY(effSl) : null;
+      const mark = liveMark > 0 ? liveMark : effEntry;
+      const livePnlUsd = computePaperPositionPnl(pos, mark);
+
+      rawGroups.push({
+        entityKey: `position:${pos.id}`,
+        kind: 'position',
+        id: pos.id,
+        side: pos.side,
+        qty: pos.qty,
+        entryPrice: effEntry,
+        entryY,
+        entryVisible: Number.isFinite(entryY) && entryY > 8 && entryY < h - 8,
+        takeProfit: effTp,
+        tpY: tpY !== null && Number.isFinite(tpY) && tpY > 8 && tpY < h - 8 ? tpY : null,
+        tpUsdt: effTp !== null ? computeBracketLevelUsdt(pos.side, pos.qty, effEntry, effTp) : null,
+        stopLoss: effSl,
+        slY: slY !== null && Number.isFinite(slY) && slY > 8 && slY < h - 8 ? slY : null,
+        slUsdt: effSl !== null ? computeBracketLevelUsdt(pos.side, pos.qty, effEntry, effSl) : null,
+        livePnlUsd,
+        isDirty: Boolean(activeDraft && hasBracketDraftChanges(activeDraft)),
+        rightScaleWidth,
+        baseEntity: {
           kind: 'position',
           id: pos.id,
           side: pos.side,
-          y: yEntry,
-          price: pos.entryPrice,
-          label: `${pos.side === 'Buy' ? 'LONG' : 'SHORT'} ${pos.qty}`,
-          subLabel: `${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)}`,
-          pnlUsd: pnl,
-          draggable: false,
-          rightScaleWidth,
-        });
-      }
-      if (pos.takeProfit !== null && Number.isFinite(pos.takeProfit) && pos.takeProfit > 0) {
-        const yTp = priceToY(pos.takeProfit);
-        if (Number.isFinite(yTp) && yTp > 8 && yTp < h - 8) {
-          const tpPnl = computePaperPositionPnl(pos, pos.takeProfit);
-          items.push({
-            key: `pos-tp-${pos.id}`,
-            kind: 'position_tp',
-            id: pos.id,
-            side: pos.side,
-            y: yTp,
-            price: pos.takeProfit,
-            label: `TP ${formatPrice(pos.takeProfit, priceScale)}`,
-            subLabel: `${tpPnl >= 0 ? '+' : ''}$${tpPnl.toFixed(1)}`,
-            pnlUsd: tpPnl,
-            draggable: Boolean(onUpdatePaperPositionLevel),
-            dragTarget: { kind: 'position', id: pos.id, level: 'tp' },
-            rightScaleWidth,
-          });
-        }
-      }
-      if (pos.stopLoss !== null && Number.isFinite(pos.stopLoss) && pos.stopLoss > 0) {
-        const ySl = priceToY(pos.stopLoss);
-        if (Number.isFinite(ySl) && ySl > 8 && ySl < h - 8) {
-          const slPnl = computePaperPositionPnl(pos, pos.stopLoss);
-          items.push({
-            key: `pos-sl-${pos.id}`,
-            kind: 'position_sl',
-            id: pos.id,
-            side: pos.side,
-            y: ySl,
-            price: pos.stopLoss,
-            label: `SL ${formatPrice(pos.stopLoss, priceScale)}`,
-            subLabel: `${slPnl >= 0 ? '+' : ''}$${slPnl.toFixed(1)}`,
-            pnlUsd: slPnl,
-            draggable: Boolean(onUpdatePaperPositionLevel),
-            dragTarget: { kind: 'position', id: pos.id, level: 'sl' },
-            rightScaleWidth,
-          });
-        }
-      }
+          qty: pos.qty,
+          entryPrice: pos.entryPrice,
+          takeProfit: pos.takeProfit,
+          stopLoss: pos.stopLoss,
+        },
+      });
     }
 
     for (const ord of symbolPaperOrders) {
-      const yOrd = priceToY(ord.price);
-      if (Number.isFinite(yOrd) && yOrd > 8 && yOrd < h - 8) {
-        items.push({
-          key: `ord-${ord.id}`,
+      const activeDraft =
+        bracketDraft && bracketDraft.kind === 'order' && bracketDraft.id === ord.id
+          ? bracketDraft
+          : null;
+      const effEntry = activeDraft ? activeDraft.entryPrice : ord.price;
+      const effTp = activeDraft ? activeDraft.takeProfit : ord.takeProfit;
+      const effSl = activeDraft ? activeDraft.stopLoss : ord.stopLoss;
+      const entryY = priceToY(effEntry);
+      const tpY = effTp !== null && effTp > 0 ? priceToY(effTp) : null;
+      const slY = effSl !== null && effSl > 0 ? priceToY(effSl) : null;
+
+      rawGroups.push({
+        entityKey: `order:${ord.id}`,
+        kind: 'order',
+        id: ord.id,
+        side: ord.side,
+        orderType: ord.orderType,
+        qty: ord.qty,
+        entryPrice: effEntry,
+        entryY,
+        entryVisible: Number.isFinite(entryY) && entryY > 8 && entryY < h - 8,
+        takeProfit: effTp,
+        tpY: tpY !== null && Number.isFinite(tpY) && tpY > 8 && tpY < h - 8 ? tpY : null,
+        tpUsdt: effTp !== null ? computeBracketLevelUsdt(ord.side, ord.qty, effEntry, effTp) : null,
+        stopLoss: effSl,
+        slY: slY !== null && Number.isFinite(slY) && slY > 8 && slY < h - 8 ? slY : null,
+        slUsdt: effSl !== null ? computeBracketLevelUsdt(ord.side, ord.qty, effEntry, effSl) : null,
+        livePnlUsd: 0,
+        isDirty: Boolean(activeDraft && hasBracketDraftChanges(activeDraft)),
+        rightScaleWidth,
+        baseEntity: {
           kind: 'order',
           id: ord.id,
           side: ord.side,
-          y: yOrd,
-          price: ord.price,
-          label: `${ord.side.toUpperCase()} ${ord.orderType.toUpperCase()} · ${ord.qty}`,
-          subLabel: `@ ${formatPrice(ord.price, priceScale)}`,
-          draggable: Boolean(onUpdatePaperOrderLevel),
-          dragTarget: { kind: 'order', id: ord.id, level: 'price' },
-          rightScaleWidth,
-        });
-      }
-      if (ord.takeProfit !== null && Number.isFinite(ord.takeProfit) && ord.takeProfit > 0) {
-        const yTp = priceToY(ord.takeProfit);
-        if (Number.isFinite(yTp) && yTp > 8 && yTp < h - 8) {
-          items.push({
-            key: `ord-tp-${ord.id}`,
-            kind: 'order_tp',
-            id: ord.id,
-            side: ord.side,
-            y: yTp,
-            price: ord.takeProfit,
-            label: `ORDER TP`,
-            subLabel: formatPrice(ord.takeProfit, priceScale),
-            draggable: Boolean(onUpdatePaperOrderLevel),
-            dragTarget: { kind: 'order', id: ord.id, level: 'tp' },
-            rightScaleWidth,
-          });
-        }
-      }
-      if (ord.stopLoss !== null && Number.isFinite(ord.stopLoss) && ord.stopLoss > 0) {
-        const ySl = priceToY(ord.stopLoss);
-        if (Number.isFinite(ySl) && ySl > 8 && ySl < h - 8) {
-          items.push({
-            key: `ord-sl-${ord.id}`,
-            kind: 'order_sl',
-            id: ord.id,
-            side: ord.side,
-            y: ySl,
-            price: ord.stopLoss,
-            label: `ORDER SL`,
-            subLabel: formatPrice(ord.stopLoss, priceScale),
-            draggable: Boolean(onUpdatePaperOrderLevel),
-            dragTarget: { kind: 'order', id: ord.id, level: 'sl' },
-            rightScaleWidth,
-          });
-        }
-      }
+          qty: ord.qty,
+          entryPrice: ord.price,
+          takeProfit: ord.takeProfit,
+          stopLoss: ord.stopLoss,
+        },
+      });
     }
 
-    // Offset colliding pills vertically by small stagger if multiple orders share the exact same price
     const placedY: number[] = [];
-    return items.map((item) => {
-      let rightOffset = item.rightScaleWidth + 14;
+    return rawGroups.map((group) => {
       let collisionCount = 0;
       for (const prevY of placedY) {
-        if (Math.abs(prevY - item.y) < 18) collisionCount += 1;
+        if (Math.abs(prevY - group.entryY) < 22) collisionCount += 1;
       }
-      if (collisionCount > 0) {
-        rightOffset += collisionCount * 8;
-      }
-      placedY.push(item.y);
-      return { ...item, rightOffset };
+      const staggerPx = collisionCount * 8;
+      const rightOffset = group.rightScaleWidth + 14 + staggerPx;
+      placedY.push(group.entryY);
+      return { ...group, staggerPx, rightOffset };
     });
   }, [
+    chartSettings.trading.showPositionsAndOrders,
     symbolPaperPositions,
     symbolPaperOrders,
+    bracketDraft,
     ticker?.lastPrice,
-    priceScale,
-    onUpdatePaperOrderLevel,
-    onUpdatePaperPositionLevel,
     displayedKlines,
     seriesVersion,
     viewportTick,
@@ -5643,24 +6121,59 @@ export const TradingChartPane = memo(function TradingChartPane({
     scheduleOverlayDraw();
   };
 
-  // Non-blocking pane activation + mobile crosshair dismiss on short tap (never steals pointer events from Vela!)
+  // Non-blocking pane activation + execution arrow tap hit-test + mobile crosshair dismiss
   const handlePanePointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
     const targetEl = e.target as HTMLElement | null;
     if (
       targetEl?.closest(
-        'textarea, input, .vela-dpop, .vela-popover, .vela-dialog, [data-slot="popover"], [data-slot="dialog-content"]'
+        'textarea, input, .vela-dpop, .vela-popover, .vela-dialog, [data-slot="popover"], [data-slot="dialog-content"], [data-testid^="execution-detail-card-"], [data-testid^="paper-chart-pill-"], [data-testid^="paper-ghost-"]'
       )
     ) {
+      executionArrowTapRef.current = null;
       return;
     }
+    if (e.pointerType === 'touch') {
+      isTouchInteractionRef.current = true;
+    } else if (e.pointerType === 'mouse') {
+      isTouchInteractionRef.current = false;
+    }
+    if (activeBracketEntityKey && !hasBracketDraftChanges(bracketDraftRef.current)) {
+      setActiveBracketEntityKey(null);
+    }
     onActivatePane();
-    if (
-      mobileCrosshairRef.current &&
-      !plusMenuOpenRef.current &&
-      !targetEl?.closest(
+
+    const isUiControl = Boolean(
+      targetEl?.closest(
         'button, [role="menu"], [role="menuitem"], [data-testid^="price-plus-menu-"], [data-testid^="mobile-crosshair-plus-"], [data-testid^="crosshair-plus-btn-"], [data-testid^="crosshair-pan-grab-"], [data-testid^="footprint-mode-bar-"], [aria-label="Set Price Alert on Chart"]'
       )
-    ) {
+    );
+
+    if (!isUiControl && !activeVelaToolRef.current && !plusMenuOpenRef.current) {
+      const localPt = resolveVelaPlotLocalPoint(
+        chartRef.current,
+        containerRef.current,
+        e.clientX,
+        e.clientY
+      );
+      const hitTol = e.pointerType === 'touch' ? 28 : 19;
+      const hitCluster = localPt
+        ? hitTestExecutionArrow(renderedExecutionArrowsRef.current, localPt.x, localPt.y, hitTol)
+        : null;
+      if (hitCluster || selectedExecutionClusterIdRef.current) {
+        executionArrowTapRef.current = {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          time: Date.now(),
+          hit: hitCluster,
+        };
+      } else {
+        executionArrowTapRef.current = null;
+      }
+    } else {
+      executionArrowTapRef.current = null;
+    }
+
+    if (mobileCrosshairRef.current && !plusMenuOpenRef.current && !isUiControl) {
       cursorTapCandidateRef.current = {
         clientX: e.clientX,
         clientY: e.clientY,
@@ -5672,6 +6185,25 @@ export const TradingChartPane = memo(function TradingChartPane({
   };
 
   const handlePanePointerUpCapture = (e: React.PointerEvent<HTMLDivElement>) => {
+    const arrowTap = executionArrowTapRef.current;
+    executionArrowTapRef.current = null;
+    if (arrowTap) {
+      const moved = Math.hypot(e.clientX - arrowTap.clientX, e.clientY - arrowTap.clientY);
+      const elapsed = Date.now() - arrowTap.time;
+      if (moved <= 10 && elapsed <= 450) {
+        if (arrowTap.hit) {
+          const hit = arrowTap.hit;
+          setSelectedExecutionCluster((prev) => (prev?.id === hit.id ? null : hit));
+          triggerHaptic('light');
+          cursorTapCandidateRef.current = null;
+          return;
+        }
+        if (selectedExecutionClusterIdRef.current) {
+          setSelectedExecutionCluster(null);
+        }
+      }
+    }
+
     const tap = cursorTapCandidateRef.current;
     cursorTapCandidateRef.current = null;
     if (!tap || !mobileCrosshairRef.current) return;
@@ -5690,8 +6222,8 @@ export const TradingChartPane = memo(function TradingChartPane({
   const displayedCandle = hoverInfo?.candle ?? mobileCrosshairCandle ?? latestCandle;
   const candleBull = displayedCandle ? displayedCandle.close >= displayedCandle.open : true;
   const latestBull = latestCandle ? latestCandle.close >= latestCandle.open : true;
-  const bullCandleColor = chartSettings.symbol.bodyUpColor || '#10b981';
-  const bearCandleColor = chartSettings.symbol.bodyDownColor || '#f43f5e';
+  const bullCandleColor = chartSettings.symbol.bodyUpColor || '#ffffff';
+  const bearCandleColor = chartSettings.symbol.bodyDownColor || '#5a96ff';
   const activeCandleOhlcColor = candleBull ? bullCandleColor : bearCandleColor;
   const livePriceLabelBg = latestBull ? bullCandleColor : bearCandleColor;
   const livePriceLabelFg = getContrastTextColor(livePriceLabelBg);
@@ -6573,6 +7105,26 @@ export const TradingChartPane = memo(function TradingChartPane({
           className="pointer-events-none absolute right-0 z-[25] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
         />
 
+        {/* Clicked / Dragged Paper Order & Position Entry, TP, and SL Badges on Right Price Panel */}
+        <div
+          ref={bracketEntryAxisTagRef}
+          data-testid={`paper-bracket-entry-axis-tag-${paneId}`}
+          style={{ display: 'none', willChange: 'transform', top: 0 }}
+          className="pointer-events-none absolute right-0 z-[26] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
+        />
+        <div
+          ref={bracketTpAxisTagRef}
+          data-testid={`paper-bracket-tp-axis-tag-${paneId}`}
+          style={{ display: 'none', willChange: 'transform', top: 0 }}
+          className="pointer-events-none absolute right-0 z-[26] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
+        />
+        <div
+          ref={bracketSlAxisTagRef}
+          data-testid={`paper-bracket-sl-axis-tag-${paneId}`}
+          style={{ display: 'none', willChange: 'transform', top: 0 }}
+          className="pointer-events-none absolute right-0 z-[26] h-[18px] px-1 items-center justify-center font-mono-tabular text-[11px] font-bold leading-none rounded-[2px] shadow-sm whitespace-nowrap"
+        />
+
         {/* Selected Drawing (Box / Line / Fib / Channel / Range / Zone) Price Level Tags (60fps DOM Pool) */}
         {Array.from({ length: 16 }).map((_, idx) => (
           <div
@@ -6674,10 +7226,17 @@ export const TradingChartPane = memo(function TradingChartPane({
             aria-label={`Drag ${handle.level.toUpperCase()} price line`}
             aria-valuenow={handle.price}
             data-testid={`trade-drag-handle-${handle.level}`}
-            style={{
-              top: Math.round(handle.y - 11),
-              right: Math.round(handle.rightScaleWidth + 28),
-            }}
+            style={
+              orderPositionAlignment === 'left'
+                ? {
+                    top: Math.round(handle.y - 11),
+                    left: Math.round(leftHudOffsetPx),
+                  }
+                : {
+                    top: Math.round(handle.y - 11),
+                    right: Math.round(handle.rightScaleWidth + 28),
+                  }
+            }
             onPointerDown={(e) => {
               e.stopPropagation();
               e.preventDefault();
@@ -6695,143 +7254,429 @@ export const TradingChartPane = memo(function TradingChartPane({
         );
       })}
 
-      {/* Vela Paper Trading Live Order, Position, TP & SL Interactive Chart Pills */}
-      {paperChartOverlays.map((item) => {
-        const isDragging =
-          draggingPaperTarget !== null &&
-          item.dragTarget !== undefined &&
-          draggingPaperTarget.kind === item.dragTarget.kind &&
-          draggingPaperTarget.id === item.dragTarget.id &&
-          draggingPaperTarget.level === item.dragTarget.level;
-
-        const pillTone =
-          item.kind === 'position'
-            ? item.side === 'Buy'
-              ? 'bg-[#064e3b]/95 border-[#10b981] text-[#ecfdf5]'
-              : 'bg-[#7f1d1d]/95 border-[#ef4444] text-[#fef2f2]'
-            : item.kind === 'order'
-              ? item.side === 'Buy'
-                ? 'bg-[#172554]/95 border-[#3b82f6] text-[#eff6ff]'
-                : 'bg-[#7f1d1d]/95 border-[#f87171] text-[#fef2f2]'
-              : item.kind === 'position_tp' || item.kind === 'order_tp'
-                ? 'bg-[#064e3b]/92 border-[#10b981]/80 text-[#a7f3d0]'
-                : 'bg-[#78350f]/92 border-[#f59e0b]/85 text-[#fde68a]';
+      {/* Vela Paper Trading Interactive Order & Position Chart Controls (Hover on Desktop / Click on Mobile for TP/SL Drag + Back/OK + Click-Revealed Remove) */}
+      {paperChartGroups.map((group) => {
+        const isSelected = activeBracketEntityKey === group.entityKey;
+        const isHovered = hoveredBracketEntityKey === group.entityKey;
+        const isDraggingThis =
+          draggingBracket !== null &&
+          draggingBracket.kind === group.kind &&
+          draggingBracket.id === group.id;
+        const controlsExpanded = isSelected || isHovered || group.isDirty || isDraggingThis;
+        const showActionButtons = isSelected || group.isDirty;
+        const isBuy = group.side === 'Buy';
+        const accentBg = isBuy ? 'bg-[#2563eb]' : 'bg-[#f43f5e]';
+        const accentHoverBg = isBuy ? 'hover:bg-[#3b82f6]' : 'hover:bg-[#fb7185]';
+        const accentBorder = isBuy ? 'border-[#2563eb]' : 'border-[#f43f5e]';
+        const accentText = isBuy ? 'text-[#38bdf8]' : 'text-[#fb7185]';
 
         const liveMark =
-          ticker?.lastPrice ?? klinesRef.current[klinesRef.current.length - 1]?.close ?? item.price;
+          ticker?.lastPrice ??
+          klinesRef.current[klinesRef.current.length - 1]?.close ??
+          group.entryPrice;
+
+        const baseHorizontalStyle =
+          orderPositionAlignment === 'left'
+            ? { left: Math.round(leftHudOffsetPx + group.staggerPx) }
+            : { right: Math.round(group.rightOffset) };
+
+        // Profit side sits above Entry for Buy/Long and below Entry for Sell/Short
+        const tpAboveEntry = isBuy;
+        const showGhostTp = controlsExpanded && group.takeProfit === null;
+        const showGhostSl = controlsExpanded && group.stopLoss === null;
+
+        const entryPillKey = `${group.kind}-${group.id}`;
+        const tpPillKey = `${group.kind}-tp-${group.id}`;
+        const slPillKey = `${group.kind}-sl-${group.id}`;
+
+        const canEditOrderEntry = group.kind === 'order' && Boolean(onUpdatePaperOrderLevel || onBatchUpdatePaperOrderLevels);
+        const canEditTpSl =
+          group.kind === 'position'
+            ? Boolean(onUpdatePaperPositionLevel || onBatchUpdatePaperPositionLevels)
+            : Boolean(onUpdatePaperOrderLevel || onBatchUpdatePaperOrderLevels);
+
+        const livePnlParts = formatSignedUsdtParts(group.livePnlUsd);
+        const tpParts = formatSignedUsdtParts(group.tpUsdt ?? 0);
+        const slParts = formatSignedUsdtParts(group.slUsdt ?? 0);
 
         return (
-          <div
-            key={item.key}
-            ref={(el) => {
-              if (el) {
-                paperPillElMapRef.current.set(item.key, { el, price: item.price });
-              } else {
-                paperPillElMapRef.current.delete(item.key);
-              }
-            }}
-            data-testid={`paper-chart-pill-${item.kind}-${item.id}`}
-            style={{
-              top: Math.round(item.y - 11),
-              right: Math.round(item.rightOffset),
-            }}
-            onClick={(e) => e.stopPropagation()}
-            className={`absolute z-[29] inline-flex items-center rounded border text-[10px] font-mono-tabular font-bold shadow-lg select-none overflow-hidden ${pillTone} ${
-              isDragging ? 'ring-2 ring-white/85 scale-105' : ''
-            }`}
-          >
-            <div
-              onPointerDown={(e) => {
-                if (!item.draggable || !item.dragTarget) return;
-                e.stopPropagation();
-                e.preventDefault();
-                setDraggingPaperTarget(item.dragTarget);
-              }}
-              title={
-                item.draggable
-                  ? 'Drag vertically on chart to modify price level'
-                  : 'Live Vela Paper Trading position'
-              }
-              className={`inline-flex items-center gap-1.5 px-2 py-0.5 ${
-                item.draggable ? 'cursor-ns-resize touch-none' : ''
-              }`}
-            >
-              {item.draggable && (
-                <GripVertical className="w-2.5 h-2.5 opacity-80 shrink-0" aria-hidden="true" />
-              )}
-              <span>{item.label}</span>
-              {item.subLabel && (
-                <span
-                  className={
-                    item.pnlUsd !== undefined
-                      ? item.pnlUsd >= 0
-                        ? 'text-[#6ee7b7]'
-                        : 'text-[#fda4af]'
-                      : 'opacity-85'
+          <div key={group.entityKey} className="contents">
+            {/* 1. Main Entry / Position Pill + Click-Revealed Close/Cancel (×) OR Back (↩) + OK (✓) + Ghost TP/SL Drag Tags */}
+            {group.entryVisible && (
+              <div
+                ref={(el) => {
+                  if (el) {
+                    paperPillElMapRef.current.set(entryPillKey, {
+                      el,
+                      price: group.entryPrice,
+                    });
+                  } else {
+                    paperPillElMapRef.current.delete(entryPillKey);
                   }
-                >
-                  {item.subLabel}
-                </span>
-              )}
-            </div>
-
-            {item.kind === 'position' && onReversePaperPosition && (
-              <button
-                type="button"
-                title="Reverse position at market"
-                aria-label="Reverse paper position"
+                }}
+                data-testid={`paper-chart-pill-${group.kind}-${group.id}`}
+                style={{
+                  top: Math.round(group.entryY - 12),
+                  ...baseHorizontalStyle,
+                }}
+                onMouseEnter={() => handleBracketMouseEnter(group.entityKey)}
+                onMouseLeave={() => handleBracketMouseLeave(group.entityKey)}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  entryWasSelectedBeforePointerDownRef.current =
+                    activeBracketEntityKeyRef.current === group.entityKey;
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  onReversePaperPosition(item.id, liveMark);
+                  if (suppressNextBracketClickRef.current) {
+                    suppressNextBracketClickRef.current = false;
+                    return;
+                  }
+                  if (group.isDirty) {
+                    setActiveBracketEntityKey(group.entityKey);
+                    return;
+                  }
+                  setActiveBracketEntityKey(
+                    entryWasSelectedBeforePointerDownRef.current ? null : group.entityKey
+                  );
                 }}
-                className="px-1.5 py-0.5 border-l border-white/20 hover:bg-white/15 text-[9.5px] cursor-pointer"
+                className="absolute z-[29] flex items-center gap-1 lg:gap-1.5 select-none"
               >
-                ⇄
-              </button>
+                {/* Left circular action buttons: Back (↩) + OK (✓) when dirty, else Close/Delete (×) ONLY when clicked */}
+                {group.isDirty ? (
+                  <div className="inline-flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      data-testid={`paper-bracket-revert-${group.id}`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleRevertBracketDraft();
+                      }}
+                      title="Revert unsaved level changes"
+                      aria-label="Revert level changes"
+                      className={`w-[19px] h-[19px] lg:w-[22px] lg:h-[22px] rounded-full inline-flex items-center justify-center bg-[#070b14]/95 border-[1.5px] ${accentBorder} ${accentText} hover:bg-[#162033] shadow-md transition-colors cursor-pointer`}
+                    >
+                      <Undo2 className="w-2.5 h-2.5 lg:w-3 lg:h-3" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`paper-bracket-confirm-${group.id}`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleCommitBracketDraft();
+                      }}
+                      title="Confirm & apply level changes"
+                      aria-label="Confirm level changes"
+                      className={`w-[19px] h-[19px] lg:w-[22px] lg:h-[22px] rounded-full inline-flex items-center justify-center ${accentBg} ${accentHoverBg} text-white shadow-md transition-colors cursor-pointer`}
+                    >
+                      <Check className="w-2.5 h-2.5 lg:w-3 lg:h-3 stroke-[2.5]" aria-hidden="true" />
+                    </button>
+                  </div>
+                ) : (
+                  showActionButtons &&
+                  ((group.kind === 'position' && onClosePaperPosition) ||
+                    (group.kind === 'order' && onCancelPaperOrder)) && (
+                    <button
+                      type="button"
+                      data-testid={`paper-entry-remove-${group.id}`}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (group.kind === 'position') {
+                          onClosePaperPosition?.(group.id, liveMark);
+                        } else {
+                          onCancelPaperOrder?.(group.id);
+                        }
+                        setActiveBracketEntityKey(null);
+                      }}
+                      title={
+                        group.kind === 'position'
+                          ? 'Close position at market'
+                          : 'Cancel / delete pending order'
+                      }
+                      aria-label={
+                        group.kind === 'position'
+                          ? 'Close position at market'
+                          : 'Delete pending order'
+                      }
+                      className={`w-[19px] h-[19px] lg:w-[22px] lg:h-[22px] rounded-full inline-flex items-center justify-center shrink-0 ${accentBg} ${accentHoverBg} text-white shadow-md transition-colors cursor-pointer`}
+                    >
+                      <X className="w-2.5 h-2.5 lg:w-3 lg:h-3 stroke-[2.5]" aria-hidden="true" />
+                    </button>
+                  )
+                )}
+
+                {/* Main Entry Pill + Stacked Ghost [ ⋮⋮ TP ⟩ and [ ⋮⋮ SL ⟩ Tags */}
+                <div className="relative flex items-center">
+                  {/* Top ghost tag (TP for Long, SL for Short) */}
+                  {((tpAboveEntry && showGhostTp) || (!tpAboveEntry && showGhostSl)) && canEditTpSl && (
+                    <button
+                      type="button"
+                      data-testid={`paper-ghost-${tpAboveEntry ? 'tp' : 'sl'}-${group.id}`}
+                      onPointerDown={(e) =>
+                        beginBracketDrag(group.baseEntity, tpAboveEntry ? 'tp' : 'sl', e)
+                      }
+                      onClick={(e) => e.stopPropagation()}
+                      title={
+                        tpAboveEntry
+                          ? 'Drag vertically to set Take Profit'
+                          : 'Drag vertically to set Stop Loss'
+                      }
+                      className={`absolute left-0 bottom-full mb-1 inline-flex items-center gap-0.5 lg:gap-1 px-1.5 lg:px-2 py-[1px] lg:py-0.5 rounded-[5px] bg-[#090f1e]/92 border text-[10px] lg:text-[11px] font-sentinel font-semibold tracking-wide shadow-lg cursor-ns-resize touch-none transition-colors ${
+                        tpAboveEntry
+                          ? 'border-[#334155] text-[#94a3b8] hover:border-[#10b981] hover:text-[#10b981]'
+                          : 'border-[#334155] text-[#94a3b8] hover:border-[#f59e0b] hover:text-[#f59e0b]'
+                      }`}
+                    >
+                      <GripVertical className="w-2.5 h-2.5 lg:w-3 lg:h-3 opacity-75 shrink-0" aria-hidden="true" />
+                      <span>{tpAboveEntry ? 'TP' : 'SL'}</span>
+                    </button>
+                  )}
+
+                  {/* Main Position / Order Pill Body */}
+                  <div
+                    onPointerDown={(e) => {
+                      entryWasSelectedBeforePointerDownRef.current =
+                        activeBracketEntityKeyRef.current === group.entityKey;
+                      if (canEditOrderEntry && controlsExpanded) {
+                        beginBracketDrag(group.baseEntity, 'entry', e);
+                      } else if (canEditOrderEntry && e.pointerType === 'mouse') {
+                        beginBracketDrag(group.baseEntity, 'entry', e);
+                      }
+                    }}
+                    title={
+                      group.kind === 'order'
+                        ? 'Drag vertically to move entry price (TP/SL stay fixed & recalculate USDT)'
+                        : 'Click to view price levels & actions, or hover/click to set TP & SL'
+                    }
+                    className={`inline-flex items-stretch rounded-[5px] border-[1.5px] ${accentBorder} bg-[#060a14]/95 shadow-lg overflow-hidden text-[10px] tracking-tight lg:text-[11px] lg:tracking-normal font-mono-tabular font-bold transition-transform ${
+                      canEditOrderEntry ? 'cursor-ns-resize touch-none' : 'cursor-pointer'
+                    } ${
+                      isDraggingThis && draggingBracket?.level === 'entry'
+                        ? 'ring-2 ring-white/80 scale-[1.03]'
+                        : ''
+                    }`}
+                  >
+                    <span
+                      className={`${accentBg} text-white px-1.5 lg:px-2 py-[1px] lg:py-0.5 inline-flex items-center gap-0.5 lg:gap-1 shrink-0`}
+                    >
+                      {canEditOrderEntry && (
+                        <GripVertical className="w-2.5 h-2.5 lg:w-3 lg:h-3 opacity-85 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{formatExecutionQty(group.qty)}</span>
+                    </span>
+                    <span className="px-1.5 lg:px-2 py-[1px] lg:py-0.5 inline-flex items-center gap-1 lg:gap-1.5 whitespace-nowrap">
+                      {group.kind === 'position' ? (
+                        <span
+                          className={`inline-flex items-baseline gap-[2px] lg:gap-1 ${
+                            group.livePnlUsd >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'
+                          }`}
+                        >
+                          <span>{livePnlParts.amount}</span>
+                          <span className="text-[7px] lg:text-[9.5px] font-semibold opacity-80 leading-none">
+                            {livePnlParts.unit}
+                          </span>
+                        </span>
+                      ) : (
+                        <>
+                          <span className="font-sentinel text-[9px] lg:text-[10px] uppercase tracking-tight lg:tracking-wide text-[#94a3b8]">
+                            {group.orderType ?? 'LIMIT'}
+                          </span>
+                          <span className="text-[#f1f5f9]">
+                            {formatPrice(group.entryPrice, priceScale)}
+                          </span>
+                        </>
+                      )}
+                    </span>
+                  </div>
+
+                  {/* Bottom ghost tag (SL for Long, TP for Short) */}
+                  {((tpAboveEntry && showGhostSl) || (!tpAboveEntry && showGhostTp)) && canEditTpSl && (
+                    <button
+                      type="button"
+                      data-testid={`paper-ghost-${tpAboveEntry ? 'sl' : 'tp'}-${group.id}`}
+                      onPointerDown={(e) =>
+                        beginBracketDrag(group.baseEntity, tpAboveEntry ? 'sl' : 'tp', e)
+                      }
+                      onClick={(e) => e.stopPropagation()}
+                      title={
+                        tpAboveEntry
+                          ? 'Drag vertically to set Stop Loss'
+                          : 'Drag vertically to set Take Profit'
+                      }
+                      className={`absolute left-0 top-full mt-1 inline-flex items-center gap-0.5 lg:gap-1 px-1.5 lg:px-2 py-[1px] lg:py-0.5 rounded-[5px] bg-[#090f1e]/92 border text-[10px] lg:text-[11px] font-sentinel font-semibold tracking-wide shadow-lg cursor-ns-resize touch-none transition-colors ${
+                        tpAboveEntry
+                          ? 'border-[#334155] text-[#94a3b8] hover:border-[#f59e0b] hover:text-[#f59e0b]'
+                          : 'border-[#334155] text-[#94a3b8] hover:border-[#10b981] hover:text-[#10b981]'
+                      }`}
+                    >
+                      <GripVertical className="w-2.5 h-2.5 lg:w-3 lg:h-3 opacity-75 shrink-0" aria-hidden="true" />
+                      <span>{tpAboveEntry ? 'SL' : 'TP'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
 
-            {(item.kind === 'position' && onClosePaperPosition) ||
-            (item.kind === 'order' && onCancelPaperOrder) ||
-            ((item.kind === 'position_tp' || item.kind === 'position_sl') &&
-              onUpdatePaperPositionLevel) ||
-            ((item.kind === 'order_tp' || item.kind === 'order_sl') && onUpdatePaperOrderLevel) ? (
-              <button
-                type="button"
-                title={
-                  item.kind === 'position'
-                    ? 'Close position at market'
-                    : item.kind === 'order'
-                      ? 'Cancel pending paper order'
-                      : 'Remove TP/SL level'
-                }
-                aria-label={
-                  item.kind === 'position'
-                    ? 'Close paper position'
-                    : item.kind === 'order'
-                      ? 'Cancel paper order'
-                      : 'Remove bracket level'
-                }
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (item.kind === 'position') {
-                    onClosePaperPosition?.(item.id, liveMark);
-                  } else if (item.kind === 'order') {
-                    onCancelPaperOrder?.(item.id);
-                  } else if (item.kind === 'position_tp') {
-                    onUpdatePaperPositionLevel?.(item.id, 'tp', null);
-                  } else if (item.kind === 'position_sl') {
-                    onUpdatePaperPositionLevel?.(item.id, 'sl', null);
-                  } else if (item.kind === 'order_tp') {
-                    onUpdatePaperOrderLevel?.(item.id, 'tp', null);
-                  } else if (item.kind === 'order_sl') {
-                    onUpdatePaperOrderLevel?.(item.id, 'sl', null);
+            {/* 2. Placed or Staged TP Pill: Click-Revealed Remove (−) + Always-Draggable [ ⋮⋮ ] [ qty | +XX.XX USDT ] */}
+            {group.takeProfit !== null && group.tpY !== null && (
+              <div
+                ref={(el) => {
+                  if (el) {
+                    paperPillElMapRef.current.set(tpPillKey, {
+                      el,
+                      price: group.takeProfit!,
+                    });
+                  } else {
+                    paperPillElMapRef.current.delete(tpPillKey);
                   }
                 }}
-                className="px-1.5 py-0.5 border-l border-white/20 hover:bg-black/30 cursor-pointer inline-flex items-center justify-center"
+                data-testid={`paper-chart-pill-${group.kind}_tp-${group.id}`}
+                style={{
+                  top: Math.round(group.tpY - 12),
+                  ...baseHorizontalStyle,
+                }}
+                onMouseEnter={() => handleBracketMouseEnter(group.entityKey)}
+                onMouseLeave={() => handleBracketMouseLeave(group.entityKey)}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (suppressNextBracketClickRef.current) {
+                    suppressNextBracketClickRef.current = false;
+                    return;
+                  }
+                  setActiveBracketEntityKey(group.entityKey);
+                }}
+                className="absolute z-[29] flex items-center gap-1 lg:gap-1.5 select-none"
               >
-                <X className="w-2.5 h-2.5" aria-hidden="true" />
-              </button>
-            ) : null}
+                {canEditTpSl && showActionButtons && (
+                  <button
+                    type="button"
+                    data-testid={`paper-tp-remove-${group.id}`}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRemoveBracketLevel(group.kind, group.id, 'tp');
+                    }}
+                    title="Remove Take Profit"
+                    aria-label="Remove Take Profit"
+                    className="w-[19px] h-[19px] lg:w-[22px] lg:h-[22px] rounded-full inline-flex items-center justify-center shrink-0 bg-[#070b14]/95 border-[1.5px] border-[#10b981] text-[#10b981] hover:bg-[#10b981]/20 shadow-md transition-colors cursor-pointer"
+                  >
+                    <Minus className="w-2.5 h-2.5 lg:w-3 lg:h-3 stroke-[2.5]" aria-hidden="true" />
+                  </button>
+                )}
+
+                <div
+                  onPointerDown={(e) => {
+                    if (!canEditTpSl) return;
+                    beginBracketDrag(group.baseEntity, 'tp', e);
+                  }}
+                  title={`Drag vertically to adjust TP (${formatPrice(group.takeProfit, priceScale)})`}
+                  className={`inline-flex items-stretch rounded-[5px] border-[1.5px] border-[#10b981] bg-[#060a14]/95 shadow-lg overflow-hidden text-[10px] tracking-tight lg:text-[11px] lg:tracking-normal font-mono-tabular font-bold ${
+                    canEditTpSl ? 'cursor-ns-resize touch-none' : 'cursor-pointer'
+                  } ${
+                    isDraggingThis && draggingBracket?.level === 'tp'
+                      ? 'ring-2 ring-[#34d399] scale-[1.03]'
+                      : ''
+                  }`}
+                >
+                  <span className="bg-[#10b981] text-[#04060d] px-0.5 lg:px-1 py-[1px] lg:py-0.5 inline-flex items-center shrink-0">
+                    <GripVertical className="w-2.5 h-2.5 lg:w-3 lg:h-3" aria-hidden="true" />
+                  </span>
+                  <span className="px-1.5 lg:px-2 py-[1px] lg:py-0.5 inline-flex items-center gap-1 lg:gap-1.5 text-[#10b981] whitespace-nowrap">
+                    <span>{formatExecutionQty(group.qty)}</span>
+                    <span className="text-[#10b981]/45 font-normal">|</span>
+                    <span className="inline-flex items-baseline gap-[2px] lg:gap-1">
+                      <span>{tpParts.amount}</span>
+                      <span className="text-[7px] lg:text-[9.5px] font-semibold opacity-80 leading-none">
+                        {tpParts.unit}
+                      </span>
+                    </span>
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {/* 3. Placed or Staged SL Pill: Click-Revealed Remove (−) + Always-Draggable [ ⋮⋮ ] [ qty | -XX.XX USDT ] */}
+            {group.stopLoss !== null && group.slY !== null && (
+              <div
+                ref={(el) => {
+                  if (el) {
+                    paperPillElMapRef.current.set(slPillKey, {
+                      el,
+                      price: group.stopLoss!,
+                    });
+                  } else {
+                    paperPillElMapRef.current.delete(slPillKey);
+                  }
+                }}
+                data-testid={`paper-chart-pill-${group.kind}_sl-${group.id}`}
+                style={{
+                  top: Math.round(group.slY - 12),
+                  ...baseHorizontalStyle,
+                }}
+                onMouseEnter={() => handleBracketMouseEnter(group.entityKey)}
+                onMouseLeave={() => handleBracketMouseLeave(group.entityKey)}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (suppressNextBracketClickRef.current) {
+                    suppressNextBracketClickRef.current = false;
+                    return;
+                  }
+                  setActiveBracketEntityKey(group.entityKey);
+                }}
+                className="absolute z-[29] flex items-center gap-1 lg:gap-1.5 select-none"
+              >
+                {canEditTpSl && showActionButtons && (
+                  <button
+                    type="button"
+                    data-testid={`paper-sl-remove-${group.id}`}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRemoveBracketLevel(group.kind, group.id, 'sl');
+                    }}
+                    title="Remove Stop Loss"
+                    aria-label="Remove Stop Loss"
+                    className="w-[19px] h-[19px] lg:w-[22px] lg:h-[22px] rounded-full inline-flex items-center justify-center shrink-0 bg-[#070b14]/95 border-[1.5px] border-[#f59e0b] text-[#f59e0b] hover:bg-[#f59e0b]/20 shadow-md transition-colors cursor-pointer"
+                  >
+                    <Minus className="w-2.5 h-2.5 lg:w-3 lg:h-3 stroke-[2.5]" aria-hidden="true" />
+                  </button>
+                )}
+
+                <div
+                  onPointerDown={(e) => {
+                    if (!canEditTpSl) return;
+                    beginBracketDrag(group.baseEntity, 'sl', e);
+                  }}
+                  title={`Drag vertically to adjust SL (${formatPrice(group.stopLoss, priceScale)})`}
+                  className={`inline-flex items-stretch rounded-[5px] border-[1.5px] border-[#f59e0b] bg-[#060a14]/95 shadow-lg overflow-hidden text-[10px] tracking-tight lg:text-[11px] lg:tracking-normal font-mono-tabular font-bold ${
+                    canEditTpSl ? 'cursor-ns-resize touch-none' : 'cursor-pointer'
+                  } ${
+                    isDraggingThis && draggingBracket?.level === 'sl'
+                      ? 'ring-2 ring-[#fbbf24] scale-[1.03]'
+                      : ''
+                  }`}
+                >
+                  <span className="bg-[#f59e0b] text-[#04060d] px-0.5 lg:px-1 py-[1px] lg:py-0.5 inline-flex items-center shrink-0">
+                    <GripVertical className="w-2.5 h-2.5 lg:w-3 lg:h-3" aria-hidden="true" />
+                  </span>
+                  <span className="px-1.5 lg:px-2 py-[1px] lg:py-0.5 inline-flex items-center gap-1 lg:gap-1.5 text-[#f59e0b] whitespace-nowrap">
+                    <span>{formatExecutionQty(group.qty)}</span>
+                    <span className="text-[#f59e0b]/45 font-normal">|</span>
+                    <span className="inline-flex items-baseline gap-[2px] lg:gap-1">
+                      <span>{slParts.amount}</span>
+                      <span className="text-[7px] lg:text-[9.5px] font-semibold opacity-80 leading-none">
+                        {slParts.unit}
+                      </span>
+                    </span>
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
         );
       })}
@@ -8203,6 +9048,120 @@ export const TradingChartPane = memo(function TradingChartPane({
       {loading && klines.length === 0 && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#07090e]/75 text-xs text-[#8b96a8]">
           Loading {symbol} Bybit perpetual candles...
+        </div>
+      )}
+
+      {selectedExecutionCluster && !magicHidden && (
+        <div
+          ref={executionDetailCardRef}
+          data-testid={`execution-detail-card-${paneId}`}
+          role="dialog"
+          aria-label={`${selectedExecutionCluster.side} order execution details`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="absolute left-2 right-2 sm:left-3 sm:right-auto sm:min-w-[330px] sm:max-w-[420px] bottom-8 z-30 flex items-stretch bg-[#090f1e]/95 backdrop-blur-md border border-[#1d2d4a] rounded-xl shadow-[0_14px_38px_rgba(0,0,0,0.72)] overflow-hidden select-none"
+        >
+          {/* Thick Sentinel Buy/Sell left vertical accent bar */}
+          <div
+            aria-hidden="true"
+            className={`w-1 shrink-0 ${
+              selectedExecutionCluster.side === 'Buy' ? 'bg-[#00e0ff]' : 'bg-[#f43f5e]'
+            }`}
+          />
+          <div className="flex-1 min-w-0 px-3.5 py-3">
+            {/* Header row: circular badge + Buy/Sell label + Paper/Bybit tag + Close */}
+            <div className="flex items-center justify-between gap-2 mb-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className={`w-6 h-6 rounded-full inline-flex items-center justify-center font-mono-tabular text-xs font-bold shrink-0 ${
+                    selectedExecutionCluster.side === 'Buy'
+                      ? 'bg-[#00e0ff] text-[#04060d]'
+                      : 'bg-[#f43f5e] text-white'
+                  }`}
+                >
+                  {selectedExecutionCluster.fills.length}
+                </span>
+                <span className="font-sentinel text-[15px] font-bold tracking-wide text-[#f1f5f9]">
+                  {selectedExecutionCluster.side}
+                </span>
+                <span
+                  className={`font-sentinel text-[9.5px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded border ${
+                    selectedExecutionCluster.broker === 'bybit'
+                      ? 'bg-[#f7a600]/12 border-[#f7a600]/40 text-[#f7a600]'
+                      : 'bg-[#00e0ff]/10 border-[#00e0ff]/35 text-[#00e0ff]'
+                  }`}
+                >
+                  {selectedExecutionCluster.broker === 'bybit' ? 'BYBIT' : 'PAPER'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedExecutionCluster(null)}
+                aria-label="Close execution details"
+                className="p-1 rounded text-[#64748b] hover:text-[#f1f5f9] hover:bg-[#162033] transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {/* Execution fill rows */}
+            <div className="space-y-2 max-h-40 overflow-y-auto pr-0.5">
+              {selectedExecutionCluster.fills.map((fill, idx) => {
+                const hasPnl =
+                  typeof fill.pnlUsd === 'number' && Number.isFinite(fill.pnlUsd);
+                return (
+                  <div
+                    key={fill.id}
+                    className={`${
+                      idx > 0 ? 'pt-2 border-t border-[#162033]' : ''
+                    } flex flex-col gap-0.5`}
+                  >
+                    <div className="flex items-baseline justify-between gap-4">
+                      <div className="font-mono-tabular text-[13px] font-semibold text-[#f1f5f9] flex items-baseline gap-1.5 min-w-0">
+                        {selectedExecutionCluster.fills.length > 1 && (
+                          <span className="text-[10px] text-[#64748b]">#{idx + 1}</span>
+                        )}
+                        <span>{formatExecutionQty(fill.qty)}</span>
+                        <span className="text-[#8b9cb6] font-normal">@</span>
+                        <span>{formatPrice(fill.price, priceScale)}</span>
+                      </div>
+                      <span className="font-mono-tabular text-[12px] text-[#8b9cb6] whitespace-nowrap shrink-0">
+                        {formatExecutionTimestamp(
+                          fill.execTimeMs,
+                          chartSettings.symbol.timezone
+                        )}
+                      </span>
+                    </div>
+                    {(fill.reason || hasPnl) && (
+                      <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono-tabular">
+                        <span className="font-sentinel text-[10px] tracking-wide uppercase text-[#64748b]">
+                          {fill.reason === 'take_profit'
+                            ? 'Take Profit'
+                            : fill.reason === 'stop_loss'
+                              ? 'Stop Loss'
+                              : fill.reason === 'manual'
+                                ? 'Manual Close'
+                                : fill.action === 'exit'
+                                  ? 'Exit'
+                                  : 'Entry'}
+                        </span>
+                        {hasPnl && (
+                          <span
+                            className={`font-semibold ${
+                              (fill.pnlUsd ?? 0) >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'
+                            }`}
+                          >
+                            {(fill.pnlUsd ?? 0) >= 0 ? '+' : '-'}$
+                            {Math.abs(fill.pnlUsd ?? 0).toFixed(2)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 

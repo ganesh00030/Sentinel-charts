@@ -45,8 +45,12 @@ export interface VelaGuideLine {
   color: string;
   width: number;
   lineStyle: LineStyle;
-  /** Optional inline label rendered on right edge of plot. Omit for clean lines (e.g., Price Alerts). */
+  /** Optional inline label rendered on left or right edge of plot. Omit for clean lines (e.g., Price Alerts). */
   label?: string;
+  /** Horizontal alignment for inline label ('left' | 'right'). Defaults to 'right'. */
+  align?: 'left' | 'right';
+  /** When false, suppresses the full-width horizontal line across the chart canvas. Defaults to true. */
+  extendLine?: boolean;
   axisLabelBg?: string;
   axisLabelColor?: string;
   /** Render a canvas pin icon badge + dashed horizontal line for active Price Alerts. */
@@ -392,10 +396,12 @@ function drawGuideLinesOnCanvas(
     } else {
       ctx.setLineDash([]);
     }
-    ctx.beginPath();
-    ctx.moveTo(0, crispY);
-    ctx.lineTo(vp.width, crispY);
-    ctx.stroke();
+    if (line.extendLine !== false) {
+      ctx.beginPath();
+      ctx.moveTo(0, crispY);
+      ctx.lineTo(vp.width, crispY);
+      ctx.stroke();
+    }
 
     if (line.pin) {
       drawAlertPinBadge(ctx, vp, crispY, line.color, line.pinDirection, line.pinText);
@@ -408,7 +414,10 @@ function drawGuideLinesOnCanvas(
       const textW = ctx.measureText(line.label).width;
       const pillW = textW + padX * 2;
       const pillH = 15;
-      const px = Math.max(4, vp.width - pillW - 4);
+      const px =
+        line.align === 'left'
+          ? 8
+          : Math.max(4, vp.width - pillW - 4);
       const py = Math.max(2, Math.min(vp.height - pillH - 2, crispY - pillH / 2));
       ctx.fillStyle = line.axisLabelBg ?? line.color;
       ctx.fillRect(px, py, pillW, pillH);

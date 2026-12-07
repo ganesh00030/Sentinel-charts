@@ -3,10 +3,12 @@ import type {
   PaperClosedTrade,
   PaperOrder,
   PaperPosition,
+  TradeExecutionMarker,
 } from '../../shared/types';
 
 export const PAPER_ACCOUNT_STORAGE_KEY = 'sentinel_paper_account_v1';
 export const DEFAULT_PAPER_BALANCE_USD = 10_000;
+const MAX_PAPER_EXECUTIONS = 200;
 
 export function createDefaultPaperAccount(startingBalanceUsd = DEFAULT_PAPER_BALANCE_USD): PaperAccountState {
   return {
@@ -15,8 +17,48 @@ export function createDefaultPaperAccount(startingBalanceUsd = DEFAULT_PAPER_BAL
     positions: [],
     orders: [],
     history: [],
+    executions: [],
     updatedAt: 0,
   };
+}
+
+function sanitizePaperExecutions(raw: unknown): TradeExecutionMarker[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TradeExecutionMarker[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<TradeExecutionMarker>;
+    if (
+      typeof rec.id !== 'string' ||
+      typeof rec.symbol !== 'string' ||
+      (rec.side !== 'Buy' && rec.side !== 'Sell') ||
+      typeof rec.qty !== 'number' ||
+      !Number.isFinite(rec.qty) ||
+      rec.qty <= 0 ||
+      typeof rec.price !== 'number' ||
+      !Number.isFinite(rec.price) ||
+      rec.price <= 0 ||
+      typeof rec.execTimeMs !== 'number' ||
+      !Number.isFinite(rec.execTimeMs)
+    ) {
+      continue;
+    }
+    out.push({
+      id: rec.id,
+      broker: 'paper',
+      symbol: rec.symbol,
+      side: rec.side,
+      action: rec.action === 'exit' ? 'exit' : 'entry',
+      qty: rec.qty,
+      price: rec.price,
+      execTimeMs: rec.execTimeMs,
+      orderType: rec.orderType,
+      reason: rec.reason,
+      pnlUsd: typeof rec.pnlUsd === 'number' && Number.isFinite(rec.pnlUsd) ? rec.pnlUsd : undefined,
+      sourceDrawingId: typeof rec.sourceDrawingId === 'string' ? rec.sourceDrawingId : undefined,
+    });
+  }
+  return out.slice(0, MAX_PAPER_EXECUTIONS);
 }
 
 export function sanitizePaperAccountState(raw: unknown): PaperAccountState {
@@ -36,6 +78,7 @@ export function sanitizePaperAccountState(raw: unknown): PaperAccountState {
     positions: Array.isArray(parsed.positions) ? parsed.positions : [],
     orders: Array.isArray(parsed.orders) ? parsed.orders : [],
     history: Array.isArray(parsed.history) ? parsed.history : [],
+    executions: sanitizePaperExecutions(parsed.executions),
     updatedAt:
       typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) && parsed.updatedAt >= 0
         ? parsed.updatedAt
@@ -48,6 +91,7 @@ export function hasPaperAccountActivity(state: PaperAccountState): boolean {
     state.positions.length > 0 ||
     state.orders.length > 0 ||
     state.history.length > 0 ||
+    (state.executions?.length ?? 0) > 0 ||
     Math.abs(state.balanceUsd - state.startingBalanceUsd) > 1e-6
   );
 }
@@ -150,6 +194,7 @@ export function placePaperOrder(
     leverage: number;
     takeProfit: number | null;
     stopLoss: number | null;
+    sourceDrawingId?: string;
     nowMs?: number;
   }
 ): PaperAccountState {
@@ -189,9 +234,22 @@ export function placePaperOrder(
       stopLoss,
       openedAt: now,
     };
+    const execMarker: TradeExecutionMarker = {
+      id: `${input.id}-entry`,
+      broker: 'paper',
+      symbol: input.symbol,
+      side: input.side,
+      action: 'entry',
+      qty: input.qty,
+      price: fillPrice,
+      execTimeMs: now,
+      orderType: input.orderType,
+      sourceDrawingId: input.sourceDrawingId,
+    };
     return {
       ...account,
       positions: [pos, ...account.positions],
+      executions: [execMarker, ...(account.executions ?? [])].slice(0, MAX_PAPER_EXECUTIONS),
     };
   }
 
@@ -240,13 +298,27 @@ export function closePaperPosition(
     exitPrice: safeExit,
     pnlUsd,
     reason,
+    openedAt: target.openedAt,
     closedAt: nowMs,
+  };
+  const exitExec: TradeExecutionMarker = {
+    id: `${target.id}-exit-${nowMs}`,
+    broker: 'paper',
+    symbol: target.symbol,
+    side: target.side === 'Buy' ? 'Sell' : 'Buy',
+    action: 'exit',
+    qty: target.qty,
+    price: safeExit,
+    execTimeMs: nowMs,
+    reason,
+    pnlUsd,
   };
   return {
     ...account,
     balanceUsd: Math.max(0, account.balanceUsd + pnlUsd),
     positions: account.positions.filter((p) => p.id !== positionId),
     history: [closed, ...account.history].slice(0, 80),
+    executions: [exitExec, ...(account.executions ?? [])].slice(0, MAX_PAPER_EXECUTIONS),
   };
 }
 
@@ -264,10 +336,23 @@ export function closeAllPaperPositionsForSymbol(
   if (targets.length === 0) return account;
 
   let totalPnl = 0;
+  const exitExecs: TradeExecutionMarker[] = [];
   const closedTrades: PaperClosedTrade[] = targets.map((pos) => {
     const safeExit = Number.isFinite(exitPrice) && exitPrice > 0 ? exitPrice : pos.entryPrice;
     const pnlUsd = computePaperPositionPnl(pos, safeExit);
     totalPnl += pnlUsd;
+    exitExecs.push({
+      id: `${pos.id}-exit-${nowMs}`,
+      broker: 'paper',
+      symbol: pos.symbol,
+      side: pos.side === 'Buy' ? 'Sell' : 'Buy',
+      action: 'exit',
+      qty: pos.qty,
+      price: safeExit,
+      execTimeMs: nowMs,
+      reason: 'manual',
+      pnlUsd,
+    });
     return {
       id: pos.id,
       symbol: pos.symbol,
@@ -277,6 +362,7 @@ export function closeAllPaperPositionsForSymbol(
       exitPrice: safeExit,
       pnlUsd,
       reason: 'manual',
+      openedAt: pos.openedAt,
       closedAt: nowMs,
     };
   });
@@ -286,6 +372,7 @@ export function closeAllPaperPositionsForSymbol(
     balanceUsd: Math.max(0, account.balanceUsd + totalPnl),
     positions: account.positions.filter((p) => p.symbol !== symbol),
     history: [...closedTrades, ...account.history].slice(0, 80),
+    executions: [...exitExecs, ...(account.executions ?? [])].slice(0, MAX_PAPER_EXECUTIONS),
   };
 }
 
@@ -388,6 +475,7 @@ export function evaluatePaperAccountOnPrice(
   const remainingOrders: PaperOrder[] = [];
   const nextPositions: PaperPosition[] = [...account.positions];
   const nextHistory: PaperClosedTrade[] = [...account.history];
+  const nextExecutions: TradeExecutionMarker[] = [...(account.executions ?? [])];
   const filledOrderIds: string[] = [];
   const closedPositionIds: string[] = [];
 
@@ -426,6 +514,17 @@ export function evaluatePaperAccountOnPrice(
         stopLoss,
         openedAt: nowMs,
       });
+      nextExecutions.unshift({
+        id: `${ord.id}-entry`,
+        broker: 'paper',
+        symbol: ord.symbol,
+        side: ord.side,
+        action: 'entry',
+        qty: ord.qty,
+        price: ord.price,
+        execTimeMs: nowMs,
+        orderType: ord.orderType,
+      });
     } else {
       remainingOrders.push(ord);
     }
@@ -450,6 +549,7 @@ export function evaluatePaperAccountOnPrice(
       closedPositionIds.push(pos.id);
       const exitPrice = hitTp ? pos.takeProfit! : pos.stopLoss!;
       const pnlUsd = computePaperPositionPnl(pos, exitPrice);
+      const reason = hitTp ? 'take_profit' : 'stop_loss';
       balanceUsd = Math.max(0, balanceUsd + pnlUsd);
       nextHistory.unshift({
         id: pos.id,
@@ -459,8 +559,21 @@ export function evaluatePaperAccountOnPrice(
         entryPrice: pos.entryPrice,
         exitPrice,
         pnlUsd,
-        reason: hitTp ? 'take_profit' : 'stop_loss',
+        reason,
+        openedAt: pos.openedAt,
         closedAt: nowMs,
+      });
+      nextExecutions.unshift({
+        id: `${pos.id}-exit-${nowMs}`,
+        broker: 'paper',
+        symbol: pos.symbol,
+        side: pos.side === 'Buy' ? 'Sell' : 'Buy',
+        action: 'exit',
+        qty: pos.qty,
+        price: exitPrice,
+        execTimeMs: nowMs,
+        reason,
+        pnlUsd,
       });
     } else {
       survivingPositions.push(pos);
@@ -481,6 +594,7 @@ export function evaluatePaperAccountOnPrice(
       positions: survivingPositions,
       orders: remainingOrders,
       history: nextHistory.slice(0, 80),
+      executions: nextExecutions.slice(0, MAX_PAPER_EXECUTIONS),
     },
   };
 }

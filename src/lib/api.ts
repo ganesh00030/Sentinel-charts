@@ -9,6 +9,7 @@ import {
   type AlertRuleRecord,
   type AnalysisNoteRecord,
   type AuthResponse,
+  type BybitAccountEnvironment,
   type BybitInterval,
   type BybitKline,
   type BybitOrderbookSnapshot,
@@ -50,6 +51,8 @@ import {
 
 // Stored strictly in memory (never localStorage/sessionStorage) for secure Bearer auth.
 let accessToken: string | null = null;
+let sessionRefreshHandler: (() => Promise<string | null>) | null = null;
+let inFlightSessionRefresh: Promise<string | null> | null = null;
 
 export function setAccessToken(token: string | null): void {
   accessToken = token;
@@ -59,21 +62,69 @@ export function getAccessToken(): string | null {
   return accessToken;
 }
 
+export function registerSessionRefreshHandler(handler: (() => Promise<string | null>) | null): void {
+  sessionRefreshHandler = handler;
+}
+
+async function runSessionRefresh(): Promise<string | null> {
+  if (!sessionRefreshHandler) return null;
+  if (!inFlightSessionRefresh) {
+    inFlightSessionRefresh = sessionRefreshHandler()
+      .then((nextToken) => {
+        if (nextToken) {
+          accessToken = nextToken;
+        }
+        return nextToken;
+      })
+      .catch(() => null)
+      .finally(() => {
+        inFlightSessionRefresh = null;
+      });
+  }
+  return inFlightSessionRefresh;
+}
+
+function isProtectedApiPath(path: string): boolean {
+  return (
+    path.startsWith('/api/trade') ||
+    path.startsWith('/api/user') ||
+    path.startsWith('/api/alerts') ||
+    path.startsWith('/api/notes') ||
+    path.startsWith('/api/drawings') ||
+    path.startsWith('/api/smc')
+  );
+}
+
 export class ApiError extends Error {
   public readonly status: number;
   public readonly code?: string;
+  public readonly suggestedEnvironment?: BybitAccountEnvironment;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    suggestedEnvironment?: BybitAccountEnvironment
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.suggestedEnvironment = suggestedEnvironment;
   }
 }
 
-async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  hasRetriedAuth = false
+): Promise<T> {
   if (isNativeAndroid() && !getApiBaseUrl()) {
     throw new Error('Backend server URL (VITE_API_BASE_URL) is not configured for this APK.');
+  }
+
+  if (!accessToken && !hasRetriedAuth && sessionRefreshHandler && isProtectedApiPath(path)) {
+    await runSessionRefresh();
   }
 
   const headers = new Headers(init.headers);
@@ -85,6 +136,19 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   const response = await fetch(resolveApiUrl(path), { ...init, headers });
+
+  if (
+    response.status === 401 &&
+    !hasRetriedAuth &&
+    sessionRefreshHandler &&
+    !path.startsWith('/api/auth/')
+  ) {
+    const refreshed = await runSessionRefresh();
+    if (refreshed) {
+      return apiFetch<T>(path, init, true);
+    }
+  }
+
   const contentType = response.headers.get('content-type') || '';
   const rawText = await response.text().catch(() => '');
   let data: Record<string, unknown> = {};
@@ -104,7 +168,10 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!response.ok) {
     const message = typeof data.error === 'string' ? data.error : `Request failed (${response.status})`;
     const code = typeof data.code === 'string' ? data.code : undefined;
-    throw new ApiError(message, response.status, code);
+    const rawEnv = data.suggestedEnvironment;
+    const suggestedEnvironment: BybitAccountEnvironment | undefined =
+      rawEnv === 'mainnet' || rawEnv === 'demo' || rawEnv === 'testnet' ? rawEnv : undefined;
+    throw new ApiError(message, response.status, code, suggestedEnvironment);
   }
   return data as T;
 }
@@ -864,6 +931,7 @@ export async function saveTradeCredentials(input: {
   apiKey: string;
   apiSecret: string;
   testnet: boolean;
+  environment?: BybitAccountEnvironment;
   verify?: boolean;
 }): Promise<BybitTradeStatus> {
   return apiFetch('/api/trade/credentials', {

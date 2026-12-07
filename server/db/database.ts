@@ -180,6 +180,7 @@ export class AppDatabase {
         api_secret_enc TEXT NOT NULL,
         api_key_mask TEXT NOT NULL,
         testnet INTEGER NOT NULL DEFAULT 0,
+        environment TEXT NOT NULL DEFAULT 'mainnet',
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
@@ -199,6 +200,17 @@ export class AppDatabase {
     if (!alertCols.some((c) => c.name === 'trigger_frequency')) {
       this.db.exec(
         "ALTER TABLE alert_rules ADD COLUMN trigger_frequency TEXT NOT NULL DEFAULT 'every_time'"
+      );
+    }
+    const tradeCredCols = this.db
+      .prepare('PRAGMA table_info(bybit_trade_credentials)')
+      .all() as Array<{ name: string }>;
+    if (!tradeCredCols.some((c) => c.name === 'environment')) {
+      this.db.exec(
+        "ALTER TABLE bybit_trade_credentials ADD COLUMN environment TEXT NOT NULL DEFAULT 'mainnet'"
+      );
+      this.db.exec(
+        "UPDATE bybit_trade_credentials SET environment = 'testnet' WHERE testnet = 1"
       );
     }
   }
@@ -1145,18 +1157,33 @@ export class AppDatabase {
       apiSecretEnc: string;
       apiKeyMask: string;
       testnet: boolean;
+      environment?: 'mainnet' | 'demo' | 'testnet';
     }
-  ): { apiKeyMask: string; testnet: boolean; updatedAt: string } {
+  ): {
+    apiKeyMask: string;
+    testnet: boolean;
+    environment: 'mainnet' | 'demo' | 'testnet';
+    updatedAt: string;
+  } {
     const now = new Date().toISOString();
+    const environment: 'mainnet' | 'demo' | 'testnet' =
+      input.environment === 'demo' || input.environment === 'testnet' || input.environment === 'mainnet'
+        ? input.environment
+        : input.testnet
+          ? 'testnet'
+          : 'mainnet';
+    const testnet = environment === 'testnet' || (environment !== 'mainnet' && input.testnet);
+
     this.db
       .prepare(
-        `INSERT INTO bybit_trade_credentials (user_id, api_key_enc, api_secret_enc, api_key_mask, testnet, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO bybit_trade_credentials (user_id, api_key_enc, api_secret_enc, api_key_mask, testnet, environment, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            api_key_enc = excluded.api_key_enc,
            api_secret_enc = excluded.api_secret_enc,
            api_key_mask = excluded.api_key_mask,
            testnet = excluded.testnet,
+           environment = excluded.environment,
            updated_at = excluded.updated_at`
       )
       .run(
@@ -1164,14 +1191,16 @@ export class AppDatabase {
         input.apiKeyEnc,
         input.apiSecretEnc,
         input.apiKeyMask,
-        input.testnet ? 1 : 0,
+        testnet ? 1 : 0,
+        environment,
         now
       );
     this.notifyMutated();
 
     return {
       apiKeyMask: input.apiKeyMask,
-      testnet: input.testnet,
+      testnet,
+      environment,
       updatedAt: now,
     };
   }
@@ -1181,11 +1210,12 @@ export class AppDatabase {
     apiSecretEnc: string;
     apiKeyMask: string;
     testnet: boolean;
+    environment: 'mainnet' | 'demo' | 'testnet';
     updatedAt: string;
   } | null {
     const row = this.db
       .prepare(
-        'SELECT api_key_enc, api_secret_enc, api_key_mask, testnet, updated_at FROM bybit_trade_credentials WHERE user_id = ?'
+        'SELECT api_key_enc, api_secret_enc, api_key_mask, testnet, environment, updated_at FROM bybit_trade_credentials WHERE user_id = ?'
       )
       .get(userId) as
       | {
@@ -1193,16 +1223,24 @@ export class AppDatabase {
           api_secret_enc: string;
           api_key_mask: string;
           testnet: number;
+          environment?: string;
           updated_at: string;
         }
       | undefined;
 
     if (!row) return null;
+    const environment: 'mainnet' | 'demo' | 'testnet' =
+      row.environment === 'demo' || row.environment === 'testnet' || row.environment === 'mainnet'
+        ? row.environment
+        : row.testnet
+          ? 'testnet'
+          : 'mainnet';
     return {
       apiKeyEnc: row.api_key_enc,
       apiSecretEnc: row.api_secret_enc,
       apiKeyMask: row.api_key_mask,
-      testnet: Boolean(row.testnet),
+      testnet: environment === 'testnet' || Boolean(row.testnet),
+      environment,
       updatedAt: row.updated_at,
     };
   }

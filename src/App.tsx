@@ -16,20 +16,24 @@ import {
 } from 'lucide-react';
 import { type DrawingTypeKey, type SnapMode } from '@luxalgo/vela';
 import {
+  DEFAULT_CANDLE_STYLE,
   DEFAULT_CHART_SETTINGS,
   DEFAULT_RSI_CONFIG,
   DEFAULT_SMC_CONFIG,
   DEFAULT_WATCHLIST_COLLECTIONS,
   DEFAULT_WATCHLIST_SYMBOLS,
   isCryptocapUsdtD,
+  mergeChartSettings,
   normalizeRsiConfig,
   upgradeDefaultWatchlistCollectionsIfNeeded,
   upgradeDefaultWatchlistSymbolsIfNeeded,
+  upgradeLegacyCandleStyle,
   type AlertConditionType,
   type AlertLogRecord,
   type AlertRuleRecord,
   type AnalysisNoteRecord,
   type AuthResponse,
+  type BybitExecutionFill,
   type BybitInterval,
   type BybitKline,
   type BybitPerpInstrument,
@@ -52,7 +56,9 @@ import {
   type PaperAccountState,
   type ReplayClosedTrade,
   type ReplayPosition,
+  type TradeBrokerMode,
   type TradeChartPreview,
+  type TradeExecutionMarker,
   type TradeSetupDraft,
   type TradingSessionSettings,
   type UserProfile,
@@ -74,6 +80,7 @@ import {
   fetchUserWorkspace,
   getAccessToken,
   logoutUser,
+  registerSessionRefreshHandler,
   restoreAuthSession,
   saveNotificationSettings,
   savePaperAccountCloud,
@@ -163,11 +170,14 @@ import {
   getSortedWatchlistCollectionSymbols,
   loadSavedWatchlistSort,
   moveSymbolToWatchlistSection,
+  nudgeSymbolInWatchlistCollection,
   removeSymbolFromWatchlistCollection,
   renameWatchlistSection,
+  reorderSymbolInWatchlistCollection,
   saveWatchlistSort,
   toggleWatchlistSectionCollapsed,
   type WatchlistSortState,
+  type WatchlistVisibleOrderSnapshot,
 } from './lib/watchlistSort';
 import { ObjectTreePanel } from './components/ObjectTreePanel';
 import { OrderbookAndLiqPanel } from './components/OrderbookAndLiqPanel';
@@ -256,6 +266,11 @@ import {
   updatePaperOrderLevels,
   updatePaperPositionLevels,
 } from './lib/paperTrading';
+import {
+  derivePaperExecutionMarkers,
+  mapBybitExecutionsToMarkers,
+  mergeBybitExecutionMarkers,
+} from './chart/executionArrows';
 
 function paperAccountContentSig(state: PaperAccountState): string {
   return JSON.stringify({
@@ -264,6 +279,7 @@ function paperAccountContentSig(state: PaperAccountState): string {
     p: state.positions,
     o: state.orders,
     h: state.history,
+    e: state.executions ?? [],
   });
 }
 
@@ -287,24 +303,13 @@ const FAVORITE_TIMEFRAMES_STORAGE_KEY = 'sentinel_favorite_timeframes_v1';
 const SHOW_FLOATING_FAVS_DESKTOP_KEY = 'sentinel_show_floating_favs_desktop_v1';
 const SHOW_FLOATING_FAVS_MOBILE_KEY = 'sentinel_show_floating_favs_mobile_v1';
 const RIGHT_SIDEBAR_WIDTH_STORAGE_KEY = 'sentinel_right_sidebar_width_v1';
+const TRADE_BROKER_MODE_STORAGE_KEY = 'sentinel_trade_broker_mode_v1';
+const BYBIT_EXECUTIONS_STORAGE_KEY = 'sentinel_bybit_executions_v1';
+const BYBIT_EXECUTIONS_CLEARED_AT_KEY = 'sentinel_bybit_executions_cleared_at_v1';
 const DEFAULT_RIGHT_SIDEBAR_WIDTH = 364;
 const MIN_RIGHT_SIDEBAR_WIDTH = 260;
 const DEFAULT_FAVORITE_TIMEFRAMES: BybitInterval[] = ['1', '5', '15', '60', '240', 'D'];
 const AUTOSAVE_INTERVAL_MS = 15 * 60 * 1000;
-
-
-function mergeChartSettings(raw?: Partial<ChartSettings> | null): ChartSettings {
-  if (!raw) return DEFAULT_CHART_SETTINGS;
-  return {
-    symbol: { ...DEFAULT_CHART_SETTINGS.symbol, ...(raw.symbol ?? {}) },
-    statusLine: { ...DEFAULT_CHART_SETTINGS.statusLine, ...(raw.statusLine ?? {}) },
-    scales: { ...DEFAULT_CHART_SETTINGS.scales, ...(raw.scales ?? {}) },
-    canvas: { ...DEFAULT_CHART_SETTINGS.canvas, ...(raw.canvas ?? {}) },
-    trading: { ...DEFAULT_CHART_SETTINGS.trading, ...(raw.trading ?? {}) },
-    alerts: { ...DEFAULT_CHART_SETTINGS.alerts, ...(raw.alerts ?? {}) },
-    events: { ...DEFAULT_CHART_SETTINGS.events, ...(raw.events ?? {}) },
-  };
-}
 
 const INITIAL_INDICATORS: IndicatorSettings = {
   ema20: false,
@@ -731,13 +736,18 @@ export default function App() {
         const def = Array.isArray(parsed) ? parsed.find((p) => p.isDefault) : undefined;
         if (def?.candleStyle) return def.candleStyle;
       }
+      const savedChartRaw = window.localStorage.getItem(CHART_SETTINGS_STORAGE_KEY);
+      if (savedChartRaw) {
+        const merged = mergeChartSettings(JSON.parse(savedChartRaw) as Partial<ChartSettings>);
+        return {
+          upColor: merged.symbol.bodyUpColor,
+          downColor: merged.symbol.bodyDownColor,
+        };
+      }
     } catch {
       // ignore
     }
-    return {
-      upColor: '#10b981',
-      downColor: '#f43f5e',
-    };
+    return { ...DEFAULT_CANDLE_STYLE };
   });
   const [sessionSettings, setSessionSettings] = useState<TradingSessionSettings>(() => {
     try {
@@ -861,6 +871,84 @@ export default function App() {
   const [paperAccount, setPaperAccount] = useState<PaperAccountState>(() => loadPaperAccount());
   const paperAccountRef = useRef<PaperAccountState>(paperAccount);
   paperAccountRef.current = paperAccount;
+  const [tradeBrokerMode, setTradeBrokerMode] = useState<TradeBrokerMode>(() => {
+    try {
+      const saved = window.localStorage.getItem(TRADE_BROKER_MODE_STORAGE_KEY);
+      if (saved === 'bybit' || saved === 'paper') return saved;
+    } catch {
+      // ignore
+    }
+    return 'paper';
+  });
+  const [bybitExecutions, setBybitExecutions] = useState<TradeExecutionMarker[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(BYBIT_EXECUTIONS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter(
+        (m): m is TradeExecutionMarker =>
+          Boolean(m) &&
+          m.broker === 'bybit' &&
+          typeof m.symbol === 'string' &&
+          (m.side === 'Buy' || m.side === 'Sell') &&
+          typeof m.qty === 'number' &&
+          m.qty > 0 &&
+          typeof m.price === 'number' &&
+          m.price > 0 &&
+          typeof m.execTimeMs === 'number' &&
+          m.execTimeMs > 0
+      );
+    } catch {
+      return [];
+    }
+  });
+  const bybitClearedAtMsRef = useRef<number>((() => {
+    try {
+      const raw = Number(window.localStorage.getItem(BYBIT_EXECUTIONS_CLEARED_AT_KEY));
+      return Number.isFinite(raw) && raw > 0 ? raw : 0;
+    } catch {
+      return 0;
+    }
+  })());
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(TRADE_BROKER_MODE_STORAGE_KEY, tradeBrokerMode);
+    } catch {
+      // ignore
+    }
+  }, [tradeBrokerMode]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(BYBIT_EXECUTIONS_STORAGE_KEY, JSON.stringify(bybitExecutions));
+    } catch {
+      // ignore
+    }
+  }, [bybitExecutions]);
+  const handleSyncBybitExecutions = useCallback((fills: BybitExecutionFill[]) => {
+    const cutoff = bybitClearedAtMsRef.current;
+    const mapped = mapBybitExecutionsToMarkers(fills).filter((m) => m.execTimeMs > cutoff);
+    if (mapped.length === 0) return;
+    setBybitExecutions((prev) => mergeBybitExecutionMarkers(prev, mapped));
+  }, []);
+  const handleRecordBybitExecution = useCallback((marker: TradeExecutionMarker) => {
+    setBybitExecutions((prev) => mergeBybitExecutionMarkers(prev, [marker]));
+  }, []);
+  const handleResetBybitExecutions = useCallback(() => {
+    const now = Date.now();
+    bybitClearedAtMsRef.current = now;
+    setBybitExecutions([]);
+    try {
+      window.localStorage.setItem(BYBIT_EXECUTIONS_CLEARED_AT_KEY, String(now));
+      window.localStorage.setItem(BYBIT_EXECUTIONS_STORAGE_KEY, '[]');
+    } catch {
+      // ignore
+    }
+  }, []);
+  const activeExecutionMarkers = useMemo<TradeExecutionMarker[]>(() => {
+    if (tradeBrokerMode === 'bybit') return bybitExecutions;
+    return derivePaperExecutionMarkers(paperAccount);
+  }, [tradeBrokerMode, bybitExecutions, paperAccount]);
   const paperSyncClientIdRef = useRef<string>(
     `tab_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`
   );
@@ -1264,7 +1352,19 @@ export default function App() {
           smc: { ...INITIAL_INDICATORS.smc, ...(parsed.indicators.smc ?? {}) },
         });
       }
-      if (parsed.candleStyle) setCandleStyle(parsed.candleStyle);
+      const mergedSavedChartSettings = parsed.chartSettings
+        ? mergeChartSettings(parsed.chartSettings)
+        : null;
+      if (parsed.candleStyle) {
+        setCandleStyle(
+          upgradeLegacyCandleStyle(parsed.candleStyle, parsed.chartSettings?.colorDefaultsVersion)
+        );
+      } else if (mergedSavedChartSettings) {
+        setCandleStyle({
+          upColor: mergedSavedChartSettings.symbol.bodyUpColor,
+          downColor: mergedSavedChartSettings.symbol.bodyDownColor,
+        });
+      }
       if (Array.isArray(parsed.indicatorPresets) && parsed.indicatorPresets.length > 0) {
         setIndicatorPresets(parsed.indicatorPresets);
       }
@@ -1274,8 +1374,8 @@ export default function App() {
           showSessionBoxes: Boolean(parsed.sessionSettings.showSessionBoxes),
         });
       }
-      if (parsed.chartSettings) {
-        setChartSettings(mergeChartSettings(parsed.chartSettings));
+      if (mergedSavedChartSettings) {
+        setChartSettings(mergedSavedChartSettings);
       }
       if (parsed.savedAt) setLastAutoSaveAt(parsed.savedAt);
     } catch {
@@ -1987,7 +2087,10 @@ export default function App() {
   );
 
   const handleBatchUpdatePaperOrderLevels = useCallback(
-    (orderId: string, patch: { takeProfit?: number | null; stopLoss?: number | null }) => {
+    (
+      orderId: string,
+      patch: { price?: number; takeProfit?: number | null; stopLoss?: number | null }
+    ) => {
       setPaperAccount((prev) => updatePaperOrderLevels(prev, orderId, patch));
     },
     []
@@ -2952,6 +3055,51 @@ export default function App() {
     [activeWatchlistId]
   );
 
+  const handleReorderWatchlistSymbol = useCallback(
+    (
+      sourceSymbol: string,
+      targetSymbol: string,
+      targetSectionId: string | null,
+      position: 'before' | 'after',
+      visibleOrder: WatchlistVisibleOrderSnapshot
+    ) => {
+      setWatchlists((prev) =>
+        prev.map((w) =>
+          w.id === activeWatchlistId
+            ? reorderSymbolInWatchlistCollection(
+                w,
+                sourceSymbol,
+                targetSymbol,
+                targetSectionId,
+                position,
+                visibleOrder
+              )
+            : w
+        )
+      );
+      setWatchlistSort(null);
+    },
+    [activeWatchlistId]
+  );
+
+  const handleNudgeWatchlistSymbol = useCallback(
+    (
+      symbol: string,
+      direction: 'up' | 'down',
+      visibleOrder: WatchlistVisibleOrderSnapshot
+    ) => {
+      setWatchlists((prev) =>
+        prev.map((w) =>
+          w.id === activeWatchlistId
+            ? nudgeSymbolInWatchlistCollection(w, symbol, direction, visibleOrder)
+            : w
+        )
+      );
+      setWatchlistSort(null);
+    },
+    [activeWatchlistId]
+  );
+
   // Cloud Save Layout (supports both Firebase Cloud Firestore and Express backend accounts)
   const handleSaveLayout = async () => {
     if (!user && !firebaseUser) {
@@ -3159,7 +3307,19 @@ export default function App() {
           smc: { ...INITIAL_INDICATORS.smc, ...(payload.indicators.smc ?? {}) },
         });
       }
-      if (payload.candleStyle) setCandleStyle(payload.candleStyle);
+      const mergedBackupChartSettings = payload.chartSettings
+        ? mergeChartSettings(payload.chartSettings)
+        : null;
+      if (payload.candleStyle) {
+        setCandleStyle(
+          upgradeLegacyCandleStyle(payload.candleStyle, payload.chartSettings?.colorDefaultsVersion)
+        );
+      } else if (mergedBackupChartSettings) {
+        setCandleStyle({
+          upColor: mergedBackupChartSettings.symbol.bodyUpColor,
+          downColor: mergedBackupChartSettings.symbol.bodyDownColor,
+        });
+      }
       if (Array.isArray(payload.watchlists) && payload.watchlists.length > 0) {
         setWatchlists(payload.watchlists);
         if (payload.activeWatchlistId) setActiveWatchlistId(payload.activeWatchlistId);
@@ -3170,7 +3330,7 @@ export default function App() {
       }
       if (Array.isArray(payload.indicatorPresets)) setIndicatorPresets(payload.indicatorPresets);
       if (payload.sessionSettings) setSessionSettings(payload.sessionSettings);
-      if (payload.chartSettings) setChartSettings(mergeChartSettings(payload.chartSettings));
+      if (mergedBackupChartSettings) setChartSettings(mergedBackupChartSettings);
       if (Array.isArray(payload.customScripts)) setCustomScripts(payload.customScripts);
       if (Array.isArray(payload.drawings) && payload.drawings.length > 0) {
         const grouped = new Map<string, ChartDrawing[]>();
@@ -3487,7 +3647,14 @@ export default function App() {
           );
         }
         if (rich.candleStyle && typeof rich.candleStyle === 'object') {
-          const nextStyle = rich.candleStyle as CandleStyleConfig;
+          const remoteChartSettings =
+            rich.chartSettings && typeof rich.chartSettings === 'object'
+              ? (rich.chartSettings as Partial<ChartSettings>)
+              : undefined;
+          const nextStyle = upgradeLegacyCandleStyle(
+            rich.candleStyle as CandleStyleConfig,
+            remoteChartSettings?.colorDefaultsVersion
+          );
           setCandleStyle((prev) =>
             JSON.stringify(prev) === JSON.stringify(nextStyle) ? prev : nextStyle
           );
@@ -3958,10 +4125,32 @@ export default function App() {
     if (!authReady) return;
     if (!firebaseUser) {
       bridgedFirebaseUidRef.current = null;
+      registerSessionRefreshHandler(null);
       return;
     }
+
+    registerSessionRefreshHandler(async () => {
+      try {
+        const freshIdToken = await firebaseUser.getIdToken(true);
+        if (!freshIdToken) return null;
+        const authRes = await exchangeFirebaseSession(freshIdToken);
+        if (!authRes?.token) return null;
+        bridgedFirebaseUidRef.current = firebaseUser.uid;
+        setAccessToken(authRes.token);
+        await handleAuthenticatedRef.current(authRes, {
+          isRestore: true,
+          isFirebaseBridge: true,
+        });
+        return authRes.token;
+      } catch {
+        return null;
+      }
+    });
+
     if (bridgedFirebaseUidRef.current === firebaseUser.uid) {
-      return;
+      return () => {
+        registerSessionRefreshHandler(null);
+      };
     }
 
     let cancelled = false;
@@ -3985,6 +4174,7 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      registerSessionRefreshHandler(null);
     };
   }, [authReady, firebaseUser]);
 
@@ -4841,8 +5031,9 @@ export default function App() {
                         replayActive={replayActive && isPaneActive}
                         replayVisibleCount={replayVisibleCount}
                         replayPositions={replayPositions}
-                        paperOrders={paperAccount.orders}
-                        paperPositions={paperAccount.positions}
+                        paperOrders={tradeBrokerMode === 'paper' ? paperAccount.orders : []}
+                        paperPositions={tradeBrokerMode === 'paper' ? paperAccount.positions : []}
+                        executionMarkers={activeExecutionMarkers}
                         alerts={alerts}
                         chartSettings={chartSettings}
                         tradePreview={tradePreview}
@@ -4889,6 +5080,8 @@ export default function App() {
                         onReversePaperPosition={handleReversePaperPosition}
                         onUpdatePaperOrderLevel={handleUpdatePaperOrderLevel}
                         onUpdatePaperPositionLevel={handleUpdatePaperPositionLevel}
+                        onBatchUpdatePaperOrderLevels={handleBatchUpdatePaperOrderLevels}
+                        onBatchUpdatePaperPositionLevels={handleBatchUpdatePaperPositionLevels}
                         onKlinesChange={isPaneActive ? setActiveKlines : undefined}
                         onRegisterSnapshotter={
                           isPaneActive ? handleRegisterSnapshotter : undefined
@@ -5017,6 +5210,8 @@ export default function App() {
               onToggleSectionCollapsed={handleToggleWatchlistSectionCollapsed}
               onDeleteSection={handleDeleteWatchlistSection}
               onMoveSymbolToSection={handleMoveSymbolToWatchlistSection}
+              onReorderSymbol={handleReorderWatchlistSymbol}
+              onNudgeSymbol={handleNudgeWatchlistSymbol}
               sortState={watchlistSort}
               onChangeSortState={setWatchlistSort}
             />
@@ -5031,8 +5226,13 @@ export default function App() {
               ticker={tickers[activeSymbol]}
               instrument={activeInstrument}
               user={user}
+              brokerMode={tradeBrokerMode}
+              onBrokerModeChange={setTradeBrokerMode}
               paperAccount={paperAccount}
               onPaperAccountChange={setPaperAccount}
+              onBybitExecutionsSync={handleSyncBybitExecutions}
+              onBybitExecutionRecord={handleRecordBybitExecution}
+              onResetBybitExecutions={handleResetBybitExecutions}
               tradeDraft={tradeDraft}
               tradeLevelPatch={tradeLevelPatch}
               onPreviewChange={handleTradePreviewChange}
@@ -5258,6 +5458,8 @@ export default function App() {
                   onToggleSectionCollapsed={handleToggleWatchlistSectionCollapsed}
                   onDeleteSection={handleDeleteWatchlistSection}
                   onMoveSymbolToSection={handleMoveSymbolToWatchlistSection}
+                  onReorderSymbol={handleReorderWatchlistSymbol}
+                  onNudgeSymbol={handleNudgeWatchlistSymbol}
                   sortState={watchlistSort}
                   onChangeSortState={setWatchlistSort}
                 />
@@ -5270,10 +5472,15 @@ export default function App() {
                   ticker={tickers[activeSymbol]}
                   instrument={activeInstrument}
                   user={user}
+                  brokerMode={tradeBrokerMode}
+                  onBrokerModeChange={setTradeBrokerMode}
                   tradeDraft={tradeDraft}
                   tradeLevelPatch={tradeLevelPatch}
                   paperAccount={paperAccount}
                   onPaperAccountChange={setPaperAccount}
+                  onBybitExecutionsSync={handleSyncBybitExecutions}
+                  onBybitExecutionRecord={handleRecordBybitExecution}
+                  onResetBybitExecutions={handleResetBybitExecutions}
                   onPreviewChange={handleTradePreviewChange}
                   onOpenAuth={() => setAuthModalOpen(true)}
                 />
@@ -5940,10 +6147,15 @@ export default function App() {
               ticker={tickers[activeSymbol]}
               instrument={activeInstrument}
               user={user}
+              brokerMode={tradeBrokerMode}
+              onBrokerModeChange={setTradeBrokerMode}
               tradeDraft={tradeDraft}
               tradeLevelPatch={tradeLevelPatch}
               paperAccount={paperAccount}
               onPaperAccountChange={setPaperAccount}
+              onBybitExecutionsSync={handleSyncBybitExecutions}
+              onBybitExecutionRecord={handleRecordBybitExecution}
+              onResetBybitExecutions={handleResetBybitExecutions}
               onPreviewChange={handleTradePreviewChange}
               onOpenAuth={() => {
                 setTradeModalOpen(false);

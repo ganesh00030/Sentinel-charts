@@ -7,6 +7,7 @@ import {
   ChevronRight,
   FolderInput,
   FolderPlus,
+  GripVertical,
   Menu,
   Pencil,
   Plus,
@@ -38,7 +39,9 @@ import {
   sortWatchlistSymbols,
   type WatchlistSortKey,
   type WatchlistSortState,
+  type WatchlistVisibleOrderSnapshot,
 } from '../lib/watchlistSort';
+import { triggerHaptic } from '../lib/nativeBridge';
 
 interface WatchlistPanelProps {
   watchlists: WatchlistCollection[];
@@ -64,6 +67,18 @@ interface WatchlistPanelProps {
   onToggleSectionCollapsed?: (sectionId: string) => void;
   onDeleteSection?: (sectionId: string) => void;
   onMoveSymbolToSection?: (symbol: string, sectionId: string | null) => void;
+  onReorderSymbol?: (
+    sourceSymbol: string,
+    targetSymbol: string,
+    targetSectionId: string | null,
+    position: 'before' | 'after',
+    visibleOrder: WatchlistVisibleOrderSnapshot
+  ) => void;
+  onNudgeSymbol?: (
+    symbol: string,
+    direction: 'up' | 'down',
+    visibleOrder: WatchlistVisibleOrderSnapshot
+  ) => void;
 }
 
 export const WatchlistPanel = memo(function WatchlistPanel({
@@ -90,6 +105,8 @@ export const WatchlistPanel = memo(function WatchlistPanel({
   onToggleSectionCollapsed,
   onDeleteSection,
   onMoveSymbolToSection,
+  onReorderSymbol,
+  onNudgeSymbol,
 }: WatchlistPanelProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [manageOpen, setManageOpen] = useState(false);
@@ -106,6 +123,20 @@ export const WatchlistPanel = memo(function WatchlistPanel({
   const [movingSymbol, setMovingSymbol] = useState<string | null>(null);
   const [draggedSymbol, setDraggedSymbol] = useState<string | null>(null);
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
+  const [rowDropTarget, setRowDropTarget] = useState<{
+    symbol: string;
+    sectionId: string | null;
+    position: 'before' | 'after';
+  } | null>(null);
+  const [pointerDragging, setPointerDragging] = useState(false);
+  const pointerDragRef = useRef<{
+    sourceSymbol: string;
+    targetSymbol: string | null;
+    targetSectionId: string | null;
+    position: 'before' | 'after';
+    sectionDropId: string | null;
+  } | null>(null);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
   const sectionInputRef = useRef<HTMLInputElement | null>(null);
   const editSectionInputRef = useRef<HTMLInputElement | null>(null);
   const {
@@ -200,6 +231,162 @@ export const WatchlistPanel = memo(function WatchlistPanel({
   const isSearching = searchQuery.trim().length > 0;
   const showRemoveCol = watchlist.length > 1 || Boolean(activeList?.isRedFlag);
   const hasSections = sections.length > 0;
+  const canReorder = Boolean(onReorderSymbol);
+
+  const visibleOrderSnapshot = useMemo<WatchlistVisibleOrderSnapshot>(
+    () => ({
+      ungrouped: ungroupedSymbols,
+      sections: sortedSections.map((sec) => ({
+        id: sec.id,
+        symbols: sec.sortedSymbols,
+      })),
+    }),
+    [ungroupedSymbols, sortedSections]
+  );
+  const visibleOrderRef = useRef(visibleOrderSnapshot);
+  visibleOrderRef.current = visibleOrderSnapshot;
+
+  const activeSymbolBounds = useMemo(() => {
+    const ungroupedIdx = ungroupedSymbols.indexOf(activeSymbol);
+    if (ungroupedIdx !== -1) {
+      return {
+        inActiveList: true,
+        canMoveUp: ungroupedIdx > 0,
+        canMoveDown: ungroupedIdx < ungroupedSymbols.length - 1,
+      };
+    }
+    for (const sec of sortedSections) {
+      const idx = sec.sortedSymbols.indexOf(activeSymbol);
+      if (idx !== -1) {
+        return {
+          inActiveList: true,
+          canMoveUp: idx > 0,
+          canMoveDown: idx < sec.sortedSymbols.length - 1,
+        };
+      }
+    }
+    return { inActiveList: false, canMoveUp: false, canMoveDown: false };
+  }, [activeSymbol, ungroupedSymbols, sortedSections]);
+
+  const handleNudgeSelected = (direction: 'up' | 'down') => {
+    if (!onNudgeSymbol || !activeSymbolBounds.inActiveList) return;
+    if (direction === 'up' && !activeSymbolBounds.canMoveUp) return;
+    if (direction === 'down' && !activeSymbolBounds.canMoveDown) return;
+    if (!isControlledSort && sortState !== null) {
+      setUncontrolledSortState(null);
+    }
+    onNudgeSymbol(activeSymbol, direction, visibleOrderRef.current);
+    triggerHaptic('light');
+    requestAnimationFrame(() => {
+      const rowEl = listScrollRef.current?.querySelector<HTMLElement>(
+        `[data-watchlist-row-symbol="${CSS.escape(activeSymbol)}"]`
+      );
+      rowEl?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+  };
+
+  // Unified pointer-based drag-to-reorder on the grip handle (works smoothly on mobile touch, tablet, and desktop)
+  useEffect(() => {
+    if (!pointerDragging) return;
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const state = pointerDragRef.current;
+      if (!state) return;
+
+      // Auto-scroll list container when dragging near top/bottom edges
+      const scroller = listScrollRef.current;
+      if (scroller) {
+        const sRect = scroller.getBoundingClientRect();
+        if (e.clientY < sRect.top + 44) {
+          scroller.scrollTop -= 12;
+        } else if (e.clientY > sRect.bottom - 44) {
+          scroller.scrollTop += 12;
+        }
+      }
+
+      const els = document.elementsFromPoint(e.clientX, e.clientY);
+      const rowEl = els.find(
+        (el): el is HTMLElement =>
+          el instanceof HTMLElement && Boolean(el.dataset.watchlistRowSymbol)
+      );
+      if (rowEl) {
+        const targetSym = rowEl.dataset.watchlistRowSymbol ?? '';
+        const rawSec = rowEl.dataset.watchlistRowSection ?? '';
+        const targetSectionId = rawSec.length > 0 ? rawSec : null;
+        if (targetSym && targetSym !== state.sourceSymbol) {
+          const rect = rowEl.getBoundingClientRect();
+          const position: 'before' | 'after' =
+            e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+          state.targetSymbol = targetSym;
+          state.targetSectionId = targetSectionId;
+          state.position = position;
+          state.sectionDropId = null;
+          setDragOverTarget(null);
+          setRowDropTarget((prev) =>
+            prev &&
+            prev.symbol === targetSym &&
+            prev.sectionId === targetSectionId &&
+            prev.position === position
+              ? prev
+              : { symbol: targetSym, sectionId: targetSectionId, position }
+          );
+          return;
+        }
+      }
+
+      const secEl = els.find(
+        (el): el is HTMLElement =>
+          el instanceof HTMLElement && el.dataset.watchlistSectionDrop !== undefined
+      );
+      if (secEl) {
+        const rawSecDrop = secEl.dataset.watchlistSectionDrop ?? '';
+        const secId = rawSecDrop === '__top__' ? null : rawSecDrop;
+        state.targetSymbol = null;
+        state.sectionDropId = secId ?? '__top__';
+        setRowDropTarget(null);
+        setDragOverTarget(secId ?? '__top__');
+      }
+    };
+
+    const handlePointerUp = () => {
+      const state = pointerDragRef.current;
+      pointerDragRef.current = null;
+      setPointerDragging(false);
+      setDraggedSymbol(null);
+      setRowDropTarget(null);
+      setDragOverTarget(null);
+      if (!state) return;
+
+      if (state.targetSymbol && state.targetSymbol !== state.sourceSymbol && onReorderSymbol) {
+        if (!isControlledSort && sortState !== null) {
+          setUncontrolledSortState(null);
+        }
+        onReorderSymbol(
+          state.sourceSymbol,
+          state.targetSymbol,
+          state.targetSectionId,
+          state.position,
+          visibleOrderRef.current
+        );
+        triggerHaptic('light');
+      } else if (state.sectionDropId !== null && onMoveSymbolToSection) {
+        onMoveSymbolToSection(
+          state.sourceSymbol,
+          state.sectionDropId === '__top__' ? null : state.sectionDropId
+        );
+        triggerHaptic('light');
+      }
+    };
+
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, [pointerDragging, onReorderSymbol, onMoveSymbolToSection, isControlledSort, sortState]);
 
   const commitAddSection = () => {
     if (!onCreateSection) return;
@@ -224,12 +411,36 @@ export const WatchlistPanel = memo(function WatchlistPanel({
     setEditingSectionName('');
   };
 
+  const handleDropOnRow = (
+    targetSymbol: string,
+    targetSectionId: string | null,
+    position: 'before' | 'after'
+  ) => {
+    if (draggedSymbol && draggedSymbol !== targetSymbol && onReorderSymbol) {
+      if (!isControlledSort && sortState !== null) {
+        setUncontrolledSortState(null);
+      }
+      onReorderSymbol(
+        draggedSymbol,
+        targetSymbol,
+        targetSectionId,
+        position,
+        visibleOrderRef.current
+      );
+      triggerHaptic('light');
+    }
+    setDraggedSymbol(null);
+    setDragOverTarget(null);
+    setRowDropTarget(null);
+  };
+
   const handleDropOnSection = (targetSectionId: string | null) => {
     if (draggedSymbol && onMoveSymbolToSection) {
       onMoveSymbolToSection(draggedSymbol, targetSectionId);
     }
     setDraggedSymbol(null);
     setDragOverTarget(null);
+    setRowDropTarget(null);
   };
 
   return (
@@ -245,6 +456,37 @@ export const WatchlistPanel = memo(function WatchlistPanel({
               : `Watchlist ${activeList?.label ?? '1'}`}
           </h2>
           <div className="flex items-center gap-1.5 shrink-0">
+            {onNudgeSymbol && activeSymbolBounds.inActiveList && (
+              <div
+                className="inline-flex items-center rounded-md border border-[#242e40] bg-[#0b0e14] overflow-hidden"
+                role="group"
+                aria-label={`Reorder ${formatDisplaySymbol(activeSymbol)}`}
+              >
+                <button
+                  type="button"
+                  data-testid="watchlist-move-selected-up"
+                  onClick={() => handleNudgeSelected('up')}
+                  disabled={!activeSymbolBounds.canMoveUp}
+                  title={`Move ${formatDisplaySymbol(activeSymbol)} up`}
+                  aria-label={`Move ${formatDisplaySymbol(activeSymbol)} up`}
+                  className="h-6 w-6 inline-flex items-center justify-center text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#141d2e] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#93a7c8] transition-colors cursor-pointer disabled:cursor-default"
+                >
+                  <ArrowUp className="w-3 h-3" aria-hidden="true" />
+                </button>
+                <span className="w-px h-3.5 bg-[#242e40]" aria-hidden="true" />
+                <button
+                  type="button"
+                  data-testid="watchlist-move-selected-down"
+                  onClick={() => handleNudgeSelected('down')}
+                  disabled={!activeSymbolBounds.canMoveDown}
+                  title={`Move ${formatDisplaySymbol(activeSymbol)} down`}
+                  aria-label={`Move ${formatDisplaySymbol(activeSymbol)} down`}
+                  className="h-6 w-6 inline-flex items-center justify-center text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#141d2e] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#93a7c8] transition-colors cursor-pointer disabled:cursor-default"
+                >
+                  <ArrowDown className="w-3 h-3" aria-hidden="true" />
+                </button>
+              </div>
+            )}
             {onCreateSection && (
               <button
                 type="button"
@@ -588,12 +830,13 @@ export const WatchlistPanel = memo(function WatchlistPanel({
           )}
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto">
+        <div ref={listScrollRef} className="flex-1 overflow-y-auto">
           {/* Sortable TradingView-style Watchlist Header: Symbol | Last | Chg | Chg% */}
           <div
             data-testid="watchlist-sort-header"
-            className="sticky top-0 z-10 bg-[#11161f] flex items-center gap-1 px-2.5 sm:px-3 py-2 text-[11px] font-medium text-[#8b96a8] border-b border-[#1a2230] select-none"
+            className="sticky top-0 z-10 bg-[#11161f] flex items-center gap-1 px-2 sm:px-2.5 py-2 text-[11px] font-medium text-[#8b96a8] border-b border-[#1a2230] select-none"
           >
+            {canReorder && <span className="w-4 shrink-0" aria-hidden="true" />}
             <span className="w-5 shrink-0" aria-hidden="true" />
             <div className="flex-1 grid grid-cols-[minmax(0,1.2fr)_minmax(58px,0.9fr)_minmax(50px,0.8fr)_minmax(48px,0.75fr)] items-center gap-1.5 min-w-0">
               {(
@@ -672,11 +915,24 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                 const isMoveOpen = movingSymbol === symbol;
                 const lastFormatted = formatPrice(ticker?.lastPrice, priceScale);
 
+                const isDropBefore =
+                  rowDropTarget?.symbol === symbol && rowDropTarget.position === 'before';
+                const isDropAfter =
+                  rowDropTarget?.symbol === symbol && rowDropTarget.position === 'after';
+
                 return (
                   <div key={symbol} className="relative">
+                    {isDropBefore && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute top-0 inset-x-1 h-[2px] bg-[#00e0ff] shadow-[0_0_6px_rgba(0,224,255,0.85)] z-20 rounded-full"
+                      />
+                    )}
                     <div
                       data-testid={`watchlist-row-${symbol}`}
-                      draggable={Boolean(hasSections && onMoveSymbolToSection)}
+                      data-watchlist-row-symbol={symbol}
+                      data-watchlist-row-section={currentSectionId ?? ''}
+                      draggable={Boolean(canReorder || (hasSections && onMoveSymbolToSection))}
                       {...getRowPressProps(symbol)}
                       onDragStart={(e) => {
                         setDraggedSymbol(symbol);
@@ -687,14 +943,73 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                           // ignore drag data errors
                         }
                       }}
+                      onDragOver={(e) => {
+                        if (!draggedSymbol || draggedSymbol === symbol || !canReorder) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const position: 'before' | 'after' =
+                          e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                        setDragOverTarget(null);
+                        setRowDropTarget((prev) =>
+                          prev &&
+                          prev.symbol === symbol &&
+                          prev.sectionId === currentSectionId &&
+                          prev.position === position
+                            ? prev
+                            : { symbol, sectionId: currentSectionId, position }
+                        );
+                      }}
+                      onDrop={(e) => {
+                        if (!draggedSymbol || draggedSymbol === symbol || !canReorder) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const position: 'before' | 'after' =
+                          e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                        handleDropOnRow(symbol, currentSectionId, position);
+                      }}
                       onDragEnd={() => {
                         setDraggedSymbol(null);
                         setDragOverTarget(null);
+                        setRowDropTarget(null);
                       }}
-                      className={`group flex items-center gap-1 px-2.5 sm:px-3 py-2 transition-colors select-none ${
+                      className={`group flex items-center gap-1 px-2 sm:px-2.5 py-2 transition-colors select-none ${
                         isSelected ? 'bg-[#172030]' : 'hover:bg-[#141a25]'
-                      } ${draggedSymbol === symbol ? 'opacity-50' : ''}`}
+                      } ${draggedSymbol === symbol ? 'opacity-45 bg-[#1b273b]' : ''}`}
                     >
+                      {/* Drag handle (works on Desktop mouse & Mobile/Tablet touch) */}
+                      {canReorder && (
+                        <button
+                          type="button"
+                          data-testid={`watchlist-drag-handle-${symbol}`}
+                          aria-label={`Drag ${formatDisplaySymbol(symbol)} up or down to reorder`}
+                          title="Drag up or down to reorder"
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            e.preventDefault();
+                            pointerDragRef.current = {
+                              sourceSymbol: symbol,
+                              targetSymbol: null,
+                              targetSectionId: currentSectionId,
+                              position: 'before',
+                              sectionDropId: null,
+                            };
+                            setDraggedSymbol(symbol);
+                            setPointerDragging(true);
+                            triggerHaptic('light');
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                          className={`w-4 h-6 inline-flex items-center justify-center rounded touch-none cursor-grab active:cursor-grabbing shrink-0 transition-colors ${
+                            isSelected
+                              ? 'text-[#00e0ff] hover:bg-[#00e0ff]/15'
+                              : 'text-[#475569] opacity-60 group-hover:opacity-100 hover:text-[#93a7c8]'
+                          }`}
+                        >
+                          <GripVertical className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      )}
+
                       {/* Quick Red Flag toggle */}
                       <button
                         type="button"
@@ -844,6 +1159,12 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                         })}
                       </div>
                     )}
+                    {isDropAfter && (
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute bottom-0 inset-x-1 h-[2px] bg-[#00e0ff] shadow-[0_0_6px_rgba(0,224,255,0.85)] z-20 rounded-full"
+                      />
+                    )}
                   </div>
                 );
               };
@@ -852,6 +1173,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                 <div>
                   {/* Top / Ungrouped Symbols (drop target when dragging out of a section) */}
                   <div
+                    data-watchlist-section-drop="__top__"
                     onDragOver={(e) => {
                       if (!draggedSymbol) return;
                       e.preventDefault();
@@ -879,6 +1201,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                       <div
                         key={sec.id}
                         data-testid={`watchlist-section-${sec.id}`}
+                        data-watchlist-section-drop={sec.id}
                         onDragOver={(e) => {
                           if (!draggedSymbol) return;
                           e.preventDefault();

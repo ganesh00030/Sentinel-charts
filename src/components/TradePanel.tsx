@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
+  Eye,
+  EyeOff,
   KeyRound,
   Lock,
   Pencil,
@@ -13,6 +15,8 @@ import {
 } from 'lucide-react';
 import {
   isCryptocapUsdtD,
+  type BybitAccountEnvironment,
+  type BybitExecutionFill,
   type BybitPerpInstrument,
   type BybitTicker,
   type BybitTradeDashboard,
@@ -20,11 +24,13 @@ import {
   type PaperAccountState,
   type TradeBrokerMode,
   type TradeChartPreview,
+  type TradeExecutionMarker,
   type TradeSetupDraft,
   type TradeSizingMode,
   type UserProfile,
 } from '../../shared/types';
 import {
+  ApiError,
   cancelBybitOrder,
   deleteTradeCredentials,
   fetchTradeDashboard,
@@ -62,8 +68,13 @@ interface TradePanelProps {
   ticker?: BybitTicker;
   instrument?: BybitPerpInstrument;
   user: UserProfile | null;
+  brokerMode?: TradeBrokerMode;
+  onBrokerModeChange?: (mode: TradeBrokerMode) => void;
   paperAccount?: PaperAccountState;
   onPaperAccountChange?: (updater: (prev: PaperAccountState) => PaperAccountState) => void;
+  onBybitExecutionsSync?: (fills: BybitExecutionFill[]) => void;
+  onBybitExecutionRecord?: (marker: TradeExecutionMarker) => void;
+  onResetBybitExecutions?: () => void;
   tradeDraft?: TradeSetupDraft | null;
   tradeLevelPatch?: TradeLevelDragPatch | null;
   onPreviewChange?: (preview: TradeChartPreview | null) => void;
@@ -103,8 +114,13 @@ export function TradePanel({
   ticker,
   instrument,
   user,
+  brokerMode: externalBrokerMode,
+  onBrokerModeChange,
   paperAccount: externalPaperAccount,
   onPaperAccountChange,
+  onBybitExecutionsSync,
+  onBybitExecutionRecord,
+  onResetBybitExecutions,
   tradeDraft,
   tradeLevelPatch,
   onPreviewChange,
@@ -112,7 +128,7 @@ export function TradePanel({
   onClose,
 }: TradePanelProps) {
   // Broker Switcher: Vela Paper Trading vs Bybit Live/Testnet API
-  const [brokerMode, setBrokerMode] = useState<TradeBrokerMode>(() => {
+  const [localBrokerMode, setLocalBrokerMode] = useState<TradeBrokerMode>(() => {
     try {
       const saved = window.localStorage.getItem(BROKER_MODE_STORAGE_KEY);
       if (saved === 'bybit' || saved === 'paper') return saved;
@@ -121,6 +137,17 @@ export function TradePanel({
     }
     return 'paper';
   });
+  const brokerMode = externalBrokerMode ?? localBrokerMode;
+  const setBrokerMode = useCallback(
+    (nextMode: TradeBrokerMode) => {
+      if (onBrokerModeChange) {
+        onBrokerModeChange(nextMode);
+      } else {
+        setLocalBrokerMode(nextMode);
+      }
+    },
+    [onBrokerModeChange]
+  );
   const [brokerMenuOpen, setBrokerMenuOpen] = useState(false);
   const [localPaperAccount, setLocalPaperAccount] = useState<PaperAccountState>(() =>
     loadPaperAccount()
@@ -147,8 +174,14 @@ export function TradePanel({
   const [showApiSection, setShowApiSection] = useState(false);
   const [apiKey, setApiKey] = useState('');
   const [apiSecret, setApiSecret] = useState('');
-  const [testnet, setTestnet] = useState(false);
+  const [showApiSecret, setShowApiSecret] = useState(false);
+  const [bybitEnv, setBybitEnv] = useState<BybitAccountEnvironment>('mainnet');
   const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState<{
+    message: string;
+    suggestedEnvironment?: BybitAccountEnvironment;
+    needsReauth?: boolean;
+  } | null>(null);
 
   const priceScale = instrument?.priceScale ?? 2;
   const tickSize = instrument?.tickSize ?? Math.pow(10, -priceScale);
@@ -541,15 +574,26 @@ export function TradePanel({
       if (st.connected) {
         const dash = await fetchTradeDashboard();
         setDashboard(dash);
+        if (Array.isArray(dash.executions)) {
+          onBybitExecutionsSync?.(dash.executions);
+        }
       } else {
         setDashboard(null);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load Bybit account');
+      if (err instanceof ApiError && err.status === 401) {
+        setConnectError({
+          message: 'Your login session expired. Sign in again to connect Bybit.',
+          needsReauth: true,
+        });
+        setError('Your login session expired. Sign in again to connect Bybit.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to load Bybit account');
+      }
     } finally {
       setLoading(false);
     }
-  }, [user]);
+  }, [user, onBybitExecutionsSync]);
 
   useEffect(() => {
     if (brokerMode === 'bybit') {
@@ -559,25 +603,61 @@ export function TradePanel({
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanKey = apiKey.replace(/\s+/g, '');
+    const cleanSecret = apiSecret.replace(/\s+/g, '');
+    if (cleanKey.length < 8 || cleanSecret.length < 12) {
+      const msg = 'Enter your full Bybit API Key and API Secret before connecting.';
+      setConnectError({ message: msg });
+      setError(msg);
+      return;
+    }
+
     setConnecting(true);
     setError(null);
+    setConnectError(null);
     setNotice(null);
     try {
       const st = await saveTradeCredentials({
-        apiKey: apiKey.trim(),
-        apiSecret: apiSecret.trim(),
-        testnet,
+        apiKey: cleanKey,
+        apiSecret: cleanSecret,
+        testnet: bybitEnv === 'testnet',
+        environment: bybitEnv,
         verify: true,
       });
       setStatus(st);
       setApiKey('');
       setApiSecret('');
+      setShowApiSecret(false);
       setShowApiSection(false);
-      setNotice('Bybit API connected & encrypted in server vault.');
+      setConnectError(null);
+      const envLabel =
+        st.environment === 'demo'
+          ? 'Bybit Demo Trading'
+          : st.environment === 'testnet' || st.testnet
+            ? 'Bybit Testnet'
+            : 'Bybit Mainnet';
+      setNotice(`${envLabel} API connected & encrypted in server vault.`);
       const dash = await fetchTradeDashboard();
       setDashboard(dash);
+      if (Array.isArray(dash.executions)) {
+        onBybitExecutionsSync?.(dash.executions);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not verify Bybit API keys');
+      if (err instanceof ApiError && err.status === 401) {
+        const msg = 'Your login session expired. Sign in again, then verify your Bybit API keys.';
+        setConnectError({ message: msg, needsReauth: true });
+        setError(msg);
+      } else if (err instanceof ApiError) {
+        setConnectError({
+          message: err.message,
+          suggestedEnvironment: err.suggestedEnvironment,
+        });
+        setError(err.message);
+      } else {
+        const msg = err instanceof Error ? err.message : 'Could not verify Bybit API keys';
+        setConnectError({ message: msg });
+        setError(msg);
+      }
     } finally {
       setConnecting(false);
     }
@@ -590,6 +670,7 @@ export function TradePanel({
       const st = await deleteTradeCredentials();
       setStatus(st);
       setDashboard(null);
+      onResetBybitExecutions?.();
       setNotice('Stored Bybit API credentials deleted from server vault.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to disconnect keys');
@@ -649,6 +730,7 @@ export function TradePanel({
           leverage,
           takeProfit: parsedTp,
           stopLoss: parsedSl,
+          sourceDrawingId: linkedDrawingId ?? undefined,
         })
       );
       setError(null);
@@ -688,6 +770,23 @@ export function TradePanel({
         stopLoss: parsedSl ?? undefined,
         reduceOnly,
       });
+      if (mappedType === 'Market') {
+        const fillPx = (side === 'Buy' ? askPrice : bidPrice) || liveMarkPrice || effectiveEntry;
+        if (fillPx > 0) {
+          onBybitExecutionRecord?.({
+            id: `bybit-${res.orderId || Date.now()}-${Date.now()}`,
+            broker: 'bybit',
+            symbol,
+            side,
+            action: reduceOnly ? 'exit' : 'entry',
+            qty: riskCalc.units,
+            price: fillPx,
+            execTimeMs: Date.now(),
+            orderType: 'Market',
+            sourceDrawingId: linkedDrawingId ?? undefined,
+          });
+        }
+      }
       setNotice(
         `${side === 'Buy' ? 'Buy / Long' : 'Sell / Short'} ${riskCalc.units} ${symbol} submitted (#${res.orderId.slice(-6)})`
       );
@@ -718,13 +817,32 @@ export function TradePanel({
     if (posSide === 'None' || size <= 0) return;
     setError(null);
     try {
-      await placeBybitOrder({
+      const closeSide: 'Buy' | 'Sell' = posSide === 'Buy' ? 'Sell' : 'Buy';
+      const res = await placeBybitOrder({
         symbol: posSymbol,
-        side: posSide === 'Buy' ? 'Sell' : 'Buy',
+        side: closeSide,
         orderType: 'Market',
         qty: size,
         reduceOnly: true,
       });
+      const fillPx =
+        posSymbol === symbol
+          ? (closeSide === 'Buy' ? askPrice : bidPrice) || liveMarkPrice
+          : liveMarkPrice;
+      if (fillPx > 0) {
+        onBybitExecutionRecord?.({
+          id: `bybit-${res.orderId || Date.now()}-${Date.now()}`,
+          broker: 'bybit',
+          symbol: posSymbol,
+          side: closeSide,
+          action: 'exit',
+          qty: size,
+          price: fillPx,
+          execTimeMs: Date.now(),
+          orderType: 'Market',
+          reason: 'manual',
+        });
+      }
       setNotice(`Market close submitted for ${posSymbol}`);
       await loadDashboard();
     } catch (err) {
@@ -801,9 +919,11 @@ export function TradePanel({
                 {brokerMode === 'paper'
                   ? `$${(paperAccount.balanceUsd + paperUnrealizedPnl).toFixed(2)}`
                   : status?.connected
-                    ? status.testnet
-                      ? 'TESTNET'
-                      : 'LIVE API'
+                    ? status.environment === 'demo'
+                      ? 'DEMO API'
+                      : status.environment === 'testnet' || status.testnet
+                        ? 'TESTNET'
+                        : 'LIVE API'
                     : 'API Keys'}
               </div>
             </div>
@@ -878,6 +998,18 @@ export function TradePanel({
             </button>
           ) : (
             <>
+              <button
+                type="button"
+                onClick={() => {
+                  onResetBybitExecutions?.();
+                  setNotice('Bybit chart execution arrows cleared.');
+                }}
+                title="Reset Bybit execution arrows on chart"
+                aria-label="Reset Bybit execution arrows"
+                className="p-1.5 rounded text-[#8b96a8] hover:text-[#f7a600] hover:bg-[#1e222d] cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
               <button
                 type="button"
                 onClick={() => setShowApiSection((v) => !v)}
@@ -1924,39 +2056,126 @@ export function TradePanel({
             ) : !status?.connected ? (
               <form
                 onSubmit={(e) => void handleConnect(e)}
-                className="bg-[#0d1118] border border-[#1e293b] rounded-lg p-3 space-y-2"
+                className="bg-[#0d1118] border border-[#1e293b] rounded-lg p-3 space-y-2.5"
               >
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#f1f5f9]">
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#f7a600]" aria-hidden="true" />
-                  <span>Connect Bybit V5 API</span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#f1f5f9]">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#f7a600]" aria-hidden="true" />
+                    <span>Connect Bybit V5 API</span>
+                  </div>
                 </div>
+
+                {/* Network Selector: Mainnet / Demo Trading / Testnet */}
+                <div className="grid grid-cols-3 gap-1 p-0.5 rounded bg-[#131722] border border-[#2a2e39]">
+                  {(
+                    [
+                      { id: 'mainnet', label: 'Mainnet' },
+                      { id: 'demo', label: 'Demo' },
+                      { id: 'testnet', label: 'Testnet' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setBybitEnv(opt.id);
+                        setConnectError(null);
+                      }}
+                      className={`py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                        bybitEnv === opt.id
+                          ? opt.id === 'mainnet'
+                            ? 'bg-[#f7a600] text-[#07090e]'
+                            : 'bg-[#10b981] text-[#07090e]'
+                          : 'text-[#9598a1] hover:text-[#f1f5f9]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
                 <input
                   type="text"
                   required
                   autoComplete="off"
+                  spellCheck={false}
                   value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
+                  onChange={(e) => {
+                    setApiKey(e.target.value);
+                    if (connectError) setConnectError(null);
+                  }}
                   placeholder="Bybit API Key"
                   className="w-full bg-[#131722] border border-[#2a2e39] rounded px-2 py-1.5 text-xs font-mono-tabular text-[#f1f5f9]"
                 />
-                <input
-                  type="password"
-                  required
-                  autoComplete="new-password"
-                  value={apiSecret}
-                  onChange={(e) => setApiSecret(e.target.value)}
-                  placeholder="Bybit API Secret"
-                  className="w-full bg-[#131722] border border-[#2a2e39] rounded px-2 py-1.5 text-xs font-mono-tabular text-[#f1f5f9]"
-                />
-                <label className="flex items-center justify-between text-[11px] text-[#cbd5e1] cursor-pointer">
-                  <span>Use Bybit Testnet</span>
+                <div className="relative">
                   <input
-                    type="checkbox"
-                    checked={testnet}
-                    onChange={(e) => setTestnet(e.target.checked)}
-                    className="accent-[#10b981] cursor-pointer"
+                    type={showApiSecret ? 'text' : 'password'}
+                    required
+                    autoComplete="new-password"
+                    spellCheck={false}
+                    value={apiSecret}
+                    onChange={(e) => {
+                      setApiSecret(e.target.value);
+                      if (connectError) setConnectError(null);
+                    }}
+                    placeholder="Bybit API Secret"
+                    className="w-full bg-[#131722] border border-[#2a2e39] rounded pl-2 pr-8 py-1.5 text-xs font-mono-tabular text-[#f1f5f9]"
                   />
-                </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowApiSecret((v) => !v)}
+                    aria-label={showApiSecret ? 'Hide API Secret' : 'Show API Secret'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#787b86] hover:text-[#f1f5f9] cursor-pointer"
+                  >
+                    {showApiSecret ? (
+                      <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="text-[10px] leading-snug text-[#787b86]">
+                  Enable Read-Write + Contract Orders &amp; Positions + Wallet Read on Bybit{' '}
+                  {bybitEnv === 'demo' ? 'Demo Trading' : bybitEnv === 'testnet' ? 'Testnet' : 'Mainnet'}.
+                </div>
+
+                {connectError && (
+                  <div
+                    role="alert"
+                    className="text-[11px] leading-snug text-[#f43f5e] bg-[#f43f5e]/10 border border-[#f43f5e]/40 rounded px-2 py-1.5 space-y-1.5"
+                  >
+                    <div>{connectError.message}</div>
+                    {connectError.suggestedEnvironment && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBybitEnv(connectError.suggestedEnvironment!);
+                          setConnectError(null);
+                          setError(null);
+                        }}
+                        className="px-2 py-1 rounded bg-[#10b981] text-[#07090e] text-[10px] font-semibold cursor-pointer"
+                      >
+                        Switch to{' '}
+                        {connectError.suggestedEnvironment === 'demo'
+                          ? 'Demo Trading'
+                          : connectError.suggestedEnvironment === 'testnet'
+                            ? 'Testnet'
+                            : 'Mainnet'}
+                      </button>
+                    )}
+                    {connectError.needsReauth && (
+                      <button
+                        type="button"
+                        onClick={onOpenAuth}
+                        className="px-2 py-1 rounded bg-[#f7a600] text-[#07090e] text-[10px] font-semibold cursor-pointer"
+                      >
+                        Sign In Again
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={connecting}
@@ -1968,14 +2187,23 @@ export function TradePanel({
             ) : (
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-[11px] px-2 py-1.5 rounded bg-[#0d1118] border border-[#242a38]">
-                  <span className="text-[#10b981] font-mono-tabular">
-                    API {status.apiKeyMask}
-                  </span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[#10b981] font-mono-tabular truncate">
+                      API {status.apiKeyMask}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-[#1b202c] text-[9px] font-semibold uppercase tracking-wide text-[#cbd5e1] shrink-0">
+                      {status.environment === 'demo'
+                        ? 'DEMO'
+                        : status.environment === 'testnet' || status.testnet
+                          ? 'TESTNET'
+                          : 'MAINNET'}
+                    </span>
+                  </div>
                   {status.source === 'user' && (
                     <button
                       type="button"
                       onClick={() => void handleDisconnect()}
-                      className="inline-flex items-center gap-1 text-[#f43f5e] hover:underline cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[#f43f5e] hover:underline cursor-pointer shrink-0"
                     >
                       <Unplug className="w-3 h-3" aria-hidden="true" />
                       <span>Disconnect</span>

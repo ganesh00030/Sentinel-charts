@@ -2,10 +2,15 @@ import { Router } from 'express';
 import { createAuthMiddleware, type AuthenticatedRequest } from '../auth/authService.ts';
 import type { AppDatabase } from '../db/database.ts';
 import {
+  BybitApiError,
   BybitPrivateClient,
   decryptVaultSecret,
+  detectAlternateBybitEnvironment,
   encryptVaultSecret,
+  formatBybitEnvironmentLabel,
   maskApiKey,
+  resolveBybitEnvironment,
+  sanitizeApiCredential,
   type BybitPrivateCredentials,
 } from '../bybit/privateClient.ts';
 import type { BybitTradeStatus, PlaceBybitOrderRequest } from '../../shared/types.ts';
@@ -21,12 +26,15 @@ function resolveCredentials(
     try {
       const apiKey = decryptVaultSecret(stored.apiKeyEnc);
       const apiSecret = decryptVaultSecret(stored.apiSecretEnc);
+      const environment = resolveBybitEnvironment(stored.environment, stored.testnet);
+      const testnet = environment === 'testnet';
       return {
-        creds: { apiKey, apiSecret, testnet: stored.testnet },
+        creds: { apiKey, apiSecret, testnet, environment },
         status: {
           connected: true,
           source: 'user',
-          testnet: stored.testnet,
+          testnet,
+          environment,
           apiKeyMask: stored.apiKeyMask,
           updatedAt: stored.updatedAt,
         },
@@ -36,16 +44,23 @@ function resolveCredentials(
     }
   }
 
-  const envKey = process.env.BYBIT_API_KEY?.trim();
-  const envSecret = process.env.BYBIT_API_SECRET?.trim();
-  const envTestnet = process.env.BYBIT_TESTNET === 'true';
+  const envKey = process.env.BYBIT_API_KEY ? sanitizeApiCredential(process.env.BYBIT_API_KEY) : '';
+  const envSecret = process.env.BYBIT_API_SECRET
+    ? sanitizeApiCredential(process.env.BYBIT_API_SECRET)
+    : '';
+  const envEnvironment = resolveBybitEnvironment(
+    process.env.BYBIT_ENVIRONMENT,
+    process.env.BYBIT_TESTNET === 'true'
+  );
+  const envTestnet = envEnvironment === 'testnet';
   if (envKey && envSecret) {
     return {
-      creds: { apiKey: envKey, apiSecret: envSecret, testnet: envTestnet },
+      creds: { apiKey: envKey, apiSecret: envSecret, testnet: envTestnet, environment: envEnvironment },
       status: {
         connected: true,
         source: 'server_env',
         testnet: envTestnet,
+        environment: envEnvironment,
         apiKeyMask: maskApiKey(envKey),
         updatedAt: null,
       },
@@ -53,11 +68,12 @@ function resolveCredentials(
   }
 
   return {
-    creds: { apiKey: '', apiSecret: '', testnet: false },
+    creds: { apiKey: '', apiSecret: '', testnet: false, environment: 'mainnet' },
     status: {
       connected: false,
       source: 'none',
       testnet: false,
+      environment: 'mainnet',
       apiKeyMask: null,
       updatedAt: null,
     },
@@ -74,20 +90,23 @@ export function createTradeRouter(db: AppDatabase): Router {
   });
 
   router.put('/credentials', async (req: AuthenticatedRequest, res) => {
-    try {
-      const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
-      const apiSecret = typeof req.body?.apiSecret === 'string' ? req.body.apiSecret.trim() : '';
-      const testnet = Boolean(req.body?.testnet);
-      const verify = req.body?.verify !== false;
+    const apiKey =
+      typeof req.body?.apiKey === 'string' ? sanitizeApiCredential(req.body.apiKey) : '';
+    const apiSecret =
+      typeof req.body?.apiSecret === 'string' ? sanitizeApiCredential(req.body.apiSecret) : '';
+    const environment = resolveBybitEnvironment(req.body?.environment, Boolean(req.body?.testnet));
+    const testnet = environment === 'testnet';
+    const verify = req.body?.verify !== false;
 
+    try {
       if (apiKey.length < 8 || apiKey.length > 128 || apiSecret.length < 12 || apiSecret.length > 256) {
         res.status(400).json({ error: 'Valid Bybit API Key and API Secret are required.' });
         return;
       }
 
       if (verify) {
-        const probe = new BybitPrivateClient({ apiKey, apiSecret, testnet });
-        await probe.getWalletBalance();
+        const probe = new BybitPrivateClient({ apiKey, apiSecret, testnet, environment });
+        await probe.verifyCredentials();
       }
 
       const saved = db.upsertTradeCredentials(req.user!.id, {
@@ -95,17 +114,34 @@ export function createTradeRouter(db: AppDatabase): Router {
         apiSecretEnc: encryptVaultSecret(apiSecret),
         apiKeyMask: maskApiKey(apiKey),
         testnet,
+        environment,
       });
 
       const status: BybitTradeStatus = {
         connected: true,
         source: 'user',
         testnet: saved.testnet,
+        environment: saved.environment,
         apiKeyMask: saved.apiKeyMask,
         updatedAt: saved.updatedAt,
       };
       res.json(status);
     } catch (err) {
+      if (
+        verify &&
+        err instanceof BybitApiError &&
+        (err.httpStatus === 401 || err.retCode === 10003)
+      ) {
+        const suggested = await detectAlternateBybitEnvironment(apiKey, apiSecret, environment);
+        if (suggested) {
+          res.status(400).json({
+            error: `This API key belongs to ${formatBybitEnvironmentLabel(suggested)}, not ${formatBybitEnvironmentLabel(environment)}. Switch network to ${suggested === 'demo' ? 'Demo' : suggested === 'testnet' ? 'Testnet' : 'Mainnet'} and try again.`,
+            code: 'BYBIT_WRONG_ENVIRONMENT',
+            suggestedEnvironment: suggested,
+          });
+          return;
+        }
+      }
       const message = err instanceof Error ? err.message : 'Failed to verify Bybit API credentials';
       res.status(400).json({ error: message });
     }

@@ -892,10 +892,13 @@ export interface LayoutSyncConfig {
   timeframe: boolean;
 }
 
+export type BybitAccountEnvironment = 'mainnet' | 'demo' | 'testnet';
+
 export interface BybitTradeStatus {
   connected: boolean;
   source: 'user' | 'server_env' | 'none';
   testnet: boolean;
+  environment?: BybitAccountEnvironment;
   apiKeyMask: string | null;
   updatedAt: string | null;
 }
@@ -936,11 +939,27 @@ export interface BybitOpenOrder {
   createdTime: number;
 }
 
+export interface BybitExecutionFill {
+  execId: string;
+  orderId: string;
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  execQty: number;
+  execPrice: number;
+  execTime: number;
+  closedSize: number;
+  execPnl: number;
+  orderType?: 'Market' | 'Limit';
+  execType?: string;
+}
+
 export interface BybitTradeDashboard {
   testnet: boolean;
+  environment?: BybitAccountEnvironment;
   wallet: BybitWalletSummary;
   positions: BybitPosition[];
   openOrders: BybitOpenOrder[];
+  executions?: BybitExecutionFill[];
   updatedAt: string;
 }
 
@@ -1127,6 +1146,21 @@ export interface PaperOrder {
   createdAt: number;
 }
 
+export interface TradeExecutionMarker {
+  id: string;
+  broker: TradeBrokerMode;
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  action: 'entry' | 'exit';
+  qty: number;
+  price: number;
+  execTimeMs: number;
+  orderType?: 'Market' | 'Limit' | 'Stop';
+  reason?: 'manual' | 'take_profit' | 'stop_loss';
+  pnlUsd?: number;
+  sourceDrawingId?: string;
+}
+
 export interface PaperClosedTrade {
   id: string;
   symbol: string;
@@ -1136,6 +1170,7 @@ export interface PaperClosedTrade {
   exitPrice: number;
   pnlUsd: number;
   reason: 'manual' | 'take_profit' | 'stop_loss';
+  openedAt?: number;
   closedAt: number;
 }
 
@@ -1145,6 +1180,7 @@ export interface PaperAccountState {
   positions: PaperPosition[];
   orders: PaperOrder[];
   history: PaperClosedTrade[];
+  executions?: TradeExecutionMarker[];
   updatedAt?: number;
 }
 
@@ -1218,6 +1254,7 @@ export interface ChartSettings {
     showOrderPreviewLines: boolean;
     pnlDisplayMode: 'money' | 'percent';
     extendedPriceLines: boolean;
+    orderPositionAlignment: 'left' | 'right';
   };
   alerts: {
     showAlertLines: boolean;
@@ -1231,20 +1268,29 @@ export interface ChartSettings {
     showSessionClock: boolean;
     showSessionBoxes: boolean;
   };
+  colorDefaultsVersion?: number;
 }
 
+export const CURRENT_CHART_COLOR_DEFAULTS_VERSION = 2;
+
+export const DEFAULT_CANDLE_STYLE: CandleStyleConfig = {
+  upColor: '#ffffff',
+  downColor: '#5a96ff',
+};
+
 export const DEFAULT_CHART_SETTINGS: ChartSettings = {
+  colorDefaultsVersion: CURRENT_CHART_COLOR_DEFAULTS_VERSION,
   symbol: {
     colorBarsOnPrevClose: false,
     showBody: true,
-    bodyUpColor: '#00ff9d',
-    bodyDownColor: '#ff4d6d',
+    bodyUpColor: '#ffffff',
+    bodyDownColor: '#5a96ff',
     showBorders: true,
-    borderUpColor: '#00ff9d',
-    borderDownColor: '#ff4d6d',
+    borderUpColor: '#ffffff',
+    borderDownColor: '#5a96ff',
     showWick: true,
-    wickUpColor: '#00ff9d',
-    wickDownColor: '#ff4d6d',
+    wickUpColor: '#ffffff',
+    wickDownColor: '#5a96ff',
     precision: 'default',
     timezone: 'Asia/Kolkata',
   },
@@ -1271,12 +1317,12 @@ export const DEFAULT_CHART_SETTINGS: ChartSettings = {
     timeHoursFormat: '12h',
   },
   canvas: {
-    bgType: 'gradient',
-    bgColor: '#04060d',
-    bgColorBottom: '#070d1c',
-    showVertGrid: true,
+    bgType: 'solid',
+    bgColor: '#000000',
+    bgColorBottom: '#000000',
+    showVertGrid: false,
     vertGridColor: '#0c1529',
-    showHorzGrid: true,
+    showHorzGrid: false,
     horzGridColor: '#0c1529',
     paneSeparatorColor: '#1b2b4a',
     crosshairColor: '#00a8cc',
@@ -1294,7 +1340,8 @@ export const DEFAULT_CHART_SETTINGS: ChartSettings = {
     showPositionsAndOrders: true,
     showOrderPreviewLines: true,
     pnlDisplayMode: 'money',
-    extendedPriceLines: true,
+    extendedPriceLines: false,
+    orderPositionAlignment: 'left',
   },
   alerts: {
     showAlertLines: true,
@@ -1309,6 +1356,105 @@ export const DEFAULT_CHART_SETTINGS: ChartSettings = {
     showSessionBoxes: false,
   },
 };
+
+const LEGACY_UP_CANDLE_HEX = new Set(['#00ff9d', '#10b981']);
+const LEGACY_DOWN_CANDLE_HEX = new Set(['#ff4d6d', '#f43f5e']);
+
+function normHex(value: unknown): string {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+export function upgradeLegacyCandleStyle(
+  raw?: Partial<CandleStyleConfig> | null,
+  colorDefaultsVersion?: number
+): CandleStyleConfig {
+  if (!raw) return { ...DEFAULT_CANDLE_STYLE };
+  const up = typeof raw.upColor === 'string' && raw.upColor.trim() ? raw.upColor : DEFAULT_CANDLE_STYLE.upColor;
+  const down =
+    typeof raw.downColor === 'string' && raw.downColor.trim() ? raw.downColor : DEFAULT_CANDLE_STYLE.downColor;
+  if (
+    (colorDefaultsVersion ?? 0) < CURRENT_CHART_COLOR_DEFAULTS_VERSION &&
+    LEGACY_UP_CANDLE_HEX.has(normHex(up)) &&
+    LEGACY_DOWN_CANDLE_HEX.has(normHex(down))
+  ) {
+    return { ...DEFAULT_CANDLE_STYLE };
+  }
+  return { upColor: up, downColor: down };
+}
+
+export function mergeChartSettings(raw?: Partial<ChartSettings> | null): ChartSettings {
+  if (!raw) return DEFAULT_CHART_SETTINGS;
+  const rawTrading = raw.trading;
+  const hasExplicitAlignment =
+    rawTrading?.orderPositionAlignment === 'left' ||
+    rawTrading?.orderPositionAlignment === 'right';
+  const mergedTrading = {
+    ...DEFAULT_CHART_SETTINGS.trading,
+    ...(rawTrading ?? {}),
+    ...(hasExplicitAlignment
+      ? {}
+      : {
+          orderPositionAlignment: 'left' as const,
+          extendedPriceLines: false,
+        }),
+  };
+
+  const mergedSymbol = { ...DEFAULT_CHART_SETTINGS.symbol, ...(raw.symbol ?? {}) };
+  const mergedCanvas = { ...DEFAULT_CHART_SETTINGS.canvas, ...(raw.canvas ?? {}) };
+  const needsColorMigration =
+    (raw.colorDefaultsVersion ?? 0) < CURRENT_CHART_COLOR_DEFAULTS_VERSION;
+
+  if (needsColorMigration) {
+    const rawSym = raw.symbol;
+    if (
+      rawSym &&
+      LEGACY_UP_CANDLE_HEX.has(normHex(rawSym.bodyUpColor)) &&
+      LEGACY_DOWN_CANDLE_HEX.has(normHex(rawSym.bodyDownColor)) &&
+      (!rawSym.borderUpColor || LEGACY_UP_CANDLE_HEX.has(normHex(rawSym.borderUpColor))) &&
+      (!rawSym.borderDownColor || LEGACY_DOWN_CANDLE_HEX.has(normHex(rawSym.borderDownColor))) &&
+      (!rawSym.wickUpColor || LEGACY_UP_CANDLE_HEX.has(normHex(rawSym.wickUpColor))) &&
+      (!rawSym.wickDownColor || LEGACY_DOWN_CANDLE_HEX.has(normHex(rawSym.wickDownColor)))
+    ) {
+      mergedSymbol.bodyUpColor = DEFAULT_CHART_SETTINGS.symbol.bodyUpColor;
+      mergedSymbol.bodyDownColor = DEFAULT_CHART_SETTINGS.symbol.bodyDownColor;
+      mergedSymbol.borderUpColor = DEFAULT_CHART_SETTINGS.symbol.borderUpColor;
+      mergedSymbol.borderDownColor = DEFAULT_CHART_SETTINGS.symbol.borderDownColor;
+      mergedSymbol.wickUpColor = DEFAULT_CHART_SETTINGS.symbol.wickUpColor;
+      mergedSymbol.wickDownColor = DEFAULT_CHART_SETTINGS.symbol.wickDownColor;
+    }
+
+    const rawCanvas = raw.canvas;
+    if (
+      rawCanvas &&
+      normHex(rawCanvas.bgColor) === '#04060d' &&
+      (!rawCanvas.bgColorBottom || normHex(rawCanvas.bgColorBottom) === '#070d1c')
+    ) {
+      mergedCanvas.bgType = DEFAULT_CHART_SETTINGS.canvas.bgType;
+      mergedCanvas.bgColor = DEFAULT_CHART_SETTINGS.canvas.bgColor;
+      mergedCanvas.bgColorBottom = DEFAULT_CHART_SETTINGS.canvas.bgColorBottom;
+      if (
+        rawCanvas.showVertGrid === true &&
+        rawCanvas.showHorzGrid === true &&
+        (!rawCanvas.vertGridColor || normHex(rawCanvas.vertGridColor) === '#0c1529') &&
+        (!rawCanvas.horzGridColor || normHex(rawCanvas.horzGridColor) === '#0c1529')
+      ) {
+        mergedCanvas.showVertGrid = false;
+        mergedCanvas.showHorzGrid = false;
+      }
+    }
+  }
+
+  return {
+    colorDefaultsVersion: CURRENT_CHART_COLOR_DEFAULTS_VERSION,
+    symbol: mergedSymbol,
+    statusLine: { ...DEFAULT_CHART_SETTINGS.statusLine, ...(raw.statusLine ?? {}) },
+    scales: { ...DEFAULT_CHART_SETTINGS.scales, ...(raw.scales ?? {}) },
+    canvas: mergedCanvas,
+    trading: mergedTrading,
+    alerts: { ...DEFAULT_CHART_SETTINGS.alerts, ...(raw.alerts ?? {}) },
+    events: { ...DEFAULT_CHART_SETTINGS.events, ...(raw.events ?? {}) },
+  };
+}
 
 export interface WorkspaceBackupPayload {
   version: 1;

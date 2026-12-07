@@ -3350,4 +3350,607 @@ test('installVelaTextDrawingFix keeps text editor & settings modal alive on keyb
   uninstall();
 });
 
+test('Paper and Bybit execution arrows record Buy/Sell fills separately, hit-test accurately, and clear on reset', async () => {
+  const {
+    createDefaultPaperAccount,
+    placePaperOrder,
+    evaluatePaperAccountOnPrice,
+    closePaperPosition,
+  } = await import('../../src/lib/paperTrading.ts');
+  const {
+    derivePaperExecutionMarkers,
+    mapBybitExecutionsToMarkers,
+    mergeBybitExecutionMarkers,
+    clusterExecutionArrows,
+    hitTestExecutionArrow,
+    formatExecutionQty,
+    formatExecutionTimestamp,
+  } = await import('../../src/chart/executionArrows.ts');
+  const { DEFAULT_CHART_SETTINGS } = await import('../../shared/types.ts');
+
+  // 1. Default chart trading settings: left alignment + no extended price lines across chart width
+  assert.equal(DEFAULT_CHART_SETTINGS.trading.orderPositionAlignment, 'left');
+  assert.equal(DEFAULT_CHART_SETTINGS.trading.extendedPriceLines, false);
+
+  // 2. Paper Market Long -> immediate Buy entry arrow; Limit Short -> no arrow until triggered
+  let acct = createDefaultPaperAccount(10_000);
+  assert.equal(derivePaperExecutionMarkers(acct).length, 0);
+
+  acct = placePaperOrder(acct, {
+    id: 'ord-long-1',
+    symbol: 'HBARUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 16129,
+    entryPrice: 0.3363,
+    livePrice: 0.3363,
+    leverage: 10,
+    takeProfit: 0.346,
+    stopLoss: 0.33,
+    sourceDrawingId: 'long-box-1',
+  });
+  let paperMarkers = derivePaperExecutionMarkers(acct);
+  assert.equal(paperMarkers.length, 1);
+  assert.equal(paperMarkers[0].broker, 'paper');
+  assert.equal(paperMarkers[0].side, 'Buy');
+  assert.equal(paperMarkers[0].action, 'entry');
+  assert.equal(paperMarkers[0].qty, 16129);
+  assert.equal(paperMarkers[0].price, 0.3363);
+
+  // Pending Limit order creates zero arrows until triggered
+  acct = placePaperOrder(acct, {
+    id: 'ord-short-limit',
+    symbol: 'HBARUSDT',
+    side: 'Sell',
+    orderType: 'Limit',
+    qty: 5000,
+    entryPrice: 0.355,
+    livePrice: 0.3363,
+    leverage: 10,
+    takeProfit: 0.34,
+    stopLoss: 0.36,
+  });
+  assert.equal(derivePaperExecutionMarkers(acct).length, 1);
+
+  // TP hit closes Long position -> records Sell exit arrow with positive realized PnL
+  const tpRes = evaluatePaperAccountOnPrice(acct, 'HBARUSDT', 0.346);
+  assert.equal(tpRes.changed, true);
+  acct = tpRes.next;
+  paperMarkers = derivePaperExecutionMarkers(acct);
+  assert.equal(paperMarkers.length, 2);
+  const exitFill = paperMarkers.find((m) => m.action === 'exit');
+  assert.ok(exitFill);
+  assert.equal(exitFill.side, 'Sell');
+  assert.equal(exitFill.reason, 'take_profit');
+  assert.ok((exitFill.pnlUsd ?? 0) > 0);
+
+  // Manual close of a Short position records a Buy exit arrow
+  acct = placePaperOrder(acct, {
+    id: 'ord-short-mkt',
+    symbol: 'HBARUSDT',
+    side: 'Sell',
+    orderType: 'Market',
+    qty: 1000,
+    entryPrice: 0.346,
+    livePrice: 0.346,
+    leverage: 10,
+    takeProfit: null,
+    stopLoss: null,
+  });
+  const shortPos = acct.positions.find((p) => p.side === 'Sell');
+  assert.ok(shortPos);
+  acct = closePaperPosition(acct, shortPos.id, 0.341);
+  const buyClose = derivePaperExecutionMarkers(acct).find(
+    (m) => m.action === 'exit' && m.side === 'Buy'
+  );
+  assert.ok(buyClose);
+  assert.equal(buyClose.reason, 'manual');
+
+  // 3. Paper account Reset immediately deletes all Paper execution arrows
+  const resetAcct = createDefaultPaperAccount(10_000);
+  assert.equal(derivePaperExecutionMarkers(resetAcct).length, 0);
+
+  // 4. Bybit execution markers stay strictly separated (broker: 'bybit') and deduplicate cleanly
+  const execTsMs = Date.UTC(2026, 10, 27, 3, 41, 0);
+  const bybitMapped = mapBybitExecutionsToMarkers([
+    {
+      execId: 'ex-1',
+      orderId: 'byb-1',
+      symbol: 'HBARUSDT',
+      side: 'Buy',
+      orderType: 'Market',
+      execPrice: 0.3363,
+      execQty: 16129,
+      execPnl: 0,
+      closedSize: 0,
+      execTime: execTsMs,
+    },
+  ]);
+  assert.equal(bybitMapped.length, 1);
+  assert.equal(bybitMapped[0].broker, 'bybit');
+  const merged = mergeBybitExecutionMarkers(bybitMapped, [
+    {
+      id: 'optimistic-dup',
+      broker: 'bybit',
+      symbol: 'HBARUSDT',
+      side: 'Buy',
+      action: 'entry',
+      qty: 16129,
+      price: 0.3363,
+      execTimeMs: execTsMs + 1200,
+    },
+  ]);
+  assert.equal(merged.length, 1);
+
+  // 5. Clustering positions Buy arrow below candle low and Sell arrow above candle high + hit-testing
+  const candleSec = Math.floor(execTsMs / 1000) - 60;
+  const klines = [
+    {
+      time: candleSec,
+      startTimeMs: candleSec * 1000,
+      open: 0.336,
+      high: 0.339,
+      low: 0.334,
+      close: 0.338,
+      volume: 1000,
+      turnover: 338,
+    },
+    {
+      time: candleSec + 300,
+      startTimeMs: (candleSec + 300) * 1000,
+      open: 0.338,
+      high: 0.348,
+      low: 0.337,
+      close: 0.346,
+      volume: 1200,
+      turnover: 415,
+    },
+  ];
+  const clusters = clusterExecutionArrows(
+    [
+      {
+        id: 'b1',
+        broker: 'paper',
+        symbol: 'HBARUSDT',
+        side: 'Buy',
+        action: 'entry',
+        qty: 16129,
+        price: 0.3363,
+        execTimeMs: (candleSec + 30) * 1000,
+      },
+      {
+        id: 's1',
+        broker: 'paper',
+        symbol: 'HBARUSDT',
+        side: 'Sell',
+        action: 'exit',
+        qty: 16129,
+        price: 0.346,
+        execTimeMs: (candleSec + 360) * 1000,
+      },
+    ],
+    'HBARUSDT',
+    klines,
+    {
+      width: 600,
+      height: 400,
+      timeToX: (t) => (t === candleSec ? 200 : 260),
+      priceToY: (p) => 400 - (p - 0.33) * 10_000,
+    },
+    300
+  );
+  assert.equal(clusters.length, 2);
+  const buyCluster = clusters.find((c) => c.side === 'Buy')!;
+  const sellCluster = clusters.find((c) => c.side === 'Sell')!;
+  const lowY = 400 - (0.334 - 0.33) * 10_000;
+  const highY = 400 - (0.348 - 0.33) * 10_000;
+  assert.ok(buyCluster.y > lowY, 'Buy arrow must sit cleanly below candle low wick');
+  assert.ok(sellCluster.y < highY, 'Sell arrow must sit cleanly above candle high wick');
+
+  const hit = hitTestExecutionArrow(clusters, buyCluster.x + 3, buyCluster.y - 2, 18);
+  assert.equal(hit?.id, buyCluster.id);
+  assert.equal(hitTestExecutionArrow(clusters, 10, 10, 18), null);
+
+  // 6. Quantity & timestamp formatting
+  assert.equal(formatExecutionQty(16129), '16129');
+  assert.equal(formatExecutionQty(0.25), '0.25');
+  assert.equal(formatExecutionTimestamp(execTsMs, 'UTC'), 'Fri, Nov 27, 03:41');
+});
+
+test('orderBracketDraft stages TP/SL drags with live USDT, keeps TP/SL fixed while dragging pending order entry, and tracks dirty/revert/remove state', async () => {
+  const {
+    createOrderBracketDraft,
+    applyBracketDragPrice,
+    removeBracketDraftLevel,
+    hasBracketDraftChanges,
+    computeBracketLevelUsdt,
+    formatSignedUsdt,
+  } = await import('../../src/chart/orderBracketDraft.ts');
+  const {
+    createDefaultPaperAccount,
+    placePaperOrder,
+    updatePaperOrderLevels,
+  } = await import('../../src/lib/paperTrading.ts');
+
+  // 1. Open Long Position: drag new TP & SL, verify live USDT profit & risk, re-drag placed TP, remove SL
+  let posDraft = createOrderBracketDraft({
+    kind: 'position',
+    id: 'pos-1',
+    side: 'Buy',
+    qty: 0.1,
+    entryPrice: 47_000,
+    takeProfit: null,
+    stopLoss: null,
+  });
+  assert.equal(hasBracketDraftChanges(posDraft), false);
+
+  // Drag TP from ghost tag to 47,691 -> +69.10 USDT
+  posDraft = applyBracketDragPrice(posDraft, 'tp', 47_691, 0.1, 1);
+  assert.equal(posDraft.takeProfit, 47_691);
+  assert.equal(posDraft.stopLoss, null);
+  assert.equal(hasBracketDraftChanges(posDraft), true);
+  assert.equal(
+    formatSignedUsdt(computeBracketLevelUsdt('Buy', 0.1, posDraft.entryPrice, posDraft.takeProfit!)),
+    '+69.10 USDT'
+  );
+
+  // Drag SL from ghost tag to 46,345.3 -> -65.47 USDT
+  posDraft = applyBracketDragPrice(posDraft, 'sl', 46_345.3, 0.1, 1);
+  assert.equal(posDraft.stopLoss, 46_345.3);
+  assert.equal(
+    formatSignedUsdt(computeBracketLevelUsdt('Buy', 0.1, posDraft.entryPrice, posDraft.stopLoss!)),
+    '-65.47 USDT'
+  );
+
+  // Position entry is immutable (already executed)
+  const unchangedEntry = applyBracketDragPrice(posDraft, 'entry', 46_900, 0.1, 1);
+  assert.equal(unchangedEntry.entryPrice, 47_000);
+
+  // Already placed TP can be re-dragged again to a new price
+  const redraggedTp = applyBracketDragPrice(posDraft, 'tp', 47_706.7, 0.1, 1);
+  assert.equal(redraggedTp.takeProfit, 47_706.7);
+  assert.equal(
+    formatSignedUsdt(
+      computeBracketLevelUsdt('Buy', 0.1, redraggedTp.entryPrice, redraggedTp.takeProfit!)
+    ),
+    '+70.67 USDT'
+  );
+
+  // Removing TP & SL from a fresh draft clears dirty flag cleanly
+  let cleared = removeBracketDraftLevel(redraggedTp, 'tp');
+  assert.equal(cleared.takeProfit, null);
+  assert.equal(hasBracketDraftChanges(cleared), true);
+  cleared = removeBracketDraftLevel(cleared, 'sl');
+  assert.equal(cleared.stopLoss, null);
+  assert.equal(hasBracketDraftChanges(cleared), false);
+
+  // 2. Unexecuted Pending Order: dragging Entry moves ONLY Entry; TP & SL stay fixed & USDT updates live!
+  let ordDraft = createOrderBracketDraft({
+    kind: 'order',
+    id: 'ord-1',
+    side: 'Buy',
+    qty: 2,
+    entryPrice: 100,
+    takeProfit: 110,
+    stopLoss: 95,
+  });
+  assert.equal(
+    formatSignedUsdt(computeBracketLevelUsdt('Buy', 2, ordDraft.entryPrice, ordDraft.takeProfit!)),
+    '+20.00 USDT'
+  );
+  assert.equal(
+    formatSignedUsdt(computeBracketLevelUsdt('Buy', 2, ordDraft.entryPrice, ordDraft.stopLoss!)),
+    '-10.00 USDT'
+  );
+
+  // Drag Entry down to 98: TP stays 110 (+24.00 USDT), SL stays 95 (-6.00 USDT)
+  ordDraft = applyBracketDragPrice(ordDraft, 'entry', 98, 0.1, 1);
+  assert.equal(ordDraft.entryPrice, 98);
+  assert.equal(ordDraft.takeProfit, 110, 'TP must NOT move when order entry is dragged');
+  assert.equal(ordDraft.stopLoss, 95, 'SL must NOT move when order entry is dragged');
+  assert.equal(
+    formatSignedUsdt(computeBracketLevelUsdt('Buy', 2, ordDraft.entryPrice, ordDraft.takeProfit!)),
+    '+24.00 USDT'
+  );
+  assert.equal(
+    formatSignedUsdt(computeBracketLevelUsdt('Buy', 2, ordDraft.entryPrice, ordDraft.stopLoss!)),
+    '-6.00 USDT'
+  );
+
+  // Atomic commit via updatePaperOrderLevels persists updated entry with fixed TP/SL
+  let acct = createDefaultPaperAccount(10_000);
+  acct = placePaperOrder(acct, {
+    id: 'ord-1',
+    symbol: 'SOLUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 2,
+    entryPrice: 100,
+    livePrice: 105,
+    leverage: 10,
+    takeProfit: 110,
+    stopLoss: 95,
+  });
+  acct = updatePaperOrderLevels(acct, 'ord-1', {
+    price: ordDraft.entryPrice,
+    takeProfit: ordDraft.takeProfit,
+    stopLoss: ordDraft.stopLoss,
+  });
+  assert.equal(acct.orders[0].price, 98);
+  assert.equal(acct.orders[0].takeProfit, 110);
+  assert.equal(acct.orders[0].stopLoss, 95);
+
+  // 3. Short side signs: TP below entry is positive USDT, SL above entry is negative USDT
+  let shortDraft = createOrderBracketDraft({
+    kind: 'order',
+    id: 'ord-s',
+    side: 'Sell',
+    qty: 1,
+    entryPrice: 200,
+    takeProfit: 185,
+    stopLoss: 210,
+  });
+  shortDraft = applyBracketDragPrice(shortDraft, 'entry', 205, 0.5, 1);
+  assert.equal(shortDraft.entryPrice, 205);
+  assert.equal(shortDraft.takeProfit, 185);
+  assert.equal(shortDraft.stopLoss, 210);
+  assert.equal(
+    formatSignedUsdt(
+      computeBracketLevelUsdt('Sell', 1, shortDraft.entryPrice, shortDraft.takeProfit!)
+    ),
+    '+20.00 USDT'
+  );
+  assert.equal(
+    formatSignedUsdt(
+      computeBracketLevelUsdt('Sell', 1, shortDraft.entryPrice, shortDraft.stopLoss!)
+    ),
+    '-5.00 USDT'
+  );
+});
+
+test('Default chart & candle colors use pure black canvas (#000000), white up candles (#ffffff), and blue down candles (#5a96ff)', async () => {
+  const {
+    DEFAULT_CANDLE_STYLE,
+    DEFAULT_CHART_SETTINGS,
+    CURRENT_CHART_COLOR_DEFAULTS_VERSION,
+    mergeChartSettings,
+    upgradeLegacyCandleStyle,
+  } = await import('../../shared/types.ts');
+
+  assert.equal(DEFAULT_CHART_SETTINGS.colorDefaultsVersion, CURRENT_CHART_COLOR_DEFAULTS_VERSION);
+  assert.equal(DEFAULT_CANDLE_STYLE.upColor, '#ffffff');
+  assert.equal(DEFAULT_CANDLE_STYLE.downColor, '#5a96ff');
+
+  assert.equal(DEFAULT_CHART_SETTINGS.symbol.bodyUpColor, '#ffffff');
+  assert.equal(DEFAULT_CHART_SETTINGS.symbol.borderUpColor, '#ffffff');
+  assert.equal(DEFAULT_CHART_SETTINGS.symbol.wickUpColor, '#ffffff');
+  assert.equal(DEFAULT_CHART_SETTINGS.symbol.bodyDownColor, '#5a96ff');
+  assert.equal(DEFAULT_CHART_SETTINGS.symbol.borderDownColor, '#5a96ff');
+  assert.equal(DEFAULT_CHART_SETTINGS.symbol.wickDownColor, '#5a96ff');
+
+  assert.equal(DEFAULT_CHART_SETTINGS.canvas.bgType, 'solid');
+  assert.equal(DEFAULT_CHART_SETTINGS.canvas.bgColor, '#000000');
+  assert.equal(DEFAULT_CHART_SETTINGS.canvas.bgColorBottom, '#000000');
+  assert.equal(DEFAULT_CHART_SETTINGS.canvas.showVertGrid, false);
+  assert.equal(DEFAULT_CHART_SETTINGS.canvas.showHorzGrid, false);
+
+  // Legacy saved defaults (no colorDefaultsVersion) upgrade cleanly
+  const upgraded = mergeChartSettings({
+    symbol: {
+      ...DEFAULT_CHART_SETTINGS.symbol,
+      bodyUpColor: '#00ff9d',
+      bodyDownColor: '#ff4d6d',
+      borderUpColor: '#00ff9d',
+      borderDownColor: '#ff4d6d',
+      wickUpColor: '#00ff9d',
+      wickDownColor: '#ff4d6d',
+    },
+    canvas: {
+      ...DEFAULT_CHART_SETTINGS.canvas,
+      bgType: 'gradient',
+      bgColor: '#04060d',
+      bgColorBottom: '#070d1c',
+      showVertGrid: true,
+      showHorzGrid: true,
+      vertGridColor: '#0c1529',
+      horzGridColor: '#0c1529',
+    },
+  });
+  assert.equal(upgraded.colorDefaultsVersion, CURRENT_CHART_COLOR_DEFAULTS_VERSION);
+  assert.equal(upgraded.symbol.bodyUpColor, '#ffffff');
+  assert.equal(upgraded.symbol.bodyDownColor, '#5a96ff');
+  assert.equal(upgraded.canvas.bgType, 'solid');
+  assert.equal(upgraded.canvas.bgColor, '#000000');
+  assert.equal(upgraded.canvas.showVertGrid, false);
+  assert.equal(upgraded.canvas.showHorzGrid, false);
+
+  // Explicit custom colors and already-migrated user selections are preserved
+  const preservedCustom = mergeChartSettings({
+    colorDefaultsVersion: CURRENT_CHART_COLOR_DEFAULTS_VERSION,
+    symbol: {
+      ...DEFAULT_CHART_SETTINGS.symbol,
+      bodyUpColor: '#00ff9d',
+      bodyDownColor: '#ff4d6d',
+    },
+    canvas: {
+      ...DEFAULT_CHART_SETTINGS.canvas,
+      bgType: 'gradient',
+      bgColor: '#04060d',
+      bgColorBottom: '#070d1c',
+    },
+  });
+  assert.equal(preservedCustom.symbol.bodyUpColor, '#00ff9d');
+  assert.equal(preservedCustom.symbol.bodyDownColor, '#ff4d6d');
+  assert.equal(preservedCustom.canvas.bgType, 'gradient');
+  assert.equal(preservedCustom.canvas.bgColor, '#04060d');
+
+  // Legacy candleStyle upgrades once, custom candleStyle preserved
+  assert.deepEqual(upgradeLegacyCandleStyle({ upColor: '#10b981', downColor: '#f43f5e' }), {
+    upColor: '#ffffff',
+    downColor: '#5a96ff',
+  });
+  assert.deepEqual(
+    upgradeLegacyCandleStyle({ upColor: '#10b981', downColor: '#f43f5e' }, CURRENT_CHART_COLOR_DEFAULTS_VERSION),
+    { upColor: '#10b981', downColor: '#f43f5e' }
+  );
+  assert.deepEqual(upgradeLegacyCandleStyle({ upColor: '#facc15', downColor: '#a855f7' }), {
+    upColor: '#facc15',
+    downColor: '#a855f7',
+  });
+});
+
+test('resolveActiveBracketAxisTags shows Entry/TP/SL price-panel badges on click or live drag and hides when idle', async () => {
+  const {
+    createOrderBracketDraft,
+    applyBracketDragPrice,
+    formatSignedUsdtParts,
+    resolveActiveBracketAxisTags,
+  } = await import('../../src/chart/orderBracketDraft.ts');
+
+  assert.deepEqual(formatSignedUsdtParts(59.84), { amount: '+59.84', unit: 'USDT' });
+  assert.deepEqual(formatSignedUsdtParts(-40.09), { amount: '-40.09', unit: 'USDT' });
+
+  const positions = [
+    {
+      id: 'pos-short',
+      side: 'Sell' as const,
+      entryPrice: 47162.9,
+      takeProfit: 46600.0,
+      stopLoss: 47600.0,
+    },
+  ];
+  const orders = [
+    {
+      id: 'ord-buy',
+      side: 'Buy' as const,
+      price: 46500.0,
+      takeProfit: 47500.0,
+      stopLoss: null,
+    },
+  ];
+
+  // Idle (nothing clicked, nothing dragged): zero price-panel tags
+  assert.deepEqual(
+    resolveActiveBracketAxisTags({
+      selectedEntityKey: null,
+      draggingEntityKey: null,
+      draft: null,
+      positions,
+      orders,
+    }),
+    []
+  );
+
+  // Clicked position: Entry (red for Sell), TP (green), SL (amber)
+  const clickedPosTags = resolveActiveBracketAxisTags({
+    selectedEntityKey: 'position:pos-short',
+    draggingEntityKey: null,
+    draft: null,
+    positions,
+    orders,
+  });
+  assert.equal(clickedPosTags.length, 3);
+  assert.deepEqual(clickedPosTags[0], {
+    level: 'entry',
+    price: 47162.9,
+    bgColor: '#f43f5e',
+    textColor: '#ffffff',
+  });
+  assert.deepEqual(clickedPosTags[1], {
+    level: 'tp',
+    price: 46600.0,
+    bgColor: '#10b981',
+    textColor: '#04060d',
+  });
+  assert.deepEqual(clickedPosTags[2], {
+    level: 'sl',
+    price: 47600.0,
+    bgColor: '#f59e0b',
+    textColor: '#04060d',
+  });
+
+  // Live drag on Buy pending order updates Entry price live while keeping Buy blue & TP green
+  let draft = createOrderBracketDraft({
+    kind: 'order',
+    id: 'ord-buy',
+    side: 'Buy',
+    qty: 0.1,
+    entryPrice: 46500.0,
+    takeProfit: 47500.0,
+    stopLoss: null,
+  });
+  draft = applyBracketDragPrice(draft, 'entry', 46825.5, 0.1, 1);
+  const draggingOrderTags = resolveActiveBracketAxisTags({
+    selectedEntityKey: null,
+    draggingEntityKey: 'order:ord-buy',
+    draft,
+    positions,
+    orders,
+  });
+  assert.equal(draggingOrderTags.length, 2);
+  assert.deepEqual(draggingOrderTags[0], {
+    level: 'entry',
+    price: 46825.5,
+    bgColor: '#2563eb',
+    textColor: '#ffffff',
+  });
+  assert.deepEqual(draggingOrderTags[1], {
+    level: 'tp',
+    price: 47500.0,
+    bgColor: '#10b981',
+    textColor: '#04060d',
+  });
+});
+
+test('Watchlist custom reordering supports drag up/down, cross-section drop placement, sorted-view materialization, and nudge up/down', async () => {
+  const {
+    createWatchlistSection,
+    moveSymbolToWatchlistSection,
+    nudgeSymbolInWatchlistCollection,
+    reorderSymbolInWatchlistCollection,
+    getUngroupedWatchlistSymbols,
+  } = await import('../../src/lib/watchlistSort.ts');
+
+  let col: import('../../shared/types.ts').WatchlistCollection = {
+    id: 'list-1',
+    label: '1',
+    symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT'],
+  };
+
+  // Drag XRPUSDT above ETHUSDT
+  col = reorderSymbolInWatchlistCollection(col, 'XRPUSDT', 'ETHUSDT', null, 'before');
+  assert.deepEqual(col.symbols, ['BTCUSDT', 'XRPUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT']);
+
+  // Drag BTCUSDT below SOLUSDT
+  col = reorderSymbolInWatchlistCollection(col, 'BTCUSDT', 'SOLUSDT', null, 'after');
+  assert.deepEqual(col.symbols, ['XRPUSDT', 'ETHUSDT', 'SOLUSDT', 'BTCUSDT', 'BNBUSDT']);
+
+  // Nudge BTCUSDT up and down with boundary clamping
+  col = nudgeSymbolInWatchlistCollection(col, 'BTCUSDT', 'up');
+  assert.deepEqual(col.symbols, ['XRPUSDT', 'ETHUSDT', 'BTCUSDT', 'SOLUSDT', 'BNBUSDT']);
+  col = nudgeSymbolInWatchlistCollection(col, 'XRPUSDT', 'up'); // already top -> unchanged
+  assert.deepEqual(col.symbols, ['XRPUSDT', 'ETHUSDT', 'BTCUSDT', 'SOLUSDT', 'BNBUSDT']);
+  col = nudgeSymbolInWatchlistCollection(col, 'BNBUSDT', 'down'); // already bottom -> unchanged
+  assert.deepEqual(col.symbols, ['XRPUSDT', 'ETHUSDT', 'BTCUSDT', 'SOLUSDT', 'BNBUSDT']);
+
+  // Materialize a column-sorted snapshot before nudging so list doesn't jump
+  const sortedSnapshot = {
+    ungrouped: ['BNBUSDT', 'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'XRPUSDT'],
+  };
+  col = nudgeSymbolInWatchlistCollection(col, 'ETHUSDT', 'up', sortedSnapshot);
+  assert.deepEqual(col.symbols, ['BNBUSDT', 'ETHUSDT', 'BTCUSDT', 'SOLUSDT', 'XRPUSDT']);
+
+  // Cross-section drag placement & in-section reordering
+  col = createWatchlistSection(col, 'CORE', 'sec-core');
+  col = moveSymbolToWatchlistSection(col, 'BTCUSDT', 'sec-core');
+  col = moveSymbolToWatchlistSection(col, 'SOLUSDT', 'sec-core');
+  // Drag ETHUSDT directly before SOLUSDT inside sec-core
+  col = reorderSymbolInWatchlistCollection(col, 'ETHUSDT', 'SOLUSDT', 'sec-core', 'before');
+  assert.deepEqual(col.sections?.[0].symbols, ['BTCUSDT', 'ETHUSDT', 'SOLUSDT']);
+  assert.deepEqual(getUngroupedWatchlistSymbols(col), ['BNBUSDT', 'XRPUSDT']);
+  // Nudge SOLUSDT up inside sec-core
+  col = nudgeSymbolInWatchlistCollection(col, 'SOLUSDT', 'up');
+  assert.deepEqual(col.sections?.[0].symbols, ['BTCUSDT', 'SOLUSDT', 'ETHUSDT']);
+});
+
 
