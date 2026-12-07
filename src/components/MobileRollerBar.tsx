@@ -15,8 +15,9 @@ import {
   Undo2,
 } from 'lucide-react';
 import type { SnapMode } from '@luxalgo/vela';
-import { BYBIT_INTERVALS, type BybitInterval } from '../../shared/types';
-import { INTERVAL_LABELS } from '../lib/format';
+import type { BybitInterval } from '../../shared/types';
+import { INTERVAL_LABELS, INTERVAL_LONG_LABELS } from '../lib/format';
+import { filterFavoriteTimeframes, filterWatchlistUsdtPairs } from '../lib/mobileWheel';
 import { triggerHaptic } from '../lib/nativeBridge';
 import { VerticalWheelPicker, type WheelItem } from './VerticalWheelPicker';
 import { SentinelBotLogo } from './SentinelLogoIcon';
@@ -176,23 +177,25 @@ export const MobileRollerBar = memo(function MobileRollerBar({
     }
   };
 
+  // Strictly include ONLY USDT pairs from the currently selected watchlist (in its current sorted order)
   const pairItems = useMemo<ReadonlyArray<WheelItem<string>>>(() => {
-    const symbolPool = watchlist.includes(activeSymbol)
-      ? watchlist
-      : [activeSymbol, ...watchlist];
-    return symbolPool.map((sym) => ({
+    const usdtOnly = filterWatchlistUsdtPairs(watchlist);
+    const pool = usdtOnly.length > 0 ? usdtOnly : [activeSymbol];
+    return pool.map((sym) => ({
       value: sym,
       label: sym,
+      overlayLabel: sym,
     }));
   }, [watchlist, activeSymbol]);
 
-  // Strictly display ONLY favorite timeframes in canonical order
+  // Strictly include ONLY favorite timeframes in canonical order
   const favoriteTimeframeItems = useMemo<ReadonlyArray<WheelItem<BybitInterval>>>(() => {
-    const ordered = BYBIT_INTERVALS.filter((tf) => favoriteTimeframes.includes(tf));
+    const ordered = filterFavoriteTimeframes(favoriteTimeframes);
     const pool = ordered.length > 0 ? ordered : [activeInterval];
     return pool.map((tf) => ({
       value: tf,
       label: INTERVAL_LABELS[tf],
+      overlayLabel: INTERVAL_LONG_LABELS[tf],
     }));
   }, [favoriteTimeframes, activeInterval]);
 
@@ -200,30 +203,29 @@ export const MobileRollerBar = memo(function MobileRollerBar({
     <div
       data-testid="mobile-roller-bar"
       aria-label="Pair and timeframe roller with quick chart actions"
-      className={`${isFullscreen ? 'flex' : 'flex lg:hidden'} h-[46px] border-t sentinel-bar px-1.5 items-center justify-between gap-1.5 shrink-0 z-30`}
+      className={`${isFullscreen ? 'flex' : 'flex lg:hidden'} h-[48px] border-t sentinel-bar px-1.5 items-center justify-between gap-1.5 shrink-0 z-30`}
     >
-      {/* Left: Compact Rollable Pair + Favorite Timeframes Roller */}
-      <div className="flex items-center gap-1 shrink-0">
+      {/* Left: Compact Rollable Selected-Watchlist USDT Pairs + Favorite Timeframes Roller */}
+      <div className="flex items-center gap-1.5 shrink-0">
         <VerticalWheelPicker
-          ariaLabel="Roll or tap perpetual pair"
+          variant="pair"
+          ariaLabel="Drag vertically to scroll selected watchlist USDT pairs or tap to search"
           items={pairItems}
           value={activeSymbol}
+          triggerLabel={activeSymbol}
           onChange={onSelectSymbol}
           onTapActive={onOpenSymbolSearch}
-          widthClass="w-[88px]"
+          widthClass="min-w-[80px] max-w-[96px]"
         />
-        <span className="h-6 w-px bg-[rgba(110,150,215,0.22)] shrink-0" aria-hidden="true" />
         <VerticalWheelPicker
-          ariaLabel="Roll favorite timeframes or tap for all timeframes"
+          variant="timeframe"
+          ariaLabel="Drag vertically to scroll favorite timeframes or tap for all timeframes"
           items={favoriteTimeframeItems}
-          value={
-            favoriteTimeframeItems.some((item) => item.value === activeInterval)
-              ? activeInterval
-              : favoriteTimeframeItems[0].value
-          }
+          value={activeInterval}
+          triggerLabel={INTERVAL_LABELS[activeInterval]}
           onChange={onSelectInterval}
           onTapActive={onOpenTimeframePicker}
-          widthClass="w-[40px]"
+          widthClass="w-[46px]"
         />
       </div>
 

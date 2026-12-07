@@ -1120,10 +1120,21 @@ export class AppDatabase {
     this.notifyMutated();
   }
 
-  public deleteTelegramTopic(chatId: string, topicKey: string): void {
-    const res = this.db
-      .prepare('DELETE FROM telegram_topics WHERE chat_id = ? AND topic_key = ?')
-      .run(chatId.trim(), topicKey.trim());
+  public deleteTelegramTopic(
+    chatId: string,
+    topicKey: string,
+    expectedThreadId?: number
+  ): void {
+    const res =
+      typeof expectedThreadId === 'number' && Number.isInteger(expectedThreadId) && expectedThreadId > 0
+        ? this.db
+            .prepare(
+              'DELETE FROM telegram_topics WHERE chat_id = ? AND topic_key = ? AND thread_id = ?'
+            )
+            .run(chatId.trim(), topicKey.trim(), expectedThreadId)
+        : this.db
+            .prepare('DELETE FROM telegram_topics WHERE chat_id = ? AND topic_key = ?')
+            .run(chatId.trim(), topicKey.trim());
     if (res.changes > 0) this.notifyMutated();
   }
 

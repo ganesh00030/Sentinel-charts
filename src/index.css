@@ -176,33 +176,17 @@
   z-index: 49 !important;
 }
 
+@media (max-width: 1023px), (pointer: coarse) and (max-height: 540px) {
+  /* Hide floating drawing settings bar in mobile view (keep full settings modal via double-tap/long-press) */
+  .vela-dpop,
+  .sentinel-dpop-templates-menu {
+    display: none !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+}
+
 @media (max-width: 1023px) {
-  .vela-dpop {
-    max-width: calc(100vw - 16px) !important;
-    border-radius: 10px !important;
-  }
-
-  .vela-dpop > div:first-child {
-    overflow-x: auto !important;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-    max-width: 100%;
-    padding: 5px 6px !important;
-    gap: 3px !important;
-    touch-action: pan-x;
-  }
-
-  .vela-dpop > div:first-child::-webkit-scrollbar {
-    display: none;
-  }
-
-  .vela-dpop .vela-dpop-btn,
-  .vela-dpop .vela-dpop-grip {
-    flex-shrink: 0 !important;
-    min-width: 30px !important;
-    min-height: 30px !important;
-  }
-
   .vela-dsp-pass {
     justify-content: center !important;
     align-items: center !important;
@@ -227,6 +211,11 @@
     overflow-y: auto !important;
   }
 
+  .vela-dsp .vela-dialog-footer {
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+  }
+
   .vela-popover,
   [data-slot='popover'],
   [data-slot='popover-content'],
@@ -238,13 +227,51 @@
   }
 }
 
-/* Guarantee high-contrast, touch-selectable inline Text drawing editor on desktop & mobile */
+/* Guarantee high-contrast, touch-selectable inline Text/Callout/Note/Comment/Signpost editor on desktop & mobile */
 textarea.sentinel-vela-text-editor {
   z-index: 42 !important;
   user-select: text !important;
   -webkit-user-select: text !important;
   touch-action: manipulation !important;
   pointer-events: auto !important;
+  background: rgba(12, 19, 38, 0.97) !important;
+  border: 1.5px solid #00c8ff !important;
+  border-radius: 6px !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65) !important;
+  min-width: 132px !important;
+  min-height: 36px !important;
+  caret-color: #00e0ff !important;
+}
+
+.sentinel-vela-text-done {
+  position: absolute;
+  z-index: 43;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 224, 255, 0.55);
+  background: rgba(6, 12, 24, 0.96);
+  color: #00e0ff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+}
+
+.sentinel-vela-text-done:active {
+  background: rgba(0, 224, 255, 0.18);
+}
+
+.vela-dialog.vela-dsp .vela-dialog-footer [data-drawing-action='sentinel-mobile-delete'] {
+  color: #f43f5e !important;
+  border-color: rgba(244, 63, 94, 0.38) !important;
+}
+
+.vela-dialog.vela-dsp .vela-dialog-footer [data-drawing-action='sentinel-mobile-delete']:hover {
+  background-color: rgba(244, 63, 94, 0.14) !important;
 }
 
 /* Guarantee opaque Sentinel dark surfaces & high-contrast controls on all Vela drawing dialogs,

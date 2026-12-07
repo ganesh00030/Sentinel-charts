@@ -278,5 +278,73 @@ test('shouldAllowHapticTick enforces cooldown throttling to prevent excessive mo
   assert.equal(shouldAllowHapticTick(1120, 1000, 120), true);
 });
 
+test('filterWatchlistUsdtPairs keeps strictly USDT pairs from selected watchlist in sorted order', async () => {
+  const { filterWatchlistUsdtPairs } = await import('../../src/lib/mobileWheel.ts');
+  const mixed = [
+    'BNBUSDT',
+    'CRYPTOCAP:USDT.D',
+    'XRPUSDT',
+    'BTCUSD',
+    'DOGEUSDT',
+    'XRPUSDT',
+    'SOLUSDC',
+    'HYPEUSDT',
+  ];
+  assert.deepEqual(filterWatchlistUsdtPairs(mixed), [
+    'BNBUSDT',
+    'XRPUSDT',
+    'DOGEUSDT',
+    'HYPEUSDT',
+  ]);
+});
+
+test('filterFavoriteTimeframes returns only favorite timeframes with full human-readable overlay labels', async () => {
+  const { filterFavoriteTimeframes } = await import('../../src/lib/mobileWheel.ts');
+  const { INTERVAL_LONG_LABELS } = await import('../../src/lib/format.ts');
+  const { BYBIT_INTERVALS } = await import('../../shared/types.ts');
+
+  const favorites = filterFavoriteTimeframes(['D', '15', '240', '60', '5']);
+  assert.deepEqual(favorites, ['5', '15', '60', '240', 'D']);
+  assert.equal(INTERVAL_LONG_LABELS['5'], '5 minutes');
+  assert.equal(INTERVAL_LONG_LABELS['60'], '1 hour');
+  assert.equal(INTERVAL_LONG_LABELS['240'], '4 hours');
+  assert.equal(INTERVAL_LONG_LABELS['D'], '1 day');
+
+  for (const tf of BYBIT_INTERVALS) {
+    assert.ok(INTERVAL_LONG_LABELS[tf] && INTERVAL_LONG_LABELS[tf].length > 0);
+  }
+});
+
+test('computeWheelDrumSlots renders 7-slot 3D perspective curve without duplicate items on short lists', async () => {
+  const { computeWheelDrumSlots } = await import('../../src/lib/mobileWheel.ts');
+
+  const pairs = ['ETHUSDT', 'SOLUSDT', 'XRPUSDT', 'BNBUSDT', 'DOGEUSDT', 'ZECUSDT', 'HYPEUSDT'];
+  const slots = computeWheelDrumSlots(pairs, 3, true, 3);
+  assert.equal(slots.length, 7);
+  assert.deepEqual(
+    slots.map((s) => s.item),
+    pairs
+  );
+
+  const center = slots.find((s) => s.slotOffset === 0)!;
+  const near = slots.find((s) => s.slotOffset === 1)!;
+  const mid = slots.find((s) => s.slotOffset === 2)!;
+  const far = slots.find((s) => s.slotOffset === 3)!;
+  assert.equal(center.isCenter, true);
+  assert.equal(center.scale, 1);
+  assert.equal(center.opacity, 1);
+  assert.ok(center.scale > near.scale && near.scale > mid.scale && mid.scale > far.scale);
+  assert.ok(center.opacity > near.opacity && near.opacity > mid.opacity && mid.opacity > far.opacity);
+  assert.ok(near.translateY > 0 && mid.translateY > near.translateY && far.translateY > mid.translateY);
+
+  // Short circular favorite list (5 items) never duplicates an item in the same drum view
+  const shortFavs = ['5', '15', '60', '240', 'D'];
+  const shortSlots = computeWheelDrumSlots(shortFavs, 0, true, 3);
+  assert.equal(shortSlots.length, 5);
+  assert.equal(new Set(shortSlots.map((s) => s.item)).size, 5);
+  assert.equal(shortSlots.find((s) => s.slotOffset === 0)?.item, '5');
+  assert.equal(shortSlots.find((s) => s.slotOffset === -1)?.item, 'D');
+});
+
 
 

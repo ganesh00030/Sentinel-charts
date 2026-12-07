@@ -34,6 +34,7 @@ import {
   VELA_TOOL_SHORTCUTS,
   applyAdaptivePriceAxisWidth,
   buildSentinelVelaToolbarOption,
+  cancelVelaDrawingInteraction,
   computeAdaptivePriceAxisWidth,
   computeAutoLockBulkPatches,
   computeGrabHandlePanFraction,
@@ -42,10 +43,12 @@ import {
   computeVelaPlusButtonState,
   enforceAutoLockOnDoc,
   extractVelaPositionSetup,
-  findPositionDrawingAtPoint,
+  findVelaDrawingAtPoint,
+  formatStudyCrosshairValue,
   formatVelaPriceAxisTicks,
   formatVelaPriceSurface,
   getContrastTextColor,
+  getVelaDrawingDisplayLabel,
   getVelaNativeRenderer,
   installVelaAutoLockSupport,
   installVelaCrosshairSmoothing,
@@ -55,6 +58,7 @@ import {
   installVelaTemplateMenuSupport,
   installVelaTextDrawingFix,
   invalidateVelaScene,
+  isEditableTextDrawingType,
   isVelaChartDragging,
   isVelaPositionType,
   loadVelaAutoLock,
@@ -65,11 +69,15 @@ import {
   loadVelaToolDefaults,
   loadVelaToolTemplates,
   normalizeVelaToolTemplatesMap,
+  openVelaDrawingSettingsPanel,
+  openVelaTextEditor,
   registerSentinelDrawingIcons,
   resolveActiveHandleReadout,
   resolveActivePositionCrosshair,
   resolveLiveSelectedDrawingAxisTags,
   resolveLiveSelectedPositionAxisLevels,
+  resolveVelaChartPaneAtY,
+  resolveVelaPlotLocalPoint,
   resolveVisibleTradePreview,
   saveVelaAutoLock,
   saveVelaDrawingsDoc,
@@ -111,6 +119,7 @@ import {
   Settings2,
   SlidersHorizontal,
   Trash2,
+  Type,
   Unlock,
   WandSparkles,
   X,
@@ -470,6 +479,10 @@ export const TradingChartPane = memo(function TradingChartPane({
     x: number;
     y: number;
     price: number;
+    paneKind: 'price' | 'study';
+    studyValue: number | null;
+    studyLabel: string | null;
+    timeSec: number | null;
     timeLabel: string;
     rightScaleWidth: number;
   } | null>(null);
@@ -516,6 +529,10 @@ export const TradingChartPane = memo(function TradingChartPane({
         x: number;
         y: number;
         price: number;
+        paneKind: 'price' | 'study';
+        studyValue: number | null;
+        studyLabel: string | null;
+        timeSec: number | null;
         timeLabel: string;
         rightScaleWidth: number;
       } | null
@@ -524,6 +541,13 @@ export const TradingChartPane = memo(function TradingChartPane({
       if (next === null) {
         mobileCrosshairDraggingRef.current = false;
         setIsGrabPanning(false);
+      }
+      if (chartRef.current) {
+        try {
+          getVelaNativeRenderer(chartRef.current)?.renderCrosshairLayer?.();
+        } catch {
+          // Safe guard
+        }
       }
       setMobileCrosshair(next);
     },
@@ -1380,13 +1404,7 @@ export const TradingChartPane = memo(function TradingChartPane({
           wickDownColor: cfg.symbol.wickDownColor,
           colorBarsOnPrevClose: cfg.symbol.colorBarsOnPrevClose,
         },
-        mobileCrosshairRef.current
-          ? {
-              x: mobileCrosshairRef.current.x,
-              y: mobileCrosshairRef.current.y,
-              color: cfg.canvas.crosshairColor,
-            }
-          : null,
+        null,
         undefined,
         {
           enabled: !hideAll && Boolean(curInd.volumeProfile),
@@ -2117,7 +2135,21 @@ export const TradingChartPane = memo(function TradingChartPane({
       onSmoothedPosition: () => {
         syncDrawingHandleReadout(bridgeRef.current?.viewport ?? null);
       },
+      onRenderPaneKind: (kind) => {
+        crosshairPaneKindRef.current = kind;
+      },
       getOverrideCrosshair: () => resolveActivePositionCrosshair(chart),
+      getMobileCrosshair: () => {
+        const mc = mobileCrosshairRef.current;
+        if (!mc) return null;
+        const canvasCfg = chartSettingsRef.current.canvas;
+        return {
+          x: mc.x,
+          y: mc.y,
+          color: canvasCfg.crosshairColor,
+          style: canvasCfg.crosshairStyle,
+        };
+      },
       getPinnedCrosshair: () => {
         if (
           (isHoveringPlusBtnRef.current || plusMenuOpenRef.current) &&
@@ -2350,6 +2382,50 @@ export const TradingChartPane = memo(function TradingChartPane({
                 saving: false,
               });
               void triggerHaptic('light');
+            },
+          });
+        }
+      }
+
+      const isTouchOrMobileViewport =
+        typeof window !== 'undefined' &&
+        (window.innerWidth < 1024 ||
+          (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches));
+      if (isTouchOrMobileViewport) {
+        const isLocked = Boolean(drawing.locked);
+        actions.push({
+          id: 'sentinel-mobile-lock',
+          icon: isLocked ? 'sentinel.unlock' : 'sentinel.lock',
+          label: isLocked ? 'Unlock' : 'Lock',
+          toolbar: false,
+          settings: true,
+          run: () => {
+            try {
+              chart.drawings.lock(drawing.id, !isLocked);
+              const native = getVelaNativeRenderer(chart);
+              native?.userDrawings?.popup?.close?.();
+            } catch {
+              // Safe guard
+            }
+            void triggerHaptic('light');
+          },
+        });
+        if (!isLocked) {
+          actions.push({
+            id: 'sentinel-mobile-delete',
+            icon: 'sentinel.trash',
+            label: 'Delete',
+            toolbar: false,
+            settings: true,
+            run: () => {
+              try {
+                const native = getVelaNativeRenderer(chart);
+                native?.userDrawings?.popup?.close?.();
+                chart.drawings.remove(drawing.id);
+              } catch {
+                // Safe guard
+              }
+              void triggerHaptic('medium');
             },
           });
         }
@@ -4828,19 +4904,55 @@ export const TradingChartPane = memo(function TradingChartPane({
     scheduleOverlayDraw,
   ]);
 
-  // Helper: compute crosshair coordinate, price, and time (including future projected timestamps) for mobile long-press
+  // Helper: compute crosshair coordinate, price/study value, and time (spanning price + RSI panes) for mobile long-press
   const computeMobileCrosshairAt = useCallback((clientX: number, clientY: number) => {
     const container = containerRef.current;
     const vp = bridgeRef.current?.viewport;
     if (!container || !vp) return null;
-    const rect = container.getBoundingClientRect();
-    const gutter = toolbarGutterRef.current;
+    const localPt = resolveVelaPlotLocalPoint(
+      chartRef.current,
+      container,
+      clientX,
+      clientY,
+      toolbarGutterRef.current
+    );
+    if (!localPt) return null;
     const rightW = vp.rightScaleWidth || 68;
-    const pane0H = vp.height || rect.height;
-    const rawX = Math.max(2, Math.min(vp.width - 2, clientX - rect.left - gutter));
-    const y = Math.max(8, Math.min(pane0H - 8, clientY - rect.top));
-    const rawPrice = vp.coords.yToPrice(y + vp.bounds.top, vp.scale, vp.bounds);
-    if (!Number.isFinite(rawPrice)) return null;
+    const totalPlotH = Math.max(vp.height || 0, Number(vp.coords.height) || vp.height || container.clientHeight);
+    const rawX = Math.max(2, Math.min(vp.width - 2, localPt.x));
+    const y = Math.max(8, Math.min(Math.max(16, totalPlotH - 8), localPt.y));
+
+    const matchedPane = resolveVelaChartPaneAtY(chartRef.current, y);
+    let paneKind: 'price' | 'study' = 'price';
+    let studyValue: number | null = null;
+    let studyLabel: string | null = null;
+    let resolvedPrice = 0;
+
+    if (matchedPane && matchedPane.kind === 'study' && matchedPane.scale) {
+      paneKind = 'study';
+      const rawStudy = vp.coords.yToPrice(
+        y,
+        matchedPane.scale as Parameters<typeof vp.coords.yToPrice>[1],
+        matchedPane.bounds
+      );
+      if (Number.isFinite(rawStudy)) {
+        studyValue = Number(rawStudy);
+        studyLabel = formatStudyCrosshairValue(studyValue, matchedPane.scale);
+      }
+      const fallbackPrice =
+        tickerLastPriceRef.current ?? klinesRef.current[klinesRef.current.length - 1]?.close ?? 0;
+      resolvedPrice = Number.isFinite(fallbackPrice) ? fallbackPrice : 0;
+    } else {
+      const priceBounds =
+        matchedPane && matchedPane.kind === 'price' ? matchedPane.bounds : vp.bounds;
+      const priceScaleObj =
+        matchedPane && matchedPane.kind === 'price' && matchedPane.scale
+          ? (matchedPane.scale as Parameters<typeof vp.coords.yToPrice>[1])
+          : vp.scale;
+      const rawPrice = vp.coords.yToPrice(y, priceScaleObj, priceBounds);
+      if (!Number.isFinite(rawPrice)) return null;
+      resolvedPrice = Number(rawPrice);
+    }
 
     const arr = klinesRef.current;
     let x = rawX;
@@ -4878,21 +4990,27 @@ export const TradingChartPane = memo(function TradingChartPane({
     return {
       x,
       y,
-      price: Number(rawPrice),
+      price: resolvedPrice,
+      paneKind,
+      studyValue,
+      studyLabel,
+      timeSec,
       timeLabel,
       rightScaleWidth: rightW,
     };
   }, []);
 
   // Mobile Long-Press Handlers:
-  // 1) Long-pressing an UNSELECTED Long/Short position drawing on mobile opens its quick action menu.
-  //    (When already selected, touches belong exclusively to handle drags & the floating settings toolbar.)
-  // 2) Long-pressing empty chart space on mobile activates precision mobile crosshair.
+  // 1) Long-pressing ANY drawing (Trendline, Fib, H-Line, Box, Text/Callout/Note/Comment/Signpost,
+  //    Long/Short Position, etc. — whether selected or unselected, locked or unlocked) opens the
+  //    Sentinel Mobile Drawing Action Menu with Edit Text, Settings, Duplicate, Lock/Unlock, Hide,
+  //    Z-order, and Delete. (Dragging > 10px cancels the timer so normal drags work cleanly.)
+  // 2) Long-pressing empty chart space (in either the price pane or the RSI panel) activates precision mobile crosshair.
   const handleTouchStartChart = (e: React.TouchEvent<HTMLDivElement>) => {
     const targetEl = e.target as HTMLElement | null;
     if (
       targetEl?.closest(
-        '.vela-dpop, .vela-dialog, .vela-popover, [data-slot="popover"], [data-slot="dialog-content"], [role="menu"], [data-testid^="price-plus-menu-"], [data-testid^="mobile-position-longpress-menu-"], [data-testid^="crosshair-pan-grab-"], [data-testid^="footprint-mode-bar-"], textarea, input, button'
+        '.vela-dpop, .vela-dialog, .vela-popover, .sentinel-vela-text-editor, .sentinel-vela-text-done, [data-slot="popover"], [data-slot="dialog-content"], [role="menu"], [data-testid^="price-plus-menu-"], [data-testid^="mobile-position-longpress-menu-"], [data-testid^="crosshair-pan-grab-"], [data-testid^="footprint-mode-bar-"], textarea, input, button'
       )
     ) {
       return;
@@ -4908,55 +5026,38 @@ export const TradingChartPane = memo(function TradingChartPane({
     }
     const t = e.touches[0];
 
-    // If any drawing is already selected (e.g. dragging Long/Short TP/SL/Entry handles or Fib), never intercept with long-press menu
-    if (selectedVelaIdsRef.current.length > 0) {
-      return;
-    }
-
     const container = containerRef.current;
-    const vp = bridgeRef.current?.viewport;
     const chart = chartRef.current;
-    if (
-      typeof window !== 'undefined' &&
-      window.innerWidth < 1024 &&
-      container &&
-      vp &&
-      chart &&
-      !mobileCrosshairRef.current
-    ) {
-      const rect = container.getBoundingClientRect();
-      const localX = t.clientX - rect.left - toolbarGutterRef.current;
-      const localY = t.clientY - rect.top;
-      const hitPosition = findPositionDrawingAtPoint(
-        chart.drawings.all(),
-        {
-          timeToX: (timeMs) => vp.coords.timeToX(timeMs),
-          priceToY: (price) => vp.coords.priceToY(price, vp.scale, vp.bounds) - vp.bounds.top,
-        },
-        localX,
-        localY,
-        14
+    if (container && chart && !mobileCrosshairRef.current) {
+      const localPt = resolveVelaPlotLocalPoint(
+        chart,
+        container,
+        t.clientX,
+        t.clientY,
+        toolbarGutterRef.current
       );
-      if (hitPosition) {
+      const hitDrawing = localPt
+        ? findVelaDrawingAtPoint(chart, localPt.x, localPt.y, 24)
+        : null;
+      if (hitDrawing) {
+        const rect = container.getBoundingClientRect();
+        const menuX = t.clientX - rect.left;
+        const menuY = t.clientY - rect.top;
         touchOriginRef.current = { x: t.clientX, y: t.clientY };
         if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
         longPressTimerRef.current = setTimeout(() => {
           longPressTimerRef.current = null;
           void triggerHaptic('medium');
-          try {
-            chart.drawings.select(hitPosition.id);
-          } catch {
-            // Safe guard
-          }
           awaitingLongPressReleaseRef.current = true;
+          cancelVelaDrawingInteraction(chart);
           updateMobileCrosshair(null);
           setPlusMenu(null);
           setPositionLongPressMenu({
-            drawingId: hitPosition.id,
-            x: localX,
-            y: localY,
+            drawingId: hitDrawing.id,
+            x: menuX,
+            y: menuY,
           });
-        }, 460);
+        }, 420);
         return;
       }
     }
@@ -5582,7 +5683,11 @@ export const TradingChartPane = memo(function TradingChartPane({
   };
 
   const latestCandle = displayedKlines[displayedKlines.length - 1] ?? null;
-  const displayedCandle = hoverInfo?.candle ?? latestCandle;
+  const mobileCrosshairCandle =
+    mobileCrosshair?.timeSec != null
+      ? displayedKlines.find((c) => c.time === mobileCrosshair.timeSec) ?? null
+      : null;
+  const displayedCandle = hoverInfo?.candle ?? mobileCrosshairCandle ?? latestCandle;
   const candleBull = displayedCandle ? displayedCandle.close >= displayedCandle.open : true;
   const latestBull = latestCandle ? latestCandle.close >= latestCandle.open : true;
   const bullCandleColor = chartSettings.symbol.bodyUpColor || '#10b981';
@@ -6105,12 +6210,16 @@ export const TradingChartPane = memo(function TradingChartPane({
               </button>
             ) : (
               (() => {
-                const hoveredRsi1 = hoverInfo
-                  ? indicatorSeriesData.maps.rsi1.get(hoverInfo.candle.time)?.value ?? null
-                  : null;
-                const hoveredRsi2 = hoverInfo
-                  ? indicatorSeriesData.maps.rsi2.get(hoverInfo.candle.time)?.value ?? null
-                  : null;
+                const activeRsiTimeSec =
+                  hoverInfo?.candle.time ?? mobileCrosshair?.timeSec ?? null;
+                const hoveredRsi1 =
+                  activeRsiTimeSec !== null
+                    ? indicatorSeriesData.maps.rsi1.get(activeRsiTimeSec)?.value ?? null
+                    : null;
+                const hoveredRsi2 =
+                  activeRsiTimeSec !== null
+                    ? indicatorSeriesData.maps.rsi2.get(activeRsiTimeSec)?.value ?? null
+                    : null;
                 const activeRsi1 =
                   hoveredRsi1 ??
                   (indicatorSeriesData.rsi1.length > 0
@@ -6924,42 +7033,46 @@ export const TradingChartPane = memo(function TradingChartPane({
             style={{ top: Math.max(8, mobileCrosshair.y - 11) }}
             className="pointer-events-none absolute right-[1px] z-30 px-1.5 py-0.5 rounded-[2px] bg-[#2962ff] text-white font-mono-tabular text-[10px] font-bold shadow"
           >
-            {formatPrice(mobileCrosshair.price, priceScale)}
+            {mobileCrosshair.paneKind === 'study' && mobileCrosshair.studyLabel
+              ? mobileCrosshair.studyLabel
+              : formatPrice(mobileCrosshair.price, priceScale)}
           </div>
 
-          <button
-            ref={mobilePlusBtnRef}
-            type="button"
-            data-testid={`mobile-crosshair-plus-${paneId}`}
-            style={{
-              top: Math.max(8, mobileCrosshair.y - 12),
-              right: mobileCrosshair.rightScaleWidth + 4,
-            }}
-            onPointerDown={(e) => {
-              e.stopPropagation();
-            }}
-            onTouchStart={(e) => {
-              e.stopPropagation();
-            }}
-            onClick={(e) => {
-              e.stopPropagation();
-              e.preventDefault();
-              setPlusMenu((prev) =>
-                prev && Math.abs(prev.price - mobileCrosshair.price) < 1e-9
-                  ? null
-                  : {
-                      price: mobileCrosshair.price,
-                      y: mobileCrosshair.y,
-                      rightOffset: mobileCrosshair.rightScaleWidth + 32,
-                    }
-              );
-              void triggerHaptic('light');
-            }}
-            aria-label="Open quick price alert and order actions"
-            className="absolute z-[32] w-7 h-7 rounded-full bg-[#2962ff] hover:bg-[#1e53e5] border border-white/40 text-white flex items-center justify-center shadow-lg cursor-pointer touch-manipulation"
-          >
-            <Plus className="w-4 h-4" aria-hidden="true" />
-          </button>
+          {mobileCrosshair.paneKind === 'price' && (
+            <button
+              ref={mobilePlusBtnRef}
+              type="button"
+              data-testid={`mobile-crosshair-plus-${paneId}`}
+              style={{
+                top: Math.max(8, mobileCrosshair.y - 12),
+                right: mobileCrosshair.rightScaleWidth + 4,
+              }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+              }}
+              onTouchStart={(e) => {
+                e.stopPropagation();
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                setPlusMenu((prev) =>
+                  prev && Math.abs(prev.price - mobileCrosshair.price) < 1e-9
+                    ? null
+                    : {
+                        price: mobileCrosshair.price,
+                        y: mobileCrosshair.y,
+                        rightOffset: mobileCrosshair.rightScaleWidth + 32,
+                      }
+                );
+                void triggerHaptic('light');
+              }}
+              aria-label="Open quick price alert and order actions"
+              className="absolute z-[32] w-7 h-7 rounded-full bg-[#2962ff] hover:bg-[#1e53e5] border border-white/40 text-white flex items-center justify-center shadow-lg cursor-pointer touch-manipulation"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
 
           {mobileCrosshair.timeLabel && (
             <div
@@ -7048,8 +7161,8 @@ export const TradingChartPane = memo(function TradingChartPane({
                     );
                     if (updated) {
                       updateMobileCrosshair({
-                        ...activeCross,
-                        timeLabel: updated.timeLabel,
+                        ...updated,
+                        y: activeCross.y,
                       });
                     }
                   }
@@ -7318,7 +7431,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         </div>
       )}
 
-      {/* Mobile-only Long-Press Replacement Menu for Long/Short (`position`) Drawings */}
+      {/* Mobile Long-Press Action Menu for ALL Drawings (Edit Text, Settings, Lock, Duplicate, Delete, etc.) */}
       {positionLongPressMenu && (() => {
         const chart = chartRef.current;
         if (!chart) return null;
@@ -7326,7 +7439,11 @@ export const TradingChartPane = memo(function TradingChartPane({
           .all()
           .find((d) => d.id === positionLongPressMenu.drawingId);
         if (!targetDrawing) return null;
-        const setup = extractVelaPositionSetup(targetDrawing);
+        const isPosition = isVelaPositionType(targetDrawing.type);
+        const isEditableText = isEditableTextDrawingType(targetDrawing.type);
+        const isHLine = targetDrawing.type === 'hline';
+        const hlinePrice = isHLine ? targetDrawing.anchors[0]?.price : undefined;
+        const setup = isPosition ? extractVelaPositionSetup(targetDrawing) : null;
         const rrValue =
           setup && Math.abs(setup.entryPrice - setup.stopLoss) > 1e-9
             ? Math.abs(setup.takeProfit - setup.entryPrice) /
@@ -7336,7 +7453,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         const containerW = containerRef.current?.clientWidth ?? 360;
         const containerH = containerRef.current?.clientHeight ?? 480;
         const menuW = 224;
-        const menuH = 340;
+        const menuH = 350;
         const leftPx = Math.max(
           8,
           Math.min(containerW - menuW - 8, positionLongPressMenu.x - menuW / 2)
@@ -7357,40 +7474,44 @@ export const TradingChartPane = memo(function TradingChartPane({
           if (!chart) return;
           setPositionLongPressMenu(null);
           try {
-            chart.drawings.openSettings(targetDrawing.id);
-            const gearBtn = containerRef.current?.querySelector(
-              '.vela-dpop button[data-tip="Settings"]'
-            ) as HTMLButtonElement | null;
-            if (gearBtn) {
-              gearBtn.click();
+            if (openVelaDrawingSettingsPanel(chart, targetDrawing.id)) {
               return;
             }
-            const vp = bridgeRef.current?.viewport;
-            if (vp && containerRef.current) {
-              const xs = targetDrawing.anchors
-                .map((a) => vp.coords.timeToX(a.time))
-                .filter(Number.isFinite);
-              const ys = targetDrawing.anchors
-                .map((a) => vp.coords.priceToY(a.price, vp.scale, vp.bounds) - vp.bounds.top)
-                .filter(Number.isFinite);
-              if (xs.length > 0 && ys.length > 0) {
-                const rect = containerRef.current.getBoundingClientRect();
-                const cx = rect.left + (Math.min(...xs) + Math.max(...xs)) / 2;
-                const cy = rect.top + (Math.min(...ys) + Math.max(...ys)) / 2;
-                const canvas = containerRef.current.querySelector('canvas');
-                canvas?.dispatchEvent(
-                  new MouseEvent('dblclick', {
-                    bubbles: true,
-                    cancelable: true,
-                    clientX: cx,
-                    clientY: cy,
-                  })
-                );
-              }
-            }
+            chart.drawings.openSettings(targetDrawing.id);
           } catch {
             // Safe guard
           }
+        };
+
+        const handleEditText = () => {
+          if (!chart || isLocked) return;
+          setPositionLongPressMenu(null);
+          void triggerHaptic('light');
+          openVelaTextEditor(chart, targetDrawing.id);
+        };
+
+        const handleCreateHLineAlert = () => {
+          if (!Number.isFinite(hlinePrice) || !hlinePrice || hlinePrice <= 0 || !onCreateAlertRef.current) return;
+          setPositionLongPressMenu(null);
+          const refPx =
+            tickerLastPriceRef.current ??
+            klinesRef.current[klinesRef.current.length - 1]?.close ??
+            hlinePrice;
+          const rect = containerRef.current?.getBoundingClientRect();
+          const ps = priceScaleRef.current;
+          setAlertDraft({
+            x: Math.max(
+              12 + toolbarGutterRef.current,
+              Math.min((rect?.width || 420) - 272, (rect?.width || 420) / 2 - 130)
+            ),
+            y: Math.max(48, Math.min((rect?.height || 320) - 235, (rect?.height || 320) / 2 - 80)),
+            priceStr: hlinePrice.toFixed(ps),
+            conditionType: hlinePrice >= refPx ? 'price_above' : 'price_below',
+            frequency: 'once',
+            channels: ['in_app', 'telegram'],
+            saving: false,
+          });
+          void triggerHaptic('light');
         };
 
         const handleSendToTrade = () => {
@@ -7430,26 +7551,32 @@ export const TradingChartPane = memo(function TradingChartPane({
           });
         };
 
+        const headerTitle = isPosition
+          ? setup?.side === 'Sell'
+            ? 'SHORT'
+            : 'LONG'
+          : getVelaDrawingDisplayLabel(targetDrawing.type);
+
         return (
           <div
             ref={positionMenuRef}
             role="menu"
-            aria-label="Long/Short position drawing actions"
+            aria-label="Drawing actions"
             data-testid={`mobile-position-longpress-menu-${paneId}`}
             onPointerDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
             style={{ left: Math.round(leftPx), top: Math.round(topPx), width: menuW }}
-            className="lg:hidden absolute z-45 max-w-[calc(100%-16px)] bg-[#0d1118]/98 backdrop-blur-md border border-[#303647] rounded-xl shadow-2xl py-1.5 text-xs text-[#e2e8f0] select-none"
+            className="absolute z-45 max-w-[calc(100%-16px)] bg-[#0d1118]/98 backdrop-blur-md border border-[#303647] rounded-xl shadow-2xl py-1.5 text-xs text-[#e2e8f0] select-none"
           >
             <div className="px-3 py-1.5 border-b border-[#1e293b] flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span
-                  className={`font-sentinel text-[11px] font-bold uppercase tracking-wider ${
-                    setup?.side === 'Sell' ? 'text-[#f43f5e]' : 'text-[#00e0ff]'
+                  className={`font-sentinel text-[11px] font-bold uppercase tracking-wider truncate ${
+                    isPosition && setup?.side === 'Sell' ? 'text-[#f43f5e]' : 'text-[#00e0ff]'
                   }`}
                 >
-                  {setup?.side === 'Sell' ? 'SHORT' : 'LONG'}
+                  {headerTitle}
                 </span>
                 {rrValue !== null && (
                   <span className="font-mono-tabular text-[10px] text-[#94a3b8]">
@@ -7459,13 +7586,26 @@ export const TradingChartPane = memo(function TradingChartPane({
               </div>
               <button
                 type="button"
-                aria-label="Close position menu"
+                aria-label="Close drawing menu"
                 onClick={() => runGuarded(() => setPositionLongPressMenu(null))}
                 className="p-0.5 text-[#64748b] hover:text-[#f1f5f9] cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
+
+            {isEditableText && !isLocked && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="mobile-pos-menu-edit-text"
+                onClick={() => runGuarded(handleEditText)}
+                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#00e0ff] font-medium cursor-pointer"
+              >
+                <Type className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Edit Text</span>
+              </button>
+            )}
 
             {setup && onTradeFromDrawing && (
               <button
@@ -7477,6 +7617,19 @@ export const TradingChartPane = memo(function TradingChartPane({
               >
                 <Briefcase className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>Send to Trade Panel</span>
+              </button>
+            )}
+
+            {isHLine && Number.isFinite(hlinePrice) && (hlinePrice ?? 0) > 0 && onCreateAlert && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="mobile-pos-menu-alert"
+                onClick={() => runGuarded(handleCreateHLineAlert)}
+                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#f59e0b] font-medium cursor-pointer"
+              >
+                <Bell className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Create Price Alert</span>
               </button>
             )}
 

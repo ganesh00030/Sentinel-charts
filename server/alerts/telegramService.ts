@@ -790,14 +790,33 @@ export class TelegramService {
   >();
   private readonly hydratedChats = new Set<string>();
   private readonly hydrateLocks = new Map<string, Promise<TelegramHydrationResult>>();
+  private readonly persistLocks = new Map<
+    string,
+    Promise<{ ok: boolean; pinned: boolean; description: boolean; botDescription?: boolean }>
+  >();
   private readonly chatMetaCache = new Map<string, TelegramChatMeta>();
   private readonly warnedNoPersistChats = new Set<string>();
   /** Tracks (chatId:key:threadId) entries rejected by Telegram as missing/deleted */
   private readonly staleEnvTopicKeys = new Set<string>();
+  /** Tracks freshly created (chatId:key:threadId) -> timestampMs so Telegram propagation lag never triggers duplicate recreation */
+  private readonly recentlyCreatedTopics = new Map<string, number>();
   private lastTopicError: TelegramTopicDiagnostics['lastTopicError'] = null;
 
   constructor(db: AppDatabase) {
     this.db = db;
+  }
+
+  private static readonly RECENT_TOPIC_GRACE_MS = 60_000;
+
+  private isRecentlyCreatedTopic(chatId: string, topicKey: string | undefined, threadId: number | null): boolean {
+    if (!topicKey || !threadId) return false;
+    const createdAt = this.recentlyCreatedTopics.get(`${chatId}:${topicKey}:${threadId}`);
+    if (createdAt === undefined) return false;
+    if (Date.now() - createdAt <= TelegramService.RECENT_TOPIC_GRACE_MS) {
+      return true;
+    }
+    this.recentlyCreatedTopics.delete(`${chatId}:${topicKey}:${threadId}`);
+    return false;
   }
 
   public getBotToken(): string {
@@ -996,30 +1015,60 @@ export class TelegramService {
   private applyChatResultMetadata(
     chatId: string,
     c: TelegramGetChatResult,
-    markHydrated = false
+    markHydrated = false,
+    extraSources?: {
+      botDescriptionTopics?: Record<string, number>;
+      updatesTopics?: Record<string, number>;
+    }
   ): { recoveredCount: number; isForum: boolean } {
     const pinnedText = c.pinned_message?.text ?? c.pinned_message?.caption ?? '';
     const hasSentinelPin = isSentinelTopicRegistryMessage(pinnedText);
     const prevMeta = this.chatMetaCache.get(chatId);
 
-    // Recover from both description (<=255 chars) and pinned registry message (<=4096 chars).
-    // Pinned registry wins on overlap because it is never truncated by Telegram's 255-char description cap.
-    const recovered: Record<string, number> = {
-      ...parseTopicsFromChatDescription(c.description),
-      ...(hasSentinelPin ? parseTopicsFromPinnedMessage(pinnedText) : {}),
-    };
+    const existingDbTopics = this.db.getTelegramTopics(chatId);
+    const descTopics = parseTopicsFromChatDescription(c.description);
+    const botDescTopics = extraSources?.botDescriptionTopics ?? {};
+    const updatesTopics = extraSources?.updatesTopics ?? {};
+    const pinnedTopics = hasSentinelPin ? parseTopicsFromPinnedMessage(pinnedText) : {};
+
+    // Authoritative merge precedence (lowest -> highest):
+    // 1. getUpdates (only fills keys missing from all registries & existing DB)
+    // 2. chat.description [ST:...] (255-char cap; only fills missing keys on diagnose, or overlaid by botDesc/pinned on full hydration)
+    // 3. botDescription [ST:<chatId>:...] (512-char cap; never truncated by 255-char group description or displaced by user pins)
+    // 4. pinned_message Sentinel Topic Registry (4096-char lossless source of truth)
+    const mergedRecovered: Record<string, number> = {};
+
+    for (const [topicKey, threadId] of Object.entries(updatesTopics)) {
+      if (!existingDbTopics[topicKey] && !this.staleEnvTopicKeys.has(`${chatId}:${topicKey}:${threadId}`)) {
+        mergedRecovered[topicKey] = threadId;
+      }
+    }
+    for (const [topicKey, threadId] of Object.entries(descTopics)) {
+      if (this.staleEnvTopicKeys.has(`${chatId}:${topicKey}:${threadId}`)) continue;
+      // On non-hydrating diagnose() calls, do not let a potentially stale 255-char description overwrite a fresher SQLite entry
+      if (!markHydrated && existingDbTopics[topicKey]) continue;
+      mergedRecovered[topicKey] = threadId;
+    }
+    for (const [topicKey, threadId] of Object.entries(botDescTopics)) {
+      if (!this.staleEnvTopicKeys.has(`${chatId}:${topicKey}:${threadId}`)) {
+        mergedRecovered[topicKey] = threadId;
+      }
+    }
+    for (const [topicKey, threadId] of Object.entries(pinnedTopics)) {
+      if (!this.staleEnvTopicKeys.has(`${chatId}:${topicKey}:${threadId}`)) {
+        mergedRecovered[topicKey] = threadId;
+      }
+    }
 
     let recoveredCount = 0;
-    for (const [topicKey, threadId] of Object.entries(recovered)) {
-      if (!this.staleEnvTopicKeys.has(`${chatId}:${topicKey}:${threadId}`)) {
-        this.db.upsertTelegramTopic(
-          chatId,
-          topicKey,
-          threadId,
-          resolveTopicDisplayName(topicKey)
-        );
-        recoveredCount += 1;
-      }
+    for (const [topicKey, threadId] of Object.entries(mergedRecovered)) {
+      this.db.upsertTelegramTopic(
+        chatId,
+        topicKey,
+        threadId,
+        resolveTopicDisplayName(topicKey)
+      );
+      recoveredCount += 1;
     }
 
     const pinnedMsgId =
@@ -1053,39 +1102,35 @@ export class TelegramService {
   private async tryRecoverTopicsFromBotDescription(
     base: string,
     chatId: string
-  ): Promise<number> {
+  ): Promise<Record<string, number>> {
     try {
-      const res = await fetch(`${base}/getMyDescription`, { method: 'GET' });
+      const res = await this.fetchWithNetworkRetry(
+        `${base}/getMyDescription`,
+        { method: 'GET' },
+        1,
+        400
+      );
       const json = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         result?: { description?: string };
       };
-      if (!res.ok || json.ok === false) return 0;
+      if (!res.ok || json.ok === false) return {};
       const botDesc = typeof json.result?.description === 'string' ? json.result.description : '';
       const prevMeta = this.chatMetaCache.get(chatId);
-      if (prevMeta) {
-        this.chatMetaCache.set(chatId, { ...prevMeta, botDescription: botDesc });
-      }
-      const parsed = parseTopicsFromBotDescription(botDesc, chatId);
-      let count = 0;
-      for (const [topicKey, threadId] of Object.entries(parsed)) {
-        if (!this.staleEnvTopicKeys.has(`${chatId}:${topicKey}:${threadId}`)) {
-          this.db.upsertTelegramTopic(
-            chatId,
-            topicKey,
-            threadId,
-            resolveTopicDisplayName(topicKey)
-          );
-          count += 1;
-        }
-      }
-      return count;
+      this.chatMetaCache.set(chatId, {
+        ...(prevMeta ?? { isForum: true }),
+        botDescription: botDesc,
+      });
+      return parseTopicsFromBotDescription(botDesc, chatId);
     } catch {
-      return 0;
+      return {};
     }
   }
 
-  private async tryDiscoverTopicsFromUpdates(base: string, chatId: string): Promise<number> {
+  private async tryDiscoverTopicsFromUpdates(
+    base: string,
+    chatId: string
+  ): Promise<Record<string, number>> {
     try {
       const res = await fetch(`${base}/getUpdates?timeout=0&limit=100`, { method: 'GET' });
       const json = (await res.json().catch(() => ({}))) as {
@@ -1110,7 +1155,7 @@ export class TelegramService {
           };
         }>;
       };
-      if (!res.ok || json.ok === false || !Array.isArray(json.result)) return 0;
+      if (!res.ok || json.ok === false || !Array.isArray(json.result)) return {};
 
       const discovered: Record<string, number> = {};
       for (const upd of json.result) {
@@ -1135,23 +1180,17 @@ export class TelegramService {
         const normKey = normalizeParsedTopicKey(rawTopicName);
         if (!normKey) continue;
         if (!this.staleEnvTopicKeys.has(`${chatId}:${normKey}:${threadId}`)) {
-          discovered[normKey] = threadId;
+          // If multiple updates exist for the same topic name, prefer the highest/newest non-stale threadId
+          const prev = discovered[normKey];
+          if (prev === undefined || threadId > prev) {
+            discovered[normKey] = threadId;
+          }
         }
       }
 
-      let count = 0;
-      for (const [topicKey, threadId] of Object.entries(discovered)) {
-        this.db.upsertTelegramTopic(
-          chatId,
-          topicKey,
-          threadId,
-          resolveTopicDisplayName(topicKey)
-        );
-        count += 1;
-      }
-      return count;
+      return discovered;
     } catch {
-      return 0;
+      return {};
     }
   }
 
@@ -1160,7 +1199,8 @@ export class TelegramService {
    * 1. `getChat`: reads supergroup description `[ST:...]` and pinned Sentinel Topic Registry message.
    * 2. `getMyDescription`: reads bot's own description `[ST:<chatId>:...]` (works with zero group admin pin/info rights).
    * 3. `getUpdates`: inspects recent `forum_topic_created` / `forum_topic_edited` events in the supergroup by topic name.
-   * Available topics are selected automatically; only missing topics are ever created.
+   * Available topics are merged in strict authoritative precedence (pinned > botDesc > chatDesc > updates);
+   * only truly missing topics are ever created.
    */
   public async hydrateTopicsFromTelegram(
     chatId: string,
@@ -1211,16 +1251,15 @@ export class TelegramService {
             error: json.description || `HTTP ${res.status}`,
           };
         }
-        // 1. Recover from bot description & getUpdates first, then let getChat (pinned registry + description) overlay
-        const fromBotDesc = await this.tryRecoverTopicsFromBotDescription(base, trimmed);
-        const fromUpdates = await this.tryDiscoverTopicsFromUpdates(base, trimmed);
-        const applied = this.applyChatResultMetadata(trimmed, json.result ?? {}, true);
+        // Collect all auxiliary sources first, then merge once in strict priority order:
+        // pinned registry (4096) > bot description (512) > chat description (255) > getUpdates
+        const botDescriptionTopics = await this.tryRecoverTopicsFromBotDescription(base, trimmed);
+        const updatesTopics = await this.tryDiscoverTopicsFromUpdates(base, trimmed);
+        const applied = this.applyChatResultMetadata(trimmed, json.result ?? {}, true, {
+          botDescriptionTopics,
+          updatesTopics,
+        });
         const totalRecovered = Object.keys(this.db.getTelegramTopics(trimmed)).length;
-        if ((fromBotDesc > 0 || fromUpdates > 0) && applied.recoveredCount === 0 && totalRecovered > 0) {
-          console.log(
-            `[Telegram] Discovered ${totalRecovered} existing forum topic(s) for supergroup ${trimmed}`
-          );
-        }
         return {
           ok: true,
           isForum: applied.isForum,
@@ -1299,9 +1338,11 @@ export class TelegramService {
     const baseDesc = existingBotDescription ?? meta?.botDescription ?? '';
     const escapedChat = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const scopedRe = new RegExp(`\\[ST:${escapedChat}:[^\\]]+\\]`, 'gi');
+    // Only strip this chat's scoped tag and any legacy unscoped tag — preserve other supergroups' scoped tags
+    const unscopedTagRe = /\[ST:(?!-100\d+:)[^\]]+\]/gi;
     const cleanBase = baseDesc
       .replace(scopedRe, '')
-      .replace(CHAT_DESC_TOPICS_RE, '')
+      .replace(unscopedTagRe, '')
       .trim();
     const maxPrefixLen = Math.max(0, 511 - scopedTag.length);
     const nextDescription = cleanBase
@@ -1407,71 +1448,95 @@ export class TelegramService {
     if (!this.isServerConfigured() || !isSupergroupChatId(trimmed)) {
       return { ok: false, pinned: false, description: false, botDescription: false };
     }
-    const merged = this.getMergedTopics(trimmed);
-    const registryHtml = formatPinnedTopicsRegistryHtml(merged);
-    if (!registryHtml) {
-      return { ok: true, pinned: false, description: false, botDescription: false };
-    }
 
-    let pinned = false;
-    const meta = this.chatMetaCache.get(trimmed);
-    const existingPinId = meta?.pinnedRegistryMessageId;
+    // Strictly serialize per-chat Telegram registry writes so concurrent callers never pin duplicate registry messages
+    const prevPersist =
+      this.persistLocks.get(trimmed) ??
+      Promise.resolve({ ok: false, pinned: false, description: false, botDescription: false });
 
-    if (existingPinId) {
-      const edited = await this.editMessageText(trimmed, existingPinId, registryHtml);
-      if (edited.ok) {
-        pinned = true;
-        this.chatMetaCache.set(trimmed, {
-          ...(this.chatMetaCache.get(trimmed) ?? { isForum: true }),
-          pinnedRegistryMessageId: existingPinId,
-          pinnedRegistryText: registryHtml,
-        });
-      }
-    }
-
-    if (!pinned) {
-      const sent = await this.sendMessage(trimmed, registryHtml, {
-        disableNotification: true,
-        allowFallbackToMain: true,
-      });
-      if (sent.ok && typeof sent.messageId === 'number') {
-        const didPin = await this.pinChatMessageSilent(trimmed, sent.messageId);
-        if (didPin) {
-          pinned = true;
-          this.chatMetaCache.set(trimmed, {
-            ...(this.chatMetaCache.get(trimmed) ?? { isForum: true }),
-            pinnedRegistryMessageId: sent.messageId,
-            pinnedRegistryText: registryHtml,
-          });
-        } else {
-          // Bot lacks Pin Messages right — remove the unpinned registry message to keep General clean
-          await this.deleteMessageBestEffort(trimmed, sent.messageId);
+    const work = prevPersist
+      .catch(() => ({ ok: false, pinned: false, description: false, botDescription: false }))
+      .then(async () => {
+        const merged = this.getMergedTopics(trimmed);
+        const expectedTag = encodeTopicsToChatDescriptionTag(merged);
+        const registryHtml = formatPinnedTopicsRegistryHtml(merged);
+        if (!registryHtml) {
+          return { ok: true, pinned: false, description: false, botDescription: false };
         }
+
+        let pinned = false;
+        const meta = this.chatMetaCache.get(trimmed);
+        const existingPinId = meta?.pinnedRegistryMessageId;
+
+        if (existingPinId) {
+          if (expectedTag && meta?.pinnedRegistryText && meta.pinnedRegistryText.includes(expectedTag)) {
+            pinned = true;
+          } else {
+            const edited = await this.editMessageText(trimmed, existingPinId, registryHtml);
+            if (edited.ok) {
+              pinned = true;
+              this.chatMetaCache.set(trimmed, {
+                ...(this.chatMetaCache.get(trimmed) ?? { isForum: true }),
+                pinnedRegistryMessageId: existingPinId,
+                pinnedRegistryText: registryHtml,
+              });
+            }
+          }
+        }
+
+        if (!pinned) {
+          const sent = await this.sendMessage(trimmed, registryHtml, {
+            disableNotification: true,
+            allowFallbackToMain: true,
+          });
+          if (sent.ok && typeof sent.messageId === 'number') {
+            const didPin = await this.pinChatMessageSilent(trimmed, sent.messageId);
+            if (didPin) {
+              pinned = true;
+              this.chatMetaCache.set(trimmed, {
+                ...(this.chatMetaCache.get(trimmed) ?? { isForum: true }),
+                pinnedRegistryMessageId: sent.messageId,
+                pinnedRegistryText: registryHtml,
+              });
+            } else {
+              // Bot lacks Pin Messages right — remove the unpinned registry message to keep General clean
+              await this.deleteMessageBestEffort(trimmed, sent.messageId);
+            }
+          }
+        }
+
+        const description = await this.syncTopicsToChatDescription(
+          trimmed,
+          this.chatMetaCache.get(trimmed)?.description
+        );
+        const botDescription = await this.syncTopicsToBotDescription(
+          trimmed,
+          this.chatMetaCache.get(trimmed)?.botDescription
+        );
+
+        if (!pinned && !description && !botDescription && !this.warnedNoPersistChats.has(trimmed)) {
+          this.warnedNoPersistChats.add(trimmed);
+          console.warn(
+            `[Telegram] Could not persist topic map inside ${trimmed} — grant the bot "Pin Messages" or "Change Group Info" admin right so topics are never duplicated across Render redeploys.`
+          );
+        }
+
+        return {
+          ok: pinned || description || botDescription,
+          pinned,
+          description,
+          botDescription,
+        };
+      });
+
+    this.persistLocks.set(trimmed, work);
+    try {
+      return await work;
+    } finally {
+      if (this.persistLocks.get(trimmed) === work) {
+        this.persistLocks.delete(trimmed);
       }
     }
-
-    const description = await this.syncTopicsToChatDescription(
-      trimmed,
-      this.chatMetaCache.get(trimmed)?.description
-    );
-    const botDescription = await this.syncTopicsToBotDescription(
-      trimmed,
-      this.chatMetaCache.get(trimmed)?.botDescription
-    );
-
-    if (!pinned && !description && !botDescription && !this.warnedNoPersistChats.has(trimmed)) {
-      this.warnedNoPersistChats.add(trimmed);
-      console.warn(
-        `[Telegram] Could not persist topic map inside ${trimmed} — grant the bot "Pin Messages" or "Change Group Info" admin right so topics are never duplicated across Render redeploys.`
-      );
-    }
-
-    return {
-      ok: pinned || description || botDescription,
-      pinned,
-      description,
-      botDescription,
-    };
   }
 
   public async createForumTopic(
@@ -1614,11 +1679,18 @@ export class TelegramService {
         }
 
         const current = this.getMergedTopics(trimmed);
+        const existingNames = new Set(
+          Object.values(current).map((rec) => rec.topicName.trim().toLowerCase())
+        );
         const uniqueSpecs = new Map<string, TelegramTopicSpec>();
         for (const spec of specs) {
-          if (!current[spec.key] && !uniqueSpecs.has(spec.key)) {
-            uniqueSpecs.set(spec.key, spec);
+          const normKey = normalizeParsedTopicKey(spec.key) ?? spec.key;
+          const normName = spec.name.trim().toLowerCase();
+          if (current[normKey] || existingNames.has(normName) || uniqueSpecs.has(normKey)) {
+            continue;
           }
+          uniqueSpecs.set(normKey, normKey === spec.key ? spec : { ...spec, key: normKey });
+          existingNames.add(normName);
         }
 
         const ordered = Array.from(uniqueSpecs.values()).sort((a, b) => {
@@ -1654,6 +1726,7 @@ export class TelegramService {
               break;
             }
             this.db.upsertTelegramTopic(trimmed, spec.key, res.threadId, spec.name);
+            this.recentlyCreatedTopics.set(`${trimmed}:${spec.key}:${res.threadId}`, Date.now());
             current[spec.key] = { threadId: res.threadId, topicName: spec.name };
             this.lastTopicError = null;
             created.push(spec.name);
@@ -1667,7 +1740,12 @@ export class TelegramService {
           const expectedChatTag = encodeTopicsToChatDescriptionTag(current);
           const expectedBotTag = encodeTopicsToBotDescriptionTag(trimmed, current);
           const hasSyncedChatStore =
-            Boolean(meta?.pinnedRegistryMessageId) ||
+            Boolean(
+              expectedChatTag &&
+                meta?.pinnedRegistryMessageId &&
+                meta?.pinnedRegistryText &&
+                meta.pinnedRegistryText.includes(expectedChatTag)
+            ) ||
             Boolean(expectedChatTag && meta?.description && meta.description.includes(expectedChatTag)) ||
             Boolean(expectedBotTag && meta?.botDescription && meta.botDescription.includes(expectedBotTag));
           const needsInitialTelegramPersist = Object.keys(current).length > 0 && !hasSyncedChatStore;
@@ -1792,6 +1870,7 @@ export class TelegramService {
     let topicId = options?.topicId ?? null;
     let fellBackToMain = false;
     let triedReopenTopic = false;
+    let triedRecentPropagationRetry = false;
     const allowFallbackToMain = options?.allowFallbackToMain !== false;
 
     const url = `${base}/sendMessage`;
@@ -1857,15 +1936,27 @@ export class TelegramService {
         const isDeletedOrMissingTopic =
           Boolean(topicId) &&
           !isClosedTopic &&
-          (lowDesc.includes('thread') ||
+          (lowDesc.includes('message thread not found') ||
             lowDesc.includes('topic_deleted') ||
             lowDesc.includes('topic_not_found') ||
-            lowDesc.includes('forum_topic'));
+            lowDesc.includes('topic_id_invalid') ||
+            lowDesc.includes('forum_topic_not_found'));
+        const isFreshlyCreated =
+          isDeletedOrMissingTopic &&
+          this.isRecentlyCreatedTopic(trimmedChat, options?.topicKey, topicId);
+        if (isFreshlyCreated && !triedRecentPropagationRetry) {
+          triedRecentPropagationRetry = true;
+          await sleep(750);
+          continue;
+        }
         const isUnusableTopic = isDeletedOrMissingTopic || isClosedTopic;
         if (isUnusableTopic) {
-          if (isDeletedOrMissingTopic && options?.topicKey && topicId) {
+          // Never delete or mark stale a topic that was just created within the grace window (prevents duplicates on Telegram DC lag)
+          const markAsStale = isDeletedOrMissingTopic && !isFreshlyCreated;
+          if (markAsStale && options?.topicKey && topicId) {
             this.staleEnvTopicKeys.add(`${trimmedChat}:${options.topicKey}:${topicId}`);
-            this.db.deleteTelegramTopic(trimmedChat, options.topicKey);
+            // Conditional delete by exact thread_id so concurrent stale failures never delete a newly created replacement topic
+            this.db.deleteTelegramTopic(trimmedChat, options.topicKey, topicId);
             this.disabledAutoChats.delete(trimmedChat);
             this.lastTopicError = {
               chatId: trimmedChat,
@@ -1876,7 +1967,7 @@ export class TelegramService {
             };
           }
           if (!allowFallbackToMain) {
-            return { ok: false, staleTopic: isDeletedOrMissingTopic, error: desc };
+            return { ok: false, staleTopic: markAsStale, error: desc };
           }
           console.warn(
             `[Telegram] Topic ${topicId} unusable in ${trimmedChat} (${desc}) — falling back to General`
@@ -2033,6 +2124,9 @@ export class TelegramService {
           });
           if (secondTry.ok && !secondTry.fellBackToMain) {
             this.db.upsertTelegramTopic(trimmedChat, spec.key, threadId, spec.name);
+            if (failoverCandidate && failoverCandidate === threadId) {
+              void this.persistTopicsToTelegram(trimmedChat).catch(() => {});
+            }
           }
           return secondTry.ok;
         }
@@ -2045,7 +2139,7 @@ export class TelegramService {
       allowFallbackToMain: true,
     });
 
-    if (sent.fellBackToMain && canUseTopics) {
+    if (sent.fellBackToMain && sent.staleTopic && canUseTopics) {
       void this.ensureTopics(trimmedChat, [spec], { allowAuto: true, forceRetry: true });
     }
 
@@ -2166,6 +2260,9 @@ export class TelegramService {
             });
             if (secondTry.ok && !secondTry.fellBackToMain) {
               this.db.upsertTelegramTopic(trimmedChat, spec.key, threadId, spec.name);
+              if (failoverCandidate && failoverCandidate === threadId) {
+                void this.persistTopicsToTelegram(trimmedChat).catch(() => {});
+              }
             }
             sentOk = secondTry.ok;
             msgId = secondTry.messageId;
@@ -2181,7 +2278,7 @@ export class TelegramService {
         });
         sentOk = sent.ok;
         msgId = sent.messageId;
-        if (sent.fellBackToMain && canUseTopics) {
+        if (sent.fellBackToMain && sent.staleTopic && canUseTopics) {
           void this.ensureTopics(trimmedChat, [spec], { allowAuto: true, forceRetry: true });
         }
       }

@@ -2959,3 +2959,395 @@ test('formatVelaPriceSurface and formatVelaPriceAxisTicks enforce priceScale on 
     null
   );
 });
+
+test('mobile crosshair spans full multi-pane height (price + RSI panel) aligned to snapped candle X', async () => {
+  const {
+    installVelaCrosshairSmoothing,
+    resolveVelaPaneAtY,
+    formatStudyCrosshairValue,
+  } = await import('../../src/chart/velaDrawings.ts');
+
+  const moves: Array<[number, number]> = [];
+  const lines: Array<[number, number]> = [];
+  const arcs: Array<[number, number, number]> = [];
+  const seenPaneKinds: Array<'price' | 'study' | null> = [];
+
+  const fakeCtx = {
+    save() {},
+    restore() {},
+    setTransform() {},
+    clearRect() {},
+    beginPath() {},
+    moveTo(x: number, y: number) {
+      moves.push([x, y]);
+    },
+    lineTo(x: number, y: number) {
+      lines.push([x, y]);
+    },
+    arc(x: number, y: number, r: number) {
+      arcs.push([x, y, r]);
+    },
+    stroke() {},
+    fill() {},
+    setLineDash() {},
+    direction: 'ltr',
+    strokeStyle: '',
+    fillStyle: '',
+    lineWidth: 1,
+    globalAlpha: 1,
+  } as unknown as CanvasRenderingContext2D;
+
+  const fakeCanvas = { width: 800, height: 1000 } as unknown as HTMLCanvasElement;
+  let origCalls = 0;
+
+  const panes = new Map([
+    ['price', { id: 'price', kind: 'price' as const, bounds: { top: 0, height: 360 }, scale: { min: 100, max: 200 } }],
+    ['study-rsi', { id: 'study-rsi', kind: 'study' as const, bounds: { top: 361, height: 139 }, scale: { min: 0, max: 100 } }],
+  ]);
+
+  const crosshairLayer = {
+    ctx: fakeCtx,
+    canvas: fakeCanvas,
+    render: (..._args: unknown[]) => {
+      origCalls += 1;
+    },
+  };
+
+  let mobileTarget: { x: number; y: number; color: string; style: 'dashed' } | null = {
+    x: 122.4, // snaps to bar 12 at x=120
+    y: 420,   // inside RSI study pane
+    color: '#64748b',
+    style: 'dashed',
+  };
+
+  const fakeChart = {
+    rendererPort: {
+      crosshairLayer,
+      renderCrosshairLayer: () => {},
+    },
+  };
+
+  const uninstall = installVelaCrosshairSmoothing(fakeChart, {
+    getMobileCrosshair: () => mobileTarget,
+    onRenderPaneKind: (kind) => seenPaneKinds.push(kind),
+  });
+
+  const coords = {
+    width: 400,
+    height: 500, // full height across price (0..360) + RSI (361..500)
+    dpr: 2,
+    xToLogical: (px: number) => px / 10,
+    logicalToX: (logical: number) => logical * 10,
+  };
+
+  crosshairLayer.render({ panes, crosshair: null }, coords, {}, null, null);
+
+  // Vertical crosshair spans full height 0 -> 500 (aligned through both price pane AND RSI panel)
+  assert.equal(origCalls, 0);
+  assert.deepEqual(moves[0], [120.5, 0]);
+  assert.deepEqual(lines[0], [120.5, 500]);
+  // Horizontal crosshair sits inside RSI panel at y=420.5
+  assert.deepEqual(moves[1], [0, 420.5]);
+  assert.deepEqual(lines[1], [400, 420.5]);
+  assert.deepEqual(arcs[0], [120.5, 420.5, 3]);
+  assert.equal(seenPaneKinds[0], 'study');
+
+  // Verify resolveVelaPaneAtY and formatStudyCrosshairValue
+  assert.equal(resolveVelaPaneAtY(panes, 200)?.kind, 'price');
+  assert.equal(resolveVelaPaneAtY(panes, 420)?.kind, 'study');
+  assert.equal(formatStudyCrosshairValue(54.26, { min: 0, max: 100 }), '54.3');
+
+  // Desktop hover inside RSI panel syncs paneKind to 'study' right before origRender
+  mobileTarget = null;
+  crosshairLayer.render({ panes, crosshair: { x: 122, y: 410 } }, coords, {}, null, null);
+  assert.equal(origCalls, 1);
+  assert.equal(seenPaneKinds[seenPaneKinds.length - 1], 'study');
+
+  uninstall();
+});
+
+test('findVelaDrawingAtPoint & openVelaDrawingSettingsPanel open settings modal for any drawing (selected or locked) on long-press', async () => {
+  const { findVelaDrawingAtPoint, openVelaDrawingSettingsPanel } = await import(
+    '../../src/chart/velaDrawings.ts'
+  );
+
+  let openedId: string | null = null;
+  let panelOpened = false;
+  let finishedEditor = false;
+
+  const interaction = {
+    state: { kind: 'pressed', id: 'trend-1', moved: false } as { kind: string; id?: string; moved?: boolean },
+  };
+
+  const fakeChart = {
+    rendererPort: {
+      userDrawings: {
+        drawings: [
+          {
+            id: 'hidden-1',
+            type: 'trendline',
+            paneId: 'price',
+            visible: false,
+            locked: false,
+            hitTest: () => true,
+            hitHandle: () => -1,
+          },
+          {
+            id: 'trend-1',
+            type: 'trendline',
+            paneId: 'price',
+            visible: true,
+            locked: true,
+            hitTest: (px: number, py: number) => Math.abs(px - 150) <= 24 && Math.abs(py - 200) <= 24,
+            hitHandle: () => -1,
+          },
+        ],
+        deps: {
+          projector: () => ({
+            paneRect: () => ({ top: 0, width: 400, height: 360 }),
+          }),
+        },
+        interaction,
+        finishTextEditor: () => {
+          finishedEditor = true;
+        },
+        openSettingsById: (id: string) => {
+          openedId = id;
+        },
+        popup: {
+          openPanel: () => {
+            panelOpened = true;
+            return true;
+          },
+        },
+      },
+    },
+  };
+
+  const hit = findVelaDrawingAtPoint(fakeChart, 155, 205, 24);
+  assert.deepEqual(hit, { id: 'trend-1', type: 'trendline', locked: true });
+  assert.equal(findVelaDrawingAtPoint(fakeChart, 20, 20, 24), null);
+
+  const ok = openVelaDrawingSettingsPanel(fakeChart, 'trend-1');
+  assert.equal(ok, true);
+  assert.equal(interaction.state.kind, 'idle');
+  assert.equal(finishedEditor, true);
+  assert.equal(openedId, 'trend-1');
+  assert.equal(panelOpened, true);
+});
+
+test('INTERVAL_LABELS preserves case-sensitive timeframe units (1m, 5m, 15m, 1H, 4H, 1D, 1W, 1M)', async () => {
+  const { INTERVAL_LABELS } = await import('../../src/lib/format.ts');
+  assert.equal(INTERVAL_LABELS['1'], '1m');
+  assert.equal(INTERVAL_LABELS['5'], '5m');
+  assert.equal(INTERVAL_LABELS['15'], '15m');
+  assert.equal(INTERVAL_LABELS['60'], '1H');
+  assert.equal(INTERVAL_LABELS['240'], '4H');
+  assert.equal(INTERVAL_LABELS.D, '1D');
+  assert.equal(INTERVAL_LABELS.W, '1W');
+  assert.equal(INTERVAL_LABELS.M, '1M');
+});
+
+test('installVelaTextDrawingFix keeps text editor & settings modal alive on keyboard resize and supports all text drawing types (text, callout, note, comment, signpost)', async () => {
+  const {
+    cancelVelaDrawingInteraction,
+    getVelaDrawingDisplayLabel,
+    installVelaTextDrawingFix,
+    isEditableTextDrawingType,
+    openVelaTextEditor,
+  } = await import('../../src/chart/velaDrawings.ts');
+
+  for (const t of ['text', 'callout', 'note', 'comment', 'signpost']) {
+    assert.equal(isEditableTextDrawingType(t), true);
+  }
+  assert.equal(isEditableTextDrawingType('trendline'), false);
+  assert.equal(isEditableTextDrawingType('pricelabel'), false);
+  assert.equal(getVelaDrawingDisplayLabel('callout'), 'CALLOUT');
+  assert.equal(getVelaDrawingDisplayLabel('note'), 'NOTE');
+  assert.equal(getVelaDrawingDisplayLabel('comment'), 'COMMENT');
+  assert.equal(getVelaDrawingDisplayLabel('signpost'), 'SIGNPOST');
+  assert.equal(getVelaDrawingDisplayLabel('fib'), 'FIB RETRACEMENT');
+
+  let origResizeCalls = 0;
+  let origFinishCalls = 0;
+  let origClearTransientCalls = 0;
+  let layoutCalls = 0;
+  let renderCalls = 0;
+  let panelOpen = false;
+  const emitted: Array<Record<string, unknown>> = [];
+  const editedIds: string[] = [];
+
+  const listeners = new Map<string, Array<(ev: unknown) => void>>();
+  const fakeTextarea = {
+    value: 'Note',
+    style: { left: '350px', top: '12px', width: '140px', height: '36px' } as Record<string, string>,
+    classList: {
+      classes: new Set<string>(),
+      add(c: string) {
+        this.classes.add(c);
+      },
+    },
+    parentElement: { clientWidth: 360, clientHeight: 300 },
+    offsetWidth: 140,
+    offsetHeight: 36,
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    focus() {},
+    select() {},
+    setSelectionRange() {},
+  } as unknown as HTMLTextAreaElement;
+
+  const noteDrawing = {
+    id: 'note-1',
+    type: 'note',
+    paneId: 'price',
+    visible: true,
+    locked: false,
+    text: { value: 'Note', color: '#f8fafc' },
+    box: () => ({ x: 100, y: 120, w: 120, h: 32 }),
+    hitTest: (px: number, py: number) => Math.abs(px - 140) <= 20 && Math.abs(py - 135) <= 20,
+    hitHandle: () => -1,
+  };
+  const commentDrawing = {
+    id: 'comment-1',
+    type: 'comment',
+    paneId: 'price',
+    visible: true,
+    locked: false,
+    text: { value: 'Comment', color: '#f8fafc' },
+    box: () => ({ x: 50, y: 80, w: 110, h: 30 }),
+    hitTest: () => false,
+    hitHandle: () => -1,
+  };
+  const signpostDrawing = {
+    id: 'signpost-1',
+    type: 'signpost',
+    paneId: 'price',
+    visible: true,
+    locked: false,
+    text: { value: 'Signpost', color: '#f8fafc' },
+    box: () => ({ x: 60, y: 90, w: 115, h: 30 }),
+    hitTest: () => false,
+    hitHandle: () => -1,
+  };
+
+  const ud = {
+    drawings: [noteDrawing, commentDrawing, signpostDrawing],
+    textEditor: null as { el: HTMLTextAreaElement; id: string; initial: string; stored: string } | null,
+    deps: {
+      projector: () => ({
+        paneRect: () => ({ top: 0, width: 360, height: 300 }),
+      }),
+    },
+    interaction: {
+      state: { kind: 'pressed' } as { kind: string },
+    },
+    popup: {
+      isOpen: () => true,
+      isOwnChrome: () => false,
+      panel: {
+        isOpen: () => panelOpen,
+      },
+    },
+    editedDrawing: (_id: string) => null as Record<string, unknown> | null,
+    inlineEditorCss: (_d: Record<string, unknown>, _v: string) => 'left:10px;top:10px;',
+    layoutTextEditor() {
+      layoutCalls += 1;
+      // Simulate Vela resetting cssText on every tick
+      if (this.textEditor) {
+        this.textEditor.el.style.zIndex = '24';
+        this.textEditor.el.style.left = '350px';
+      }
+    },
+    editTextInline(id: string) {
+      editedIds.push(id);
+      this.textEditor = { el: fakeTextarea, id, initial: 'Note', stored: 'Note' };
+    },
+    finishTextEditor(_commit: boolean) {
+      origFinishCalls += 1;
+      this.textEditor = null;
+    },
+    closeTextEditor() {
+      this.textEditor = null;
+    },
+    clearTransient() {
+      origClearTransientCalls += 1;
+    },
+    dblClick(_x: number, _y: number) {
+      return false;
+    },
+    emit(intent: Record<string, unknown>) {
+      emitted.push(intent);
+    },
+    onResize() {
+      origResizeCalls += 1;
+      this.finishTextEditor(true);
+    },
+    render() {
+      renderCalls += 1;
+    },
+  };
+
+  const fakeChart = { rendererPort: { userDrawings: ud } };
+  const uninstall = installVelaTextDrawingFix(fakeChart);
+
+  // 1. editedDrawing resolves Note, Comment, and Signpost even though Vela's built-in returns null
+  assert.equal(ud.editedDrawing('note-1'), noteDrawing);
+  assert.equal(ud.editedDrawing('comment-1'), commentDrawing);
+  assert.equal(ud.editedDrawing('signpost-1'), signpostDrawing);
+
+  // 2. inlineEditorCss produces box-aligned CSS for Note, Comment, Signpost
+  const noteCss = ud.inlineEditorCss(noteDrawing, 'Note');
+  assert.ok(noteCss && noteCss.includes('left:100px') && noteCss.includes('top:120px'));
+
+  // 3. emit seeds default placeholder text for empty note/comment/signpost/text/callout
+  ud.emit({ kind: 'create', doc: { type: 'comment', text: { value: '' } } });
+  const createdDoc = emitted[0]?.doc as { text?: { value?: string } } | undefined;
+  assert.equal(createdDoc?.text?.value, 'Comment');
+
+  // 4. Double-clicking a Note opens inline text editor directly
+  assert.equal(ud.dblClick(140, 135), true);
+  assert.deepEqual(editedIds, ['note-1']);
+  assert.ok(ud.textEditor);
+
+  // 5. Mobile virtual keyboard resize (onResize) MUST NOT close the active text editor
+  ud.onResize();
+  assert.equal(origResizeCalls, 0);
+  assert.equal(origFinishCalls, 0);
+  assert.ok(ud.textEditor, 'textEditor must remain open across virtual keyboard resize');
+  assert.ok(layoutCalls >= 1 && renderCalls >= 1);
+  // layoutTextEditor re-applies zIndex=42 and clamps left within 360px host width
+  assert.equal(fakeTextarea.style.zIndex, '42');
+  assert.ok(parseFloat(fakeTextarea.style.left) <= 360 - 132);
+
+  // 6. clearTransient and premature finishTextEditor(true) immediately after clicking text box do not close it
+  ud.clearTransient();
+  assert.equal(origClearTransientCalls, 0);
+  ud.finishTextEditor(true);
+  assert.equal(origFinishCalls, 0);
+
+  // 7. Closing text editor and opening settings modal: onResize MUST NOT close settings modal either
+  ud.closeTextEditor();
+  panelOpen = true;
+  ud.onResize();
+  assert.equal(origResizeCalls, 0);
+
+  // 8. When neither text editor nor settings modal is open, onResize delegates normally
+  panelOpen = false;
+  ud.onResize();
+  assert.equal(origResizeCalls, 1);
+
+  // 9. cancelVelaDrawingInteraction and openVelaTextEditor cancel pending press and open editor
+  ud.interaction.state = { kind: 'pressed' };
+  cancelVelaDrawingInteraction(fakeChart);
+  assert.equal(ud.interaction.state.kind, 'idle');
+  assert.equal(openVelaTextEditor(fakeChart, 'signpost-1'), true);
+  assert.equal(editedIds[editedIds.length - 1], 'signpost-1');
+
+  uninstall();
+});
+
+

@@ -972,4 +972,329 @@ test('ensureTopics refuses to create duplicate topics when getChat fails transie
   }
 });
 
+test('concurrent W Bearish alerts racing on a stale topic create ONLY ONE replacement topic (no double W Bearish)', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-race-wbear-'));
+  const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevTopics = process.env.TELEGRAM_TOPICS;
+  const prevFetch = globalThis.fetch;
+
+  const chatId = '-1005556667778';
+  let createCalls = 0;
+  let staleSendCount = 0;
+  const deliveredThreads: number[] = [];
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_VALUE';
+    delete process.env.TELEGRAM_TOPICS;
+    // Both concurrent alerts initially observe stale thread 400 in SQLite
+    db.upsertTelegramTopic(chatId, '1w_bearish', 400, 'W Bearish');
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/getChat')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: { id: Number(chatId), type: 'supergroup', title: 'Sentinel Alerts', is_forum: true },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/getMyDescription')) {
+        return new Response(JSON.stringify({ ok: true, result: { description: '' } }), { status: 200 });
+      }
+      if (url.includes('/getUpdates')) {
+        return new Response(JSON.stringify({ ok: true, result: [] }), { status: 200 });
+      }
+      if (url.endsWith('/createForumTopic')) {
+        createCalls += 1;
+        return new Response(
+          JSON.stringify({ ok: true, result: { message_thread_id: 500 + createCalls, name: 'W Bearish' } }),
+          { status: 200 }
+        );
+      }
+      if (
+        url.endsWith('/pinChatMessage') ||
+        url.endsWith('/setChatDescription') ||
+        url.endsWith('/setMyDescription') ||
+        url.endsWith('/editMessageText')
+      ) {
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      if (url.endsWith('/sendMessage')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          message_thread_id?: number;
+          text?: string;
+        };
+        if (body.text?.includes('Sentinel Topic Registry')) {
+          return new Response(JSON.stringify({ ok: true, result: { message_id: 901 } }), { status: 200 });
+        }
+        if (body.message_thread_id === 400) {
+          staleSendCount += 1;
+          // Stagger second concurrent alert so it fails AFTER first alert already created & saved 501
+          if (staleSendCount === 2) {
+            await new Promise((r) => setTimeout(r, 40));
+          }
+          return new Response(
+            JSON.stringify({ ok: false, description: 'Bad Request: message thread not found' }),
+            { status: 400 }
+          );
+        }
+        if (typeof body.message_thread_id === 'number') {
+          deliveredThreads.push(body.message_thread_id);
+        }
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 10 + deliveredThreads.length } }), {
+          status: 200,
+        });
+      }
+      throw new Error(`Unexpected Telegram API call: ${url}`);
+    }) as typeof fetch;
+
+    const { TelegramService } = await import('../alerts/telegramService.ts');
+    const tg = new TelegramService(db);
+
+    const [r1, r2] = await Promise.all([
+      tg.deliverSmcGroupAlert({
+        chatId,
+        autoTopics: true,
+        timeframe: 'W',
+        direction: 'bearish',
+        combo: ['three_drive'],
+        symbols: ['BTCUSDT'],
+        closeTimeMs: Date.UTC(2026, 11, 7, 0, 0, 0),
+      }),
+      tg.deliverSmcGroupAlert({
+        chatId,
+        autoTopics: true,
+        timeframe: 'W',
+        direction: 'bearish',
+        combo: ['internal_bos'],
+        symbols: ['ETHUSDT'],
+        closeTimeMs: Date.UTC(2026, 11, 7, 0, 0, 0),
+      }),
+    ]);
+
+    assert.equal(r1.ok, true);
+    assert.equal(r2.ok, true);
+    assert.equal(createCalls, 1, 'Concurrent W Bearish failover must create ONLY ONE W Bearish topic');
+    assert.deepEqual(deliveredThreads, [501, 501]);
+    assert.equal(db.getTelegramTopics(chatId)['1w_bearish']?.threadId, 501);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    if (prevTopics === undefined) delete process.env.TELEGRAM_TOPICS;
+    else process.env.TELEGRAM_TOPICS = prevTopics;
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('freshly created W Bearish topic retries transient Telegram propagation delay without recreating a duplicate topic', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-prop-delay-'));
+  const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevTopics = process.env.TELEGRAM_TOPICS;
+  const prevFetch = globalThis.fetch;
+
+  const chatId = '-1004445556667';
+  let createCalls = 0;
+  let topicSendAttempts = 0;
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_VALUE';
+    delete process.env.TELEGRAM_TOPICS;
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/getChat')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: { id: Number(chatId), type: 'supergroup', title: 'Sentinel Alerts', is_forum: true },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/getMyDescription')) {
+        return new Response(JSON.stringify({ ok: true, result: { description: '' } }), { status: 200 });
+      }
+      if (url.includes('/getUpdates')) {
+        return new Response(JSON.stringify({ ok: true, result: [] }), { status: 200 });
+      }
+      if (url.endsWith('/createForumTopic')) {
+        createCalls += 1;
+        return new Response(
+          JSON.stringify({ ok: true, result: { message_thread_id: 610, name: 'W Bearish' } }),
+          { status: 200 }
+        );
+      }
+      if (
+        url.endsWith('/pinChatMessage') ||
+        url.endsWith('/setChatDescription') ||
+        url.endsWith('/setMyDescription')
+      ) {
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      if (url.endsWith('/sendMessage')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          message_thread_id?: number;
+          text?: string;
+        };
+        if (body.text?.includes('Sentinel Topic Registry')) {
+          return new Response(JSON.stringify({ ok: true, result: { message_id: 902 } }), { status: 200 });
+        }
+        if (body.message_thread_id === 610) {
+          topicSendAttempts += 1;
+          if (topicSendAttempts === 1) {
+            return new Response(
+              JSON.stringify({ ok: false, description: 'Bad Request: message thread not found' }),
+              { status: 400 }
+            );
+          }
+          return new Response(JSON.stringify({ ok: true, result: { message_id: 77 } }), { status: 200 });
+        }
+        throw new Error(`Unexpected sendMessage thread: ${body.message_thread_id}`);
+      }
+      throw new Error(`Unexpected Telegram API call: ${url}`);
+    }) as typeof fetch;
+
+    const { TelegramService } = await import('../alerts/telegramService.ts');
+    const tg = new TelegramService(db);
+
+    const res = await tg.deliverSmcGroupAlert({
+      chatId,
+      autoTopics: true,
+      timeframe: 'W',
+      direction: 'bearish',
+      combo: ['internal_bos'],
+      symbols: ['SOLUSDT'],
+      closeTimeMs: Date.UTC(2026, 11, 7, 0, 0, 0),
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.threadId, 610);
+    assert.equal(createCalls, 1, 'Must never create a duplicate topic on post-creation propagation lag');
+    assert.equal(topicSendAttempts, 2, 'Should retry sending to the freshly-created topic once');
+    assert.equal(db.getTelegramTopics(chatId)['1w_bearish']?.threadId, 610);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    if (prevTopics === undefined) delete process.env.TELEGRAM_TOPICS;
+    else process.env.TELEGRAM_TOPICS = prevTopics;
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('hydrateTopicsFromTelegram prioritizes botDescription over stale 255-char chat description and syncTopicsToBotDescription preserves other supergroups', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-precedence-'));
+  const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const prevTopics = process.env.TELEGRAM_TOPICS;
+  const prevFetch = globalThis.fetch;
+
+  const chatA = '-1001112223334';
+  const chatB = '-1009998887776';
+  let savedBotDescription = '';
+
+  try {
+    process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_VALUE';
+    delete process.env.TELEGRAM_TOPICS;
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/getChat')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              id: Number(chatA),
+              type: 'supergroup',
+              title: 'Sentinel Alerts',
+              is_forum: true,
+              // Stale 255-char group description still has old threadId 400
+              description: 'Alerts [ST:1w_bear=400,15m_bull=10]',
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/getMyDescription')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: {
+              // Fresher 512-char bot description has 1w_bear=501 AND preserves chatB's scoped tag
+              description: `[ST:${chatB}:15m_bull=77] [ST:${chatA}:15m_bull=10,1w_bear=501]`,
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/getUpdates')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            result: [
+              {
+                update_id: 1,
+                message: {
+                  chat: { id: Number(chatA) },
+                  message_thread_id: 350,
+                  forum_topic_created: { name: 'W Bearish' },
+                },
+              },
+              {
+                update_id: 2,
+                message: {
+                  chat: { id: Number(chatA) },
+                  message_thread_id: 88,
+                  forum_topic_created: { name: 'D Bearish' },
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.endsWith('/setMyDescription')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { description?: string };
+        savedBotDescription = body.description ?? '';
+        return new Response(JSON.stringify({ ok: true, result: true }), { status: 200 });
+      }
+      throw new Error(`Unexpected Telegram API call: ${url}`);
+    }) as typeof fetch;
+
+    const { TelegramService, parseTopicsFromBotDescription } = await import('../alerts/telegramService.ts');
+    const tg = new TelegramService(db);
+
+    const hyd = await tg.hydrateTopicsFromTelegram(chatA);
+    assert.equal(hyd.ok, true);
+    const merged = tg.getMergedTopics(chatA);
+    assert.equal(merged['1w_bearish']?.threadId, 501, 'botDescription must win over stale chat.description (400) and getUpdates (350)');
+    assert.equal(merged['1d_bearish']?.threadId, 88, 'getUpdates must still recover missing topics');
+
+    const synced = await tg.syncTopicsToBotDescription(chatA);
+    assert.equal(synced, true);
+    assert.equal(
+      parseTopicsFromBotDescription(savedBotDescription, chatB)['15m_bullish'],
+      77,
+      'Updating chatA bot description must NOT clobber chatB scoped topic tag'
+    );
+    assert.equal(parseTopicsFromBotDescription(savedBotDescription, chatA)['1w_bearish'], 501);
+    assert.equal(parseTopicsFromBotDescription(savedBotDescription, chatA)['1d_bearish'], 88);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    if (prevTopics === undefined) delete process.env.TELEGRAM_TOPICS;
+    else process.env.TELEGRAM_TOPICS = prevTopics;
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 

@@ -1,9 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { computeWheelDrumSlots, wrapWheelIndex } from '../lib/mobileWheel';
 import { triggerScrollTickHaptic } from '../lib/nativeBridge';
 
 export interface WheelItem<T extends string> {
   value: T;
+  /** Compact label rendered in the bottom roller bar trigger (e.g. "BTCUSDT", "4H") */
   label: string;
+  /** Expanded label rendered inside the floating 3D scroll drum (e.g. "BNBUSDT", "4 hours") */
+  overlayLabel?: string;
 }
 
 interface VerticalWheelPickerProps<T extends string> {
@@ -13,14 +18,24 @@ interface VerticalWheelPickerProps<T extends string> {
   onChange: (next: T) => void;
   onTapActive?: () => void;
   widthClass?: string;
+  /** Visual variant for the bottom trigger tile and floating 3D drum */
+  variant?: 'pair' | 'timeframe';
+  /** Fallback display label in the bottom bar when current value is outside the filtered wheel list */
+  triggerLabel?: string;
+  /** Wrap around smoothly when list has at least 3 items */
+  loop?: boolean;
 }
 
-const ITEM_HEIGHT = 18;
+const DRAG_ACTIVATION_PX = 6;
+const PIXELS_PER_STEP = 28;
+const RELEASE_DISMISS_MS = 160;
+const WHEEL_IDLE_DISMISS_MS = 520;
 
 /**
- * TradingView-style vertical rollable drum picker for mobile USDT pairs & timeframes.
- * Shows faded previous/next items above and below the active centered item.
- * Supports touch swipe-scroll with snap, throttled light tick on detents, mouse wheel rolling, and tap-active-to-open-modal.
+ * Mobile touch-scrub + wheel 3D drum picker.
+ * Renders a compact Sentinel-themed bottom-bar trigger that spawns a centered floating
+ * frosted-glass 3D cylindrical scroll drum over the chart while dragging/scrolling,
+ * and opens the full search/picker modal on short tap.
  */
 export function VerticalWheelPicker<T extends string>({
   ariaLabel,
@@ -28,204 +43,415 @@ export function VerticalWheelPicker<T extends string>({
   value,
   onChange,
   onTapActive,
-  widthClass = 'w-28',
+  widthClass,
+  variant = 'pair',
+  triggerLabel,
+  loop = true,
 }: VerticalWheelPickerProps<T>) {
-  const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const programmaticTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isProgrammaticRef = useRef(false);
-  const isUserScrollingRef = useRef(false);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const latestItemsRef = useRef(items);
   latestItemsRef.current = items;
+  const latestValueRef = useRef(value);
+  latestValueRef.current = value;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
 
-  // Freeze item list order while the user is actively dragging/flinging the wheel so live ticker re-sorts never jump under their finger
+  // Freeze wheel item list while actively scrubbing so live ticker sorting never jumps under finger
+  const isInteractingRef = useRef(false);
   const [renderedItems, setRenderedItems] = useState<ReadonlyArray<WheelItem<T>>>(items);
   useEffect(() => {
-    if (!isUserScrollingRef.current) {
+    if (!isInteractingRef.current) {
       setRenderedItems(items);
     }
   }, [items]);
 
-  const activeIndex = Math.max(
-    0,
-    renderedItems.findIndex((i) => i.value === value)
-  );
-  const prevValueRef = useRef<T>(value);
-  const lastSnappedIndexRef = useRef<number>(activeIndex);
-  const tickedDuringScrollRef = useRef(false);
+  const activeIdx = useMemo(() => {
+    const found = renderedItems.findIndex((i) => i.value === value);
+    return found >= 0 ? found : 0;
+  }, [renderedItems, value]);
 
-  const clampIndex = (rawIdx: number, len = renderedItems.length) =>
-    Math.max(0, Math.min(len - 1, rawIdx));
+  const [overlayOpen, setOverlayOpen] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [fractionalIndex, setFractionalIndex] = useState<number>(activeIdx);
+
+  const overlayOpenRef = useRef(overlayOpen);
+  overlayOpenRef.current = overlayOpen;
+  const renderedItemsRef = useRef(renderedItems);
+  renderedItemsRef.current = renderedItems;
+
+  // Sync fractional index when external value changes while idle
+  useEffect(() => {
+    if (!isInteractingRef.current && !overlayOpen) {
+      setFractionalIndex(activeIdx);
+    }
+  }, [activeIdx, overlayOpen]);
+
+  const pointerIdRef = useRef<number | null>(null);
+  const dragStartYRef = useRef(0);
+  const dragStartIndexRef = useRef(0);
+  const didDragRef = useRef(false);
+  const lastDetentRef = useRef(activeIdx);
+  const pendingFractionRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearDismissTimer = useCallback(() => {
+    if (dismissTimerRef.current !== null) {
+      clearTimeout(dismissTimerRef.current);
+      dismissTimerRef.current = null;
+    }
+  }, []);
+
+  const finishInteractionLater = useCallback(
+    (delayMs: number) => {
+      clearDismissTimer();
+      dismissTimerRef.current = setTimeout(() => {
+        dismissTimerRef.current = null;
+        isInteractingRef.current = false;
+        setOverlayOpen(false);
+        setIsDragging(false);
+        setRenderedItems(latestItemsRef.current);
+      }, delayMs);
+    },
+    [clearDismissTimer]
+  );
 
   useEffect(() => {
     return () => {
-      if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
-      if (programmaticTimerRef.current) clearTimeout(programmaticTimerRef.current);
+      clearDismissTimer();
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+      }
     };
-  }, []);
+  }, [clearDismissTimer]);
 
-  // Keep scroll position aligned when value changes externally or when live sort reorders the list
+  const shouldLoop = loop && renderedItems.length >= 3;
+
+  const commitSnappedIndex = useCallback(
+    (rawIdx: number, sourceList: ReadonlyArray<WheelItem<T>>) => {
+      if (sourceList.length === 0) return;
+      const wrapped = wrapWheelIndex(rawIdx, sourceList.length, loop && sourceList.length >= 3);
+      const chosen = sourceList[wrapped];
+      if (chosen && chosen.value !== latestValueRef.current) {
+        onChangeRef.current(chosen.value);
+      }
+    },
+    [loop]
+  );
+
+  // Non-passive wheel listener so wheel rolling never scrolls background containers
   useEffect(() => {
-    const valueChanged = prevValueRef.current !== value;
-    prevValueRef.current = value;
-    lastSnappedIndexRef.current = activeIndex;
-    const el = scrollerRef.current;
+    const el = triggerRef.current;
     if (!el) return;
-    const targetTop = activeIndex * ITEM_HEIGHT;
-    if (Math.abs(el.scrollTop - targetTop) > 2) {
-      isProgrammaticRef.current = true;
-      if (valueChanged) {
-        el.scrollTo({ top: targetTop, behavior: 'smooth' });
+
+    const handleWheel = (e: WheelEvent) => {
+      const list = isInteractingRef.current ? renderedItemsRef.current : latestItemsRef.current;
+      if (list.length === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      clearDismissTimer();
+      if (!isInteractingRef.current) {
+        isInteractingRef.current = true;
+        setRenderedItems(list);
+      }
+
+      const direction = e.deltaY > 0 ? 1 : -1;
+      const canLoop = loop && list.length >= 3;
+      const isCurrentlyOpen = overlayOpenRef.current;
+      const currentStart = isCurrentlyOpen
+        ? lastDetentRef.current
+        : Math.max(
+            0,
+            list.findIndex((i) => i.value === latestValueRef.current)
+          );
+      const nextRaw = currentStart + direction;
+      const nextIdx = wrapWheelIndex(nextRaw, list.length, canLoop);
+
+      if (nextIdx !== lastDetentRef.current || !isCurrentlyOpen) {
+        if (nextIdx !== lastDetentRef.current) {
+          void triggerScrollTickHaptic();
+        }
+        lastDetentRef.current = nextIdx;
+        setFractionalIndex(nextIdx);
+        setOverlayOpen(true);
+        commitSnappedIndex(nextIdx, list);
       } else {
-        el.scrollTop = targetTop;
+        setOverlayOpen(true);
       }
-      if (programmaticTimerRef.current) clearTimeout(programmaticTimerRef.current);
-      programmaticTimerRef.current = setTimeout(
-        () => {
-          isProgrammaticRef.current = false;
-          programmaticTimerRef.current = null;
-        },
-        valueChanged ? 220 : 90
-      );
-    }
-  }, [activeIndex, value]);
 
-  const commitIndex = (idx: number, emitTick = true) => {
-    const clamped = clampIndex(idx);
-    const item = renderedItems[clamped];
-    if (item && item.value !== value) {
-      if (emitTick) {
-        void triggerScrollTickHaptic();
-      }
-      onChange(item.value);
+      finishInteractionLater(WHEEL_IDLE_DISMISS_MS);
+    };
+
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', handleWheel);
+    };
+  }, [clearDismissTimer, commitSnappedIndex, finishInteractionLater, loop]);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    clearDismissTimer();
+
+    const list = latestItemsRef.current;
+    const foundIdx = list.findIndex((i) => i.value === value);
+    const startIdx = foundIdx >= 0 ? foundIdx : 0;
+
+    pointerIdRef.current = e.pointerId;
+    dragStartYRef.current = e.clientY;
+    dragStartIndexRef.current = startIdx;
+    lastDetentRef.current = startIdx;
+    didDragRef.current = false;
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer capture rejections in non-browser tests
     }
   };
 
-  const handleUserScrollStart = () => {
-    isUserScrollingRef.current = true;
-    isProgrammaticRef.current = false;
-    if (programmaticTimerRef.current) {
-      clearTimeout(programmaticTimerRef.current);
-      programmaticTimerRef.current = null;
-    }
-    const el = scrollerRef.current;
-    if (el) {
-      lastSnappedIndexRef.current = clampIndex(Math.round(el.scrollTop / ITEM_HEIGHT));
-    }
-  };
+  const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (pointerIdRef.current !== e.pointerId) return;
+    const deltaY = dragStartYRef.current - e.clientY; // Drag finger UP -> advance forward through list
 
-  const handleScroll = () => {
-    if (isProgrammaticRef.current) return;
-    const el = scrollerRef.current;
-    if (!el) return;
+    if (!didDragRef.current) {
+      if (Math.abs(deltaY) < DRAG_ACTIVATION_PX) return;
+      didDragRef.current = true;
+      isInteractingRef.current = true;
+      setRenderedItems(latestItemsRef.current);
+      setIsDragging(true);
+      setOverlayOpen(true);
+    }
 
-    isUserScrollingRef.current = true;
-    const currentIdx = clampIndex(Math.round(el.scrollTop / ITEM_HEIGHT));
-    if (currentIdx !== lastSnappedIndexRef.current) {
-      lastSnappedIndexRef.current = currentIdx;
-      tickedDuringScrollRef.current = true;
+    const list = renderedItemsRef.current.length > 0 ? renderedItemsRef.current : latestItemsRef.current;
+    if (list.length === 0) return;
+
+    const rawFraction = dragStartIndexRef.current + deltaY / PIXELS_PER_STEP;
+    const canLoop = loop && list.length >= 3;
+    const nextFraction = canLoop
+      ? rawFraction
+      : Math.max(0, Math.min(list.length - 1, rawFraction));
+
+    const roundedDetent = wrapWheelIndex(Math.round(nextFraction), list.length, canLoop);
+    if (roundedDetent !== lastDetentRef.current) {
+      lastDetentRef.current = roundedDetent;
       void triggerScrollTickHaptic();
     }
 
-    if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
-    settleTimerRef.current = setTimeout(() => {
-      isUserScrollingRef.current = false;
-      const targetEl = scrollerRef.current;
-      if (!targetEl) {
-        setRenderedItems(latestItemsRef.current);
-        return;
-      }
-      const idx = clampIndex(Math.round(targetEl.scrollTop / ITEM_HEIGHT));
-      const alreadyTicked = tickedDuringScrollRef.current;
-      tickedDuringScrollRef.current = false;
-      commitIndex(idx, !alreadyTicked);
-      setRenderedItems(latestItemsRef.current);
-    }, 90);
+    pendingFractionRef.current = nextFraction;
+    if (rafRef.current === null) {
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = null;
+        if (pendingFractionRef.current !== null) {
+          setFractionalIndex(pendingFractionRef.current);
+          pendingFractionRef.current = null;
+        }
+      });
+    }
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const delta = e.deltaY > 0 ? 1 : -1;
-    const nextIdx = clampIndex(activeIndex + delta);
-    if (nextIdx === activeIndex) return;
-    lastSnappedIndexRef.current = nextIdx;
-    tickedDuringScrollRef.current = false;
-    isProgrammaticRef.current = true;
-    const el = scrollerRef.current;
-    if (el) {
-      el.scrollTo({ top: nextIdx * ITEM_HEIGHT, behavior: 'smooth' });
+  const releaseDrag = (e: React.PointerEvent<HTMLButtonElement>, cancelled: boolean) => {
+    if (pointerIdRef.current !== e.pointerId) return;
+    pointerIdRef.current = null;
+
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore if pointer already released
     }
-    if (programmaticTimerRef.current) clearTimeout(programmaticTimerRef.current);
-    programmaticTimerRef.current = setTimeout(() => {
-      isProgrammaticRef.current = false;
-      programmaticTimerRef.current = null;
-    }, 180);
-    commitIndex(nextIdx, true);
+
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+
+    if (!didDragRef.current) {
+      if (!cancelled && onTapActive) {
+        onTapActive();
+      }
+      return;
+    }
+
+    const finalFraction = pendingFractionRef.current ?? fractionalIndex;
+    pendingFractionRef.current = null;
+    const list = renderedItemsRef.current.length > 0 ? renderedItemsRef.current : latestItemsRef.current;
+    const canLoop = loop && list.length >= 3;
+    const snapped = wrapWheelIndex(Math.round(finalFraction), list.length, canLoop);
+
+    setFractionalIndex(snapped);
+    setIsDragging(false);
+
+    if (!cancelled) {
+      commitSnappedIndex(snapped, list);
+    }
+    finishInteractionLater(RELEASE_DISMISS_MS);
   };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (onTapActive) {
+        e.preventDefault();
+        onTapActive();
+      }
+      return;
+    }
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    const list = latestItemsRef.current;
+    if (list.length === 0) return;
+
+    clearDismissTimer();
+    isInteractingRef.current = true;
+    setRenderedItems(list);
+
+    const step = e.key === 'ArrowDown' ? 1 : -1;
+    const canLoop = loop && list.length >= 3;
+    const base = overlayOpenRef.current
+      ? lastDetentRef.current
+      : Math.max(
+          0,
+          list.findIndex((i) => i.value === value)
+        );
+    const nextIdx = wrapWheelIndex(base + step, list.length, canLoop);
+
+    lastDetentRef.current = nextIdx;
+    setFractionalIndex(nextIdx);
+    setOverlayOpen(true);
+    void triggerScrollTickHaptic();
+    commitSnappedIndex(nextIdx, list);
+    finishInteractionLater(WHEEL_IDLE_DISMISS_MS);
+  };
+
+  const drumSlots = useMemo(
+    () => (overlayOpen ? computeWheelDrumSlots(renderedItems, fractionalIndex, shouldLoop, 3) : []),
+    [overlayOpen, renderedItems, fractionalIndex, shouldLoop]
+  );
+
+  // Live preview item shown in bottom trigger while actively scrubbing
+  const previewItem = useMemo(() => {
+    if (renderedItems.length === 0) return null;
+    if (overlayOpen) {
+      const idx = wrapWheelIndex(Math.round(fractionalIndex), renderedItems.length, shouldLoop);
+      return renderedItems[idx] ?? null;
+    }
+    return renderedItems.find((i) => i.value === value) ?? null;
+  }, [renderedItems, overlayOpen, fractionalIndex, shouldLoop, value]);
+
+  const displayedLabel = previewItem?.label ?? triggerLabel ?? value;
+
+  const isPair = variant === 'pair';
+  const defaultWidth = isPair ? 'min-w-[76px] max-w-[98px]' : 'w-[48px]';
+
+  const floatingOverlay =
+    overlayOpen && drumSlots.length > 0 && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            data-testid={isPair ? 'mobile-pair-wheel-overlay' : 'mobile-timeframe-wheel-overlay'}
+            aria-hidden="true"
+            className="fixed inset-0 z-[80] pointer-events-none flex items-center justify-center select-none"
+          >
+            <div
+              className={`relative h-[176px] ${
+                isPair ? 'w-[168px]' : 'w-[158px]'
+              } rounded-[16px] bg-[#091224]/28 backdrop-blur-xl border border-[#00e0ff]/22 shadow-[0_18px_46px_rgba(4,6,13,0.46),inset_0_1px_0_rgba(230,238,252,0.18),inset_0_-1px_0_rgba(0,224,255,0.1)] overflow-hidden`}
+              style={{ perspective: '420px' }}
+            >
+              {/* Soft inner glass sheen */}
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/[0.06] via-transparent to-[#00e0ff]/[0.04]" />
+
+              {/* Vertically masked 3D slot container so edges fade cleanly without dark opaque bars */}
+              <div
+                className="relative h-full w-full"
+                style={{
+                  maskImage:
+                    'linear-gradient(to bottom, transparent 0%, black 18%, black 82%, transparent 100%)',
+                  WebkitMaskImage:
+                    'linear-gradient(to bottom, transparent 0%, black 18%, black 82%, transparent 100%)',
+                }}
+              >
+                {drumSlots.map((slot) => {
+                  const rowLabel = slot.item.overlayLabel ?? slot.item.label;
+                  return (
+                    <div
+                      key={`${slot.slotOffset}-${slot.item.value}`}
+                      className="absolute left-5 right-3.5 top-1/2 flex items-center will-change-transform"
+                      style={{
+                        transform: `translate3d(0, calc(-50% + ${slot.translateY.toFixed(1)}px), 0) rotateX(${slot.rotateX.toFixed(1)}deg) scale(${slot.scale.toFixed(3)})`,
+                        transformOrigin: 'left center',
+                        opacity: Number(slot.opacity.toFixed(3)),
+                        transition: isDragging
+                          ? 'none'
+                          : 'transform 120ms ease-out, opacity 120ms ease-out',
+                      }}
+                    >
+                      <span
+                        className={`truncate font-sentinel tracking-wide leading-none text-[17px] ${
+                          slot.isCenter
+                            ? 'font-bold text-[#00e0ff] drop-shadow-[0_0_10px_rgba(0,224,255,0.45)]'
+                            : 'font-medium text-[#e6eefc]'
+                        }`}
+                      >
+                        {rowLabel}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
 
   return (
-    <div
-      className={`relative h-[44px] ${widthClass} overflow-hidden select-none shrink-0`}
-      aria-label={ariaLabel}
-    >
-      {/* Top & bottom obsidian-navy fade masks matching the SMC Sentinel HUD bar */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-3.5 bg-gradient-to-b from-[#090f1e] via-[#090f1e]/85 to-transparent z-10"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 bottom-0 h-3.5 bg-gradient-to-t from-[#090f1e] via-[#090f1e]/85 to-transparent z-10"
-      />
-
-      {/* Scrollable snap drum */}
-      <div
-        ref={scrollerRef}
-        role="listbox"
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        role="spinbutton"
         aria-label={ariaLabel}
-        onTouchStart={handleUserScrollStart}
-        onPointerDown={handleUserScrollStart}
-        onScroll={handleScroll}
-        onWheel={handleWheel}
-        className="h-full overflow-y-auto snap-y snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        style={{ paddingTop: 13, paddingBottom: 13 }}
+        aria-valuetext={previewItem?.overlayLabel ?? displayedLabel}
+        data-testid={isPair ? 'mobile-pair-wheel-trigger' : 'mobile-timeframe-wheel-trigger'}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={(e) => releaseDrag(e, false)}
+        onPointerCancel={(e) => releaseDrag(e, true)}
+        onKeyDown={handleKeyDown}
+        className={`relative h-[38px] ${widthClass ?? defaultWidth} shrink-0 rounded-lg touch-none select-none cursor-ns-resize flex items-center justify-center transition-colors ${
+          isPair
+            ? overlayOpen
+              ? 'bg-[#00e0ff]/14 ring-1 ring-[#00e0ff]/40 px-2 text-[#00e0ff]'
+              : 'bg-transparent hover:bg-[#162442]/60 px-1.5 text-[#00e0ff]'
+            : overlayOpen
+              ? 'bg-[#00e0ff]/16 ring-1 ring-[#00e0ff]/45 px-2 text-[#00e0ff]'
+              : 'bg-[#162442]/55 hover:bg-[#162442]/80 px-2 text-[#00e0ff]'
+        }`}
       >
-        {renderedItems.map((item, idx) => {
-          const isSelected = idx === activeIndex;
-          return (
-            <button
-              key={item.value}
-              type="button"
-              role="option"
-              aria-selected={isSelected}
-              onClick={() => {
-                if (isSelected && onTapActive) {
-                  onTapActive();
-                  return;
-                }
-                lastSnappedIndexRef.current = idx;
-                isProgrammaticRef.current = true;
-                const el = scrollerRef.current;
-                if (el) el.scrollTo({ top: idx * ITEM_HEIGHT, behavior: 'smooth' });
-                if (programmaticTimerRef.current) clearTimeout(programmaticTimerRef.current);
-                programmaticTimerRef.current = setTimeout(() => {
-                  isProgrammaticRef.current = false;
-                  programmaticTimerRef.current = null;
-                }, 180);
-                commitIndex(idx, true);
-              }}
-              style={{ height: ITEM_HEIGHT }}
-              className={`w-full snap-center flex items-center text-left px-1 font-sentinel tracking-wide transition-colors cursor-pointer whitespace-nowrap truncate ${
-                isSelected
-                  ? 'text-[13px] font-bold text-[#00e0ff]'
-                  : 'text-[11px] font-medium text-[#64779a] hover:text-[#93a7c8]'
-              }`}
-            >
-              {item.label}
-            </button>
-          );
-        })}
-      </div>
-    </div>
+        <span
+          className={`truncate leading-none font-sentinel ${
+            isPair
+              ? 'text-[13px] font-bold tracking-wide'
+              : 'text-[13px] font-bold font-mono-tabular tracking-tight'
+          }`}
+        >
+          {displayedLabel}
+        </span>
+
+        {/* Subtle Sentinel cyan bottom indicator bar */}
+        {(!isPair || overlayOpen) && (
+          <span
+            aria-hidden="true"
+            className={`absolute bottom-[3px] left-1/2 -translate-x-1/2 h-[2px] rounded-full transition-all ${
+              overlayOpen
+                ? 'w-5 bg-[#00e0ff] shadow-[0_0_8px_rgba(0,224,255,0.65)]'
+                : 'w-3.5 bg-[#00e0ff]/65'
+            }`}
+          />
+        )}
+      </button>
+      {floatingOverlay}
+    </>
   );
 }

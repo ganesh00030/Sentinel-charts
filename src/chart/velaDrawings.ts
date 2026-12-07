@@ -19,6 +19,65 @@ export function isVelaPositionType(type: string | null | undefined): boolean {
   return type === 'longposition' || type === 'shortposition' || type === 'position';
 }
 
+export const EDITABLE_TEXT_DRAWING_TYPES = new Set([
+  'text',
+  'callout',
+  'note',
+  'comment',
+  'signpost',
+]);
+
+export const TEXT_DRAWING_DEFAULT_LABELS: Record<string, string> = {
+  text: 'Text',
+  callout: 'Callout',
+  note: 'Note',
+  comment: 'Comment',
+  signpost: 'Signpost',
+};
+
+export function isEditableTextDrawingType(type: string | null | undefined): boolean {
+  return typeof type === 'string' && EDITABLE_TEXT_DRAWING_TYPES.has(type);
+}
+
+export function getVelaDrawingDisplayLabel(type: string | null | undefined): string {
+  if (!type) return 'DRAWING';
+  const labels: Record<string, string> = {
+    longposition: 'LONG',
+    shortposition: 'SHORT',
+    position: 'POSITION',
+    trendline: 'TRENDLINE',
+    ray: 'RAY',
+    infoline: 'INFO LINE',
+    extendedline: 'EXTENDED LINE',
+    hline: 'H-LINE',
+    hray: 'H-RAY',
+    vline: 'V-LINE',
+    crossline: 'CROSS LINE',
+    channel: 'CHANNEL',
+    fib: 'FIB RETRACEMENT',
+    fibextension: 'FIB EXTENSION',
+    box: 'RECTANGLE',
+    circle: 'CIRCLE',
+    ellipse: 'ELLIPSE',
+    triangle: 'TRIANGLE',
+    text: 'TEXT',
+    callout: 'CALLOUT',
+    note: 'NOTE',
+    comment: 'COMMENT',
+    signpost: 'SIGNPOST',
+    pricelabel: 'PRICE LABEL',
+    pricenote: 'PRICE NOTE',
+    arrow: 'ARROW',
+    brush: 'BRUSH',
+    highlighter: 'HIGHLIGHTER',
+    path: 'PATH',
+    pricerange: 'PRICE RANGE',
+    daterange: 'DATE RANGE',
+    datepricerange: 'DATE & PRICE',
+  };
+  return labels[type] ?? type.replace(/[_-]+/g, ' ').toUpperCase();
+}
+
 export type PositionDirection = 'long' | 'short';
 
 export interface PositionAnchorPoint {
@@ -799,6 +858,25 @@ export function registerSentinelDrawingIcons(): void {
       'sentinel.template',
       svg16(
         '<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M2.5 6h11"/><path d="M6.5 6v7.5"/>'
+      )
+    );
+    // Lock / Unlock / Trash icons for mobile drawing settings modal footer actions
+    registerIcon(
+      'sentinel.lock',
+      svg16(
+        '<rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>'
+      )
+    );
+    registerIcon(
+      'sentinel.unlock',
+      svg16(
+        '<rect x="3.5" y="7" width="9" height="6.5" rx="1.2"/><path d="M5.5 7V5a2.5 2.5 0 0 1 4.6-1.3"/>'
+      )
+    );
+    registerIcon(
+      'sentinel.trash',
+      svg16(
+        '<path d="M3 4.5h10"/><path d="M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5"/><path d="M4.5 4.5l.7 8.5a1 1 0 0 0 1 .9h3.6a1 1 0 0 0 1-.9l.7-8.5"/>'
       )
     );
   } catch {
@@ -2758,11 +2836,22 @@ interface VelaProjectionLike {
   plotRect?: () => { left: number; top: number; width: number; height: number };
 }
 
+interface VelaScenePaneLike {
+  id?: string;
+  kind?: 'price' | 'study';
+  collapsed?: boolean;
+  bounds?: { top: number; height: number };
+  scale?: { min?: number; max?: number; log?: boolean };
+}
+
 interface VelaNativeRendererLike {
   plot?: HTMLElement | null;
   maximizedPaneId?: string | null;
   dataDblClick?: (x: number, y: number) => void;
   setPricePrecision?: (mintick: number | undefined) => void;
+  scene?: {
+    panes?: Map<string, VelaScenePaneLike>;
+  };
   input?: {
     deps?: {
       dataDblClick?: (x: number, y: number) => void;
@@ -2771,6 +2860,8 @@ interface VelaNativeRendererLike {
     doubleActivate?: (x: number, y: number) => void;
   };
   crosshairLayer?: {
+    ctx?: CanvasRenderingContext2D | null;
+    canvas?: HTMLCanvasElement | null;
     render?: (
       scene: Record<string, unknown>,
       coords: Record<string, unknown>,
@@ -2783,10 +2874,30 @@ interface VelaNativeRendererLike {
   userDrawings?: {
     ctx?: CanvasRenderingContext2D | null;
     activeTool?: string | null;
-    drawings?: Array<Record<string, unknown>>;
+    drawings?: Array<
+      Record<string, unknown> & {
+        id?: string;
+        type?: string;
+        paneId?: string;
+        visible?: boolean;
+        locked?: boolean;
+        hitTest?: (px: number, py: number, proj: unknown, tol: number) => boolean;
+        hitHandle?: (px: number, py: number, proj: unknown, tol: number) => number;
+      }
+    >;
     selectedIds?: Set<string> | string[];
     lifted?: ReadonlySet<string> | null;
     isInterleaved?: (d: Record<string, unknown>) => boolean;
+    openSettings?: (id: string) => void;
+    openSettingsById?: (id: string, x: number, y: number) => void;
+    finishTextEditor?: (commit: boolean) => void;
+    popup?: {
+      el?: HTMLElement | null;
+      isOpen?: () => boolean;
+      openPanel?: () => boolean;
+      close?: (keepPanel?: boolean) => void;
+      position?: (anchor?: { x: number; y: number; w: number; h: number } | null) => void;
+    };
     deps?: {
       projector?: () => VelaProjectionLike | null;
     };
@@ -3651,18 +3762,101 @@ export function resolveActivePositionCrosshair(
   return null;
 }
 
+export interface ResolvedVelaPaneAtY {
+  id: string;
+  kind: 'price' | 'study';
+  bounds: { top: number; height: number };
+  scale: { min?: number; max?: number; log?: boolean } | null;
+}
+
+/**
+ * Resolves the visible (non-collapsed) Vela pane whose vertical bounds contain `y`
+ * in plot-local CSS pixel coordinates (`0` = top of chart plot, `coords.height` = bottom of lowest pane).
+ */
+export function resolveVelaPaneAtY(
+  panes: Map<string, VelaScenePaneLike> | Iterable<VelaScenePaneLike> | null | undefined,
+  y: number
+): ResolvedVelaPaneAtY | null {
+  if (!panes || !Number.isFinite(y)) return null;
+  const iter = panes instanceof Map ? panes.values() : panes;
+  for (const p of iter) {
+    if (!p || p.collapsed || !p.bounds) continue;
+    const top = Number(p.bounds.top);
+    const height = Number(p.bounds.height);
+    if (!Number.isFinite(top) || !Number.isFinite(height) || height <= 0) continue;
+    if (y >= top && y <= top + height) {
+      const kind: 'price' | 'study' = p.kind === 'study' ? 'study' : 'price';
+      return {
+        id: String(p.id ?? (kind === 'study' ? 'study' : 'price')),
+        kind,
+        bounds: { top, height },
+        scale: p.scale ?? null,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * Convenience wrapper that inspects Vela's live scene panes on `chart` to determine
+ * whether vertical plot coordinate `y` falls inside the main price pane or a study sub-pane (e.g. Dual RSI).
+ */
+export function resolveVelaChartPaneAtY(chart: unknown, y: number): ResolvedVelaPaneAtY | null {
+  const native = getVelaNativeRenderer(chart);
+  return resolveVelaPaneAtY(native?.scene?.panes, y);
+}
+
+/**
+ * Formats a study sub-pane crosshair readout value (e.g., Dual RSI 0..100, ATR, MACD)
+ * with clean compact precision suited for right-axis crosshair pills.
+ */
+export function formatStudyCrosshairValue(
+  value: number,
+  scale?: { min?: number; max?: number } | null
+): string {
+  if (!Number.isFinite(value)) return '';
+  const min = typeof scale?.min === 'number' ? scale.min : NaN;
+  const max = typeof scale?.max === 'number' ? scale.max : NaN;
+  const isBoundedOscillator =
+    (Number.isFinite(min) && Number.isFinite(max) && min >= -20 && max <= 120) ||
+    (!Number.isFinite(min) && !Number.isFinite(max) && value >= -20 && value <= 120);
+  if (isBoundedOscillator) {
+    return value.toFixed(1);
+  }
+  const abs = Math.abs(value);
+  if (abs === 0) return '0.00';
+  if (abs < 0.1) return value.toFixed(4);
+  if (abs < 1) return value.toFixed(3);
+  if (abs < 100) return value.toFixed(2);
+  if (abs < 1000) return value.toFixed(1);
+  return String(Math.round(value));
+}
+
+export interface MobileCrosshairRenderTarget {
+  x: number;
+  y: number;
+  color?: string;
+  style?: 'solid' | 'dashed' | 'dotted';
+}
+
 /**
  * Installs a silky exponential transition ease on Vela's native `CrosshairRenderer` so both
- * the vertical bar crosshair and horizontal price crosshair (plus their axis chips) smoothly
+ * the vertical bar crosshair and horizontal price/study crosshair (plus their axis chips) smoothly
  * glide toward the cursor without lag or lingering on pointer leave.
+ *
+ * Also renders precision mobile long-press crosshairs directly on Vela's full-height `cursorCanvas`
+ * so the vertical crosshair spans seamlessly and remains pixel-aligned through the main price pane
+ * AND any enabled study sub-panes (such as the Dual RSI panel).
  */
 export function installVelaCrosshairSmoothing(
   chart: unknown,
   options?: {
     tauMs?: number;
     onSmoothedPosition?: (pos: { x: number; y: number } | null) => void;
+    onRenderPaneKind?: (paneKind: 'price' | 'study' | null) => void;
     getPinnedCrosshair?: () => { x?: number; y: number } | null;
     getOverrideCrosshair?: () => { x: number; y: number; instant?: boolean } | null;
+    getMobileCrosshair?: () => MobileCrosshairRenderTarget | null;
   }
 ): () => void {
   const native = getVelaNativeRenderer(chart);
@@ -3704,6 +3898,80 @@ export function installVelaCrosshairSmoothing(
     const rawCh = scene?.crosshair as { x: number; y: number } | null | undefined;
     const dataW = Number(coords?.width);
     const dataH = Number(coords?.height);
+    const scenePanes = (scene as { panes?: Map<string, VelaScenePaneLike> } | null | undefined)?.panes;
+
+    // 1. Mobile long-press precision crosshair: render directly on Vela's full-height cursorCanvas
+    //    so the vertical line spans pixel-aligned across BOTH the price pane and the RSI study pane.
+    const mobileCh = options?.getMobileCrosshair?.() ?? null;
+    if (
+      mobileCh &&
+      Number.isFinite(mobileCh.x) &&
+      Number.isFinite(mobileCh.y) &&
+      Number.isFinite(dataW) &&
+      Number.isFinite(dataH) &&
+      dataW > 0 &&
+      dataH > 0
+    ) {
+      stopLoop();
+      smoothed = null;
+      lastFrameTs = 0;
+
+      const xToLogical = coords.xToLogical as ((px: number) => number) | undefined;
+      const logicalToX = coords.logicalToX as ((logical: number) => number) | undefined;
+      const logical =
+        typeof xToLogical === 'function' ? Math.round(xToLogical.call(coords, mobileCh.x)) : null;
+      const snappedBarX =
+        logical !== null && typeof logicalToX === 'function'
+          ? logicalToX.call(coords, logical)
+          : mobileCh.x;
+      const cx = Math.max(0, Math.min(dataW, Number.isFinite(snappedBarX) ? snappedBarX : mobileCh.x));
+      const cy = Math.max(0, Math.min(dataH, mobileCh.y));
+
+      const matchedPane = resolveVelaPaneAtY(scenePanes, cy);
+      options?.onRenderPaneKind?.(matchedPane?.kind ?? null);
+      options?.onSmoothedPosition?.({ x: cx, y: cy });
+
+      const ctx = crosshairLayer.ctx;
+      const canvas = crosshairLayer.canvas;
+      if (ctx && canvas) {
+        const dpr =
+          Number(coords?.dpr) || (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+        const crispX = Math.round(cx) + 0.5;
+        const crispY = Math.round(cy) + 0.5;
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.direction = 'ltr';
+        ctx.clearRect(0, 0, canvas.width / dpr, canvas.height / dpr);
+        ctx.strokeStyle = mobileCh.color || '#64748b';
+        ctx.lineWidth = 1;
+        ctx.globalAlpha = 0.85;
+        if (mobileCh.style === 'solid') {
+          ctx.setLineDash([]);
+        } else if (mobileCh.style === 'dotted') {
+          ctx.setLineDash([2, 3]);
+        } else {
+          ctx.setLineDash([4, 4]);
+        }
+        ctx.beginPath();
+        // Vertical line spans full multi-pane height (price pane + RSI / study panes)
+        ctx.moveTo(crispX, 0);
+        ctx.lineTo(crispX, dataH);
+        // Horizontal line at active cursor Y (inside price pane or RSI pane)
+        ctx.moveTo(0, crispY);
+        ctx.lineTo(dataW, crispY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        // Crisp center reticle
+        ctx.fillStyle = '#10b981';
+        ctx.beginPath();
+        ctx.arc(crispX, crispY, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        return;
+      }
+    }
+
     const override = options?.getOverrideCrosshair?.() ?? null;
     const validOverride =
       override &&
@@ -3746,6 +4014,13 @@ export function installVelaCrosshairSmoothing(
       stopLoop();
       smoothed = null;
       lastFrameTs = 0;
+      const extObj = external as { y?: number | null } | null;
+      if (extObj && typeof extObj.y === 'number' && Number.isFinite(extObj.y)) {
+        const extPane = resolveVelaPaneAtY(scenePanes, extObj.y);
+        if (extPane) {
+          options?.onRenderPaneKind?.(extPane.kind);
+        }
+      }
       options?.onSmoothedPosition?.(null);
       origRender(scene, coords, theme, separatorHoverY, external);
       return;
@@ -3789,10 +4064,17 @@ export function installVelaCrosshairSmoothing(
       }
     }
 
+    // Keep right-axis crosshair formatter paneKind synchronized with smoothed.y so crossing
+    // between the price pane and the RSI study pane never formats RSI values with price decimals.
+    const smoothedPane = resolveVelaPaneAtY(scenePanes, smoothed.y);
+    if (smoothedPane) {
+      options?.onRenderPaneKind?.(smoothedPane.kind);
+    }
+
     options?.onSmoothedPosition?.(smoothed);
 
     // Delegate directly to Vela's native CrosshairRenderer with unmodified coords so the vertical
-    // crosshair line & time chip snap magnetically to the exact individual candle center.
+    // crosshair line & time chip snap magnetically to the exact individual candle center across all panes.
     const smoothScene = {
       ...scene,
       crosshair: { x: ch.x, y: smoothed.y },
@@ -4660,10 +4942,17 @@ export function installVelaTextDrawingFix(chart: unknown): () => void {
           textEditor?: { el: HTMLTextAreaElement; id: string; initial: string; stored: string } | null;
           editTextInline?: (id: string) => void;
           finishTextEditor?: (commit: boolean) => void;
+          closeTextEditor?: () => void;
+          layoutTextEditor?: () => void;
+          inlineEditorCss?: (d: Record<string, unknown>, value: string) => string | null;
           storeText?: (value: string) => void;
           emit?: (intent: Record<string, unknown>) => void;
           editedDrawing?: (id: string) => Record<string, unknown> | null;
           openSettings?: (id: string) => void;
+          onResize?: () => void;
+          clearTransient?: () => void;
+          dblClick?: (x: number, y: number) => boolean;
+          onScreen?: () => Array<Record<string, unknown>>;
           interaction?: {
             state?: { kind?: string; moved?: boolean; px?: number; py?: number };
             move?: (x: number, y: number, snap?: string, shift2?: boolean) => void;
@@ -4672,7 +4961,11 @@ export function installVelaTextDrawingFix(chart: unknown): () => void {
           popup?: {
             el?: HTMLElement | null;
             isOpen?: () => boolean;
+            isOwnChrome?: (node: unknown) => boolean;
             position?: (anchor?: { x: number; y: number; w: number; h: number } | null) => void;
+            panel?: {
+              isOpen?: () => boolean;
+            } | null;
           };
         };
       })
@@ -4684,8 +4977,17 @@ export function installVelaTextDrawingFix(chart: unknown): () => void {
   const origEmit = typeof ud.emit === 'function' ? ud.emit.bind(ud) : null;
   const origEditTextInline = typeof ud.editTextInline === 'function' ? ud.editTextInline.bind(ud) : null;
   const origFinishTextEditor = typeof ud.finishTextEditor === 'function' ? ud.finishTextEditor.bind(ud) : null;
+  const origCloseTextEditor = typeof ud.closeTextEditor === 'function' ? ud.closeTextEditor.bind(ud) : null;
+  const origLayoutTextEditor = typeof ud.layoutTextEditor === 'function' ? ud.layoutTextEditor.bind(ud) : null;
+  const origInlineEditorCss = typeof ud.inlineEditorCss === 'function' ? ud.inlineEditorCss.bind(ud) : null;
+  const origEditedDrawing = typeof ud.editedDrawing === 'function' ? ud.editedDrawing.bind(ud) : null;
+  const origOnResize = typeof ud.onResize === 'function' ? ud.onResize.bind(ud) : null;
+  const origClearTransient = typeof ud.clearTransient === 'function' ? ud.clearTransient.bind(ud) : null;
+  const origDblClick = typeof ud.dblClick === 'function' ? ud.dblClick.bind(ud) : null;
   const origPopupPosition =
     ud.popup && typeof ud.popup.position === 'function' ? ud.popup.position.bind(ud.popup) : null;
+  const origPopupIsOwnChrome =
+    ud.popup && typeof ud.popup.isOwnChrome === 'function' ? ud.popup.isOwnChrome.bind(ud.popup) : null;
   const interaction = ud.interaction;
   const origInteractionDown =
     interaction && typeof interaction.down === 'function' ? interaction.down.bind(interaction) : null;
@@ -4697,6 +4999,114 @@ export function installVelaTextDrawingFix(chart: unknown): () => void {
     interaction && typeof interaction.cancel === 'function' ? interaction.cancel.bind(interaction) : null;
 
   let editorOpenedAt = 0;
+  let lastEditorInteractionAt = 0;
+  let doneBtnEl: HTMLButtonElement | null = null;
+
+  const removeDoneButton = () => {
+    if (doneBtnEl) {
+      try {
+        doneBtnEl.remove();
+      } catch {
+        // Safe guard
+      }
+      doneBtnEl = null;
+    }
+  };
+
+  const applyTextEditorChrome = (ta: HTMLTextAreaElement) => {
+    ta.classList.add('sentinel-vela-text-editor');
+    ta.style.zIndex = '42';
+    ta.style.pointerEvents = 'auto';
+    ta.style.minWidth = '132px';
+    ta.style.minHeight = '36px';
+    ta.style.padding = '6px 9px';
+    ta.style.background = 'rgba(12, 19, 38, 0.97)';
+    ta.style.border = '1.5px solid #00c8ff';
+    ta.style.borderRadius = '6px';
+    ta.style.boxShadow = '0 8px 24px rgba(0, 0, 0, 0.65)';
+    if (!ta.style.color || ta.style.color === 'transparent') {
+      ta.style.color = '#f8fafc';
+    }
+    if (isCoarseTouchViewport()) {
+      const curPx = parseFloat(ta.style.fontSize) || 14;
+      if (curPx < 16) ta.style.fontSize = '16px';
+    }
+
+    // Clamp inline editor inside the visible chart plot so mobile keyboard resize or edge placement
+    // never clips the textarea off-screen or behind the right price axis.
+    const host = ta.parentElement;
+    if (host) {
+      const hostW = host.clientWidth || 0;
+      const hostH = host.clientHeight || 0;
+      if (hostW > 40 && hostH > 40) {
+        const curW = Math.max(132, parseFloat(ta.style.width) || ta.offsetWidth || 140);
+        const curH = Math.max(36, parseFloat(ta.style.height) || ta.offsetHeight || 38);
+        const curL = parseFloat(ta.style.left);
+        const curT = parseFloat(ta.style.top);
+        const clampedW = Math.min(curW, Math.max(120, hostW - 16));
+        if (curW > clampedW) {
+          ta.style.width = `${Math.round(clampedW)}px`;
+        }
+        if (Number.isFinite(curL)) {
+          const clampedL = Math.max(8, Math.min(hostW - clampedW - 8, curL));
+          ta.style.left = `${Math.round(clampedL)}px`;
+        }
+        if (Number.isFinite(curT)) {
+          const minTop = isCoarseTouchViewport() ? 38 : 8;
+          const clampedT = Math.max(minTop, Math.min(hostH - curH - 8, curT));
+          ta.style.top = `${Math.round(clampedT)}px`;
+        }
+      }
+    }
+  };
+
+  const syncDoneButton = (ta: HTMLTextAreaElement) => {
+    if (typeof document === 'undefined') return;
+    const host = ta.parentElement;
+    if (!host) return;
+    if (!doneBtnEl || doneBtnEl.parentElement !== host) {
+      removeDoneButton();
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Done';
+      btn.className = 'sentinel-vela-text-done';
+      btn.dataset.testid = 'sentinel-text-editor-done';
+      const stopAndCommit = (ev: Event) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        lastEditorInteractionAt = 0;
+        editorOpenedAt = 0;
+        try {
+          ud.finishTextEditor?.(true);
+        } catch {
+          // Safe guard
+        }
+      };
+      btn.addEventListener('pointerdown', stopAndCommit);
+      btn.addEventListener('mousedown', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+      });
+      btn.addEventListener('touchstart', (ev) => ev.stopPropagation(), { passive: true });
+      btn.addEventListener('click', stopAndCommit);
+      host.appendChild(btn);
+      doneBtnEl = btn;
+    }
+
+    const leftPx = parseFloat(ta.style.left) || 8;
+    const topPx = parseFloat(ta.style.top) || 38;
+    const widthPx = Math.max(132, parseFloat(ta.style.width) || ta.offsetWidth || 132);
+    const heightPx = Math.max(36, parseFloat(ta.style.height) || ta.offsetHeight || 36);
+    const hostW = host.clientWidth || 320;
+    const hostH = host.clientHeight || 240;
+    const btnW = 54;
+    const btnH = 24;
+    const preferredTop = topPx - btnH - 4;
+    const finalTop = preferredTop >= 6 ? preferredTop : Math.min(hostH - btnH - 6, topPx + heightPx + 4);
+    const finalLeft = Math.max(6, Math.min(hostW - btnW - 6, leftPx + widthPx - btnW));
+    doneBtnEl.style.left = `${Math.round(finalLeft)}px`;
+    doneBtnEl.style.top = `${Math.round(finalTop)}px`;
+  };
 
   // Immediately seed cursor + live Entry crosshair on pointerdown when placing Long/Short
   // or grabbing the Entry handle on an existing Long/Short drawing.
@@ -4944,8 +5354,129 @@ export function installVelaTextDrawingFix(chart: unknown): () => void {
     };
   }
 
-  // Seed default "Text" value on newly created empty 'text' drawings AND auto-open floating
-  // settings toolbar on mobile right after placing any non-text drawing (Fib, Trendline, Position, etc.).
+  // Treat the inline text editor and its Done button as Vela's own chrome so clicking inside
+  // the textarea never fires popup.onOutside -> clearSelection()
+  if (ud.popup && origPopupIsOwnChrome) {
+    ud.popup.isOwnChrome = (node: unknown) => {
+      if (node && typeof Node !== 'undefined' && node instanceof Node) {
+        if (ud.textEditor?.el && (ud.textEditor.el === node || ud.textEditor.el.contains(node))) {
+          return true;
+        }
+        if (doneBtnEl && (doneBtnEl === node || doneBtnEl.contains(node))) {
+          return true;
+        }
+      }
+      return origPopupIsOwnChrome(node);
+    };
+  }
+
+  // Support inline text editing across ALL text-related drawings:
+  // text (TextLabel), callout (Callout), note (Note), comment (Comment), and signpost (Signpost)
+  if (origEditedDrawing) {
+    ud.editedDrawing = (id: string) => {
+      const builtin = origEditedDrawing(id);
+      if (builtin) return builtin;
+      const list = Array.isArray(ud.drawings) ? ud.drawings : [];
+      const found = list.find(
+        (d) => d && d.id === id && isEditableTextDrawingType(typeof d.type === 'string' ? d.type : '')
+      );
+      return (found as unknown as Record<string, unknown>) ?? null;
+    };
+  }
+
+  // Compute accurate inline editor box for Note, Comment, Signpost (and Callout)
+  if (origInlineEditorCss) {
+    ud.inlineEditorCss = (d: Record<string, unknown>, value: string) => {
+      const dtype = typeof d?.type === 'string' ? d.type : '';
+      if (dtype === 'note' || dtype === 'comment' || dtype === 'signpost') {
+        const proj = ud.deps?.projector?.() ?? ud.interaction?.deps?.projector?.() ?? null;
+        const boxFn = d.box as ((p: unknown) => { x: number; y: number; w: number; h: number } | null) | undefined;
+        const box = proj && typeof boxFn === 'function' ? boxFn.call(d, proj) : null;
+        if (box && Number.isFinite(box.x) && Number.isFinite(box.y)) {
+          const textCfg = d.text as { color?: string; bold?: boolean; italic?: boolean } | undefined;
+          const color = textCfg?.color || '#f8fafc';
+          const weight = textCfg?.bold ? '700' : '400';
+          const italic = textCfg?.italic ? 'italic ' : '';
+          const w = Math.max(132, Math.round(box.w || 132));
+          const h = Math.max(36, Math.round(box.h || 36));
+          return `position:absolute;z-index:42;box-sizing:border-box;resize:none;overflow:hidden;margin:0;outline:none;pointer-events:auto;text-align:left;left:${Math.round(box.x)}px;top:${Math.round(box.y)}px;width:${w}px;height:${h}px;padding:6px 9px;border-radius:6px;border:1.5px solid #00c8ff;background:rgba(12, 19, 38, 0.97);color:${color};font:${italic}${weight} 14px Inter, system-ui, sans-serif;line-height:1.35;`;
+        }
+      }
+      return origInlineEditorCss(d, value);
+    };
+  }
+
+  // Preserve high-contrast inline textarea styling & Done chip across every render/tick layoutTextEditor pass
+  if (origLayoutTextEditor) {
+    ud.layoutTextEditor = () => {
+      origLayoutTextEditor();
+      const ta = ud.textEditor?.el;
+      if (ta && (typeof document === 'undefined' || document.contains(ta))) {
+        applyTextEditorChrome(ta);
+        syncDoneButton(ta);
+      }
+    };
+  }
+
+  // CRITICAL mobile fix: Android/iOS virtual keyboard opening triggers ResizeObserver -> ud.onResize().
+  // Vela's default onResize() immediately calls finishTextEditor(true) AND popup.close() (killing
+  // both inline text boxes AND the Drawing Settings modal the instant you tap an input!).
+  // Keep both alive during resize, simply repositioning the inline editor and re-rendering the chart.
+  if (origOnResize) {
+    ud.onResize = () => {
+      const hasActiveTextEditor = Boolean(
+        ud.textEditor?.el && (typeof document === 'undefined' || document.contains(ud.textEditor.el))
+      );
+      const hasOpenSettingsModal = Boolean(ud.popup?.panel?.isOpen?.());
+      if (hasActiveTextEditor || hasOpenSettingsModal) {
+        try {
+          if (hasActiveTextEditor) {
+            ud.layoutTextEditor?.();
+          }
+          ud.render?.();
+        } catch {
+          // Safe guard
+        }
+        return;
+      }
+      origOnResize();
+    };
+  }
+
+  // Prevent pointer interactions landing inside the active inline textarea from triggering
+  // clearTransient() -> finishTextEditor(true)
+  if (origClearTransient) {
+    ud.clearTransient = () => {
+      const ta = ud.textEditor?.el;
+      const recentlyInteracted =
+        Date.now() - editorOpenedAt < 420 || Date.now() - lastEditorInteractionAt < 380;
+      const focused =
+        typeof document !== 'undefined' && ta != null && document.activeElement === ta;
+      if (ta && (recentlyInteracted || focused)) {
+        return;
+      }
+      origClearTransient();
+    };
+  }
+
+  // Enable double-click inline editing on Note, Comment, and Signpost in addition to Text and Callout
+  if (origDblClick) {
+    ud.dblClick = (x: number, y: number) => {
+      try {
+        const hit = findVelaDrawingAtPoint(chart, x, y, 16);
+        if (hit && !hit.locked && isEditableTextDrawingType(hit.type) && typeof ud.editTextInline === 'function') {
+          ud.editTextInline(hit.id);
+          return true;
+        }
+      } catch {
+        // Safe guard
+      }
+      return origDblClick(x, y);
+    };
+  }
+
+  // Seed default placeholder text on newly created empty text-based drawings and auto-open
+  // the inline editor for Note, Comment, and Signpost right after placement (matching Text & Callout).
   if (origEmit) {
     ud.emit = (intent: Record<string, unknown>) => {
       if (intent && intent.kind === 'create' && intent.doc && typeof intent.doc === 'object') {
@@ -4954,36 +5485,36 @@ export function installVelaTextDrawingFix(chart: unknown): () => void {
           type?: string;
           text?: { value?: string; color?: string; size?: string };
         };
-        if (doc.type === 'text') {
+        const dtype = typeof doc.type === 'string' ? doc.type : '';
+        if (isEditableTextDrawingType(dtype)) {
           const curVal = typeof doc.text?.value === 'string' ? doc.text.value : '';
           if (curVal.trim() === '') {
             doc.text = {
               ...(doc.text ?? {}),
-              value: 'Text',
+              value: TEXT_DRAWING_DEFAULT_LABELS[dtype] ?? 'Text',
               color: doc.text?.color || '#f8fafc',
               size: doc.text?.size || 'normal',
             };
           }
         }
+        const needsPostCreateEditor =
+          dtype === 'note' || dtype === 'comment' || dtype === 'signpost';
+        const beforeIds = needsPostCreateEditor
+          ? new Set((Array.isArray(ud.drawings) ? ud.drawings : []).map((d) => d.id))
+          : null;
         origEmit(intent);
-        if (
-          isCoarseTouchViewport() &&
-          typeof doc.id === 'string' &&
-          doc.type !== 'text' &&
-          doc.type !== 'callout'
-        ) {
-          const createdId = doc.id;
-          window.setTimeout(() => {
+        if (needsPostCreateEditor && beforeIds) {
+          setTimeout(() => {
             try {
-              const c = chart as { drawings?: { stayMode?: () => boolean } };
-              const stayOn = Boolean(c?.drawings?.stayMode?.());
-              if (!stayOn && !ud.popup?.isOpen?.() && !ud.interaction?.isPlacing?.()) {
-                ud.openSettings?.(createdId);
+              const list = Array.isArray(ud.drawings) ? ud.drawings : [];
+              const fresh = list.find((d) => d && typeof d.id === 'string' && !beforeIds.has(d.id));
+              if (fresh && typeof fresh.id === 'string' && typeof ud.editTextInline === 'function') {
+                ud.editTextInline(fresh.id);
               }
             } catch {
               // Safe guard
             }
-          }, 40);
+          }, 0);
         }
         return;
       }
@@ -4991,23 +5522,34 @@ export function installVelaTextDrawingFix(chart: unknown): () => void {
     };
   }
 
-  // Guard against immediate blur closing the text editor during the tap/click release frame
+  if (origCloseTextEditor) {
+    ud.closeTextEditor = () => {
+      removeDoneButton();
+      origCloseTextEditor();
+    };
+  }
+
+  // Guard against immediate blur closing the text editor during placement release or tapping inside the box
   if (origFinishTextEditor) {
     ud.finishTextEditor = (commit: boolean) => {
       const ed = ud.textEditor;
-      if (ed && commit && Date.now() - editorOpenedAt < 360) {
-        // Re-focus instead of prematurely closing on pointerup/canvas focus race
-        requestAnimationFrame(() => {
-          try {
-            if (ud.textEditor?.el === ed.el && document.contains(ed.el)) {
-              ed.el.focus();
+      const inGuardWindow =
+        Date.now() - editorOpenedAt < 420 || Date.now() - lastEditorInteractionAt < 300;
+      if (ed && commit && inGuardWindow) {
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            try {
+              if (ud.textEditor?.el === ed.el && (typeof document === 'undefined' || document.contains(ed.el))) {
+                ed.el.focus();
+              }
+            } catch {
+              // Safe guard
             }
-          } catch {
-            // Safe guard
-          }
-        });
+          });
+        }
         return;
       }
+      removeDoneButton();
       origFinishTextEditor(commit);
     };
   }
@@ -5016,66 +5558,68 @@ export function installVelaTextDrawingFix(chart: unknown): () => void {
   if (origEditTextInline) {
     ud.editTextInline = (id: string) => {
       editorOpenedAt = Date.now();
+      lastEditorInteractionAt = Date.now();
       origEditTextInline(id);
       const ed = ud.textEditor;
       if (!ed || !ed.el) return;
       const ta = ed.el;
-      ta.classList.add('sentinel-vela-text-editor');
-      ta.style.zIndex = '42';
-      ta.style.minWidth = '112px';
-      ta.style.minHeight = '32px';
-      ta.style.padding = '5px 8px';
-      ta.style.background = 'rgba(12, 19, 38, 0.96)';
-      ta.style.border = '1.5px solid #00c8ff';
-      ta.style.borderRadius = '6px';
-      ta.style.boxShadow = '0 8px 24px rgba(0, 0, 0, 0.6)';
-      ta.style.color = ta.style.color || '#f8fafc';
-      if (isCoarseTouchViewport()) {
-        // Prevent iOS Safari zoom on input focus while remaining crisp
-        const curPx = parseFloat(ta.style.fontSize) || 14;
-        if (curPx < 16) ta.style.fontSize = '16px';
-      }
+      applyTextEditorChrome(ta);
+      syncDoneButton(ta);
 
+      const markAndStop = (ev: Event) => {
+        lastEditorInteractionAt = Date.now();
+        ev.stopPropagation();
+      };
       const stopOnly = (ev: Event) => ev.stopPropagation();
-      ta.addEventListener('mousedown', stopOnly);
-      ta.addEventListener('touchstart', stopOnly, { passive: true });
-      ta.addEventListener('click', stopOnly);
+      ta.addEventListener('pointerdown', markAndStop);
+      ta.addEventListener('pointerup', stopOnly);
+      ta.addEventListener('mousedown', markAndStop);
+      ta.addEventListener('mouseup', stopOnly);
+      ta.addEventListener('touchstart', markAndStop, { passive: true });
+      ta.addEventListener('touchend', stopOnly, { passive: true });
+      ta.addEventListener('click', markAndStop);
+      ta.addEventListener('focus', () => {
+        lastEditorInteractionAt = Date.now();
+      });
       ta.addEventListener('keyup', stopOnly);
       ta.addEventListener('keypress', stopOnly);
 
-      // Persist immediately on input so even if mobile keyboard dismisses suddenly, text is saved
-      ta.addEventListener('input', () => {
-        try {
-          ud.storeText?.(ta.value);
-        } catch {
-          // Safe guard
-        }
-      });
-
-      // Re-focus on next animation frame and select placeholder "Text" so typing immediately replaces it
-      requestAnimationFrame(() => {
-        try {
-          if (ud.textEditor?.el === ta && document.contains(ta)) {
-            ta.focus();
-            if (ta.value === 'Text') {
-              ta.select();
-            } else {
-              ta.setSelectionRange(ta.value.length, ta.value.length);
+      // Re-focus on next animation frame and select default placeholder so typing immediately replaces it
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          try {
+            if (ud.textEditor?.el === ta && (typeof document === 'undefined' || document.contains(ta))) {
+              ta.focus();
+              const isDefaultPlaceholder = Object.values(TEXT_DRAWING_DEFAULT_LABELS).includes(ta.value);
+              if (isDefaultPlaceholder) {
+                ta.select();
+              } else {
+                ta.setSelectionRange(ta.value.length, ta.value.length);
+              }
             }
+          } catch {
+            // Safe guard
           }
-        } catch {
-          // Safe guard
-        }
-      });
+        });
+      }
     };
   }
 
   return () => {
     try {
+      removeDoneButton();
       if (origEmit) ud.emit = origEmit;
       if (origEditTextInline) ud.editTextInline = origEditTextInline;
       if (origFinishTextEditor) ud.finishTextEditor = origFinishTextEditor;
+      if (origCloseTextEditor) ud.closeTextEditor = origCloseTextEditor;
+      if (origLayoutTextEditor) ud.layoutTextEditor = origLayoutTextEditor;
+      if (origInlineEditorCss) ud.inlineEditorCss = origInlineEditorCss;
+      if (origEditedDrawing) ud.editedDrawing = origEditedDrawing;
+      if (origOnResize) ud.onResize = origOnResize;
+      if (origClearTransient) ud.clearTransient = origClearTransient;
+      if (origDblClick) ud.dblClick = origDblClick;
       if (ud.popup && origPopupPosition) ud.popup.position = origPopupPosition;
+      if (ud.popup && origPopupIsOwnChrome) ud.popup.isOwnChrome = origPopupIsOwnChrome;
       if (interaction && origInteractionDown) interaction.down = origInteractionDown;
       if (interaction && origInteractionMove) interaction.move = origInteractionMove;
       if (interaction && origInteractionUp) interaction.up = origInteractionUp;
@@ -6316,6 +6860,166 @@ export function computeGrabHandlePanFraction(
   return -clampedDx / safeWidth;
 }
 
+/**
+ * Resolves `(clientX, clientY)` into Vela's plot-local pixel coordinate space `(x, y)`,
+ * matching the exact coordinate system used by Vela's drawing projector and hit-testers
+ * regardless of left drawing-toolbar gutter offsets.
+ */
+export function resolveVelaPlotLocalPoint(
+  chart: unknown,
+  container: HTMLElement | null,
+  clientX: number,
+  clientY: number,
+  fallbackGutterPx = 0
+): { x: number; y: number } | null {
+  const native = getVelaNativeRenderer(chart);
+  if (native?.plot && typeof native.plot.getBoundingClientRect === 'function') {
+    const plotRect = native.plot.getBoundingClientRect();
+    if (plotRect.width > 0 && plotRect.height > 0) {
+      return {
+        x: clientX - plotRect.left,
+        y: clientY - plotRect.top,
+      };
+    }
+  }
+  if (!container) return null;
+  const rect = container.getBoundingClientRect();
+  return {
+    x: clientX - rect.left - fallbackGutterPx,
+    y: clientY - rect.top,
+  };
+}
 
+export interface VelaHitDrawingResult {
+  id: string;
+  type: string;
+  locked: boolean;
+}
 
+/**
+ * Hit-tests ALL visible Vela drawings (Trendlines, Fibs, H-Lines, Boxes, Channels, Text,
+ * Long/Short Positions, etc.) in topmost z-order at plot-local `(x, y)`, including both
+ * selected/unselected and locked/unlocked drawings.
+ */
+export function findVelaDrawingAtPoint(
+  chart: unknown,
+  x: number,
+  y: number,
+  tol = 24
+): VelaHitDrawingResult | null {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const native = getVelaNativeRenderer(chart);
+  const ud = native?.userDrawings;
+  const drawings = ud?.drawings;
+  if (!ud || !Array.isArray(drawings) || drawings.length === 0) return null;
+  const proj = ud.deps?.projector?.() ?? ud.interaction?.deps?.projector?.() ?? null;
+  if (!proj) return null;
 
+  for (let i = drawings.length - 1; i >= 0; i -= 1) {
+    const d = drawings[i];
+    if (!d || d.visible === false || typeof d.id !== 'string') continue;
+    const paneRect = typeof proj.paneRect === 'function' ? proj.paneRect(d.paneId) : null;
+    if (paneRect && paneRect.height <= 0) continue;
+
+    let hit = false;
+    try {
+      if (typeof d.hitHandle === 'function' && d.hitHandle(x, y, proj, tol) >= 0) {
+        hit = true;
+      } else if (typeof d.hitTest === 'function' && d.hitTest(x, y, proj, tol)) {
+        hit = true;
+      }
+    } catch {
+      hit = false;
+    }
+
+    if (hit) {
+      return {
+        id: d.id,
+        type: String(d.type ?? ''),
+        locked: Boolean(d.locked),
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Cancels any in-progress press/drag gesture on Vela's drawing interaction controller so
+ * releasing a mobile long-press touch never drags the drawing or dismisses an opened menu/modal.
+ */
+export function cancelVelaDrawingInteraction(chart: unknown): void {
+  const native = getVelaNativeRenderer(chart);
+  const ud = native?.userDrawings;
+  if (!ud) return;
+  try {
+    if (ud.interaction?.state?.kind === 'pressed') {
+      ud.interaction.state = { kind: 'idle' };
+    } else if (typeof ud.interaction?.cancel === 'function') {
+      ud.interaction.cancel();
+    }
+  } catch {
+    // Safe guard
+  }
+}
+
+/**
+ * Directly opens the inline text editor for any editable text-based drawing
+ * (`text`, `callout`, `note`, `comment`, `signpost`).
+ */
+export function openVelaTextEditor(chart: unknown, drawingId: string): boolean {
+  if (!drawingId) return false;
+  const native = getVelaNativeRenderer(chart) as
+    | (VelaNativeRendererLike & {
+        userDrawings?: VelaNativeRendererLike['userDrawings'] & {
+          editTextInline?: (id: string) => void;
+        };
+      })
+    | null;
+  const ud = native?.userDrawings;
+  if (!ud || typeof ud.editTextInline !== 'function') return false;
+  cancelVelaDrawingInteraction(chart);
+  try {
+    ud.editTextInline(drawingId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Directly opens Vela's full native Drawing Settings Modal (`.vela-dialog.vela-dsp`) for a drawing,
+ * even on mobile viewports where the floating quick-toolbar (`.vela-dpop`) is hidden.
+ * Cancels any pending press/drag interaction first so releasing a long-press touch never closes
+ * the newly opened dialog or drags the drawing.
+ */
+export function openVelaDrawingSettingsPanel(chart: unknown, drawingId: string): boolean {
+  if (!drawingId) return false;
+  const native = getVelaNativeRenderer(chart);
+  const ud = native?.userDrawings;
+  if (!ud) return false;
+
+  cancelVelaDrawingInteraction(chart);
+
+  try {
+    ud.finishTextEditor?.(true);
+  } catch {
+    // Safe guard
+  }
+
+  try {
+    if (typeof ud.openSettingsById === 'function') {
+      ud.openSettingsById(drawingId, 0, 0);
+    } else if (typeof ud.openSettings === 'function') {
+      ud.openSettings(drawingId);
+    } else {
+      return false;
+    }
+    if (typeof ud.popup?.openPanel === 'function') {
+      return Boolean(ud.popup.openPanel());
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
