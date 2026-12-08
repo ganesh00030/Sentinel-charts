@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type {
   BybitAccountEnvironment,
+  BybitClosedPnlRecord,
   BybitExecutionFill,
   BybitOpenOrder,
   BybitPosition,
@@ -566,6 +567,47 @@ export class BybitPrivateClient {
       .filter((f) => f.symbol.length > 0 && f.execQty > 0 && f.execPrice > 0 && f.execTime > 0);
   }
 
+  public async getClosedPnl(symbol?: string, limit = 50): Promise<BybitClosedPnlRecord[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.round(limit)));
+    const params: Record<string, string> = {
+      category: 'linear',
+      limit: String(safeLimit),
+    };
+    if (symbol) {
+      params.symbol = symbol;
+    }
+
+    const result = await this.signedRequest<{
+      list?: Array<Record<string, string>>;
+    }>('GET', '/v5/position/closed-pnl', params);
+
+    return (result.list ?? [])
+      .map((r, idx): BybitClosedPnlRecord => {
+        // In Bybit V5 /v5/position/closed-pnl, `side` is the closing order side:
+        // "Sell" closes a LONG ('Buy') position, "Buy" closes a SHORT ('Sell') position.
+        const positionSide: 'Buy' | 'Sell' = r.side === 'Sell' ? 'Buy' : 'Sell';
+        const updatedTime = Number(r.updatedTime ?? r.createdTime ?? 0) || 0;
+        const createdTime = Number(r.createdTime ?? updatedTime) || updatedTime;
+        const orderId = String(r.orderId ?? '');
+        return {
+          id: `${orderId || 'cpnl'}-${updatedTime || idx}-${idx}`,
+          orderId,
+          symbol: String(r.symbol ?? ''),
+          side: positionSide,
+          qty: Number(r.closedSize ?? r.qty ?? 0) || 0,
+          avgEntryPrice: Number(r.avgEntryPrice ?? 0) || 0,
+          avgExitPrice: Number(r.avgExitPrice ?? 0) || 0,
+          closedPnl: Number(r.closedPnl ?? 0) || 0,
+          leverage: Number(r.leverage ?? 1) || 1,
+          orderType: String(r.orderType ?? 'Market'),
+          execType: String(r.execType ?? 'Trade'),
+          createdTime,
+          updatedTime,
+        };
+      })
+      .filter((c) => c.symbol.length > 0 && c.qty > 0);
+  }
+
   public async getDashboard(symbol?: string): Promise<BybitTradeDashboard> {
     const emptyWallet: BybitWalletSummary = {
       totalEquity: 0,
@@ -576,7 +618,7 @@ export class BybitPrivateClient {
       accountMMRate: 0,
     };
 
-    const [wallet, positions, openOrders, executions] = await Promise.all([
+    const [wallet, positions, openOrders, executions, closedPnl] = await Promise.all([
       this.getWalletBalance().catch((err) => {
         if (err instanceof BybitApiError && err.retCode === 10005) {
           return emptyWallet;
@@ -586,6 +628,7 @@ export class BybitPrivateClient {
       this.getPositions(symbol),
       this.getOpenOrders(symbol),
       this.getExecutions(symbol).catch(() => [] as BybitExecutionFill[]),
+      this.getClosedPnl(symbol).catch(() => [] as BybitClosedPnlRecord[]),
     ]);
 
     return {
@@ -595,6 +638,7 @@ export class BybitPrivateClient {
       positions,
       openOrders,
       executions,
+      closedPnl,
       updatedAt: new Date().toISOString(),
     };
   }

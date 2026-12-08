@@ -955,6 +955,23 @@ export interface BybitExecutionFill {
   execType?: string;
 }
 
+export interface BybitClosedPnlRecord {
+  id: string;
+  orderId: string;
+  symbol: string;
+  /** Position direction that was closed ('Buy' = LONG, 'Sell' = SHORT) */
+  side: 'Buy' | 'Sell';
+  qty: number;
+  avgEntryPrice: number;
+  avgExitPrice: number;
+  closedPnl: number;
+  leverage: number;
+  orderType: string;
+  execType: string;
+  createdTime: number;
+  updatedTime: number;
+}
+
 export interface BybitTradeDashboard {
   testnet: boolean;
   environment?: BybitAccountEnvironment;
@@ -962,6 +979,7 @@ export interface BybitTradeDashboard {
   positions: BybitPosition[];
   openOrders: BybitOpenOrder[];
   executions?: BybitExecutionFill[];
+  closedPnl?: BybitClosedPnlRecord[];
   updatedAt: string;
 }
 

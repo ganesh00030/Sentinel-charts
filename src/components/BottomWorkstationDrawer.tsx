@@ -34,7 +34,14 @@ import type {
 import { DEFAULT_CUSTOM_SCRIPT_CODE, evaluateCustomIndicator } from '../chart/indicators';
 import { computeUnrealizedPnl } from '../chart/replay';
 import { formatPrice } from '../lib/format';
+import {
+  computeBybitClosedPnlStats,
+  computeClosedRecordRoiPct,
+  computeLiveBybitPortfolioPnl,
+  computeLiveBybitPositionPnl,
+} from '../lib/bybitPnl';
 import { computePaperPositionPnl } from '../lib/paperTrading';
+import { BybitPnlChart } from './BybitPnlChart';
 import { BybitLogoIcon, SentinelBotLogo } from './SentinelLogoIcon';
 
 export type BottomDrawerTab = 'paper' | 'alerts' | 'replay' | 'alert_logs' | 'scripts';
@@ -151,7 +158,9 @@ export function BottomWorkstationDrawer({
   const [code, setCode] = useState(scripts[0]?.sourceCode ?? DEFAULT_CUSTOM_SCRIPT_CODE);
   const [runFeedback, setRunFeedback] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
-  const [paperSubTab, setPaperSubTab] = useState<'positions' | 'orders' | 'history'>('positions');
+  const [paperSubTab, setPaperSubTab] = useState<'positions' | 'orders' | 'closed_pnl' | 'history'>(
+    'positions'
+  );
   const [confirmResetPaper, setConfirmResetPaper] = useState(false);
   const [editingPaperTarget, setEditingPaperTarget] = useState<{
     kind: 'position' | 'order' | 'bybit_position';
@@ -233,11 +242,31 @@ export function BottomWorkstationDrawer({
   const paperPositionsCount = paperAccount?.positions.length ?? 0;
   const paperOrdersCount = paperAccount?.orders.length ?? 0;
   const paperTotalActive = paperPositionsCount + paperOrdersCount;
-  const bybitPositions = bybitDashboard?.positions ?? [];
+  const bybitPositions = useMemo(
+    () => bybitDashboard?.positions ?? [],
+    [bybitDashboard?.positions]
+  );
   const bybitOpenOrders = bybitDashboard?.openOrders ?? [];
   const bybitExecutions = bybitDashboard?.executions ?? [];
+  const bybitClosedPnl = useMemo(
+    () => bybitDashboard?.closedPnl ?? [],
+    [bybitDashboard?.closedPnl]
+  );
   const bybitTotalActive = bybitPositions.length + bybitOpenOrders.length;
-  const bybitUnrealizedPnl = bybitDashboard?.wallet.totalPerpUPL ?? 0;
+  const liveBybitPortfolio = useMemo(
+    () =>
+      computeLiveBybitPortfolioPnl(
+        bybitPositions,
+        currentPricesBySymbol,
+        bybitDashboard?.wallet.totalPerpUPL ?? 0
+      ),
+    [bybitPositions, currentPricesBySymbol, bybitDashboard?.wallet.totalPerpUPL]
+  );
+  const bybitClosedStats = useMemo(
+    () => computeBybitClosedPnlStats(bybitClosedPnl),
+    [bybitClosedPnl]
+  );
+  const bybitUnrealizedPnl = liveBybitPortfolio.totalPnlUsd;
   const bybitEnvBadge =
     bybitStatus?.environment === 'demo'
       ? 'DEMO'
@@ -297,6 +326,9 @@ export function BottomWorkstationDrawer({
     setEditingPaperTarget(null);
     setPaperTpSlError(null);
     setConfirmResetPaper(false);
+    if (nextMode === 'paper' && paperSubTab === 'closed_pnl') {
+      setPaperSubTab('positions');
+    }
     if (activeTab !== 'paper') {
       onChangeTab('paper');
     }
@@ -1220,12 +1252,14 @@ export function BottomWorkstationDrawer({
                 [
                   { id: 'positions', label: 'Positions', count: bybitPositions.length },
                   { id: 'orders', label: 'Orders', count: bybitOpenOrders.length },
+                  { id: 'closed_pnl', label: 'Closed PnL', count: bybitClosedPnl.length },
                   { id: 'history', label: 'History', count: bybitExecutions.length },
                 ] as const
               ).map((sub) => (
                 <button
                   key={sub.id}
                   type="button"
+                  data-testid={`desktop-bybit-subtab-${sub.id}`}
                   onClick={() => setPaperSubTab(sub.id)}
                   className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
                     paperSubTab === sub.id
@@ -1273,6 +1307,19 @@ export function BottomWorkstationDrawer({
                       {bybitUnrealizedPnl >= 0 ? '+' : ''}${bybitUnrealizedPnl.toFixed(2)}
                     </strong>
                   </span>
+                  {bybitClosedStats.totalTrades > 0 && (
+                    <span className="text-[#93a7c8]">
+                      Closed P&amp;L{' '}
+                      <strong
+                        className={
+                          bybitClosedStats.netPnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                        }
+                      >
+                        {bybitClosedStats.netPnlUsd >= 0 ? '+' : '-'}$
+                        {Math.abs(bybitClosedStats.netPnlUsd).toFixed(2)}
+                      </strong>
+                    </span>
+                  )}
                 </>
               )}
               {user && bybitStatus?.connected && onRefreshBybit && (
@@ -1343,31 +1390,43 @@ export function BottomWorkstationDrawer({
                       No open Bybit positions on {bybitEnvBadge}.
                     </div>
                   ) : (
-                    <table className="w-full text-left border-collapse text-xs font-mono-tabular">
-                      <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
-                        <tr>
-                          <th className="py-2 px-3.5">Symbol</th>
-                          <th className="py-2 px-2">Side</th>
-                          <th className="py-2 px-2 text-right">Qty</th>
-                          <th className="py-2 px-2 text-right">Entry</th>
-                          <th className="py-2 px-2 text-right">Mark</th>
-                          <th className="py-2 px-2 text-right">Liq</th>
-                          <th className="py-2 px-2 text-right">TP</th>
-                          <th className="py-2 px-2 text-right">SL</th>
-                          <th className="py-2 px-2 text-right">Unrealized P&amp;L</th>
-                          <th className="py-2 px-3.5 text-right">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
-                        {bybitPositions.map((pos) => {
-                          const posKey = `${pos.symbol}-${pos.side}`;
-                          const mark =
-                            currentPricesBySymbol[pos.symbol] ?? pos.markPrice ?? pos.avgPrice;
-                          const precision = pos.avgPrice < 1 ? 5 : pos.avgPrice < 100 ? 3 : 2;
-                          const isEditingPos =
-                            editingPaperTarget?.kind === 'bybit_position' &&
-                            editingPaperTarget.id === posKey;
-                          const isBusy = savingBybitActionKey === posKey;
+                    <div>
+                      <BybitPnlChart
+                        mode="live"
+                        positions={bybitPositions}
+                        closedPnl={bybitClosedPnl}
+                        currentPricesBySymbol={currentPricesBySymbol}
+                        fallbackTotalUpl={bybitDashboard?.wallet.totalPerpUPL ?? 0}
+                        onSelectSymbol={onSelectSymbol}
+                      />
+                      <table className="w-full text-left border-collapse text-xs font-mono-tabular">
+                        <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                          <tr>
+                            <th className="py-2 px-3.5">Symbol</th>
+                            <th className="py-2 px-2">Side</th>
+                            <th className="py-2 px-2 text-right">Qty</th>
+                            <th className="py-2 px-2 text-right">Entry</th>
+                            <th className="py-2 px-2 text-right">Mark</th>
+                            <th className="py-2 px-2 text-right">Liq</th>
+                            <th className="py-2 px-2 text-right">TP</th>
+                            <th className="py-2 px-2 text-right">SL</th>
+                            <th className="py-2 px-2 text-right">Unrealized P&amp;L</th>
+                            <th className="py-2 px-3.5 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                          {bybitPositions.map((pos) => {
+                            const posKey = `${pos.symbol}-${pos.side}`;
+                            const livePos = computeLiveBybitPositionPnl(
+                              pos,
+                              currentPricesBySymbol[pos.symbol]
+                            );
+                            const mark = livePos.markPrice;
+                            const precision = pos.avgPrice < 1 ? 5 : pos.avgPrice < 100 ? 3 : 2;
+                            const isEditingPos =
+                              editingPaperTarget?.kind === 'bybit_position' &&
+                              editingPaperTarget.id === posKey;
+                            const isBusy = savingBybitActionKey === posKey;
                           return (
                             <tr key={posKey} className="hover:bg-[#090f1e]/80">
                               <td className="py-2 px-3.5">
@@ -1447,10 +1506,15 @@ export function BottomWorkstationDrawer({
                               </td>
                               <td
                                 className={`py-2 px-2 text-right font-semibold ${
-                                  pos.unrealisedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                  livePos.pnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
                                 }`}
                               >
-                                {pos.unrealisedPnl >= 0 ? '+' : ''}${pos.unrealisedPnl.toFixed(2)}
+                                {livePos.pnlUsd >= 0 ? '+' : '-'}$
+                                {Math.abs(livePos.pnlUsd).toFixed(2)}{' '}
+                                <span className="text-[10px] opacity-85">
+                                  ({livePos.roiPct >= 0 ? '+' : ''}
+                                  {livePos.roiPct.toFixed(1)}%)
+                                </span>
                                 {isEditingPos && paperTpSlError && (
                                   <div className="text-[10px] text-[#ff4d6d] mt-0.5">
                                     {paperTpSlError}
@@ -1570,9 +1634,107 @@ export function BottomWorkstationDrawer({
                             </tr>
                           );
                         })}
-                      </tbody>
-                    </table>
+                        </tbody>
+                      </table>
+                    </div>
                   ))}
+
+                {paperSubTab === 'closed_pnl' && (
+                  <div>
+                    <BybitPnlChart
+                      mode="closed"
+                      positions={bybitPositions}
+                      closedPnl={bybitClosedPnl}
+                      currentPricesBySymbol={currentPricesBySymbol}
+                      fallbackTotalUpl={bybitDashboard?.wallet.totalPerpUPL ?? 0}
+                      onSelectSymbol={onSelectSymbol}
+                    />
+                    {bybitClosedPnl.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-[#64779a]">
+                        No closed Bybit positions recorded on {bybitEnvBadge} yet.
+                      </div>
+                    ) : (
+                      <table className="w-full text-left border-collapse text-xs font-mono-tabular">
+                        <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                          <tr>
+                            <th className="py-2 px-3.5">Symbol</th>
+                            <th className="py-2 px-2">Side</th>
+                            <th className="py-2 px-2 text-right">Qty</th>
+                            <th className="py-2 px-2 text-right">Avg Entry</th>
+                            <th className="py-2 px-2 text-right">Avg Exit</th>
+                            <th className="py-2 px-2 text-right">Closed Time</th>
+                            <th className="py-2 px-3.5 text-right">Closed P&amp;L</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                          {bybitClosedPnl.map((rec) => {
+                            const precision =
+                              rec.avgEntryPrice < 1 ? 5 : rec.avgEntryPrice < 100 ? 3 : 2;
+                            const roiPct = computeClosedRecordRoiPct(rec);
+                            return (
+                              <tr key={rec.id} className="hover:bg-[#090f1e]/80">
+                                <td className="py-2 px-3.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => onSelectSymbol?.(rec.symbol)}
+                                    className="font-bold text-[#e6eefc] hover:text-[#f7a600] cursor-pointer"
+                                  >
+                                    {rec.symbol}
+                                  </button>
+                                  <span className="ml-1.5 text-[10px] text-[#64779a]">
+                                    {rec.leverage}x
+                                  </span>
+                                </td>
+                                <td className="py-2 px-2">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                      rec.side === 'Buy'
+                                        ? 'bg-[#00ff9d]/12 text-[#00ff9d]'
+                                        : 'bg-[#ff4d6d]/12 text-[#ff4d6d]'
+                                    }`}
+                                  >
+                                    {rec.side === 'Buy' ? 'LONG' : 'SHORT'}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-2 text-right text-[#cbd5e1]">
+                                  {rec.qty.toFixed(rec.qty >= 100 ? 1 : 4)}
+                                </td>
+                                <td className="py-2 px-2 text-right text-[#93a7c8]">
+                                  {formatPrice(rec.avgEntryPrice, precision)}
+                                </td>
+                                <td className="py-2 px-2 text-right text-[#e6eefc]">
+                                  {formatPrice(rec.avgExitPrice, precision)}
+                                </td>
+                                <td className="py-2 px-2 text-right text-[10.5px] text-[#7c90b0]">
+                                  {rec.updatedTime
+                                    ? new Date(rec.updatedTime).toLocaleString([], {
+                                        month: 'short',
+                                        day: 'numeric',
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                      })
+                                    : '—'}
+                                </td>
+                                <td
+                                  className={`py-2 px-3.5 text-right font-semibold ${
+                                    rec.closedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                  }`}
+                                >
+                                  {rec.closedPnl >= 0 ? '+' : '-'}$
+                                  {Math.abs(rec.closedPnl).toFixed(2)}{' '}
+                                  <span className="text-[10px] opacity-85">
+                                    ({roiPct >= 0 ? '+' : ''}
+                                    {roiPct.toFixed(1)}%)
+                                  </span>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                )}
 
                 {paperSubTab === 'orders' &&
                   (bybitOpenOrders.length === 0 ? (

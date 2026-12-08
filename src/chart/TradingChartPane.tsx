@@ -68,6 +68,7 @@ import {
   loadVelaStayMode,
   loadVelaToolDefaults,
   loadVelaToolTemplates,
+  mergeVelaToolTemplatesPreservingText,
   normalizeVelaToolTemplatesMap,
   openVelaDrawingSettingsPanel,
   openVelaTextEditor,
@@ -2773,7 +2774,10 @@ export const TradingChartPane = memo(function TradingChartPane({
       }),
       chart.on('drawing:templates', () => {
         if (suppressTemplatesBroadcastRef.current) return;
-        const nextTemplates = normalizeVelaToolTemplatesMap(chart.drawings.toolTemplates());
+        const nextTemplates = mergeVelaToolTemplatesPreservingText(
+          chart.drawings.toolTemplates(),
+          loadVelaToolTemplates()
+        );
         const nextSig = JSON.stringify(nextTemplates);
         if (nextSig === lastTemplatesSigRef.current) return;
         lastTemplatesSigRef.current = nextSig;

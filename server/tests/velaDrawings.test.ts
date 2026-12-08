@@ -15,6 +15,7 @@ import {
   formatPositionBadges,
   getContrastTextColor,
   installVelaAutoLockSupport,
+  mergeVelaToolTemplatesPreservingText,
   removeDrawingTemplate,
   resolveLiveSelectedDrawingAxisTags,
   resolveOpaqueAxisTagColor,
@@ -420,8 +421,65 @@ test('installVelaPositionPainter paints Long/Short zones, lines, and badges usin
   assert.ok(ops.some((o) => o.startsWith('text:18.31')), 'Expected stop badge text when selected');
 });
 
-test('drawing templates extract, upsert, apply (preserving target text), and delete cleanly', () => {
-  const sourceFib: SerializedDrawing = {
+test('drawing templates preserve non-empty labels (e.g. trend lines), keep target label for unlabeled templates, and delete cleanly', () => {
+  // 1) Trend line WITH label saved to template -> applies label & styling to a fresh unlabeled trend line
+  const sourceTrend: SerializedDrawing = {
+    id: 'tl-1',
+    type: 'trendline',
+    paneId: 'price',
+    anchors: [
+      { time: 1_700_000_000_000, price: 100 },
+      { time: 1_700_003_600_000, price: 120 },
+    ],
+    style: { lineColor: '#00e0ff', lineWidth: 2, lineStyle: 'dashed' },
+    text: { value: 'BSL Liquidity', size: 'large', hAlign: 'center', vAlign: 'top', color: '#00e0ff' },
+    locked: false,
+    visible: true,
+    zIndex: 1,
+    createdAt: 1_700_000_000_000,
+  };
+
+  const trendSettings = extractDrawingTemplateSettings(sourceTrend);
+  assert.equal(trendSettings.style?.lineColor, '#00e0ff');
+  assert.equal(trendSettings.text?.value, 'BSL Liquidity');
+  assert.equal(trendSettings.text?.size, 'large');
+  assert.equal(trendSettings.text?.hAlign, 'center');
+
+  let map = upsertDrawingTemplate({}, 'trendline', 'BSL Preset', trendSettings);
+  assert.equal(map.trendline?.length, 1);
+  assert.equal(map.trendline?.[0].name, 'BSL Preset');
+
+  const freshTrend: SerializedDrawing = {
+    ...sourceTrend,
+    id: 'tl-2',
+    style: { lineColor: '#ffffff', lineWidth: 1, lineStyle: 'solid' },
+    text: undefined,
+  };
+  const trendPatch = buildDrawingPatchFromTemplate(freshTrend, map.trendline[0].settings);
+  assert.equal(trendPatch.style?.lineColor, '#00e0ff');
+  assert.equal(trendPatch.text?.value, 'BSL Liquidity');
+  assert.equal(trendPatch.text?.size, 'large');
+  assert.equal(trendPatch.text?.hAlign, 'center');
+  assert.equal(trendPatch.text?.vAlign, 'top');
+
+  // 2) Simulating Vela stripping text.value internally: merge preserves saved label without resurrecting deleted templates
+  const velaStripped = {
+    trendline: [
+      {
+        name: 'BSL Preset',
+        settings: {
+          style: { lineColor: '#00e0ff', lineWidth: 2, lineStyle: 'dashed' },
+          text: { size: 'large', hAlign: 'center', vAlign: 'top', color: '#00e0ff' },
+        },
+      },
+    ],
+  };
+  const merged = mergeVelaToolTemplatesPreservingText(velaStripped, map);
+  assert.equal(merged.trendline?.[0].settings.text?.value, 'BSL Liquidity');
+  assert.deepEqual(mergeVelaToolTemplatesPreservingText({}, map), {});
+
+  // 3) Unlabeled template omits value and preserves target drawing's existing label
+  const unlabeledFib: SerializedDrawing = {
     id: 'fib-1',
     type: 'fibretracement',
     paneId: 'price',
@@ -430,7 +488,7 @@ test('drawing templates extract, upsert, apply (preserving target text), and del
       { time: 1_700_003_600_000, price: 200 },
     ],
     style: { lineColor: '#00e0ff', lineWidth: 2, lineStyle: 'dashed' },
-    text: { value: 'OTE Zone', size: 'large', hAlign: 'left', vAlign: 'top' },
+    text: { value: '', size: 'large', hAlign: 'left', vAlign: 'top' },
     props: { levels: [0, 0.5, 0.618, 0.786, 1] },
     locked: false,
     visible: true,
@@ -438,28 +496,25 @@ test('drawing templates extract, upsert, apply (preserving target text), and del
     createdAt: 1_700_000_000_000,
   };
 
-  const settings = extractDrawingTemplateSettings(sourceFib);
-  assert.equal(settings.style?.lineColor, '#00e0ff');
-  assert.equal(settings.text?.size, 'large');
-  assert.equal((settings.text as Record<string, unknown>)?.value, undefined);
-  assert.deepEqual(settings.props?.levels, [0, 0.5, 0.618, 0.786, 1]);
+  const fibSettings = extractDrawingTemplateSettings(unlabeledFib);
+  assert.equal(fibSettings.style?.lineColor, '#00e0ff');
+  assert.equal(fibSettings.text?.size, 'large');
+  assert.equal((fibSettings.text as Record<string, unknown>)?.value, undefined);
+  assert.deepEqual(fibSettings.props?.levels, [0, 0.5, 0.618, 0.786, 1]);
 
-  let map = upsertDrawingTemplate({}, 'fibretracement', 'SMC OTE', settings);
-  assert.equal(map.fibretracement?.length, 1);
-  assert.equal(map.fibretracement?.[0].name, 'SMC OTE');
-
+  map = upsertDrawingTemplate(map, 'fibretracement', 'SMC OTE', fibSettings);
   const targetFib: SerializedDrawing = {
-    ...sourceFib,
+    ...unlabeledFib,
     id: 'fib-2',
     style: { lineColor: '#ffffff', lineWidth: 1, lineStyle: 'solid' },
     text: { value: 'Keep My Label', size: 'small', hAlign: 'center', vAlign: 'bottom' },
     props: { levels: [0, 1] },
   };
-  const patch = buildDrawingPatchFromTemplate(targetFib, map.fibretracement[0].settings);
-  assert.equal(patch.style?.lineColor, '#00e0ff');
-  assert.equal(patch.text?.value, 'Keep My Label');
-  assert.equal(patch.text?.size, 'large');
-  assert.deepEqual(patch.props?.levels, [0, 0.5, 0.618, 0.786, 1]);
+  const fibPatch = buildDrawingPatchFromTemplate(targetFib, map.fibretracement[0].settings);
+  assert.equal(fibPatch.style?.lineColor, '#00e0ff');
+  assert.equal(fibPatch.text?.value, 'Keep My Label');
+  assert.equal(fibPatch.text?.size, 'large');
+  assert.deepEqual(fibPatch.props?.levels, [0, 0.5, 0.618, 0.786, 1]);
 
   map = removeDrawingTemplate(map, 'fibretracement', 'SMC OTE');
   assert.equal(map.fibretracement, undefined);

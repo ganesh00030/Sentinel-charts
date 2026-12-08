@@ -1226,8 +1226,8 @@ function cloneJsonPlain<T>(value: T): T {
 }
 
 /**
- * Extracts a Vela-compatible tool template settings snapshot (`style`, `text` styling without
- * text content, and tool-specific `props`) from a serialized drawing.
+ * Extracts a Vela-compatible tool template settings snapshot (`style`, `text` styling plus
+ * non-empty label `value`, and tool-specific `props`) from a serialized drawing.
  */
 export function extractDrawingTemplateSettings(
   drawing: SerializedDrawing
@@ -1237,12 +1237,14 @@ export function extractDrawingTemplateSettings(
     out.style = cloneJsonPlain(drawing.style as unknown as Record<string, unknown>);
   }
   if (drawing.text && typeof drawing.text === 'object') {
-    const { value: _ignoredValue, ...textStyling } = drawing.text as unknown as Record<
-      string,
-      unknown
-    >;
-    if (Object.keys(textStyling).length > 0) {
-      out.text = cloneJsonPlain(textStyling);
+    const rawText = drawing.text as unknown as Record<string, unknown>;
+    const { value: rawValue, ...textStyling } = rawText;
+    const nextText: Record<string, unknown> = cloneJsonPlain(textStyling);
+    if (typeof rawValue === 'string' && rawValue.trim().length > 0) {
+      nextText.value = rawValue;
+    }
+    if (Object.keys(nextText).length > 0) {
+      out.text = nextText;
     }
   }
   if (drawing.props && typeof drawing.props === 'object') {
@@ -1319,8 +1321,59 @@ export function removeDrawingTemplate(
 }
 
 /**
- * Builds a `chart.drawings.update(id, patch)` payload from a saved template, preserving the
- * target drawing's existing text content (`text.value`) and anchors.
+ * Merges an incoming templates map (for example from Vela's internal `toolTemplates()`, which
+ * strips `text.value` via `sanitizeToolDefaults`) with a stored templates map so saved drawing
+ * labels (`text.value`) are preserved without resurrecting deleted templates.
+ */
+export function mergeVelaToolTemplatesPreservingText(
+  incomingRaw: unknown,
+  storedRaw: unknown
+): VelaToolTemplatesMap {
+  const incoming = normalizeVelaToolTemplatesMap(incomingRaw);
+  const stored = normalizeVelaToolTemplatesMap(storedRaw);
+  const merged: VelaToolTemplatesMap = {};
+
+  for (const [type, entries] of Object.entries(incoming)) {
+    const storedByName = new Map<string, VelaToolTemplateEntry>(
+      (stored[type] ?? []).map((item) => [item.name, item])
+    );
+    merged[type] = entries.map((entry) => {
+      const incomingText = entry.settings.text as Record<string, unknown> | undefined;
+      const hasIncomingValue =
+        typeof incomingText?.value === 'string' && incomingText.value.trim().length > 0;
+      if (hasIncomingValue) {
+        return entry;
+      }
+      const storedEntry = storedByName.get(entry.name);
+      const storedText = storedEntry?.settings?.text as Record<string, unknown> | undefined;
+      const storedValue =
+        typeof storedText?.value === 'string' && storedText.value.trim().length > 0
+          ? storedText.value
+          : null;
+      if (!storedValue) {
+        return entry;
+      }
+      return {
+        name: entry.name,
+        settings: {
+          ...entry.settings,
+          text: {
+            ...(storedText ? cloneJsonPlain(storedText) : {}),
+            ...(incomingText ? cloneJsonPlain(incomingText) : {}),
+            value: storedValue,
+          },
+        },
+      };
+    });
+  }
+
+  return merged;
+}
+
+/**
+ * Builds a `chart.drawings.update(id, patch)` payload from a saved template.
+ * When the template carries a non-empty label (`settings.text.value`), applies that label;
+ * when the template has no label text, preserves the target drawing's existing `text.value`.
  */
 export function buildDrawingPatchFromTemplate(
   drawing: SerializedDrawing,
@@ -1343,10 +1396,19 @@ export function buildDrawingPatchFromTemplate(
   }
   if (settings.text && typeof settings.text === 'object') {
     const existingText = (drawing.text as unknown as Record<string, unknown>) ?? {};
+    const incomingText = cloneJsonPlain(settings.text);
+    const templateValue =
+      typeof incomingText.value === 'string' && incomingText.value.trim().length > 0
+        ? incomingText.value
+        : null;
+    const existingValue = typeof existingText.value === 'string' ? existingText.value : '';
     patch.text = {
+      size: 'normal',
+      hAlign: 'left',
+      vAlign: 'top',
       ...existingText,
-      ...cloneJsonPlain(settings.text),
-      value: typeof existingText.value === 'string' ? existingText.value : '',
+      ...incomingText,
+      value: templateValue ?? existingValue,
     };
   }
   if (settings.props && typeof settings.props === 'object') {
@@ -1532,11 +1594,26 @@ export function installVelaTemplateMenuSupport(
     };
   }
 
+  type LiveVelaDrawingInst = SerializedDrawing & {
+    applySettings?: (patch: Record<string, unknown>) => void;
+    applyProps?: (props: Record<string, unknown>) => void;
+    serialize?: () => SerializedDrawing;
+    toJSON?: () => SerializedDrawing;
+  };
+
+  interface DrawingPreviewSnapshot {
+    style?: Record<string, unknown>;
+    hadText: boolean;
+    text?: Record<string, unknown>;
+    props?: Record<string, unknown>;
+  }
+
   let menuEl: HTMLDivElement | null = null;
   let activeBtnEl: HTMLButtonElement | null = null;
-  let previewRevertSnapshots: Map<string, VelaToolTemplateSettings> | null = null;
+  let previewRevertSnapshots: Map<string, DrawingPreviewSnapshot> | null = null;
 
   const readLiveTemplatesMap = (): VelaToolTemplatesMap => {
+    const stored = loadVelaToolTemplates() ?? {};
     try {
       const c = chart as {
         drawings?: { toolTemplates?: () => unknown };
@@ -1544,17 +1621,18 @@ export function installVelaTemplateMenuSupport(
       const raw = c?.drawings?.toolTemplates?.();
       const norm = normalizeVelaToolTemplatesMap(raw);
       if (Object.keys(norm).length > 0) {
-        return norm;
+        return mergeVelaToolTemplatesPreservingText(norm, stored);
       }
     } catch {
       // Fallback to localStorage
     }
-    return loadVelaToolTemplates() ?? {};
+    return stored;
   };
 
   const commitTemplatesMap = (nextMap: VelaToolTemplatesMap) => {
     const normalized = normalizeVelaToolTemplatesMap(nextMap);
     const nextSig = JSON.stringify(normalized);
+    const prevStored = loadVelaToolTemplates();
     saveVelaToolTemplates(normalized);
     let emittedViaChart = false;
     try {
@@ -1566,7 +1644,7 @@ export function installVelaTemplateMenuSupport(
       };
       if (typeof c?.drawings?.setToolTemplates === 'function') {
         const prevSig = JSON.stringify(
-          normalizeVelaToolTemplatesMap(c.drawings.toolTemplates?.())
+          mergeVelaToolTemplatesPreservingText(c.drawings.toolTemplates?.(), prevStored)
         );
         c.drawings.setToolTemplates(normalized);
         emittedViaChart = prevSig !== nextSig;
@@ -1584,6 +1662,23 @@ export function installVelaTemplateMenuSupport(
   };
 
   const serializeLiveDrawing = (id: string, fallback: SerializedDrawing): SerializedDrawing => {
+    const inst = (ud.drawings ?? []).find((d) => d.id === id) as LiveVelaDrawingInst | undefined;
+    if (inst) {
+      if (typeof inst.serialize === 'function') {
+        try {
+          return inst.serialize();
+        } catch {
+          // Fallback
+        }
+      }
+      if (typeof inst.toJSON === 'function') {
+        try {
+          return inst.toJSON();
+        } catch {
+          // Fallback
+        }
+      }
+    }
     try {
       const c = chart as { drawings?: { all?: () => SerializedDrawing[] } };
       const found = c?.drawings?.all?.().find((d) => d.id === id);
@@ -1591,27 +1686,50 @@ export function installVelaTemplateMenuSupport(
     } catch {
       // Fallback
     }
-    const inst = (ud.drawings ?? []).find((d) => d.id === id);
     if (inst) {
-      if (typeof (inst as { toJSON?: () => SerializedDrawing }).toJSON === 'function') {
-        try {
-          return (inst as { toJSON: () => SerializedDrawing }).toJSON();
-        } catch {
-          // Fallback
-        }
-      }
       return inst as unknown as SerializedDrawing;
     }
     return fallback;
   };
 
-  const captureSnapshots = (targets: readonly SerializedDrawing[]): Map<string, VelaToolTemplateSettings> => {
-    const map = new Map<string, VelaToolTemplateSettings>();
+  const captureSnapshots = (
+    targets: readonly SerializedDrawing[]
+  ): Map<string, DrawingPreviewSnapshot> => {
+    const map = new Map<string, DrawingPreviewSnapshot>();
     for (const t of targets) {
       const live = serializeLiveDrawing(t.id, t);
-      map.set(t.id, extractDrawingTemplateSettings(live));
+      map.set(t.id, {
+        style:
+          live.style && typeof live.style === 'object'
+            ? cloneJsonPlain(live.style as unknown as Record<string, unknown>)
+            : undefined,
+        hadText: Boolean(live.text && typeof live.text === 'object'),
+        text:
+          live.text && typeof live.text === 'object'
+            ? cloneJsonPlain(live.text as unknown as Record<string, unknown>)
+            : undefined,
+        props:
+          live.props && typeof live.props === 'object' ? cloneJsonPlain(live.props) : undefined,
+      });
     }
     return map;
+  };
+
+  const restoreSnapshotsOnly = (targets: readonly SerializedDrawing[]) => {
+    if (!previewRevertSnapshots) return;
+    for (const t of targets) {
+      const snap = previewRevertSnapshots.get(t.id);
+      const inst = (ud.drawings ?? []).find((d) => d.id === t.id) as LiveVelaDrawingInst | undefined;
+      if (!snap || !inst) continue;
+      if (snap.style) {
+        (inst as unknown as Record<string, unknown>).style = cloneJsonPlain(snap.style);
+      }
+      (inst as unknown as Record<string, unknown>).text =
+        snap.hadText && snap.text ? cloneJsonPlain(snap.text) : undefined;
+      if (snap.props && typeof inst.applyProps === 'function') {
+        inst.applyProps(cloneJsonPlain(snap.props));
+      }
+    }
   };
 
   const previewSettingsOnTargets = (
@@ -1619,10 +1737,20 @@ export function installVelaTemplateMenuSupport(
     settings: VelaToolTemplateSettings
   ) => {
     try {
+      restoreSnapshotsOnly(targets);
       for (const t of targets) {
-        const inst = (ud.drawings ?? []).find((d) => d.id === t.id);
-        if (inst && typeof inst.applySettings === 'function') {
-          inst.applySettings(cloneJsonPlain(settings) as unknown as Record<string, unknown>);
+        const inst = (ud.drawings ?? []).find((d) => d.id === t.id) as LiveVelaDrawingInst | undefined;
+        if (!inst) continue;
+        const live = serializeLiveDrawing(t.id, t);
+        const patch = buildDrawingPatchFromTemplate(live, settings);
+        if (patch.style) {
+          (inst as unknown as Record<string, unknown>).style = cloneJsonPlain(patch.style);
+        }
+        if (patch.text) {
+          (inst as unknown as Record<string, unknown>).text = cloneJsonPlain(patch.text);
+        }
+        if (patch.props && typeof inst.applyProps === 'function') {
+          inst.applyProps(cloneJsonPlain(patch.props));
         }
       }
       ud.render?.();
@@ -1634,13 +1762,7 @@ export function installVelaTemplateMenuSupport(
   const revertPreviewIfNeeded = (targets: readonly SerializedDrawing[]) => {
     if (!previewRevertSnapshots) return;
     try {
-      for (const t of targets) {
-        const snap = previewRevertSnapshots.get(t.id);
-        const inst = (ud.drawings ?? []).find((d) => d.id === t.id);
-        if (snap && inst && typeof inst.applySettings === 'function') {
-          inst.applySettings(cloneJsonPlain(snap) as unknown as Record<string, unknown>);
-        }
-      }
+      restoreSnapshotsOnly(targets);
       ud.render?.();
     } catch {
       // Safe guard
@@ -1671,32 +1793,76 @@ export function installVelaTemplateMenuSupport(
     actions: {
       applyToolSettings?: (s: VelaToolTemplateSettings) => void;
       [k: string]: unknown;
-    }
+    },
+    opts?: { reopenToolbar?: boolean }
   ) => {
-    previewRevertSnapshots = null;
-    if (typeof actions.applyToolSettings === 'function') {
-      try {
-        actions.applyToolSettings(cloneJsonPlain(settings));
-      } catch {
-        // Fallback to chart.drawings.update below
-      }
-    } else {
-      try {
-        const c = chart as {
-          drawings?: { update?: (id: string, patch: Record<string, unknown>) => void };
+    // Restore any active hover preview first so base text/style reflects the real committed drawing
+    if (previewRevertSnapshots) {
+      restoreSnapshotsOnly(targets);
+      previewRevertSnapshots = null;
+    }
+    let appliedViaChart = false;
+    try {
+      const c = chart as {
+        drawings?: {
+          update?: (id: string, patch: Record<string, unknown>) => void;
+          updateMany?: (
+            patches: Array<{ id: string; patch: Record<string, unknown> }>
+          ) => void;
         };
-        for (const t of targets) {
-          const live = serializeLiveDrawing(t.id, t);
-          const patch = buildDrawingPatchFromTemplate(live, settings);
-          c?.drawings?.update?.(t.id, patch);
+      };
+      const patches = targets.map((t) => {
+        const live = serializeLiveDrawing(t.id, t);
+        return {
+          id: t.id,
+          patch: buildDrawingPatchFromTemplate(live, settings) as Record<string, unknown>,
+        };
+      });
+      if (patches.length > 1 && typeof c?.drawings?.updateMany === 'function') {
+        c.drawings.updateMany(patches);
+        appliedViaChart = true;
+      } else if (typeof c?.drawings?.update === 'function') {
+        for (const item of patches) {
+          c.drawings.update(item.id, item.patch);
         }
-      } catch {
-        // Safe guard
+        appliedViaChart = true;
+      }
+    } catch {
+      // Fallback below
+    }
+
+    if (!appliedViaChart) {
+      if (typeof actions.applyToolSettings === 'function') {
+        try {
+          actions.applyToolSettings(cloneJsonPlain(settings));
+        } catch {
+          // Safe guard
+        }
+      }
+      // Ensure non-empty template text.value is also applied on live instances if chart.drawings.update was unavailable
+      for (const t of targets) {
+        const inst = (ud.drawings ?? []).find((d) => d.id === t.id) as LiveVelaDrawingInst | undefined;
+        if (!inst) continue;
+        const live = serializeLiveDrawing(t.id, t);
+        const patch = buildDrawingPatchFromTemplate(live, settings);
+        if (patch.style) {
+          (inst as unknown as Record<string, unknown>).style = cloneJsonPlain(patch.style);
+        }
+        if (patch.text) {
+          (inst as unknown as Record<string, unknown>).text = cloneJsonPlain(patch.text);
+        }
+        if (patch.props && typeof inst.applyProps === 'function') {
+          inst.applyProps(cloneJsonPlain(patch.props));
+        }
       }
     }
 
     // Re-open floating toolbar in place for single-drawing selection so color/width/style swatches refresh immediately
-    if (targets.length === 1 && typeof ud.openSettingsById === 'function') {
+    if (
+      opts?.reopenToolbar !== false &&
+      targets.length === 1 &&
+      typeof ud.openSettingsById === 'function'
+    ) {
       const onlyId = targets[0].id;
       try {
         ud.openSettingsById(onlyId, 0, 0);
@@ -2034,12 +2200,50 @@ export function installVelaTemplateMenuSupport(
   if (origPopupOpen) {
     popup.open = (drawings, anchor, actions, onClose) => {
       closeMenu();
-      origPopupOpen(drawings, anchor, actions, onClose);
+
+      const targetType = resolveTemplateTargetType(drawings);
+      const wrappedActions =
+        targetType && actions && typeof actions === 'object'
+          ? {
+              ...actions,
+              templates: () => readLiveTemplatesMap()[targetType] ?? [],
+              saveTemplate: (name: string) => {
+                const trimmed = typeof name === 'string' ? name.trim() : '';
+                if (!trimmed || drawings.length === 0) return;
+                const primary = serializeLiveDrawing(drawings[0].id, drawings[0]);
+                const settings = extractDrawingTemplateSettings(primary);
+                const nextMap = upsertDrawingTemplate(
+                  readLiveTemplatesMap(),
+                  targetType,
+                  trimmed,
+                  settings
+                );
+                commitTemplatesMap(nextMap);
+              },
+              removeTemplate: (name: string) => {
+                const nextMap = removeDrawingTemplate(readLiveTemplatesMap(), targetType, name);
+                commitTemplatesMap(nextMap);
+              },
+              applyToolSettings: (settings: VelaToolTemplateSettings) => {
+                applyTemplateToTargets(drawings, settings, actions, { reopenToolbar: false });
+              },
+              preview: (settings: VelaToolTemplateSettings | null) => {
+                if (settings) {
+                  if (!previewRevertSnapshots) {
+                    previewRevertSnapshots = captureSnapshots(drawings);
+                  }
+                  previewSettingsOnTargets(drawings, settings);
+                } else {
+                  revertPreviewIfNeeded(drawings);
+                }
+              },
+            }
+          : actions;
+
+      origPopupOpen(drawings, anchor, wrappedActions, onClose);
 
       const popupEl = popup.el;
       if (!popupEl) return;
-
-      const targetType = resolveTemplateTargetType(drawings);
       if (!targetType) return;
 
       // Remove any stale injected button before mounting

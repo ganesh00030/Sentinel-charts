@@ -24,8 +24,14 @@ import type {
   UserProfile,
 } from '../../shared/types';
 import { computeUnrealizedPnl } from '../chart/replay';
+import {
+  computeClosedRecordRoiPct,
+  computeLiveBybitPortfolioPnl,
+  computeLiveBybitPositionPnl,
+} from '../lib/bybitPnl';
 import { formatPrice } from '../lib/format';
 import { computePaperPositionPnl } from '../lib/paperTrading';
+import { BybitPnlChart } from './BybitPnlChart';
 import { BybitLogoIcon, SentinelBotLogo } from './SentinelLogoIcon';
 
 interface MobilePositionsPanelProps {
@@ -100,7 +106,9 @@ export function MobilePositionsPanel({
   onUpdateBybitPositionLevels,
   onOpenAuth,
 }: MobilePositionsPanelProps) {
-  const [subTab, setSubTab] = useState<'positions' | 'orders' | 'history' | 'replay'>('positions');
+  const [subTab, setSubTab] = useState<'positions' | 'orders' | 'closed_pnl' | 'history' | 'replay'>(
+    'positions'
+  );
   const [confirmReset, setConfirmReset] = useState(false);
   const [editingTarget, setEditingTarget] = useState<{
     kind: 'position' | 'order' | 'bybit_position';
@@ -140,7 +148,10 @@ export function MobilePositionsPanel({
     setEditingTarget(null);
     setEditError(null);
     setConfirmReset(false);
-    if (subTab === 'replay' && nextMode === 'bybit') {
+    if (
+      (subTab === 'replay' && nextMode === 'bybit') ||
+      (subTab === 'closed_pnl' && nextMode === 'paper')
+    ) {
       setSubTab('positions');
     }
   };
@@ -156,12 +167,28 @@ export function MobilePositionsPanel({
     };
   }, [paperAccount.balanceUsd, paperAccount.positions, currentPricesBySymbol]);
 
-  const bybitPositions = bybitDashboard?.positions ?? [];
+  const bybitPositions = useMemo(
+    () => bybitDashboard?.positions ?? [],
+    [bybitDashboard?.positions]
+  );
   const bybitOpenOrders = bybitDashboard?.openOrders ?? [];
   const bybitExecutions = bybitDashboard?.executions ?? [];
+  const bybitClosedPnl = useMemo(
+    () => bybitDashboard?.closedPnl ?? [],
+    [bybitDashboard?.closedPnl]
+  );
   const bybitWalletBalance = bybitDashboard?.wallet.totalWalletBalance ?? 0;
   const bybitEquity = bybitDashboard?.wallet.totalEquity ?? 0;
-  const bybitUnrealizedPnl = bybitDashboard?.wallet.totalPerpUPL ?? 0;
+  const liveBybitPortfolio = useMemo(
+    () =>
+      computeLiveBybitPortfolioPnl(
+        bybitPositions,
+        currentPricesBySymbol,
+        bybitDashboard?.wallet.totalPerpUPL ?? 0
+      ),
+    [bybitPositions, currentPricesBySymbol, bybitDashboard?.wallet.totalPerpUPL]
+  );
+  const bybitUnrealizedPnl = liveBybitPortfolio.totalPnlUsd;
   const bybitEnvBadge =
     bybitStatus?.environment === 'demo'
       ? 'DEMO'
@@ -182,6 +209,7 @@ export function MobilePositionsPanel({
       ? ([
           { id: 'positions', label: `Positions (${bybitPositions.length})` },
           { id: 'orders', label: `Orders (${bybitOpenOrders.length})` },
+          { id: 'closed_pnl', label: `Closed PnL (${bybitClosedPnl.length})` },
           { id: 'history', label: `History (${bybitExecutions.length})` },
         ] as const)
       : ([
@@ -477,12 +505,22 @@ export function MobilePositionsPanel({
                     </div>
                   ) : (
                     <div className="space-y-2.5">
+                      <BybitPnlChart
+                        mode="live"
+                        compact
+                        positions={bybitPositions}
+                        closedPnl={bybitClosedPnl}
+                        currentPricesBySymbol={currentPricesBySymbol}
+                        fallbackTotalUpl={bybitDashboard?.wallet.totalPerpUPL ?? 0}
+                        onSelectSymbol={onSelectSymbol}
+                      />
                       {bybitPositions.map((pos) => {
                         const posKey = `${pos.symbol}-${pos.side}`;
-                        const mark =
-                          pos.markPrice > 0
-                            ? pos.markPrice
-                            : (currentPricesBySymbol[pos.symbol] ?? pos.avgPrice);
+                        const livePos = computeLiveBybitPositionPnl(
+                          pos,
+                          currentPricesBySymbol[pos.symbol]
+                        );
+                        const mark = livePos.markPrice;
                         const precision = pos.avgPrice < 1 ? 5 : pos.avgPrice < 100 ? 3 : 2;
                         const isEditing =
                           editingTarget?.kind === 'bybit_position' && editingTarget.id === posKey;
@@ -513,10 +551,12 @@ export function MobilePositionsPanel({
                               </div>
                               <div
                                 className={`text-xs font-bold ${
-                                  pos.unrealisedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                  livePos.pnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
                                 }`}
                               >
-                                {pos.unrealisedPnl >= 0 ? '+' : ''}${pos.unrealisedPnl.toFixed(2)}
+                                {livePos.pnlUsd >= 0 ? '+' : '-'}$
+                                {Math.abs(livePos.pnlUsd).toFixed(2)} ({livePos.roiPct >= 0 ? '+' : ''}
+                                {livePos.roiPct.toFixed(1)}%)
                               </div>
                             </div>
 
@@ -828,6 +868,91 @@ export function MobilePositionsPanel({
                       })}
                     </div>
                   ))}
+
+                {subTab === 'closed_pnl' && (
+                  <div className="space-y-2.5">
+                    <BybitPnlChart
+                      mode="closed"
+                      compact
+                      positions={bybitPositions}
+                      closedPnl={bybitClosedPnl}
+                      currentPricesBySymbol={currentPricesBySymbol}
+                      fallbackTotalUpl={bybitDashboard?.wallet.totalPerpUPL ?? 0}
+                      onSelectSymbol={onSelectSymbol}
+                    />
+                    {bybitClosedPnl.length === 0 ? (
+                      <div className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e]/80 p-5 text-center text-xs text-[#93a7c8]">
+                        Closed Bybit positions and realized P&amp;L will appear here.
+                      </div>
+                    ) : (
+                      bybitClosedPnl.map((rec) => {
+                        const precision =
+                          rec.avgEntryPrice < 1 ? 5 : rec.avgEntryPrice < 100 ? 3 : 2;
+                        const roiPct = computeClosedRecordRoiPct(rec);
+                        return (
+                          <div
+                            key={rec.id}
+                            className="rounded-xl border border-[#f7a600]/20 bg-[#090f1e] p-2.5 font-mono-tabular flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-[#e6eefc] flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectSymbol(rec.symbol)}
+                                  className="hover:text-[#f7a600] cursor-pointer"
+                                >
+                                  {rec.symbol}
+                                </button>
+                                <span
+                                  className={`px-1 py-0.5 rounded text-[9.5px] font-bold uppercase ${
+                                    rec.side === 'Buy'
+                                      ? 'bg-[#00ff9d]/12 text-[#00ff9d]'
+                                      : 'bg-[#ff4d6d]/12 text-[#ff4d6d]'
+                                  }`}
+                                >
+                                  {rec.side === 'Buy' ? 'LONG' : 'SHORT'} {rec.leverage}x
+                                </span>
+                              </div>
+                              <div className="text-[10.5px] text-[#93a7c8] mt-0.5">
+                                {formatPrice(rec.avgEntryPrice, precision)} →{' '}
+                                {formatPrice(rec.avgExitPrice, precision)} · Qty{' '}
+                                {rec.qty.toFixed(rec.qty >= 100 ? 1 : 4)}
+                              </div>
+                              {rec.updatedTime > 0 && (
+                                <div className="text-[9.5px] text-[#64779a]">
+                                  {new Date(rec.updatedTime).toLocaleString([], {
+                                    month: 'short',
+                                    day: 'numeric',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div
+                                className={`font-bold ${
+                                  rec.closedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                }`}
+                              >
+                                {rec.closedPnl >= 0 ? '+' : '-'}$
+                                {Math.abs(rec.closedPnl).toFixed(2)}
+                              </div>
+                              <div
+                                className={`text-[10px] ${
+                                  roiPct >= 0 ? 'text-[#00ff9d]/85' : 'text-[#ff4d6d]/85'
+                                }`}
+                              >
+                                {roiPct >= 0 ? '+' : ''}
+                                {roiPct.toFixed(1)}%
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
 
                 {subTab === 'history' &&
                   (bybitExecutions.length === 0 ? (
