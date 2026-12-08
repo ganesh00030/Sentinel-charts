@@ -164,11 +164,16 @@ import {
 import {
   EMPTY_VELA_DRAWING_UI_STATE,
   loadAllVelaDrawingsDocs,
+  loadVelaToolTemplates,
+  mergeDrawingTemplatesUnion,
   migrateLegacyChartDrawingsToVelaDoc,
+  normalizeVelaToolTemplatesMap,
   onVelaDrawingsSaved,
   saveVelaDrawingsDoc,
+  saveVelaToolTemplates,
   type VelaDrawingControllerHandle,
   type VelaDrawingUiState,
+  type VelaToolTemplatesMap,
   type VelaToolbarMode,
 } from './chart/velaDrawings';
 import { TradingChartPane } from './chart/TradingChartPane';
@@ -829,6 +834,11 @@ export default function App() {
   const expandedToastFilterIdRef = useRef<string | null>(null);
   expandedToastFilterIdRef.current = expandedToastFilterId;
   const [smcConfigSyncVersion, setSmcConfigSyncVersion] = useState(0);
+  const [drawingTemplatesSyncVersion, setDrawingTemplatesSyncVersion] = useState(0);
+  const drawingTemplatesHydratedRef = useRef(false);
+  const hasRemoteDrawingTemplatesRef = useRef(false);
+  const hasLocalDrawingTemplatesMutationRef = useRef(false);
+  const legacyTemplatesPushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [notes, setNotes] = useState<AnalysisNoteRecord[]>([]);
   const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>({
     telegramChatId: '',
@@ -4097,6 +4107,52 @@ export default function App() {
             setSmcConfigSyncVersion((v) => v + 1);
           }
         }
+        const currentLocalTemplates = normalizeVelaToolTemplatesMap(loadVelaToolTemplates() ?? {});
+        const hasLocalTemplates = Object.keys(currentLocalTemplates).length > 0;
+        const hasIncomingTemplatesField =
+          'drawingTemplates' in rich &&
+          Boolean(rich.drawingTemplates) &&
+          typeof rich.drawingTemplates === 'object' &&
+          !Array.isArray(rich.drawingTemplates);
+        if (hasIncomingTemplatesField) {
+          hasRemoteDrawingTemplatesRef.current = true;
+          const incomingTemplates = normalizeVelaToolTemplatesMap(rich.drawingTemplates);
+          const isFirstHydration = !drawingTemplatesHydratedRef.current;
+          drawingTemplatesHydratedRef.current = true;
+
+          // On first hydration, union remote + local (remote wins on same-name collision)
+          // so pre-existing Desktop templates are never wiped if an empty Mobile device wrote first.
+          const nextTemplates: VelaToolTemplatesMap =
+            isFirstHydration && hasLocalTemplates
+              ? mergeDrawingTemplatesUnion(incomingTemplates, currentLocalTemplates)
+              : incomingTemplates;
+
+          const currentSig = JSON.stringify(currentLocalTemplates);
+          const nextSig = JSON.stringify(nextTemplates);
+          if (nextSig !== currentSig) {
+            saveVelaToolTemplates(nextTemplates);
+            window.dispatchEvent(
+              new CustomEvent('sentinel:vela-templates-updated', {
+                detail: { paneId: 'cloud-sync', source: 'cloud-sync', templates: nextTemplates },
+              })
+            );
+          }
+          if (isFirstHydration && nextSig !== JSON.stringify(incomingTemplates)) {
+            if (legacyTemplatesPushTimerRef.current) clearTimeout(legacyTemplatesPushTimerRef.current);
+            legacyTemplatesPushTimerRef.current = setTimeout(() => {
+              hasLocalDrawingTemplatesMutationRef.current = true;
+              setDrawingTemplatesSyncVersion((v) => v + 1);
+            }, 1450);
+          }
+        } else if (hasLocalTemplates) {
+          // Legacy cloud doc created before drawingTemplates sync existed: preserve local templates and upload them
+          drawingTemplatesHydratedRef.current = true;
+          if (legacyTemplatesPushTimerRef.current) clearTimeout(legacyTemplatesPushTimerRef.current);
+          legacyTemplatesPushTimerRef.current = setTimeout(() => {
+            hasLocalDrawingTemplatesMutationRef.current = true;
+            setDrawingTemplatesSyncVersion((v) => v + 1);
+          }, 1450);
+        }
       } else {
         if (
           (input.watchlistSymbols && input.watchlistSymbols.length > 0) ||
@@ -4383,6 +4439,12 @@ export default function App() {
         ? localChartState
         : (desktopChartState ?? localChartState);
     const nowMs = Date.now();
+    void drawingTemplatesSyncVersion;
+    const localDrawingTemplates = normalizeVelaToolTemplatesMap(loadVelaToolTemplates() ?? {});
+    const includeDrawingTemplates =
+      Object.keys(localDrawingTemplates).length > 0 ||
+      hasLocalDrawingTemplatesMutationRef.current ||
+      hasRemoteDrawingTemplatesRef.current;
     const uiStateJson = JSON.stringify({
       sourceDevice: workspaceDeviceKind,
       ...(desktopChartState ? { desktopChartState } : {}),
@@ -4409,6 +4471,7 @@ export default function App() {
       paperAccount,
       smcRules: loadSmcSentinelRules(),
       smcWatchlist: loadAlertsWatchlist(),
+      ...(includeDrawingTemplates ? { drawingTemplates: localDrawingTemplates } : {}),
       updatedAtMs: nowMs,
       sourceClientId: paperSyncClientIdRef.current,
     });
@@ -4448,6 +4511,7 @@ export default function App() {
     favoriteTimeframes,
     paperAccount,
     smcConfigSyncVersion,
+    drawingTemplatesSyncVersion,
   ]);
 
   buildFirebaseWorkspacePayloadRef.current = buildFirebaseWorkspacePayload;
@@ -4523,6 +4587,8 @@ export default function App() {
       lastFirebaseDrawingsSigRef.current = '';
       remoteDesktopChartStateRef.current = null;
       remoteMobileChartStateRef.current = null;
+      drawingTemplatesHydratedRef.current = false;
+      hasRemoteDrawingTemplatesRef.current = false;
       return;
     }
 
@@ -4701,6 +4767,32 @@ export default function App() {
     firebaseWorkspaceHydrated,
     buildFirebaseWorkspacePayload,
   ]);
+
+  // Listen for local drawing template saves/deletes (Desktop toolbar, Settings modal, Mobile menu, or other browser tabs)
+  // and trigger immediate debounced cross-device cloud sync
+  useEffect(() => {
+    const onTemplatesUpdated = (evt: Event) => {
+      const custom = evt as CustomEvent<{ source?: string }>;
+      if (custom.detail?.source === 'cloud-sync') return;
+      hasLocalDrawingTemplatesMutationRef.current = true;
+      setDrawingTemplatesSyncVersion((v) => v + 1);
+    };
+    const onStorage = (evt: StorageEvent) => {
+      if (evt.key === 'sentinel_vela_drawing_templates_v1') {
+        setDrawingTemplatesSyncVersion((v) => v + 1);
+      }
+    };
+    window.addEventListener('sentinel:vela-templates-updated', onTemplatesUpdated);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('sentinel:vela-templates-updated', onTemplatesUpdated);
+      window.removeEventListener('storage', onStorage);
+      if (legacyTemplatesPushTimerRef.current) {
+        clearTimeout(legacyTemplatesPushTimerRef.current);
+        legacyTemplatesPushTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Real-time debounced Backend / WebSocket UI sync for Terminal Accounts & Google-bridged sessions (syncs Desktop <-> Android App)
   useEffect(() => {

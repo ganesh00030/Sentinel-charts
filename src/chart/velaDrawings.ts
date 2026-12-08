@@ -54,8 +54,23 @@ export function getVelaDrawingDisplayLabel(type: string | null | undefined): str
     vline: 'V-LINE',
     crossline: 'CROSS LINE',
     channel: 'CHANNEL',
+    parallelchannel: 'PARALLEL CHANNEL',
+    disjointchannel: 'DISJOINT CHANNEL',
+    flattopbottom: 'FLAT TOP/BOTTOM',
+    regressionchannel: 'REGRESSION CHANNEL',
     fib: 'FIB RETRACEMENT',
+    fibretracement: 'FIB RETRACEMENT',
     fibextension: 'FIB EXTENSION',
+    fibextensiontrend: 'TREND FIB EXTENSION',
+    fibchannel: 'FIB CHANNEL',
+    fibtimezones: 'FIB TIME ZONES',
+    fibfan: 'FIB FAN',
+    fibspeedfan: 'FIB SPEED FAN',
+    trendfibtime: 'TREND FIB TIME',
+    fibarcs: 'FIB ARCS',
+    fibcircles: 'FIB CIRCLES',
+    fibwedge: 'FIB WEDGE',
+    fibspiral: 'FIB SPIRAL',
     box: 'RECTANGLE',
     circle: 'CIRCLE',
     ellipse: 'ELLIPSE',
@@ -1371,6 +1386,137 @@ export function mergeVelaToolTemplatesPreservingText(
 }
 
 /**
+ * Unions two drawing templates maps (`primaryRaw` takes precedence on same-name collisions,
+ * while preserving every drawing tool type from both maps and keeping saved `text.value` labels).
+ * Used for both reading live templates (localStorage + Vela in-memory) and first-hydration
+ * cross-device cloud merge so no tool type (e.g. Fib Retracement, Trendline, Position) is ever dropped.
+ */
+export function mergeDrawingTemplatesUnion(
+  primaryRaw: unknown,
+  secondaryRaw: unknown
+): VelaToolTemplatesMap {
+  const primary = normalizeVelaToolTemplatesMap(primaryRaw);
+  const secondary = normalizeVelaToolTemplatesMap(secondaryRaw);
+  const allTypes = new Set<string>([...Object.keys(primary), ...Object.keys(secondary)]);
+  const merged: VelaToolTemplatesMap = {};
+
+  for (const type of allTypes) {
+    const primaryList = primary[type] ?? [];
+    const secondaryList = secondary[type] ?? [];
+    const byName = new Map<string, VelaToolTemplateEntry>();
+
+    for (const entry of secondaryList) {
+      byName.set(entry.name, entry);
+    }
+
+    for (const entry of primaryList) {
+      const fallback = byName.get(entry.name);
+      const primaryText = entry.settings.text as Record<string, unknown> | undefined;
+      const hasPrimaryTextVal =
+        typeof primaryText?.value === 'string' && primaryText.value.trim().length > 0;
+      const fallbackText = fallback?.settings?.text as Record<string, unknown> | undefined;
+      const fallbackTextVal =
+        typeof fallbackText?.value === 'string' && fallbackText.value.trim().length > 0
+          ? fallbackText.value
+          : null;
+
+      if (!hasPrimaryTextVal && fallbackTextVal) {
+        byName.set(entry.name, {
+          name: entry.name,
+          settings: {
+            ...entry.settings,
+            text: {
+              ...(fallbackText ? cloneJsonPlain(fallbackText) : {}),
+              ...(primaryText ? cloneJsonPlain(primaryText) : {}),
+              value: fallbackTextVal,
+            },
+          },
+        });
+      } else {
+        byName.set(entry.name, entry);
+      }
+    }
+
+    const list = Array.from(byName.values());
+    if (list.length > 0) {
+      merged[type] = list;
+    }
+  }
+
+  return merged;
+}
+
+/**
+ * Builds a complete factory-default reset patch (`style`, `text` preserving existing label, and
+ * tool-specific `props` such as Fib levels/reverse or Position colors) for any Vela drawing type.
+ */
+export function buildDefaultDrawingResetPatch(drawing: SerializedDrawing): {
+  style?: Record<string, unknown>;
+  text?: Record<string, unknown>;
+  props?: Record<string, unknown>;
+} | null {
+  const meta = getDrawingType(drawing.type as DrawingTypeKey) as
+    | {
+        defaultStyle?: Record<string, unknown>;
+        create?: (init: Record<string, unknown>) => {
+          serialize?: () => SerializedDrawing;
+          style?: Record<string, unknown>;
+          text?: Record<string, unknown>;
+        };
+      }
+    | undefined;
+  if (!meta) return null;
+
+  const patch: {
+    style?: Record<string, unknown>;
+    text?: Record<string, unknown>;
+    props?: Record<string, unknown>;
+  } = {};
+
+  if (typeof meta.create === 'function') {
+    try {
+      const fresh = meta.create({
+        id: '__sentinel_default_reset__',
+        paneId: drawing.paneId ?? 'price',
+        anchors: Array.isArray(drawing.anchors)
+          ? drawing.anchors.map((a) => ({ time: a.time, price: a.price }))
+          : [],
+        style: meta.defaultStyle ? cloneJsonPlain(meta.defaultStyle) : {},
+      });
+      const serialized = typeof fresh?.serialize === 'function' ? fresh.serialize() : null;
+      if (serialized?.style && typeof serialized.style === 'object') {
+        patch.style = cloneJsonPlain(serialized.style as unknown as Record<string, unknown>);
+      }
+      if (serialized?.text && typeof serialized.text === 'object') {
+        const nextText = cloneJsonPlain(serialized.text as unknown as Record<string, unknown>);
+        const existingVal =
+          drawing.text && typeof (drawing.text as { value?: unknown }).value === 'string'
+            ? (drawing.text as { value: string }).value
+            : undefined;
+        if (existingVal !== undefined) {
+          nextText.value = existingVal;
+        }
+        patch.text = nextText;
+      }
+      if (serialized?.props && typeof serialized.props === 'object') {
+        patch.props = cloneJsonPlain(serialized.props);
+      }
+      if (patch.style || patch.text || patch.props) {
+        return patch;
+      }
+    } catch {
+      // Fall back to defaultStyle below
+    }
+  }
+
+  if (meta.defaultStyle && typeof meta.defaultStyle === 'object') {
+    patch.style = cloneJsonPlain(meta.defaultStyle);
+    return patch;
+  }
+  return null;
+}
+
+/**
  * Builds a `chart.drawings.update(id, patch)` payload from a saved template.
  * When the template carries a non-empty label (`settings.text.value`), applies that label;
  * when the template has no label text, preserves the target drawing's existing `text.value`.
@@ -1530,6 +1676,19 @@ export function extractTemplatePreviewColor(
       return c.trim();
     }
   }
+  if (Array.isArray(props?.levels)) {
+    for (const lvl of props.levels) {
+      if (
+        lvl &&
+        typeof lvl === 'object' &&
+        (lvl as { enabled?: unknown }).enabled !== false &&
+        typeof (lvl as { color?: unknown }).color === 'string' &&
+        (lvl as { color: string }).color.trim().length > 0
+      ) {
+        return (lvl as { color: string }).color.trim();
+      }
+    }
+  }
   return null;
 }
 
@@ -1685,10 +1844,7 @@ export function installVelaTemplateMenuSupport(
         drawings?: { toolTemplates?: () => unknown };
       };
       const raw = c?.drawings?.toolTemplates?.();
-      const norm = normalizeVelaToolTemplatesMap(raw);
-      if (Object.keys(norm).length > 0) {
-        return mergeVelaToolTemplatesPreservingText(norm, stored);
-      }
+      return mergeDrawingTemplatesUnion(stored, raw);
     } catch {
       // Fallback to localStorage
     }
@@ -1697,28 +1853,20 @@ export function installVelaTemplateMenuSupport(
 
   const commitTemplatesMap = (nextMap: VelaToolTemplatesMap) => {
     const normalized = normalizeVelaToolTemplatesMap(nextMap);
-    const nextSig = JSON.stringify(normalized);
-    const prevStored = loadVelaToolTemplates();
     saveVelaToolTemplates(normalized);
-    let emittedViaChart = false;
     try {
       const c = chart as {
         drawings?: {
-          toolTemplates?: () => VelaToolTemplatesMap;
           setToolTemplates?: (map: VelaToolTemplatesMap) => void;
         };
       };
       if (typeof c?.drawings?.setToolTemplates === 'function') {
-        const prevSig = JSON.stringify(
-          mergeVelaToolTemplatesPreservingText(c.drawings.toolTemplates?.(), prevStored)
-        );
         c.drawings.setToolTemplates(normalized);
-        emittedViaChart = prevSig !== nextSig;
       }
     } catch {
       // Safe guard
     }
-    if (!emittedViaChart && typeof window !== 'undefined') {
+    if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('sentinel:vela-templates-updated', {
           detail: { paneId: options?.paneId, templates: normalized },

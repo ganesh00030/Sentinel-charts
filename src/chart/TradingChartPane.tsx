@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Vela,
-  getDrawingType,
   type DrawingActionView,
   type DrawingTypeKey,
   type IndicatorHandle,
@@ -34,6 +33,7 @@ import {
   VELA_SHORT_POSITION_TYPE,
   VELA_TOOL_SHORTCUTS,
   applyAdaptivePriceAxisWidth,
+  buildDefaultDrawingResetPatch,
   buildDrawingPatchFromTemplate,
   buildSentinelVelaToolbarOption,
   cancelVelaDrawingInteraction,
@@ -73,6 +73,7 @@ import {
   loadVelaStayMode,
   loadVelaToolDefaults,
   loadVelaToolTemplates,
+  mergeDrawingTemplatesUnion,
   mergeVelaToolTemplatesPreservingText,
   normalizeVelaToolTemplatesMap,
   openVelaDrawingSettingsPanel,
@@ -2538,6 +2539,7 @@ export const TradingChartPane = memo(function TradingChartPane({
 
       const savedTemplates = loadVelaToolTemplates();
       if (savedTemplates) {
+        lastTemplatesSigRef.current = JSON.stringify(savedTemplates);
         chart.drawings.setToolTemplates(savedTemplates);
       }
 
@@ -2804,6 +2806,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         if (nextSig === lastTemplatesSigRef.current) return;
         lastTemplatesSigRef.current = nextSig;
         saveVelaToolTemplates(nextTemplates);
+        setMobileTemplatesRev((v) => v + 1);
         window.dispatchEvent(
           new CustomEvent('sentinel:vela-templates-updated', {
             detail: { paneId: bridgeIdRef.current, templates: nextTemplates },
@@ -2813,12 +2816,19 @@ export const TradingChartPane = memo(function TradingChartPane({
     ];
 
     const onExternalTemplatesSync = (evt: Event) => {
-      const custom = evt as CustomEvent<{ paneId?: string; templates?: VelaToolTemplatesMap }>;
-      if (custom.detail?.paneId === bridgeIdRef.current) return;
-      const rawIncoming = custom.detail?.templates ?? loadVelaToolTemplates();
-      if (!rawIncoming) return;
+      const custom = evt as CustomEvent<{
+        paneId?: string;
+        source?: string;
+        templates?: VelaToolTemplatesMap;
+      }>;
+      if (custom.detail?.paneId && custom.detail.paneId === bridgeIdRef.current) return;
+      const rawIncoming =
+        custom.detail && 'templates' in custom.detail
+          ? custom.detail.templates ?? {}
+          : loadVelaToolTemplates() ?? {};
       const incoming = normalizeVelaToolTemplatesMap(rawIncoming);
       const incomingSig = JSON.stringify(incoming);
+      setMobileTemplatesRev((v) => v + 1);
       if (incomingSig === lastTemplatesSigRef.current) return;
       lastTemplatesSigRef.current = incomingSig;
       suppressTemplatesBroadcastRef.current = true;
@@ -8324,15 +8334,16 @@ export const TradingChartPane = memo(function TradingChartPane({
         const supportsTemplates = drawingHasStyleSupport(targetDrawing);
         const targetType = targetDrawing.type as DrawingTypeKey;
 
-        // Read merged live templates (retaining saved trend line / drawing text labels)
+        // Read union of stored (localStorage + cloud-synced) and in-memory chart templates
+        // so NO drawing type (Fib Retracement, Fib Extension, Trendline, Box, Position, etc.) is ever dropped.
         void mobileTemplatesRev;
         const storedTemplatesMap = loadVelaToolTemplates() ?? {};
         let liveTemplatesMap: VelaToolTemplatesMap = storedTemplatesMap;
         try {
-          const fromChart = normalizeVelaToolTemplatesMap(chart.drawings.toolTemplates());
-          if (Object.keys(fromChart).length > 0) {
-            liveTemplatesMap = mergeVelaToolTemplatesPreservingText(fromChart, storedTemplatesMap);
-          }
+          liveTemplatesMap = mergeDrawingTemplatesUnion(
+            storedTemplatesMap,
+            chart.drawings.toolTemplates()
+          );
         } catch {
           liveTemplatesMap = storedTemplatesMap;
         }
@@ -8354,11 +8365,15 @@ export const TradingChartPane = memo(function TradingChartPane({
 
         const commitMobileTemplatesMap = (nextMap: VelaToolTemplatesMap) => {
           const normalized = normalizeVelaToolTemplatesMap(nextMap);
+          lastTemplatesSigRef.current = JSON.stringify(normalized);
           saveVelaToolTemplates(normalized);
+          suppressTemplatesBroadcastRef.current = true;
           try {
             chart.drawings.setToolTemplates(normalized);
           } catch {
             // Safe guard
+          } finally {
+            suppressTemplatesBroadcastRef.current = false;
           }
           window.dispatchEvent(
             new CustomEvent('sentinel:vela-templates-updated', {
@@ -8375,6 +8390,7 @@ export const TradingChartPane = memo(function TradingChartPane({
               targetDrawing.id,
               patch as Parameters<typeof chart.drawings.update>[1]
             );
+            getVelaNativeRenderer(chart)?.userDrawings?.render?.();
             void triggerHaptic('light');
           } catch {
             // Safe guard
@@ -8401,11 +8417,13 @@ export const TradingChartPane = memo(function TradingChartPane({
 
         const handleApplyDefaultTemplate = () => {
           try {
-            const meta = getDrawingType(targetType);
-            if (meta?.defaultStyle) {
-              chart.drawings.update(targetDrawing.id, {
-                style: JSON.parse(JSON.stringify(meta.defaultStyle)),
-              });
+            const resetPatch = buildDefaultDrawingResetPatch(targetDrawing);
+            if (resetPatch) {
+              chart.drawings.update(
+                targetDrawing.id,
+                resetPatch as Parameters<typeof chart.drawings.update>[1]
+              );
+              getVelaNativeRenderer(chart)?.userDrawings?.render?.();
             }
             void triggerHaptic('light');
           } catch {

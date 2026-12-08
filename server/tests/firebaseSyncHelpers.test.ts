@@ -325,3 +325,54 @@ test('buildCanonicalWorkspaceSig ignores sourceDevice to prevent Desktop/Mobile 
   );
 });
 
+test('buildCanonicalWorkspaceSig canonicalizes drawingTemplates across key/entry order for Desktop-Mobile sync', () => {
+  const desktopTemplates = {
+    trendline: [
+      { name: 'Resistance', settings: { style: { lineColor: '#f43f5e' }, text: { value: 'SSL' } } },
+      { name: 'Support', settings: { style: { lineColor: '#10b981' }, text: { value: 'BSL' } } },
+    ],
+    fibretracement: [
+      { name: 'OTE', settings: { props: { reverse: false, levels: [{ ratio: 0.62, enabled: true }] } } },
+    ],
+  };
+
+  const mobileReorderedTemplates = {
+    fibretracement: [
+      { name: 'OTE', settings: { props: { levels: [{ enabled: true, ratio: 0.62 }], reverse: false } } },
+    ],
+    trendline: [
+      { name: 'Support', settings: { text: { value: 'BSL' }, style: { lineColor: '#10b981' } } },
+      { name: 'Resistance', settings: { text: { value: 'SSL' }, style: { lineColor: '#f43f5e' } } },
+    ],
+  };
+
+  const base = {
+    activeSymbol: 'BTCUSDT',
+    activeInterval: '15' as const,
+    layoutType: '1x1' as const,
+    watchlistSymbols: ['BTCUSDT'],
+    redFlagSymbols: [],
+  };
+
+  const sigDesktop = buildCanonicalWorkspaceSig({
+    ...base,
+    uiStateJson: JSON.stringify({ sourceDevice: 'desktop', drawingTemplates: desktopTemplates }),
+  });
+  const sigMobile = buildCanonicalWorkspaceSig({
+    ...base,
+    uiStateJson: JSON.stringify({ sourceDevice: 'mobile', drawingTemplates: mobileReorderedTemplates }),
+  });
+  assert.equal(sigDesktop, sigMobile);
+
+  const sigAfterAdd = buildCanonicalWorkspaceSig({
+    ...base,
+    uiStateJson: JSON.stringify({
+      sourceDevice: 'desktop',
+      drawingTemplates: {
+        ...desktopTemplates,
+        box: [{ name: 'Demand', settings: { style: { fillColor: '#10b98133' } } }],
+      },
+    }),
+  });
+  assert.notEqual(sigDesktop, sigAfterAdd);
+});

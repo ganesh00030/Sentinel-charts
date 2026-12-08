@@ -455,6 +455,36 @@ export function buildCanonicalWorkspaceSig(ws: WorkspaceSigInput): string {
           : normalizedRules;
       copy.smcRules = upgradedRules.map(({ updatedAt: _u, ...rest }) => rest);
     }
+    if (
+      'drawingTemplates' in copy &&
+      copy.drawingTemplates &&
+      typeof copy.drawingTemplates === 'object' &&
+      !Array.isArray(copy.drawingTemplates)
+    ) {
+      const rawTemplates = copy.drawingTemplates as Record<string, unknown>;
+      const normalizedTemplates: Record<string, Array<{ name: string; settings: Record<string, unknown> }>> = {};
+      for (const toolType of Object.keys(rawTemplates).sort()) {
+        const rawList = rawTemplates[toolType];
+        if (!Array.isArray(rawList)) continue;
+        const byName = new Map<string, { name: string; settings: Record<string, unknown> }>();
+        for (const item of rawList) {
+          if (!item || typeof item !== 'object') continue;
+          const rec = item as { name?: unknown; settings?: unknown };
+          const name = typeof rec.name === 'string' ? rec.name.trim().slice(0, 60) : '';
+          if (!name || !rec.settings || typeof rec.settings !== 'object' || Array.isArray(rec.settings)) {
+            continue;
+          }
+          byName.set(name, { name, settings: rec.settings as Record<string, unknown> });
+        }
+        const sortedEntries = Array.from(byName.values()).sort((a, b) =>
+          a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+        );
+        if (sortedEntries.length > 0) {
+          normalizedTemplates[toolType] = sortedEntries;
+        }
+      }
+      copy.drawingTemplates = normalizedTemplates;
+    }
     normalizedRich = copy;
   }
   const normalizedWatchlistSymbols = upgradeDefaultWatchlistSymbolsIfNeeded(

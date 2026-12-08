@@ -3,19 +3,24 @@ import assert from 'node:assert/strict';
 import type { DrawingsDocument, SerializedDrawing } from '@luxalgo/vela';
 import type { TradeChartPreview } from '../../shared/types.ts';
 import {
+  buildDefaultDrawingResetPatch,
   buildDrawingPatchFromTemplate,
   clampPositionAnchors,
   computeAutoLockBulkPatches,
   computePriceScaleHoverLabel,
   computeVelaPlusButtonState,
+  drawingHasStyleSupport,
   enforceAutoLockOnDoc,
   extractDrawingTemplateSettings,
+  extractTemplatePreviewColor,
   filterDeletableDrawingIds,
   findPositionDrawingAtPoint,
   formatPositionBadges,
   getContrastTextColor,
   installVelaAutoLockSupport,
+  mergeDrawingTemplatesUnion,
   mergeVelaToolTemplatesPreservingText,
+  registerSentinelDrawingIcons,
   removeDrawingTemplate,
   resolveLiveSelectedDrawingAxisTags,
   resolveMobileTemplatesMenuPlacement,
@@ -4069,3 +4074,127 @@ test('resolveMobileTemplatesMenuPlacement uses side flyout on tablet/landscape a
   assert.ok(tightLandscape.menuLeft >= 8);
   assert.ok(tightLandscape.menuLeft + 224 + 6 + tightLandscape.subWidth <= 480 - 8);
 });
+
+test('mergeDrawingTemplatesUnion preserves Fib and all drawing types without dropping stored entries or text labels', () => {
+  const stored = {
+    fibretracement: [
+      {
+        name: 'SMC OTE Fib',
+        settings: {
+          props: {
+            reverse: false,
+            levels: [
+              { ratio: 0, color: '#94a3b8', enabled: true },
+              { ratio: 0.618, color: '#f59e0b', enabled: true },
+              { ratio: 0.786, color: '#00e0ff', enabled: true },
+            ],
+          },
+        },
+      },
+    ],
+    trendline: [
+      {
+        name: 'Liquidity Line',
+        settings: {
+          style: { lineColor: '#00e0ff', lineWidth: 2, lineStyle: 'dashed' },
+          text: { value: 'BSL', color: '#00e0ff', size: 'normal' },
+        },
+      },
+    ],
+    longposition: [
+      {
+        name: 'A+ Setup',
+        settings: { props: { profitColor: '#10b981', lossColor: '#f43f5e' } },
+      },
+    ],
+  };
+
+  // Simulate chart.drawings.toolTemplates() having only trendline (with Vela stripping text.value) plus a new box template
+  const fromChart = {
+    trendline: [
+      {
+        name: 'Liquidity Line',
+        settings: {
+          style: { lineColor: '#00e0ff', lineWidth: 2, lineStyle: 'dashed' },
+          text: { color: '#00e0ff', size: 'normal' },
+        },
+      },
+    ],
+    box: [
+      {
+        name: 'OB Demand',
+        settings: { style: { lineColor: '#10b981', fillColor: '#10b98133' } },
+      },
+    ],
+  };
+
+  const merged = mergeDrawingTemplatesUnion(stored, fromChart);
+  assert.equal(merged.fibretracement?.length, 1);
+  assert.equal(merged.fibretracement?.[0].name, 'SMC OTE Fib');
+  assert.equal(merged.trendline?.[0].settings.text?.value, 'BSL');
+  assert.equal(merged.longposition?.length, 1);
+  assert.equal(merged.box?.length, 1);
+  assert.equal(extractTemplatePreviewColor(merged.fibretracement?.[0].settings), '#94a3b8');
+});
+
+test('buildDefaultDrawingResetPatch and drawingHasStyleSupport work across Fib, Trendline, Box, Channels, and Long/Short Position drawings', () => {
+  registerSentinelDrawingIcons();
+
+  const sampleTypes = [
+    'trendline',
+    'hline',
+    'ray',
+    'extendedline',
+    'box',
+    'parallelchannel',
+    'fibretracement',
+    'fibextension',
+    'fibextensiontrend',
+    'fibchannel',
+    'fibtimezones',
+    'fibfan',
+    'fibarcs',
+    'fibcircles',
+    'fibwedge',
+    'fibspiral',
+    'text',
+    'callout',
+    'longposition',
+    'shortposition',
+  ];
+
+  for (const type of sampleTypes) {
+    const drawing: SerializedDrawing = {
+      id: `d-${type}`,
+      type: type as SerializedDrawing['type'],
+      paneId: 'price',
+      anchors: [
+        { time: 1_700_000_000_000, price: 100 },
+        { time: 1_700_003_600_000, price: 120 },
+        { time: 1_700_007_200_000, price: 90 },
+      ],
+      style: { lineColor: '#ff00ff', lineWidth: 4, lineStyle: 'dotted' },
+      text:
+        type === 'trendline'
+          ? { value: 'Keep Label', size: 'large', hAlign: 'left', vAlign: 'top' }
+          : undefined,
+      props: type === 'fibretracement' ? { reverse: true, levels: [] } : undefined,
+      locked: false,
+      visible: true,
+      zIndex: 1,
+      createdAt: 1_700_000_000_000,
+    };
+
+    assert.equal(drawingHasStyleSupport(drawing), true, `Expected templates support for ${type}`);
+    const resetPatch = buildDefaultDrawingResetPatch(drawing);
+    assert.ok(resetPatch, `Expected factory default reset patch for ${type}`);
+    if (type === 'fibretracement') {
+      assert.ok(Array.isArray(resetPatch.props?.levels), 'Fib default reset should restore levels array');
+      assert.equal(resetPatch.props?.reverse, false, 'Fib default reset should restore reverse=false');
+    }
+    if (type === 'trendline' && resetPatch.text) {
+      assert.equal(resetPatch.text.value, 'Keep Label');
+    }
+  }
+});
+
