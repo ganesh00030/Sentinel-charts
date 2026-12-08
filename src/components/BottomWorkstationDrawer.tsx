@@ -6,9 +6,12 @@ import {
   ChevronDown,
   ChevronUp,
   Code2,
+  KeyRound,
+  Lock,
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
   Trash2,
@@ -18,15 +21,21 @@ import {
 import type {
   AlertLogRecord,
   BybitKline,
+  BybitPosition,
+  BybitTradeDashboard,
+  BybitTradeStatus,
   CustomIndicatorScript,
   PaperAccountState,
   ReplayClosedTrade,
   ReplayPosition,
+  TradeBrokerMode,
+  UserProfile,
 } from '../../shared/types';
 import { DEFAULT_CUSTOM_SCRIPT_CODE, evaluateCustomIndicator } from '../chart/indicators';
 import { computeUnrealizedPnl } from '../chart/replay';
 import { formatPrice } from '../lib/format';
 import { computePaperPositionPnl } from '../lib/paperTrading';
+import { BybitLogoIcon, SentinelBotLogo } from './SentinelLogoIcon';
 
 export type BottomDrawerTab = 'paper' | 'alerts' | 'replay' | 'alert_logs' | 'scripts';
 
@@ -76,6 +85,22 @@ interface BottomWorkstationDrawerProps {
     patch: { takeProfit?: number | null; stopLoss?: number | null }
   ) => void;
   onResetPaperAccount?: () => void;
+  brokerMode?: TradeBrokerMode;
+  onBrokerModeChange?: (mode: TradeBrokerMode) => void;
+  user?: UserProfile | null;
+  bybitStatus?: BybitTradeStatus | null;
+  bybitDashboard?: BybitTradeDashboard | null;
+  bybitLoading?: boolean;
+  bybitError?: string | null;
+  onRefreshBybit?: () => void;
+  onCloseBybitPosition?: (pos: BybitPosition) => Promise<void> | void;
+  onCancelBybitOrder?: (symbol: string, orderId: string) => Promise<void> | void;
+  onUpdateBybitPositionLevels?: (
+    symbol: string,
+    patch: { takeProfit?: number | null; stopLoss?: number | null }
+  ) => Promise<void> | void;
+  onOpenTradePanel?: () => void;
+  onOpenAuth?: () => void;
 }
 
 export function BottomWorkstationDrawer({
@@ -107,6 +132,19 @@ export function BottomWorkstationDrawer({
   onUpdatePaperPositionLevels,
   onUpdatePaperOrderLevels,
   onResetPaperAccount,
+  brokerMode = 'paper',
+  onBrokerModeChange,
+  user = null,
+  bybitStatus = null,
+  bybitDashboard = null,
+  bybitLoading = false,
+  bybitError = null,
+  onRefreshBybit,
+  onCloseBybitPosition,
+  onCancelBybitOrder,
+  onUpdateBybitPositionLevels,
+  onOpenTradePanel,
+  onOpenAuth,
 }: BottomWorkstationDrawerProps) {
   const [selectedId, setSelectedId] = useState<string | null>(scripts[0]?.id ?? null);
   const [name, setName] = useState(scripts[0]?.name ?? 'EMA 9/21 Midline');
@@ -116,12 +154,17 @@ export function BottomWorkstationDrawer({
   const [paperSubTab, setPaperSubTab] = useState<'positions' | 'orders' | 'history'>('positions');
   const [confirmResetPaper, setConfirmResetPaper] = useState(false);
   const [editingPaperTarget, setEditingPaperTarget] = useState<{
-    kind: 'position' | 'order';
+    kind: 'position' | 'order' | 'bybit_position';
     id: string;
   } | null>(null);
   const [paperTpInput, setPaperTpInput] = useState('');
   const [paperSlInput, setPaperSlInput] = useState('');
   const [paperTpSlError, setPaperTpSlError] = useState<string | null>(null);
+  const [savingBybitActionKey, setSavingBybitActionKey] = useState<string | null>(null);
+  const [brokerMenuOpen, setBrokerMenuOpen] = useState(false);
+  const [brokerMenuPos, setBrokerMenuPos] = useState<{ left: number; bottom: number } | null>(null);
+  const brokerTriggerRef = useRef<HTMLDivElement | null>(null);
+  const brokerMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Drag-resizable bottom drawer height
   const [drawerHeight, setDrawerHeight] = useState<number>(() => {
@@ -190,10 +233,77 @@ export function BottomWorkstationDrawer({
   const paperPositionsCount = paperAccount?.positions.length ?? 0;
   const paperOrdersCount = paperAccount?.orders.length ?? 0;
   const paperTotalActive = paperPositionsCount + paperOrdersCount;
+  const bybitPositions = bybitDashboard?.positions ?? [];
+  const bybitOpenOrders = bybitDashboard?.openOrders ?? [];
+  const bybitExecutions = bybitDashboard?.executions ?? [];
+  const bybitTotalActive = bybitPositions.length + bybitOpenOrders.length;
+  const bybitUnrealizedPnl = bybitDashboard?.wallet.totalPerpUPL ?? 0;
+  const bybitEnvBadge =
+    bybitStatus?.environment === 'demo'
+      ? 'DEMO'
+      : bybitStatus?.environment === 'testnet' || bybitStatus?.testnet
+        ? 'TESTNET'
+        : 'MAINNET';
+
   const activeSymbolPositionsCount = useMemo(() => {
     if (!paperAccount || !activeSymbol) return 0;
     return paperAccount.positions.filter((p) => p.symbol === activeSymbol).length;
   }, [paperAccount, activeSymbol]);
+
+  useEffect(() => {
+    if (!brokerMenuOpen) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !brokerMenuRef.current?.contains(target) &&
+        !brokerTriggerRef.current?.contains(target)
+      ) {
+        setBrokerMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBrokerMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown, { passive: true });
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [brokerMenuOpen]);
+
+  const toggleBrokerMenu = () => {
+    if (!onBrokerModeChange) return;
+    if (brokerMenuOpen) {
+      setBrokerMenuOpen(false);
+      return;
+    }
+    const rect = brokerTriggerRef.current?.getBoundingClientRect();
+    if (rect) {
+      setBrokerMenuPos({
+        left: Math.max(8, Math.min(rect.left, window.innerWidth - 236)),
+        bottom: Math.max(40, window.innerHeight - rect.top + 6),
+      });
+    }
+    setBrokerMenuOpen(true);
+  };
+
+  const selectBrokerFromMenu = (nextMode: TradeBrokerMode) => {
+    onBrokerModeChange?.(nextMode);
+    setBrokerMenuOpen(false);
+    setEditingPaperTarget(null);
+    setPaperTpSlError(null);
+    setConfirmResetPaper(false);
+    if (activeTab !== 'paper') {
+      onChangeTab('paper');
+    }
+    if (!open) {
+      onToggleOpen();
+    }
+  };
 
   const selectScript = (s: CustomIndicatorScript) => {
     setSelectedId(s.id);
@@ -276,32 +386,117 @@ export function BottomWorkstationDrawer({
           aria-label="Bottom workstation panels"
           className="flex items-center gap-1 overflow-x-auto no-scrollbar"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={open && activeTab === 'paper'}
-            onClick={() => handleTabClick('paper')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+          <div
+            ref={brokerTriggerRef}
+            className={`inline-flex items-center rounded transition-colors whitespace-nowrap ${
               open && activeTab === 'paper'
-                ? 'bg-[#00e0ff]/12 text-[#00e0ff] ring-1 ring-[#00e0ff]/35'
+                ? brokerMode === 'bybit'
+                  ? 'bg-[#f7a600]/12 text-[#f7a600] ring-1 ring-[#f7a600]/40'
+                  : 'bg-[#00e0ff]/12 text-[#00e0ff] ring-1 ring-[#00e0ff]/35'
                 : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/55'
             }`}
           >
-            <Wallet className="w-3.5 h-3.5 text-[#00e0ff]" aria-hidden="true" />
-            <span>Paper Trading</span>
-            <span className="font-mono-tabular text-[11px] text-[#64779a]">
-              ({paperTotalActive})
-            </span>
-            {paperPositionsCount > 0 && (
-              <span
-                className={`font-mono-tabular text-[10.5px] font-semibold ${
-                  paperEquity.unrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+            <button
+              type="button"
+              role="tab"
+              aria-selected={open && activeTab === 'paper'}
+              onClick={() => handleTabClick('paper')}
+              className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 text-xs font-medium cursor-pointer whitespace-nowrap"
+            >
+              {brokerMode === 'bybit' ? (
+                <BybitLogoIcon className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Wallet className="w-3.5 h-3.5 text-[#00e0ff]" aria-hidden="true" />
+              )}
+              <span>{brokerMode === 'bybit' ? 'Bybit Trading' : 'Paper Trading'}</span>
+              <span className="font-mono-tabular text-[11px] text-[#64779a]">
+                ({brokerMode === 'bybit' ? bybitTotalActive : paperTotalActive})
+              </span>
+              {brokerMode === 'paper' && paperPositionsCount > 0 && (
+                <span
+                  className={`font-mono-tabular text-[10.5px] font-semibold ${
+                    paperEquity.unrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                  }`}
+                >
+                  {paperEquity.unrealizedPnl >= 0 ? '+' : ''}${paperEquity.unrealizedPnl.toFixed(2)}
+                </span>
+              )}
+              {brokerMode === 'bybit' && bybitStatus?.connected && bybitPositions.length > 0 && (
+                <span
+                  className={`font-mono-tabular text-[10.5px] font-semibold ${
+                    bybitUnrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                  }`}
+                >
+                  {bybitUnrealizedPnl >= 0 ? '+' : ''}${bybitUnrealizedPnl.toFixed(2)}
+                </span>
+              )}
+            </button>
+            {onBrokerModeChange && (
+              <button
+                type="button"
+                data-testid="desktop-broker-dropdown-trigger"
+                aria-label="Switch between Paper Trading and Bybit Trading"
+                aria-haspopup="menu"
+                aria-expanded={brokerMenuOpen}
+                title="Switch between Paper Trading and Bybit Trading"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleBrokerMenu();
+                }}
+                className="pr-2 pl-1 py-1 inline-flex items-center justify-center opacity-85 hover:opacity-100 cursor-pointer border-l border-current/20"
+              >
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${brokerMenuOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+            )}
+          </div>
+
+          {brokerMenuOpen && brokerMenuPos && onBrokerModeChange && (
+            <div
+              ref={brokerMenuRef}
+              role="menu"
+              data-testid="desktop-broker-dropdown-menu"
+              style={{ left: `${brokerMenuPos.left}px`, bottom: `${brokerMenuPos.bottom}px` }}
+              className="fixed z-[90] w-56 rounded-lg bg-[#0d1424] border border-[rgba(110,150,215,0.35)] shadow-2xl py-1 overflow-hidden"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="desktop-broker-option-paper"
+                onClick={() => selectBrokerFromMenu('paper')}
+                className={`w-full px-3 py-2 text-left flex items-center gap-2.5 transition-colors cursor-pointer ${
+                  brokerMode === 'paper'
+                    ? 'bg-[#00e0ff]/14 text-[#00e0ff]'
+                    : 'text-[#d1d4dc] hover:bg-[#162442]'
                 }`}
               >
-                {paperEquity.unrealizedPnl >= 0 ? '+' : ''}${paperEquity.unrealizedPnl.toFixed(2)}
-              </span>
-            )}
-          </button>
+                <SentinelBotLogo className="w-5 h-5 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold">Paper Trading</div>
+                  <div className="text-[10px] text-[#8b96a8]">Simulated Account · Chart Lines</div>
+                </div>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="desktop-broker-option-bybit"
+                onClick={() => selectBrokerFromMenu('bybit')}
+                className={`w-full px-3 py-2 text-left flex items-center gap-2.5 transition-colors cursor-pointer ${
+                  brokerMode === 'bybit'
+                    ? 'bg-[#f7a600]/15 text-[#f7a600]'
+                    : 'text-[#d1d4dc] hover:bg-[#162442]'
+                }`}
+              >
+                <BybitLogoIcon className="w-5 h-5 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold">Bybit Trading</div>
+                  <div className="text-[10px] text-[#8b96a8]">Live / Demo / Testnet API</div>
+                </div>
+              </button>
+            </div>
+          )}
 
           {alertsPanelNode && (
             <button
@@ -387,7 +582,7 @@ export function BottomWorkstationDrawer({
       </div>
 
       {/* ==================== TAB: PAPER TRADING (VELA BROKER PANEL) ==================== */}
-      {open && activeTab === 'paper' && paperAccount && (
+      {open && activeTab === 'paper' && brokerMode === 'paper' && paperAccount && (
         <div
           style={{ height: `${drawerHeight}px` }}
           className="border-t border-[rgba(110,150,215,0.22)] flex flex-col min-h-0 bg-[#04060d]"
@@ -1008,6 +1203,534 @@ export function BottomWorkstationDrawer({
                   </tbody>
                 </table>
               ))}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB: BYBIT TRADING (LIVE / DEMO / TESTNET API — READ-ONLY FUNDS) ==================== */}
+      {open && activeTab === 'paper' && brokerMode === 'bybit' && (
+        <div
+          style={{ height: `${drawerHeight}px` }}
+          className="border-t border-[rgba(110,150,215,0.22)] flex flex-col min-h-0 bg-[#04060d]"
+        >
+          {/* Bybit Read-Only Account Summary & Sub-Tabs Strip (strictly zero fund editing / reset controls) */}
+          <div className="px-3.5 py-1.5 border-b border-[rgba(110,150,215,0.22)] bg-[#090f1e]/95 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-1.5">
+              {(
+                [
+                  { id: 'positions', label: 'Positions', count: bybitPositions.length },
+                  { id: 'orders', label: 'Orders', count: bybitOpenOrders.length },
+                  { id: 'history', label: 'History', count: bybitExecutions.length },
+                ] as const
+              ).map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => setPaperSubTab(sub.id)}
+                  className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                    paperSubTab === sub.id
+                      ? 'bg-[#f7a600]/16 text-[#f7a600] border border-[#f7a600]/45'
+                      : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/60 border border-transparent'
+                  }`}
+                >
+                  {sub.label}{' '}
+                  <span className="font-mono-tabular opacity-80">({sub.count})</span>
+                </button>
+              ))}
+              {bybitStatus?.connected && (
+                <span className="ml-1 px-1.5 py-0.5 rounded bg-[#162442] text-[9.5px] font-semibold uppercase tracking-wide text-[#cbd5e1]">
+                  {bybitEnvBadge}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] font-mono-tabular">
+              {bybitStatus?.connected && bybitDashboard && (
+                <>
+                  <span className="text-[#93a7c8]">
+                    Wallet{' '}
+                    <strong className="text-[#e6eefc]">
+                      ${bybitDashboard.wallet.totalWalletBalance.toFixed(2)}
+                    </strong>
+                  </span>
+                  <span className="text-[#93a7c8]">
+                    Equity{' '}
+                    <strong className="text-[#e6eefc]">
+                      ${bybitDashboard.wallet.totalEquity.toFixed(2)}
+                    </strong>
+                  </span>
+                  <span className="text-[#93a7c8]">
+                    Available{' '}
+                    <strong className="text-[#cbd5e1]">
+                      ${bybitDashboard.wallet.totalAvailableBalance.toFixed(2)}
+                    </strong>
+                  </span>
+                  <span className="text-[#93a7c8]">
+                    Open P&amp;L{' '}
+                    <strong
+                      className={bybitUnrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}
+                    >
+                      {bybitUnrealizedPnl >= 0 ? '+' : ''}${bybitUnrealizedPnl.toFixed(2)}
+                    </strong>
+                  </span>
+                </>
+              )}
+              {user && bybitStatus?.connected && onRefreshBybit && (
+                <button
+                  type="button"
+                  onClick={onRefreshBybit}
+                  disabled={bybitLoading}
+                  title="Refresh Bybit positions & wallet"
+                  aria-label="Refresh Bybit account"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#f7a600] hover:border-[#f7a600]/45 text-[10.5px] cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${bybitLoading ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>Refresh</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Bybit Table Body */}
+          <div className="flex-1 overflow-auto min-h-0">
+            {!user ? (
+              <div className="p-6 text-center space-y-2.5">
+                <Lock className="w-5 h-5 text-[#f7a600] mx-auto" aria-hidden="true" />
+                <div className="text-xs text-[#93a7c8]">
+                  Sign in to view and manage your live Bybit V5 positions and orders.
+                </div>
+                {onOpenAuth && (
+                  <button
+                    type="button"
+                    onClick={onOpenAuth}
+                    className="px-3.5 py-1.5 rounded bg-[#f7a600] text-[#07090e] text-xs font-semibold cursor-pointer"
+                  >
+                    Sign In / Create Account
+                  </button>
+                )}
+              </div>
+            ) : !bybitStatus?.connected ? (
+              <div className="p-6 text-center space-y-2.5">
+                <KeyRound className="w-5 h-5 text-[#f7a600] mx-auto" aria-hidden="true" />
+                <div className="text-xs text-[#93a7c8]">
+                  Connect your Bybit V5 API Key &amp; Secret (Mainnet, Demo, or Testnet) in the Trade panel to see live positions here.
+                </div>
+                {bybitError && <div className="text-[11px] text-[#ff4d6d]">{bybitError}</div>}
+                {onOpenTradePanel && (
+                  <button
+                    type="button"
+                    onClick={onOpenTradePanel}
+                    className="px-3.5 py-1.5 rounded bg-[#f7a600] text-[#07090e] text-xs font-semibold cursor-pointer"
+                  >
+                    Open Bybit API Setup
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                {bybitError && (
+                  <div className="px-3.5 py-1.5 bg-[#ff4d6d]/10 border-b border-[#ff4d6d]/35 text-[11px] text-[#ff4d6d]">
+                    {bybitError}
+                  </div>
+                )}
+
+                {paperSubTab === 'positions' &&
+                  (bybitPositions.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-[#64779a]">
+                      No open Bybit positions on {bybitEnvBadge}.
+                    </div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-xs font-mono-tabular">
+                      <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                        <tr>
+                          <th className="py-2 px-3.5">Symbol</th>
+                          <th className="py-2 px-2">Side</th>
+                          <th className="py-2 px-2 text-right">Qty</th>
+                          <th className="py-2 px-2 text-right">Entry</th>
+                          <th className="py-2 px-2 text-right">Mark</th>
+                          <th className="py-2 px-2 text-right">Liq</th>
+                          <th className="py-2 px-2 text-right">TP</th>
+                          <th className="py-2 px-2 text-right">SL</th>
+                          <th className="py-2 px-2 text-right">Unrealized P&amp;L</th>
+                          <th className="py-2 px-3.5 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                        {bybitPositions.map((pos) => {
+                          const posKey = `${pos.symbol}-${pos.side}`;
+                          const mark =
+                            currentPricesBySymbol[pos.symbol] ?? pos.markPrice ?? pos.avgPrice;
+                          const precision = pos.avgPrice < 1 ? 5 : pos.avgPrice < 100 ? 3 : 2;
+                          const isEditingPos =
+                            editingPaperTarget?.kind === 'bybit_position' &&
+                            editingPaperTarget.id === posKey;
+                          const isBusy = savingBybitActionKey === posKey;
+                          return (
+                            <tr key={posKey} className="hover:bg-[#090f1e]/80">
+                              <td className="py-2 px-3.5">
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectSymbol?.(pos.symbol)}
+                                  className="font-bold text-[#e6eefc] hover:text-[#f7a600] cursor-pointer"
+                                >
+                                  {pos.symbol}
+                                </button>
+                                <span className="ml-1.5 text-[10px] text-[#64779a]">
+                                  {pos.leverage}x
+                                </span>
+                              </td>
+                              <td className="py-2 px-2">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                    pos.side === 'Buy'
+                                      ? 'bg-[#00ff9d]/12 text-[#00ff9d]'
+                                      : 'bg-[#ff4d6d]/12 text-[#ff4d6d]'
+                                  }`}
+                                >
+                                  {pos.side === 'Buy' ? 'LONG' : 'SHORT'}
+                                </span>
+                              </td>
+                              <td className="py-2 px-2 text-right text-[#e6eefc]">
+                                {pos.size.toFixed(pos.size >= 100 ? 1 : 4)}
+                              </td>
+                              <td className="py-2 px-2 text-right text-[#cbd5e1]">
+                                {formatPrice(pos.avgPrice, precision)}
+                              </td>
+                              <td className="py-2 px-2 text-right text-[#e6eefc]">
+                                {formatPrice(mark, precision)}
+                              </td>
+                              <td className="py-2 px-2 text-right text-[#f59e0b]">
+                                {pos.liqPrice ? formatPrice(pos.liqPrice, precision) : '—'}
+                              </td>
+                              <td className="py-2 px-2 text-right text-[#00ff9d]">
+                                {isEditingPos ? (
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={paperTpInput}
+                                    onChange={(e) => {
+                                      setPaperTpInput(e.target.value);
+                                      setPaperTpSlError(null);
+                                    }}
+                                    placeholder="TP"
+                                    aria-label={`Bybit take profit for ${pos.symbol}`}
+                                    className="w-24 bg-[#04060d] border border-[#00ff9d]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#00ff9d] focus:outline-none"
+                                  />
+                                ) : pos.takeProfit ? (
+                                  formatPrice(pos.takeProfit, precision)
+                                ) : (
+                                  '—'
+                                )}
+                              </td>
+                              <td className="py-2 px-2 text-right text-[#ff4d6d]">
+                                {isEditingPos ? (
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={paperSlInput}
+                                    onChange={(e) => {
+                                      setPaperSlInput(e.target.value);
+                                      setPaperTpSlError(null);
+                                    }}
+                                    placeholder="SL"
+                                    aria-label={`Bybit stop loss for ${pos.symbol}`}
+                                    className="w-24 bg-[#04060d] border border-[#ff4d6d]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#ff4d6d] focus:outline-none"
+                                  />
+                                ) : pos.stopLoss ? (
+                                  formatPrice(pos.stopLoss, precision)
+                                ) : (
+                                  '—'
+                                )}
+                              </td>
+                              <td
+                                className={`py-2 px-2 text-right font-semibold ${
+                                  pos.unrealisedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                }`}
+                              >
+                                {pos.unrealisedPnl >= 0 ? '+' : ''}${pos.unrealisedPnl.toFixed(2)}
+                                {isEditingPos && paperTpSlError && (
+                                  <div className="text-[10px] text-[#ff4d6d] mt-0.5">
+                                    {paperTpSlError}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2 px-3.5 text-right">
+                                <div className="inline-flex items-center gap-1.5">
+                                  {onUpdateBybitPositionLevels &&
+                                    (isEditingPos ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={async () => {
+                                            const rawTp = paperTpInput.trim();
+                                            const rawSl = paperSlInput.trim();
+                                            const nextTp = rawTp === '' ? null : Number(rawTp);
+                                            const nextSl = rawSl === '' ? null : Number(rawSl);
+                                            if (
+                                              nextTp !== null &&
+                                              (!Number.isFinite(nextTp) || nextTp <= 0)
+                                            ) {
+                                              setPaperTpSlError('Invalid TP price');
+                                              return;
+                                            }
+                                            if (
+                                              nextSl !== null &&
+                                              (!Number.isFinite(nextSl) || nextSl <= 0)
+                                            ) {
+                                              setPaperTpSlError('Invalid SL price');
+                                              return;
+                                            }
+                                            setSavingBybitActionKey(posKey);
+                                            try {
+                                              await onUpdateBybitPositionLevels(pos.symbol, {
+                                                takeProfit: nextTp,
+                                                stopLoss: nextSl,
+                                              });
+                                              setEditingPaperTarget(null);
+                                              setPaperTpSlError(null);
+                                            } catch (err) {
+                                              setPaperTpSlError(
+                                                err instanceof Error
+                                                  ? err.message
+                                                  : 'Failed to update TP/SL'
+                                              );
+                                            } finally {
+                                              setSavingBybitActionKey(null);
+                                            }
+                                          }}
+                                          className="px-2 py-0.5 rounded bg-[#f7a600] text-[#07090e] text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                        >
+                                          Save
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingPaperTarget(null);
+                                            setPaperTpSlError(null);
+                                          }}
+                                          className="px-1.5 py-0.5 rounded border border-[rgba(110,150,215,0.28)] text-[#93a7c8] text-[11px] cursor-pointer"
+                                        >
+                                          Cancel
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingPaperTarget({
+                                            kind: 'bybit_position',
+                                            id: posKey,
+                                          });
+                                          setPaperTpInput(
+                                            pos.takeProfit !== null
+                                              ? pos.takeProfit.toFixed(precision)
+                                              : ''
+                                          );
+                                          setPaperSlInput(
+                                            pos.stopLoss !== null
+                                              ? pos.stopLoss.toFixed(precision)
+                                              : ''
+                                          );
+                                          setPaperTpSlError(null);
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/12 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
+                                        <span>
+                                          {pos.takeProfit !== null || pos.stopLoss !== null
+                                            ? 'TP/SL'
+                                            : '+TP/SL'}
+                                        </span>
+                                      </button>
+                                    ))}
+                                  {onCloseBybitPosition && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={async () => {
+                                        setSavingBybitActionKey(posKey);
+                                        try {
+                                          await onCloseBybitPosition(pos);
+                                        } finally {
+                                          setSavingBybitActionKey(null);
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/18 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                      <X className="w-3 h-3" aria-hidden="true" />
+                                      <span>Close</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  ))}
+
+                {paperSubTab === 'orders' &&
+                  (bybitOpenOrders.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-[#64779a]">
+                      No open Bybit orders on {bybitEnvBadge}.
+                    </div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-xs font-mono-tabular">
+                      <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                        <tr>
+                          <th className="py-2 px-3.5">Symbol</th>
+                          <th className="py-2 px-2">Type</th>
+                          <th className="py-2 px-2 text-right">Qty</th>
+                          <th className="py-2 px-2 text-right">Order Price</th>
+                          <th className="py-2 px-2 text-right">Mark</th>
+                          <th className="py-2 px-2">Status</th>
+                          <th className="py-2 px-3.5 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                        {bybitOpenOrders.map((ord) => {
+                          const mark = currentPricesBySymbol[ord.symbol];
+                          const precision = ord.price < 1 ? 5 : ord.price < 100 ? 3 : 2;
+                          const isBusy = savingBybitActionKey === ord.orderId;
+                          return (
+                            <tr key={ord.orderId} className="hover:bg-[#090f1e]/80">
+                              <td className="py-2 px-3.5">
+                                <button
+                                  type="button"
+                                  onClick={() => onSelectSymbol?.(ord.symbol)}
+                                  className="font-bold text-[#e6eefc] hover:text-[#f7a600] cursor-pointer"
+                                >
+                                  {ord.symbol}
+                                </button>
+                              </td>
+                              <td className="py-2 px-2">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                    ord.side === 'Buy'
+                                      ? 'bg-[#00ff9d]/12 text-[#00ff9d]'
+                                      : 'bg-[#ff4d6d]/12 text-[#ff4d6d]'
+                                  }`}
+                                >
+                                  {ord.side} {ord.orderType}
+                                </span>
+                              </td>
+                              <td className="py-2 px-2 text-right text-[#e6eefc]">
+                                {ord.qty.toFixed(ord.qty >= 100 ? 1 : 4)}
+                              </td>
+                              <td className="py-2 px-2 text-right text-[#e6eefc]">
+                                {formatPrice(ord.price, precision)}
+                              </td>
+                              <td className="py-2 px-2 text-right text-[#93a7c8]">
+                                {mark ? formatPrice(mark, precision) : '—'}
+                              </td>
+                              <td className="py-2 px-2 text-[10.5px] text-[#93a7c8]">
+                                {ord.orderStatus}
+                              </td>
+                              <td className="py-2 px-3.5 text-right">
+                                {onCancelBybitOrder && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={async () => {
+                                      setSavingBybitActionKey(ord.orderId);
+                                      try {
+                                        await onCancelBybitOrder(ord.symbol, ord.orderId);
+                                      } finally {
+                                        setSavingBybitActionKey(null);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/15 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                  >
+                                    <X className="w-3 h-3" aria-hidden="true" />
+                                    <span>Cancel</span>
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  ))}
+
+                {paperSubTab === 'history' &&
+                  (bybitExecutions.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-[#64779a]">
+                      Recent Bybit executions on {bybitEnvBadge} will appear here.
+                    </div>
+                  ) : (
+                    <table className="w-full text-left border-collapse text-xs font-mono-tabular">
+                      <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                        <tr>
+                          <th className="py-2 px-3.5">Symbol</th>
+                          <th className="py-2 px-2">Side</th>
+                          <th className="py-2 px-2">Type</th>
+                          <th className="py-2 px-2 text-right">Qty</th>
+                          <th className="py-2 px-2 text-right">Fill Price</th>
+                          <th className="py-2 px-2 text-right">Exec P&amp;L</th>
+                          <th className="py-2 px-3.5 text-right">Time</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                        {bybitExecutions.map((fill) => {
+                          const precision =
+                            fill.execPrice < 1 ? 5 : fill.execPrice < 100 ? 3 : 2;
+                          return (
+                            <tr key={fill.execId} className="hover:bg-[#090f1e]/80">
+                              <td className="py-2 px-3.5 font-bold text-[#e6eefc]">
+                                {fill.symbol}
+                              </td>
+                              <td className="py-2 px-2">
+                                <span
+                                  className={`text-[10px] font-bold uppercase ${
+                                    fill.side === 'Buy' ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                  }`}
+                                >
+                                  {fill.side === 'Buy' ? 'BUY' : 'SELL'}
+                                </span>
+                              </td>
+                              <td className="py-2 px-2 text-[10.5px] text-[#93a7c8]">
+                                {fill.orderType ?? fill.execType ?? 'Trade'}
+                              </td>
+                              <td className="py-2 px-2 text-right text-[#cbd5e1]">
+                                {fill.execQty.toFixed(fill.execQty >= 100 ? 1 : 4)}
+                              </td>
+                              <td className="py-2 px-2 text-right text-[#e6eefc]">
+                                {formatPrice(fill.execPrice, precision)}
+                              </td>
+                              <td
+                                className={`py-2 px-2 text-right font-semibold ${
+                                  fill.execPnl > 0
+                                    ? 'text-[#00ff9d]'
+                                    : fill.execPnl < 0
+                                      ? 'text-[#ff4d6d]'
+                                      : 'text-[#64779a]'
+                                }`}
+                              >
+                                {fill.execPnl === 0
+                                  ? '—'
+                                  : `${fill.execPnl > 0 ? '+' : ''}$${fill.execPnl.toFixed(2)}`}
+                              </td>
+                              <td className="py-2 px-3.5 text-right text-[#7c90b0]">
+                                {new Date(fill.execTime).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  second: '2-digit',
+                                })}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  ))}
+              </>
+            )}
           </div>
         </div>
       )}

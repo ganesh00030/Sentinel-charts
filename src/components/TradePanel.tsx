@@ -75,6 +75,12 @@ interface TradePanelProps {
   onBybitExecutionsSync?: (fills: BybitExecutionFill[]) => void;
   onBybitExecutionRecord?: (marker: TradeExecutionMarker) => void;
   onResetBybitExecutions?: () => void;
+  onBybitAccountSync?: (state: {
+    status: BybitTradeStatus | null;
+    dashboard: BybitTradeDashboard | null;
+  }) => void;
+  externalBybitStatus?: BybitTradeStatus | null;
+  externalBybitDashboard?: BybitTradeDashboard | null;
   tradeDraft?: TradeSetupDraft | null;
   tradeLevelPatch?: TradeLevelDragPatch | null;
   onPreviewChange?: (preview: TradeChartPreview | null) => void;
@@ -121,6 +127,9 @@ export function TradePanel({
   onBybitExecutionsSync,
   onBybitExecutionRecord,
   onResetBybitExecutions,
+  onBybitAccountSync,
+  externalBybitStatus,
+  externalBybitDashboard,
   tradeDraft,
   tradeLevelPatch,
   onPreviewChange,
@@ -165,8 +174,18 @@ export function TradePanel({
     [onPaperAccountChange]
   );
 
-  const [status, setStatus] = useState<BybitTradeStatus | null>(null);
-  const [dashboard, setDashboard] = useState<BybitTradeDashboard | null>(null);
+  const [localStatus, setLocalStatus] = useState<BybitTradeStatus | null>(null);
+  const [localDashboard, setLocalDashboard] = useState<BybitTradeDashboard | null>(null);
+  const status = externalBybitStatus !== undefined ? externalBybitStatus : localStatus;
+  const dashboard = externalBybitDashboard !== undefined ? externalBybitDashboard : localDashboard;
+  const updateBybitState = useCallback(
+    (nextStatus: BybitTradeStatus | null, nextDashboard: BybitTradeDashboard | null) => {
+      setLocalStatus(nextStatus);
+      setLocalDashboard(nextDashboard);
+      onBybitAccountSync?.({ status: nextStatus, dashboard: nextDashboard });
+    },
+    [onBybitAccountSync]
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -288,7 +307,8 @@ export function TradePanel({
     });
   }, [externalPaperAccount, symbol, liveMarkPrice]);
 
-  // Sync balance automatically based on selected broker (Sentinel Paper vs Bybit API)
+  // Sync balance automatically based on selected broker (Vela Paper vs Bybit API)
+  // In Bybit mode, NEVER fall back to Paper balance — balance is strictly read-only from Bybit API.
   useEffect(() => {
     if (brokerMode === 'paper') {
       const bal =
@@ -297,18 +317,22 @@ export function TradePanel({
           : DEFAULT_PAPER_BALANCE_USD;
       const nextStr = bal.toFixed(2);
       setBalanceStr((cur) => (cur === nextStr ? cur : nextStr));
-    } else if (dashboard?.wallet.totalEquity && dashboard.wallet.totalEquity > 0) {
-      const nextStr = dashboard.wallet.totalEquity.toFixed(2);
+    } else if (status?.connected && dashboard) {
+      const liveBal =
+        dashboard.wallet.totalEquity > 0
+          ? dashboard.wallet.totalEquity
+          : dashboard.wallet.totalWalletBalance;
+      const nextStr = Math.max(0, liveBal).toFixed(2);
       setBalanceStr((cur) => (cur === nextStr ? cur : nextStr));
     } else {
-      // Fallback to positive reference balance so Risk Calculator still computes Units when Bybit API isn't connected yet
-      setBalanceStr((cur) => {
-        const parsed = Number(cur);
-        if (Number.isFinite(parsed) && parsed > 0) return cur;
-        return (paperAccount.balanceUsd > 0 ? paperAccount.balanceUsd : DEFAULT_PAPER_BALANCE_USD).toFixed(2);
-      });
+      setBalanceStr((cur) => (cur === '' ? cur : ''));
     }
-  }, [brokerMode, paperAccount.balanceUsd, dashboard?.wallet.totalEquity]);
+  }, [
+    brokerMode,
+    paperAccount.balanceUsd,
+    status?.connected,
+    dashboard,
+  ]);
 
   // Seed default entry price when symbol loads and no draft active; clear stale drawing link on symbol switch
   useEffect(() => {
@@ -347,18 +371,16 @@ export function TradePanel({
       setSlStr('');
     }
 
-    // Guarantee positive balance for instant risk & unit calculation
-    setBalanceStr((cur) => {
-      const n = Number(cur);
-      if (Number.isFinite(n) && n > 0) return cur;
-      const fallback =
-        brokerMode === 'bybit' && dashboard?.wallet.totalEquity && dashboard.wallet.totalEquity > 0
-          ? dashboard.wallet.totalEquity
-          : paperAccount.balanceUsd > 0
-            ? paperAccount.balanceUsd
-            : DEFAULT_PAPER_BALANCE_USD;
-      return fallback.toFixed(2);
-    });
+    // Guarantee positive balance in Paper mode for instant risk & unit calculation
+    if (brokerMode === 'paper') {
+      setBalanceStr((cur) => {
+        const n = Number(cur);
+        if (Number.isFinite(n) && n > 0) return cur;
+        const fallback =
+          paperAccount.balanceUsd > 0 ? paperAccount.balanceUsd : DEFAULT_PAPER_BALANCE_USD;
+        return fallback.toFixed(2);
+      });
+    }
 
     // When coming from a Long/Short drawing with SL, automatically ensure risk-based unit calculation
     // (if user was in raw 'units' mode or had an empty/zero sizing value, switch to 1% risk of balance)
@@ -445,7 +467,14 @@ export function TradePanel({
   const rawSl = slEnabled && slStr.trim() ? Number(slStr) : null;
   const parsedTp = rawTp !== null && Number.isFinite(rawTp) && rawTp > 0 ? rawTp : null;
   const parsedSl = rawSl !== null && Number.isFinite(rawSl) && rawSl > 0 ? rawSl : null;
-  const accountBalance = Number(balanceStr) || 0;
+  const liveBybitBalanceUsd =
+    status?.connected && dashboard
+      ? dashboard.wallet.totalEquity > 0
+        ? dashboard.wallet.totalEquity
+        : dashboard.wallet.totalWalletBalance
+      : 0;
+  const accountBalance =
+    brokerMode === 'bybit' ? Math.max(0, liveBybitBalanceUsd) : Number(balanceStr) || 0;
   const sizingValue = Number(sizingValueStr) || 0;
 
   const riskCalc = useMemo(
@@ -570,15 +599,14 @@ export function TradePanel({
     setError(null);
     try {
       const st = await fetchTradeStatus();
-      setStatus(st);
       if (st.connected) {
         const dash = await fetchTradeDashboard();
-        setDashboard(dash);
+        updateBybitState(st, dash);
         if (Array.isArray(dash.executions)) {
           onBybitExecutionsSync?.(dash.executions);
         }
       } else {
-        setDashboard(null);
+        updateBybitState(st, null);
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -593,7 +621,7 @@ export function TradePanel({
     } finally {
       setLoading(false);
     }
-  }, [user, onBybitExecutionsSync]);
+  }, [user, onBybitExecutionsSync, updateBybitState]);
 
   useEffect(() => {
     if (brokerMode === 'bybit') {
@@ -624,7 +652,6 @@ export function TradePanel({
         environment: bybitEnv,
         verify: true,
       });
-      setStatus(st);
       setApiKey('');
       setApiSecret('');
       setShowApiSecret(false);
@@ -638,7 +665,7 @@ export function TradePanel({
             : 'Bybit Mainnet';
       setNotice(`${envLabel} API connected & encrypted in server vault.`);
       const dash = await fetchTradeDashboard();
-      setDashboard(dash);
+      updateBybitState(st, dash);
       if (Array.isArray(dash.executions)) {
         onBybitExecutionsSync?.(dash.executions);
       }
@@ -668,8 +695,7 @@ export function TradePanel({
     setNotice(null);
     try {
       const st = await deleteTradeCredentials();
-      setStatus(st);
-      setDashboard(null);
+      updateBybitState(st, null);
       onResetBybitExecutions?.();
       setNotice('Stored Bybit API credentials deleted from server vault.');
     } catch (err) {
@@ -919,11 +945,13 @@ export function TradePanel({
                 {brokerMode === 'paper'
                   ? `$${(paperAccount.balanceUsd + paperUnrealizedPnl).toFixed(2)}`
                   : status?.connected
-                    ? status.environment === 'demo'
-                      ? 'DEMO API'
-                      : status.environment === 'testnet' || status.testnet
-                        ? 'TESTNET'
-                        : 'LIVE API'
+                    ? `${dashboard ? `$${liveBybitBalanceUsd.toFixed(2)} · ` : ''}${
+                        status.environment === 'demo'
+                          ? 'DEMO API'
+                          : status.environment === 'testnet' || status.testnet
+                            ? 'TESTNET'
+                            : 'LIVE API'
+                      }`
                     : 'API Keys'}
               </div>
             </div>
@@ -998,18 +1026,6 @@ export function TradePanel({
             </button>
           ) : (
             <>
-              <button
-                type="button"
-                onClick={() => {
-                  onResetBybitExecutions?.();
-                  setNotice('Bybit chart execution arrows cleared.');
-                }}
-                title="Reset Bybit execution arrows on chart"
-                aria-label="Reset Bybit execution arrows"
-                className="p-1.5 rounded text-[#8b96a8] hover:text-[#f7a600] hover:bg-[#1e222d] cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
               <button
                 type="button"
                 onClick={() => setShowApiSection((v) => !v)}
@@ -1299,26 +1315,39 @@ export function TradePanel({
             })()}
           </div>
 
-          {/* Account Balance & Leverage Controls */}
+          {/* Account Balance & Leverage Controls (Bybit balance is strictly read-only) */}
           <div className="grid grid-cols-[1fr_92px] gap-2 pt-0.5">
             <div className="flex items-center justify-between bg-[#0d1118] border border-[#1f2634] rounded px-2 py-1">
-              <span className="text-[10px] text-[#787b86]">Balance</span>
-              <input
-                type="number"
-                step="any"
-                aria-label="Account balance USD"
-                value={balanceStr}
-                onChange={(e) => {
-                  setBalanceStr(e.target.value);
-                  if (brokerMode === 'paper') {
+              <span className="text-[10px] text-[#787b86]">
+                {brokerMode === 'bybit' ? 'Bybit Bal' : 'Balance'}
+              </span>
+              {brokerMode === 'paper' ? (
+                <input
+                  type="number"
+                  step="any"
+                  aria-label="Account balance USD"
+                  value={balanceStr}
+                  onChange={(e) => {
+                    setBalanceStr(e.target.value);
                     const num = Number(e.target.value);
                     if (Number.isFinite(num) && num >= 0) {
                       setPaperAccount((prev) => ({ ...prev, balanceUsd: num }));
                     }
-                  }
-                }}
-                className="w-20 bg-transparent text-right text-[11px] font-mono-tabular text-[#f1f5f9] focus:outline-none"
-              />
+                  }}
+                  className="w-20 bg-transparent text-right text-[11px] font-mono-tabular text-[#f1f5f9] focus:outline-none"
+                />
+              ) : (
+                <span
+                  data-testid="bybit-readonly-balance"
+                  className="text-right text-[11px] font-mono-tabular font-semibold text-[#f1f5f9] select-text"
+                >
+                  {status?.connected && dashboard
+                    ? `$${liveBybitBalanceUsd.toFixed(2)}`
+                    : loading
+                      ? 'Loading...'
+                      : '—'}
+                </span>
+              )}
             </div>
             <div className="flex items-center justify-between bg-[#0d1118] border border-[#1f2634] rounded px-2 py-1">
               <span className="text-[10px] text-[#787b86]">Lev</span>
@@ -1336,6 +1365,43 @@ export function TradePanel({
               <span className="text-[10px] text-[#787b86]">x</span>
             </div>
           </div>
+
+          {brokerMode === 'bybit' && status?.connected && dashboard && (
+            <div
+              data-testid="bybit-trade-wallet-summary"
+              className="grid grid-cols-2 gap-1.5 bg-[#0d1118] border border-[#f7a600]/25 rounded-lg p-2 font-mono-tabular text-[10.5px]"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[#787b86]">Wallet</span>
+                <span className="text-[#cbd5e1] font-semibold">
+                  ${dashboard.wallet.totalWalletBalance.toFixed(2)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[#787b86]">Equity</span>
+                <span className="text-[#f1f5f9] font-bold">
+                  ${dashboard.wallet.totalEquity.toFixed(2)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[#787b86]">Avail</span>
+                <span className="text-[#cbd5e1]">
+                  ${dashboard.wallet.totalAvailableBalance.toFixed(2)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[#787b86]">Open P&amp;L</span>
+                <span
+                  className={`font-bold ${
+                    dashboard.wallet.totalPerpUPL >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'
+                  }`}
+                >
+                  {dashboard.wallet.totalPerpUPL >= 0 ? '+' : ''}$
+                  {dashboard.wallet.totalPerpUPL.toFixed(2)}
+                </span>
+              </div>
+            </div>
+          )}
 
           {/* Live Auto-Calculated Position & Risk Summary */}
           <div

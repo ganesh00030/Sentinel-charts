@@ -234,6 +234,36 @@ test('Watchlist 1 defaults to all 74 USDT pairs from Events Watchlist and auto-u
     'HYPEUSDT',
     'CRYPTOCAP:USDT.D',
   ]);
+
+  // Missing Watchlist 1 (e.g. deleted or omitted in synced workspace) is automatically restored after Red Flag
+  const missingList1 = upgradeDefaultWatchlistCollectionsIfNeeded([
+    { id: 'red', label: 'Red', isRedFlag: true, symbols: ['BTCUSDT'] },
+    { id: 'list-2', label: '2', symbols: ['XRPUSDT', 'DOGEUSDT'] },
+  ]);
+  assert.equal(missingList1.upgraded, true);
+  assert.equal(missingList1.collections[0].id, 'red');
+  assert.equal(missingList1.collections[1].id, 'list-1');
+  assert.equal(missingList1.collections[1].label, '1');
+  assert.deepEqual(missingList1.collections[1].symbols, DEFAULT_ALERTS_WATCHLIST);
+  assert.equal(missingList1.collections[2].id, 'list-2');
+
+  // Empty or blank-labeled Watchlist 1 restores label '1' and all 74 default pairs
+  const emptyList1 = upgradeDefaultWatchlistCollectionsIfNeeded([
+    { id: 'list-1', label: '', symbols: [] },
+  ]);
+  assert.equal(emptyList1.upgraded, true);
+  assert.equal(emptyList1.collections[0].label, '1');
+  assert.deepEqual(emptyList1.collections[0].symbols, DEFAULT_ALERTS_WATCHLIST);
+
+  // Reordered legacy 4-pair default also upgrades cleanly
+  const reorderedLegacy = upgradeDefaultWatchlistSymbolsIfNeeded([
+    'SOLUSDT',
+    'BTCUSDT',
+    'BNBUSDT',
+    'ETHUSDT',
+  ]);
+  assert.equal(reorderedLegacy.upgraded, true);
+  assert.deepEqual(reorderedLegacy.symbols, DEFAULT_ALERTS_WATCHLIST);
 });
 
 test('getSortedWatchlistCollectionSymbols orders ungrouped and section symbols by the last selected sort for mobile roller', () => {

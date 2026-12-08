@@ -11,6 +11,7 @@ import {
   Menu,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   X,
@@ -58,6 +59,7 @@ interface WatchlistPanelProps {
   onCreateWatchlist: (label?: string) => void;
   onRenameWatchlist: (id: string, label: string) => void;
   onDeleteWatchlist: (id: string) => void;
+  onResetDefaultWatchlist?: () => void;
   onToggleRedFlagSymbol: (symbol: string) => void;
   onSelectSymbol: (symbol: string) => void;
   onAddSymbol: (symbol: string) => void;
@@ -96,6 +98,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
   onCreateWatchlist,
   onRenameWatchlist,
   onDeleteWatchlist,
+  onResetDefaultWatchlist,
   onToggleRedFlagSymbol,
   onSelectSymbol,
   onAddSymbol,
@@ -186,7 +189,11 @@ export const WatchlistPanel = memo(function WatchlistPanel({
   }, [watchlists]);
 
   const activeList = useMemo(
-    () => watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0],
+    () =>
+      watchlists.find((w) => w.id === activeWatchlistId) ??
+      watchlists.find((w) => w.id === 'list-1') ??
+      watchlists.find((w) => !w.isRedFlag) ??
+      watchlists[0],
     [watchlists, activeWatchlistId]
   );
 
@@ -607,9 +614,11 @@ export const WatchlistPanel = memo(function WatchlistPanel({
 
           <span className="h-4 w-px bg-[#1f2736] shrink-0" aria-hidden="true" />
 
-          <div className="flex-1 flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {watchlists.map((list) => {
-              const selected = list.id === activeWatchlistId;
+              const selected = list.id === activeList?.id;
+              const displayLabel =
+                list.label?.trim() || (list.id === 'list-1' ? '1' : 'List');
               if (list.isRedFlag) {
                 return (
                   <button
@@ -635,6 +644,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                   key={list.id}
                   type="button"
                   role="tab"
+                  data-testid={`watchlist-tab-${list.id}`}
                   aria-selected={selected}
                   onClick={() => onSelectWatchlist(list.id)}
                   className={`h-7 min-w-[30px] px-2.5 rounded-full text-xs font-semibold shrink-0 transition-colors cursor-pointer whitespace-nowrap ${
@@ -643,7 +653,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                       : 'text-[#8b96a8] hover:text-[#e6edf3] hover:bg-[#141a25]'
                   }`}
                 >
-                  {list.label}
+                  {displayLabel}
                 </button>
               );
             })}
@@ -727,16 +737,31 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                     <span className="text-[10px] font-mono-tabular text-[#64748b]">
                       {w.symbols.length} pairs
                     </span>
-                    {!w.isRedFlag && watchlists.filter((x) => !x.isRedFlag).length > 1 && (
+                    {w.id === 'list-1' && onResetDefaultWatchlist && (
                       <button
                         type="button"
-                        onClick={() => onDeleteWatchlist(w.id)}
-                        aria-label={`Delete watchlist ${w.label}`}
-                        className="text-[#64748b] hover:text-[#f43f5e] cursor-pointer"
+                        data-testid="reset-default-watchlist-1-btn"
+                        onClick={onResetDefaultWatchlist}
+                        aria-label="Restore Watchlist 1 default pairs"
+                        title="Restore default 74 pairs"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#182234] text-[10px] font-medium text-[#00e0ff] hover:bg-[#1f2e47] cursor-pointer"
                       >
-                        <Trash2 className="w-3 h-3" aria-hidden="true" />
+                        <RotateCcw className="w-2.5 h-2.5" aria-hidden="true" />
+                        <span>Default</span>
                       </button>
                     )}
+                    {!w.isRedFlag &&
+                      w.id !== 'list-1' &&
+                      watchlists.filter((x) => !x.isRedFlag).length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteWatchlist(w.id)}
+                          aria-label={`Delete watchlist ${w.label}`}
+                          className="text-[#64748b] hover:text-[#f43f5e] cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                      )}
                   </div>
                 </div>
               ))}

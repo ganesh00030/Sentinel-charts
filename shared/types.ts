@@ -119,7 +119,9 @@ export function isLegacyDefaultWatchlistSymbols(
   if (!Array.isArray(symbols) || symbols.length !== LEGACY_DEFAULT_WATCHLIST_SYMBOLS.length) {
     return false;
   }
-  return LEGACY_DEFAULT_WATCHLIST_SYMBOLS.every((sym, idx) => symbols[idx] === sym);
+  const set = new Set(symbols);
+  if (set.size !== LEGACY_DEFAULT_WATCHLIST_SYMBOLS.length) return false;
+  return LEGACY_DEFAULT_WATCHLIST_SYMBOLS.every((sym) => set.has(sym));
 }
 
 export function upgradeDefaultWatchlistSymbolsIfNeeded(symbols: string[]): {
@@ -1074,16 +1076,61 @@ export function upgradeDefaultWatchlistCollectionsIfNeeded(
   upgraded: boolean;
 } {
   let upgraded = false;
-  const next = collections.map((col) => {
+  const next: WatchlistCollection[] = collections.map((col, idx) => {
+    const rawCol = col as WatchlistCollection & { name?: string };
+    const rawLabel =
+      typeof col.label === 'string' && col.label.trim().length > 0
+        ? col.label
+        : typeof rawCol.name === 'string' && rawCol.name.trim().length > 0
+          ? rawCol.name.trim()
+          : '';
+    let nextLabel = rawLabel;
+    if (!nextLabel) {
+      nextLabel = col.isRedFlag || col.id === 'red' ? 'Red' : col.id === 'list-1' ? '1' : String(idx + 1);
+      upgraded = true;
+    } else if (nextLabel !== col.label) {
+      upgraded = true;
+    }
+
+    const baseSymbols = Array.isArray(col.symbols) ? col.symbols : [];
+    if (!Array.isArray(col.symbols)) {
+      upgraded = true;
+    }
+
     if (col.id === 'list-1') {
-      const res = upgradeDefaultWatchlistSymbolsIfNeeded(col.symbols);
+      if (baseSymbols.length === 0) {
+        upgraded = true;
+        return { ...col, label: nextLabel, symbols: [...DEFAULT_WATCHLIST_SYMBOLS] };
+      }
+      const res = upgradeDefaultWatchlistSymbolsIfNeeded(baseSymbols);
       if (res.upgraded) {
         upgraded = true;
-        return { ...col, symbols: res.symbols };
+        return { ...col, label: nextLabel, symbols: res.symbols };
       }
+    }
+
+    if (nextLabel !== col.label || !Array.isArray(col.symbols)) {
+      return { ...col, label: nextLabel, symbols: baseSymbols };
     }
     return col;
   });
+
+  const hasDefaultList1 = next.some((col) => col.id === 'list-1');
+  if (!hasDefaultList1) {
+    const defaultList1: WatchlistCollection = {
+      id: 'list-1',
+      label: '1',
+      symbols: [...DEFAULT_WATCHLIST_SYMBOLS],
+    };
+    const redIdx = next.findIndex((col) => Boolean(col.isRedFlag) || col.id === 'red');
+    if (redIdx >= 0) {
+      next.splice(redIdx + 1, 0, defaultList1);
+    } else {
+      next.unshift(defaultList1);
+    }
+    upgraded = true;
+  }
+
   return { collections: upgraded ? next : collections, upgraded };
 }
 

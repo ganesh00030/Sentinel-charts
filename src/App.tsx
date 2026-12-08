@@ -37,7 +37,10 @@ import {
   type BybitInterval,
   type BybitKline,
   type BybitPerpInstrument,
+  type BybitPosition,
   type BybitTicker,
+  type BybitTradeDashboard,
+  type BybitTradeStatus,
   type CandleStyleConfig,
   type ChartDrawing,
   type ChartPaneConfig,
@@ -54,6 +57,8 @@ import {
   type NotificationSettings,
   type OrderbookLevel,
   type PaperAccountState,
+  type PaperOrder,
+  type PaperPosition,
   type ReplayClosedTrade,
   type ReplayPosition,
   type TradeBrokerMode,
@@ -66,6 +71,7 @@ import {
   type WorkspaceBackupPayload,
 } from '../shared/types';
 import {
+  cancelBybitOrder,
   createUserAlert,
   deleteUserAlert,
   deleteUserNote,
@@ -76,10 +82,13 @@ import {
   fetchOrderbook,
   fetchPaperAccount,
   fetchTickers,
+  fetchTradeDashboard,
+  fetchTradeStatus,
   fetchUserLayouts,
   fetchUserWorkspace,
   getAccessToken,
   logoutUser,
+  placeBybitOrder,
   registerSessionRefreshHandler,
   restoreAuthSession,
   saveNotificationSettings,
@@ -94,6 +103,7 @@ import {
   testSmcEventRule,
   testUserAlert,
   toggleUserAlert,
+  updateBybitTradingStop,
   verifyTelegramWebhook,
 } from './lib/api';
 import {
@@ -414,7 +424,12 @@ export default function App() {
   }, [watchlistSort]);
 
   const activeWatchlistCollection = useMemo(
-    () => watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists[0] ?? null,
+    () =>
+      watchlists.find((w) => w.id === activeWatchlistId) ??
+      watchlists.find((w) => w.id === 'list-1') ??
+      watchlists.find((w) => !w.isRedFlag) ??
+      watchlists[0] ??
+      null,
     [watchlists, activeWatchlistId]
   );
 
@@ -2107,6 +2122,223 @@ export default function App() {
     setPaperAccount(createDefaultPaperAccount());
   }, []);
 
+  // --- Shared Live Bybit Account State (strictly isolated from Paper Trading) ---
+  const [bybitStatus, setBybitStatus] = useState<BybitTradeStatus | null>(null);
+  const [bybitDashboard, setBybitDashboard] = useState<BybitTradeDashboard | null>(null);
+  const [bybitLoading, setBybitLoading] = useState(false);
+  const [bybitError, setBybitError] = useState<string | null>(null);
+
+  const handleSyncBybitAccountState = useCallback(
+    (state: { status: BybitTradeStatus | null; dashboard: BybitTradeDashboard | null }) => {
+      setBybitStatus(state.status);
+      setBybitDashboard(state.dashboard);
+      setBybitError(null);
+      if (state.dashboard && Array.isArray(state.dashboard.executions)) {
+        handleSyncBybitExecutions(state.dashboard.executions);
+      }
+    },
+    [handleSyncBybitExecutions]
+  );
+
+  const refreshBybitAccount = useCallback(async () => {
+    if (!user) {
+      setBybitStatus(null);
+      setBybitDashboard(null);
+      setBybitError(null);
+      return;
+    }
+    setBybitLoading(true);
+    setBybitError(null);
+    try {
+      const st = await fetchTradeStatus();
+      setBybitStatus(st);
+      if (st.connected) {
+        const dash = await fetchTradeDashboard();
+        setBybitDashboard(dash);
+        if (Array.isArray(dash.executions)) {
+          handleSyncBybitExecutions(dash.executions);
+        }
+      } else {
+        setBybitDashboard(null);
+      }
+    } catch (err) {
+      setBybitError(err instanceof Error ? err.message : 'Failed to load Bybit account');
+    } finally {
+      setBybitLoading(false);
+    }
+  }, [user, handleSyncBybitExecutions]);
+
+  useEffect(() => {
+    if (!user) {
+      setBybitStatus(null);
+      setBybitDashboard(null);
+      setBybitError(null);
+      return;
+    }
+    if (tradeBrokerMode === 'bybit') {
+      void refreshBybitAccount();
+    }
+  }, [user, tradeBrokerMode, refreshBybitAccount]);
+
+  useEffect(() => {
+    if (tradeBrokerMode !== 'bybit' || !user || !bybitStatus?.connected) return;
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void refreshBybitAccount();
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [tradeBrokerMode, user, bybitStatus?.connected, refreshBybitAccount]);
+
+  const handleCloseBybitPosition = useCallback(
+    async (pos: BybitPosition) => {
+      if (pos.side === 'None' || pos.size <= 0) return;
+      setBybitError(null);
+      try {
+        const closeSide: 'Buy' | 'Sell' = pos.side === 'Buy' ? 'Sell' : 'Buy';
+        const res = await placeBybitOrder({
+          symbol: pos.symbol,
+          side: closeSide,
+          orderType: 'Market',
+          qty: pos.size,
+          reduceOnly: true,
+        });
+        const fillPx =
+          pos.markPrice > 0
+            ? pos.markPrice
+            : (currentPricesBySymbolRef.current[pos.symbol] ?? pos.avgPrice);
+        if (fillPx > 0) {
+          handleRecordBybitExecution({
+            id: `bybit-${res.orderId || Date.now()}-${Date.now()}`,
+            broker: 'bybit',
+            symbol: pos.symbol,
+            side: closeSide,
+            action: 'exit',
+            qty: pos.size,
+            price: fillPx,
+            execTimeMs: Date.now(),
+            orderType: 'Market',
+            reason: 'manual',
+          });
+        }
+        await refreshBybitAccount();
+      } catch (err) {
+        setBybitError(err instanceof Error ? err.message : 'Failed to close Bybit position');
+      }
+    },
+    [handleRecordBybitExecution, refreshBybitAccount]
+  );
+
+  const handleCancelBybitOrder = useCallback(
+    async (ordSymbol: string, orderId: string) => {
+      setBybitError(null);
+      try {
+        await cancelBybitOrder(ordSymbol, orderId);
+        await refreshBybitAccount();
+      } catch (err) {
+        setBybitError(err instanceof Error ? err.message : 'Failed to cancel Bybit order');
+      }
+    },
+    [refreshBybitAccount]
+  );
+
+  const handleUpdateBybitPositionLevels = useCallback(
+    async (
+      posSymbol: string,
+      patch: { takeProfit?: number | null; stopLoss?: number | null }
+    ) => {
+      setBybitError(null);
+      await updateBybitTradingStop({
+        symbol: posSymbol,
+        takeProfit: patch.takeProfit,
+        stopLoss: patch.stopLoss,
+      });
+      await refreshBybitAccount();
+    },
+    [refreshBybitAccount]
+  );
+
+  // Map live Bybit positions & open orders to chart overlay objects ONLY when Bybit mode is active
+  const chartBybitPositions = useMemo<PaperPosition[]>(() => {
+    if (tradeBrokerMode !== 'bybit' || !bybitStatus?.connected || !bybitDashboard) return [];
+    return bybitDashboard.positions
+      .filter((p) => (p.side === 'Buy' || p.side === 'Sell') && p.size > 0 && p.avgPrice > 0)
+      .map((p) => ({
+        id: `bybit-pos:${p.symbol}:${p.side}`,
+        symbol: p.symbol,
+        side: p.side === 'Sell' ? 'Sell' : 'Buy',
+        qty: p.size,
+        entryPrice: p.avgPrice,
+        leverage: p.leverage || 1,
+        takeProfit: p.takeProfit,
+        stopLoss: p.stopLoss,
+        openedAt: Date.now(),
+      }));
+  }, [tradeBrokerMode, bybitStatus?.connected, bybitDashboard]);
+
+  const chartBybitOrders = useMemo<PaperOrder[]>(() => {
+    if (tradeBrokerMode !== 'bybit' || !bybitStatus?.connected || !bybitDashboard) return [];
+    return bybitDashboard.openOrders
+      .filter((o) => o.qty > 0 && o.price > 0)
+      .map((o) => ({
+        id: `bybit-ord:${o.symbol}:${o.orderId}`,
+        symbol: o.symbol,
+        side: o.side,
+        orderType: 'Limit' as const,
+        qty: o.qty,
+        price: o.price,
+        leverage: 1,
+        takeProfit: null,
+        stopLoss: null,
+        createdAt: o.createdTime || Date.now(),
+      }));
+  }, [tradeBrokerMode, bybitStatus?.connected, bybitDashboard]);
+
+  const handleCloseChartBybitPosition = useCallback(
+    (overlayId: string) => {
+      if (!bybitDashboard) return;
+      const parts = overlayId.split(':');
+      if (parts.length < 3 || parts[0] !== 'bybit-pos') return;
+      const [, sym, sideStr] = parts;
+      const pos = bybitDashboard.positions.find((p) => p.symbol === sym && p.side === sideStr);
+      if (pos) void handleCloseBybitPosition(pos);
+    },
+    [bybitDashboard, handleCloseBybitPosition]
+  );
+
+  const handleCancelChartBybitOrder = useCallback(
+    (overlayId: string) => {
+      const parts = overlayId.split(':');
+      if (parts.length < 3 || parts[0] !== 'bybit-ord') return;
+      const sym = parts[1];
+      const orderId = parts.slice(2).join(':');
+      void handleCancelBybitOrder(sym, orderId);
+    },
+    [handleCancelBybitOrder]
+  );
+
+  const handleUpdateChartBybitPositionLevel = useCallback(
+    (overlayId: string, level: 'tp' | 'sl', price: number | null) => {
+      const parts = overlayId.split(':');
+      if (parts.length < 3 || parts[0] !== 'bybit-pos') return;
+      const sym = parts[1];
+      void handleUpdateBybitPositionLevels(
+        sym,
+        level === 'tp' ? { takeProfit: price } : { stopLoss: price }
+      ).catch(() => {});
+    },
+    [handleUpdateBybitPositionLevels]
+  );
+
+  const handleBatchUpdateChartBybitPositionLevels = useCallback(
+    (overlayId: string, patch: { takeProfit?: number | null; stopLoss?: number | null }) => {
+      const parts = overlayId.split(':');
+      if (parts.length < 3 || parts[0] !== 'bybit-pos') return;
+      const sym = parts[1];
+      void handleUpdateBybitPositionLevels(sym, patch).catch(() => {});
+    },
+    [handleUpdateBybitPositionLevels]
+  );
+
   const handleSelectReplayStartPreset = useCallback(
     (nextPreset: ReplayStartPreset) => {
       setReplayStartPreset(nextPreset);
@@ -2929,17 +3161,55 @@ export default function App() {
     (id: string) => {
       const prev = watchlistsRef.current;
       const target = prev.find((w) => w.id === id);
-      if (!target || target.isRedFlag) return;
+      if (!target || target.isRedFlag || target.id === 'list-1') return;
       const remaining = prev.filter((w) => w.id !== id);
       if (remaining.filter((w) => !w.isRedFlag).length === 0) return;
       setWatchlists(remaining);
       if (activeWatchlistId === id) {
-        const fallback = remaining.find((w) => !w.isRedFlag) ?? remaining[0];
+        const fallback =
+          remaining.find((w) => w.id === 'list-1') ??
+          remaining.find((w) => !w.isRedFlag) ??
+          remaining[0];
         if (fallback) setActiveWatchlistId(fallback.id);
       }
     },
     [activeWatchlistId]
   );
+
+  const handleResetDefaultWatchlist = useCallback(() => {
+    const defaultSymbols = [...DEFAULT_WATCHLIST_SYMBOLS];
+    setWatchlists((prev) => {
+      const hasList1 = prev.some((w) => w.id === 'list-1');
+      if (hasList1) {
+        return prev.map((w) =>
+          w.id === 'list-1'
+            ? {
+                ...w,
+                label: w.label?.trim() || '1',
+                symbols: defaultSymbols,
+                sections: undefined,
+              }
+            : w
+        );
+      }
+      const next = [...prev];
+      const redIdx = next.findIndex((w) => Boolean(w.isRedFlag) || w.id === 'red');
+      const restored: WatchlistCollection = {
+        id: 'list-1',
+        label: '1',
+        symbols: defaultSymbols,
+      };
+      if (redIdx >= 0) {
+        next.splice(redIdx + 1, 0, restored);
+      } else {
+        next.unshift(restored);
+      }
+      return next;
+    });
+    setActiveWatchlistId('list-1');
+    setWatchlistSort(null);
+    persistWatchlistIfSignedIn(defaultSymbols);
+  }, [persistWatchlistIfSignedIn]);
 
   const handleToggleRedFlagSymbol = useCallback((symbol: string) => {
     setWatchlists((prev) => {
@@ -3321,7 +3591,7 @@ export default function App() {
         });
       }
       if (Array.isArray(payload.watchlists) && payload.watchlists.length > 0) {
-        setWatchlists(payload.watchlists);
+        setWatchlists(upgradeDefaultWatchlistCollectionsIfNeeded(payload.watchlists).collections);
         if (payload.activeWatchlistId) setActiveWatchlistId(payload.activeWatchlistId);
       } else if (Array.isArray(payload.watchlist) && payload.watchlist.length > 0) {
         setWatchlists((prev) =>
@@ -5031,8 +5301,14 @@ export default function App() {
                         replayActive={replayActive && isPaneActive}
                         replayVisibleCount={replayVisibleCount}
                         replayPositions={replayPositions}
-                        paperOrders={tradeBrokerMode === 'paper' ? paperAccount.orders : []}
-                        paperPositions={tradeBrokerMode === 'paper' ? paperAccount.positions : []}
+                        paperOrders={
+                          tradeBrokerMode === 'paper' ? paperAccount.orders : chartBybitOrders
+                        }
+                        paperPositions={
+                          tradeBrokerMode === 'paper'
+                            ? paperAccount.positions
+                            : chartBybitPositions
+                        }
                         executionMarkers={activeExecutionMarkers}
                         alerts={alerts}
                         chartSettings={chartSettings}
@@ -5075,13 +5351,37 @@ export default function App() {
                         onCreateAlert={handleCreateAlert}
                         onDeleteAlert={handleDeleteAlert}
                         onAdjustTradeLevel={handleAdjustTradeLevel}
-                        onCancelPaperOrder={handleCancelPaperOrder}
-                        onClosePaperPosition={handleClosePaperPosition}
-                        onReversePaperPosition={handleReversePaperPosition}
-                        onUpdatePaperOrderLevel={handleUpdatePaperOrderLevel}
-                        onUpdatePaperPositionLevel={handleUpdatePaperPositionLevel}
-                        onBatchUpdatePaperOrderLevels={handleBatchUpdatePaperOrderLevels}
-                        onBatchUpdatePaperPositionLevels={handleBatchUpdatePaperPositionLevels}
+                        onCancelPaperOrder={
+                          tradeBrokerMode === 'paper'
+                            ? handleCancelPaperOrder
+                            : handleCancelChartBybitOrder
+                        }
+                        onClosePaperPosition={
+                          tradeBrokerMode === 'paper'
+                            ? handleClosePaperPosition
+                            : handleCloseChartBybitPosition
+                        }
+                        onReversePaperPosition={
+                          tradeBrokerMode === 'paper' ? handleReversePaperPosition : undefined
+                        }
+                        onUpdatePaperOrderLevel={
+                          tradeBrokerMode === 'paper' ? handleUpdatePaperOrderLevel : undefined
+                        }
+                        onUpdatePaperPositionLevel={
+                          tradeBrokerMode === 'paper'
+                            ? handleUpdatePaperPositionLevel
+                            : handleUpdateChartBybitPositionLevel
+                        }
+                        onBatchUpdatePaperOrderLevels={
+                          tradeBrokerMode === 'paper'
+                            ? handleBatchUpdatePaperOrderLevels
+                            : undefined
+                        }
+                        onBatchUpdatePaperPositionLevels={
+                          tradeBrokerMode === 'paper'
+                            ? handleBatchUpdatePaperPositionLevels
+                            : handleBatchUpdateChartBybitPositionLevels
+                        }
                         onKlinesChange={isPaneActive ? setActiveKlines : undefined}
                         onRegisterSnapshotter={
                           isPaneActive ? handleRegisterSnapshotter : undefined
@@ -5180,6 +5480,22 @@ export default function App() {
                 onUpdatePaperPositionLevels={handleBatchUpdatePaperPositionLevels}
                 onUpdatePaperOrderLevels={handleBatchUpdatePaperOrderLevels}
                 onResetPaperAccount={handleResetPaperAccount}
+                brokerMode={tradeBrokerMode}
+                onBrokerModeChange={setTradeBrokerMode}
+                user={user}
+                bybitStatus={bybitStatus}
+                bybitDashboard={bybitDashboard}
+                bybitLoading={bybitLoading}
+                bybitError={bybitError}
+                onRefreshBybit={() => void refreshBybitAccount()}
+                onCloseBybitPosition={handleCloseBybitPosition}
+                onCancelBybitOrder={handleCancelBybitOrder}
+                onUpdateBybitPositionLevels={handleUpdateBybitPositionLevels}
+                onOpenTradePanel={() => {
+                  setRightSidebarOpen(true);
+                  setRightTab('trade');
+                }}
+                onOpenAuth={() => setAuthModalOpen(true)}
               />
             </div>
           )}
@@ -5201,6 +5517,7 @@ export default function App() {
               onCreateWatchlist={handleCreateWatchlist}
               onRenameWatchlist={handleRenameWatchlist}
               onDeleteWatchlist={handleDeleteWatchlist}
+              onResetDefaultWatchlist={handleResetDefaultWatchlist}
               onToggleRedFlagSymbol={handleToggleRedFlagSymbol}
               onSelectSymbol={handleSelectSymbol}
               onAddSymbol={handleAddSymbol}
@@ -5233,6 +5550,9 @@ export default function App() {
               onBybitExecutionsSync={handleSyncBybitExecutions}
               onBybitExecutionRecord={handleRecordBybitExecution}
               onResetBybitExecutions={handleResetBybitExecutions}
+              onBybitAccountSync={handleSyncBybitAccountState}
+              externalBybitStatus={bybitStatus}
+              externalBybitDashboard={bybitDashboard}
               tradeDraft={tradeDraft}
               tradeLevelPatch={tradeLevelPatch}
               onPreviewChange={handleTradePreviewChange}
@@ -5261,6 +5581,18 @@ export default function App() {
               onUpdatePaperOrderLevels={handleBatchUpdatePaperOrderLevels}
               onResetPaperAccount={handleResetPaperAccount}
               onCloseReplayPosition={handleCloseReplayPosition}
+              brokerMode={tradeBrokerMode}
+              onBrokerModeChange={setTradeBrokerMode}
+              user={user}
+              bybitStatus={bybitStatus}
+              bybitDashboard={bybitDashboard}
+              bybitLoading={bybitLoading}
+              bybitError={bybitError}
+              onRefreshBybit={() => void refreshBybitAccount()}
+              onCloseBybitPosition={handleCloseBybitPosition}
+              onCancelBybitOrder={handleCancelBybitOrder}
+              onUpdateBybitPositionLevels={handleUpdateBybitPositionLevels}
+              onOpenAuth={() => setAuthModalOpen(true)}
             />
           </div>
         )}
@@ -5449,6 +5781,7 @@ export default function App() {
                   onCreateWatchlist={handleCreateWatchlist}
                   onRenameWatchlist={handleRenameWatchlist}
                   onDeleteWatchlist={handleDeleteWatchlist}
+                  onResetDefaultWatchlist={handleResetDefaultWatchlist}
                   onToggleRedFlagSymbol={handleToggleRedFlagSymbol}
                   onSelectSymbol={handleSelectSymbol}
                   onAddSymbol={handleAddSymbol}
@@ -5481,6 +5814,9 @@ export default function App() {
                   onBybitExecutionsSync={handleSyncBybitExecutions}
                   onBybitExecutionRecord={handleRecordBybitExecution}
                   onResetBybitExecutions={handleResetBybitExecutions}
+                  onBybitAccountSync={handleSyncBybitAccountState}
+                  externalBybitStatus={bybitStatus}
+                  externalBybitDashboard={bybitDashboard}
                   onPreviewChange={handleTradePreviewChange}
                   onOpenAuth={() => setAuthModalOpen(true)}
                 />
@@ -5791,9 +6127,11 @@ export default function App() {
         <MobileBottomNav
           activeTab={mobileTab}
           positionCount={
-            paperAccount.positions.length +
-            paperAccount.orders.length +
-            (replayActive ? replayPositions.length : 0)
+            tradeBrokerMode === 'bybit'
+              ? (bybitDashboard?.positions.length ?? 0) + (bybitDashboard?.openOrders.length ?? 0)
+              : paperAccount.positions.length +
+                paperAccount.orders.length +
+                (replayActive ? replayPositions.length : 0)
           }
           presetCount={indicatorPresets.length}
           alertCount={activeAlertCount}
@@ -6156,6 +6494,9 @@ export default function App() {
               onBybitExecutionsSync={handleSyncBybitExecutions}
               onBybitExecutionRecord={handleRecordBybitExecution}
               onResetBybitExecutions={handleResetBybitExecutions}
+              onBybitAccountSync={handleSyncBybitAccountState}
+              externalBybitStatus={bybitStatus}
+              externalBybitDashboard={bybitDashboard}
               onPreviewChange={handleTradePreviewChange}
               onOpenAuth={() => {
                 setTradeModalOpen(false);
