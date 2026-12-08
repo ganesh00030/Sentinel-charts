@@ -1533,6 +1533,72 @@ export function extractTemplatePreviewColor(
   return null;
 }
 
+export interface MobileTemplatesMenuPlacement {
+  mode: 'side-right' | 'side-left' | 'dropdown';
+  menuLeft: number;
+  menuTop: number;
+  subWidth: number;
+}
+
+/**
+ * Computes responsive placement for the Mobile/Tablet drawing action menu and its Templates
+ * submenu: uses a side-by-side flyout panel on tablets/landscape viewports where horizontal
+ * room fits cleanly, and falls back to an inline scrollable dropdown on narrow portrait phones
+ * so 10+ templates remain fully reachable without clipping off-screen.
+ */
+export function resolveMobileTemplatesMenuPlacement(params: {
+  containerW: number;
+  containerH: number;
+  anchorX: number;
+  anchorY: number;
+  menuW: number;
+  menuH: number;
+  subW?: number;
+  templatesOpen: boolean;
+}): MobileTemplatesMenuPlacement {
+  const { containerW, containerH, anchorX, anchorY, menuW, menuH, templatesOpen } = params;
+  const subWidth = params.subW ?? 224;
+  const pad = 8;
+  const gap = 6;
+  const canFitSide = containerW >= menuW + subWidth + gap + pad * 2;
+
+  let menuLeft = Math.max(pad, Math.min(containerW - menuW - pad, anchorX - menuW / 2));
+
+  if (canFitSide) {
+    let mode: 'side-right' | 'side-left' = 'side-right';
+    if (templatesOpen) {
+      const fitsRight = menuLeft + menuW + gap + subWidth <= containerW - pad;
+      const fitsLeft = menuLeft - gap - subWidth >= pad;
+      if (fitsRight) {
+        mode = 'side-right';
+      } else if (fitsLeft) {
+        mode = 'side-left';
+      } else {
+        menuLeft = Math.max(pad, containerW - menuW - subWidth - gap - pad);
+        mode = 'side-right';
+      }
+    }
+    const menuTop = Math.max(40, Math.min(containerH - menuH - 42, anchorY - 20));
+    return {
+      mode,
+      menuLeft: Math.round(menuLeft),
+      menuTop: Math.round(menuTop),
+      subWidth,
+    };
+  }
+
+  const effectiveMenuH = templatesOpen
+    ? Math.min(Math.max(containerH - 64, 240), menuH + 170)
+    : menuH;
+  const menuTop = Math.max(40, Math.min(containerH - effectiveMenuH - 42, anchorY - 20));
+  return {
+    mode: 'dropdown',
+    menuLeft: Math.round(menuLeft),
+    menuTop: Math.round(menuTop),
+    subWidth: menuW,
+  };
+}
+
 export interface VelaTemplateMenuControllerHandle {
   closeMenu: () => void;
   uninstall: () => void;

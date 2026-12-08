@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Vela,
+  getDrawingType,
   type DrawingActionView,
   type DrawingTypeKey,
   type IndicatorHandle,
@@ -33,6 +34,7 @@ import {
   VELA_SHORT_POSITION_TYPE,
   VELA_TOOL_SHORTCUTS,
   applyAdaptivePriceAxisWidth,
+  buildDrawingPatchFromTemplate,
   buildSentinelVelaToolbarOption,
   cancelVelaDrawingInteraction,
   computeAdaptivePriceAxisWidth,
@@ -41,7 +43,10 @@ import {
   computeHandleReadoutPosition,
   computePriceScaleHoverLabel,
   computeVelaPlusButtonState,
+  drawingHasStyleSupport,
   enforceAutoLockOnDoc,
+  extractDrawingTemplateSettings,
+  extractTemplatePreviewColor,
   extractVelaPositionSetup,
   findVelaDrawingAtPoint,
   formatStudyCrosshairValue,
@@ -73,10 +78,12 @@ import {
   openVelaDrawingSettingsPanel,
   openVelaTextEditor,
   registerSentinelDrawingIcons,
+  removeDrawingTemplate,
   resolveActiveHandleReadout,
   resolveActivePositionCrosshair,
   resolveLiveSelectedDrawingAxisTags,
   resolveLiveSelectedPositionAxisLevels,
+  resolveMobileTemplatesMenuPlacement,
   resolveVelaChartPaneAtY,
   resolveVelaPlotLocalPoint,
   resolveVisibleTradePreview,
@@ -88,10 +95,13 @@ import {
   saveVelaToolDefaults,
   saveVelaToolTemplates,
   shouldSyncViewportOverlays,
+  sortDrawingTemplates,
   spreadSelectedAxisTagPositions,
+  upsertDrawingTemplate,
   type VelaAutoLockControllerHandle,
   type VelaDrawingControllerHandle,
   type VelaDrawingUiState,
+  type VelaToolTemplateSettings,
   type VelaToolTemplatesMap,
   type VelaToolbarMode,
 } from './velaDrawings';
@@ -112,11 +122,14 @@ import {
   EyeOff,
   GripHorizontal,
   GripVertical,
+  LayoutGrid,
   Lock,
   Maximize2,
   Minimize2,
   Minus,
   Plus,
+  RotateCcw,
+  Search,
   Settings2,
   SlidersHorizontal,
   Trash2,
@@ -531,6 +544,11 @@ export const TradingChartPane = memo(function TradingChartPane({
     x: number;
     y: number;
   } | null>(null);
+  const [mobileTemplatesOpen, setMobileTemplatesOpen] = useState(false);
+  const [mobileTemplatesSaving, setMobileTemplatesSaving] = useState(false);
+  const [mobileTemplateNameInput, setMobileTemplateNameInput] = useState('');
+  const [mobileTemplateSearch, setMobileTemplateSearch] = useState('');
+  const [mobileTemplatesRev, setMobileTemplatesRev] = useState(0);
   const [bracketDraft, setBracketDraft] = useState<OrderBracketDraft | null>(null);
   const bracketDraftRef = useRef<OrderBracketDraft | null>(null);
   bracketDraftRef.current = bracketDraft;
@@ -905,6 +923,10 @@ export const TradingChartPane = memo(function TradingChartPane({
   }, [symbol]);
 
   useEffect(() => {
+    setMobileTemplatesOpen(false);
+    setMobileTemplatesSaving(false);
+    setMobileTemplateNameInput('');
+    setMobileTemplateSearch('');
     if (!positionLongPressMenu) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target;
@@ -8280,7 +8302,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         </div>
       )}
 
-      {/* Mobile Long-Press Action Menu for ALL Drawings (Edit Text, Settings, Lock, Duplicate, Delete, etc.) */}
+      {/* Mobile/Tablet Long-Press Action Menu for ALL Drawings (Templates, Edit Text, Settings, Lock, Duplicate, Delete, etc.) */}
       {positionLongPressMenu && (() => {
         const chart = chartRef.current;
         if (!chart) return null;
@@ -8299,18 +8321,114 @@ export const TradingChartPane = memo(function TradingChartPane({
               Math.abs(setup.entryPrice - setup.stopLoss)
             : null;
         const isLocked = Boolean(targetDrawing.locked);
+        const supportsTemplates = drawingHasStyleSupport(targetDrawing);
+        const targetType = targetDrawing.type as DrawingTypeKey;
+
+        // Read merged live templates (retaining saved trend line / drawing text labels)
+        void mobileTemplatesRev;
+        const storedTemplatesMap = loadVelaToolTemplates() ?? {};
+        let liveTemplatesMap: VelaToolTemplatesMap = storedTemplatesMap;
+        try {
+          const fromChart = normalizeVelaToolTemplatesMap(chart.drawings.toolTemplates());
+          if (Object.keys(fromChart).length > 0) {
+            liveTemplatesMap = mergeVelaToolTemplatesPreservingText(fromChart, storedTemplatesMap);
+          }
+        } catch {
+          liveTemplatesMap = storedTemplatesMap;
+        }
+        const toolTemplates = supportsTemplates
+          ? sortDrawingTemplates(liveTemplatesMap[targetType] ?? [])
+          : [];
+        const searchQuery = mobileTemplateSearch.trim().toLowerCase();
+        const filteredTemplates = searchQuery
+          ? toolTemplates.filter((entry) => {
+              const labelVal =
+                typeof entry.settings.text?.value === 'string'
+                  ? entry.settings.text.value.toLowerCase()
+                  : '';
+              return (
+                entry.name.toLowerCase().includes(searchQuery) || labelVal.includes(searchQuery)
+              );
+            })
+          : toolTemplates;
+
+        const commitMobileTemplatesMap = (nextMap: VelaToolTemplatesMap) => {
+          const normalized = normalizeVelaToolTemplatesMap(nextMap);
+          saveVelaToolTemplates(normalized);
+          try {
+            chart.drawings.setToolTemplates(normalized);
+          } catch {
+            // Safe guard
+          }
+          window.dispatchEvent(
+            new CustomEvent('sentinel:vela-templates-updated', {
+              detail: { paneId: bridgeIdRef.current, templates: normalized },
+            })
+          );
+          setMobileTemplatesRev((v) => v + 1);
+        };
+
+        const handleApplyTemplate = (settings: VelaToolTemplateSettings) => {
+          try {
+            const patch = buildDrawingPatchFromTemplate(targetDrawing, settings);
+            chart.drawings.update(
+              targetDrawing.id,
+              patch as Parameters<typeof chart.drawings.update>[1]
+            );
+            void triggerHaptic('light');
+          } catch {
+            // Safe guard
+          }
+          setPositionLongPressMenu(null);
+        };
+
+        const handleSaveTemplate = () => {
+          const trimmed = mobileTemplateNameInput.trim();
+          if (!trimmed) return;
+          const settings = extractDrawingTemplateSettings(targetDrawing);
+          const nextMap = upsertDrawingTemplate(liveTemplatesMap, targetType, trimmed, settings);
+          commitMobileTemplatesMap(nextMap);
+          setMobileTemplateNameInput('');
+          setMobileTemplatesSaving(false);
+          void triggerHaptic('light');
+        };
+
+        const handleDeleteTemplate = (name: string) => {
+          const nextMap = removeDrawingTemplate(liveTemplatesMap, targetType, name);
+          commitMobileTemplatesMap(nextMap);
+          void triggerHaptic('light');
+        };
+
+        const handleApplyDefaultTemplate = () => {
+          try {
+            const meta = getDrawingType(targetType);
+            if (meta?.defaultStyle) {
+              chart.drawings.update(targetDrawing.id, {
+                style: JSON.parse(JSON.stringify(meta.defaultStyle)),
+              });
+            }
+            void triggerHaptic('light');
+          } catch {
+            // Safe guard
+          }
+          setPositionLongPressMenu(null);
+        };
+
         const containerW = containerRef.current?.clientWidth ?? 360;
         const containerH = containerRef.current?.clientHeight ?? 480;
         const menuW = 224;
-        const menuH = 350;
-        const leftPx = Math.max(
-          8,
-          Math.min(containerW - menuW - 8, positionLongPressMenu.x - menuW / 2)
-        );
-        const topPx = Math.max(
-          40,
-          Math.min(containerH - menuH - 42, positionLongPressMenu.y - 20)
-        );
+        const menuH = 380;
+        const placement = resolveMobileTemplatesMenuPlacement({
+          containerW,
+          containerH,
+          anchorX: positionLongPressMenu.x,
+          anchorY: positionLongPressMenu.y,
+          menuW,
+          menuH,
+          subW: 224,
+          templatesOpen: mobileTemplatesOpen && supportsTemplates,
+        });
+        const isSideFlyout = placement.mode === 'side-right' || placement.mode === 'side-left';
 
         const runGuarded = (fn: () => void) => {
           if (awaitingLongPressReleaseRef.current || Date.now() < ignorePositionMenuClickUntilRef.current) {
@@ -8406,6 +8524,206 @@ export const TradingChartPane = memo(function TradingChartPane({
             : 'LONG'
           : getVelaDrawingDisplayLabel(targetDrawing.type);
 
+        const renderTemplatesDropdownBody = (inlineMode: boolean) => (
+          <div
+            data-testid="mobile-pos-templates-dropdown"
+            onTouchMove={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
+            className={
+              inlineMode
+                ? 'mx-1.5 my-1 rounded-lg border border-[#243045] bg-[#080c12]/95 overflow-hidden'
+                : 'w-full flex flex-col'
+            }
+          >
+            {!inlineMode && (
+              <div className="px-2.5 py-1.5 border-b border-[#1e293b] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <LayoutGrid className="w-3 h-3 text-[#00e0ff] shrink-0" aria-hidden="true" />
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#cbd5e1] truncate">
+                    Templates
+                  </span>
+                  {toolTemplates.length > 0 && (
+                    <span className="font-mono-tabular text-[10px] text-[#64748b]">
+                      ({toolTemplates.length})
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close templates submenu"
+                  onClick={() => setMobileTemplatesOpen(false)}
+                  className="p-0.5 text-[#64748b] hover:text-[#f1f5f9] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            )}
+
+            {toolTemplates.length >= 6 && (
+              <div className="px-2 py-1.5 border-b border-[#1e293b]/80">
+                <div className="relative flex items-center">
+                  <Search
+                    className="w-3 h-3 text-[#64748b] absolute left-2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={mobileTemplateSearch}
+                    onChange={(e) => setMobileTemplateSearch(e.target.value)}
+                    onKeyDown={(e) => e.stopPropagation()}
+                    placeholder={`Filter ${toolTemplates.length} templates...`}
+                    data-testid="mobile-pos-templates-search"
+                    className="w-full h-7 pl-6 pr-6 rounded-md bg-[#0f1623] border border-[#243045] text-[11px] text-[#e2e8f0] placeholder:text-[#64748b] focus:outline-none focus:border-[#00e0ff]/60"
+                  />
+                  {mobileTemplateSearch && (
+                    <button
+                      type="button"
+                      aria-label="Clear template filter"
+                      onClick={() => setMobileTemplateSearch('')}
+                      className="absolute right-1.5 p-0.5 text-[#64748b] hover:text-[#e2e8f0] cursor-pointer"
+                    >
+                      <X className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div
+              data-testid="mobile-pos-templates-list"
+              className={`${
+                inlineMode ? 'max-h-[205px]' : 'max-h-[250px]'
+              } overflow-y-auto overscroll-contain touch-pan-y divide-y divide-[#1e293b]/40`}
+            >
+              {filteredTemplates.length === 0 ? (
+                <div className="px-3 py-3 text-[11px] text-[#64748b] text-center">
+                  {toolTemplates.length === 0
+                    ? 'No saved templates yet'
+                    : 'No templates match filter'}
+                </div>
+              ) : (
+                filteredTemplates.map((entry) => {
+                  const swatch = extractTemplatePreviewColor(entry.settings);
+                  const savedLabel =
+                    typeof entry.settings.text?.value === 'string' &&
+                    entry.settings.text.value.trim().length > 0
+                      ? entry.settings.text.value.trim()
+                      : null;
+                  return (
+                    <div
+                      key={entry.name}
+                      data-testid={`mobile-pos-template-item-${entry.name}`}
+                      className="flex items-center gap-1 pr-1 hover:bg-[#1e293b]/80 active:bg-[#1e293b]"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => runGuarded(() => handleApplyTemplate(entry.settings))}
+                        className="flex-1 min-w-0 px-2.5 py-2 text-left flex items-center gap-2 cursor-pointer"
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/15"
+                          style={{ backgroundColor: swatch ?? '#64748b' }}
+                        />
+                        <span className="truncate text-[11.5px] font-medium text-[#e2e8f0]">
+                          {entry.name}
+                        </span>
+                        {savedLabel && (
+                          <span className="ml-auto shrink-0 max-w-[68px] truncate px-1.5 py-0.5 rounded bg-[#142033] text-[9.5px] font-mono-tabular text-[#7dd3fc]">
+                            {savedLabel}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Delete template ${entry.name}`}
+                        data-testid={`mobile-pos-template-delete-${entry.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          runGuarded(() => handleDeleteTemplate(entry.name));
+                        }}
+                        className="p-1.5 rounded text-[#64748b] hover:text-[#f43f5e] hover:bg-[#f43f5e]/10 shrink-0 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" aria-hidden="true" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="border-t border-[#1e293b] bg-[#0a0f18]/90">
+              {mobileTemplatesSaving ? (
+                <div className="p-2 space-y-1.5">
+                  <input
+                    type="text"
+                    value={mobileTemplateNameInput}
+                    onChange={(e) => setMobileTemplateNameInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter' && mobileTemplateNameInput.trim()) {
+                        e.preventDefault();
+                        handleSaveTemplate();
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setMobileTemplatesSaving(false);
+                        setMobileTemplateNameInput('');
+                      }
+                    }}
+                    placeholder="Template name..."
+                    maxLength={60}
+                    autoFocus
+                    data-testid="mobile-pos-template-name-input"
+                    className="w-full h-7 px-2 rounded-md bg-[#0f1623] border border-[#00e0ff]/50 text-[11.5px] text-[#e2e8f0] placeholder:text-[#64748b] focus:outline-none"
+                  />
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileTemplatesSaving(false);
+                        setMobileTemplateNameInput('');
+                      }}
+                      className="px-2 py-1 rounded text-[10.5px] text-[#94a3b8] hover:text-[#e2e8f0] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!mobileTemplateNameInput.trim()}
+                      data-testid="mobile-pos-template-confirm-save"
+                      onClick={() => handleSaveTemplate()}
+                      className="px-2.5 py-1 rounded bg-[#00e0ff] text-[#04060d] text-[10.5px] font-semibold disabled:opacity-40 cursor-pointer"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="mobile-pos-template-save-as"
+                  onClick={() => runGuarded(() => setMobileTemplatesSaving(true))}
+                  className="w-full px-2.5 py-2 text-left text-[11px] font-medium text-[#00e0ff] hover:bg-[#1e293b]/70 active:bg-[#1e293b] flex items-center gap-2 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Save Template As...</span>
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="mobile-pos-template-apply-default"
+                onClick={() => runGuarded(handleApplyDefaultTemplate)}
+                className="w-full px-2.5 py-2 text-left text-[11px] text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1e293b]/70 active:bg-[#1e293b] flex items-center gap-2 border-t border-[#1e293b]/60 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Apply Default</span>
+              </button>
+            </div>
+          </div>
+        );
+
         return (
           <div
             ref={positionMenuRef}
@@ -8415,189 +8733,257 @@ export const TradingChartPane = memo(function TradingChartPane({
             onPointerDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
-            style={{ left: Math.round(leftPx), top: Math.round(topPx), width: menuW }}
-            className="absolute z-45 max-w-[calc(100%-16px)] bg-[#0d1118]/98 backdrop-blur-md border border-[#303647] rounded-xl shadow-2xl py-1.5 text-xs text-[#e2e8f0] select-none"
+            style={{ left: placement.menuLeft, top: placement.menuTop, width: menuW }}
+            className="absolute z-45 max-w-[calc(100%-16px)] select-none"
           >
-            <div className="px-3 py-1.5 border-b border-[#1e293b] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 min-w-0">
-                <span
-                  className={`font-sentinel text-[11px] font-bold uppercase tracking-wider truncate ${
-                    isPosition && setup?.side === 'Sell' ? 'text-[#f43f5e]' : 'text-[#00e0ff]'
-                  }`}
-                >
-                  {headerTitle}
-                </span>
-                {rrValue !== null && (
-                  <span className="font-mono-tabular text-[10px] text-[#94a3b8]">
-                    · R:R {rrValue.toFixed(2)}
+            <div className="max-h-[calc(100dvh-130px)] overflow-y-auto overscroll-contain bg-[#0d1118]/98 backdrop-blur-md border border-[#303647] rounded-xl shadow-2xl py-1.5 text-xs text-[#e2e8f0]">
+              <div className="px-3 py-1.5 border-b border-[#1e293b] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className={`font-sentinel text-[11px] font-bold uppercase tracking-wider truncate ${
+                      isPosition && setup?.side === 'Sell' ? 'text-[#f43f5e]' : 'text-[#00e0ff]'
+                    }`}
+                  >
+                    {headerTitle}
                   </span>
-                )}
+                  {rrValue !== null && (
+                    <span className="font-mono-tabular text-[10px] text-[#94a3b8]">
+                      · R:R {rrValue.toFixed(2)}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close drawing menu"
+                  onClick={() => runGuarded(() => setPositionLongPressMenu(null))}
+                  className="p-0.5 text-[#64748b] hover:text-[#f1f5f9] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
               </div>
+
+              {isEditableText && !isLocked && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="mobile-pos-menu-edit-text"
+                  onClick={() => runGuarded(handleEditText)}
+                  className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#00e0ff] font-medium cursor-pointer"
+                >
+                  <Type className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Edit Text</span>
+                </button>
+              )}
+
+              {setup && onTradeFromDrawing && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="mobile-pos-menu-trade"
+                  onClick={() => runGuarded(handleSendToTrade)}
+                  className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#00e0ff] font-medium cursor-pointer"
+                >
+                  <Briefcase className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Send to Trade Panel</span>
+                </button>
+              )}
+
+              {isHLine && Number.isFinite(hlinePrice) && (hlinePrice ?? 0) > 0 && onCreateAlert && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="mobile-pos-menu-alert"
+                  onClick={() => runGuarded(handleCreateHLineAlert)}
+                  className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#f59e0b] font-medium cursor-pointer"
+                >
+                  <Bell className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Create Price Alert</span>
+                </button>
+              )}
+
+              {supportsTemplates && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-haspopup="menu"
+                    aria-expanded={mobileTemplatesOpen}
+                    data-testid="mobile-pos-menu-templates"
+                    onClick={() =>
+                      runGuarded(() => {
+                        setMobileTemplatesOpen((prev) => !prev);
+                        setMobileTemplatesSaving(false);
+                      })
+                    }
+                    className={`w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center justify-between gap-2 cursor-pointer ${
+                      mobileTemplatesOpen ? 'bg-[#1e293b]/80 text-[#00e0ff]' : ''
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <LayoutGrid
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          mobileTemplatesOpen ? 'text-[#00e0ff]' : 'text-[#94a3b8]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate font-medium">Templates</span>
+                    </span>
+                    <span className="flex items-center gap-1 shrink-0">
+                      {toolTemplates.length > 0 && (
+                        <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-[#162033] text-[#94a3b8]">
+                          {toolTemplates.length}
+                        </span>
+                      )}
+                      {isSideFlyout ? (
+                        <ChevronRight
+                          className={`w-3.5 h-3.5 transition-transform ${
+                            mobileTemplatesOpen ? 'text-[#00e0ff]' : 'text-[#64748b]'
+                          }`}
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform ${
+                            mobileTemplatesOpen ? 'rotate-180 text-[#00e0ff]' : 'text-[#64748b]'
+                          }`}
+                          aria-hidden="true"
+                        />
+                      )}
+                    </span>
+                  </button>
+
+                  {mobileTemplatesOpen && !isSideFlyout && renderTemplatesDropdownBody(true)}
+                </>
+              )}
+
               <button
                 type="button"
-                aria-label="Close drawing menu"
-                onClick={() => runGuarded(() => setPositionLongPressMenu(null))}
-                className="p-0.5 text-[#64748b] hover:text-[#f1f5f9] cursor-pointer"
+                role="menuitem"
+                data-testid="mobile-pos-menu-settings"
+                onClick={() => runGuarded(handleOpenSettings)}
+                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                <Settings2 className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+                <span>Settings</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="mobile-pos-menu-clone"
+                onClick={() =>
+                  runGuarded(() => {
+                    chart.drawings.clone(targetDrawing.id);
+                    setPositionLongPressMenu(null);
+                  })
+                }
+                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+                <span>Duplicate</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="mobile-pos-menu-lock"
+                onClick={() =>
+                  runGuarded(() => {
+                    chart.drawings.lock(targetDrawing.id, !isLocked);
+                    setPositionLongPressMenu(null);
+                  })
+                }
+                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+              >
+                {isLocked ? (
+                  <Unlock className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+                )}
+                <span>{isLocked ? 'Unlock' : 'Lock'}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="mobile-pos-menu-hide"
+                onClick={() =>
+                  runGuarded(() => {
+                    chart.drawings.show(targetDrawing.id, false);
+                    setPositionLongPressMenu(null);
+                  })
+                }
+                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+              >
+                <EyeOff className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+                <span>Hide</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="mobile-pos-menu-front"
+                onClick={() =>
+                  runGuarded(() => {
+                    chart.drawings.bringToFront(targetDrawing.id);
+                    setPositionLongPressMenu(null);
+                  })
+                }
+                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+              >
+                <ArrowUpToLine className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+                <span>Bring to Front</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="mobile-pos-menu-back"
+                onClick={() =>
+                  runGuarded(() => {
+                    chart.drawings.sendToBack(targetDrawing.id);
+                    setPositionLongPressMenu(null);
+                  })
+                }
+                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+              >
+                <ArrowDownToLine className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+                <span>Send to Back</span>
+              </button>
+
+              <div className="my-1 border-t border-[#1e293b]" />
+
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="mobile-pos-menu-delete"
+                disabled={isLocked}
+                title={isLocked ? 'Unlock drawing to delete' : 'Delete'}
+                onClick={() =>
+                  runGuarded(() => {
+                    if (isLocked) return;
+                    chart.drawings.remove(targetDrawing.id);
+                    setPositionLongPressMenu(null);
+                    void triggerHaptic('medium');
+                  })
+                }
+                className="w-full px-3 py-2 text-left hover:bg-[#f43f5e]/15 active:bg-[#f43f5e]/20 disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent flex items-center gap-2.5 text-[#f43f5e] font-medium cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{isLocked ? 'Delete (Locked)' : 'Delete'}</span>
               </button>
             </div>
 
-            {isEditableText && !isLocked && (
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="mobile-pos-menu-edit-text"
-                onClick={() => runGuarded(handleEditText)}
-                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#00e0ff] font-medium cursor-pointer"
+            {supportsTemplates && mobileTemplatesOpen && isSideFlyout && (
+              <div
+                style={{ width: placement.subWidth }}
+                className={`absolute top-0 z-50 bg-[#0d1118]/98 backdrop-blur-md border border-[#303647] rounded-xl shadow-2xl overflow-hidden text-xs text-[#e2e8f0] ${
+                  placement.mode === 'side-right' ? 'left-full ml-1.5' : 'right-full mr-1.5'
+                }`}
               >
-                <Type className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Edit Text</span>
-              </button>
+                {renderTemplatesDropdownBody(false)}
+              </div>
             )}
-
-            {setup && onTradeFromDrawing && (
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="mobile-pos-menu-trade"
-                onClick={() => runGuarded(handleSendToTrade)}
-                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#00e0ff] font-medium cursor-pointer"
-              >
-                <Briefcase className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Send to Trade Panel</span>
-              </button>
-            )}
-
-            {isHLine && Number.isFinite(hlinePrice) && (hlinePrice ?? 0) > 0 && onCreateAlert && (
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="mobile-pos-menu-alert"
-                onClick={() => runGuarded(handleCreateHLineAlert)}
-                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#f59e0b] font-medium cursor-pointer"
-              >
-                <Bell className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Create Price Alert</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="mobile-pos-menu-settings"
-              onClick={() => runGuarded(handleOpenSettings)}
-              className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
-            >
-              <Settings2 className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
-              <span>Settings</span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="mobile-pos-menu-clone"
-              onClick={() =>
-                runGuarded(() => {
-                  chart.drawings.clone(targetDrawing.id);
-                  setPositionLongPressMenu(null);
-                })
-              }
-              className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
-            >
-              <Copy className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
-              <span>Duplicate</span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="mobile-pos-menu-lock"
-              onClick={() =>
-                runGuarded(() => {
-                  chart.drawings.lock(targetDrawing.id, !isLocked);
-                  setPositionLongPressMenu(null);
-                })
-              }
-              className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
-            >
-              {isLocked ? (
-                <Unlock className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" aria-hidden="true" />
-              ) : (
-                <Lock className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
-              )}
-              <span>{isLocked ? 'Unlock' : 'Lock'}</span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="mobile-pos-menu-hide"
-              onClick={() =>
-                runGuarded(() => {
-                  chart.drawings.show(targetDrawing.id, false);
-                  setPositionLongPressMenu(null);
-                })
-              }
-              className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
-            >
-              <EyeOff className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
-              <span>Hide</span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="mobile-pos-menu-front"
-              onClick={() =>
-                runGuarded(() => {
-                  chart.drawings.bringToFront(targetDrawing.id);
-                  setPositionLongPressMenu(null);
-                })
-              }
-              className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
-            >
-              <ArrowUpToLine className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
-              <span>Bring to Front</span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="mobile-pos-menu-back"
-              onClick={() =>
-                runGuarded(() => {
-                  chart.drawings.sendToBack(targetDrawing.id);
-                  setPositionLongPressMenu(null);
-                })
-              }
-              className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
-            >
-              <ArrowDownToLine className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
-              <span>Send to Back</span>
-            </button>
-
-            <div className="my-1 border-t border-[#1e293b]" />
-
-            <button
-              type="button"
-              role="menuitem"
-              data-testid="mobile-pos-menu-delete"
-              disabled={isLocked}
-              title={isLocked ? 'Unlock drawing to delete' : 'Delete'}
-              onClick={() =>
-                runGuarded(() => {
-                  if (isLocked) return;
-                  chart.drawings.remove(targetDrawing.id);
-                  setPositionLongPressMenu(null);
-                  void triggerHaptic('medium');
-                })
-              }
-              className="w-full px-3 py-2 text-left hover:bg-[#f43f5e]/15 active:bg-[#f43f5e]/20 disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent flex items-center gap-2.5 text-[#f43f5e] font-medium cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>{isLocked ? 'Delete (Locked)' : 'Delete'}</span>
-            </button>
           </div>
         );
       })()}

@@ -18,6 +18,7 @@ import {
   mergeVelaToolTemplatesPreservingText,
   removeDrawingTemplate,
   resolveLiveSelectedDrawingAxisTags,
+  resolveMobileTemplatesMenuPlacement,
   resolveOpaqueAxisTagColor,
   resolveSelectedDrawingAxisTags,
   resolveSelectedPositionAxisLevels,
@@ -4008,4 +4009,63 @@ test('Watchlist custom reordering supports drag up/down, cross-section drop plac
   assert.deepEqual(col.sections?.[0].symbols, ['BTCUSDT', 'SOLUSDT', 'ETHUSDT']);
 });
 
+test('resolveMobileTemplatesMenuPlacement uses side flyout on tablet/landscape and inline dropdown on narrow mobile portrait', () => {
+  // 1. Narrow portrait phone (390x700) -> inline dropdown mode, clamped inside viewport
+  const mobilePortrait = resolveMobileTemplatesMenuPlacement({
+    containerW: 390,
+    containerH: 700,
+    anchorX: 340,
+    anchorY: 540,
+    menuW: 224,
+    menuH: 360,
+    subW: 224,
+    templatesOpen: true,
+  });
+  assert.equal(mobilePortrait.mode, 'dropdown');
+  assert.ok(mobilePortrait.menuLeft >= 8 && mobilePortrait.menuLeft + 224 <= 390 - 8);
+  assert.ok(mobilePortrait.menuTop >= 40);
+  assert.equal(mobilePortrait.subWidth, 224);
 
+  // 2. Tablet / landscape with plenty of room on the right -> side-right flyout
+  const tabletRight = resolveMobileTemplatesMenuPlacement({
+    containerW: 768,
+    containerH: 900,
+    anchorX: 200,
+    anchorY: 300,
+    menuW: 224,
+    menuH: 360,
+    subW: 224,
+    templatesOpen: true,
+  });
+  assert.equal(tabletRight.mode, 'side-right');
+  assert.ok(tabletRight.menuLeft + 224 + 6 + tabletRight.subWidth <= 768 - 8);
+
+  // 3. Tablet near right edge -> flips Templates flyout to side-left so it never clips
+  const tabletLeft = resolveMobileTemplatesMenuPlacement({
+    containerW: 768,
+    containerH: 900,
+    anchorX: 680,
+    anchorY: 300,
+    menuW: 224,
+    menuH: 360,
+    subW: 224,
+    templatesOpen: true,
+  });
+  assert.equal(tabletLeft.mode, 'side-left');
+  assert.ok(tabletLeft.menuLeft - 6 - tabletLeft.subWidth >= 8);
+
+  // 4. Tight landscape (480px wide, anchored in center) -> shifts menuLeft left so side-right fits cleanly
+  const tightLandscape = resolveMobileTemplatesMenuPlacement({
+    containerW: 480,
+    containerH: 420,
+    anchorX: 240,
+    anchorY: 180,
+    menuW: 224,
+    menuH: 360,
+    subW: 224,
+    templatesOpen: true,
+  });
+  assert.equal(tightLandscape.mode, 'side-right');
+  assert.ok(tightLandscape.menuLeft >= 8);
+  assert.ok(tightLandscape.menuLeft + 224 + 6 + tightLandscape.subWidth <= 480 - 8);
+});
