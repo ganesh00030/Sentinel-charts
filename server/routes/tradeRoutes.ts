@@ -156,7 +156,10 @@ export function createTradeRouter(db: AppDatabase): Router {
   router.get('/dashboard', async (req: AuthenticatedRequest, res) => {
     const { creds, status } = resolveCredentials(db, req.user!.id);
     if (!status.connected) {
-      res.status(400).json({ error: 'Connect your Bybit API Key & API Secret first.' });
+      res.status(400).json({
+        error: 'Connect your Bybit API Key & API Secret first.',
+        code: 'BYBIT_NOT_CONNECTED',
+      });
       return;
     }
 
@@ -176,7 +179,10 @@ export function createTradeRouter(db: AppDatabase): Router {
   router.post('/order', async (req: AuthenticatedRequest, res) => {
     const { creds, status } = resolveCredentials(db, req.user!.id);
     if (!status.connected) {
-      res.status(400).json({ error: 'Connect your Bybit API Key & API Secret first.' });
+      res.status(400).json({
+        error: 'Connect your Bybit API Key & API Secret first.',
+        code: 'BYBIT_NOT_CONNECTED',
+      });
       return;
     }
 
@@ -245,7 +251,10 @@ export function createTradeRouter(db: AppDatabase): Router {
   router.post('/order/cancel', async (req: AuthenticatedRequest, res) => {
     const { creds, status } = resolveCredentials(db, req.user!.id);
     if (!status.connected) {
-      res.status(400).json({ error: 'Connect your Bybit API Key & API Secret first.' });
+      res.status(400).json({
+        error: 'Connect your Bybit API Key & API Secret first.',
+        code: 'BYBIT_NOT_CONNECTED',
+      });
       return;
     }
 
@@ -270,7 +279,10 @@ export function createTradeRouter(db: AppDatabase): Router {
   router.post('/position/trading-stop', async (req: AuthenticatedRequest, res) => {
     const { creds, status } = resolveCredentials(db, req.user!.id);
     if (!status.connected) {
-      res.status(400).json({ error: 'Connect your Bybit API Key & API Secret first.' });
+      res.status(400).json({
+        error: 'Connect your Bybit API Key & API Secret first.',
+        code: 'BYBIT_NOT_CONNECTED',
+      });
       return;
     }
 

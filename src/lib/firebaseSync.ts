@@ -23,6 +23,12 @@ import type {
 } from '../../shared/types';
 import { OperationType, db, handleFirestoreError } from '../firebase';
 import {
+  decryptBybitVaultCredentials,
+  encryptBybitVaultCredentials,
+  type BybitVaultCredentials,
+  type EncryptedBybitVaultPayload,
+} from './bybitVaultCrypto';
+import {
   MAX_UI_STATE_JSON_LENGTH,
   buildBoundedDrawingsJson,
   buildBoundedUiStateJson,
@@ -548,3 +554,71 @@ export async function deleteFirebaseAlert(uid: string, alertId: string): Promise
     handleFirestoreError(error, OperationType.DELETE, alertPath);
   }
 }
+
+export async function saveFirebaseBybitVault(
+  uid: string,
+  creds: BybitVaultCredentials
+): Promise<EncryptedBybitVaultPayload | null> {
+  if (!db) return null;
+  const safeUid = sanitizeId(uid, 'u');
+  const vaultPath = `users/${safeUid}/private/bybit_vault`;
+  const vaultRef = doc(db, 'users', safeUid, 'private', 'bybit_vault');
+  const encrypted = await encryptBybitVaultCredentials(safeUid, creds);
+  try {
+    await setDoc(vaultRef, {
+      uid: safeUid,
+      version: encrypted.version,
+      environment: encrypted.environment,
+      testnet: encrypted.testnet,
+      apiKeyMask: encrypted.apiKeyMask,
+      saltB64: encrypted.saltB64,
+      ivB64: encrypted.ivB64,
+      ciphertextB64: encrypted.ciphertextB64,
+      updatedAtMs: encrypted.updatedAtMs,
+      updatedAt: serverTimestamp(),
+    });
+    return encrypted;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, vaultPath);
+  }
+}
+
+export async function loadFirebaseBybitVault(uid: string): Promise<BybitVaultCredentials | null> {
+  if (!db) return null;
+  const safeUid = sanitizeId(uid, 'u');
+  const vaultPath = `users/${safeUid}/private/bybit_vault`;
+  const vaultRef = doc(db, 'users', safeUid, 'private', 'bybit_vault');
+  try {
+    const snap = await getDoc(vaultRef);
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    if (typeof d.uid === 'string' && d.uid !== safeUid) return null;
+    return await decryptBybitVaultCredentials(safeUid, {
+      version: d.version === 1 ? 1 : undefined,
+      environment:
+        d.environment === 'mainnet' || d.environment === 'demo' || d.environment === 'testnet'
+          ? d.environment
+          : undefined,
+      testnet: typeof d.testnet === 'boolean' ? d.testnet : undefined,
+      apiKeyMask: typeof d.apiKeyMask === 'string' ? d.apiKeyMask : undefined,
+      saltB64: typeof d.saltB64 === 'string' ? d.saltB64 : undefined,
+      ivB64: typeof d.ivB64 === 'string' ? d.ivB64 : undefined,
+      ciphertextB64: typeof d.ciphertextB64 === 'string' ? d.ciphertextB64 : undefined,
+      updatedAtMs: typeof d.updatedAtMs === 'number' ? d.updatedAtMs : undefined,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, vaultPath);
+  }
+}
+
+export async function deleteFirebaseBybitVault(uid: string): Promise<void> {
+  if (!db) return;
+  const safeUid = sanitizeId(uid, 'u');
+  const vaultPath = `users/${safeUid}/private/bybit_vault`;
+  try {
+    await deleteDoc(doc(db, 'users', safeUid, 'private', 'bybit_vault'));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, vaultPath);
+  }
+}
+

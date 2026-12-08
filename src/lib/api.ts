@@ -53,6 +53,8 @@ import {
 let accessToken: string | null = null;
 let sessionRefreshHandler: (() => Promise<string | null>) | null = null;
 let inFlightSessionRefresh: Promise<string | null> | null = null;
+let bybitVaultRestoreHandler: (() => Promise<boolean>) | null = null;
+let inFlightBybitVaultRestore: Promise<boolean> | null = null;
 
 export function setAccessToken(token: string | null): void {
   accessToken = token;
@@ -64,6 +66,10 @@ export function getAccessToken(): string | null {
 
 export function registerSessionRefreshHandler(handler: (() => Promise<string | null>) | null): void {
   sessionRefreshHandler = handler;
+}
+
+export function registerBybitVaultRestoreHandler(handler: (() => Promise<boolean>) | null): void {
+  bybitVaultRestoreHandler = handler;
 }
 
 async function runSessionRefresh(): Promise<string | null> {
@@ -82,6 +88,18 @@ async function runSessionRefresh(): Promise<string | null> {
       });
   }
   return inFlightSessionRefresh;
+}
+
+async function runBybitVaultRestore(): Promise<boolean> {
+  if (!bybitVaultRestoreHandler) return false;
+  if (!inFlightBybitVaultRestore) {
+    inFlightBybitVaultRestore = bybitVaultRestoreHandler()
+      .catch(() => false)
+      .finally(() => {
+        inFlightBybitVaultRestore = null;
+      });
+  }
+  return inFlightBybitVaultRestore;
 }
 
 function isProtectedApiPath(path: string): boolean {
@@ -117,7 +135,8 @@ export class ApiError extends Error {
 async function apiFetch<T>(
   path: string,
   init: RequestInit = {},
-  hasRetriedAuth = false
+  hasRetriedAuth = false,
+  hasRetriedBybitVault = false
 ): Promise<T> {
   if (isNativeAndroid() && !getApiBaseUrl()) {
     throw new Error('Backend server URL (VITE_API_BASE_URL) is not configured for this APK.');
@@ -145,7 +164,7 @@ async function apiFetch<T>(
   ) {
     const refreshed = await runSessionRefresh();
     if (refreshed) {
-      return apiFetch<T>(path, init, true);
+      return apiFetch<T>(path, init, true, hasRetriedBybitVault);
     }
   }
 
@@ -168,6 +187,22 @@ async function apiFetch<T>(
   if (!response.ok) {
     const message = typeof data.error === 'string' ? data.error : `Request failed (${response.status})`;
     const code = typeof data.code === 'string' ? data.code : undefined;
+
+    if (
+      response.status === 400 &&
+      code === 'BYBIT_NOT_CONNECTED' &&
+      !hasRetriedBybitVault &&
+      bybitVaultRestoreHandler &&
+      path.startsWith('/api/trade/') &&
+      !path.startsWith('/api/trade/credentials') &&
+      !path.startsWith('/api/trade/status')
+    ) {
+      const restored = await runBybitVaultRestore();
+      if (restored) {
+        return apiFetch<T>(path, init, hasRetriedAuth, true);
+      }
+    }
+
     const rawEnv = data.suggestedEnvironment;
     const suggestedEnvironment: BybitAccountEnvironment | undefined =
       rawEnv === 'mainnet' || rawEnv === 'demo' || rawEnv === 'testnet' ? rawEnv : undefined;

@@ -89,6 +89,7 @@ import {
   getAccessToken,
   logoutUser,
   placeBybitOrder,
+  registerBybitVaultRestoreHandler,
   registerSessionRefreshHandler,
   restoreAuthSession,
   saveNotificationSettings,
@@ -262,6 +263,7 @@ import {
   type ScopedChartViewportState,
   type WorkspaceDeviceKind,
 } from './lib/firebaseSync';
+import { restoreBybitCredentialsFromFirebaseVault } from './lib/bybitVaultSync';
 import {
   cancelPaperOrder,
   closeAllPaperPositionsForSymbol,
@@ -2140,6 +2142,26 @@ export default function App() {
     [handleSyncBybitExecutions]
   );
 
+  const firebaseUid = firebaseUser?.uid ?? null;
+
+  useEffect(() => {
+    if (!user || !firebaseUid) {
+      registerBybitVaultRestoreHandler(null);
+      return;
+    }
+    registerBybitVaultRestoreHandler(async () => {
+      const restored = await restoreBybitCredentialsFromFirebaseVault(firebaseUid);
+      if (restored?.connected) {
+        setBybitStatus(restored);
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      registerBybitVaultRestoreHandler(null);
+    };
+  }, [user, firebaseUid]);
+
   const refreshBybitAccount = useCallback(async () => {
     if (!user) {
       setBybitStatus(null);
@@ -2150,7 +2172,13 @@ export default function App() {
     setBybitLoading(true);
     setBybitError(null);
     try {
-      const st = await fetchTradeStatus();
+      let st = await fetchTradeStatus();
+      if (!st.connected && firebaseUid) {
+        const restored = await restoreBybitCredentialsFromFirebaseVault(firebaseUid);
+        if (restored?.connected) {
+          st = restored;
+        }
+      }
       setBybitStatus(st);
       if (st.connected) {
         const dash = await fetchTradeDashboard();
@@ -2166,7 +2194,41 @@ export default function App() {
     } finally {
       setBybitLoading(false);
     }
-  }, [user, handleSyncBybitExecutions]);
+  }, [user, firebaseUid, handleSyncBybitExecutions]);
+
+  // Proactively restore encrypted Bybit API keys from Firebase Firestore after a fresh deploy/restart
+  const restoredBybitVaultUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!user || !firebaseUid || !userDocReady) {
+      if (!firebaseUid) {
+        restoredBybitVaultUidRef.current = null;
+      }
+      return;
+    }
+    if (restoredBybitVaultUidRef.current === firebaseUid) return;
+    restoredBybitVaultUidRef.current = firebaseUid;
+    let cancelled = false;
+    void fetchTradeStatus()
+      .then(async (st) => {
+        if (cancelled) return;
+        if (st.connected) {
+          setBybitStatus(st);
+          return;
+        }
+        const restored = await restoreBybitCredentialsFromFirebaseVault(firebaseUid);
+        if (cancelled || !restored?.connected) return;
+        setBybitStatus(restored);
+        if (tradeBrokerMode === 'bybit') {
+          void refreshBybitAccount();
+        }
+      })
+      .catch(() => {
+        // Non-fatal: will retry automatically when Bybit mode is opened
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, firebaseUid, userDocReady, tradeBrokerMode, refreshBybitAccount]);
 
   useEffect(() => {
     if (!user) {
@@ -2178,7 +2240,7 @@ export default function App() {
     if (tradeBrokerMode === 'bybit') {
       void refreshBybitAccount();
     }
-  }, [user, tradeBrokerMode, refreshBybitAccount]);
+  }, [user, firebaseUid, userDocReady, tradeBrokerMode, refreshBybitAccount]);
 
   useEffect(() => {
     if (tradeBrokerMode !== 'bybit' || !user || !bybitStatus?.connected) return;

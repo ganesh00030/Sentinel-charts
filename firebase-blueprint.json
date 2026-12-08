@@ -68,6 +68,77 @@
       },
       "required": ["uid", "email", "createdAt", "updatedAt"]
     },
+    "BybitVaultRecord": {
+      "title": "Bybit Encrypted Vault Record",
+      "description": "AES-256-GCM encrypted Bybit API credential envelope stored exclusively in the owner's private subcollection so keys persist across stateless deploys and devices.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner Firebase Auth UID."
+        },
+        "version": {
+          "type": "number",
+          "description": "Encryption envelope schema version (1)."
+        },
+        "environment": {
+          "type": "string",
+          "enum": ["mainnet", "demo", "testnet"],
+          "description": "Bybit account network environment."
+        },
+        "testnet": {
+          "type": "boolean",
+          "description": "Legacy boolean indicating testnet environment."
+        },
+        "apiKeyMask": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 40,
+          "description": "Masked preview of the API key."
+        },
+        "saltB64": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64,
+          "description": "Base64-encoded 16-byte PBKDF2 salt."
+        },
+        "ivB64": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 48,
+          "description": "Base64-encoded 12-byte AES-GCM initialization vector."
+        },
+        "ciphertextB64": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 2048,
+          "description": "Base64-encoded AES-256-GCM encrypted Bybit credentials payload."
+        },
+        "updatedAtMs": {
+          "type": "number",
+          "description": "Client epoch timestamp (ms) when the vault record was encrypted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest vault update."
+        }
+      },
+      "required": [
+        "uid",
+        "version",
+        "environment",
+        "testnet",
+        "apiKeyMask",
+        "saltB64",
+        "ivB64",
+        "ciphertextB64",
+        "updatedAt"
+      ]
+    },
     "TradingWorkspace": {
       "title": "Trading Workspace",
       "description": "Synchronized chart layout, active symbol/interval, watchlist symbols, and red-flag symbols.",
@@ -281,7 +352,7 @@
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
-      "description": "Isolated PII document (docId = 'info') accessible only by the owner."
+      "description": "Isolated owner-only private documents (docId = 'info' for PII email; docId = 'bybit_vault' for encrypted BybitVaultRecord)."
     },
     "/users/{userId}/workspaces/{workspaceId}": {
       "schema": { "$ref": "#/entities/TradingWorkspace" },

@@ -39,6 +39,12 @@ import {
   saveTradeCredentials,
   updateBybitTradingStop,
 } from '../lib/api';
+import { useFirebase } from '../contexts/FirebaseContext';
+import {
+  clearBybitCredentialsFromFirebaseVault,
+  persistBybitCredentialsToFirebaseVault,
+  restoreBybitCredentialsFromFirebaseVault,
+} from '../lib/bybitVaultSync';
 import { formatPrice } from '../lib/format';
 import { calculateTradeRisk } from '../lib/riskCalculator';
 import {
@@ -174,6 +180,8 @@ export function TradePanel({
     [onPaperAccountChange]
   );
 
+  const { firebaseUser } = useFirebase();
+  const firebaseUid = firebaseUser?.uid ?? null;
   const [localStatus, setLocalStatus] = useState<BybitTradeStatus | null>(null);
   const [localDashboard, setLocalDashboard] = useState<BybitTradeDashboard | null>(null);
   const status = externalBybitStatus !== undefined ? externalBybitStatus : localStatus;
@@ -598,7 +606,13 @@ export function TradePanel({
     setLoading(true);
     setError(null);
     try {
-      const st = await fetchTradeStatus();
+      let st = await fetchTradeStatus();
+      if (!st.connected && firebaseUid) {
+        const restored = await restoreBybitCredentialsFromFirebaseVault(firebaseUid);
+        if (restored?.connected) {
+          st = restored;
+        }
+      }
       if (st.connected) {
         const dash = await fetchTradeDashboard();
         updateBybitState(st, dash);
@@ -621,7 +635,7 @@ export function TradePanel({
     } finally {
       setLoading(false);
     }
-  }, [user, onBybitExecutionsSync, updateBybitState]);
+  }, [user, firebaseUid, onBybitExecutionsSync, updateBybitState]);
 
   useEffect(() => {
     if (brokerMode === 'bybit') {
@@ -652,18 +666,34 @@ export function TradePanel({
         environment: bybitEnv,
         verify: true,
       });
+
+      const resolvedEnv: BybitAccountEnvironment =
+        st.environment ?? (st.testnet ? 'testnet' : bybitEnv);
+      const syncedToCloud = firebaseUid
+        ? await persistBybitCredentialsToFirebaseVault(firebaseUid, {
+            apiKey: cleanKey,
+            apiSecret: cleanSecret,
+            environment: resolvedEnv,
+            testnet: resolvedEnv === 'testnet',
+          })
+        : false;
+
       setApiKey('');
       setApiSecret('');
       setShowApiSecret(false);
       setShowApiSection(false);
       setConnectError(null);
       const envLabel =
-        st.environment === 'demo'
+        resolvedEnv === 'demo'
           ? 'Bybit Demo Trading'
-          : st.environment === 'testnet' || st.testnet
+          : resolvedEnv === 'testnet'
             ? 'Bybit Testnet'
             : 'Bybit Mainnet';
-      setNotice(`${envLabel} API connected & encrypted in server vault.`);
+      setNotice(
+        syncedToCloud
+          ? `${envLabel} API connected & backed up to your encrypted Firebase cloud vault (persists across deploys).`
+          : `${envLabel} API connected & encrypted in server vault.`
+      );
       const dash = await fetchTradeDashboard();
       updateBybitState(st, dash);
       if (Array.isArray(dash.executions)) {
@@ -695,9 +725,12 @@ export function TradePanel({
     setNotice(null);
     try {
       const st = await deleteTradeCredentials();
+      if (firebaseUid) {
+        await clearBybitCredentialsFromFirebaseVault(firebaseUid);
+      }
       updateBybitState(st, null);
       onResetBybitExecutions?.();
-      setNotice('Stored Bybit API credentials deleted from server vault.');
+      setNotice('Stored Bybit API credentials deleted from server & Firebase cloud vault.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to disconnect keys');
     }
