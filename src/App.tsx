@@ -898,6 +898,9 @@ export default function App() {
   const [paperAccount, setPaperAccount] = useState<PaperAccountState>(() => loadPaperAccount());
   const paperAccountRef = useRef<PaperAccountState>(paperAccount);
   paperAccountRef.current = paperAccount;
+  // Shared Live Bybit Account State (declared early so monitoredSymbols streams live tickers for all open trades)
+  const [bybitStatus, setBybitStatus] = useState<BybitTradeStatus | null>(null);
+  const [bybitDashboard, setBybitDashboard] = useState<BybitTradeDashboard | null>(null);
   const [tradeBrokerMode, setTradeBrokerMode] = useState<TradeBrokerMode>(() => {
     try {
       const saved = window.localStorage.getItem(TRADE_BROKER_MODE_STORAGE_KEY);
@@ -1456,7 +1459,26 @@ export default function App() {
     };
   }, []);
 
-  // 2. Hydrate REST tickers for watchlist + all open desktop tab chart panes (with public offline cache)
+  // 2. Hydrate REST tickers for watchlist + open chart panes + all open Paper/Bybit position & order symbols
+  const trackedTradeSymbolsKey = useMemo(() => {
+    const syms = new Set<string>();
+    for (const pos of paperAccount.positions) {
+      if (pos.symbol) syms.add(pos.symbol);
+    }
+    for (const ord of paperAccount.orders) {
+      if (ord.symbol) syms.add(ord.symbol);
+    }
+    if (bybitDashboard) {
+      for (const pos of bybitDashboard.positions) {
+        if (pos.symbol && pos.side !== 'None' && pos.size > 0) syms.add(pos.symbol);
+      }
+      for (const ord of bybitDashboard.openOrders) {
+        if (ord.symbol) syms.add(ord.symbol);
+      }
+    }
+    return Array.from(syms).sort().join(',');
+  }, [paperAccount.positions, paperAccount.orders, bybitDashboard]);
+
   const monitoredSymbols = useMemo(() => {
     const tabSymbols: string[] = [];
     const tabsToMonitor = isDesktopViewport ? desktopTabs : [activeDesktopTab];
@@ -1466,8 +1488,9 @@ export default function App() {
         tabSymbols.push(p.symbol);
       }
     }
-    return Array.from(new Set([...watchlist, ...tabSymbols]));
-  }, [watchlist, isDesktopViewport, desktopTabs, activeDesktopTab]);
+    const tradeSymbols = trackedTradeSymbolsKey ? trackedTradeSymbolsKey.split(',') : [];
+    return Array.from(new Set([...watchlist, ...tabSymbols, ...tradeSymbols]));
+  }, [watchlist, isDesktopViewport, desktopTabs, activeDesktopTab, trackedTradeSymbolsKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2135,8 +2158,6 @@ export default function App() {
   }, []);
 
   // --- Shared Live Bybit Account State (strictly isolated from Paper Trading) ---
-  const [bybitStatus, setBybitStatus] = useState<BybitTradeStatus | null>(null);
-  const [bybitDashboard, setBybitDashboard] = useState<BybitTradeDashboard | null>(null);
   const [bybitLoading, setBybitLoading] = useState(false);
   const [bybitError, setBybitError] = useState<string | null>(null);
 
@@ -5694,6 +5715,7 @@ export default function App() {
             <TradePanel
               symbol={activeSymbol}
               currentPrice={tickers[activeSymbol]?.lastPrice}
+              currentPricesBySymbol={currentPricesBySymbol}
               ticker={tickers[activeSymbol]}
               instrument={activeInstrument}
               user={user}
@@ -5956,6 +5978,7 @@ export default function App() {
                 <TradePanel
                   symbol={activeSymbol}
                   currentPrice={tickers[activeSymbol]?.lastPrice}
+                  currentPricesBySymbol={currentPricesBySymbol}
                   ticker={tickers[activeSymbol]}
                   instrument={activeInstrument}
                   user={user}
@@ -6636,6 +6659,7 @@ export default function App() {
             <TradePanel
               symbol={activeSymbol}
               currentPrice={tickers[activeSymbol]?.lastPrice}
+              currentPricesBySymbol={currentPricesBySymbol}
               ticker={tickers[activeSymbol]}
               instrument={activeInstrument}
               user={user}

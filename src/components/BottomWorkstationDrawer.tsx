@@ -37,8 +37,8 @@ import { formatPrice } from '../lib/format';
 import {
   computeBybitClosedPnlStats,
   computeClosedRecordRoiPct,
-  computeLiveBybitPortfolioPnl,
   computeLiveBybitPositionPnl,
+  computeLiveBybitWalletSummary,
 } from '../lib/bybitPnl';
 import { computePaperPositionPnl } from '../lib/paperTrading';
 import { BybitPnlChart } from './BybitPnlChart';
@@ -253,20 +253,16 @@ export function BottomWorkstationDrawer({
     [bybitDashboard?.closedPnl]
   );
   const bybitTotalActive = bybitPositions.length + bybitOpenOrders.length;
-  const liveBybitPortfolio = useMemo(
-    () =>
-      computeLiveBybitPortfolioPnl(
-        bybitPositions,
-        currentPricesBySymbol,
-        bybitDashboard?.wallet.totalPerpUPL ?? 0
-      ),
-    [bybitPositions, currentPricesBySymbol, bybitDashboard?.wallet.totalPerpUPL]
+  const liveBybitWalletSummary = useMemo(
+    () => computeLiveBybitWalletSummary(bybitDashboard, currentPricesBySymbol),
+    [bybitDashboard, currentPricesBySymbol]
   );
   const bybitClosedStats = useMemo(
     () => computeBybitClosedPnlStats(bybitClosedPnl),
     [bybitClosedPnl]
   );
-  const bybitUnrealizedPnl = liveBybitPortfolio.totalPnlUsd;
+  const bybitUnrealizedPnl = liveBybitWalletSummary.liveOpenPnl;
+  const bybitLiveEquity = liveBybitWalletSummary.liveEquity;
   const bybitEnvBadge =
     bybitStatus?.environment === 'demo'
       ? 'DEMO'
@@ -1290,7 +1286,7 @@ export function BottomWorkstationDrawer({
                   <span className="text-[#93a7c8]">
                     Equity{' '}
                     <strong className="text-[#e6eefc]">
-                      ${bybitDashboard.wallet.totalEquity.toFixed(2)}
+                      ${bybitLiveEquity.toFixed(2)}
                     </strong>
                   </span>
                   <span className="text-[#93a7c8]">

@@ -156,6 +156,47 @@ export function computePaperPositionPnl(pos: PaperPosition, markPrice: number): 
   return diff * pos.qty;
 }
 
+export function resolvePaperPositionMarkPrice(
+  pos: Pick<PaperPosition, 'symbol' | 'entryPrice'>,
+  currentPricesBySymbol?: Record<string, number>,
+  activeSymbol?: string,
+  activeMarkPrice?: number
+): number {
+  const mappedPrice = currentPricesBySymbol?.[pos.symbol];
+  if (typeof mappedPrice === 'number' && Number.isFinite(mappedPrice) && mappedPrice > 0) {
+    return mappedPrice;
+  }
+  if (
+    activeSymbol &&
+    pos.symbol === activeSymbol &&
+    typeof activeMarkPrice === 'number' &&
+    Number.isFinite(activeMarkPrice) &&
+    activeMarkPrice > 0
+  ) {
+    return activeMarkPrice;
+  }
+  return pos.entryPrice;
+}
+
+export function computePaperPortfolioUnrealizedPnl(
+  positions: readonly PaperPosition[],
+  currentPricesBySymbol?: Record<string, number>,
+  activeSymbol?: string,
+  activeMarkPrice?: number
+): number {
+  let total = 0;
+  for (const pos of positions) {
+    const mark = resolvePaperPositionMarkPrice(
+      pos,
+      currentPricesBySymbol,
+      activeSymbol,
+      activeMarkPrice
+    );
+    total += computePaperPositionPnl(pos, mark);
+  }
+  return total;
+}
+
 export function sanitizeBracketLevels(
   side: 'Buy' | 'Sell',
   entryPrice: number,

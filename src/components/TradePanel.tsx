@@ -48,14 +48,20 @@ import {
 import { formatPrice } from '../lib/format';
 import { calculateTradeRisk } from '../lib/riskCalculator';
 import {
+  computeLiveBybitPositionPnl,
+  computeLiveBybitWalletSummary,
+} from '../lib/bybitPnl';
+import {
   cancelPaperOrder,
   closePaperPosition,
+  computePaperPortfolioUnrealizedPnl,
   computePaperPositionPnl,
   createDefaultPaperAccount,
   DEFAULT_PAPER_BALANCE_USD,
   evaluatePaperAccountOnPrice,
   loadPaperAccount,
   placePaperOrder,
+  resolvePaperPositionMarkPrice,
   savePaperAccount,
   updatePaperOrderLevels,
   updatePaperPositionLevels,
@@ -71,6 +77,7 @@ export interface TradeLevelDragPatch {
 interface TradePanelProps {
   symbol: string;
   currentPrice?: number;
+  currentPricesBySymbol?: Record<string, number>;
   ticker?: BybitTicker;
   instrument?: BybitPerpInstrument;
   user: UserProfile | null;
@@ -123,6 +130,7 @@ const BROKER_MODE_STORAGE_KEY = 'sentinel_trade_broker_mode_v1';
 export function TradePanel({
   symbol,
   currentPrice,
+  currentPricesBySymbol,
   ticker,
   instrument,
   user,
@@ -475,11 +483,26 @@ export function TradePanel({
   const rawSl = slEnabled && slStr.trim() ? Number(slStr) : null;
   const parsedTp = rawTp !== null && Number.isFinite(rawTp) && rawTp > 0 ? rawTp : null;
   const parsedSl = rawSl !== null && Number.isFinite(rawSl) && rawSl > 0 ? rawSl : null;
+  const effectivePricesBySymbol = useMemo<Record<string, number>>(() => {
+    if (!currentPricesBySymbol) {
+      return liveMarkPrice > 0 ? { [symbol]: liveMarkPrice } : {};
+    }
+    if (liveMarkPrice > 0 && currentPricesBySymbol[symbol] !== liveMarkPrice) {
+      return { ...currentPricesBySymbol, [symbol]: liveMarkPrice };
+    }
+    return currentPricesBySymbol;
+  }, [currentPricesBySymbol, symbol, liveMarkPrice]);
+
+  const liveBybitSummary = useMemo(
+    () => computeLiveBybitWalletSummary(dashboard, effectivePricesBySymbol),
+    [dashboard, effectivePricesBySymbol]
+  );
+
   const liveBybitBalanceUsd =
     status?.connected && dashboard
-      ? dashboard.wallet.totalEquity > 0
-        ? dashboard.wallet.totalEquity
-        : dashboard.wallet.totalWalletBalance
+      ? liveBybitSummary.liveEquity > 0
+        ? liveBybitSummary.liveEquity
+        : liveBybitSummary.walletBalance
       : 0;
   const accountBalance =
     brokerMode === 'bybit' ? Math.max(0, liveBybitBalanceUsd) : Number(balanceStr) || 0;
@@ -941,11 +964,13 @@ export function TradePanel({
 
   const paperUnrealizedPnl = useMemo(
     () =>
-      paperAccount.positions.reduce((acc, pos) => {
-        const mark = pos.symbol === symbol && liveMarkPrice > 0 ? liveMarkPrice : pos.entryPrice;
-        return acc + computePaperPositionPnl(pos, mark);
-      }, 0),
-    [paperAccount.positions, symbol, liveMarkPrice]
+      computePaperPortfolioUnrealizedPnl(
+        paperAccount.positions,
+        effectivePricesBySymbol,
+        symbol,
+        liveMarkPrice
+      ),
+    [paperAccount.positions, effectivePricesBySymbol, symbol, liveMarkPrice]
   );
 
   return (
@@ -1407,30 +1432,30 @@ export function TradePanel({
               <div className="flex items-center justify-between">
                 <span className="text-[#787b86]">Wallet</span>
                 <span className="text-[#cbd5e1] font-semibold">
-                  ${dashboard.wallet.totalWalletBalance.toFixed(2)}
+                  ${liveBybitSummary.walletBalance.toFixed(2)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-[#787b86]">Equity</span>
                 <span className="text-[#f1f5f9] font-bold">
-                  ${dashboard.wallet.totalEquity.toFixed(2)}
+                  ${liveBybitSummary.liveEquity.toFixed(2)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-[#787b86]">Avail</span>
                 <span className="text-[#cbd5e1]">
-                  ${dashboard.wallet.totalAvailableBalance.toFixed(2)}
+                  ${liveBybitSummary.availableBalance.toFixed(2)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-[#787b86]">Open P&amp;L</span>
                 <span
                   className={`font-bold ${
-                    dashboard.wallet.totalPerpUPL >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'
+                    liveBybitSummary.liveOpenPnl >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'
                   }`}
                 >
-                  {dashboard.wallet.totalPerpUPL >= 0 ? '+' : ''}$
-                  {dashboard.wallet.totalPerpUPL.toFixed(2)}
+                  {liveBybitSummary.liveOpenPnl >= 0 ? '+' : ''}$
+                  {liveBybitSummary.liveOpenPnl.toFixed(2)}
                 </span>
               </div>
             </div>
@@ -1732,8 +1757,20 @@ export function TradePanel({
                   Paper Positions ({paperAccount.positions.length})
                 </div>
                 {paperAccount.positions.map((pos) => {
-                  const mark =
-                    pos.symbol === symbol && liveMarkPrice > 0 ? liveMarkPrice : pos.entryPrice;
+                  const mark = resolvePaperPositionMarkPrice(
+                    pos,
+                    effectivePricesBySymbol,
+                    symbol,
+                    liveMarkPrice
+                  );
+                  const posScale =
+                    pos.symbol === symbol
+                      ? priceScale
+                      : pos.entryPrice < 1
+                        ? 5
+                        : pos.entryPrice < 100
+                          ? 3
+                          : 2;
                   const pnl = computePaperPositionPnl(pos, mark);
                   const isEditingThis =
                     editingTpSlTarget?.kind === 'position' && editingTpSlTarget.id === pos.id;
@@ -1752,7 +1789,7 @@ export function TradePanel({
                       </div>
                       <div className="flex justify-between items-center text-[10px] text-[#787b86]">
                         <span>
-                          {pos.qty} @ {formatPrice(pos.entryPrice, priceScale)}
+                          {pos.qty} @ {formatPrice(pos.entryPrice, posScale)}
                         </span>
                         <div className="flex items-center gap-2">
                           <button
@@ -1764,10 +1801,10 @@ export function TradePanel({
                               } else {
                                 setEditingTpSlTarget({ kind: 'position', id: pos.id });
                                 setEditTpInput(
-                                  pos.takeProfit !== null ? pos.takeProfit.toFixed(priceScale) : ''
+                                  pos.takeProfit !== null ? pos.takeProfit.toFixed(posScale) : ''
                                 );
                                 setEditSlInput(
-                                  pos.stopLoss !== null ? pos.stopLoss.toFixed(priceScale) : ''
+                                  pos.stopLoss !== null ? pos.stopLoss.toFixed(posScale) : ''
                                 );
                                 setEditTpSlError(null);
                               }
@@ -1800,13 +1837,13 @@ export function TradePanel({
                         <span>
                           TP:{' '}
                           <strong className={pos.takeProfit !== null ? 'text-[#10b981]' : 'text-[#64748b]'}>
-                            {pos.takeProfit !== null ? formatPrice(pos.takeProfit, priceScale) : 'Not set'}
+                            {pos.takeProfit !== null ? formatPrice(pos.takeProfit, posScale) : 'Not set'}
                           </strong>
                         </span>
                         <span>
                           SL:{' '}
                           <strong className={pos.stopLoss !== null ? 'text-[#f59e0b]' : 'text-[#64748b]'}>
-                            {pos.stopLoss !== null ? formatPrice(pos.stopLoss, priceScale) : 'Not set'}
+                            {pos.stopLoss !== null ? formatPrice(pos.stopLoss, posScale) : 'Not set'}
                           </strong>
                         </span>
                       </div>
@@ -1815,7 +1852,7 @@ export function TradePanel({
                           <div className="grid grid-cols-2 gap-1.5">
                             <label className="space-y-0.5">
                               <span className="block text-[9.5px] text-[#10b981]">
-                                Take Profit ({pos.side === 'Buy' ? '>' : '<'} {formatPrice(pos.entryPrice, priceScale)})
+                                Take Profit ({pos.side === 'Buy' ? '>' : '<'} {formatPrice(pos.entryPrice, posScale)})
                               </span>
                               <input
                                 type="number"
@@ -1831,7 +1868,7 @@ export function TradePanel({
                             </label>
                             <label className="space-y-0.5">
                               <span className="block text-[9.5px] text-[#f59e0b]">
-                                Stop Loss ({pos.side === 'Buy' ? '<' : '>'} {formatPrice(pos.entryPrice, priceScale)})
+                                Stop Loss ({pos.side === 'Buy' ? '<' : '>'} {formatPrice(pos.entryPrice, posScale)})
                               </span>
                               <input
                                 type="number"
@@ -2318,6 +2355,10 @@ export function TradePanel({
                     {dashboard.positions.map((pos) => {
                       const posKey = `${pos.symbol}-${pos.side}`;
                       const posScale = pos.avgPrice < 1 ? 5 : pos.avgPrice < 100 ? 3 : 2;
+                      const livePos = computeLiveBybitPositionPnl(
+                        pos,
+                        effectivePricesBySymbol[pos.symbol]
+                      );
                       const isEditingBybit =
                         editingTpSlTarget?.kind === 'bybit_position' &&
                         editingTpSlTarget.id === posKey;
@@ -2332,10 +2373,10 @@ export function TradePanel({
                             </span>
                             <span
                               className={
-                                pos.unrealisedPnl >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'
+                                livePos.pnlUsd >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'
                               }
                             >
-                              {pos.unrealisedPnl >= 0 ? '+' : ''}${pos.unrealisedPnl.toFixed(2)}
+                              {livePos.pnlUsd >= 0 ? '+' : ''}${livePos.pnlUsd.toFixed(2)}
                             </span>
                           </div>
                           <div className="flex items-center justify-between text-[10px] text-[#787b86]">

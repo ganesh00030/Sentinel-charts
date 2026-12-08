@@ -1,4 +1,8 @@
-import type { BybitClosedPnlRecord, BybitPosition } from '../../shared/types';
+import type {
+  BybitClosedPnlRecord,
+  BybitPosition,
+  BybitTradeDashboard,
+} from '../../shared/types';
 
 export interface LiveBybitPositionPnl {
   symbol: string;
@@ -124,6 +128,81 @@ export function computeLiveBybitPortfolioPnl(
     totalMarginUsd,
     totalRoiPct,
     items,
+  };
+}
+
+export interface LiveBybitWalletSummary {
+  walletBalance: number;
+  availableBalance: number;
+  liveOpenPnl: number;
+  liveEquity: number;
+  portfolio: {
+    totalPnlUsd: number;
+    totalMarginUsd: number;
+    totalRoiPct: number;
+    items: LiveBybitPositionPnl[];
+  };
+}
+
+/**
+ * Computes real-time Bybit wallet summary (live Open P&L and tick-adjusted Equity)
+ * using live ticker prices across ALL open positions regardless of the active chart symbol.
+ */
+export function computeLiveBybitWalletSummary(
+  dashboard: BybitTradeDashboard | null | undefined,
+  currentPricesBySymbol: Record<string, number>
+): LiveBybitWalletSummary {
+  if (!dashboard) {
+    return {
+      walletBalance: 0,
+      availableBalance: 0,
+      liveOpenPnl: 0,
+      liveEquity: 0,
+      portfolio: {
+        totalPnlUsd: 0,
+        totalMarginUsd: 0,
+        totalRoiPct: 0,
+        items: [],
+      },
+    };
+  }
+
+  const activePositions = dashboard.positions.filter((p) => p.side !== 'None' && p.size > 0);
+  const portfolio = computeLiveBybitPortfolioPnl(
+    activePositions,
+    currentPricesBySymbol,
+    dashboard.wallet.totalPerpUPL
+  );
+
+  const reportedPositionsUpl = activePositions.reduce(
+    (sum, p) => sum + (Number.isFinite(p.unrealisedPnl) ? p.unrealisedPnl : 0),
+    0
+  );
+  const reportedWalletUpl = Number.isFinite(dashboard.wallet.totalPerpUPL)
+    ? dashboard.wallet.totalPerpUPL
+    : 0;
+  const liveOpenPnl = activePositions.length > 0 ? portfolio.totalPnlUsd : reportedWalletUpl;
+  const uplDelta = activePositions.length > 0 ? portfolio.totalPnlUsd - reportedPositionsUpl : 0;
+
+  const walletBalance = Number.isFinite(dashboard.wallet.totalWalletBalance)
+    ? dashboard.wallet.totalWalletBalance
+    : 0;
+  const availableBalance = Number.isFinite(dashboard.wallet.totalAvailableBalance)
+    ? dashboard.wallet.totalAvailableBalance
+    : 0;
+  const reportedEquity = Number.isFinite(dashboard.wallet.totalEquity)
+    ? dashboard.wallet.totalEquity
+    : 0;
+
+  const liveEquity =
+    reportedEquity > 0 ? reportedEquity + uplDelta : walletBalance + liveOpenPnl;
+
+  return {
+    walletBalance,
+    availableBalance,
+    liveOpenPnl,
+    liveEquity,
+    portfolio,
   };
 }
 

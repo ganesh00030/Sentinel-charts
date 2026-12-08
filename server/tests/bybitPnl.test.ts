@@ -1,12 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { BybitClosedPnlRecord, BybitPosition } from '../../shared/types.ts';
+import type {
+  BybitClosedPnlRecord,
+  BybitPosition,
+  BybitTradeDashboard,
+  PaperPosition,
+} from '../../shared/types.ts';
 import {
   computeBybitClosedPnlStats,
   computeClosedRecordRoiPct,
   computeLiveBybitPortfolioPnl,
   computeLiveBybitPositionPnl,
+  computeLiveBybitWalletSummary,
 } from '../../src/lib/bybitPnl.ts';
+import {
+  computePaperPortfolioUnrealizedPnl,
+  resolvePaperPositionMarkPrice,
+} from '../../src/lib/paperTrading.ts';
 import { BybitPrivateClient } from '../bybit/privateClient.ts';
 
 function makePosition(overrides?: Partial<BybitPosition>): BybitPosition {
@@ -237,4 +247,107 @@ test('BybitPrivateClient.getClosedPnl maps Bybit V5 closing order sides to posit
   const dash = await client.getDashboard('BTCUSDT');
   assert.equal(dash.closedPnl?.length, 2);
   assert.equal(dash.closedPnl?.[0].orderId, 'closed-1');
+});
+
+test('paper trading unrealized PnL updates live for non-active chart pairs using currentPricesBySymbol', () => {
+  const positions: PaperPosition[] = [
+    {
+      id: 'p-eth',
+      symbol: 'ETHUSDT',
+      side: 'Buy',
+      qty: 2,
+      entryPrice: 3_000,
+      leverage: 10,
+      takeProfit: 3_400,
+      stopLoss: 2_850,
+      openedAt: 1_700_000_000_000,
+    },
+    {
+      id: 'p-sol',
+      symbol: 'SOLUSDT',
+      side: 'Sell',
+      qty: 10,
+      entryPrice: 150,
+      leverage: 5,
+      takeProfit: 130,
+      stopLoss: 165,
+      openedAt: 1_700_000_010_000,
+    },
+  ];
+
+  // User is currently viewing BTCUSDT, NOT ETHUSDT or SOLUSDT
+  const pricesBySymbol = {
+    BTCUSDT: 90_000,
+    ETHUSDT: 3_120, // +240 on 2 ETH long
+    SOLUSDT: 145, // +50 on 10 SOL short
+  };
+
+  assert.equal(resolvePaperPositionMarkPrice(positions[0], pricesBySymbol, 'BTCUSDT', 90_000), 3_120);
+  assert.equal(resolvePaperPositionMarkPrice(positions[1], pricesBySymbol, 'BTCUSDT', 90_000), 145);
+  assert.equal(
+    computePaperPortfolioUnrealizedPnl(positions, pricesBySymbol, 'BTCUSDT', 90_000),
+    290
+  );
+
+  // When live prices tick again while still viewing BTCUSDT, unrealized PnL updates immediately
+  const nextPrices = { ...pricesBySymbol, ETHUSDT: 2_950, SOLUSDT: 152 }; // -100 + -20 = -120
+  assert.equal(
+    computePaperPortfolioUnrealizedPnl(positions, nextPrices, 'BTCUSDT', 90_000),
+    -120
+  );
+
+  // Fallback to entryPrice only when neither mapped price nor active symbol price exists
+  assert.equal(resolvePaperPositionMarkPrice(positions[0], { BTCUSDT: 90_000 }, 'BTCUSDT', 90_000), 3_000);
+});
+
+test('computeLiveBybitWalletSummary updates live Open P&L and Equity for non-active pairs', () => {
+  const dashboard: BybitTradeDashboard = {
+    environment: 'mainnet',
+    testnet: false,
+    wallet: {
+      totalEquity: 2_550,
+      totalWalletBalance: 2_500,
+      totalAvailableBalance: 2_100,
+      totalPerpUPL: 50,
+      accountIMRate: 0.16,
+      accountMMRate: 0.01,
+    },
+    positions: [
+      makePosition({
+        symbol: 'ETHUSDT',
+        side: 'Buy',
+        size: 1,
+        avgPrice: 3_000,
+        markPrice: 3_050,
+        unrealisedPnl: 50,
+        leverage: 10,
+      }),
+      makePosition({
+        symbol: 'SOLUSDT',
+        side: 'Sell',
+        size: 10,
+        avgPrice: 150,
+        markPrice: 150,
+        unrealisedPnl: 0,
+        leverage: 5,
+      }),
+    ],
+    openOrders: [],
+    executions: [],
+    closedPnl: [],
+    updatedAt: new Date(1_700_000_000_000).toISOString(),
+  };
+
+  // User is viewing BTCUSDT while ETHUSDT and SOLUSDT tick live
+  const summary = computeLiveBybitWalletSummary(dashboard, {
+    BTCUSDT: 90_000,
+    ETHUSDT: 3_150, // live +150 (vs reported +50 -> +100 delta)
+    SOLUSDT: 147, // live +30 (vs reported 0 -> +30 delta)
+  });
+
+  assert.equal(summary.liveOpenPnl, 180);
+  // Reported equity 2550 + (+130 UPL delta) = 2680
+  assert.equal(summary.liveEquity, 2_680);
+  assert.equal(summary.walletBalance, 2_500);
+  assert.equal(summary.availableBalance, 2_100);
 });

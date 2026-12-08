@@ -26,8 +26,8 @@ import type {
 import { computeUnrealizedPnl } from '../chart/replay';
 import {
   computeClosedRecordRoiPct,
-  computeLiveBybitPortfolioPnl,
   computeLiveBybitPositionPnl,
+  computeLiveBybitWalletSummary,
 } from '../lib/bybitPnl';
 import { formatPrice } from '../lib/format';
 import { computePaperPositionPnl } from '../lib/paperTrading';
@@ -177,18 +177,13 @@ export function MobilePositionsPanel({
     () => bybitDashboard?.closedPnl ?? [],
     [bybitDashboard?.closedPnl]
   );
-  const bybitWalletBalance = bybitDashboard?.wallet.totalWalletBalance ?? 0;
-  const bybitEquity = bybitDashboard?.wallet.totalEquity ?? 0;
-  const liveBybitPortfolio = useMemo(
-    () =>
-      computeLiveBybitPortfolioPnl(
-        bybitPositions,
-        currentPricesBySymbol,
-        bybitDashboard?.wallet.totalPerpUPL ?? 0
-      ),
-    [bybitPositions, currentPricesBySymbol, bybitDashboard?.wallet.totalPerpUPL]
+  const liveBybitWalletSummary = useMemo(
+    () => computeLiveBybitWalletSummary(bybitDashboard, currentPricesBySymbol),
+    [bybitDashboard, currentPricesBySymbol]
   );
-  const bybitUnrealizedPnl = liveBybitPortfolio.totalPnlUsd;
+  const bybitWalletBalance = liveBybitWalletSummary.walletBalance;
+  const bybitEquity = liveBybitWalletSummary.liveEquity;
+  const bybitUnrealizedPnl = liveBybitWalletSummary.liveOpenPnl;
   const bybitEnvBadge =
     bybitStatus?.environment === 'demo'
       ? 'DEMO'
