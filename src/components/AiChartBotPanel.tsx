@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BellPlus, Bot, Check, Code2, Send, SlidersHorizontal, Sparkles, X } from 'lucide-react';
+import { BellPlus, Bot, Check, Code2, RotateCcw, Send, SlidersHorizontal, Sparkles, X } from 'lucide-react';
 import type {
   AiChartBotResponse,
   AlertConditionType,
@@ -54,6 +54,7 @@ export function AiChartBotPanel({
   onClose,
 }: AiChartBotPanelProps) {
   const [prompt, setPrompt] = useState('');
+  const [lastPrompt, setLastPrompt] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AiChartBotResponse | null>(null);
@@ -68,6 +69,7 @@ export function AiChartBotPanel({
   const runPrompt = async (text: string) => {
     const cleaned = text.trim();
     if (!cleaned) return;
+    setLastPrompt(cleaned);
     setLoading(true);
     setError(null);
     setAppliedState({ alerts: {} });
@@ -154,9 +156,20 @@ export function AiChartBotPanel({
           {error && (
             <div
               role="alert"
-              className="text-xs text-[#f43f5e] bg-[#f43f5e]/10 border border-[#f43f5e]/40 rounded-lg p-3"
+              className="text-xs text-[#f43f5e] bg-[#f43f5e]/10 border border-[#f43f5e]/40 rounded-lg p-3 flex items-start justify-between gap-3"
             >
-              {error}
+              <p className="leading-relaxed break-words">{error}</p>
+              {lastPrompt && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void runPrompt(lastPrompt)}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#f43f5e]/20 hover:bg-[#f43f5e]/30 border border-[#f43f5e]/40 text-[#fda4af] text-[11px] font-semibold cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              )}
             </div>
           )}
 
