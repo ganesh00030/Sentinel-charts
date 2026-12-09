@@ -26,7 +26,7 @@ COPY server.ts tsconfig.json ./
 
 # Hugging Face Spaces runs containers as UID 1000 (node) and routes traffic to port 7860 by default.
 # Render/Koyeb automatically override PORT via environment variable at runtime.
-RUN mkdir -p /app/data /data && chown -R node:node /app /data && chmod -R 775 /app/data /data
+RUN mkdir -p /app/data /data /var/data && chown -R node:node /app /data /var/data && chmod -R 775 /app/data /data /var/data
 
 ENV NODE_ENV=production
 ENV PORT=7860

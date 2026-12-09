@@ -24,6 +24,50 @@ export interface DbUserRow {
   created_at: string;
 }
 
+function openSqliteWithFallback(dbPath: string): Database.Database {
+  if (dbPath === ':memory:') {
+    return new Database(':memory:');
+  }
+
+  const filename = path.basename(dbPath) || 'perpview.sqlite';
+  const candidates = Array.from(
+    new Set([
+      path.resolve(dbPath),
+      path.resolve(process.cwd(), 'data', filename),
+      path.join('/tmp', filename),
+    ])
+  );
+
+  let lastErr: unknown;
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
+    try {
+      fs.mkdirSync(path.dirname(candidate), { recursive: true });
+      const db = new Database(candidate);
+      if (i > 0) {
+        console.warn(
+          `[PerpView] Primary SQLITE_DB_PATH (${candidates[0]}) was not writable; using fallback database at ${candidate}`
+        );
+      }
+      return db;
+    } catch (err) {
+      lastErr = err;
+      const code = (err as { code?: string } | null)?.code;
+      if (
+        code === 'EACCES' ||
+        code === 'EPERM' ||
+        code === 'EROFS' ||
+        code === 'SQLITE_CANTOPEN'
+      ) {
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastErr;
+}
+
 export class AppDatabase {
   public readonly db: Database.Database;
 
@@ -32,14 +76,7 @@ export class AppDatabase {
   }
 
   constructor(dbPath: string) {
-    if (dbPath !== ':memory:') {
-      const resolved = path.resolve(dbPath);
-      fs.mkdirSync(path.dirname(resolved), { recursive: true });
-      this.db = new Database(resolved);
-    } else {
-      this.db = new Database(':memory:');
-    }
-
+    this.db = openSqliteWithFallback(dbPath);
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('foreign_keys = ON');
     this.initSchema();
