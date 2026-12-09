@@ -5278,6 +5278,9 @@ export const TradingChartPane = memo(function TradingChartPane({
       chartSettings.alerts.showAlertLines,
       (p) => formatPrice(p, priceScale)
     );
+    setHoveredAlertId((prev) =>
+      prev && !symbolPriceAlerts.some((a) => a.id === prev) ? null : prev
+    );
     scheduleOverlayDraw();
     scheduleViewportTickRef.current();
   }, [
@@ -5288,6 +5291,37 @@ export const TradingChartPane = memo(function TradingChartPane({
     chartSettings.alerts.showAlertLines,
     scheduleOverlayDraw,
   ]);
+
+  // Immediately strip a disarmed one-time price alert line from the canvas overlay on the same frame
+  // `alert_triggered` arrives, without waiting for parent React reconciliation or SMC indicator state.
+  useEffect(() => {
+    if (!wsClient) return;
+    const unsub = wsClient.onMessage((msg) => {
+      if (msg.type !== 'alert_triggered') return;
+      const isTest = typeof msg.log.message === 'string' && msg.log.message.startsWith('[TEST]');
+      if (isTest) return;
+      const alertId = msg.log.alertId;
+      if (!alertId) return;
+      const matchingRule = symbolPriceAlertsRef.current.find((a) => a.id === alertId);
+      const shouldDisarm = Boolean(msg.log.disarmed) || matchingRule?.frequency === 'once';
+      if (!shouldDisarm) return;
+
+      const prevLines = alertGuideLinesRef.current;
+      const nextLines = prevLines.filter(
+        (line) => line.id !== alertId && !(line.id && line.id.startsWith(`${alertId}:`))
+      );
+      if (nextLines.length !== prevLines.length || matchingRule) {
+        symbolPriceAlertsRef.current = symbolPriceAlertsRef.current.filter((a) => a.id !== alertId);
+        alertGuideLinesRef.current = nextLines;
+        setHoveredAlertId((prev) => (prev === alertId ? null : prev));
+        scheduleOverlayDraw();
+        scheduleViewportTickRef.current();
+      }
+    });
+    return () => {
+      unsub();
+    };
+  }, [wsClient, scheduleOverlayDraw]);
 
   // 5E. Sync Trade Panel Live Order Preview Price Lines (Entry / TP / SL)
   useEffect(() => {

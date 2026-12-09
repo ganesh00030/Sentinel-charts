@@ -13,15 +13,35 @@ import {
   sanitizeApiCredential,
   type BybitPrivateCredentials,
 } from '../bybit/privateClient.ts';
-import type { BybitTradeStatus, PlaceBybitOrderRequest } from '../../shared/types.ts';
+import {
+  normalizeBybitAccountSlot,
+  sanitizeBybitAccountName,
+  type BybitAccountSlot,
+  type BybitTradeStatus,
+  type PlaceBybitOrderRequest,
+} from '../../shared/types.ts';
 
 const SYMBOL_RE = /^[A-Z0-9]{2,20}$/;
 
+function extractAccountSlot(req: AuthenticatedRequest): BybitAccountSlot {
+  const fromQuery = req.query.accountSlot ?? req.query.account;
+  const fromBody =
+    req.body && typeof req.body === 'object'
+      ? (req.body as Record<string, unknown>).accountSlot
+      : undefined;
+  return normalizeBybitAccountSlot(fromQuery ?? fromBody);
+}
+
 function resolveCredentials(
   db: AppDatabase,
-  userId: string
+  userId: string,
+  accountSlot: BybitAccountSlot = 'bybit_1'
 ): { creds: BybitPrivateCredentials; status: BybitTradeStatus } {
-  const stored = db.getTradeCredentials(userId);
+  const slot = normalizeBybitAccountSlot(accountSlot);
+  const labels = db.getTradeAccountLabels(userId);
+  const accountName = labels[slot];
+
+  const stored = db.getTradeCredentials(userId, slot);
   if (stored) {
     try {
       const apiKey = decryptVaultSecret(stored.apiKeyEnc);
@@ -37,6 +57,8 @@ function resolveCredentials(
           environment,
           apiKeyMask: stored.apiKeyMask,
           updatedAt: stored.updatedAt,
+          accountSlot: slot,
+          accountName,
         },
       };
     } catch {
@@ -44,14 +66,17 @@ function resolveCredentials(
     }
   }
 
-  const envKey = process.env.BYBIT_API_KEY ? sanitizeApiCredential(process.env.BYBIT_API_KEY) : '';
-  const envSecret = process.env.BYBIT_API_SECRET
-    ? sanitizeApiCredential(process.env.BYBIT_API_SECRET)
-    : '';
-  const envEnvironment = resolveBybitEnvironment(
-    process.env.BYBIT_ENVIRONMENT,
-    process.env.BYBIT_TESTNET === 'true'
-  );
+  const rawEnvKey = slot === 'bybit_2' ? process.env.BYBIT_API_KEY_2 : process.env.BYBIT_API_KEY;
+  const rawEnvSecret =
+    slot === 'bybit_2' ? process.env.BYBIT_API_SECRET_2 : process.env.BYBIT_API_SECRET;
+  const rawEnvNetwork =
+    slot === 'bybit_2' ? process.env.BYBIT_ENVIRONMENT_2 : process.env.BYBIT_ENVIRONMENT;
+  const rawEnvTestnet =
+    slot === 'bybit_2' ? process.env.BYBIT_TESTNET_2 : process.env.BYBIT_TESTNET;
+
+  const envKey = rawEnvKey ? sanitizeApiCredential(rawEnvKey) : '';
+  const envSecret = rawEnvSecret ? sanitizeApiCredential(rawEnvSecret) : '';
+  const envEnvironment = resolveBybitEnvironment(rawEnvNetwork, rawEnvTestnet === 'true');
   const envTestnet = envEnvironment === 'testnet';
   if (envKey && envSecret) {
     return {
@@ -63,19 +88,23 @@ function resolveCredentials(
         environment: envEnvironment,
         apiKeyMask: maskApiKey(envKey),
         updatedAt: null,
+        accountSlot: slot,
+        accountName,
       },
     };
   }
 
   return {
-    creds: { apiKey: '', apiSecret: '', testnet: false, environment: 'mainnet' },
+    creds: { apiKey: '', apiSecret: '', testnet: false, environment: 'demo' },
     status: {
       connected: false,
       source: 'none',
       testnet: false,
-      environment: 'mainnet',
+      environment: 'demo',
       apiKeyMask: null,
       updatedAt: null,
+      accountSlot: slot,
+      accountName,
     },
   };
 }
@@ -84,12 +113,36 @@ export function createTradeRouter(db: AppDatabase): Router {
   const router = Router();
   router.use(createAuthMiddleware(db));
 
+  router.get('/accounts', (req: AuthenticatedRequest, res) => {
+    const slot1 = resolveCredentials(db, req.user!.id, 'bybit_1').status;
+    const slot2 = resolveCredentials(db, req.user!.id, 'bybit_2').status;
+    res.json({
+      accounts: {
+        bybit_1: slot1,
+        bybit_2: slot2,
+      },
+    });
+  });
+
+  router.patch('/account-name', (req: AuthenticatedRequest, res) => {
+    const accountSlot = extractAccountSlot(req);
+    const rawName = typeof req.body?.name === 'string' ? req.body.name : '';
+    const accountName = db.setTradeAccountLabel(
+      req.user!.id,
+      accountSlot,
+      sanitizeBybitAccountName(rawName, accountSlot)
+    );
+    res.json({ accountSlot, accountName });
+  });
+
   router.get('/status', (req: AuthenticatedRequest, res) => {
-    const { status } = resolveCredentials(db, req.user!.id);
+    const accountSlot = extractAccountSlot(req);
+    const { status } = resolveCredentials(db, req.user!.id, accountSlot);
     res.json(status);
   });
 
   router.put('/credentials', async (req: AuthenticatedRequest, res) => {
+    const accountSlot = extractAccountSlot(req);
     const apiKey =
       typeof req.body?.apiKey === 'string' ? sanitizeApiCredential(req.body.apiKey) : '';
     const apiSecret =
@@ -115,8 +168,10 @@ export function createTradeRouter(db: AppDatabase): Router {
         apiKeyMask: maskApiKey(apiKey),
         testnet,
         environment,
+        accountSlot,
       });
 
+      const labels = db.getTradeAccountLabels(req.user!.id);
       const status: BybitTradeStatus = {
         connected: true,
         source: 'user',
@@ -124,6 +179,8 @@ export function createTradeRouter(db: AppDatabase): Router {
         environment: saved.environment,
         apiKeyMask: saved.apiKeyMask,
         updatedAt: saved.updatedAt,
+        accountSlot,
+        accountName: labels[accountSlot],
       };
       res.json(status);
     } catch (err) {
@@ -148,17 +205,20 @@ export function createTradeRouter(db: AppDatabase): Router {
   });
 
   router.delete('/credentials', (req: AuthenticatedRequest, res) => {
-    db.deleteTradeCredentials(req.user!.id);
-    const { status } = resolveCredentials(db, req.user!.id);
+    const accountSlot = extractAccountSlot(req);
+    db.deleteTradeCredentials(req.user!.id, accountSlot);
+    const { status } = resolveCredentials(db, req.user!.id, accountSlot);
     res.json(status);
   });
 
   router.get('/dashboard', async (req: AuthenticatedRequest, res) => {
-    const { creds, status } = resolveCredentials(db, req.user!.id);
+    const accountSlot = extractAccountSlot(req);
+    const { creds, status } = resolveCredentials(db, req.user!.id, accountSlot);
     if (!status.connected) {
       res.status(400).json({
-        error: 'Connect your Bybit API Key & API Secret first.',
+        error: `Connect your ${status.accountName || 'Bybit'} API Key & API Secret first.`,
         code: 'BYBIT_NOT_CONNECTED',
+        accountSlot,
       });
       return;
     }
@@ -169,7 +229,7 @@ export function createTradeRouter(db: AppDatabase): Router {
     try {
       const client = new BybitPrivateClient(creds);
       const dashboard = await client.getDashboard(symbol);
-      res.json(dashboard);
+      res.json({ ...dashboard, accountSlot });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to fetch Bybit trade dashboard';
       res.status(502).json({ error: message });
@@ -177,11 +237,13 @@ export function createTradeRouter(db: AppDatabase): Router {
   });
 
   router.post('/order', async (req: AuthenticatedRequest, res) => {
-    const { creds, status } = resolveCredentials(db, req.user!.id);
+    const accountSlot = extractAccountSlot(req);
+    const { creds, status } = resolveCredentials(db, req.user!.id, accountSlot);
     if (!status.connected) {
       res.status(400).json({
-        error: 'Connect your Bybit API Key & API Secret first.',
+        error: `Connect your ${status.accountName || 'Bybit'} API Key & API Secret first.`,
         code: 'BYBIT_NOT_CONNECTED',
+        accountSlot,
       });
       return;
     }
@@ -236,6 +298,7 @@ export function createTradeRouter(db: AppDatabase): Router {
       takeProfit,
       stopLoss,
       reduceOnly,
+      accountSlot,
     };
 
     try {
@@ -249,11 +312,13 @@ export function createTradeRouter(db: AppDatabase): Router {
   });
 
   router.post('/order/cancel', async (req: AuthenticatedRequest, res) => {
-    const { creds, status } = resolveCredentials(db, req.user!.id);
+    const accountSlot = extractAccountSlot(req);
+    const { creds, status } = resolveCredentials(db, req.user!.id, accountSlot);
     if (!status.connected) {
       res.status(400).json({
-        error: 'Connect your Bybit API Key & API Secret first.',
+        error: `Connect your ${status.accountName || 'Bybit'} API Key & API Secret first.`,
         code: 'BYBIT_NOT_CONNECTED',
+        accountSlot,
       });
       return;
     }
@@ -277,11 +342,13 @@ export function createTradeRouter(db: AppDatabase): Router {
   });
 
   router.post('/order/amend', async (req: AuthenticatedRequest, res) => {
-    const { creds, status } = resolveCredentials(db, req.user!.id);
+    const accountSlot = extractAccountSlot(req);
+    const { creds, status } = resolveCredentials(db, req.user!.id, accountSlot);
     if (!status.connected) {
       res.status(400).json({
-        error: 'Connect your Bybit API Key & API Secret first.',
+        error: `Connect your ${status.accountName || 'Bybit'} API Key & API Secret first.`,
         code: 'BYBIT_NOT_CONNECTED',
+        accountSlot,
       });
       return;
     }
@@ -346,11 +413,13 @@ export function createTradeRouter(db: AppDatabase): Router {
   });
 
   router.post('/position/trading-stop', async (req: AuthenticatedRequest, res) => {
-    const { creds, status } = resolveCredentials(db, req.user!.id);
+    const accountSlot = extractAccountSlot(req);
+    const { creds, status } = resolveCredentials(db, req.user!.id, accountSlot);
     if (!status.connected) {
       res.status(400).json({
-        error: 'Connect your Bybit API Key & API Secret first.',
+        error: `Connect your ${status.accountName || 'Bybit'} API Key & API Secret first.`,
         code: 'BYBIT_NOT_CONNECTED',
+        accountSlot,
       });
       return;
     }
@@ -415,3 +484,4 @@ export function createTradeRouter(db: AppDatabase): Router {
 
   return router;
 }
+

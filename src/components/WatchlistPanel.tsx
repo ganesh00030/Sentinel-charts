@@ -42,6 +42,15 @@ import {
   type WatchlistSortState,
   type WatchlistVisibleOrderSnapshot,
 } from '../lib/watchlistSort';
+import {
+  DEFAULT_WATCHLIST_COL_WEIGHTS,
+  buildWatchlistGridTemplate,
+  loadWatchlistColWeights,
+  resizeWatchlistColumns,
+  saveWatchlistColWeights,
+  type WatchlistColumnKey,
+  type WatchlistColumnWeights,
+} from '../lib/watchlistColumns';
 import { triggerHaptic } from '../lib/nativeBridge';
 
 interface WatchlistPanelProps {
@@ -140,14 +149,148 @@ export const WatchlistPanel = memo(function WatchlistPanel({
     sectionDropId: string | null;
   } | null>(null);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const headerGridRef = useRef<HTMLDivElement | null>(null);
   const sectionInputRef = useRef<HTMLInputElement | null>(null);
   const editSectionInputRef = useRef<HTMLInputElement | null>(null);
+  const [colWeights, setColWeights] = useState<WatchlistColumnWeights>(() =>
+    loadWatchlistColWeights()
+  );
+  const colWeightsRef = useRef<WatchlistColumnWeights>(colWeights);
+  colWeightsRef.current = colWeights;
+  const [resizingColKey, setResizingColKey] = useState<WatchlistColumnKey | null>(null);
+  const colResizeDragRef = useRef<{
+    leftKey: WatchlistColumnKey;
+    rightKey: WatchlistColumnKey;
+    startX: number;
+    containerWidth: number;
+    startWeights: WatchlistColumnWeights;
+    latestWeights: WatchlistColumnWeights;
+    rafId: number | null;
+  } | null>(null);
+  const suppressSortClickUntilRef = useRef<number>(0);
   const {
     menu: redListMenu,
     closeMenu: closeRedListMenu,
     shouldSuppressClick,
     getRowPressProps,
   } = useLongPressRedListMenu();
+
+  useEffect(() => {
+    const el = listScrollRef.current;
+    if (el) {
+      el.style.setProperty('--watchlist-grid-cols', buildWatchlistGridTemplate(colWeights));
+    }
+    saveWatchlistColWeights(colWeights);
+  }, [colWeights, searchQuery]);
+
+  useEffect(() => {
+    if (!resizingColKey) return;
+    const handlePointerMove = (e: PointerEvent) => {
+      const drag = colResizeDragRef.current;
+      if (!drag) return;
+      const next = resizeWatchlistColumns(
+        drag.startWeights,
+        drag.leftKey,
+        drag.rightKey,
+        e.clientX - drag.startX,
+        drag.containerWidth
+      );
+      drag.latestWeights = next;
+      if (drag.rafId === null) {
+        drag.rafId = window.requestAnimationFrame(() => {
+          const cur = colResizeDragRef.current;
+          if (!cur) return;
+          cur.rafId = null;
+          listScrollRef.current?.style.setProperty(
+            '--watchlist-grid-cols',
+            buildWatchlistGridTemplate(cur.latestWeights)
+          );
+        });
+      }
+    };
+    const finishResize = () => {
+      const drag = colResizeDragRef.current;
+      colResizeDragRef.current = null;
+      if (drag) {
+        if (drag.rafId !== null) {
+          window.cancelAnimationFrame(drag.rafId);
+        }
+        listScrollRef.current?.style.setProperty(
+          '--watchlist-grid-cols',
+          buildWatchlistGridTemplate(drag.latestWeights)
+        );
+        setColWeights(drag.latestWeights);
+        suppressSortClickUntilRef.current = Date.now() + 180;
+      }
+      setResizingColKey(null);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', finishResize);
+    window.addEventListener('pointercancel', finishResize);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', finishResize);
+      window.removeEventListener('pointercancel', finishResize);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+    };
+  }, [resizingColKey]);
+
+  const startColumnResize = (
+    leftKey: WatchlistColumnKey,
+    rightKey: WatchlistColumnKey,
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const containerWidth = headerGridRef.current?.getBoundingClientRect().width ?? 240;
+    const startWeights = { ...colWeightsRef.current };
+    colResizeDragRef.current = {
+      leftKey,
+      rightKey,
+      startX: e.clientX,
+      containerWidth: Math.max(120, containerWidth),
+      startWeights,
+      latestWeights: startWeights,
+      rafId: null,
+    };
+    setResizingColKey(leftKey);
+  };
+
+  const resetColumnWidths = (e?: React.SyntheticEvent) => {
+    e?.preventDefault();
+    e?.stopPropagation();
+    const defaults = { ...DEFAULT_WATCHLIST_COL_WEIGHTS };
+    listScrollRef.current?.style.setProperty(
+      '--watchlist-grid-cols',
+      buildWatchlistGridTemplate(defaults)
+    );
+    setColWeights(defaults);
+    suppressSortClickUntilRef.current = Date.now() + 180;
+  };
+
+  const handleColumnSeparatorKeyDown = (
+    leftKey: WatchlistColumnKey,
+    rightKey: WatchlistColumnKey,
+    e: React.KeyboardEvent<HTMLDivElement>
+  ) => {
+    if (e.key === 'Home') {
+      resetColumnWidths(e);
+      return;
+    }
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const stepPx = e.key === 'ArrowRight' ? 12 : -12;
+    const containerWidth = Math.max(120, headerGridRef.current?.getBoundingClientRect().width ?? 240);
+    setColWeights((prev) =>
+      resizeWatchlistColumns(prev, leftKey, rightKey, stepPx, containerWidth)
+    );
+  };
 
   useEffect(() => {
     if (isControlledSort) return;
@@ -174,6 +317,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
   }, [activeWatchlistId]);
 
   const handleToggleSort = (key: WatchlistSortKey) => {
+    if (Date.now() < suppressSortClickUntilRef.current) return;
     const next = nextWatchlistSort(sortState, key);
     if (isControlledSort) {
       onChangeSortState?.(next);
@@ -863,29 +1007,36 @@ export const WatchlistPanel = memo(function WatchlistPanel({
           >
             {canReorder && <span className="w-4 shrink-0" aria-hidden="true" />}
             <span className="w-5 shrink-0" aria-hidden="true" />
-            <div className="flex-1 grid grid-cols-[minmax(0,1.2fr)_minmax(58px,0.9fr)_minmax(50px,0.8fr)_minmax(48px,0.75fr)] items-center gap-1.5 min-w-0">
+            <div
+              ref={headerGridRef}
+              className="flex-1 grid grid-cols-[var(--watchlist-grid-cols,minmax(0,33fr)_minmax(0,25fr)_minmax(0,22fr)_minmax(0,20fr))] items-center gap-1.5 min-w-0"
+            >
               {(
                 [
                   {
                     key: 'symbol',
+                    nextKey: 'last' as WatchlistColumnKey,
                     label: 'Symbol',
                     align: 'justify-start text-left',
                     title: 'Sort alphabetically by symbol (A–Z / Z–A)',
                   },
                   {
                     key: 'last',
+                    nextKey: 'chg' as WatchlistColumnKey,
                     label: 'Last',
                     align: 'justify-end text-right',
                     title: 'Sort by Last Price (High–Low / Low–High)',
                   },
                   {
                     key: 'chg',
+                    nextKey: 'chgPct' as WatchlistColumnKey,
                     label: 'Chg',
                     align: 'justify-end text-right',
                     title: 'Sort by 24h price change',
                   },
                   {
                     key: 'chgPct',
+                    nextKey: null,
                     label: 'Chg%',
                     align: 'justify-end text-right',
                     title: 'Sort by 24h percentage change',
@@ -894,23 +1045,52 @@ export const WatchlistPanel = memo(function WatchlistPanel({
               ).map((col) => {
                 const active = sortState?.key === col.key;
                 const dir = active ? sortState.dir : null;
+                const isDraggingThis = resizingColKey === col.key;
                 return (
-                  <button
+                  <div
                     key={col.key}
-                    type="button"
-                    data-testid={`watchlist-sort-${col.key}`}
-                    onClick={() => handleToggleSort(col.key)}
-                    title={col.title}
-                    aria-label={col.title}
-                    aria-pressed={active}
-                    className={`inline-flex items-center gap-0.5 min-w-0 cursor-pointer transition-colors ${col.align} ${
-                      active ? 'text-[#00e0ff] font-semibold' : 'text-[#8b96a8] hover:text-[#e6edf3]'
-                    }`}
+                    className="relative flex items-center min-w-0"
                   >
-                    <span className="truncate">{col.label}</span>
-                    {dir === 'asc' && <ArrowUp className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />}
-                    {dir === 'desc' && <ArrowDown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />}
-                  </button>
+                    <button
+                      type="button"
+                      data-testid={`watchlist-sort-${col.key}`}
+                      onClick={() => handleToggleSort(col.key)}
+                      title={col.title}
+                      aria-label={col.title}
+                      aria-pressed={active}
+                      className={`w-full inline-flex items-center gap-0.5 min-w-0 cursor-pointer transition-colors ${col.align} ${
+                        active ? 'text-[#00e0ff] font-semibold' : 'text-[#8b96a8] hover:text-[#e6edf3]'
+                      }`}
+                    >
+                      <span className="truncate">{col.label}</span>
+                      {dir === 'asc' && <ArrowUp className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />}
+                      {dir === 'desc' && <ArrowDown className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />}
+                    </button>
+                    {col.nextKey && (
+                      <div
+                        role="separator"
+                        tabIndex={0}
+                        aria-orientation="vertical"
+                        aria-label={`Resize ${col.label} column (double-click to reset)`}
+                        data-testid={`watchlist-col-resize-${col.key}`}
+                        title={`Drag to resize ${col.label} column · Double-click to reset`}
+                        onPointerDown={(e) => startColumnResize(col.key, col.nextKey, e)}
+                        onDoubleClick={resetColumnWidths}
+                        onKeyDown={(e) => handleColumnSeparatorKeyDown(col.key, col.nextKey, e)}
+                        onClick={(e) => e.stopPropagation()}
+                        className="hidden sm:flex absolute -right-[7px] top-1/2 -translate-y-1/2 h-5 w-2.5 items-center justify-center cursor-col-resize z-20 group/resizer touch-none focus:outline-none"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`w-[2px] h-3 rounded-full transition-colors ${
+                            isDraggingThis
+                              ? 'bg-[#00e0ff] shadow-[0_0_6px_rgba(0,224,255,0.8)]'
+                              : 'bg-[#2a3447]/80 group-hover/resizer:bg-[#00e0ff] group-focus-visible/resizer:bg-[#00e0ff]'
+                          }`}
+                        />
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -1066,7 +1246,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                           onSelectSymbol(symbol);
                         }}
                         aria-current={isSelected ? 'true' : undefined}
-                        className="flex-1 grid grid-cols-[minmax(0,1.2fr)_minmax(58px,0.9fr)_minmax(50px,0.8fr)_minmax(48px,0.75fr)] items-center gap-1.5 text-left min-w-0 cursor-pointer"
+                        className="flex-1 grid grid-cols-[var(--watchlist-grid-cols,minmax(0,33fr)_minmax(0,25fr)_minmax(0,22fr)_minmax(0,20fr))] items-center gap-1.5 text-left min-w-0 cursor-pointer"
                       >
                         <div className="min-w-0 flex items-center gap-1 font-sentinel text-[11px] font-bold tracking-wide text-[#e6edf3]">
                           <span className="truncate">{formatDisplaySymbol(symbol)}</span>

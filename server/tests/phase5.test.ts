@@ -245,3 +245,64 @@ test('Market Sentiment calculates Long/Short ratio from orderbook imbalance & op
   assert.ok(bullish.longShortRatio > 1.5);
   assert.equal(Math.round((bullish.longPct + bullish.shortPct) * 10) / 10, 100);
 });
+
+test('SQLite supports two simultaneous Bybit accounts (bybit_1 & bybit_2) with editable custom labels', () => {
+  const db = new AppDatabase(':memory:');
+  const user = db.createUser('dual@example.com', 'Dual Trader', 'hash');
+
+  // Default account names match Bybit 1k and Bybit 10k
+  const defaultLabels = db.getTradeAccountLabels(user.id);
+  assert.equal(defaultLabels.bybit_1, 'Bybit 1k');
+  assert.equal(defaultLabels.bybit_2, 'Bybit 10k');
+
+  // Connect both Demo accounts simultaneously
+  db.upsertTradeCredentials(user.id, {
+    apiKeyEnc: encryptVaultSecret('demo_1k_key_1111'),
+    apiSecretEnc: encryptVaultSecret('demo_1k_secret_aaaa'),
+    apiKeyMask: maskApiKey('demo_1k_key_1111'),
+    testnet: false,
+    environment: 'demo',
+    accountSlot: 'bybit_1',
+  });
+  db.upsertTradeCredentials(user.id, {
+    apiKeyEnc: encryptVaultSecret('demo_10k_key_2222'),
+    apiSecretEnc: encryptVaultSecret('demo_10k_secret_bbbb'),
+    apiKeyMask: maskApiKey('demo_10k_key_2222'),
+    testnet: false,
+    environment: 'demo',
+    accountSlot: 'bybit_2',
+  });
+
+  const acc1 = db.getTradeCredentials(user.id, 'bybit_1');
+  const acc2 = db.getTradeCredentials(user.id, 'bybit_2');
+  assert.ok(acc1);
+  assert.ok(acc2);
+  assert.equal(decryptVaultSecret(acc1.apiKeyEnc), 'demo_1k_key_1111');
+  assert.equal(decryptVaultSecret(acc2.apiKeyEnc), 'demo_10k_key_2222');
+  assert.equal(acc1.environment, 'demo');
+  assert.equal(acc2.environment, 'demo');
+
+  // Rename both accounts and verify sanitization/persistence
+  const renamed1 = db.setTradeAccountLabel(user.id, 'bybit_1', '  Scalp 1k Demo  ');
+  const renamed2 = db.setTradeAccountLabel(user.id, 'bybit_2', 'Swing 10k\nAccount');
+  assert.equal(renamed1, 'Scalp 1k Demo');
+  assert.equal(renamed2, 'Swing 10k Account');
+
+  const reloadedLabels = db.getTradeAccountLabels(user.id);
+  assert.equal(reloadedLabels.bybit_1, 'Scalp 1k Demo');
+  assert.equal(reloadedLabels.bybit_2, 'Swing 10k Account');
+
+  // Blank name falls back cleanly to slot default
+  const reset1 = db.setTradeAccountLabel(user.id, 'bybit_1', '   ');
+  assert.equal(reset1, 'Bybit 1k');
+
+  // Disconnecting slot 1 keeps slot 2 intact
+  assert.equal(db.deleteTradeCredentials(user.id, 'bybit_1'), true);
+  assert.equal(db.getTradeCredentials(user.id, 'bybit_1'), null);
+  const acc2After = db.getTradeCredentials(user.id, 'bybit_2');
+  assert.ok(acc2After);
+  assert.equal(decryptVaultSecret(acc2After.apiKeyEnc), 'demo_10k_key_2222');
+
+  db.close();
+});
+

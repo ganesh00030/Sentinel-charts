@@ -13,27 +13,32 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import type {
-  BybitPosition,
-  BybitTradeDashboard,
-  BybitTradeStatus,
-  PaperAccountState,
-  ReplayClosedTrade,
-  ReplayPosition,
-  TradeBrokerMode,
-  UserProfile,
+import {
+  BYBIT_ACCOUNT_SLOTS,
+  DEFAULT_BYBIT_ACCOUNT_NAMES,
+  type BybitAccountSlot,
+  type BybitPosition,
+  type BybitTradeDashboard,
+  type BybitTradeStatus,
+  type PaperAccountState,
+  type ReplayClosedTrade,
+  type ReplayPosition,
+  type TradeBrokerMode,
+  type UserProfile,
 } from '../../shared/types';
 import { computeUnrealizedPnl } from '../chart/replay';
 import {
+  computeBybitClosedPnlStats,
   computeClosedRecordRoiPct,
   computeLiveBybitPositionPnl,
   computeLiveBybitWalletSummary,
 } from '../lib/bybitPnl';
 import { formatPrice } from '../lib/format';
 import { computePaperPositionPnl } from '../lib/paperTrading';
+import { BrokerAccountDropdownMenu } from './BrokerAccountDropdownMenu';
 import { BybitPnlChart } from './BybitPnlChart';
 import { LivePnlPulseBadge } from './LivePnlPulseBadge';
-import { BybitLogoIcon, SentinelBotLogo } from './SentinelLogoIcon';
+import { BybitLogoIcon } from './SentinelLogoIcon';
 
 interface MobilePositionsPanelProps {
   activeSymbol: string;
@@ -61,6 +66,12 @@ interface MobilePositionsPanelProps {
   onCloseReplayPosition: (posId: string) => void;
   brokerMode?: TradeBrokerMode;
   onBrokerModeChange?: (mode: TradeBrokerMode) => void;
+  activeBybitSlot?: BybitAccountSlot;
+  bybitAccountNames?: Record<BybitAccountSlot, string>;
+  bybitStatuses?: Partial<Record<BybitAccountSlot, BybitTradeStatus | null>>;
+  bybitDashboards?: Partial<Record<BybitAccountSlot, BybitTradeDashboard | null>>;
+  onSelectBybitSlot?: (slot: BybitAccountSlot) => void;
+  onRenameBybitAccount?: (slot: BybitAccountSlot, nextName: string) => void;
   user?: UserProfile | null;
   bybitStatus?: BybitTradeStatus | null;
   bybitDashboard?: BybitTradeDashboard | null;
@@ -101,6 +112,12 @@ export function MobilePositionsPanel({
   onCloseReplayPosition,
   brokerMode = 'paper',
   onBrokerModeChange,
+  activeBybitSlot = 'bybit_1',
+  bybitAccountNames,
+  bybitStatuses,
+  bybitDashboards,
+  onSelectBybitSlot,
+  onRenameBybitAccount,
   user = null,
   bybitStatus = null,
   bybitDashboard = null,
@@ -113,9 +130,9 @@ export function MobilePositionsPanel({
   onUpdateBybitPositionLevels,
   onOpenAuth,
 }: MobilePositionsPanelProps) {
-  const [subTab, setSubTab] = useState<'positions' | 'orders' | 'closed_pnl' | 'history' | 'replay'>(
-    'positions'
-  );
+  const [subTab, setSubTab] = useState<
+    'positions' | 'orders' | 'overall_pnl' | 'closed_pnl' | 'history' | 'replay'
+  >('positions');
   const [confirmReset, setConfirmReset] = useState(false);
   const [editingTarget, setEditingTarget] = useState<{
     kind: 'position' | 'order' | 'bybit_position' | 'bybit_order';
@@ -150,7 +167,10 @@ export function MobilePositionsPanel({
     };
   }, [brokerMenuOpen]);
 
-  const handleSelectBrokerMode = (nextMode: TradeBrokerMode) => {
+  const handleSelectBrokerMode = (nextMode: TradeBrokerMode, slot?: BybitAccountSlot) => {
+    if (nextMode === 'bybit' && slot) {
+      onSelectBybitSlot?.(slot);
+    }
     onBrokerModeChange?.(nextMode);
     setBrokerMenuOpen(false);
     setEditingTarget(null);
@@ -158,7 +178,7 @@ export function MobilePositionsPanel({
     setConfirmReset(false);
     if (
       (subTab === 'replay' && nextMode === 'bybit') ||
-      (subTab === 'closed_pnl' && nextMode === 'paper')
+      ((subTab === 'closed_pnl' || subTab === 'overall_pnl') && nextMode === 'paper')
     ) {
       setSubTab('positions');
     }
@@ -192,12 +212,64 @@ export function MobilePositionsPanel({
   const bybitWalletBalance = liveBybitWalletSummary.walletBalance;
   const bybitEquity = liveBybitWalletSummary.liveEquity;
   const bybitUnrealizedPnl = liveBybitWalletSummary.liveOpenPnl;
+  const bybitClosedStats = useMemo(
+    () => computeBybitClosedPnlStats(bybitClosedPnl),
+    [bybitClosedPnl]
+  );
+  const activeBybitName =
+    bybitAccountNames?.[activeBybitSlot] ??
+    bybitStatus?.accountName ??
+    DEFAULT_BYBIT_ACCOUNT_NAMES[activeBybitSlot];
   const bybitEnvBadge =
     bybitStatus?.environment === 'demo'
       ? 'DEMO'
       : bybitStatus?.environment === 'testnet' || bybitStatus?.testnet
         ? 'TESTNET'
         : 'MAINNET';
+
+  const multiAccountOverallSummary = useMemo(() => {
+    const accounts = BYBIT_ACCOUNT_SLOTS.map((slot) => {
+      const slotStatus =
+        bybitStatuses?.[slot] ?? (slot === activeBybitSlot ? bybitStatus : null);
+      const slotDash =
+        bybitDashboards?.[slot] ?? (slot === activeBybitSlot ? bybitDashboard : null);
+      const wallet = computeLiveBybitWalletSummary(slotDash, currentPricesBySymbol);
+      const closed = computeBybitClosedPnlStats(slotDash?.closedPnl ?? []);
+      return {
+        slot,
+        name:
+          bybitAccountNames?.[slot] ??
+          slotStatus?.accountName ??
+          DEFAULT_BYBIT_ACCOUNT_NAMES[slot],
+        connected: Boolean(slotStatus?.connected),
+        openPositionsCount: slotDash?.positions.length ?? 0,
+        equity: wallet.liveEquity,
+        openPnl: wallet.liveOpenPnl,
+        closedPnl: closed.netPnlUsd,
+        overallPnl: wallet.liveOpenPnl + closed.netPnlUsd,
+      };
+    });
+    const connectedAccounts = accounts.filter((a) => a.connected);
+    const combinedOpenPnl = connectedAccounts.reduce((s, a) => s + a.openPnl, 0);
+    const combinedClosedPnl = connectedAccounts.reduce((s, a) => s + a.closedPnl, 0);
+    const combinedEquity = connectedAccounts.reduce((s, a) => s + a.equity, 0);
+    return {
+      accounts,
+      connectedCount: connectedAccounts.length,
+      combinedOpenPnl,
+      combinedClosedPnl,
+      combinedOverallPnl: combinedOpenPnl + combinedClosedPnl,
+      combinedEquity,
+    };
+  }, [
+    bybitStatuses,
+    bybitDashboards,
+    activeBybitSlot,
+    bybitStatus,
+    bybitDashboard,
+    bybitAccountNames,
+    currentPricesBySymbol,
+  ]);
 
   const showReplaySubTab =
     brokerMode === 'paper' &&
@@ -212,6 +284,7 @@ export function MobilePositionsPanel({
       ? ([
           { id: 'positions', label: `Positions (${bybitPositions.length})` },
           { id: 'orders', label: `Orders (${bybitOpenOrders.length})` },
+          { id: 'overall_pnl', label: 'Overall P&L' },
           { id: 'closed_pnl', label: `Closed PnL (${bybitClosedPnl.length})` },
           { id: 'history', label: `History (${bybitExecutions.length})` },
         ] as const)
@@ -250,8 +323,8 @@ export function MobilePositionsPanel({
               ) : (
                 <Layers className="w-4 h-4 text-[#00e0ff] shrink-0" aria-hidden="true" />
               )}
-              <span className="font-sentinel text-xs font-bold tracking-wider uppercase truncate">
-                {brokerMode === 'bybit' ? 'Bybit Positions' : 'Trade Positions'}
+              <span className="font-sentinel text-xs font-bold tracking-wider uppercase truncate max-w-[140px]">
+                {brokerMode === 'bybit' ? activeBybitName : 'Paper Trading'}
               </span>
               {brokerMode === 'bybit' && bybitStatus?.connected && (
                 <span className="px-1 py-0.5 rounded bg-[#00e0ff]/15 text-[9px] font-mono-tabular font-bold uppercase text-[#00e0ff]">
@@ -272,42 +345,19 @@ export function MobilePositionsPanel({
               <div
                 role="menu"
                 data-testid="mobile-broker-dropdown-menu"
-                className="absolute left-0 top-full mt-1.5 z-50 w-56 rounded-lg bg-[#0d1528] border border-[rgba(110,150,215,0.34)] shadow-2xl py-1 overflow-hidden"
+                className="absolute left-0 top-full mt-1.5 z-50 w-64 rounded-lg bg-[#0d1528] border border-[rgba(110,150,215,0.34)] shadow-2xl overflow-hidden"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="mobile-broker-option-paper"
-                  onClick={() => handleSelectBrokerMode('paper')}
-                  className={`w-full px-3 py-2 text-left flex items-center gap-2.5 transition-colors cursor-pointer ${
-                    brokerMode === 'paper'
-                      ? 'bg-[#00e0ff]/14 text-[#00e0ff]'
-                      : 'text-[#d1d4dc] hover:bg-[#162442]'
-                  }`}
-                >
-                  <SentinelBotLogo className="w-5 h-5 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold">Paper Trading</div>
-                    <div className="text-[10px] text-[#8b96a8]">Simulated · Live Bybit Feed</div>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="mobile-broker-option-bybit"
-                  onClick={() => handleSelectBrokerMode('bybit')}
-                  className={`w-full px-3 py-2 text-left flex items-center gap-2.5 transition-colors cursor-pointer ${
-                    brokerMode === 'bybit'
-                      ? 'bg-[#00e0ff]/15 text-[#00e0ff]'
-                      : 'text-[#d1d4dc] hover:bg-[#162442]'
-                  }`}
-                >
-                  <BybitLogoIcon className="w-5 h-5 shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold">Bybit Trading (API)</div>
-                    <div className="text-[10px] text-[#8b96a8]">Live / Demo / Testnet</div>
-                  </div>
-                </button>
+                <BrokerAccountDropdownMenu
+                  brokerMode={brokerMode}
+                  activeBybitSlot={activeBybitSlot}
+                  bybitAccountNames={bybitAccountNames}
+                  bybitStatuses={bybitStatuses}
+                  bybitDashboards={bybitDashboards}
+                  testIdPrefix="mobile-broker"
+                  onSelectPaper={() => handleSelectBrokerMode('paper')}
+                  onSelectBybitSlot={(slot) => handleSelectBrokerMode('bybit', slot)}
+                  onRenameBybitAccount={onRenameBybitAccount}
+                />
               </div>
             )}
           </div>
@@ -508,15 +558,6 @@ export function MobilePositionsPanel({
                     </div>
                   ) : (
                     <div className="space-y-2.5">
-                      <BybitPnlChart
-                        mode="live"
-                        compact
-                        positions={bybitPositions}
-                        closedPnl={bybitClosedPnl}
-                        currentPricesBySymbol={currentPricesBySymbol}
-                        fallbackTotalUpl={bybitDashboard?.wallet.totalPerpUPL ?? 0}
-                        onSelectSymbol={onSelectSymbol}
-                      />
                       {bybitPositions.map((pos) => {
                         const posKey = `${pos.symbol}-${pos.side}`;
                         const livePos = computeLiveBybitPositionPnl(
@@ -957,6 +998,105 @@ export function MobilePositionsPanel({
                       })}
                     </div>
                   ))}
+
+                {subTab === 'overall_pnl' && (
+                  <div data-testid="mobile-bybit-overall-pnl-panel" className="space-y-2.5">
+                    <div className="grid grid-cols-3 gap-1.5 font-mono-tabular">
+                      <div className="rounded-lg border border-[rgba(110,150,215,0.18)] bg-[#090f1e] p-2">
+                        <div className="text-[9px] uppercase text-[#7c90b0]">Open P&amp;L</div>
+                        <div
+                          className={`text-xs font-bold ${
+                            bybitUnrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                          }`}
+                        >
+                          {bybitUnrealizedPnl >= 0 ? '+' : '-'}$
+                          {Math.abs(bybitUnrealizedPnl).toFixed(2)}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-[rgba(110,150,215,0.18)] bg-[#090f1e] p-2">
+                        <div className="text-[9px] uppercase text-[#7c90b0]">Closed</div>
+                        <div
+                          className={`text-xs font-bold ${
+                            bybitClosedStats.netPnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                          }`}
+                        >
+                          {bybitClosedStats.netPnlUsd >= 0 ? '+' : '-'}$
+                          {Math.abs(bybitClosedStats.netPnlUsd).toFixed(2)}
+                        </div>
+                      </div>
+                      <div className="rounded-lg border border-[#00e0ff]/35 bg-[#090f1e] p-2">
+                        <div className="text-[9px] uppercase text-[#00e0ff]">Overall</div>
+                        <div
+                          className={`text-xs font-bold ${
+                            bybitUnrealizedPnl + bybitClosedStats.netPnlUsd >= 0
+                              ? 'text-[#00ff9d]'
+                              : 'text-[#ff4d6d]'
+                          }`}
+                        >
+                          {bybitUnrealizedPnl + bybitClosedStats.netPnlUsd >= 0 ? '+' : '-'}$
+                          {Math.abs(bybitUnrealizedPnl + bybitClosedStats.netPnlUsd).toFixed(2)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {multiAccountOverallSummary.connectedCount > 1 && (
+                      <div className="rounded-xl border border-[#00e0ff]/25 bg-[#090f1e] p-2.5 space-y-1.5 font-mono-tabular">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="font-sentinel font-bold uppercase tracking-wider text-[#00e0ff]">
+                            Combined Both Accounts
+                          </span>
+                          <span
+                            className={`font-bold ${
+                              multiAccountOverallSummary.combinedOpenPnl >= 0
+                                ? 'text-[#00ff9d]'
+                                : 'text-[#ff4d6d]'
+                            }`}
+                          >
+                            {multiAccountOverallSummary.combinedOpenPnl >= 0 ? '+' : '-'}$
+                            {Math.abs(multiAccountOverallSummary.combinedOpenPnl).toFixed(2)} live
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {multiAccountOverallSummary.accounts.map((acc) => (
+                            <button
+                              key={acc.slot}
+                              type="button"
+                              onClick={() => onSelectBybitSlot?.(acc.slot)}
+                              className={`text-left rounded-lg border px-2 py-1.5 cursor-pointer ${
+                                acc.slot === activeBybitSlot
+                                  ? 'border-[#00e0ff]/45 bg-[#00e0ff]/10'
+                                  : 'border-[rgba(110,150,215,0.16)] bg-[#040812]'
+                              }`}
+                            >
+                              <div className="text-[10px] font-semibold text-[#e6eefc] truncate">
+                                {acc.name}
+                              </div>
+                              <div
+                                className={`text-[11px] font-bold ${
+                                  acc.openPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                }`}
+                              >
+                                {acc.openPnl >= 0 ? '+' : '-'}${Math.abs(acc.openPnl).toFixed(2)}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <BybitPnlChart
+                      mode="live"
+                      compact
+                      showEmptyState
+                      accountLabel={activeBybitName}
+                      positions={bybitPositions}
+                      closedPnl={bybitClosedPnl}
+                      currentPricesBySymbol={currentPricesBySymbol}
+                      fallbackTotalUpl={bybitDashboard?.wallet.totalPerpUPL ?? 0}
+                      onSelectSymbol={onSelectSymbol}
+                    />
+                  </div>
+                )}
 
                 {subTab === 'closed_pnl' && (
                   <div className="space-y-2.5">

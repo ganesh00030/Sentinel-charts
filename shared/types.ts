@@ -1006,6 +1006,25 @@ export interface LayoutSyncConfig {
 
 export type BybitAccountEnvironment = 'mainnet' | 'demo' | 'testnet';
 
+export type BybitAccountSlot = 'bybit_1' | 'bybit_2';
+
+export const BYBIT_ACCOUNT_SLOTS: readonly BybitAccountSlot[] = ['bybit_1', 'bybit_2'] as const;
+
+export const DEFAULT_BYBIT_ACCOUNT_NAMES: Record<BybitAccountSlot, string> = {
+  bybit_1: 'Bybit 1k',
+  bybit_2: 'Bybit 10k',
+};
+
+export function normalizeBybitAccountSlot(raw: unknown): BybitAccountSlot {
+  return raw === 'bybit_2' ? 'bybit_2' : 'bybit_1';
+}
+
+export function sanitizeBybitAccountName(raw: unknown, slot: BybitAccountSlot): string {
+  if (typeof raw !== 'string') return DEFAULT_BYBIT_ACCOUNT_NAMES[slot];
+  const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 32);
+  return cleaned.length > 0 ? cleaned : DEFAULT_BYBIT_ACCOUNT_NAMES[slot];
+}
+
 export interface BybitTradeStatus {
   connected: boolean;
   source: 'user' | 'server_env' | 'none';
@@ -1013,6 +1032,8 @@ export interface BybitTradeStatus {
   environment?: BybitAccountEnvironment;
   apiKeyMask: string | null;
   updatedAt: string | null;
+  accountSlot?: BybitAccountSlot;
+  accountName?: string;
 }
 
 export interface BybitWalletSummary {
@@ -1088,6 +1109,7 @@ export interface BybitClosedPnlRecord {
 export interface BybitTradeDashboard {
   testnet: boolean;
   environment?: BybitAccountEnvironment;
+  accountSlot?: BybitAccountSlot;
   wallet: BybitWalletSummary;
   positions: BybitPosition[];
   openOrders: BybitOpenOrder[];
@@ -1105,6 +1127,7 @@ export interface PlaceBybitOrderRequest {
   takeProfit?: number;
   stopLoss?: number;
   reduceOnly?: boolean;
+  accountSlot?: BybitAccountSlot;
 }
 
 export interface AiChartBotRequest {

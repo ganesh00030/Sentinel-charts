@@ -14,8 +14,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_BYBIT_ACCOUNT_NAMES,
   isCryptocapUsdtD,
   type BybitAccountEnvironment,
+  type BybitAccountSlot,
   type BybitExecutionFill,
   type BybitPerpInstrument,
   type BybitTicker,
@@ -67,6 +69,7 @@ import {
   updatePaperOrderLevels,
   updatePaperPositionLevels,
 } from '../lib/paperTrading';
+import { BrokerAccountDropdownMenu } from './BrokerAccountDropdownMenu';
 import { LivePnlPulseBadge } from './LivePnlPulseBadge';
 import { BybitLogoIcon, SentinelBotLogo } from './SentinelLogoIcon';
 
@@ -85,12 +88,19 @@ interface TradePanelProps {
   user: UserProfile | null;
   brokerMode?: TradeBrokerMode;
   onBrokerModeChange?: (mode: TradeBrokerMode) => void;
+  activeBybitSlot?: BybitAccountSlot;
+  bybitAccountNames?: Record<BybitAccountSlot, string>;
+  bybitStatuses?: Partial<Record<BybitAccountSlot, BybitTradeStatus | null>>;
+  bybitDashboards?: Partial<Record<BybitAccountSlot, BybitTradeDashboard | null>>;
+  onSelectBybitSlot?: (slot: BybitAccountSlot) => void;
+  onRenameBybitAccount?: (slot: BybitAccountSlot, nextName: string) => void;
   paperAccount?: PaperAccountState;
   onPaperAccountChange?: (updater: (prev: PaperAccountState) => PaperAccountState) => void;
-  onBybitExecutionsSync?: (fills: BybitExecutionFill[]) => void;
-  onBybitExecutionRecord?: (marker: TradeExecutionMarker) => void;
-  onResetBybitExecutions?: () => void;
+  onBybitExecutionsSync?: (fills: BybitExecutionFill[], slot?: BybitAccountSlot) => void;
+  onBybitExecutionRecord?: (marker: TradeExecutionMarker, slot?: BybitAccountSlot) => void;
+  onResetBybitExecutions?: (slot?: BybitAccountSlot) => void;
   onBybitAccountSync?: (state: {
+    slot: BybitAccountSlot;
     status: BybitTradeStatus | null;
     dashboard: BybitTradeDashboard | null;
   }) => void;
@@ -138,6 +148,12 @@ export function TradePanel({
   user,
   brokerMode: externalBrokerMode,
   onBrokerModeChange,
+  activeBybitSlot = 'bybit_1',
+  bybitAccountNames,
+  bybitStatuses,
+  bybitDashboards,
+  onSelectBybitSlot,
+  onRenameBybitAccount,
   paperAccount: externalPaperAccount,
   onPaperAccountChange,
   onBybitExecutionsSync,
@@ -152,7 +168,7 @@ export function TradePanel({
   onOpenAuth,
   onClose,
 }: TradePanelProps) {
-  // Broker Switcher: Vela Paper Trading vs Bybit Live/Testnet API
+  // Broker Switcher: Vela Paper Trading vs Bybit Live/Demo/Testnet API (2 simultaneous slots)
   const [localBrokerMode, setLocalBrokerMode] = useState<TradeBrokerMode>(() => {
     try {
       const saved = window.localStorage.getItem(BROKER_MODE_STORAGE_KEY);
@@ -196,11 +212,19 @@ export function TradePanel({
   const [localDashboard, setLocalDashboard] = useState<BybitTradeDashboard | null>(null);
   const status = externalBybitStatus !== undefined ? externalBybitStatus : localStatus;
   const dashboard = externalBybitDashboard !== undefined ? externalBybitDashboard : localDashboard;
+  const activeBybitName =
+    bybitAccountNames?.[activeBybitSlot] ??
+    status?.accountName ??
+    DEFAULT_BYBIT_ACCOUNT_NAMES[activeBybitSlot];
   const updateBybitState = useCallback(
-    (nextStatus: BybitTradeStatus | null, nextDashboard: BybitTradeDashboard | null) => {
+    (
+      slot: BybitAccountSlot,
+      nextStatus: BybitTradeStatus | null,
+      nextDashboard: BybitTradeDashboard | null
+    ) => {
       setLocalStatus(nextStatus);
       setLocalDashboard(nextDashboard);
-      onBybitAccountSync?.({ status: nextStatus, dashboard: nextDashboard });
+      onBybitAccountSync?.({ slot, status: nextStatus, dashboard: nextDashboard });
     },
     [onBybitAccountSync]
   );
@@ -212,7 +236,7 @@ export function TradePanel({
   const [apiKey, setApiKey] = useState('');
   const [apiSecret, setApiSecret] = useState('');
   const [showApiSecret, setShowApiSecret] = useState(false);
-  const [bybitEnv, setBybitEnv] = useState<BybitAccountEnvironment>('mainnet');
+  const [bybitEnv, setBybitEnv] = useState<BybitAccountEnvironment>('demo');
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<{
     message: string;
@@ -627,50 +651,55 @@ export function TradePanel({
     };
   }, []);
 
-  const loadDashboard = useCallback(async () => {
-    if (!user) return;
-    setLoading(true);
-    setError(null);
-    try {
-      let st = await fetchTradeStatus();
-      if (!st.connected && firebaseUid) {
-        const restored = await restoreBybitCredentialsFromFirebaseVault(firebaseUid);
-        if (restored?.connected) {
-          st = restored;
+  const loadDashboard = useCallback(
+    async (slotOverride?: BybitAccountSlot) => {
+      if (!user) return;
+      const slot = slotOverride ?? activeBybitSlot;
+      setLoading(true);
+      setError(null);
+      try {
+        let st = await fetchTradeStatus(slot);
+        if (!st.connected && firebaseUid) {
+          const restored = await restoreBybitCredentialsFromFirebaseVault(firebaseUid, slot);
+          if (restored?.connected) {
+            st = restored;
+          }
         }
-      }
-      if (st.connected) {
-        const dash = await fetchTradeDashboard();
-        updateBybitState(st, dash);
-        if (Array.isArray(dash.executions)) {
-          onBybitExecutionsSync?.(dash.executions);
+        if (st.connected) {
+          const dash = await fetchTradeDashboard(undefined, slot);
+          updateBybitState(slot, st, dash);
+          if (Array.isArray(dash.executions)) {
+            onBybitExecutionsSync?.(dash.executions, slot);
+          }
+        } else {
+          updateBybitState(slot, st, null);
         }
-      } else {
-        updateBybitState(st, null);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          setConnectError({
+            message: 'Your login session expired. Sign in again to connect Bybit.',
+            needsReauth: true,
+          });
+          setError('Your login session expired. Sign in again to connect Bybit.');
+        } else {
+          setError(err instanceof Error ? err.message : 'Failed to load Bybit account');
+        }
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        setConnectError({
-          message: 'Your login session expired. Sign in again to connect Bybit.',
-          needsReauth: true,
-        });
-        setError('Your login session expired. Sign in again to connect Bybit.');
-      } else {
-        setError(err instanceof Error ? err.message : 'Failed to load Bybit account');
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [user, firebaseUid, onBybitExecutionsSync, updateBybitState]);
+    },
+    [user, firebaseUid, activeBybitSlot, onBybitExecutionsSync, updateBybitState]
+  );
 
   useEffect(() => {
     if (brokerMode === 'bybit') {
-      void loadDashboard();
+      void loadDashboard(activeBybitSlot);
     }
-  }, [brokerMode, loadDashboard]);
+  }, [brokerMode, activeBybitSlot, loadDashboard]);
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
+    const slot = activeBybitSlot;
     const cleanKey = apiKey.replace(/\s+/g, '');
     const cleanSecret = apiSecret.replace(/\s+/g, '');
     if (cleanKey.length < 8 || cleanSecret.length < 12) {
@@ -691,17 +720,22 @@ export function TradePanel({
         testnet: bybitEnv === 'testnet',
         environment: bybitEnv,
         verify: true,
+        accountSlot: slot,
       });
 
       const resolvedEnv: BybitAccountEnvironment =
         st.environment ?? (st.testnet ? 'testnet' : bybitEnv);
       const syncedToCloud = firebaseUid
-        ? await persistBybitCredentialsToFirebaseVault(firebaseUid, {
-            apiKey: cleanKey,
-            apiSecret: cleanSecret,
-            environment: resolvedEnv,
-            testnet: resolvedEnv === 'testnet',
-          })
+        ? await persistBybitCredentialsToFirebaseVault(
+            firebaseUid,
+            {
+              apiKey: cleanKey,
+              apiSecret: cleanSecret,
+              environment: resolvedEnv,
+              testnet: resolvedEnv === 'testnet',
+            },
+            slot
+          )
         : false;
 
       setApiKey('');
@@ -717,13 +751,13 @@ export function TradePanel({
             : 'Bybit Mainnet';
       setNotice(
         syncedToCloud
-          ? `${envLabel} API connected & backed up to your encrypted Firebase cloud vault (persists across deploys).`
-          : `${envLabel} API connected & encrypted in server vault.`
+          ? `${activeBybitName} (${envLabel}) connected & backed up to your encrypted Firebase cloud vault.`
+          : `${activeBybitName} (${envLabel}) connected & encrypted in server vault.`
       );
-      const dash = await fetchTradeDashboard();
-      updateBybitState(st, dash);
+      const dash = await fetchTradeDashboard(undefined, slot);
+      updateBybitState(slot, st, dash);
       if (Array.isArray(dash.executions)) {
-        onBybitExecutionsSync?.(dash.executions);
+        onBybitExecutionsSync?.(dash.executions, slot);
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -747,16 +781,17 @@ export function TradePanel({
   };
 
   const handleDisconnect = async () => {
+    const slot = activeBybitSlot;
     setError(null);
     setNotice(null);
     try {
-      const st = await deleteTradeCredentials();
+      const st = await deleteTradeCredentials(slot);
       if (firebaseUid) {
-        await clearBybitCredentialsFromFirebaseVault(firebaseUid);
+        await clearBybitCredentialsFromFirebaseVault(firebaseUid, slot);
       }
-      updateBybitState(st, null);
-      onResetBybitExecutions?.();
-      setNotice('Stored Bybit API credentials deleted from server & Firebase cloud vault.');
+      updateBybitState(slot, st, null);
+      onResetBybitExecutions?.(slot);
+      setNotice(`${activeBybitName} API credentials deleted from server & Firebase cloud vault.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to disconnect keys');
     }
@@ -854,28 +889,32 @@ export function TradePanel({
         takeProfit: parsedTp ?? undefined,
         stopLoss: parsedSl ?? undefined,
         reduceOnly,
+        accountSlot: activeBybitSlot,
       });
       if (mappedType === 'Market') {
         const fillPx = (side === 'Buy' ? askPrice : bidPrice) || liveMarkPrice || effectiveEntry;
         if (fillPx > 0) {
-          onBybitExecutionRecord?.({
-            id: `bybit-${res.orderId || Date.now()}-${Date.now()}`,
-            broker: 'bybit',
-            symbol,
-            side,
-            action: reduceOnly ? 'exit' : 'entry',
-            qty: riskCalc.units,
-            price: fillPx,
-            execTimeMs: Date.now(),
-            orderType: 'Market',
-            sourceDrawingId: linkedDrawingId ?? undefined,
-          });
+          onBybitExecutionRecord?.(
+            {
+              id: `bybit-${res.orderId || Date.now()}-${Date.now()}`,
+              broker: 'bybit',
+              symbol,
+              side,
+              action: reduceOnly ? 'exit' : 'entry',
+              qty: riskCalc.units,
+              price: fillPx,
+              execTimeMs: Date.now(),
+              orderType: 'Market',
+              sourceDrawingId: linkedDrawingId ?? undefined,
+            },
+            activeBybitSlot
+          );
         }
       }
       setNotice(
-        `${side === 'Buy' ? 'Buy / Long' : 'Sell / Short'} ${riskCalc.units} ${symbol} submitted (#${res.orderId.slice(-6)})`
+        `[${activeBybitName}] ${side === 'Buy' ? 'Buy / Long' : 'Sell / Short'} ${riskCalc.units} ${symbol} submitted (#${res.orderId.slice(-6)})`
       );
-      await loadDashboard();
+      await loadDashboard(activeBybitSlot);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Bybit order failed');
     } finally {
@@ -886,9 +925,9 @@ export function TradePanel({
   const handleCancelOrder = async (ordSymbol: string, orderId: string) => {
     setError(null);
     try {
-      await cancelBybitOrder(ordSymbol, orderId);
+      await cancelBybitOrder(ordSymbol, orderId, activeBybitSlot);
       setNotice(`Canceled order #${orderId.slice(-6)}`);
-      await loadDashboard();
+      await loadDashboard(activeBybitSlot);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to cancel order');
     }
@@ -909,27 +948,31 @@ export function TradePanel({
         orderType: 'Market',
         qty: size,
         reduceOnly: true,
+        accountSlot: activeBybitSlot,
       });
       const fillPx =
         posSymbol === symbol
           ? (closeSide === 'Buy' ? askPrice : bidPrice) || liveMarkPrice
           : liveMarkPrice;
       if (fillPx > 0) {
-        onBybitExecutionRecord?.({
-          id: `bybit-${res.orderId || Date.now()}-${Date.now()}`,
-          broker: 'bybit',
-          symbol: posSymbol,
-          side: closeSide,
-          action: 'exit',
-          qty: size,
-          price: fillPx,
-          execTimeMs: Date.now(),
-          orderType: 'Market',
-          reason: 'manual',
-        });
+        onBybitExecutionRecord?.(
+          {
+            id: `bybit-${res.orderId || Date.now()}-${Date.now()}`,
+            broker: 'bybit',
+            symbol: posSymbol,
+            side: closeSide,
+            action: 'exit',
+            qty: size,
+            price: fillPx,
+            execTimeMs: Date.now(),
+            orderType: 'Market',
+            reason: 'manual',
+          },
+          activeBybitSlot
+        );
       }
       setNotice(`Market close submitted for ${posSymbol}`);
-      await loadDashboard();
+      await loadDashboard(activeBybitSlot);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to close position');
     }
@@ -996,10 +1039,12 @@ export function TradePanel({
             ) : (
               <BybitLogoIcon className="w-5 h-5 shrink-0" />
             )}
-            <div className="text-left leading-tight">
+            <div className="text-left leading-tight min-w-0">
               <div className="font-sentinel text-xs font-bold tracking-wide text-[#f1f5f9] flex items-center gap-1">
-                <span>{brokerMode === 'paper' ? 'Paper Trading' : 'Bybit Trading'}</span>
-                <ChevronDown className="w-3 h-3 text-[#8b96a8]" aria-hidden="true" />
+                <span className="truncate max-w-[130px]">
+                  {brokerMode === 'paper' ? 'Paper Trading' : activeBybitName}
+                </span>
+                <ChevronDown className="w-3 h-3 text-[#8b96a8] shrink-0" aria-hidden="true" />
               </div>
               <div className="text-[10px] font-mono-tabular text-[#787b86]">
                 {isCryptocapUsdtD(symbol) ? `${symbol} (Index)` : `${symbol}.P`} ·{' '}
@@ -1022,49 +1067,29 @@ export function TradePanel({
             <div
               role="menu"
               data-testid="broker-mode-menu"
-              className="absolute left-0 top-full mt-1 z-50 w-56 bg-[#1b202c] border border-[#363a45] rounded-lg shadow-2xl py-1 overflow-hidden"
+              className="absolute left-0 top-full mt-1 z-50 w-64 bg-[#0d1424] border border-[rgba(110,150,215,0.35)] rounded-lg shadow-2xl overflow-hidden"
             >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
+              <BrokerAccountDropdownMenu
+                brokerMode={brokerMode}
+                activeBybitSlot={activeBybitSlot}
+                bybitAccountNames={bybitAccountNames}
+                bybitStatuses={bybitStatuses}
+                bybitDashboards={bybitDashboards}
+                testIdPrefix="trade-broker"
+                onSelectPaper={() => {
                   setBrokerMode('paper');
                   setBrokerMenuOpen(false);
                   setError(null);
                 }}
-                className={`w-full px-3 py-2 text-left flex items-center gap-2.5 transition-colors cursor-pointer ${
-                  brokerMode === 'paper'
-                    ? 'bg-[#10b981]/15 text-[#10b981]'
-                    : 'text-[#d1d4dc] hover:bg-[#2a2e39]'
-                }`}
-              >
-                <SentinelBotLogo className="w-5 h-5 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold">Vela Paper Trading</div>
-                  <div className="text-[10px] text-[#8b96a8]">Chart Order Lines · Live Bybit Feed</div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
+                onSelectBybitSlot={(slot) => {
+                  onSelectBybitSlot?.(slot);
                   setBrokerMode('bybit');
                   setBrokerMenuOpen(false);
                   setError(null);
+                  setConnectError(null);
                 }}
-                className={`w-full px-3 py-2 text-left flex items-center gap-2.5 transition-colors cursor-pointer ${
-                  brokerMode === 'bybit'
-                    ? 'bg-[#00e0ff]/15 text-[#00e0ff]'
-                    : 'text-[#d1d4dc] hover:bg-[#2a2e39]'
-                }`}
-              >
-                <BybitLogoIcon className="w-5 h-5 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold">Bybit Trading (API)</div>
-                  <div className="text-[10px] text-[#8b96a8]">Bybit V5 API Key & Secret</div>
-                </div>
-              </button>
+                onRenameBybitAccount={onRenameBybitAccount}
+              />
             </div>
           )}
         </div>
@@ -2219,10 +2244,13 @@ export function TradePanel({
                 className="bg-[#0d1118] border border-[#1e293b] rounded-lg p-3 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#f1f5f9]">
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#00e0ff]" aria-hidden="true" />
-                    <span>Connect Bybit V5 API</span>
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#f1f5f9] min-w-0">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
+                    <span className="truncate">Connect {activeBybitName}</span>
                   </div>
+                  <span className="text-[9.5px] font-mono-tabular uppercase text-[#787b86] shrink-0">
+                    {activeBybitSlot === 'bybit_2' ? 'Account 2' : 'Account 1'}
+                  </span>
                 </div>
 
                 {/* Network Selector: Mainnet / Demo Trading / Testnet */}
@@ -2348,8 +2376,9 @@ export function TradePanel({
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-[11px] px-2 py-1.5 rounded bg-[#0d1118] border border-[#242a38]">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[#10b981] font-mono-tabular truncate">
-                      API {status.apiKeyMask}
+                    <span className="text-[#00e0ff] font-semibold truncate">{activeBybitName}</span>
+                    <span className="text-[#10b981] font-mono-tabular truncate text-[10px]">
+                      {status.apiKeyMask}
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-[#1b202c] text-[9px] font-semibold uppercase tracking-wide text-[#cbd5e1] shrink-0">
                       {status.environment === 'demo'
@@ -2549,11 +2578,12 @@ export function TradePanel({
                                           symbol: pos.symbol,
                                           takeProfit: nextTp,
                                           stopLoss: nextSl,
+                                          accountSlot: activeBybitSlot,
                                         });
                                         setEditingTpSlTarget(null);
                                         setEditTpSlError(null);
                                         setNotice(`Updated Bybit TP/SL for ${pos.symbol}.`);
-                                        await loadDashboard();
+                                        await loadDashboard(activeBybitSlot);
                                       } catch (err) {
                                         setEditTpSlError(
                                           err instanceof Error ? err.message : 'Failed to update Bybit TP/SL'
@@ -2689,11 +2719,12 @@ export function TradePanel({
                                           symbol: ord.symbol,
                                           orderId: ord.orderId,
                                           qty: nextQty,
+                                          accountSlot: activeBybitSlot,
                                         });
                                         setEditingTpSlTarget(null);
                                         setEditTpSlError(null);
                                         setNotice(`Updated Bybit order quantity for ${ord.symbol}.`);
-                                        await loadDashboard();
+                                        await loadDashboard(activeBybitSlot);
                                       } catch (err) {
                                         setEditTpSlError(
                                           err instanceof Error

@@ -18,6 +18,8 @@ interface BybitPnlChartProps {
   currentPricesBySymbol: Record<string, number>;
   fallbackTotalUpl?: number;
   compact?: boolean;
+  showEmptyState?: boolean;
+  accountLabel?: string;
   onSelectSymbol?: (symbol: string) => void;
 }
 
@@ -48,6 +50,8 @@ export function BybitPnlChart({
   currentPricesBySymbol,
   fallbackTotalUpl = 0,
   compact = false,
+  showEmptyState = false,
+  accountLabel,
   onSelectSymbol,
 }: BybitPnlChartProps) {
   const gradId = useId().replace(/:/g, '');
@@ -223,7 +227,29 @@ export function BybitPnlChart({
   }, [livePortfolio.items]);
 
   if (mode === 'live' && positions.length === 0) {
-    return null;
+    if (!showEmptyState) {
+      return null;
+    }
+    return (
+      <div
+        data-testid="bybit-live-pnl-chart"
+        className={`border-b border-[rgba(110,150,215,0.2)] bg-[#060b17] ${
+          compact ? 'rounded-xl border p-3' : 'px-3.5 py-3'
+        }`}
+      >
+        <div className="rounded-lg border border-[rgba(110,150,215,0.18)] bg-[#040812] p-3 text-center space-y-1">
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-sentinel font-bold uppercase tracking-wider text-[#cbd5e1]">
+            <Activity className="w-3.5 h-3.5 text-[#00e0ff]" aria-hidden="true" />
+            <span>
+              Live Active Positions P&amp;L{accountLabel ? ` · ${accountLabel}` : ''}
+            </span>
+          </div>
+          <p className="text-xs text-[#64779a]">
+            No active positions right now. Open a position to track real-time P&amp;L curve and per-position breakdown here.
+          </p>
+        </div>
+      </div>
+    );
   }
 
   return (

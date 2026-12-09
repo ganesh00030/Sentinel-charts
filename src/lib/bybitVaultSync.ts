@@ -1,4 +1,8 @@
-import type { BybitTradeStatus } from '../../shared/types';
+import {
+  normalizeBybitAccountSlot,
+  type BybitAccountSlot,
+  type BybitTradeStatus,
+} from '../../shared/types';
 import { saveTradeCredentials } from './api';
 import type { BybitVaultCredentials } from './bybitVaultCrypto';
 import {
@@ -7,29 +11,32 @@ import {
   saveFirebaseBybitVault,
 } from './firebaseSync';
 
-const inFlightRestoreByUid = new Map<string, Promise<BybitTradeStatus | null>>();
+const inFlightRestoreByKey = new Map<string, Promise<BybitTradeStatus | null>>();
 
 /**
  * Restores encrypted Bybit API credentials from the signed-in user's owner-only Firestore
- * vault (`/users/{uid}/private/bybit_vault`) into the current backend container so deploys
- * or container restarts never drop Bybit API keys.
+ * vault (`/users/{uid}/private/bybit_vault` or `bybit_vault_2`) into the current backend
+ * container so deploys or container restarts never drop Bybit API keys.
  *
- * Concurrent callers for the same UID share a single in-flight restore promise.
+ * Concurrent callers for the same UID + account slot share a single in-flight restore promise.
  */
 export async function restoreBybitCredentialsFromFirebaseVault(
-  uid: string | null | undefined
+  uid: string | null | undefined,
+  accountSlot: BybitAccountSlot = 'bybit_1'
 ): Promise<BybitTradeStatus | null> {
   const cleanUid = typeof uid === 'string' ? uid.trim() : '';
   if (!cleanUid) return null;
+  const slot = normalizeBybitAccountSlot(accountSlot);
+  const key = `${cleanUid}:${slot}`;
 
-  const existing = inFlightRestoreByUid.get(cleanUid);
+  const existing = inFlightRestoreByKey.get(key);
   if (existing) {
     return existing;
   }
 
   const job = (async (): Promise<BybitTradeStatus | null> => {
     try {
-      const creds = await loadFirebaseBybitVault(cleanUid);
+      const creds = await loadFirebaseBybitVault(cleanUid, slot);
       if (!creds) return null;
       const status = await saveTradeCredentials({
         apiKey: creds.apiKey,
@@ -37,27 +44,30 @@ export async function restoreBybitCredentialsFromFirebaseVault(
         environment: creds.environment,
         testnet: creds.testnet,
         verify: false,
+        accountSlot: slot,
       });
       return status.connected ? status : null;
     } catch {
       return null;
     } finally {
-      inFlightRestoreByUid.delete(cleanUid);
+      inFlightRestoreByKey.delete(key);
     }
   })();
 
-  inFlightRestoreByUid.set(cleanUid, job);
+  inFlightRestoreByKey.set(key, job);
   return job;
 }
 
 export async function persistBybitCredentialsToFirebaseVault(
   uid: string | null | undefined,
-  creds: BybitVaultCredentials
+  creds: BybitVaultCredentials,
+  accountSlot: BybitAccountSlot = 'bybit_1'
 ): Promise<boolean> {
   const cleanUid = typeof uid === 'string' ? uid.trim() : '';
   if (!cleanUid) return false;
+  const slot = normalizeBybitAccountSlot(accountSlot);
   try {
-    const saved = await saveFirebaseBybitVault(cleanUid, creds);
+    const saved = await saveFirebaseBybitVault(cleanUid, creds, slot);
     return Boolean(saved);
   } catch {
     return false;
@@ -65,13 +75,16 @@ export async function persistBybitCredentialsToFirebaseVault(
 }
 
 export async function clearBybitCredentialsFromFirebaseVault(
-  uid: string | null | undefined
+  uid: string | null | undefined,
+  accountSlot: BybitAccountSlot = 'bybit_1'
 ): Promise<void> {
   const cleanUid = typeof uid === 'string' ? uid.trim() : '';
   if (!cleanUid) return;
+  const slot = normalizeBybitAccountSlot(accountSlot);
   try {
-    await deleteFirebaseBybitVault(cleanUid);
+    await deleteFirebaseBybitVault(cleanUid, slot);
   } catch {
     // Non-fatal if vault doc does not exist or offline
   }
 }
+

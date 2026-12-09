@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { type DrawingTypeKey, type SnapMode } from '@luxalgo/vela';
 import {
+  BYBIT_ACCOUNT_SLOTS,
+  DEFAULT_BYBIT_ACCOUNT_NAMES,
   DEFAULT_CANDLE_STYLE,
   DEFAULT_CHART_SETTINGS,
   DEFAULT_RSI_CONFIG,
@@ -24,8 +26,10 @@ import {
   DEFAULT_WATCHLIST_SYMBOLS,
   isCryptocapUsdtD,
   mergeChartSettings,
+  normalizeBybitAccountSlot,
   normalizeRsiConfig,
   normalizeTrendlineGeometry,
+  sanitizeBybitAccountName,
   upgradeDefaultWatchlistCollectionsIfNeeded,
   upgradeDefaultWatchlistSymbolsIfNeeded,
   upgradeLegacyCandleStyle,
@@ -34,6 +38,7 @@ import {
   type AlertRuleRecord,
   type AnalysisNoteRecord,
   type AuthResponse,
+  type BybitAccountSlot,
   type BybitExecutionFill,
   type BybitInterval,
   type BybitKline,
@@ -85,9 +90,10 @@ import {
   fetchOrderbook,
   fetchPaperAccount,
   fetchTickers,
+  fetchTradeAccounts,
   fetchTradeDashboard,
-  fetchTradeStatus,
   fetchUserAlertLogs,
+  fetchUserAlerts,
   fetchUserLayouts,
   fetchUserWorkspace,
   getAccessToken,
@@ -108,9 +114,15 @@ import {
   testSmcEventRule,
   testUserAlert,
   toggleUserAlert,
+  updateBybitAccountName,
   updateBybitTradingStop,
   verifyTelegramWebhook,
 } from './lib/api';
+import {
+  applyAlertTriggeredToRules,
+  mergeBackendAlertsSnapshot,
+  mergeFirebaseAlertsSnapshot,
+} from './lib/alertMerge';
 import {
   loadAlertsWatchlist,
   loadSmcSentinelRules,
@@ -258,11 +270,13 @@ import {
   createFirebaseAlert,
   deleteFirebaseAlert,
   deleteFirebaseNote,
+  loadFirebaseBybitAccountNames,
   normalizeDesktopTabsForSync,
   normalizeScopedChartViewportState,
   normalizeWorkspacePanesForSync,
   parseFirebaseUiStateJson,
   resolveScopedWorkspaceChartUpdate,
+  saveFirebaseBybitAccountNames,
   saveFirebaseDrawings,
   saveFirebaseNote,
   saveFirebaseWorkspace,
@@ -331,8 +345,12 @@ const SHOW_FLOATING_FAVS_DESKTOP_KEY = 'sentinel_show_floating_favs_desktop_v1';
 const SHOW_FLOATING_FAVS_MOBILE_KEY = 'sentinel_show_floating_favs_mobile_v1';
 const RIGHT_SIDEBAR_WIDTH_STORAGE_KEY = 'sentinel_right_sidebar_width_v1';
 const TRADE_BROKER_MODE_STORAGE_KEY = 'sentinel_trade_broker_mode_v1';
+const BYBIT_ACTIVE_SLOT_STORAGE_KEY = 'sentinel_bybit_active_slot_v1';
+const BYBIT_ACCOUNT_NAMES_STORAGE_KEY = 'sentinel_bybit_account_names_v1';
 const BYBIT_EXECUTIONS_STORAGE_KEY = 'sentinel_bybit_executions_v1';
+const BYBIT_EXECUTIONS_SLOT2_STORAGE_KEY = 'sentinel_bybit_executions_slot2_v1';
 const BYBIT_EXECUTIONS_CLEARED_AT_KEY = 'sentinel_bybit_executions_cleared_at_v1';
+const BYBIT_EXECUTIONS_CLEARED_AT_SLOT2_KEY = 'sentinel_bybit_executions_cleared_at_slot2_v1';
 const DEFAULT_RIGHT_SIDEBAR_WIDTH = 364;
 const MIN_RIGHT_SIDEBAR_WIDTH = 260;
 const DEFAULT_FAVORITE_TIMEFRAMES: BybitInterval[] = ['1', '5', '15', '60', '240', 'D'];
@@ -835,7 +853,10 @@ export default function App() {
   });
   const [alertLogs, setAlertLogs] = useState<AlertLogRecord[]>([]);
   const [toasts, setToasts] = useState<AlertLogRecord[]>([]);
+  const alertsRef = useRef<AlertRuleRecord[]>(alerts);
+  alertsRef.current = alerts;
   const backendAlertIdsRef = useRef<Set<string>>(new Set());
+  const disarmedOnceAlertIdsRef = useRef<Set<string>>(new Set());
   const lastSeenAlertMsRef = useRef<number>((() => {
     try {
       const iso = window.localStorage.getItem(LAST_SEEN_ALERT_ISO_STORAGE_KEY);
@@ -921,9 +942,37 @@ export default function App() {
   const [paperAccount, setPaperAccount] = useState<PaperAccountState>(() => loadPaperAccount());
   const paperAccountRef = useRef<PaperAccountState>(paperAccount);
   paperAccountRef.current = paperAccount;
-  // Shared Live Bybit Account State (declared early so monitoredSymbols streams live tickers for all open trades)
-  const [bybitStatus, setBybitStatus] = useState<BybitTradeStatus | null>(null);
-  const [bybitDashboard, setBybitDashboard] = useState<BybitTradeDashboard | null>(null);
+  // Shared Live Bybit Multi-Account State (2 simultaneous accounts: bybit_1 & bybit_2)
+  const [activeBybitSlot, setActiveBybitSlot] = useState<BybitAccountSlot>(() => {
+    try {
+      return normalizeBybitAccountSlot(window.localStorage.getItem(BYBIT_ACTIVE_SLOT_STORAGE_KEY));
+    } catch {
+      return 'bybit_1';
+    }
+  });
+  const [bybitAccountNames, setBybitAccountNames] = useState<Record<BybitAccountSlot, string>>(() => {
+    try {
+      const raw = window.localStorage.getItem(BYBIT_ACCOUNT_NAMES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<Record<BybitAccountSlot, string>>;
+        return {
+          bybit_1: sanitizeBybitAccountName(parsed.bybit_1, 'bybit_1'),
+          bybit_2: sanitizeBybitAccountName(parsed.bybit_2, 'bybit_2'),
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { ...DEFAULT_BYBIT_ACCOUNT_NAMES };
+  });
+  const [bybitStatuses, setBybitStatuses] = useState<
+    Record<BybitAccountSlot, BybitTradeStatus | null>
+  >({ bybit_1: null, bybit_2: null });
+  const [bybitDashboards, setBybitDashboards] = useState<
+    Record<BybitAccountSlot, BybitTradeDashboard | null>
+  >({ bybit_1: null, bybit_2: null });
+  const bybitStatus = bybitStatuses[activeBybitSlot];
+  const bybitDashboard = bybitDashboards[activeBybitSlot];
   const [tradeBrokerMode, setTradeBrokerMode] = useState<TradeBrokerMode>(() => {
     try {
       const saved = window.localStorage.getItem(TRADE_BROKER_MODE_STORAGE_KEY);
@@ -933,36 +982,50 @@ export default function App() {
     }
     return 'paper';
   });
-  const [bybitExecutions, setBybitExecutions] = useState<TradeExecutionMarker[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(BYBIT_EXECUTIONS_STORAGE_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter(
-        (m): m is TradeExecutionMarker =>
-          Boolean(m) &&
-          m.broker === 'bybit' &&
-          typeof m.symbol === 'string' &&
-          (m.side === 'Buy' || m.side === 'Sell') &&
-          typeof m.qty === 'number' &&
-          m.qty > 0 &&
-          typeof m.price === 'number' &&
-          m.price > 0 &&
-          typeof m.execTimeMs === 'number' &&
-          m.execTimeMs > 0
-      );
-    } catch {
-      return [];
-    }
+  const [bybitExecutionsBySlot, setBybitExecutionsBySlot] = useState<
+    Record<BybitAccountSlot, TradeExecutionMarker[]>
+  >(() => {
+    const readExecs = (storageKey: string): TradeExecutionMarker[] => {
+      try {
+        const raw = window.localStorage.getItem(storageKey);
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter(
+          (m): m is TradeExecutionMarker =>
+            Boolean(m) &&
+            m.broker === 'bybit' &&
+            typeof m.symbol === 'string' &&
+            (m.side === 'Buy' || m.side === 'Sell') &&
+            typeof m.qty === 'number' &&
+            m.qty > 0 &&
+            typeof m.price === 'number' &&
+            m.price > 0 &&
+            typeof m.execTimeMs === 'number' &&
+            m.execTimeMs > 0
+        );
+      } catch {
+        return [];
+      }
+    };
+    return {
+      bybit_1: readExecs(BYBIT_EXECUTIONS_STORAGE_KEY),
+      bybit_2: readExecs(BYBIT_EXECUTIONS_SLOT2_STORAGE_KEY),
+    };
   });
-  const bybitClearedAtMsRef = useRef<number>((() => {
-    try {
-      const raw = Number(window.localStorage.getItem(BYBIT_EXECUTIONS_CLEARED_AT_KEY));
-      return Number.isFinite(raw) && raw > 0 ? raw : 0;
-    } catch {
-      return 0;
-    }
+  const bybitClearedAtMsRef = useRef<Record<BybitAccountSlot, number>>((() => {
+    const readTs = (key: string) => {
+      try {
+        const raw = Number(window.localStorage.getItem(key));
+        return Number.isFinite(raw) && raw > 0 ? raw : 0;
+      } catch {
+        return 0;
+      }
+    };
+    return {
+      bybit_1: readTs(BYBIT_EXECUTIONS_CLEARED_AT_KEY),
+      bybit_2: readTs(BYBIT_EXECUTIONS_CLEARED_AT_SLOT2_KEY),
+    };
   })());
   useEffect(() => {
     try {
@@ -973,35 +1036,83 @@ export default function App() {
   }, [tradeBrokerMode]);
   useEffect(() => {
     try {
-      window.localStorage.setItem(BYBIT_EXECUTIONS_STORAGE_KEY, JSON.stringify(bybitExecutions));
+      window.localStorage.setItem(BYBIT_ACTIVE_SLOT_STORAGE_KEY, activeBybitSlot);
     } catch {
       // ignore
     }
-  }, [bybitExecutions]);
-  const handleSyncBybitExecutions = useCallback((fills: BybitExecutionFill[]) => {
-    const cutoff = bybitClearedAtMsRef.current;
-    const mapped = mapBybitExecutionsToMarkers(fills).filter((m) => m.execTimeMs > cutoff);
-    if (mapped.length === 0) return;
-    setBybitExecutions((prev) => mergeBybitExecutionMarkers(prev, mapped));
-  }, []);
-  const handleRecordBybitExecution = useCallback((marker: TradeExecutionMarker) => {
-    setBybitExecutions((prev) => mergeBybitExecutionMarkers(prev, [marker]));
-  }, []);
-  const handleResetBybitExecutions = useCallback(() => {
-    const now = Date.now();
-    bybitClearedAtMsRef.current = now;
-    setBybitExecutions([]);
+  }, [activeBybitSlot]);
+  useEffect(() => {
     try {
-      window.localStorage.setItem(BYBIT_EXECUTIONS_CLEARED_AT_KEY, String(now));
-      window.localStorage.setItem(BYBIT_EXECUTIONS_STORAGE_KEY, '[]');
+      window.localStorage.setItem(
+        BYBIT_ACCOUNT_NAMES_STORAGE_KEY,
+        JSON.stringify(bybitAccountNames)
+      );
     } catch {
       // ignore
     }
-  }, []);
+  }, [bybitAccountNames]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        BYBIT_EXECUTIONS_STORAGE_KEY,
+        JSON.stringify(bybitExecutionsBySlot.bybit_1)
+      );
+      window.localStorage.setItem(
+        BYBIT_EXECUTIONS_SLOT2_STORAGE_KEY,
+        JSON.stringify(bybitExecutionsBySlot.bybit_2)
+      );
+    } catch {
+      // ignore
+    }
+  }, [bybitExecutionsBySlot]);
+  const handleSyncBybitExecutions = useCallback(
+    (fills: BybitExecutionFill[], slotOverride?: BybitAccountSlot) => {
+      const slot = normalizeBybitAccountSlot(slotOverride ?? activeBybitSlot);
+      const cutoff = bybitClearedAtMsRef.current[slot] ?? 0;
+      const mapped = mapBybitExecutionsToMarkers(fills).filter((m) => m.execTimeMs > cutoff);
+      if (mapped.length === 0) return;
+      setBybitExecutionsBySlot((prev) => ({
+        ...prev,
+        [slot]: mergeBybitExecutionMarkers(prev[slot], mapped),
+      }));
+    },
+    [activeBybitSlot]
+  );
+  const handleRecordBybitExecution = useCallback(
+    (marker: TradeExecutionMarker, slotOverride?: BybitAccountSlot) => {
+      const slot = normalizeBybitAccountSlot(slotOverride ?? activeBybitSlot);
+      setBybitExecutionsBySlot((prev) => ({
+        ...prev,
+        [slot]: mergeBybitExecutionMarkers(prev[slot], [marker]),
+      }));
+    },
+    [activeBybitSlot]
+  );
+  const handleResetBybitExecutions = useCallback(
+    (slotOverride?: BybitAccountSlot) => {
+      const slot = normalizeBybitAccountSlot(slotOverride ?? activeBybitSlot);
+      const now = Date.now();
+      bybitClearedAtMsRef.current[slot] = now;
+      setBybitExecutionsBySlot((prev) => ({ ...prev, [slot]: [] }));
+      try {
+        window.localStorage.setItem(
+          slot === 'bybit_2' ? BYBIT_EXECUTIONS_CLEARED_AT_SLOT2_KEY : BYBIT_EXECUTIONS_CLEARED_AT_KEY,
+          String(now)
+        );
+        window.localStorage.setItem(
+          slot === 'bybit_2' ? BYBIT_EXECUTIONS_SLOT2_STORAGE_KEY : BYBIT_EXECUTIONS_STORAGE_KEY,
+          '[]'
+        );
+      } catch {
+        // ignore
+      }
+    },
+    [activeBybitSlot]
+  );
   const activeExecutionMarkers = useMemo<TradeExecutionMarker[]>(() => {
-    if (tradeBrokerMode === 'bybit') return bybitExecutions;
+    if (tradeBrokerMode === 'bybit') return bybitExecutionsBySlot[activeBybitSlot];
     return derivePaperExecutionMarkers(paperAccount);
-  }, [tradeBrokerMode, bybitExecutions, paperAccount]);
+  }, [tradeBrokerMode, bybitExecutionsBySlot, activeBybitSlot, paperAccount]);
   const paperSyncClientIdRef = useRef<string>(
     `tab_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`
   );
@@ -1009,6 +1120,18 @@ export default function App() {
   const lastSyncedPaperSigRef = useRef<string>('');
   const paperCloudPushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { firebaseUser, authReady, userDocReady, signOutFirebase } = useFirebase();
+  const firebaseUserRef = useRef(firebaseUser);
+  firebaseUserRef.current = firebaseUser;
+  const userDocReadyRef = useRef(userDocReady);
+  userDocReadyRef.current = userDocReady;
+  const syncDisarmedAlertsToFirebaseRef = useRef((ids: readonly string[]) => {
+    const fbUser = firebaseUserRef.current;
+    if (!fbUser || !userDocReadyRef.current || ids.length === 0) return;
+    for (const id of ids) {
+      if (!id) continue;
+      void toggleFirebaseAlert(fbUser.uid, id, false).catch(() => {});
+    }
+  });
   const firebaseWorkspaceHydratedRef = useRef(false);
   const [firebaseWorkspaceHydrated, setFirebaseWorkspaceHydrated] = useState(false);
   const lastFirebaseWsSigRef = useRef<string>('');
@@ -1524,16 +1647,18 @@ export default function App() {
     for (const ord of paperAccount.orders) {
       if (ord.symbol) syms.add(ord.symbol);
     }
-    if (bybitDashboard) {
-      for (const pos of bybitDashboard.positions) {
+    for (const slot of BYBIT_ACCOUNT_SLOTS) {
+      const dash = bybitDashboards[slot];
+      if (!dash) continue;
+      for (const pos of dash.positions) {
         if (pos.symbol && pos.side !== 'None' && pos.size > 0) syms.add(pos.symbol);
       }
-      for (const ord of bybitDashboard.openOrders) {
+      for (const ord of dash.openOrders) {
         if (ord.symbol) syms.add(ord.symbol);
       }
     }
     return Array.from(syms).sort().join(',');
-  }, [paperAccount.positions, paperAccount.orders, bybitDashboard]);
+  }, [paperAccount.positions, paperAccount.orders, bybitDashboards]);
 
   const monitoredSymbols = useMemo(() => {
     const tabSymbols: string[] = [];
@@ -1669,20 +1794,28 @@ export default function App() {
 
       if (msg.type === 'alert_triggered') {
         pushAlertToast(msg.log);
-        setAlerts((prev) =>
-          prev.map((a) =>
-            a.id === msg.log.alertId
-              ? {
-                  ...a,
-                  triggeredCount: a.triggeredCount + 1,
-                  lastTriggeredAt: msg.log.triggeredAt,
-                  active: msg.log.disarmed ? false : a.active,
-                }
-              : a
-          )
-        );
-        if (msg.log.disarmed && firebaseUser && userDocReady) {
-          void toggleFirebaseAlert(firebaseUser.uid, msg.log.alertId, false).catch(() => {});
+        const disarmedIds = new Set<string>();
+        if (msg.log.disarmed && !msg.log.message.startsWith('[TEST]')) {
+          disarmedIds.add(msg.log.alertId);
+        }
+        const currentRules = alertsRef.current;
+        const appliedPreview = applyAlertTriggeredToRules(currentRules, msg.log);
+        for (const id of appliedPreview.disarmedAlertIds) {
+          disarmedIds.add(id);
+        }
+        setAlerts((prev) => {
+          const applied = applyAlertTriggeredToRules(prev, msg.log);
+          for (const id of applied.disarmedAlertIds) {
+            disarmedOnceAlertIdsRef.current.add(id);
+          }
+          return applied.changed ? applied.next : prev;
+        });
+        if (disarmedIds.size > 0) {
+          const idList = Array.from(disarmedIds);
+          for (const id of idList) {
+            disarmedOnceAlertIdsRef.current.add(id);
+          }
+          syncDisarmedAlertsToFirebaseRef.current(idList);
         }
         return;
       }
@@ -2261,12 +2394,23 @@ export default function App() {
   const [bybitError, setBybitError] = useState<string | null>(null);
 
   const handleSyncBybitAccountState = useCallback(
-    (state: { status: BybitTradeStatus | null; dashboard: BybitTradeDashboard | null }) => {
-      setBybitStatus(state.status);
-      setBybitDashboard(state.dashboard);
+    (state: {
+      slot: BybitAccountSlot;
+      status: BybitTradeStatus | null;
+      dashboard: BybitTradeDashboard | null;
+    }) => {
+      const slot = normalizeBybitAccountSlot(state.slot);
+      setBybitStatuses((prev) => ({ ...prev, [slot]: state.status }));
+      setBybitDashboards((prev) => ({ ...prev, [slot]: state.dashboard }));
+      if (state.status?.accountName) {
+        setBybitAccountNames((prev) => {
+          const clean = sanitizeBybitAccountName(state.status!.accountName, slot);
+          return prev[slot] === clean ? prev : { ...prev, [slot]: clean };
+        });
+      }
       setBybitError(null);
       if (state.dashboard && Array.isArray(state.dashboard.executions)) {
-        handleSyncBybitExecutions(state.dashboard.executions);
+        handleSyncBybitExecutions(state.dashboard.executions, slot);
       }
     },
     [handleSyncBybitExecutions]
@@ -2274,15 +2418,38 @@ export default function App() {
 
   const firebaseUid = firebaseUser?.uid ?? null;
 
+  const handleRenameBybitAccount = useCallback(
+    (slot: BybitAccountSlot, nextName: string) => {
+      const normSlot = normalizeBybitAccountSlot(slot);
+      const cleanName = sanitizeBybitAccountName(nextName, normSlot);
+      setBybitAccountNames((prev) => {
+        const updated = { ...prev, [normSlot]: cleanName };
+        if (firebaseUid) {
+          void saveFirebaseBybitAccountNames(firebaseUid, updated).catch(() => {});
+        }
+        return updated;
+      });
+      setBybitStatuses((prev) => {
+        const cur = prev[normSlot];
+        return cur ? { ...prev, [normSlot]: { ...cur, accountName: cleanName } } : prev;
+      });
+      if (user) {
+        void updateBybitAccountName(normSlot, cleanName).catch(() => {});
+      }
+    },
+    [user, firebaseUid]
+  );
+
   useEffect(() => {
     if (!user || !firebaseUid) {
       registerBybitVaultRestoreHandler(null);
       return;
     }
-    registerBybitVaultRestoreHandler(async () => {
-      const restored = await restoreBybitCredentialsFromFirebaseVault(firebaseUid);
+    registerBybitVaultRestoreHandler(async (slot) => {
+      const normSlot = normalizeBybitAccountSlot(slot);
+      const restored = await restoreBybitCredentialsFromFirebaseVault(firebaseUid, normSlot);
       if (restored?.connected) {
-        setBybitStatus(restored);
+        setBybitStatuses((prev) => ({ ...prev, [normSlot]: restored }));
         return true;
       }
       return false;
@@ -2294,39 +2461,89 @@ export default function App() {
 
   const refreshBybitAccount = useCallback(async () => {
     if (!user) {
-      setBybitStatus(null);
-      setBybitDashboard(null);
+      setBybitStatuses({ bybit_1: null, bybit_2: null });
+      setBybitDashboards({ bybit_1: null, bybit_2: null });
       setBybitError(null);
       return;
     }
     setBybitLoading(true);
     setBybitError(null);
     try {
-      let st = await fetchTradeStatus();
-      if (!st.connected && firebaseUid) {
-        const restored = await restoreBybitCredentialsFromFirebaseVault(firebaseUid);
-        if (restored?.connected) {
-          st = restored;
-        }
+      const { accounts } = await fetchTradeAccounts();
+      const resolvedStatuses: Record<BybitAccountSlot, BybitTradeStatus> = {
+        bybit_1: accounts.bybit_1,
+        bybit_2: accounts.bybit_2,
+      };
+
+      if (firebaseUid) {
+        await Promise.all(
+          BYBIT_ACCOUNT_SLOTS.map(async (slot) => {
+            if (!resolvedStatuses[slot]?.connected) {
+              const restored = await restoreBybitCredentialsFromFirebaseVault(firebaseUid, slot);
+              if (restored?.connected) {
+                resolvedStatuses[slot] = restored;
+              }
+            }
+          })
+        );
       }
-      setBybitStatus(st);
-      if (st.connected) {
-        const dash = await fetchTradeDashboard();
-        setBybitDashboard(dash);
-        if (Array.isArray(dash.executions)) {
-          handleSyncBybitExecutions(dash.executions);
-        }
-      } else {
-        setBybitDashboard(null);
+
+      setBybitStatuses(resolvedStatuses);
+      setBybitAccountNames((prev) => ({
+        bybit_1: resolvedStatuses.bybit_1?.accountName
+          ? sanitizeBybitAccountName(resolvedStatuses.bybit_1.accountName, 'bybit_1')
+          : prev.bybit_1,
+        bybit_2: resolvedStatuses.bybit_2?.accountName
+          ? sanitizeBybitAccountName(resolvedStatuses.bybit_2.accountName, 'bybit_2')
+          : prev.bybit_2,
+      }));
+
+      let activeSlotError: string | null = null;
+      const nextDashboards: Record<BybitAccountSlot, BybitTradeDashboard | null> = {
+        bybit_1: null,
+        bybit_2: null,
+      };
+
+      await Promise.all(
+        BYBIT_ACCOUNT_SLOTS.map(async (slot) => {
+          if (!resolvedStatuses[slot]?.connected) {
+            nextDashboards[slot] = null;
+            return;
+          }
+          try {
+            const dash = await fetchTradeDashboard(undefined, slot);
+            nextDashboards[slot] = dash;
+            if (Array.isArray(dash.executions)) {
+              handleSyncBybitExecutions(dash.executions, slot);
+            }
+          } catch (slotErr) {
+            if (slot === activeBybitSlot) {
+              activeSlotError =
+                slotErr instanceof Error ? slotErr.message : 'Failed to load Bybit account';
+            }
+          }
+        })
+      );
+
+      setBybitDashboards((prev) => ({
+        bybit_1: resolvedStatuses.bybit_1?.connected
+          ? nextDashboards.bybit_1 ?? prev.bybit_1
+          : null,
+        bybit_2: resolvedStatuses.bybit_2?.connected
+          ? nextDashboards.bybit_2 ?? prev.bybit_2
+          : null,
+      }));
+      if (activeSlotError) {
+        setBybitError(activeSlotError);
       }
     } catch (err) {
       setBybitError(err instanceof Error ? err.message : 'Failed to load Bybit account');
     } finally {
       setBybitLoading(false);
     }
-  }, [user, firebaseUid, handleSyncBybitExecutions]);
+  }, [user, firebaseUid, activeBybitSlot, handleSyncBybitExecutions]);
 
-  // Proactively restore encrypted Bybit API keys from Firebase Firestore after a fresh deploy/restart
+  // Proactively restore encrypted Bybit API keys & custom account names from Firebase Firestore after a fresh deploy/restart
   const restoredBybitVaultUidRef = useRef<string | null>(null);
   useEffect(() => {
     if (!user || !firebaseUid || !userDocReady) {
@@ -2338,17 +2555,47 @@ export default function App() {
     if (restoredBybitVaultUidRef.current === firebaseUid) return;
     restoredBybitVaultUidRef.current = firebaseUid;
     let cancelled = false;
-    void fetchTradeStatus()
-      .then(async (st) => {
+    void Promise.all([
+      fetchTradeAccounts(),
+      loadFirebaseBybitAccountNames(firebaseUid).catch(() => null),
+    ])
+      .then(async ([accountsRes, cloudNames]) => {
         if (cancelled) return;
-        if (st.connected) {
-          setBybitStatus(st);
-          return;
+        if (cloudNames) {
+          setBybitAccountNames(cloudNames);
+          for (const slot of BYBIT_ACCOUNT_SLOTS) {
+            const serverName = accountsRes.accounts[slot]?.accountName;
+            if (
+              cloudNames[slot] &&
+              cloudNames[slot] !== DEFAULT_BYBIT_ACCOUNT_NAMES[slot] &&
+              serverName === DEFAULT_BYBIT_ACCOUNT_NAMES[slot]
+            ) {
+              void updateBybitAccountName(slot, cloudNames[slot]).catch(() => {});
+            }
+          }
         }
-        const restored = await restoreBybitCredentialsFromFirebaseVault(firebaseUid);
-        if (cancelled || !restored?.connected) return;
-        setBybitStatus(restored);
-        if (tradeBrokerMode === 'bybit') {
+        const resolvedStatuses: Record<BybitAccountSlot, BybitTradeStatus> = {
+          bybit_1: accountsRes.accounts.bybit_1,
+          bybit_2: accountsRes.accounts.bybit_2,
+        };
+        let restoredAny = false;
+        await Promise.all(
+          BYBIT_ACCOUNT_SLOTS.map(async (slot) => {
+            if (!resolvedStatuses[slot]?.connected) {
+              const restored = await restoreBybitCredentialsFromFirebaseVault(firebaseUid, slot);
+              if (restored?.connected) {
+                resolvedStatuses[slot] = restored;
+                restoredAny = true;
+              }
+            }
+          })
+        );
+        if (cancelled) return;
+        setBybitStatuses(resolvedStatuses);
+        if (
+          tradeBrokerMode === 'bybit' &&
+          (restoredAny || resolvedStatuses.bybit_1.connected || resolvedStatuses.bybit_2.connected)
+        ) {
           void refreshBybitAccount();
         }
       })
@@ -2362,8 +2609,8 @@ export default function App() {
 
   useEffect(() => {
     if (!user) {
-      setBybitStatus(null);
-      setBybitDashboard(null);
+      setBybitStatuses({ bybit_1: null, bybit_2: null });
+      setBybitDashboards({ bybit_1: null, bybit_2: null });
       setBybitError(null);
       return;
     }
@@ -2372,14 +2619,18 @@ export default function App() {
     }
   }, [user, firebaseUid, userDocReady, tradeBrokerMode, refreshBybitAccount]);
 
+  const anyBybitConnected = Boolean(
+    bybitStatuses.bybit_1?.connected || bybitStatuses.bybit_2?.connected
+  );
+
   useEffect(() => {
-    if (tradeBrokerMode !== 'bybit' || !user || !bybitStatus?.connected) return;
+    if (tradeBrokerMode !== 'bybit' || !user || !anyBybitConnected) return;
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void refreshBybitAccount();
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [tradeBrokerMode, user, bybitStatus?.connected, refreshBybitAccount]);
+  }, [tradeBrokerMode, user, anyBybitConnected, refreshBybitAccount]);
 
   const handleCloseBybitPosition = useCallback(
     async (pos: BybitPosition) => {
@@ -2393,44 +2644,48 @@ export default function App() {
           orderType: 'Market',
           qty: pos.size,
           reduceOnly: true,
+          accountSlot: activeBybitSlot,
         });
         const fillPx =
           pos.markPrice > 0
             ? pos.markPrice
             : (currentPricesBySymbolRef.current[pos.symbol] ?? pos.avgPrice);
         if (fillPx > 0) {
-          handleRecordBybitExecution({
-            id: `bybit-${res.orderId || Date.now()}-${Date.now()}`,
-            broker: 'bybit',
-            symbol: pos.symbol,
-            side: closeSide,
-            action: 'exit',
-            qty: pos.size,
-            price: fillPx,
-            execTimeMs: Date.now(),
-            orderType: 'Market',
-            reason: 'manual',
-          });
+          handleRecordBybitExecution(
+            {
+              id: `bybit-${res.orderId || Date.now()}-${Date.now()}`,
+              broker: 'bybit',
+              symbol: pos.symbol,
+              side: closeSide,
+              action: 'exit',
+              qty: pos.size,
+              price: fillPx,
+              execTimeMs: Date.now(),
+              orderType: 'Market',
+              reason: 'manual',
+            },
+            activeBybitSlot
+          );
         }
         await refreshBybitAccount();
       } catch (err) {
         setBybitError(err instanceof Error ? err.message : 'Failed to close Bybit position');
       }
     },
-    [handleRecordBybitExecution, refreshBybitAccount]
+    [activeBybitSlot, handleRecordBybitExecution, refreshBybitAccount]
   );
 
   const handleCancelBybitOrder = useCallback(
     async (ordSymbol: string, orderId: string) => {
       setBybitError(null);
       try {
-        await cancelBybitOrder(ordSymbol, orderId);
+        await cancelBybitOrder(ordSymbol, orderId, activeBybitSlot);
         await refreshBybitAccount();
       } catch (err) {
         setBybitError(err instanceof Error ? err.message : 'Failed to cancel Bybit order');
       }
     },
-    [refreshBybitAccount]
+    [activeBybitSlot, refreshBybitAccount]
   );
 
   const handleAmendBybitOrder = useCallback(
@@ -2444,10 +2699,11 @@ export default function App() {
         symbol: ordSymbol,
         orderId,
         ...patch,
+        accountSlot: activeBybitSlot,
       });
       await refreshBybitAccount();
     },
-    [refreshBybitAccount]
+    [activeBybitSlot, refreshBybitAccount]
   );
 
   const handleUpdateBybitPositionLevels = useCallback(
@@ -2464,10 +2720,11 @@ export default function App() {
         takeProfit: patch.takeProfit,
         stopLoss: patch.stopLoss,
         ...(typeof matchedPosIdx === 'number' ? { positionIdx: matchedPosIdx } : {}),
+        accountSlot: activeBybitSlot,
       });
       await refreshBybitAccount();
     },
-    [bybitDashboard?.positions, refreshBybitAccount]
+    [activeBybitSlot, bybitDashboard?.positions, refreshBybitAccount]
   );
 
   // Map live Bybit positions & open orders to chart overlay objects ONLY when Bybit mode is active
@@ -2806,6 +3063,9 @@ export default function App() {
   };
 
   const handleToggleAlert = async (id: string, active: boolean) => {
+    if (active) {
+      disarmedOnceAlertIdsRef.current.delete(id);
+    }
     if (firebaseUser && userDocReady) {
       void toggleFirebaseAlert(firebaseUser.uid, id, active).catch(() => {});
     }
@@ -2826,6 +3086,7 @@ export default function App() {
   };
 
   const handleDeleteAlert = async (id: string) => {
+    disarmedOnceAlertIdsRef.current.delete(id);
     if (firebaseUser && userDocReady) {
       void deleteFirebaseAlert(firebaseUser.uid, id).catch(() => {});
     }
@@ -4555,16 +4816,27 @@ export default function App() {
       }
       if (Array.isArray(ws?.alerts)) {
         backendAlertIdsRef.current = new Set(ws.alerts.map((a) => a.id));
+        const includeFirestoreOnly = Boolean(firebaseUserRef.current && userDocReadyRef.current);
+        const preview = mergeBackendAlertsSnapshot(
+          alertsRef.current,
+          ws.alerts,
+          includeFirestoreOnly
+        );
+        for (const rule of ws.alerts) {
+          if (rule.active) {
+            disarmedOnceAlertIdsRef.current.delete(rule.id);
+          }
+        }
+        for (const id of preview.disarmedOnceIds) {
+          disarmedOnceAlertIdsRef.current.add(id);
+        }
         setAlerts((prev) => {
-          const backendById = new Map(ws.alerts.map((a) => [a.id, a]));
-          const firestoreOnly = prev.filter(
-            (a) => !backendById.has(a.id) && firebaseUser && userDocReady
-          );
-          const merged = [...ws.alerts, ...firestoreOnly].sort((a, b) =>
-            b.createdAt.localeCompare(a.createdAt)
-          );
-          return JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged;
+          const mergedRes = mergeBackendAlertsSnapshot(prev, ws.alerts, includeFirestoreOnly);
+          return JSON.stringify(prev) === JSON.stringify(mergedRes.next) ? prev : mergedRes.next;
         });
+        if (preview.staleActiveCloudIds.length > 0) {
+          syncDisarmedAlertsToFirebaseRef.current(preview.staleActiveCloudIds);
+        }
       }
       if (Array.isArray(ws?.alertLogs)) {
         setAlertLogs(ws.alertLogs);
@@ -4970,28 +5242,24 @@ export default function App() {
     });
 
     const unsubAlerts = subscribeFirebaseAlerts(uid, (cloudAlerts) => {
+      const preview = mergeFirebaseAlertsSnapshot(
+        alertsRef.current,
+        cloudAlerts,
+        backendAlertIdsRef.current,
+        disarmedOnceAlertIdsRef.current
+      );
       setAlerts((prev) => {
-        const prevById = new Map(prev.map((a) => [a.id, a]));
-        const cloudIds = new Set(cloudAlerts.map((ca) => ca.id));
-        const mergedCloud = cloudAlerts.map((ca) => {
-          const existing = prevById.get(ca.id);
-          if (!existing) return ca;
-          return {
-            ...ca,
-            note: ca.note ?? existing.note ?? null,
-            channelsJson: existing.channelsJson || ca.channelsJson,
-            triggeredCount: Math.max(existing.triggeredCount, ca.triggeredCount),
-            lastTriggeredAt: existing.lastTriggeredAt ?? ca.lastTriggeredAt,
-          };
-        });
-        const backendOnly = prev.filter(
-          (a) => !cloudIds.has(a.id) && backendAlertIdsRef.current.has(a.id)
+        const mergedRes = mergeFirebaseAlertsSnapshot(
+          prev,
+          cloudAlerts,
+          backendAlertIdsRef.current,
+          disarmedOnceAlertIdsRef.current
         );
-        const next = [...mergedCloud, ...backendOnly].sort((a, b) =>
-          b.createdAt.localeCompare(a.createdAt)
-        );
-        return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+        return JSON.stringify(prev) === JSON.stringify(mergedRes.next) ? prev : mergedRes.next;
       });
+      if (preview.staleActiveCloudIds.length > 0) {
+        syncDisarmedAlertsToFirebaseRef.current(preview.staleActiveCloudIds);
+      }
     });
 
     return () => {
@@ -5184,20 +5452,75 @@ export default function App() {
             .slice(0, 4)
             .reverse();
 
+          const disarmedIds = new Set<string>();
           for (const log of unseen) {
             pushAlertToast(log);
-            setAlerts((prev) =>
-              prev.map((a) =>
-                a.id === log.alertId
-                  ? {
-                      ...a,
-                      triggeredCount: Math.max(a.triggeredCount, 1),
-                      lastTriggeredAt: log.triggeredAt,
-                      active: log.disarmed ? false : a.active,
-                    }
-                  : a
-              )
-            );
+            if (log.disarmed && !log.message.startsWith('[TEST]')) {
+              disarmedIds.add(log.alertId);
+            }
+            const preview = applyAlertTriggeredToRules(alertsRef.current, log);
+            for (const id of preview.disarmedAlertIds) {
+              disarmedIds.add(id);
+            }
+            setAlerts((prev) => {
+              const applied = applyAlertTriggeredToRules(prev, log);
+              for (const id of applied.disarmedAlertIds) {
+                disarmedOnceAlertIdsRef.current.add(id);
+              }
+              return applied.changed ? applied.next : prev;
+            });
+          }
+          if (disarmedIds.size > 0) {
+            const idList = Array.from(disarmedIds);
+            for (const id of idList) {
+              disarmedOnceAlertIdsRef.current.add(id);
+            }
+            syncDisarmedAlertsToFirebaseRef.current(idList);
+          }
+
+          // Reconcile backend alert armed/disarmed status whenever unseen triggers arrived
+          // or while active one-time alerts are open (covers direct-bybit WS failover or Doze sleep)
+          const hasActiveOnceAlerts = alertsRef.current.some(
+            (a) => a.active && a.frequency === 'once'
+          );
+          if (unseen.length > 0 || hasActiveOnceAlerts) {
+            void fetchUserAlerts()
+              .then((alertRes) => {
+                if (disposed || !Array.isArray(alertRes?.alerts)) return;
+                backendAlertIdsRef.current = new Set(alertRes.alerts.map((a) => a.id));
+                const includeFirestoreOnly = Boolean(
+                  firebaseUserRef.current && userDocReadyRef.current
+                );
+                const preview = mergeBackendAlertsSnapshot(
+                  alertsRef.current,
+                  alertRes.alerts,
+                  includeFirestoreOnly
+                );
+                for (const rule of alertRes.alerts) {
+                  if (rule.active) {
+                    disarmedOnceAlertIdsRef.current.delete(rule.id);
+                  }
+                }
+                for (const id of preview.disarmedOnceIds) {
+                  disarmedOnceAlertIdsRef.current.add(id);
+                }
+                setAlerts((prev) => {
+                  const mergedRes = mergeBackendAlertsSnapshot(
+                    prev,
+                    alertRes.alerts,
+                    includeFirestoreOnly
+                  );
+                  return JSON.stringify(prev) === JSON.stringify(mergedRes.next)
+                    ? prev
+                    : mergedRes.next;
+                });
+                if (preview.staleActiveCloudIds.length > 0) {
+                  syncDisarmedAlertsToFirebaseRef.current(preview.staleActiveCloudIds);
+                }
+              })
+              .catch(() => {
+                // Non-fatal alert state reconciliation
+              });
           }
         })
         .catch(() => {
@@ -5242,6 +5565,7 @@ export default function App() {
     void clearNativeAuthToken();
     void syncAndroidBackgroundAlertPoller(false);
     backendAlertIdsRef.current.clear();
+    disarmedOnceAlertIdsRef.current.clear();
     if (firebaseUser) {
       void signOutFirebase().catch(() => {});
     }
@@ -5994,6 +6318,12 @@ export default function App() {
                 onResetPaperAccount={handleResetPaperAccount}
                 brokerMode={tradeBrokerMode}
                 onBrokerModeChange={setTradeBrokerMode}
+                activeBybitSlot={activeBybitSlot}
+                bybitAccountNames={bybitAccountNames}
+                bybitStatuses={bybitStatuses}
+                bybitDashboards={bybitDashboards}
+                onSelectBybitSlot={setActiveBybitSlot}
+                onRenameBybitAccount={handleRenameBybitAccount}
                 user={user}
                 bybitStatus={bybitStatus}
                 bybitDashboard={bybitDashboard}
@@ -6059,6 +6389,12 @@ export default function App() {
               user={user}
               brokerMode={tradeBrokerMode}
               onBrokerModeChange={setTradeBrokerMode}
+              activeBybitSlot={activeBybitSlot}
+              bybitAccountNames={bybitAccountNames}
+              bybitStatuses={bybitStatuses}
+              bybitDashboards={bybitDashboards}
+              onSelectBybitSlot={setActiveBybitSlot}
+              onRenameBybitAccount={handleRenameBybitAccount}
               paperAccount={paperAccount}
               onPaperAccountChange={setPaperAccount}
               onBybitExecutionsSync={handleSyncBybitExecutions}
@@ -6097,6 +6433,12 @@ export default function App() {
               onCloseReplayPosition={handleCloseReplayPosition}
               brokerMode={tradeBrokerMode}
               onBrokerModeChange={setTradeBrokerMode}
+              activeBybitSlot={activeBybitSlot}
+              bybitAccountNames={bybitAccountNames}
+              bybitStatuses={bybitStatuses}
+              bybitDashboards={bybitDashboards}
+              onSelectBybitSlot={setActiveBybitSlot}
+              onRenameBybitAccount={handleRenameBybitAccount}
               user={user}
               bybitStatus={bybitStatus}
               bybitDashboard={bybitDashboard}
@@ -6323,6 +6665,12 @@ export default function App() {
                   user={user}
                   brokerMode={tradeBrokerMode}
                   onBrokerModeChange={setTradeBrokerMode}
+                  activeBybitSlot={activeBybitSlot}
+                  bybitAccountNames={bybitAccountNames}
+                  bybitStatuses={bybitStatuses}
+                  bybitDashboards={bybitDashboards}
+                  onSelectBybitSlot={setActiveBybitSlot}
+                  onRenameBybitAccount={handleRenameBybitAccount}
                   tradeDraft={tradeDraft}
                   tradeLevelPatch={tradeLevelPatch}
                   paperAccount={paperAccount}
@@ -7010,6 +7358,12 @@ export default function App() {
               user={user}
               brokerMode={tradeBrokerMode}
               onBrokerModeChange={setTradeBrokerMode}
+              activeBybitSlot={activeBybitSlot}
+              bybitAccountNames={bybitAccountNames}
+              bybitStatuses={bybitStatuses}
+              bybitDashboards={bybitDashboards}
+              onSelectBybitSlot={setActiveBybitSlot}
+              onRenameBybitAccount={handleRenameBybitAccount}
               tradeDraft={tradeDraft}
               tradeLevelPatch={tradeLevelPatch}
               paperAccount={paperAccount}

@@ -29,6 +29,7 @@ interface AiChartBotPanelProps {
     conditionType: AlertConditionType;
     thresholdValue: number;
     channels: string[];
+    frequency?: 'once' | 'every_time';
   }) => Promise<void> | void;
   onClose: () => void;
 }
@@ -311,6 +312,7 @@ export function AiChartBotPanel({
                             conditionType: al.conditionType,
                             thresholdValue: al.thresholdValue,
                             channels: ['in_app', 'telegram', 'fcm'],
+                            frequency: 'once',
                           });
                           setAppliedState((prev) => ({
                             ...prev,

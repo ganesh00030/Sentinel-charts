@@ -14,11 +14,15 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
+  DEFAULT_BYBIT_ACCOUNT_NAMES,
+  normalizeBybitAccountSlot,
   normalizeTrendlineGeometry,
+  sanitizeBybitAccountName,
   type AlertConditionType,
   type AlertRuleRecord,
   type AlertTriggerFrequency,
   type AnalysisNoteRecord,
+  type BybitAccountSlot,
   type BybitInterval,
   type MultiChartLayoutType,
   type TrendlineAlertGeometry,
@@ -613,18 +617,25 @@ export async function deleteFirebaseAlert(uid: string, alertId: string): Promise
   }
 }
 
+function getBybitVaultDocId(accountSlot: BybitAccountSlot = 'bybit_1'): string {
+  return normalizeBybitAccountSlot(accountSlot) === 'bybit_2' ? 'bybit_vault_2' : 'bybit_vault';
+}
+
 export async function saveFirebaseBybitVault(
   uid: string,
-  creds: BybitVaultCredentials
+  creds: BybitVaultCredentials,
+  accountSlot: BybitAccountSlot = 'bybit_1'
 ): Promise<EncryptedBybitVaultPayload | null> {
   if (!db) return null;
   const safeUid = sanitizeId(uid, 'u');
-  const vaultPath = `users/${safeUid}/private/bybit_vault`;
-  const vaultRef = doc(db, 'users', safeUid, 'private', 'bybit_vault');
+  const docId = getBybitVaultDocId(accountSlot);
+  const vaultPath = `users/${safeUid}/private/${docId}`;
+  const vaultRef = doc(db, 'users', safeUid, 'private', docId);
   const encrypted = await encryptBybitVaultCredentials(safeUid, creds);
   try {
     await setDoc(vaultRef, {
       uid: safeUid,
+      accountSlot: normalizeBybitAccountSlot(accountSlot),
       version: encrypted.version,
       environment: encrypted.environment,
       testnet: encrypted.testnet,
@@ -641,11 +652,15 @@ export async function saveFirebaseBybitVault(
   }
 }
 
-export async function loadFirebaseBybitVault(uid: string): Promise<BybitVaultCredentials | null> {
+export async function loadFirebaseBybitVault(
+  uid: string,
+  accountSlot: BybitAccountSlot = 'bybit_1'
+): Promise<BybitVaultCredentials | null> {
   if (!db) return null;
   const safeUid = sanitizeId(uid, 'u');
-  const vaultPath = `users/${safeUid}/private/bybit_vault`;
-  const vaultRef = doc(db, 'users', safeUid, 'private', 'bybit_vault');
+  const docId = getBybitVaultDocId(accountSlot);
+  const vaultPath = `users/${safeUid}/private/${docId}`;
+  const vaultRef = doc(db, 'users', safeUid, 'private', docId);
   try {
     const snap = await getDoc(vaultRef);
     if (!snap.exists()) return null;
@@ -669,14 +684,71 @@ export async function loadFirebaseBybitVault(uid: string): Promise<BybitVaultCre
   }
 }
 
-export async function deleteFirebaseBybitVault(uid: string): Promise<void> {
+export async function deleteFirebaseBybitVault(
+  uid: string,
+  accountSlot: BybitAccountSlot = 'bybit_1'
+): Promise<void> {
   if (!db) return;
   const safeUid = sanitizeId(uid, 'u');
-  const vaultPath = `users/${safeUid}/private/bybit_vault`;
+  const docId = getBybitVaultDocId(accountSlot);
+  const vaultPath = `users/${safeUid}/private/${docId}`;
   try {
-    await deleteDoc(doc(db, 'users', safeUid, 'private', 'bybit_vault'));
+    await deleteDoc(doc(db, 'users', safeUid, 'private', docId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, vaultPath);
   }
 }
+
+export async function saveFirebaseBybitAccountNames(
+  uid: string,
+  names: Record<BybitAccountSlot, string>
+): Promise<void> {
+  if (!db) return;
+  const safeUid = sanitizeId(uid, 'u');
+  const docPath = `users/${safeUid}/private/bybit_account_names`;
+  const docRef = doc(db, 'users', safeUid, 'private', 'bybit_account_names');
+  try {
+    await setDoc(
+      docRef,
+      {
+        uid: safeUid,
+        bybit_1: sanitizeBybitAccountName(names.bybit_1, 'bybit_1'),
+        bybit_2: sanitizeBybitAccountName(names.bybit_2, 'bybit_2'),
+        updatedAtMs: Date.now(),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
+export async function loadFirebaseBybitAccountNames(
+  uid: string
+): Promise<Record<BybitAccountSlot, string> | null> {
+  if (!db) return null;
+  const safeUid = sanitizeId(uid, 'u');
+  const docPath = `users/${safeUid}/private/bybit_account_names`;
+  const docRef = doc(db, 'users', safeUid, 'private', 'bybit_account_names');
+  try {
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) return null;
+    const d = snap.data();
+    if (typeof d.uid === 'string' && d.uid !== safeUid) return null;
+    return {
+      bybit_1: sanitizeBybitAccountName(
+        typeof d.bybit_1 === 'string' ? d.bybit_1 : DEFAULT_BYBIT_ACCOUNT_NAMES.bybit_1,
+        'bybit_1'
+      ),
+      bybit_2: sanitizeBybitAccountName(
+        typeof d.bybit_2 === 'string' ? d.bybit_2 : DEFAULT_BYBIT_ACCOUNT_NAMES.bybit_2,
+        'bybit_2'
+      ),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, docPath);
+  }
+}
+
 

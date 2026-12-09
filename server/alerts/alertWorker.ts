@@ -1647,18 +1647,22 @@ export class AlertWorker {
     const pushConfig = this.db.getUserPushConfig(rule.userId);
 
     if (requestedChannels.includes('telegram')) {
-      const effectiveAutoTopics = pushConfig.telegramChatId.trim()
-        ? pushConfig.telegramAutoTopics
-        : this.telegram.isEnvAutoTopicsEnabled();
-      const ok = await this.telegram.sendAlert({
-        chatId: pushConfig.telegramChatId,
-        autoTopics: effectiveAutoTopics,
-        rule,
-        triggerPrice,
-        message,
-        isTest: skipCooldown,
-      });
-      if (ok) deliveredChannels.push('telegram');
+      try {
+        const effectiveAutoTopics = pushConfig.telegramChatId.trim()
+          ? pushConfig.telegramAutoTopics
+          : this.telegram.isEnvAutoTopicsEnabled();
+        const ok = await this.telegram.sendAlert({
+          chatId: pushConfig.telegramChatId,
+          autoTopics: effectiveAutoTopics,
+          rule,
+          triggerPrice,
+          message,
+          isTest: skipCooldown,
+        });
+        if (ok) deliveredChannels.push('telegram');
+      } catch (err) {
+        console.warn('[AlertWorker] Telegram alert delivery failed:', err);
+      }
     }
 
     const cleanNote =
@@ -1666,8 +1670,12 @@ export class AlertWorker {
     const fcmMessage = cleanNote ? `${message} · Note: ${cleanNote}` : message;
 
     if (requestedChannels.includes('fcm')) {
-      const ok = await this.sendFcmAlert(pushConfig.fcmToken, rule.symbol, fcmMessage, cleanNote);
-      if (ok) deliveredChannels.push('fcm');
+      try {
+        const ok = await this.sendFcmAlert(pushConfig.fcmToken, rule.symbol, fcmMessage, cleanNote);
+        if (ok) deliveredChannels.push('fcm');
+      } catch (err) {
+        console.warn('[AlertWorker] FCM alert delivery failed:', err);
+      }
     }
 
     const baseLog = this.db.recordAlertTrigger({

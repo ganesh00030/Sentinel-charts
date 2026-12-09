@@ -80,6 +80,22 @@ test('AppDatabase persists trigger_frequency and atomically disarms one-time ale
     assert.equal(updatedOnce?.triggeredCount, 1);
     assert.equal(db.listAllActiveAlerts().length, 1);
     assert.equal(db.listAllActiveAlerts()[0]?.id, everyRule.id);
+
+    db.recordAlertTrigger({
+      alertId: everyRule.id,
+      userId: user.id,
+      symbol: 'ETHUSDT',
+      triggerPrice: 2990,
+      message: 'ETH crossed below 3000',
+      deliveredChannels: ['in_app'],
+      disarmRule: false,
+    });
+
+    const logs = db.listAlertLogs(user.id, 10);
+    const onceLogFromQuery = logs.find((l) => l.alertId === onceRule.id);
+    const everyLogFromQuery = logs.find((l) => l.alertId === everyRule.id);
+    assert.equal(onceLogFromQuery?.disarmed, true);
+    assert.equal(everyLogFromQuery?.disarmed, undefined);
   } finally {
     db.close();
   }

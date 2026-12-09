@@ -2,6 +2,7 @@ import {
   CRYPTOCAP_USDTD_INSTRUMENT,
   CRYPTOCAP_USDTD_SYMBOL,
   isCryptocapUsdtD,
+  normalizeBybitAccountSlot,
   type AiChartBotRequest,
   type AiChartBotResponse,
   type AlertConditionType,
@@ -10,6 +11,7 @@ import {
   type AnalysisNoteRecord,
   type AuthResponse,
   type BybitAccountEnvironment,
+  type BybitAccountSlot,
   type BybitInterval,
   type BybitKline,
   type BybitOrderbookSnapshot,
@@ -54,8 +56,8 @@ import {
 let accessToken: string | null = null;
 let sessionRefreshHandler: (() => Promise<string | null>) | null = null;
 let inFlightSessionRefresh: Promise<string | null> | null = null;
-let bybitVaultRestoreHandler: (() => Promise<boolean>) | null = null;
-let inFlightBybitVaultRestore: Promise<boolean> | null = null;
+let bybitVaultRestoreHandler: ((slot: BybitAccountSlot) => Promise<boolean>) | null = null;
+const inFlightBybitVaultRestoreBySlot = new Map<BybitAccountSlot, Promise<boolean>>();
 
 export function setAccessToken(token: string | null): void {
   accessToken = token;
@@ -69,7 +71,9 @@ export function registerSessionRefreshHandler(handler: (() => Promise<string | n
   sessionRefreshHandler = handler;
 }
 
-export function registerBybitVaultRestoreHandler(handler: (() => Promise<boolean>) | null): void {
+export function registerBybitVaultRestoreHandler(
+  handler: ((slot: BybitAccountSlot) => Promise<boolean>) | null
+): void {
   bybitVaultRestoreHandler = handler;
 }
 
@@ -91,16 +95,39 @@ async function runSessionRefresh(): Promise<string | null> {
   return inFlightSessionRefresh;
 }
 
-async function runBybitVaultRestore(): Promise<boolean> {
+function extractTradeSlotFromRequest(path: string, init: RequestInit): BybitAccountSlot {
+  const qIdx = path.indexOf('?');
+  if (qIdx >= 0) {
+    const params = new URLSearchParams(path.slice(qIdx + 1));
+    const qSlot = params.get('accountSlot') ?? params.get('account');
+    if (qSlot) return normalizeBybitAccountSlot(qSlot);
+  }
+  if (typeof init.body === 'string' && init.body.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(init.body) as { accountSlot?: unknown };
+      if (parsed && typeof parsed.accountSlot === 'string') {
+        return normalizeBybitAccountSlot(parsed.accountSlot);
+      }
+    } catch {
+      // ignore non-JSON bodies
+    }
+  }
+  return 'bybit_1';
+}
+
+async function runBybitVaultRestore(slot: BybitAccountSlot): Promise<boolean> {
   if (!bybitVaultRestoreHandler) return false;
-  if (!inFlightBybitVaultRestore) {
-    inFlightBybitVaultRestore = bybitVaultRestoreHandler()
+  const normSlot = normalizeBybitAccountSlot(slot);
+  let job = inFlightBybitVaultRestoreBySlot.get(normSlot);
+  if (!job) {
+    job = bybitVaultRestoreHandler(normSlot)
       .catch(() => false)
       .finally(() => {
-        inFlightBybitVaultRestore = null;
+        inFlightBybitVaultRestoreBySlot.delete(normSlot);
       });
+    inFlightBybitVaultRestoreBySlot.set(normSlot, job);
   }
-  return inFlightBybitVaultRestore;
+  return job;
 }
 
 function isProtectedApiPath(path: string): boolean {
@@ -196,9 +223,14 @@ async function apiFetch<T>(
       bybitVaultRestoreHandler &&
       path.startsWith('/api/trade/') &&
       !path.startsWith('/api/trade/credentials') &&
-      !path.startsWith('/api/trade/status')
+      !path.startsWith('/api/trade/status') &&
+      !path.startsWith('/api/trade/accounts')
     ) {
-      const restored = await runBybitVaultRestore();
+      const slot =
+        typeof data.accountSlot === 'string'
+          ? normalizeBybitAccountSlot(data.accountSlot)
+          : extractTradeSlotFromRequest(path, init);
+      const restored = await runBybitVaultRestore(slot);
       if (restored) {
         return apiFetch<T>(path, init, hasRetriedAuth, true);
       }
@@ -962,8 +994,27 @@ export async function setupTelegramTopics(input: {
 }
 
 // --- Phase 5: Bybit Linear Perpetual Trade Panel (Server-Side HMAC-SHA256) ---
-export async function fetchTradeStatus(): Promise<BybitTradeStatus> {
-  return apiFetch('/api/trade/status');
+export async function fetchTradeAccounts(): Promise<{
+  accounts: Record<BybitAccountSlot, BybitTradeStatus>;
+}> {
+  return apiFetch('/api/trade/accounts');
+}
+
+export async function updateBybitAccountName(
+  accountSlot: BybitAccountSlot,
+  name: string
+): Promise<{ accountSlot: BybitAccountSlot; accountName: string }> {
+  return apiFetch('/api/trade/account-name', {
+    method: 'PATCH',
+    body: JSON.stringify({ accountSlot: normalizeBybitAccountSlot(accountSlot), name }),
+  });
+}
+
+export async function fetchTradeStatus(
+  accountSlot: BybitAccountSlot = 'bybit_1'
+): Promise<BybitTradeStatus> {
+  const slot = normalizeBybitAccountSlot(accountSlot);
+  return apiFetch(`/api/trade/status?accountSlot=${encodeURIComponent(slot)}`);
 }
 
 export async function saveTradeCredentials(input: {
@@ -972,22 +1023,34 @@ export async function saveTradeCredentials(input: {
   testnet: boolean;
   environment?: BybitAccountEnvironment;
   verify?: boolean;
+  accountSlot?: BybitAccountSlot;
 }): Promise<BybitTradeStatus> {
   return apiFetch('/api/trade/credentials', {
     method: 'PUT',
-    body: JSON.stringify(input),
+    body: JSON.stringify({
+      ...input,
+      accountSlot: normalizeBybitAccountSlot(input.accountSlot),
+    }),
   });
 }
 
-export async function deleteTradeCredentials(): Promise<BybitTradeStatus> {
-  return apiFetch('/api/trade/credentials', {
+export async function deleteTradeCredentials(
+  accountSlot: BybitAccountSlot = 'bybit_1'
+): Promise<BybitTradeStatus> {
+  const slot = normalizeBybitAccountSlot(accountSlot);
+  return apiFetch(`/api/trade/credentials?accountSlot=${encodeURIComponent(slot)}`, {
     method: 'DELETE',
   });
 }
 
-export async function fetchTradeDashboard(symbol?: string): Promise<BybitTradeDashboard> {
-  const qs = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
-  return apiFetch(`/api/trade/dashboard${qs}`);
+export async function fetchTradeDashboard(
+  symbol?: string,
+  accountSlot: BybitAccountSlot = 'bybit_1'
+): Promise<BybitTradeDashboard> {
+  const params = new URLSearchParams();
+  if (symbol) params.set('symbol', symbol);
+  params.set('accountSlot', normalizeBybitAccountSlot(accountSlot));
+  return apiFetch(`/api/trade/dashboard?${params.toString()}`);
 }
 
 export async function placeBybitOrder(
@@ -995,17 +1058,25 @@ export async function placeBybitOrder(
 ): Promise<{ orderId: string; orderLinkId: string }> {
   return apiFetch('/api/trade/order', {
     method: 'POST',
-    body: JSON.stringify(order),
+    body: JSON.stringify({
+      ...order,
+      accountSlot: normalizeBybitAccountSlot(order.accountSlot),
+    }),
   });
 }
 
 export async function cancelBybitOrder(
   symbol: string,
-  orderId: string
+  orderId: string,
+  accountSlot: BybitAccountSlot = 'bybit_1'
 ): Promise<{ orderId: string }> {
   return apiFetch('/api/trade/order/cancel', {
     method: 'POST',
-    body: JSON.stringify({ symbol, orderId }),
+    body: JSON.stringify({
+      symbol,
+      orderId,
+      accountSlot: normalizeBybitAccountSlot(accountSlot),
+    }),
   });
 }
 
@@ -1016,10 +1087,14 @@ export async function amendBybitOrder(input: {
   price?: number;
   takeProfit?: number | null;
   stopLoss?: number | null;
+  accountSlot?: BybitAccountSlot;
 }): Promise<{ orderId: string }> {
   return apiFetch('/api/trade/order/amend', {
     method: 'POST',
-    body: JSON.stringify(input),
+    body: JSON.stringify({
+      ...input,
+      accountSlot: normalizeBybitAccountSlot(input.accountSlot),
+    }),
   });
 }
 
@@ -1028,10 +1103,14 @@ export async function updateBybitTradingStop(input: {
   takeProfit?: number | null;
   stopLoss?: number | null;
   positionIdx?: number;
+  accountSlot?: BybitAccountSlot;
 }): Promise<{ ok: boolean }> {
   return apiFetch('/api/trade/position/trading-stop', {
     method: 'POST',
-    body: JSON.stringify(input),
+    body: JSON.stringify({
+      ...input,
+      accountSlot: normalizeBybitAccountSlot(input.accountSlot),
+    }),
   });
 }
 

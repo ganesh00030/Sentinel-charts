@@ -3,13 +3,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
+  DEFAULT_BYBIT_ACCOUNT_NAMES,
   DEFAULT_WATCHLIST_SYMBOLS,
+  normalizeBybitAccountSlot,
   normalizeTrendlineGeometry,
+  sanitizeBybitAccountName,
   upgradeDefaultWatchlistSymbolsIfNeeded,
   type AlertLogRecord,
   type AlertRuleRecord,
   type AlertTriggerFrequency,
   type AnalysisNoteRecord,
+  type BybitAccountSlot,
   type ChartLayoutRecord,
   type DrawingRecord,
   type PaperAccountState,
@@ -227,6 +231,26 @@ export class AppDatabase {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
+      CREATE TABLE IF NOT EXISTS bybit_trade_accounts (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        account_slot TEXT NOT NULL,
+        api_key_enc TEXT NOT NULL,
+        api_secret_enc TEXT NOT NULL,
+        api_key_mask TEXT NOT NULL,
+        testnet INTEGER NOT NULL DEFAULT 0,
+        environment TEXT NOT NULL DEFAULT 'mainnet',
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (user_id, account_slot)
+      );
+
+      CREATE TABLE IF NOT EXISTS bybit_account_labels (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        account_slot TEXT NOT NULL,
+        label TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (user_id, account_slot)
+      );
+
       CREATE TABLE IF NOT EXISTS user_paper_accounts (
         user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         state_json TEXT NOT NULL,
@@ -269,6 +293,15 @@ export class AppDatabase {
         "UPDATE bybit_trade_credentials SET environment = 'testnet' WHERE testnet = 1"
       );
     }
+
+    // Non-destructive migration from single-account bybit_trade_credentials into slot 'bybit_1'
+    this.db.exec(`
+      INSERT OR IGNORE INTO bybit_trade_accounts (
+        user_id, account_slot, api_key_enc, api_secret_enc, api_key_mask, testnet, environment, updated_at
+      )
+      SELECT user_id, 'bybit_1', api_key_enc, api_secret_enc, api_key_mask, testnet, environment, updated_at
+      FROM bybit_trade_credentials;
+    `);
   }
 
   public createUser(email: string, displayName: string, passwordHash: string): UserProfile {
@@ -914,6 +947,7 @@ export class AppDatabase {
       }
     });
     tx();
+    this.notifyMutated();
 
     return {
       id,
@@ -1068,16 +1102,22 @@ export class AppDatabase {
     note: string | null;
     deliveredChannels: string[];
     triggeredAt: string;
+    disarmed?: boolean;
   }> {
     const rows = this.db
       .prepare(
-        `SELECT id, alert_id, symbol, trigger_price, message, note, delivered_channels_json, triggered_at
+        `SELECT id, alert_id, symbol, trigger_price, message, note, delivered_channels_json, triggered_at, disarmed
          FROM (
-           SELECT id, alert_id, symbol, trigger_price, message, note, delivered_channels_json, triggered_at
-           FROM alert_logs
-           WHERE user_id = ?
+           SELECT al.id, al.alert_id, al.symbol, al.trigger_price, al.message, al.note, al.delivered_channels_json, al.triggered_at,
+                  CASE
+                    WHEN ar.trigger_frequency = 'once' AND ar.active = 0 AND al.message NOT LIKE '[TEST]%' THEN 1
+                    ELSE 0
+                  END AS disarmed
+           FROM alert_logs al
+           LEFT JOIN alert_rules ar ON ar.id = al.alert_id AND ar.user_id = al.user_id
+           WHERE al.user_id = ?
            UNION ALL
-           SELECT id, rule_id AS alert_id, symbol, trigger_price, message, NULL AS note, delivered_channels_json, triggered_at
+           SELECT id, rule_id AS alert_id, symbol, trigger_price, message, NULL AS note, delivered_channels_json, triggered_at, 0 AS disarmed
            FROM smc_event_logs
            WHERE user_id = ?
          )
@@ -1094,6 +1134,7 @@ export class AppDatabase {
       } catch {
         // Fallback
       }
+      const isDisarmed = Number(r.disarmed) === 1;
       return {
         id: String(r.id),
         alertId: String(r.alert_id),
@@ -1103,6 +1144,7 @@ export class AppDatabase {
         note: typeof r.note === 'string' && r.note.trim() ? r.note.trim() : null,
         deliveredChannels,
         triggeredAt: String(r.triggered_at),
+        ...(isDisarmed ? { disarmed: true } : {}),
       };
     });
   }
@@ -1256,6 +1298,7 @@ export class AppDatabase {
       apiKeyMask: string;
       testnet: boolean;
       environment?: 'mainnet' | 'demo' | 'testnet';
+      accountSlot?: BybitAccountSlot;
     }
   ): {
     apiKeyMask: string;
@@ -1263,6 +1306,7 @@ export class AppDatabase {
     environment: 'mainnet' | 'demo' | 'testnet';
     updatedAt: string;
   } {
+    const slot = normalizeBybitAccountSlot(input.accountSlot);
     const now = new Date().toISOString();
     const environment: 'mainnet' | 'demo' | 'testnet' =
       input.environment === 'demo' || input.environment === 'testnet' || input.environment === 'mainnet'
@@ -1272,27 +1316,55 @@ export class AppDatabase {
           : 'mainnet';
     const testnet = environment === 'testnet' || (environment !== 'mainnet' && input.testnet);
 
-    this.db
-      .prepare(
-        `INSERT INTO bybit_trade_credentials (user_id, api_key_enc, api_secret_enc, api_key_mask, testnet, environment, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET
-           api_key_enc = excluded.api_key_enc,
-           api_secret_enc = excluded.api_secret_enc,
-           api_key_mask = excluded.api_key_mask,
-           testnet = excluded.testnet,
-           environment = excluded.environment,
-           updated_at = excluded.updated_at`
-      )
-      .run(
-        userId,
-        input.apiKeyEnc,
-        input.apiSecretEnc,
-        input.apiKeyMask,
-        testnet ? 1 : 0,
-        environment,
-        now
-      );
+    const tx = this.db.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO bybit_trade_accounts (user_id, account_slot, api_key_enc, api_secret_enc, api_key_mask, testnet, environment, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id, account_slot) DO UPDATE SET
+             api_key_enc = excluded.api_key_enc,
+             api_secret_enc = excluded.api_secret_enc,
+             api_key_mask = excluded.api_key_mask,
+             testnet = excluded.testnet,
+             environment = excluded.environment,
+             updated_at = excluded.updated_at`
+        )
+        .run(
+          userId,
+          slot,
+          input.apiKeyEnc,
+          input.apiSecretEnc,
+          input.apiKeyMask,
+          testnet ? 1 : 0,
+          environment,
+          now
+        );
+
+      if (slot === 'bybit_1') {
+        this.db
+          .prepare(
+            `INSERT INTO bybit_trade_credentials (user_id, api_key_enc, api_secret_enc, api_key_mask, testnet, environment, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET
+               api_key_enc = excluded.api_key_enc,
+               api_secret_enc = excluded.api_secret_enc,
+               api_key_mask = excluded.api_key_mask,
+               testnet = excluded.testnet,
+               environment = excluded.environment,
+               updated_at = excluded.updated_at`
+          )
+          .run(
+            userId,
+            input.apiKeyEnc,
+            input.apiSecretEnc,
+            input.apiKeyMask,
+            testnet ? 1 : 0,
+            environment,
+            now
+          );
+      }
+    });
+    tx();
     this.notifyMutated();
 
     return {
@@ -1303,7 +1375,10 @@ export class AppDatabase {
     };
   }
 
-  public getTradeCredentials(userId: string): {
+  public getTradeCredentials(
+    userId: string,
+    accountSlot: BybitAccountSlot = 'bybit_1'
+  ): {
     apiKeyEnc: string;
     apiSecretEnc: string;
     apiKeyMask: string;
@@ -1311,11 +1386,12 @@ export class AppDatabase {
     environment: 'mainnet' | 'demo' | 'testnet';
     updatedAt: string;
   } | null {
-    const row = this.db
+    const slot = normalizeBybitAccountSlot(accountSlot);
+    let row = this.db
       .prepare(
-        'SELECT api_key_enc, api_secret_enc, api_key_mask, testnet, environment, updated_at FROM bybit_trade_credentials WHERE user_id = ?'
+        'SELECT api_key_enc, api_secret_enc, api_key_mask, testnet, environment, updated_at FROM bybit_trade_accounts WHERE user_id = ? AND account_slot = ?'
       )
-      .get(userId) as
+      .get(userId, slot) as
       | {
           api_key_enc: string;
           api_secret_enc: string;
@@ -1325,6 +1401,23 @@ export class AppDatabase {
           updated_at: string;
         }
       | undefined;
+
+    if (!row && slot === 'bybit_1') {
+      row = this.db
+        .prepare(
+          'SELECT api_key_enc, api_secret_enc, api_key_mask, testnet, environment, updated_at FROM bybit_trade_credentials WHERE user_id = ?'
+        )
+        .get(userId) as
+        | {
+            api_key_enc: string;
+            api_secret_enc: string;
+            api_key_mask: string;
+            testnet: number;
+            environment?: string;
+            updated_at: string;
+          }
+        | undefined;
+    }
 
     if (!row) return null;
     const environment: 'mainnet' | 'demo' | 'testnet' =
@@ -1343,12 +1436,60 @@ export class AppDatabase {
     };
   }
 
-  public deleteTradeCredentials(userId: string): boolean {
-    const res = this.db
-      .prepare('DELETE FROM bybit_trade_credentials WHERE user_id = ?')
-      .run(userId);
-    if (res.changes > 0) this.notifyMutated();
-    return res.changes > 0;
+  public deleteTradeCredentials(userId: string, accountSlot: BybitAccountSlot = 'bybit_1'): boolean {
+    const slot = normalizeBybitAccountSlot(accountSlot);
+    let changes = 0;
+    const tx = this.db.transaction(() => {
+      const res = this.db
+        .prepare('DELETE FROM bybit_trade_accounts WHERE user_id = ? AND account_slot = ?')
+        .run(userId, slot);
+      changes += res.changes;
+      if (slot === 'bybit_1') {
+        const legacyRes = this.db
+          .prepare('DELETE FROM bybit_trade_credentials WHERE user_id = ?')
+          .run(userId);
+        changes += legacyRes.changes;
+      }
+    });
+    tx();
+    if (changes > 0) this.notifyMutated();
+    return changes > 0;
+  }
+
+  public getTradeAccountLabels(userId: string): Record<BybitAccountSlot, string> {
+    const labels: Record<BybitAccountSlot, string> = {
+      bybit_1: DEFAULT_BYBIT_ACCOUNT_NAMES.bybit_1,
+      bybit_2: DEFAULT_BYBIT_ACCOUNT_NAMES.bybit_2,
+    };
+    const rows = this.db
+      .prepare('SELECT account_slot, label FROM bybit_account_labels WHERE user_id = ?')
+      .all(userId) as Array<{ account_slot: string; label: string }>;
+    for (const row of rows) {
+      const slot = normalizeBybitAccountSlot(row.account_slot);
+      labels[slot] = sanitizeBybitAccountName(row.label, slot);
+    }
+    return labels;
+  }
+
+  public setTradeAccountLabel(
+    userId: string,
+    accountSlot: BybitAccountSlot,
+    label: string
+  ): string {
+    const slot = normalizeBybitAccountSlot(accountSlot);
+    const cleanLabel = sanitizeBybitAccountName(label, slot);
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO bybit_account_labels (user_id, account_slot, label, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id, account_slot) DO UPDATE SET
+           label = excluded.label,
+           updated_at = excluded.updated_at`
+      )
+      .run(userId, slot, cleanLabel, now);
+    this.notifyMutated();
+    return cleanLabel;
   }
 
   public hasAnyUsers(): boolean {
