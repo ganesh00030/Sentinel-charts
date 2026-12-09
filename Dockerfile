@@ -24,14 +24,13 @@ COPY --from=builder /app/src ./src
 COPY --from=builder /app/package.json ./package.json
 COPY server.ts tsconfig.json ./
 
-# Hugging Face Spaces runs containers as UID 1000 (node) and routes traffic to port 7860 by default.
-# Render/Koyeb automatically override PORT via environment variable at runtime.
-RUN mkdir -p /app/data /data /var/data && chown -R node:node /app /data /var/data && chmod -R 775 /app/data /data /var/data
+# Render automatically injects PORT at runtime; default to 3000 locally.
+RUN mkdir -p /app/data /var/data && chown -R node:node /app /var/data && chmod -R 775 /app/data /var/data
 
 ENV NODE_ENV=production
-ENV PORT=7860
+ENV PORT=3000
 ENV SQLITE_DB_PATH=/app/data/perpview.sqlite
-EXPOSE 7860 3000
+EXPOSE 3000
 
 USER node
 CMD ["npm", "start"]
