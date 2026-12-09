@@ -900,12 +900,18 @@ export interface RsiConfig {
   rsi2AboveColor: string;
   /** Color for RSI 2 when below crossLevel (default red) */
   rsi2BelowColor: string;
-  /** Line width (1-4) */
+  /** Shared fallback line width (1-8) */
   lineWidth: number;
-  /** Upper dotted reference line (default 60, green dotted) */
+  /** Independent line thickness for RSI 1 (default 2, range 1-8) */
+  rsi1LineWidth?: number;
+  /** Independent line thickness for RSI 2 (default 2, range 1-8) */
+  rsi2LineWidth?: number;
+  /** Upper solid/dotted reference line (default 60, green) */
   upperLevel: number;
-  /** Lower dotted reference line (default 40, red dotted) */
+  /** Lower solid/dotted reference line (default 40, red) */
   lowerLevel: number;
+  /** Show upper & lower (60/40) horizontal level lines on the RSI pane (default true) */
+  showLevelLines?: boolean;
   /** Level at which RSI 2 changes between green (above) and red (below) (default 50) */
   crossLevel: number;
   /** Show subtle guide line at crossLevel (50) */
@@ -932,8 +938,11 @@ export const DEFAULT_RSI_CONFIG: RsiConfig = {
   rsi2AboveColor: '#10b981',
   rsi2BelowColor: '#f43f5e',
   lineWidth: 2,
+  rsi1LineWidth: 2,
+  rsi2LineWidth: 2,
   upperLevel: 60,
   lowerLevel: 40,
+  showLevelLines: true,
   crossLevel: 50,
   showCrossLine: true,
   showDivergence: true,
@@ -944,11 +953,22 @@ export const DEFAULT_RSI_CONFIG: RsiConfig = {
   configVersion: 2,
 };
 
+function clampRsiLineWidth(val: unknown, fallback: number): number {
+  return typeof val === 'number' && Number.isFinite(val)
+    ? Math.max(1, Math.min(8, Number(val)))
+    : fallback;
+}
+
 export function normalizeRsiConfig(raw?: Partial<RsiConfig> | null): RsiConfig {
   if (!raw) return { ...DEFAULT_RSI_CONFIG };
+  const baseWidth = clampRsiLineWidth(raw.lineWidth, DEFAULT_RSI_CONFIG.lineWidth);
   const merged: RsiConfig = {
     ...DEFAULT_RSI_CONFIG,
     ...raw,
+    lineWidth: baseWidth,
+    rsi1LineWidth: clampRsiLineWidth(raw.rsi1LineWidth, baseWidth),
+    rsi2LineWidth: clampRsiLineWidth(raw.rsi2LineWidth, baseWidth),
+    showLevelLines: raw.showLevelLines !== false,
   };
   if ((raw.configVersion ?? 1) < 2) {
     merged.divLookback = DEFAULT_RSI_CONFIG.divLookback;

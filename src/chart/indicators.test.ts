@@ -23,6 +23,7 @@ import {
 } from './indicators.ts';
 import { computeSmcAnalysis, extractPeriodLevels } from './smc.ts';
 import { findSmartMagnetSnap } from './smartMagnet.ts';
+import { buildDualRsiLineWidths, buildDualRsiPriceLines } from './velaPlugins.ts';
 import { computeSessionBoxes, getTradingSessionsSnapshot } from '../lib/sessions.ts';
 
 function makeSyntheticCandles(prices: number[]): BybitKline[] {
@@ -714,4 +715,58 @@ test('computeRsiDivergences enforces lb+1 minimum span matching TradingView bars
   assert.equal(bulls[0].endTime, klinesSpan[12].time);
 });
 
+test('Dual RSI 60/40 level lines can be disabled via showLevelLines without hiding 50 cross line', () => {
+  assert.equal(DEFAULT_RSI_CONFIG.showLevelLines, true);
+  assert.equal(normalizeRsiConfig({ showLevelLines: false }).showLevelLines, false);
+  assert.equal(normalizeRsiConfig({}).showLevelLines, true);
+
+  const enabledLines = buildDualRsiPriceLines('rsi-1', {
+    upperLevel: 60,
+    lowerLevel: 40,
+    showLevelLines: true,
+    crossLevel: 50,
+    showCrossLevel: true,
+  });
+  assert.deepEqual(
+    enabledLines.map((l) => l.price),
+    [60, 40, 50]
+  );
+
+  const disabledLines = buildDualRsiPriceLines('rsi-1', {
+    upperLevel: 60,
+    lowerLevel: 40,
+    showLevelLines: false,
+    crossLevel: 50,
+    showCrossLevel: true,
+  });
+  assert.deepEqual(
+    disabledLines.map((l) => l.price),
+    [50]
+  );
+
+  const allHidden = buildDualRsiPriceLines('rsi-1', {
+    upperLevel: 60,
+    lowerLevel: 40,
+    showLevelLines: false,
+    crossLevel: 50,
+    showCrossLevel: false,
+  });
+  assert.equal(allHidden.length, 0);
+});
+
+test('Dual RSI 1 & 2 line thickness adjust independently and preserve fractional widths', () => {
+  const legacyCfg = normalizeRsiConfig({ lineWidth: 3 });
+  assert.equal(legacyCfg.rsi1LineWidth, 3);
+  assert.equal(legacyCfg.rsi2LineWidth, 3);
+
+  const customCfg = normalizeRsiConfig({ rsi1LineWidth: 2.5, rsi2LineWidth: 5 });
+  assert.equal(customCfg.rsi1LineWidth, 2.5);
+  assert.equal(customCfg.rsi2LineWidth, 5);
+
+  const widths = buildDualRsiLineWidths(customCfg);
+  assert.deepEqual(widths, { rsi1Width: 2.5, rsi2Width: 5 });
+
+  const clamped = buildDualRsiLineWidths({ lineWidth: 2, rsi1LineWidth: 0.2, rsi2LineWidth: 12 });
+  assert.deepEqual(clamped, { rsi1Width: 1, rsi2Width: 8 });
+});
 

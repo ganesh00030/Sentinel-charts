@@ -884,6 +884,7 @@ export default function App() {
   const [expandedToastFilterId, setExpandedToastFilterId] = useState<string | null>(null);
   const expandedToastFilterIdRef = useRef<string | null>(null);
   expandedToastFilterIdRef.current = expandedToastFilterId;
+  const toastDismissTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const [smcConfigSyncVersion, setSmcConfigSyncVersion] = useState(0);
   const [drawingTemplatesSyncVersion, setDrawingTemplatesSyncVersion] = useState(0);
   const drawingTemplatesHydratedRef = useRef(false);
@@ -1337,7 +1338,18 @@ export default function App() {
       saveMutedAlertFilters(next);
       setMutedAlertFilters(next);
       setToasts((cur) => {
-        const filtered = cur.filter((t) => !isAlertLogMuted(t, next));
+        const filtered: AlertLogRecord[] = [];
+        for (const t of cur) {
+          if (isAlertLogMuted(t, next)) {
+            const existingTimer = toastDismissTimersRef.current.get(t.id);
+            if (existingTimer) {
+              clearTimeout(existingTimer);
+              toastDismissTimersRef.current.delete(t.id);
+            }
+          } else {
+            filtered.push(t);
+          }
+        }
         return filtered.length === cur.length ? cur : filtered;
       });
     },
@@ -1385,7 +1397,12 @@ export default function App() {
   }, [updateMutedAlertFilters]);
 
   const scheduleToastAutoDismiss = useCallback((logId: string, delayMs = 9000) => {
-    setTimeout(() => {
+    const prevTimer = toastDismissTimersRef.current.get(logId);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+    }
+    const timer = setTimeout(() => {
+      toastDismissTimersRef.current.delete(logId);
       if (expandedToastFilterIdRef.current === logId) {
         // Keep toast open while user is selecting a mute filter; check again shortly
         scheduleToastAutoDismiss(logId, 4000);
@@ -1393,6 +1410,32 @@ export default function App() {
       }
       setToasts((prev) => prev.filter((t) => t.id !== logId));
     }, delayMs);
+    toastDismissTimersRef.current.set(logId, timer);
+  }, []);
+
+  const handleDismissToast = useCallback((logId: string) => {
+    const prevTimer = toastDismissTimersRef.current.get(logId);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      toastDismissTimersRef.current.delete(logId);
+    }
+    setExpandedToastFilterId((cur) => (cur === logId ? null : cur));
+    setToasts((prev) => prev.filter((item) => item.id !== logId));
+  }, []);
+
+  const handleClearAllToasts = useCallback(() => {
+    toastDismissTimersRef.current.forEach((timer) => clearTimeout(timer));
+    toastDismissTimersRef.current.clear();
+    setExpandedToastFilterId(null);
+    setToasts([]);
+  }, []);
+
+  useEffect(() => {
+    const timers = toastDismissTimersRef.current;
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+    };
   }, []);
 
   const updateLastSeenAlertWatermark = useCallback((iso?: string | null) => {
@@ -7119,7 +7162,42 @@ export default function App() {
         }
         className="pointer-events-none fixed bottom-16 right-3 lg:bottom-12 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-24px)] transition-[right] duration-300 ease-out"
       >
-        <AnimatePresence initial={false}>
+        <AnimatePresence mode="popLayout" initial={false}>
+          {toasts.length > 0 && (
+            <motion.div
+              key="toast-clear-all-bar"
+              layout="position"
+              initial={{ opacity: 0, x: 56, y: 18, scale: 0.9 }}
+              animate={{ opacity: 1, x: 0, y: 0, scale: 1 }}
+              exit={{
+                opacity: 0,
+                x: 64,
+                y: 12,
+                scale: 0.92,
+                transition: { duration: 0.16, ease: [0.32, 0, 0.67, 0] },
+              }}
+              transition={{
+                type: 'spring',
+                stiffness: 420,
+                damping: 22,
+                mass: 0.8,
+                opacity: { duration: 0.18, ease: 'easeOut' },
+              }}
+              className="flex justify-end"
+            >
+              <button
+                type="button"
+                data-testid="toast-clear-all"
+                onClick={handleClearAllToasts}
+                aria-label="Clear all alert notifications"
+                className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#080e1c]/95 hover:bg-[#13203b] backdrop-blur-md border border-[#00e0ff]/40 hover:border-[#00e0ff]/75 text-[11px] font-sentinel font-semibold text-[#00e0ff] hover:text-[#cffafe] shadow-[0_8px_22px_rgba(0,0,0,0.55)] transition-colors cursor-pointer"
+              >
+                <X className="w-3 h-3" aria-hidden="true" />
+                <span>{toasts.length > 1 ? `Clear all (${toasts.length})` : 'Clear all'}</span>
+              </button>
+            </motion.div>
+          )}
+
           {toasts.map((t) => {
             const view = formatAlertToastDisplay(t);
             const filterOpen = expandedToastFilterId === t.id;
@@ -7146,10 +7224,22 @@ export default function App() {
               <motion.div
                 key={t.id}
                 layout="position"
-                initial={{ opacity: 0, y: 12, scale: 0.98 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -6, scale: 0.98 }}
-                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                initial={{ opacity: 0, x: 96, y: 36, scale: 0.9 }}
+                animate={{ opacity: 1, x: 0, y: 0, scale: 1 }}
+                exit={{
+                  opacity: 0,
+                  x: 96,
+                  y: 20,
+                  scale: 0.92,
+                  transition: { duration: 0.2, ease: [0.32, 0, 0.67, 0] },
+                }}
+                transition={{
+                  type: 'spring',
+                  stiffness: 400,
+                  damping: 21,
+                  mass: 0.85,
+                  opacity: { duration: 0.2, ease: 'easeOut' },
+                }}
                 role="status"
                 data-testid={`alert-toast-${t.id}`}
                 className={`pointer-events-auto bg-[#080e1c]/95 backdrop-blur-md border border-l-[3px] ${accentBorder} text-[#e6eefc] shadow-[0_14px_34px_rgba(0,0,0,0.65)] rounded-lg px-3 py-2.5 space-y-2`}
@@ -7240,10 +7330,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (expandedToastFilterId === t.id) setExpandedToastFilterId(null);
-                        setToasts((prev) => prev.filter((item) => item.id !== t.id));
-                      }}
+                      onClick={() => handleDismissToast(t.id)}
                       aria-label="Dismiss alert toast"
                       className="p-1 rounded text-[#7c90b0] hover:text-[#e6eefc] hover:bg-[#13203b] cursor-pointer"
                     >

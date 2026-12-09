@@ -368,7 +368,10 @@ export function IndicatorsModal({
                     Dual RSI Panel Settings
                   </span>
                   <p className="text-[10.5px] text-[#8b96a8]">
-                    RSI 1 (cyan) &amp; RSI 2 (green &gt; {rsiCfg.crossLevel}, red &lt; {rsiCfg.crossLevel}) · Solid {rsiCfg.upperLevel} / {rsiCfg.lowerLevel}
+                    RSI 1 (cyan) &amp; RSI 2 (green &gt; {rsiCfg.crossLevel}, red &lt; {rsiCfg.crossLevel}) ·{' '}
+                    {rsiCfg.showLevelLines !== false
+                      ? `Solid ${rsiCfg.upperLevel} / ${rsiCfg.lowerLevel}`
+                      : '60/40 lines hidden'}
                   </p>
                 </div>
                 <button
@@ -467,7 +470,7 @@ export function IndicatorsModal({
                 </label>
               </div>
 
-              <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-[#8b96a8]">
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-[#8b96a8]">
                 <label className="inline-flex items-center gap-1.5">
                   <span>Source</span>
                   <select
@@ -482,6 +485,40 @@ export function IndicatorsModal({
                     <option value="hl2">HL2</option>
                     <option value="hlc3">HLC3</option>
                     <option value="ohlc4">OHLC4</option>
+                  </select>
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[#00e0ff]">
+                  <span>RSI 1 Width</span>
+                  <select
+                    value={rsiCfg.rsi1LineWidth ?? rsiCfg.lineWidth}
+                    onChange={(e) => updateRsi({ rsi1LineWidth: Number(e.target.value) })}
+                    className="bg-[#11161f] border border-[#242e40] rounded px-1.5 py-0.5 text-xs font-mono-tabular text-[#e6edf3]"
+                  >
+                    <option value={1}>1px</option>
+                    <option value={1.5}>1.5px</option>
+                    <option value={2}>2px</option>
+                    <option value={2.5}>2.5px</option>
+                    <option value={3}>3px</option>
+                    <option value={4}>4px</option>
+                    <option value={5}>5px</option>
+                    <option value={6}>6px</option>
+                  </select>
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[#10b981]">
+                  <span>RSI 2 Width</span>
+                  <select
+                    value={rsiCfg.rsi2LineWidth ?? rsiCfg.lineWidth}
+                    onChange={(e) => updateRsi({ rsi2LineWidth: Number(e.target.value) })}
+                    className="bg-[#11161f] border border-[#242e40] rounded px-1.5 py-0.5 text-xs font-mono-tabular text-[#e6edf3]"
+                  >
+                    <option value={1}>1px</option>
+                    <option value={1.5}>1.5px</option>
+                    <option value={2}>2px</option>
+                    <option value={2.5}>2.5px</option>
+                    <option value={3}>3px</option>
+                    <option value={4}>4px</option>
+                    <option value={5}>5px</option>
+                    <option value={6}>6px</option>
                   </select>
                 </label>
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -514,6 +551,15 @@ export function IndicatorsModal({
               </div>
 
               <div className="flex flex-wrap items-center gap-4 pt-1 border-t border-[#18202e] text-xs text-[#c9d1d9]">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rsiCfg.showLevelLines !== false}
+                    onChange={(e) => updateRsi({ showLevelLines: e.target.checked })}
+                    className="accent-[#10b981] cursor-pointer"
+                  />
+                  <span>60/40 Level Lines</span>
+                </label>
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"

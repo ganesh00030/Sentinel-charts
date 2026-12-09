@@ -2293,12 +2293,15 @@ export const TradingChartPane = memo(function TradingChartPane({
           cfg: {
             upperLevel: cfg.upperLevel,
             lowerLevel: cfg.lowerLevel,
+            showLevelLines: cfg.showLevelLines !== false,
             crossLevel: cfg.crossLevel,
             showCrossLevel: Boolean(cfg.showCrossLine),
             rsi1Color: cfg.rsi1Color,
             rsi2AboveColor: cfg.rsi2AboveColor,
             rsi2BelowColor: cfg.rsi2BelowColor,
             lineWidth: cfg.lineWidth,
+            rsi1LineWidth: cfg.rsi1LineWidth ?? cfg.lineWidth,
+            rsi2LineWidth: cfg.rsi2LineWidth ?? cfg.lineWidth,
           },
         };
       },
@@ -7275,13 +7278,13 @@ export const TradingChartPane = memo(function TradingChartPane({
                   </label>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-1.5">
                   <label className="flex flex-col gap-0.5 text-[10px] text-[#8b96a8]">
                     <span>Source</span>
                     <select
                       value={rsiCfg.source}
                       onChange={(e) => updateRsiConfig({ source: e.target.value as RsiSource })}
-                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1.5 py-1 text-xs text-[#e6edf3]"
+                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1 py-1 text-xs text-[#e6edf3]"
                     >
                       <option value="close">Close</option>
                       <option value="open">Open</option>
@@ -7292,17 +7295,38 @@ export const TradingChartPane = memo(function TradingChartPane({
                       <option value="ohlc4">OHLC4</option>
                     </select>
                   </label>
-                  <label className="flex flex-col gap-0.5 text-[10px] text-[#8b96a8]">
-                    <span>Line Width</span>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-[#00e0ff]">
+                    <span>RSI 1 Thick</span>
                     <select
-                      value={rsiCfg.lineWidth}
-                      onChange={(e) => updateRsiConfig({ lineWidth: Number(e.target.value) })}
-                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1.5 py-1 text-xs font-mono-tabular text-[#e6edf3]"
+                      value={rsiCfg.rsi1LineWidth ?? rsiCfg.lineWidth}
+                      onChange={(e) => updateRsiConfig({ rsi1LineWidth: Number(e.target.value) })}
+                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1 py-1 text-xs font-mono-tabular text-[#e6edf3]"
                     >
                       <option value={1}>1px</option>
+                      <option value={1.5}>1.5px</option>
                       <option value={2}>2px</option>
+                      <option value={2.5}>2.5px</option>
                       <option value={3}>3px</option>
                       <option value={4}>4px</option>
+                      <option value={5}>5px</option>
+                      <option value={6}>6px</option>
+                    </select>
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-[#10b981]">
+                    <span>RSI 2 Thick</span>
+                    <select
+                      value={rsiCfg.rsi2LineWidth ?? rsiCfg.lineWidth}
+                      onChange={(e) => updateRsiConfig({ rsi2LineWidth: Number(e.target.value) })}
+                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1 py-1 text-xs font-mono-tabular text-[#e6edf3]"
+                    >
+                      <option value={1}>1px</option>
+                      <option value={1.5}>1.5px</option>
+                      <option value={2}>2px</option>
+                      <option value={2.5}>2.5px</option>
+                      <option value={3}>3px</option>
+                      <option value={4}>4px</option>
+                      <option value={5}>5px</option>
+                      <option value={6}>6px</option>
                     </select>
                   </label>
                 </div>
@@ -7338,6 +7362,15 @@ export const TradingChartPane = memo(function TradingChartPane({
                 </div>
 
                 <div className="border-t border-[#1c2638] pt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#cbd5e1]">
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rsiCfg.showLevelLines !== false}
+                      onChange={(e) => updateRsiConfig({ showLevelLines: e.target.checked })}
+                      className="accent-[#10b981] cursor-pointer"
+                    />
+                    <span>60/40 Lines</span>
+                  </label>
                   <label className="inline-flex items-center gap-1 cursor-pointer">
                     <input
                       type="checkbox"

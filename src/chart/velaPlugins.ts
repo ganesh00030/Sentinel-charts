@@ -218,12 +218,15 @@ export interface VelaRsiBridgeData {
   cfg: {
     upperLevel: number;
     lowerLevel: number;
+    showLevelLines: boolean;
     crossLevel: number;
     showCrossLevel: boolean;
     rsi1Color: string;
     rsi2AboveColor: string;
     rsi2BelowColor: string;
     lineWidth?: number;
+    rsi1LineWidth?: number;
+    rsi2LineWidth?: number;
   };
 }
 
@@ -896,6 +899,65 @@ function makeBridgeNativeIndicator(
   };
 }
 
+export function buildDualRsiPriceLines(
+  instanceId: string,
+  cfg: Pick<
+    VelaRsiBridgeData['cfg'],
+    'upperLevel' | 'lowerLevel' | 'showLevelLines' | 'crossLevel' | 'showCrossLevel'
+  >
+): PriceLine[] {
+  const priceLines: PriceLine[] = [];
+  if (cfg.showLevelLines !== false) {
+    priceLines.push(
+      {
+        id: `${instanceId}-upper`,
+        paneId: '',
+        price: cfg.upperLevel,
+        color: '#10b981',
+        lineStyle: 'solid',
+        width: 1,
+      },
+      {
+        id: `${instanceId}-lower`,
+        paneId: '',
+        price: cfg.lowerLevel,
+        color: '#f43f5e',
+        lineStyle: 'solid',
+        width: 1,
+      }
+    );
+  }
+  if (cfg.showCrossLevel) {
+    priceLines.push({
+      id: `${instanceId}-cross`,
+      paneId: '',
+      price: cfg.crossLevel,
+      color: 'rgba(148, 163, 184, 0.35)',
+      lineStyle: 'dotted',
+      width: 1,
+    });
+  }
+  return priceLines;
+}
+
+export function buildDualRsiLineWidths(
+  cfg: Pick<VelaRsiBridgeData['cfg'], 'lineWidth' | 'rsi1LineWidth' | 'rsi2LineWidth'>
+): { rsi1Width: number; rsi2Width: number } {
+  const base =
+    typeof cfg.lineWidth === 'number' && Number.isFinite(cfg.lineWidth)
+      ? Math.max(1, Math.min(8, cfg.lineWidth))
+      : 2;
+  const rsi1Width =
+    typeof cfg.rsi1LineWidth === 'number' && Number.isFinite(cfg.rsi1LineWidth)
+      ? Math.max(1, Math.min(8, cfg.rsi1LineWidth))
+      : base;
+  const rsi2Width =
+    typeof cfg.rsi2LineWidth === 'number' && Number.isFinite(cfg.rsi2LineWidth)
+      ? Math.max(1, Math.min(8, cfg.rsi2LineWidth))
+      : base;
+  return { rsi1Width, rsi2Width };
+}
+
 let registered = false;
 
 /**
@@ -978,7 +1040,7 @@ export function registerSentinelVelaPlugins(): void {
         }));
         const rsi2Points = toAlignedSeriesPoints(bars, rsi2Colored);
 
-        const lw = Math.max(1, Math.min(4, Math.round(rsi.cfg.lineWidth ?? 2)));
+        const { rsi1Width, rsi2Width } = buildDualRsiLineWidths(rsi.cfg);
 
         const rsi1Series: LineLikeSeries = {
           id: stableSeriesId({
@@ -993,7 +1055,7 @@ export function registerSentinelVelaPlugins(): void {
           points: rsi1Points,
           style: {
             color: rsi.cfg.rsi1Color,
-            width: lw,
+            width: rsi1Width,
             lineStyle: 'solid',
           },
           display: NO_AXIS_DISPLAY,
@@ -1012,7 +1074,7 @@ export function registerSentinelVelaPlugins(): void {
           points: rsi2Points,
           style: {
             color: rsi.cfg.rsi2AboveColor,
-            width: lw,
+            width: rsi2Width,
             lineStyle: 'solid',
           },
           display: NO_AXIS_DISPLAY,
@@ -1020,35 +1082,7 @@ export function registerSentinelVelaPlugins(): void {
 
         const series: SeriesSpec[] = [rsi1Series, rsi2Series];
 
-        const priceLines: PriceLine[] = [
-          {
-            id: `${ctx.id}-upper`,
-            paneId: '',
-            price: rsi.cfg.upperLevel,
-            color: '#10b981',
-            lineStyle: 'solid',
-            width: 1,
-          },
-          {
-            id: `${ctx.id}-lower`,
-            paneId: '',
-            price: rsi.cfg.lowerLevel,
-            color: '#f43f5e',
-            lineStyle: 'solid',
-            width: 1,
-          },
-        ];
-
-        if (rsi.cfg.showCrossLevel) {
-          priceLines.push({
-            id: `${ctx.id}-cross`,
-            paneId: '',
-            price: rsi.cfg.crossLevel,
-            color: 'rgba(148, 163, 184, 0.35)',
-            lineStyle: 'dotted',
-            width: 1,
-          });
-        }
+        const priceLines = buildDualRsiPriceLines(ctx.id, rsi.cfg);
 
         return {
           output: {
