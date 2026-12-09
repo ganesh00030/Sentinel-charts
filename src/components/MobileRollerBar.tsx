@@ -259,7 +259,7 @@ export const MobileRollerBar = memo(function MobileRollerBar({
                 snapMode === 'strong'
                   ? 'bg-[#00e0ff]/22 text-[#00e0ff] ring-1 ring-[#00e0ff]/70'
                   : snapMode === 'weak'
-                    ? 'bg-[#f5bf35]/18 text-[#f5bf35] ring-1 ring-[#f5bf35]/60'
+                    ? 'bg-[#38bdf8]/18 text-[#38bdf8] ring-1 ring-[#38bdf8]/60'
                     : 'bg-[#0f172a]/90 text-[#93a7c8] hover:text-[#e6eefc] ring-1 ring-[#334155]/70'
               }`}
             >
@@ -269,7 +269,7 @@ export const MobileRollerBar = memo(function MobileRollerBar({
                   className={`absolute -top-0.5 -right-0.5 text-[7px] font-mono-tabular font-bold leading-none px-0.5 py-[1px] rounded ${
                     snapMode === 'strong'
                       ? 'bg-[#00e0ff] text-[#04060d]'
-                      : 'bg-[#f5bf35] text-[#04060d]'
+                      : 'bg-[#38bdf8] text-[#04060d]'
                   }`}
                 >
                   {snapMode === 'strong' ? 'S' : 'W'}
@@ -382,8 +382,8 @@ export const MobileRollerBar = memo(function MobileRollerBar({
             title="Place Price Alert Line on Chart"
             className={`w-8 h-8 rounded-md shrink-0 flex items-center justify-center transition-colors cursor-pointer ${
               priceAlertToolActive
-                ? 'bg-[#f5bf35]/20 text-[#f5bf35] ring-1 ring-[#f5bf35]/60'
-                : 'text-[#f5bf35]/85 hover:text-[#f5bf35] hover:bg-[#162442]/60'
+                ? 'bg-[#00e0ff]/20 text-[#00e0ff] ring-1 ring-[#00e0ff]/60'
+                : 'text-[#00e0ff]/85 hover:text-[#00e0ff] hover:bg-[#162442]/60'
             }`}
           >
             <BellPlus className="w-[16px] h-[16px]" aria-hidden="true" />
@@ -457,7 +457,7 @@ export const MobileRollerBar = memo(function MobileRollerBar({
                       ? opt.mode === 'strong'
                         ? 'bg-[#00e0ff]/18 text-[#00e0ff] ring-1 ring-[#00e0ff]/45'
                         : opt.mode === 'weak'
-                          ? 'bg-[#f5bf35]/18 text-[#f5bf35] ring-1 ring-[#f5bf35]/45'
+                          ? 'bg-[#38bdf8]/18 text-[#38bdf8] ring-1 ring-[#38bdf8]/45'
                           : 'bg-[#1e293b] text-[#f1f5f9]'
                       : 'text-[#cbd5e1] hover:bg-[#162442]/70'
                   }`}

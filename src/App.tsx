@@ -25,6 +25,7 @@ import {
   isCryptocapUsdtD,
   mergeChartSettings,
   normalizeRsiConfig,
+  normalizeTrendlineGeometry,
   upgradeDefaultWatchlistCollectionsIfNeeded,
   upgradeDefaultWatchlistSymbolsIfNeeded,
   upgradeLegacyCandleStyle,
@@ -43,6 +44,7 @@ import {
   type BybitTradeStatus,
   type CandleStyleConfig,
   type ChartDrawing,
+  type TrendlineAlertGeometry,
   type ChartPaneConfig,
   type ChartSettings,
   type ChartType,
@@ -84,6 +86,7 @@ import {
   fetchTickers,
   fetchTradeDashboard,
   fetchTradeStatus,
+  fetchUserAlertLogs,
   fetchUserLayouts,
   fetchUserWorkspace,
   getAccessToken,
@@ -124,10 +127,13 @@ import {
   writeCachedTickers,
 } from './lib/offlineCache';
 import {
+  clearNativeAuthToken,
+  dispatchDeviceAlertNotification,
   initNativeAndroidShell,
   isNativeAndroid,
   registerAndroidFcmPush,
   saveNativeAuthToken,
+  syncAndroidBackgroundAlertPoller,
   triggerHaptic,
 } from './lib/nativeBridge';
 import { PerpWsClient, type WsStreamHealth } from './lib/wsClient';
@@ -274,6 +280,8 @@ import {
   closeAllPaperPositionsForSymbol,
   closePaperPosition,
   createDefaultPaperAccount,
+  evaluatePaperAccountOnCandles,
+  evaluatePaperAccountOnPrice,
   evaluatePaperAccountOnPrices,
   loadPaperAccount,
   resolveMergedPaperAccount,
@@ -316,6 +324,7 @@ const WATCHLISTS_STORAGE_KEY = 'sentinel_chart_watchlists_v1';
 const SESSION_SETTINGS_STORAGE_KEY = 'sentinel_chart_sessions_v1';
 const CHART_SETTINGS_STORAGE_KEY = 'sentinel_chart_settings_v1';
 const LOCAL_ALERTS_STORAGE_KEY = 'sentinel_local_alerts_v1';
+const LAST_SEEN_ALERT_ISO_STORAGE_KEY = 'sentinel_last_seen_alert_iso_v1';
 const FAVORITE_TIMEFRAMES_STORAGE_KEY = 'sentinel_favorite_timeframes_v1';
 const SHOW_FLOATING_FAVS_DESKTOP_KEY = 'sentinel_show_floating_favs_desktop_v1';
 const SHOW_FLOATING_FAVS_MOBILE_KEY = 'sentinel_show_floating_favs_mobile_v1';
@@ -825,6 +834,19 @@ export default function App() {
   });
   const [alertLogs, setAlertLogs] = useState<AlertLogRecord[]>([]);
   const [toasts, setToasts] = useState<AlertLogRecord[]>([]);
+  const backendAlertIdsRef = useRef<Set<string>>(new Set());
+  const lastSeenAlertMsRef = useRef<number>((() => {
+    try {
+      const iso = window.localStorage.getItem(LAST_SEEN_ALERT_ISO_STORAGE_KEY);
+      if (iso) {
+        const ms = Date.parse(iso);
+        if (Number.isFinite(ms) && ms > 0) return ms;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return 0;
+  })());
   const [mutedAlertFilters, setMutedAlertFilters] = useState<MutedAlertFilters>(() =>
     loadMutedAlertFilters()
   );
@@ -1242,8 +1264,25 @@ export default function App() {
     }, delayMs);
   }, []);
 
+  const updateLastSeenAlertWatermark = useCallback((iso?: string | null) => {
+    const parsed = iso ? Date.parse(iso) : NaN;
+    const candidateMs = Number.isFinite(parsed) && parsed > 0 ? parsed : Date.now();
+    if (candidateMs > lastSeenAlertMsRef.current) {
+      lastSeenAlertMsRef.current = candidateMs;
+      try {
+        window.localStorage.setItem(
+          LAST_SEEN_ALERT_ISO_STORAGE_KEY,
+          new Date(candidateMs).toISOString()
+        );
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, []);
+
   const pushAlertToast = useCallback(
     (log: AlertLogRecord) => {
+      updateLastSeenAlertWatermark(log.triggeredAt);
       setAlertLogs((prev) => {
         if (prev.some((existing) => existing.id === log.id)) return prev;
         return [log, ...prev].slice(0, 100);
@@ -1256,8 +1295,24 @@ export default function App() {
         return [log, ...prev].slice(0, 4);
       });
       scheduleToastAutoDismiss(log.id, 9000);
+
+      const view = formatAlertToastDisplay(log);
+      const summary =
+        view.detailLine ||
+        (view.pairs.length > 0
+          ? `${view.pairs.slice(0, 4).join(', ')}${view.pairs.length > 4 ? ` +${view.pairs.length - 4}` : ''}`
+          : log.message);
+      const bodyParts = [summary, view.note ? `Note: ${view.note}` : null].filter(Boolean);
+      void dispatchDeviceAlertNotification({
+        id: log.id,
+        symbol: log.symbol,
+        title: view.headerTitle,
+        body: bodyParts.join(' · '),
+        triggeredAt: log.triggeredAt,
+        allowForegroundWebNotification: view.isTest,
+      });
     },
-    [scheduleToastAutoDismiss]
+    [scheduleToastAutoDismiss, updateLastSeenAlertWatermark]
   );
 
   // 0. Initialize Android native shell (OLED StatusBar + viewport listener)
@@ -1663,6 +1718,24 @@ export default function App() {
       }
 
       if (msg.type === 'ticker') {
+        const rawLastPrice = msg.data?.lastPrice;
+        if (
+          typeof rawLastPrice === 'number' &&
+          Number.isFinite(rawLastPrice) &&
+          rawLastPrice > 0
+        ) {
+          const curPaper = paperAccountRef.current;
+          const hasOpenForSymbol =
+            curPaper.orders.some((o) => o.symbol === msg.symbol) ||
+            curPaper.positions.some((p) => p.symbol === msg.symbol);
+          if (hasOpenForSymbol) {
+            setPaperAccount((prev) => {
+              const res = evaluatePaperAccountOnPrice(prev, msg.symbol, rawLastPrice);
+              return res.changed ? res.next : prev;
+            });
+          }
+        }
+
         const queued = pendingTickersRef.current[msg.symbol];
         pendingTickersRef.current[msg.symbol] = queued
           ? { ...queued, ...msg.data }
@@ -2056,6 +2129,31 @@ export default function App() {
     });
   }, [trackedPaperPricesSig, paperAccount.orders.length, paperAccount.positions.length]);
 
+  const lastCandlePaperEvalSigRef = useRef<string>('');
+  useEffect(() => {
+    if (replayActive || !activeSymbol || activeKlines.length === 0) return;
+    const hasOpenForActive =
+      paperAccount.orders.some((o) => o.symbol === activeSymbol) ||
+      paperAccount.positions.some((p) => p.symbol === activeSymbol);
+    if (!hasOpenForActive) return;
+
+    const lastBar = activeKlines[activeKlines.length - 1];
+    const sig = `${activeSymbol}#${activeKlines.length}#${lastBar?.time ?? 0}#${lastBar?.high ?? 0}#${lastBar?.low ?? 0}#${paperAccount.orders.length}#${paperAccount.positions.length}`;
+    if (sig === lastCandlePaperEvalSigRef.current) return;
+    lastCandlePaperEvalSigRef.current = sig;
+
+    setPaperAccount((prev) => {
+      const res = evaluatePaperAccountOnCandles(prev, activeSymbol, activeKlines);
+      return res.changed ? res.next : prev;
+    });
+  }, [
+    replayActive,
+    activeSymbol,
+    activeKlines,
+    paperAccount.orders,
+    paperAccount.positions,
+  ]);
+
   const handleCancelPaperOrder = useCallback((orderId: string) => {
     setPaperAccount((prev) => cancelPaperOrder(prev, orderId));
   }, []);
@@ -2337,17 +2435,21 @@ export default function App() {
   const handleUpdateBybitPositionLevels = useCallback(
     async (
       posSymbol: string,
-      patch: { takeProfit?: number | null; stopLoss?: number | null }
+      patch: { takeProfit?: number | null; stopLoss?: number | null; positionIdx?: number }
     ) => {
       setBybitError(null);
+      const matchedPosIdx =
+        patch.positionIdx ??
+        bybitDashboard?.positions.find((p) => p.symbol === posSymbol)?.positionIdx;
       await updateBybitTradingStop({
         symbol: posSymbol,
         takeProfit: patch.takeProfit,
         stopLoss: patch.stopLoss,
+        ...(typeof matchedPosIdx === 'number' ? { positionIdx: matchedPosIdx } : {}),
       });
       await refreshBybitAccount();
     },
-    [refreshBybitAccount]
+    [bybitDashboard?.positions, refreshBybitAccount]
   );
 
   // Map live Bybit positions & open orders to chart overlay objects ONLY when Bybit mode is active
@@ -2376,12 +2478,12 @@ export default function App() {
         id: `bybit-ord:${o.symbol}:${o.orderId}`,
         symbol: o.symbol,
         side: o.side,
-        orderType: 'Limit' as const,
+        orderType: o.orderType === 'Stop' ? ('Stop' as const) : ('Limit' as const),
         qty: o.qty,
         price: o.price,
         leverage: 1,
-        takeProfit: null,
-        stopLoss: null,
+        takeProfit: o.takeProfit ?? null,
+        stopLoss: o.stopLoss ?? null,
         createdAt: o.createdTime || Date.now(),
       }));
   }, [tradeBrokerMode, bybitStatus?.connected, bybitDashboard]);
@@ -2414,12 +2516,14 @@ export default function App() {
       const parts = overlayId.split(':');
       if (parts.length < 3 || parts[0] !== 'bybit-pos') return;
       const sym = parts[1];
-      void handleUpdateBybitPositionLevels(
-        sym,
-        level === 'tp' ? { takeProfit: price } : { stopLoss: price }
-      ).catch(() => {});
+      const sideStr = parts[2];
+      const pos = bybitDashboard?.positions.find((p) => p.symbol === sym && p.side === sideStr);
+      void handleUpdateBybitPositionLevels(sym, {
+        ...(level === 'tp' ? { takeProfit: price } : { stopLoss: price }),
+        ...(typeof pos?.positionIdx === 'number' ? { positionIdx: pos.positionIdx } : {}),
+      }).catch(() => {});
     },
-    [handleUpdateBybitPositionLevels]
+    [bybitDashboard?.positions, handleUpdateBybitPositionLevels]
   );
 
   const handleBatchUpdateChartBybitPositionLevels = useCallback(
@@ -2427,9 +2531,14 @@ export default function App() {
       const parts = overlayId.split(':');
       if (parts.length < 3 || parts[0] !== 'bybit-pos') return;
       const sym = parts[1];
-      void handleUpdateBybitPositionLevels(sym, patch).catch(() => {});
+      const sideStr = parts[2];
+      const pos = bybitDashboard?.positions.find((p) => p.symbol === sym && p.side === sideStr);
+      void handleUpdateBybitPositionLevels(sym, {
+        ...patch,
+        ...(typeof pos?.positionIdx === 'number' ? { positionIdx: pos.positionIdx } : {}),
+      }).catch(() => {});
     },
-    [handleUpdateBybitPositionLevels]
+    [bybitDashboard?.positions, handleUpdateBybitPositionLevels]
   );
 
   const handleSelectReplayStartPreset = useCallback(
@@ -2538,23 +2647,70 @@ export default function App() {
   };
 
   // --- Phase 3: Alerts CRUD & Test Fire ---
+  const ensureBackendTokenForAlert = async (): Promise<boolean> => {
+    if (getAccessToken()) return true;
+    if (!firebaseUser) return false;
+    try {
+      const idToken = await firebaseUser.getIdToken();
+      if (!idToken) return false;
+      const authRes = await exchangeFirebaseSession(idToken);
+      if (!authRes?.token) return false;
+      setAccessToken(authRes.token);
+      void saveNativeAuthToken(authRes.token);
+      try {
+        wsRef.current?.authenticate(authRes.token);
+      } catch {
+        // ignore ws re-auth errors
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   const handleCreateAlert = async (input: {
     symbol: string;
     timeframe: BybitInterval;
     conditionType: AlertConditionType;
     thresholdValue: number;
+    thresholdUpper?: number | null;
+    trendline?: TrendlineAlertGeometry | null;
     channels: string[];
     frequency?: 'once' | 'every_time';
+    note?: string;
   }) => {
     const frequency: 'once' | 'every_time' = input.frequency === 'once' ? 'once' : 'every_time';
+    const cleanNote = input.note?.trim() ? input.note.trim().slice(0, 240) : undefined;
+    const effectiveChannels =
+      Array.isArray(input.channels) && input.channels.length > 0
+        ? input.channels
+        : ['in_app', 'telegram', 'fcm'];
+    const thresholdUpper =
+      typeof input.thresholdUpper === 'number' &&
+      Number.isFinite(input.thresholdUpper) &&
+      input.thresholdUpper > 0
+        ? input.thresholdUpper
+        : null;
+    const trendline = normalizeTrendlineGeometry(input.trendline);
     let createdBackendAlert: AlertRuleRecord | null = null;
 
-    if (user && (!firebaseUser || user.id !== firebaseUser.uid)) {
-      try {
-        const res = await createUserAlert({ ...input, frequency });
-        createdBackendAlert = res.alert;
-      } catch {
-        // Fall back to Firestore or local alert record if session expired or offline
+    if (user || firebaseUser) {
+      const hasToken = await ensureBackendTokenForAlert();
+      if (hasToken) {
+        try {
+          const res = await createUserAlert({
+            ...input,
+            ...(thresholdUpper !== null ? { thresholdUpper } : {}),
+            ...(trendline ? { trendline } : {}),
+            channels: effectiveChannels,
+            frequency,
+            note: cleanNote,
+          });
+          createdBackendAlert = res.alert;
+          backendAlertIdsRef.current.add(createdBackendAlert.id);
+        } catch {
+          // Fall back to Firestore or local alert record if session expired or offline
+        }
       }
     }
 
@@ -2566,9 +2722,17 @@ export default function App() {
           timeframe: input.timeframe,
           conditionType: input.conditionType,
           thresholdValue: input.thresholdValue,
+          ...(thresholdUpper !== null ? { thresholdUpper } : {}),
+          ...(trendline ? { trendline } : {}),
+          channels: effectiveChannels,
           frequency,
+          note: cleanNote,
         });
-        setSyncNotice(`Alert synced to Firebase (${input.symbol})`);
+        setSyncNotice(
+          createdBackendAlert
+            ? `24/7 alert synced (${input.symbol})`
+            : `Alert synced to Firebase (${input.symbol})`
+        );
         const syncedRecord: AlertRuleRecord = createdBackendAlert ?? {
           id: alertId,
           userId: firebaseUser.uid,
@@ -2576,8 +2740,11 @@ export default function App() {
           timeframe: input.timeframe,
           conditionType: input.conditionType,
           thresholdValue: input.thresholdValue,
-          channelsJson: JSON.stringify(input.channels),
+          thresholdUpper,
+          trendline,
+          channelsJson: JSON.stringify(effectiveChannels),
           frequency,
+          note: cleanNote ?? null,
           active: true,
           triggeredCount: 0,
           lastTriggeredAt: null,
@@ -2607,8 +2774,11 @@ export default function App() {
       timeframe: input.timeframe,
       conditionType: input.conditionType,
       thresholdValue: input.thresholdValue,
-      channelsJson: JSON.stringify(input.channels),
+      thresholdUpper,
+      trendline,
+      channelsJson: JSON.stringify(effectiveChannels),
       frequency,
+      note: cleanNote ?? null,
       active: true,
       triggeredCount: 0,
       lastTriggeredAt: null,
@@ -2621,13 +2791,17 @@ export default function App() {
     if (firebaseUser && userDocReady) {
       void toggleFirebaseAlert(firebaseUser.uid, id, active).catch(() => {});
     }
-    if (user && (!firebaseUser || user.id !== firebaseUser.uid)) {
-      try {
-        const res = await toggleUserAlert(id, active);
-        setAlerts((prev) => prev.map((a) => (a.id === id ? res.alert : a)));
-        return;
-      } catch {
-        // Fall back to local state update
+    if (user || firebaseUser) {
+      const hasToken = await ensureBackendTokenForAlert();
+      if (hasToken) {
+        try {
+          const res = await toggleUserAlert(id, active);
+          backendAlertIdsRef.current.add(res.alert.id);
+          setAlerts((prev) => prev.map((a) => (a.id === id ? res.alert : a)));
+          return;
+        } catch {
+          // Fall back to local state update
+        }
       }
     }
     setAlerts((prev) => prev.map((a) => (a.id === id ? { ...a, active } : a)));
@@ -2637,34 +2811,41 @@ export default function App() {
     if (firebaseUser && userDocReady) {
       void deleteFirebaseAlert(firebaseUser.uid, id).catch(() => {});
     }
-    if (user && (!firebaseUser || user.id !== firebaseUser.uid)) {
-      try {
-        await deleteUserAlert(id);
-      } catch {
-        // Fall back to local removal
+    if (user || firebaseUser) {
+      const hasToken = await ensureBackendTokenForAlert();
+      if (hasToken) {
+        try {
+          await deleteUserAlert(id);
+        } catch {
+          // Fall back to local removal
+        }
       }
     }
+    backendAlertIdsRef.current.delete(id);
     setAlerts((prev) => prev.filter((a) => a.id !== id));
   };
 
   const handleTestAlert = async (id: string) => {
-    if (user) {
-      try {
-        const res = await testUserAlert(id);
-        pushAlertToast(res.log);
-        return;
-      } catch {
-        // fallback below
+    if (user || firebaseUser) {
+      const hasToken = await ensureBackendTokenForAlert();
+      if (hasToken) {
+        try {
+          const res = await testUserAlert(id);
+          pushAlertToast(res.log);
+          return;
+        } catch {
+          // fallback below
+        }
       }
     }
     const rule = alerts.find((a) => a.id === id);
     if (!rule) return;
     const price = tickers[rule.symbol]?.lastPrice ?? rule.thresholdValue ?? 0;
     const meta = getConditionMeta(rule.conditionType);
-    let ruleChannels: string[] = ['in_app'];
+    let ruleChannels: string[] = ['in_app', 'telegram', 'fcm'];
     try {
       const parsed = JSON.parse(rule.channelsJson);
-      if (Array.isArray(parsed)) ruleChannels = parsed.map(String);
+      if (Array.isArray(parsed) && parsed.length > 0) ruleChannels = parsed.map(String);
     } catch {
       // ignore
     }
@@ -2674,6 +2855,7 @@ export default function App() {
       symbol: rule.symbol,
       triggerPrice: price,
       message: `[TEST] ${rule.symbol} (${rule.timeframe}) · ${meta.label}`,
+      note: rule.note ?? null,
       deliveredChannels: ruleChannels,
       triggeredAt: new Date().toISOString(),
     };
@@ -2706,13 +2888,17 @@ export default function App() {
     const dir = rule.directions[0] ?? 'bullish';
     const combo = rule.events.length > 0 ? [rule.events[0]] : ['internal_choch'];
     const evText = combo.map((id) => formatAlertEventLabel(id)).join(' + ');
+    const ruleChans =
+      Array.isArray(rule.channels) && rule.channels.length > 0
+        ? rule.channels
+        : ['in_app', 'telegram', 'fcm'];
     const localLog: AlertLogRecord = {
       id: makeId('log'),
       alertId: rule.id,
       symbol: sym,
       triggerPrice: price,
       message: `[TEST] ${tfSample} ${evText} ${dir === 'bullish' ? 'Bullish' : 'Bearish'} · ${sym} [${rule.name}]`,
-      deliveredChannels: ['in_app'],
+      deliveredChannels: ruleChans,
       triggeredAt: new Date().toISOString(),
       ruleName: rule.name,
       ruleIds: [rule.id],
@@ -4220,6 +4406,7 @@ export default function App() {
     setAccessToken(auth.token);
     setUser(auth.user);
     void saveNativeAuthToken(auth.token);
+    void syncAndroidBackgroundAlertPoller(true);
     try {
       wsRef.current?.authenticate(auth.token);
     } catch {
@@ -4234,7 +4421,7 @@ export default function App() {
 
       if (notif) {
         setNotificationSettings(notif);
-        // Auto-register Android FCM push token on native Capacitor Android builds
+        // Auto-register Android FCM push token & native notification permission on native Capacitor Android builds
         if (isNativeAndroid()) {
           void registerAndroidFcmPush((token) => {
             if (token && token !== notif.fcmToken) {
@@ -4347,9 +4534,43 @@ export default function App() {
       if (Array.isArray(ws?.scripts) && ws.scripts.length > 0) setCustomScripts(ws.scripts);
       if (!firebaseUser || !userDocReady) {
         if (Array.isArray(ws?.notes)) setNotes(ws.notes);
-        if (Array.isArray(ws?.alerts)) setAlerts(ws.alerts);
       }
-      if (Array.isArray(ws?.alertLogs)) setAlertLogs(ws.alertLogs);
+      if (Array.isArray(ws?.alerts)) {
+        backendAlertIdsRef.current = new Set(ws.alerts.map((a) => a.id));
+        setAlerts((prev) => {
+          const backendById = new Map(ws.alerts.map((a) => [a.id, a]));
+          const firestoreOnly = prev.filter(
+            (a) => !backendById.has(a.id) && firebaseUser && userDocReady
+          );
+          const merged = [...ws.alerts, ...firestoreOnly].sort((a, b) =>
+            b.createdAt.localeCompare(a.createdAt)
+          );
+          return JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged;
+        });
+      }
+      if (Array.isArray(ws?.alertLogs)) {
+        setAlertLogs(ws.alertLogs);
+        const prevWatermarkMs = lastSeenAlertMsRef.current;
+        if (prevWatermarkMs > 0) {
+          const unseen = ws.alertLogs
+            .filter((log) => {
+              if (log.message.startsWith('[TEST]')) return false;
+              const ts = Date.parse(log.triggeredAt);
+              return Number.isFinite(ts) && ts > prevWatermarkMs;
+            })
+            .slice(0, 3)
+            .reverse();
+          for (const unseenLog of unseen) {
+            pushAlertToast(unseenLog);
+          }
+        }
+        const newestIso = ws.alertLogs[0]?.triggeredAt;
+        if (newestIso) {
+          updateLastSeenAlertWatermark(newestIso);
+        } else if (prevWatermarkMs === 0) {
+          updateLastSeenAlertWatermark();
+        }
+      }
       if (
         ws?.smcEventConfig &&
         (ws.smcEventConfig.rules.length > 0 || ws.smcEventConfig.watchlist.length > 0)
@@ -4733,16 +4954,24 @@ export default function App() {
     const unsubAlerts = subscribeFirebaseAlerts(uid, (cloudAlerts) => {
       setAlerts((prev) => {
         const prevById = new Map(prev.map((a) => [a.id, a]));
-        const next = cloudAlerts.map((ca) => {
+        const cloudIds = new Set(cloudAlerts.map((ca) => ca.id));
+        const mergedCloud = cloudAlerts.map((ca) => {
           const existing = prevById.get(ca.id);
           if (!existing) return ca;
           return {
             ...ca,
+            note: ca.note ?? existing.note ?? null,
             channelsJson: existing.channelsJson || ca.channelsJson,
             triggeredCount: Math.max(existing.triggeredCount, ca.triggeredCount),
             lastTriggeredAt: existing.lastTriggeredAt ?? ca.lastTriggeredAt,
           };
         });
+        const backendOnly = prev.filter(
+          (a) => !cloudIds.has(a.id) && backendAlertIdsRef.current.has(a.id)
+        );
+        const next = [...mergedCloud, ...backendOnly].sort((a, b) =>
+          b.createdAt.localeCompare(a.createdAt)
+        );
         return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
       });
     });
@@ -4903,8 +5132,98 @@ export default function App() {
     };
   }, [user]);
 
+  // Missed-Alert Catch-Up Sync: poll recent server alert logs on Android wake/focus/online + 25s foreground cadence
+  // so alerts triggered while WebView WS slept in Android Doze always surface as OS notifications + toasts.
+  useEffect(() => {
+    if (!user) return;
+    let disposed = false;
+    let inFlight = false;
+
+    const pullMissedAlertLogs = () => {
+      if (disposed || inFlight || !getAccessToken()) return;
+      inFlight = true;
+      void fetchUserAlertLogs(20)
+        .then((res) => {
+          if (disposed || !Array.isArray(res?.logs)) return;
+          if (res.logs.length === 0) {
+            if (lastSeenAlertMsRef.current === 0) {
+              updateLastSeenAlertWatermark();
+            }
+            return;
+          }
+          const watermarkMs = lastSeenAlertMsRef.current;
+          if (watermarkMs === 0) {
+            setAlertLogs((prev) => (prev.length === 0 ? res.logs : prev));
+            updateLastSeenAlertWatermark(res.logs[0]?.triggeredAt);
+            return;
+          }
+          const unseen = res.logs
+            .filter((log) => {
+              if (log.message.startsWith('[TEST]')) return false;
+              const ts = Date.parse(log.triggeredAt);
+              return Number.isFinite(ts) && ts > watermarkMs;
+            })
+            .slice(0, 4)
+            .reverse();
+
+          for (const log of unseen) {
+            pushAlertToast(log);
+            setAlerts((prev) =>
+              prev.map((a) =>
+                a.id === log.alertId
+                  ? {
+                      ...a,
+                      triggeredCount: Math.max(a.triggeredCount, 1),
+                      lastTriggeredAt: log.triggeredAt,
+                      active: log.disarmed ? false : a.active,
+                    }
+                  : a
+              )
+            );
+          }
+        })
+        .catch(() => {
+          // Non-fatal catch-up failure
+        })
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+
+    const onResume = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        pullMissedAlertLogs();
+      }
+    };
+
+    const intervalId = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        pullMissedAlertLogs();
+      }
+    }, 25_000);
+
+    window.addEventListener('focus', onResume);
+    window.addEventListener('online', onResume);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onResume);
+    }
+
+    return () => {
+      disposed = true;
+      clearInterval(intervalId);
+      window.removeEventListener('focus', onResume);
+      window.removeEventListener('online', onResume);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onResume);
+      }
+    };
+  }, [user, pushAlertToast, updateLastSeenAlertWatermark]);
+
   const handleLogout = () => {
     void logoutUser();
+    void clearNativeAuthToken();
+    void syncAndroidBackgroundAlertPoller(false);
+    backendAlertIdsRef.current.clear();
     if (firebaseUser) {
       void signOutFirebase().catch(() => {});
     }
@@ -6338,19 +6657,19 @@ export default function App() {
                 ? 'border-[#00ff9d]/45 border-l-[#00ff9d]'
                 : view.kind === 'bearish'
                   ? 'border-[#ff4d6d]/45 border-l-[#ff4d6d]'
-                  : 'border-[#f5bf35]/45 border-l-[#f5bf35]';
+                  : 'border-[#00e0ff]/45 border-l-[#00e0ff]';
             const headerColor =
               view.kind === 'bullish'
                 ? 'text-[#00ff9d]'
                 : view.kind === 'bearish'
                   ? 'text-[#ff4d6d]'
-                  : 'text-[#f5bf35]';
+                  : 'text-[#00e0ff]';
             const dotClass =
               view.kind === 'bullish'
                 ? 'bg-[#00ff9d]'
                 : view.kind === 'bearish'
                   ? 'bg-[#ff4d6d]'
-                  : 'bg-[#f5bf35]';
+                  : 'bg-[#00e0ff]';
 
             return (
               <motion.div
@@ -6367,7 +6686,7 @@ export default function App() {
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2 min-w-0">
                     {view.kind === 'price' ? (
-                      <Bell className="w-3.5 h-3.5 text-[#f5bf35] shrink-0 mt-0.5" aria-hidden="true" />
+                      <Bell className="w-3.5 h-3.5 text-[#00e0ff] shrink-0 mt-0.5" aria-hidden="true" />
                     ) : (
                       <span
                         className={`w-2.5 h-2.5 rounded-full ${dotClass} shrink-0 mt-1 shadow-[0_0_8px_currentColor]`}
@@ -6410,6 +6729,12 @@ export default function App() {
                       {view.detailLine && (
                         <div className="text-[11.5px] text-[#cbd5e1] mt-1 leading-snug break-words">
                           {view.detailLine}
+                        </div>
+                      )}
+
+                      {view.note && (
+                        <div className="mt-1 rounded bg-[#070c17]/90 border border-[rgba(110,150,215,0.22)] px-2 py-1 text-[11px] text-[#e2e8f0] leading-snug break-words">
+                          Note: {view.note}
                         </div>
                       )}
 
@@ -6462,7 +6787,7 @@ export default function App() {
                     className="pt-2 border-t border-[rgba(110,150,215,0.2)] space-y-1.5"
                   >
                     <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-[#7c90b0] flex items-center gap-1">
-                      <BellOff className="w-3 h-3 text-[#f5bf35]" aria-hidden="true" />
+                      <BellOff className="w-3 h-3 text-[#00e0ff]" aria-hidden="true" />
                       <span>Mute Future Toasts</span>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
@@ -6482,7 +6807,7 @@ export default function App() {
                           type="button"
                           data-testid={`toast-mute-event-${evId}`}
                           onClick={() => handleMuteAlertEvent(evId)}
-                          className="px-2 py-1 rounded bg-[#13203b] hover:bg-[#f5bf35]/20 border border-[rgba(110,150,215,0.28)] hover:border-[#f5bf35]/55 text-[10.5px] font-medium text-[#cbd5e1] hover:text-[#fef3c7] transition-colors cursor-pointer"
+                          className="px-2 py-1 rounded bg-[#13203b] hover:bg-[#00e0ff]/20 border border-[rgba(110,150,215,0.28)] hover:border-[#00e0ff]/55 text-[10.5px] font-medium text-[#cbd5e1] hover:text-[#cffafe] transition-colors cursor-pointer"
                         >
                           Mute {formatAlertEventLabel(evId)}
                         </button>

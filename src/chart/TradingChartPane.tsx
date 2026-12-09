@@ -143,7 +143,9 @@ import {
 import {
   DEFAULT_CHART_SETTINGS,
   DEFAULT_RSI_CONFIG,
+  evaluateTrendlinePriceAt,
   isCryptocapUsdtD,
+  isTrendlineAlertCondition,
   normalizeRsiConfig,
   type AlertConditionType,
   type AlertRuleRecord,
@@ -167,6 +169,7 @@ import {
   type TradeChartPreview,
   type TradeExecutionMarker,
   type TradeSetupDraft,
+  type TrendlineAlertGeometry,
 } from '../../shared/types';
 import { computePaperPositionPnl } from '../lib/paperTrading';
 import { fetchKlines, fetchRecentTrades } from '../lib/api';
@@ -334,8 +337,11 @@ interface TradingChartPaneProps {
     timeframe: BybitInterval;
     conditionType: AlertConditionType;
     thresholdValue: number;
+    thresholdUpper?: number | null;
+    trendline?: TrendlineAlertGeometry | null;
     channels: string[];
     frequency?: AlertTriggerFrequency;
+    note?: string;
   }) => Promise<void> | void;
   onDeleteAlert?: (id: string) => Promise<void> | void;
   onAdjustTradeLevel?: (level: 'entry' | 'tp' | 'sl', nextPrice: number) => void;
@@ -355,6 +361,15 @@ const EMPTY_KLINES: BybitKline[] = [];
 const PRICE_ALERT_CONDITIONS: ReadonlySet<AlertConditionType> = new Set([
   'price_above',
   'price_below',
+  'rect_enter',
+  'rect_exit',
+  'rect_inside',
+  'rect_outside',
+  'trendline_cross',
+  'trendline_cross_up',
+  'trendline_cross_down',
+  'trendline_above',
+  'trendline_below',
   'candle_close_above',
   'candle_close_below',
 ]);
@@ -505,9 +520,26 @@ export const TradingChartPane = memo(function TradingChartPane({
     x: number;
     y: number;
     priceStr: string;
-    conditionType: 'price_above' | 'price_below' | 'candle_close_above' | 'candle_close_below';
+    upperPriceStr?: string;
+    trendline?: TrendlineAlertGeometry | null;
+    sourceLabel?: string;
+    conditionType:
+      | 'price_above'
+      | 'price_below'
+      | 'rect_enter'
+      | 'rect_exit'
+      | 'rect_inside'
+      | 'rect_outside'
+      | 'trendline_cross'
+      | 'trendline_cross_up'
+      | 'trendline_cross_down'
+      | 'trendline_above'
+      | 'trendline_below'
+      | 'candle_close_above'
+      | 'candle_close_below';
     frequency: AlertTriggerFrequency;
     channels: string[];
+    note: string;
     saving: boolean;
     errorMsg?: string | null;
   } | null>(null);
@@ -2633,11 +2665,126 @@ export const TradingChartPane = memo(function TradingChartPane({
               const ps = priceScaleRef.current;
               setAlertDraft({
                 x: Math.max(12 + toolbarGutterRef.current, Math.min((rect.width || 420) - 272, (rect.width || 420) / 2 - 130)),
-                y: Math.max(48, Math.min((rect.height || 320) - 235, (rect.height || 320) / 2 - 80)),
+                y: Math.max(48, Math.min((rect.height || 320) - 295, (rect.height || 320) / 2 - 100)),
                 priceStr: price.toFixed(ps),
                 conditionType: price >= refPx ? 'price_above' : 'price_below',
                 frequency: 'once',
-                channels: ['in_app', 'telegram'],
+                channels: ['in_app', 'telegram', 'fcm'],
+                note: '',
+                saving: false,
+              });
+              void triggerHaptic('light');
+            },
+          });
+        }
+      }
+
+      if (
+        ((drawing.type as string) === 'box' ||
+          (drawing.type as string) === 'rect' ||
+          (drawing.type as string) === 'rectangle') &&
+        onCreateAlertRef.current
+      ) {
+        const p0 = drawing.anchors[0]?.price;
+        const p1 = drawing.anchors[1]?.price;
+        if (Number.isFinite(p0) && Number.isFinite(p1) && p0 > 0 && p1 > 0) {
+          const rectLow = Math.min(p0, p1);
+          const rectHigh = Math.max(p0, p1);
+          actions.push({
+            id: 'sentinel-alert',
+            icon: 'sentinel.alert',
+            label: 'Create Alert',
+            toolbar: true,
+            settings: true,
+            run: () => {
+              const rect = container.getBoundingClientRect();
+              const ps = priceScaleRef.current;
+              setAlertDraft({
+                x: Math.max(
+                  12 + toolbarGutterRef.current,
+                  Math.min((rect.width || 420) - 310, (rect.width || 420) / 2 - 148)
+                ),
+                y: Math.max(44, Math.min((rect.height || 360) - 360, (rect.height || 360) / 2 - 150)),
+                priceStr: rectLow.toFixed(ps),
+                upperPriceStr: rectHigh.toFixed(ps),
+                sourceLabel: 'Rectangle',
+                conditionType: 'rect_enter',
+                frequency: 'once',
+                channels: ['in_app', 'telegram', 'fcm'],
+                note: '',
+                saving: false,
+              });
+              void triggerHaptic('light');
+            },
+          });
+        }
+      }
+
+      if (
+        ((drawing.type as string) === 'trendline' ||
+          (drawing.type as string) === 'ray' ||
+          (drawing.type as string) === 'extendedline') &&
+        onCreateAlertRef.current
+      ) {
+        const a0 = drawing.anchors[0];
+        const a1 = drawing.anchors[1];
+        if (
+          a0 &&
+          a1 &&
+          Number.isFinite(a0.time) &&
+          Number.isFinite(a0.price) &&
+          a0.price > 0 &&
+          Number.isFinite(a1.time) &&
+          Number.isFinite(a1.price) &&
+          a1.price > 0
+        ) {
+          const t1Ms = a0.time > 1e12 ? Math.round(a0.time) : Math.round(a0.time * 1000);
+          const t2Ms = a1.time > 1e12 ? Math.round(a1.time) : Math.round(a1.time * 1000);
+          const tlGeom: TrendlineAlertGeometry =
+            t1Ms <= t2Ms
+              ? {
+                  t1Ms,
+                  p1: a0.price,
+                  t2Ms,
+                  p2: a1.price,
+                  extendLeft:
+                    Boolean((drawing.style as { extendLeft?: boolean } | undefined)?.extendLeft) ||
+                    (drawing.type as string) === 'extendedline',
+                  extendRight: true,
+                }
+              : {
+                  t1Ms: t2Ms,
+                  p1: a1.price,
+                  t2Ms: t1Ms,
+                  p2: a0.price,
+                  extendLeft:
+                    Boolean((drawing.style as { extendLeft?: boolean } | undefined)?.extendLeft) ||
+                    (drawing.type as string) === 'extendedline',
+                  extendRight: true,
+                };
+          actions.push({
+            id: 'sentinel-alert',
+            icon: 'sentinel.alert',
+            label: 'Create Alert',
+            toolbar: true,
+            settings: true,
+            run: () => {
+              const rect = container.getBoundingClientRect();
+              const ps = priceScaleRef.current;
+              setAlertDraft({
+                x: Math.max(
+                  12 + toolbarGutterRef.current,
+                  Math.min((rect.width || 420) - 310, (rect.width || 420) / 2 - 148)
+                ),
+                y: Math.max(44, Math.min((rect.height || 360) - 360, (rect.height || 360) / 2 - 150)),
+                priceStr: tlGeom.p1.toFixed(ps),
+                upperPriceStr: tlGeom.p2.toFixed(ps),
+                trendline: tlGeom,
+                sourceLabel: (drawing.type as string) === 'ray' ? 'Ray' : 'Trendline',
+                conditionType: 'trendline_cross',
+                frequency: 'once',
+                channels: ['in_app', 'telegram', 'fcm'],
+                note: '',
                 saving: false,
               });
               void triggerHaptic('light');
@@ -3054,17 +3201,73 @@ export const TradingChartPane = memo(function TradingChartPane({
       const hoveredPrice = yToPriceAt(y);
       const hasValidPrice = Number.isFinite(hoveredPrice) && y <= pane0H;
 
-      // Desktop proximity hover detection for Price Alert lines
+      // Desktop proximity hover detection for Price, Rectangle & Trendline Alert lines
       if (hasValidPrice && symbolPriceAlertsRef.current.length > 0 && !isHoveringAlertPillRef.current) {
         let nearAlertId: string | null = null;
         let minDy = 12;
+        const arrHover = klinesRef.current;
+        let hoverTimeMs: number | null = null;
+        if (arrHover.length > 0) {
+          const logicalHover = vp.coords.xToLogical(x);
+          if (Number.isFinite(logicalHover)) {
+            const idxClamp = Math.max(0, Math.min(arrHover.length - 1, Math.round(logicalHover)));
+            if (logicalHover <= arrHover.length - 1 && logicalHover >= 0) {
+              hoverTimeMs = arrHover[idxClamp].time * 1000;
+            } else if (logicalHover > arrHover.length - 1) {
+              const futSec = projectFutureCrosshairTime(
+                arrHover[arrHover.length - 1].time,
+                arrHover.length - 1,
+                logicalHover,
+                intervalRef.current
+              );
+              if (futSec !== null) hoverTimeMs = futSec * 1000;
+            }
+          }
+        }
+        const nowMsHover = Date.now();
         for (const rule of symbolPriceAlertsRef.current) {
+          if (isTrendlineAlertCondition(rule.conditionType) && rule.trendline) {
+            const linePxAtCursor =
+              hoverTimeMs !== null
+                ? evaluateTrendlinePriceAt(rule.trendline, hoverTimeMs)
+                : null;
+            const linePxAtNow =
+              evaluateTrendlinePriceAt(rule.trendline, nowMsHover) ?? rule.thresholdValue;
+            for (const candPx of [linePxAtCursor, linePxAtNow]) {
+              if (candPx !== null && Number.isFinite(candPx)) {
+                const ayLine = vp.coords.priceToY(candPx, vp.scale, vp.bounds) - vp.bounds.top;
+                if (Number.isFinite(ayLine)) {
+                  const dyLine = Math.abs(y - ayLine);
+                  if (dyLine <= minDy) {
+                    minDy = dyLine;
+                    nearAlertId = rule.id;
+                  }
+                }
+              }
+            }
+            continue;
+          }
           const ay = vp.coords.priceToY(rule.thresholdValue, vp.scale, vp.bounds) - vp.bounds.top;
           if (Number.isFinite(ay)) {
             const dy = Math.abs(y - ay);
             if (dy <= minDy) {
               minDy = dy;
               nearAlertId = rule.id;
+            }
+          }
+          if (
+            typeof rule.thresholdUpper === 'number' &&
+            Number.isFinite(rule.thresholdUpper) &&
+            rule.thresholdUpper > 0
+          ) {
+            const ayUpper =
+              vp.coords.priceToY(rule.thresholdUpper, vp.scale, vp.bounds) - vp.bounds.top;
+            if (Number.isFinite(ayUpper)) {
+              const dyUpper = Math.abs(y - ayUpper);
+              if (dyUpper <= minDy) {
+                minDy = dyUpper;
+                nearAlertId = rule.id;
+              }
             }
           }
         }
@@ -4565,7 +4768,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     });
     syncHandle('ema50', showInd && indicators.ema50, 'sentinel.ema', {
       key: 'ema50',
-      color: '#f59e0b',
+      color: '#a855f7',
       width: 1.5,
     });
     syncHandle('ema200', showInd && indicators.ema200, 'sentinel.ema', {
@@ -4858,7 +5061,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         handle.setInputs({ bridgeId, version: ver, ...extra });
       };
       bump(h.ema20, { key: 'ema20', color: '#38bdf8', width: 1.5 });
-      bump(h.ema50, { key: 'ema50', color: '#f59e0b', width: 1.5 });
+      bump(h.ema50, { key: 'ema50', color: '#a855f7', width: 1.5 });
       bump(h.ema200, { key: 'ema200', color: '#ef4444', width: 2 });
       bump(h.sma50, { color: '#cbd5e1', width: 1.5 });
       bump(h.vwap, { color: '#06b6d4', width: 1.5 });
@@ -4985,7 +5188,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         nextLines.push({
           id: `paper-pos-sl-${pos.id}`,
           price: pos.stopLoss,
-          color: '#f59e0b',
+          color: '#00e0ff',
           width: 1.5,
           lineStyle: 'dashed',
         });
@@ -5012,7 +5215,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         nextLines.push({
           id: `paper-ord-sl-${ord.id}`,
           price: ord.stopLoss,
-          color: 'rgba(245, 158, 11, 0.75)',
+          color: 'rgba(0, 224, 255, 0.75)',
           width: 1,
           lineStyle: 'dotted',
         });
@@ -5133,7 +5336,7 @@ export const TradingChartPane = memo(function TradingChartPane({
           : '';
       nextLines.push({
         price: activeTradePreview.stopLoss,
-        color: '#f59e0b',
+        color: '#00e0ff',
         width: 2,
         lineStyle: 'dashed',
         label: `SL${riskPart}`,
@@ -5498,9 +5701,24 @@ export const TradingChartPane = memo(function TradingChartPane({
     const h = vp.height || container.clientHeight;
     const rightScaleWidth = vp.rightScaleWidth || 68;
 
+    const nowMs = Date.now();
     return symbolPriceAlerts
       .map((rule) => {
-        const y = vp.coords.priceToY(rule.thresholdValue, vp.scale, vp.bounds) - vp.bounds.top;
+        const isRect =
+          rule.conditionType === 'rect_enter' ||
+          rule.conditionType === 'rect_exit' ||
+          rule.conditionType === 'rect_inside' ||
+          rule.conditionType === 'rect_outside';
+        const isTrendline = isTrendlineAlertCondition(rule.conditionType) && Boolean(rule.trendline);
+        const anchorPrice = isTrendline
+          ? (evaluateTrendlinePriceAt(rule.trendline, nowMs) ?? rule.thresholdValue)
+          : isRect &&
+              typeof rule.thresholdUpper === 'number' &&
+              Number.isFinite(rule.thresholdUpper) &&
+              rule.thresholdUpper > 0
+            ? Math.max(rule.thresholdValue, rule.thresholdUpper)
+            : rule.thresholdValue;
+        const y = vp.coords.priceToY(anchorPrice, vp.scale, vp.bounds) - vp.bounds.top;
         if (!Number.isFinite(y) || y < 10 || y > h - 10) {
           return null;
         }
@@ -6026,11 +6244,12 @@ export const TradingChartPane = memo(function TradingChartPane({
     const maxH = Math.max(240, rect.height || 320);
     setAlertDraft({
       x: Math.max(8, Math.min(maxW - 268, Math.max(toolbarGutterRef.current, localX - 120))),
-      y: Math.max(40, Math.min(maxH - 245, localY + 12)),
+      y: Math.max(40, Math.min(maxH - 295, localY + 12)),
       priceStr: targetPrice.toFixed(priceScale),
       conditionType: inferredCondition,
       frequency: 'once',
-      channels: ['in_app', 'telegram'],
+      channels: ['in_app', 'telegram', 'fcm'],
+      note: '',
       saving: false,
       errorMsg: null,
     });
@@ -6045,8 +6264,64 @@ export const TradingChartPane = memo(function TradingChartPane({
       );
       return;
     }
-    const thresholdValue = Number(alertDraft.priceStr);
-    if (!Number.isFinite(thresholdValue) || thresholdValue <= 0) {
+
+    const isRectCond =
+      alertDraft.conditionType === 'rect_enter' ||
+      alertDraft.conditionType === 'rect_exit' ||
+      alertDraft.conditionType === 'rect_inside' ||
+      alertDraft.conditionType === 'rect_outside';
+    const isTrendlineCond = isTrendlineAlertCondition(alertDraft.conditionType);
+    const isFromRectangle = alertDraft.upperPriceStr !== undefined && !alertDraft.trendline;
+
+    let thresholdValue = Number(alertDraft.priceStr);
+    let thresholdUpper: number | null = null;
+    let trendlinePayload: TrendlineAlertGeometry | null = null;
+
+    if (isTrendlineCond && alertDraft.trendline) {
+      const p1Parsed = Number(alertDraft.priceStr);
+      const p2Parsed = Number(alertDraft.upperPriceStr ?? '');
+      if (!Number.isFinite(p1Parsed) || p1Parsed <= 0 || !Number.isFinite(p2Parsed) || p2Parsed <= 0) {
+        setAlertDraft((prev) =>
+          prev
+            ? { ...prev, saving: false, errorMsg: 'Enter valid trendline anchor prices above 0' }
+            : prev
+        );
+        return;
+      }
+      trendlinePayload = {
+        ...alertDraft.trendline,
+        p1: p1Parsed,
+        p2: p2Parsed,
+      };
+      thresholdValue = evaluateTrendlinePriceAt(trendlinePayload, Date.now()) ?? p2Parsed;
+    } else if (isRectCond) {
+      const upperParsed = Number(alertDraft.upperPriceStr ?? '');
+      if (
+        !Number.isFinite(thresholdValue) ||
+        thresholdValue <= 0 ||
+        !Number.isFinite(upperParsed) ||
+        upperParsed <= 0
+      ) {
+        setAlertDraft((prev) =>
+          prev ? { ...prev, saving: false, errorMsg: 'Enter valid top & bottom prices above 0' } : prev
+        );
+        return;
+      }
+      const low = Math.min(thresholdValue, upperParsed);
+      const high = Math.max(thresholdValue, upperParsed);
+      thresholdValue = low;
+      thresholdUpper = high;
+    } else if (isFromRectangle && alertDraft.conditionType === 'price_above') {
+      // Greater Than on a rectangle targets the Top boundary
+      const upperParsed = Number(alertDraft.upperPriceStr ?? '');
+      if (!Number.isFinite(upperParsed) || upperParsed <= 0) {
+        setAlertDraft((prev) =>
+          prev ? { ...prev, saving: false, errorMsg: 'Enter a valid top price above 0' } : prev
+        );
+        return;
+      }
+      thresholdValue = upperParsed;
+    } else if (!Number.isFinite(thresholdValue) || thresholdValue <= 0) {
       setAlertDraft((prev) =>
         prev ? { ...prev, saving: false, errorMsg: 'Enter a valid price above 0' } : prev
       );
@@ -6055,13 +6330,18 @@ export const TradingChartPane = memo(function TradingChartPane({
 
     setAlertDraft((prev) => (prev ? { ...prev, saving: true, errorMsg: null } : prev));
     try {
+      const cleanNote = alertDraft.note.trim();
       await onCreateAlert({
         symbol,
         timeframe: interval,
         conditionType: alertDraft.conditionType,
         thresholdValue,
-        channels: alertDraft.channels.length > 0 ? alertDraft.channels : ['in_app'],
+        ...(thresholdUpper !== null ? { thresholdUpper } : {}),
+        ...(trendlinePayload ? { trendline: trendlinePayload } : {}),
+        channels:
+          alertDraft.channels.length > 0 ? alertDraft.channels : ['in_app', 'telegram', 'fcm'],
         frequency: alertDraft.frequency,
+        ...(cleanNote ? { note: cleanNote } : {}),
       });
       void triggerHaptic('medium');
       setAlertDraft(null);
@@ -6664,7 +6944,7 @@ export const TradingChartPane = memo(function TradingChartPane({
               aria-pressed={footprintShowVa}
               title="Toggle 70% Value Area bracket"
               className={`ml-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-semibold border-l border-[#1e293b] transition-colors cursor-pointer ${
-                footprintShowVa ? 'text-[#fbbf24]' : 'text-[#64748b] hover:text-[#cbd5e1]'
+                footprintShowVa ? 'text-[#00e0ff]' : 'text-[#64748b] hover:text-[#cbd5e1]'
               }`}
             >
               VA
@@ -7183,9 +7463,48 @@ export const TradingChartPane = memo(function TradingChartPane({
         />
       </div>
 
-      {/* Price Alert Lines: clean `>` side-arrow indicator + hover/tap pill with Trash delete trigger */}
+      {/* Price & Rectangle Alert Lines: clean `>` side-arrow indicator + hover/tap pill with Trash delete trigger */}
       {priceAlertOverlayMarkers.map(({ rule, y, rightScaleWidth }) => {
         const isHovered = hoveredAlertId === rule.id;
+        const isRect =
+          rule.conditionType === 'rect_enter' ||
+          rule.conditionType === 'rect_exit' ||
+          rule.conditionType === 'rect_inside' ||
+          rule.conditionType === 'rect_outside';
+        const rectActionWord =
+          rule.conditionType === 'rect_enter'
+            ? 'Entering'
+            : rule.conditionType === 'rect_exit'
+              ? 'Exiting'
+              : rule.conditionType === 'rect_inside'
+                ? 'Inside'
+                : 'Outside';
+        const isTrendline = isTrendlineAlertCondition(rule.conditionType) && Boolean(rule.trendline);
+        const trendlineActionWord =
+          rule.conditionType === 'trendline_cross_up'
+            ? 'Crossing Up trendline'
+            : rule.conditionType === 'trendline_cross_down'
+              ? 'Crossing Down trendline'
+              : rule.conditionType === 'trendline_above'
+                ? 'Greater Than trendline'
+                : rule.conditionType === 'trendline_below'
+                  ? 'Less Than trendline'
+                  : 'Crossing trendline';
+        const priceRangeLabel = isTrendline
+          ? `${trendlineActionWord} ${formatPrice(
+              evaluateTrendlinePriceAt(rule.trendline, Date.now()) ?? rule.thresholdValue,
+              priceScale
+            )}`
+          : isRect &&
+              typeof rule.thresholdUpper === 'number' &&
+              Number.isFinite(rule.thresholdUpper) &&
+              rule.thresholdUpper > 0
+            ? `${rectActionWord} ${formatPrice(
+                Math.min(rule.thresholdValue, rule.thresholdUpper),
+                priceScale
+              )}–${formatPrice(Math.max(rule.thresholdValue, rule.thresholdUpper), priceScale)}`
+            : `Crossing ${formatPrice(rule.thresholdValue, priceScale)}`;
+        const pairDisplay = isCryptocapUsdtD(symbol) ? symbol : `${symbol}.P`;
         return (
           <div
             key={rule.id}
@@ -7204,11 +7523,11 @@ export const TradingChartPane = memo(function TradingChartPane({
             {isHovered && (
               <div
                 data-testid={`alert-hover-pill-${rule.id}`}
-                className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-0.5 rounded bg-[#0b0e14]/95 border border-[#475569] text-[11px] font-mono-tabular text-[#f1f5f9] shadow-xl whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-0.5 rounded bg-[#0b0e14]/95 border border-[#475569] text-[11px] font-mono-tabular text-[#f1f5f9] shadow-xl max-w-[290px]"
               >
-                <span>
-                  {isCryptocapUsdtD(symbol) ? symbol : `${symbol}.P`} Crossing{' '}
-                  {formatPrice(rule.thresholdValue, priceScale)}
+                <span className="truncate">
+                  {pairDisplay} {priceRangeLabel}
+                  {rule.note ? ` · ${rule.note}` : ''}
                 </span>
                 {onDeleteAlert && (
                   <button
@@ -7218,9 +7537,9 @@ export const TradingChartPane = memo(function TradingChartPane({
                       e.stopPropagation();
                       setConfirmDeleteAlert(rule);
                     }}
-                    aria-label={`Delete alert at ${formatPrice(rule.thresholdValue, priceScale)}`}
+                    aria-label={`Delete alert ${priceRangeLabel}`}
                     title="Delete alert"
-                    className="p-1 rounded text-[#94a3b8] hover:text-[#f43f5e] hover:bg-[#f43f5e]/15 transition-colors cursor-pointer"
+                    className="p-1 rounded text-[#94a3b8] hover:text-[#f43f5e] hover:bg-[#f43f5e]/15 transition-colors cursor-pointer shrink-0"
                   >
                     <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
@@ -7235,9 +7554,9 @@ export const TradingChartPane = memo(function TradingChartPane({
                 e.stopPropagation();
                 setHoveredAlertId((cur) => (cur === rule.id ? null : rule.id));
               }}
-              aria-label={`Price alert at ${formatPrice(rule.thresholdValue, priceScale)}`}
-              title={`${isCryptocapUsdtD(symbol) ? symbol : `${symbol}.P`} Crossing ${formatPrice(rule.thresholdValue, priceScale)}`}
-              className="w-5 h-5 rounded-sm bg-[#0d1118]/90 hover:bg-[#f59e0b] text-[#f59e0b] hover:text-[#07090e] border border-[#f59e0b]/70 flex items-center justify-center shadow cursor-pointer transition-colors"
+              aria-label={`Alert ${priceRangeLabel}`}
+              title={`${pairDisplay} ${priceRangeLabel}${rule.note ? ` — ${rule.note}` : ''}`}
+              className="w-5 h-5 rounded-sm bg-[#0d1118]/90 hover:bg-[#00e0ff] text-[#00e0ff] hover:text-[#04060d] border border-[#00e0ff]/70 flex items-center justify-center shadow cursor-pointer transition-colors"
             >
               <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
@@ -7252,7 +7571,7 @@ export const TradingChartPane = memo(function TradingChartPane({
           handle.level === 'tp'
             ? 'bg-[#064e3b]/95 border-[#10b981] text-[#a7f3d0] hover:bg-[#10b981] hover:text-[#07090e]'
             : handle.level === 'sl'
-              ? 'bg-[#78350f]/95 border-[#f59e0b] text-[#fde68a] hover:bg-[#f59e0b] hover:text-[#07090e]'
+              ? 'bg-[#083344]/95 border-[#00e0ff] text-[#cffafe] hover:bg-[#00e0ff] hover:text-[#04060d]'
               : 'bg-[#172554]/95 border-[#3b82f6] text-[#bfdbfe] hover:bg-[#3b82f6] hover:text-[#07090e]';
         return (
           <div
@@ -7463,7 +7782,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                       className={`absolute left-0 bottom-full mb-1 inline-flex items-center gap-0.5 lg:gap-1 px-1.5 lg:px-2 py-[1px] lg:py-0.5 rounded-[5px] bg-[#090f1e]/92 border text-[10px] lg:text-[11px] font-sentinel font-semibold tracking-wide shadow-lg cursor-ns-resize touch-none transition-colors ${
                         tpAboveEntry
                           ? 'border-[#334155] text-[#94a3b8] hover:border-[#10b981] hover:text-[#10b981]'
-                          : 'border-[#334155] text-[#94a3b8] hover:border-[#f59e0b] hover:text-[#f59e0b]'
+                          : 'border-[#334155] text-[#94a3b8] hover:border-[#00e0ff] hover:text-[#00e0ff]'
                       }`}
                     >
                       <GripVertical className="w-2.5 h-2.5 lg:w-3 lg:h-3 opacity-75 shrink-0" aria-hidden="true" />
@@ -7544,7 +7863,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                       }
                       className={`absolute left-0 top-full mt-1 inline-flex items-center gap-0.5 lg:gap-1 px-1.5 lg:px-2 py-[1px] lg:py-0.5 rounded-[5px] bg-[#090f1e]/92 border text-[10px] lg:text-[11px] font-sentinel font-semibold tracking-wide shadow-lg cursor-ns-resize touch-none transition-colors ${
                         tpAboveEntry
-                          ? 'border-[#334155] text-[#94a3b8] hover:border-[#f59e0b] hover:text-[#f59e0b]'
+                          ? 'border-[#334155] text-[#94a3b8] hover:border-[#00e0ff] hover:text-[#00e0ff]'
                           : 'border-[#334155] text-[#94a3b8] hover:border-[#10b981] hover:text-[#10b981]'
                       }`}
                     >
@@ -7677,7 +7996,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                     }}
                     title="Remove Stop Loss"
                     aria-label="Remove Stop Loss"
-                    className="w-[19px] h-[19px] lg:w-[22px] lg:h-[22px] rounded-full inline-flex items-center justify-center shrink-0 bg-[#070b14]/95 border-[1.5px] border-[#f59e0b] text-[#f59e0b] hover:bg-[#f59e0b]/20 shadow-md transition-colors cursor-pointer"
+                    className="w-[19px] h-[19px] lg:w-[22px] lg:h-[22px] rounded-full inline-flex items-center justify-center shrink-0 bg-[#070b14]/95 border-[1.5px] border-[#00e0ff] text-[#00e0ff] hover:bg-[#00e0ff]/20 shadow-md transition-colors cursor-pointer"
                   >
                     <Minus className="w-2.5 h-2.5 lg:w-3 lg:h-3 stroke-[2.5]" aria-hidden="true" />
                   </button>
@@ -7689,20 +8008,20 @@ export const TradingChartPane = memo(function TradingChartPane({
                     beginBracketDrag(group.baseEntity, 'sl', e);
                   }}
                   title={`Drag vertically to adjust SL (${formatPrice(group.stopLoss, priceScale)})`}
-                  className={`inline-flex items-stretch rounded-[5px] border-[1.5px] border-[#f59e0b] bg-[#060a14]/95 shadow-lg overflow-hidden text-[10px] tracking-tight lg:text-[11px] lg:tracking-normal font-mono-tabular font-bold ${
+                  className={`inline-flex items-stretch rounded-[5px] border-[1.5px] border-[#00e0ff] bg-[#060a14]/95 shadow-lg overflow-hidden text-[10px] tracking-tight lg:text-[11px] lg:tracking-normal font-mono-tabular font-bold ${
                     canEditTpSl ? 'cursor-ns-resize touch-none' : 'cursor-pointer'
                   } ${
                     isDraggingThis && draggingBracket?.level === 'sl'
-                      ? 'ring-2 ring-[#fbbf24] scale-[1.03]'
+                      ? 'ring-2 ring-[#38bdf8] scale-[1.03]'
                       : ''
                   }`}
                 >
-                  <span className="bg-[#f59e0b] text-[#04060d] px-0.5 lg:px-1 py-[1px] lg:py-0.5 inline-flex items-center shrink-0">
+                  <span className="bg-[#00e0ff] text-[#04060d] px-0.5 lg:px-1 py-[1px] lg:py-0.5 inline-flex items-center shrink-0">
                     <GripVertical className="w-2.5 h-2.5 lg:w-3 lg:h-3" aria-hidden="true" />
                   </span>
-                  <span className="px-1.5 lg:px-2 py-[1px] lg:py-0.5 inline-flex items-center gap-1 lg:gap-1.5 text-[#f59e0b] whitespace-nowrap">
+                  <span className="px-1.5 lg:px-2 py-[1px] lg:py-0.5 inline-flex items-center gap-1 lg:gap-1.5 text-[#00e0ff] whitespace-nowrap">
                     <span>{formatExecutionQty(group.qty)}</span>
-                    <span className="text-[#f59e0b]/45 font-normal">|</span>
+                    <span className="text-[#00e0ff]/45 font-normal">|</span>
                     <span className="inline-flex items-baseline gap-[2px] lg:gap-1">
                       <span>{slParts.amount}</span>
                       <span className="text-[7px] lg:text-[9.5px] font-semibold opacity-80 leading-none">
@@ -7852,7 +8171,7 @@ export const TradingChartPane = memo(function TradingChartPane({
               timeframe: interval,
               conditionType: cond,
               thresholdValue: Number(cur.price.toFixed(priceScale)),
-              channels: ['in_app', 'telegram'],
+              channels: ['in_app', 'telegram', 'fcm'],
               frequency: 'once',
             });
             void triggerHaptic('medium');
@@ -8120,7 +8439,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                 timeframe: interval,
                 conditionType: cond,
                 thresholdValue: Number(plusMenu.price.toFixed(priceScale)),
-                channels: ['in_app', 'telegram'],
+                channels: ['in_app', 'telegram', 'fcm'],
                 frequency: 'once',
               });
               void triggerHaptic('medium');
@@ -8130,7 +8449,7 @@ export const TradingChartPane = memo(function TradingChartPane({
             className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center justify-between gap-2 cursor-pointer"
           >
             <span className="inline-flex items-center gap-2 min-w-0 truncate">
-              <BellPlus className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" aria-hidden="true" />
+              <BellPlus className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
               <span className="truncate">
                 Add alert on {isCryptocapUsdtD(symbol) ? symbol : `${symbol}.P`} at{' '}
                 {formatPrice(plusMenu.price, priceScale)}
@@ -8150,11 +8469,12 @@ export const TradingChartPane = memo(function TradingChartPane({
               const cond = plusMenu.price >= liveRefPrice ? 'price_above' : 'price_below';
               setAlertDraft({
                 x: Math.max(12 + toolbarGutterRef.current, Math.min(w - 272, w - plusMenu.rightOffset - 268)),
-                y: Math.max(44, Math.min(h - 245, plusMenu.y - 40)),
+                y: Math.max(44, Math.min(h - 295, plusMenu.y - 40)),
                 priceStr: plusMenu.price.toFixed(priceScale),
                 conditionType: cond,
                 frequency: 'once',
-                channels: ['in_app', 'telegram'],
+                channels: ['in_app', 'telegram', 'fcm'],
+                note: '',
                 saving: false,
               });
               void triggerHaptic('light');
@@ -8183,7 +8503,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                 timeframe: interval,
                 conditionType: cond,
                 thresholdValue: Number(plusMenu.price.toFixed(priceScale)),
-                channels: ['in_app', 'telegram'],
+                channels: ['in_app', 'telegram', 'fcm'],
                 frequency: 'once',
               });
               void triggerHaptic('medium');
@@ -8324,6 +8644,62 @@ export const TradingChartPane = memo(function TradingChartPane({
         const isEditableText = isEditableTextDrawingType(targetDrawing.type);
         const isHLine = targetDrawing.type === 'hline';
         const hlinePrice = isHLine ? targetDrawing.anchors[0]?.price : undefined;
+        const targetDrawingType = targetDrawing.type as string;
+        const isRectangle =
+          targetDrawingType === 'box' ||
+          targetDrawingType === 'rect' ||
+          targetDrawingType === 'rectangle';
+        const rectP0 = isRectangle ? targetDrawing.anchors[0]?.price : undefined;
+        const rectP1 = isRectangle ? targetDrawing.anchors[1]?.price : undefined;
+        const rectLow =
+          Number.isFinite(rectP0) && Number.isFinite(rectP1) && (rectP0 ?? 0) > 0 && (rectP1 ?? 0) > 0
+            ? Math.min(rectP0!, rectP1!)
+            : undefined;
+        const rectHigh =
+          Number.isFinite(rectP0) && Number.isFinite(rectP1) && (rectP0 ?? 0) > 0 && (rectP1 ?? 0) > 0
+            ? Math.max(rectP0!, rectP1!)
+            : undefined;
+        const isTrendline =
+          targetDrawingType === 'trendline' ||
+          targetDrawingType === 'ray' ||
+          targetDrawingType === 'extendedline';
+        const tlA0 = isTrendline ? targetDrawing.anchors[0] : undefined;
+        const tlA1 = isTrendline ? targetDrawing.anchors[1] : undefined;
+        const trendlineGeometry: TrendlineAlertGeometry | undefined =
+          tlA0 &&
+          tlA1 &&
+          Number.isFinite(tlA0.time) &&
+          Number.isFinite(tlA0.price) &&
+          tlA0.price > 0 &&
+          Number.isFinite(tlA1.time) &&
+          Number.isFinite(tlA1.price) &&
+          tlA1.price > 0
+            ? (() => {
+                const t1Ms = tlA0.time > 1e12 ? Math.round(tlA0.time) : Math.round(tlA0.time * 1000);
+                const t2Ms = tlA1.time > 1e12 ? Math.round(tlA1.time) : Math.round(tlA1.time * 1000);
+                return t1Ms <= t2Ms
+                  ? {
+                      t1Ms,
+                      p1: tlA0.price,
+                      t2Ms,
+                      p2: tlA1.price,
+                      extendLeft:
+                        Boolean((targetDrawing.style as { extendLeft?: boolean } | undefined)?.extendLeft) ||
+                        targetDrawingType === 'extendedline',
+                      extendRight: true,
+                    }
+                  : {
+                      t1Ms: t2Ms,
+                      p1: tlA1.price,
+                      t2Ms: t1Ms,
+                      p2: tlA0.price,
+                      extendLeft:
+                        Boolean((targetDrawing.style as { extendLeft?: boolean } | undefined)?.extendLeft) ||
+                        targetDrawingType === 'extendedline',
+                      extendRight: true,
+                    };
+              })()
+            : undefined;
         const setup = isPosition ? extractVelaPositionSetup(targetDrawing) : null;
         const rrValue =
           setup && Math.abs(setup.entryPrice - setup.stopLoss) > 1e-9
@@ -8489,11 +8865,69 @@ export const TradingChartPane = memo(function TradingChartPane({
               12 + toolbarGutterRef.current,
               Math.min((rect?.width || 420) - 272, (rect?.width || 420) / 2 - 130)
             ),
-            y: Math.max(48, Math.min((rect?.height || 320) - 235, (rect?.height || 320) / 2 - 80)),
+            y: Math.max(48, Math.min((rect?.height || 320) - 295, (rect?.height || 320) / 2 - 100)),
             priceStr: hlinePrice.toFixed(ps),
             conditionType: hlinePrice >= refPx ? 'price_above' : 'price_below',
             frequency: 'once',
-            channels: ['in_app', 'telegram'],
+            channels: ['in_app', 'telegram', 'fcm'],
+            note: '',
+            saving: false,
+          });
+          void triggerHaptic('light');
+        };
+
+        const handleCreateRectangleAlert = () => {
+          if (
+            !Number.isFinite(rectLow) ||
+            !Number.isFinite(rectHigh) ||
+            !rectLow ||
+            !rectHigh ||
+            rectLow <= 0 ||
+            rectHigh <= 0 ||
+            !onCreateAlertRef.current
+          ) {
+            return;
+          }
+          setPositionLongPressMenu(null);
+          const rect = containerRef.current?.getBoundingClientRect();
+          const ps = priceScaleRef.current;
+          setAlertDraft({
+            x: Math.max(
+              12 + toolbarGutterRef.current,
+              Math.min((rect?.width || 420) - 310, (rect?.width || 420) / 2 - 148)
+            ),
+            y: Math.max(44, Math.min((rect?.height || 360) - 360, (rect?.height || 360) / 2 - 150)),
+            priceStr: rectLow.toFixed(ps),
+            upperPriceStr: rectHigh.toFixed(ps),
+            sourceLabel: 'Rectangle',
+            conditionType: 'rect_enter',
+            frequency: 'once',
+            channels: ['in_app', 'telegram', 'fcm'],
+            note: '',
+            saving: false,
+          });
+          void triggerHaptic('light');
+        };
+
+        const handleCreateTrendlineAlert = () => {
+          if (!trendlineGeometry || !onCreateAlertRef.current) return;
+          setPositionLongPressMenu(null);
+          const rect = containerRef.current?.getBoundingClientRect();
+          const ps = priceScaleRef.current;
+          setAlertDraft({
+            x: Math.max(
+              12 + toolbarGutterRef.current,
+              Math.min((rect?.width || 420) - 310, (rect?.width || 420) / 2 - 148)
+            ),
+            y: Math.max(44, Math.min((rect?.height || 360) - 360, (rect?.height || 360) / 2 - 150)),
+            priceStr: trendlineGeometry.p1.toFixed(ps),
+            upperPriceStr: trendlineGeometry.p2.toFixed(ps),
+            trendline: trendlineGeometry,
+            sourceLabel: targetDrawingType === 'ray' ? 'Ray' : 'Trendline',
+            conditionType: 'trendline_cross',
+            frequency: 'once',
+            channels: ['in_app', 'telegram', 'fcm'],
+            note: '',
             saving: false,
           });
           void triggerHaptic('light');
@@ -8812,10 +9246,41 @@ export const TradingChartPane = memo(function TradingChartPane({
                   role="menuitem"
                   data-testid="mobile-pos-menu-alert"
                   onClick={() => runGuarded(handleCreateHLineAlert)}
-                  className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#f59e0b] font-medium cursor-pointer"
+                  className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#00e0ff] font-medium cursor-pointer"
                 >
                   <Bell className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Create Price Alert</span>
+                </button>
+              )}
+
+              {isRectangle &&
+                Number.isFinite(rectLow) &&
+                Number.isFinite(rectHigh) &&
+                (rectLow ?? 0) > 0 &&
+                (rectHigh ?? 0) > 0 &&
+                onCreateAlert && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    data-testid="mobile-rect-menu-alert"
+                    onClick={() => runGuarded(handleCreateRectangleAlert)}
+                    className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#00e0ff] font-medium cursor-pointer"
+                  >
+                    <Bell className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Create Rectangle Alert</span>
+                  </button>
+                )}
+
+              {isTrendline && trendlineGeometry && onCreateAlert && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="mobile-trendline-menu-alert"
+                  onClick={() => runGuarded(handleCreateTrendlineAlert)}
+                  className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#00e0ff] font-medium cursor-pointer"
+                >
+                  <Bell className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Create Trendline Alert</span>
                 </button>
               )}
 
@@ -8914,7 +9379,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                 className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
               >
                 {isLocked ? (
-                  <Unlock className="w-3.5 h-3.5 text-[#f59e0b] shrink-0" aria-hidden="true" />
+                  <Unlock className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
                 ) : (
                   <Lock className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
                 )}
@@ -9266,7 +9731,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       )}
 
       {priceAlertToolActive && !alertDraft && (
-        <div className="pointer-events-none absolute top-9 left-1/2 -translate-x-1/2 z-[31] inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#0d1118]/95 border border-[#f59e0b]/60 text-[11px] font-sentinel tracking-wide text-[#f59e0b] shadow-lg whitespace-nowrap">
+        <div className="pointer-events-none absolute top-9 left-1/2 -translate-x-1/2 z-[31] inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#0d1118]/95 border border-[#00e0ff]/60 text-[11px] font-sentinel tracking-wide text-[#00e0ff] shadow-lg whitespace-nowrap">
           <BellPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>Click or tap chart to set Price Alert</span>
         </div>
@@ -9277,57 +9742,383 @@ export const TradingChartPane = memo(function TradingChartPane({
           style={{ top: alertHoverGuide.y }}
           className="pointer-events-none absolute inset-x-0 z-[29] flex items-center"
         >
-          <div className="w-full border-t border-dashed border-[#f59e0b]" />
-          <span className="absolute right-16 -top-5 bg-[#f59e0b] text-[#07090e] font-mono-tabular text-[10px] font-bold px-1.5 py-0.5 rounded shadow whitespace-nowrap">
+          <div className="w-full border-t border-dashed border-[#00e0ff]" />
+          <span className="absolute right-16 -top-5 bg-[#00e0ff] text-[#04060d] font-mono-tabular text-[10px] font-bold px-1.5 py-0.5 rounded shadow whitespace-nowrap">
             + ALERT {alertHoverGuide.above ? '▲' : '▼'} {formatPrice(alertHoverGuide.price, priceScale)}
           </span>
         </div>
       )}
 
-      {/* Inline Price Alert Confirmation Popover */}
-      {alertDraft && (
-        <div
-          role="dialog"
-          aria-label="Set Price Alert on Chart"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-          style={{ left: alertDraft.x, top: alertDraft.y }}
-          className="absolute z-[35] w-[260px] bg-[#0d1118] border border-[#f59e0b] rounded-md p-2.5 shadow-2xl space-y-2"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 font-sentinel text-xs font-bold tracking-wider uppercase text-[#f59e0b]">
-              <Bell className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Set Price Alert · {symbol}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setAlertDraft(null);
-                onClosePriceAlertTool?.();
-              }}
-              aria-label="Cancel price alert"
-              className="text-[#8b96a8] hover:text-[#f1f5f9] p-0.5 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          </div>
+      {/* Inline Price / Rectangle / Trendline Alert Confirmation Popover */}
+      {alertDraft && (() => {
+        const isFromTrendline = Boolean(alertDraft.trendline);
+        const isFromRectangle = !isFromTrendline && alertDraft.upperPriceStr !== undefined;
+        const isFromDrawing = isFromTrendline || isFromRectangle;
+        const isZoneCond =
+          alertDraft.conditionType === 'rect_enter' ||
+          alertDraft.conditionType === 'rect_exit' ||
+          alertDraft.conditionType === 'rect_inside' ||
+          alertDraft.conditionType === 'rect_outside';
+        const pairTitle = isCryptocapUsdtD(symbol) ? symbol : `${symbol}.P`;
+        const tfTitle = INTERVAL_LABELS[interval] ?? interval;
+        const liveTrendlinePrice =
+          isFromTrendline && alertDraft.trendline
+            ? evaluateTrendlinePriceAt(
+                {
+                  ...alertDraft.trendline,
+                  p1: Number(alertDraft.priceStr) > 0 ? Number(alertDraft.priceStr) : alertDraft.trendline.p1,
+                  p2:
+                    Number(alertDraft.upperPriceStr) > 0
+                      ? Number(alertDraft.upperPriceStr)
+                      : alertDraft.trendline.p2,
+                },
+                Date.now()
+              )
+            : null;
+        return (
+          <div
+            role="dialog"
+            aria-label={
+              isFromTrendline
+                ? 'Create Alert on Trendline'
+                : isFromRectangle
+                  ? 'Create Alert on Rectangle'
+                  : 'Set Price Alert on Chart'
+            }
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            style={{ left: alertDraft.x, top: alertDraft.y }}
+            className={`absolute z-[35] ${
+              isFromDrawing ? 'w-[296px]' : 'w-[260px]'
+            } max-w-[calc(100%-16px)] bg-[#0d1118] border border-[#00e0ff] rounded-md p-2.5 shadow-2xl space-y-2`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-sentinel text-xs font-bold tracking-wider text-[#00e0ff] truncate">
+                <Bell className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {isFromDrawing
+                    ? `Create alert on ${pairTitle}, ${tfTitle}`
+                    : `Set Price Alert · ${symbol}`}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setAlertDraft(null);
+                  onClosePriceAlertTool?.();
+                }}
+                aria-label="Cancel price alert"
+                className="text-[#8b96a8] hover:text-[#f1f5f9] p-0.5 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
 
-          <div className="grid grid-cols-2 gap-1.5">
+            {isFromTrendline ? (
+              <div className="space-y-1.5">
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between text-[10px] text-[#8b96a8]">
+                    <label htmlFor={`chart-alert-cond-${paneId}`}>Condition</label>
+                    <span className="text-[#00e0ff] font-medium">
+                      {alertDraft.sourceLabel ?? 'Trendline'}
+                    </span>
+                  </div>
+                  <select
+                    id={`chart-alert-cond-${paneId}`}
+                    data-testid={`trendline-alert-condition-${paneId}`}
+                    value={alertDraft.conditionType}
+                    onChange={(e) =>
+                      setAlertDraft((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              conditionType: e.target.value as typeof prev.conditionType,
+                            }
+                          : prev
+                      )
+                    }
+                    className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1.5 text-xs text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                  >
+                    <option value="trendline_cross">Crossing</option>
+                    <option value="trendline_cross_up">Crossing Up</option>
+                    <option value="trendline_cross_down">Crossing Down</option>
+                    <option value="trendline_above">Greater Than</option>
+                    <option value="trendline_below">Less Than</option>
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div className="space-y-0.5">
+                    <label
+                      htmlFor={`chart-alert-price-${paneId}`}
+                      className="block text-[10px] text-[#8b96a8]"
+                    >
+                      Anchor 1 Price
+                    </label>
+                    <input
+                      id={`chart-alert-price-${paneId}`}
+                      type="number"
+                      step="any"
+                      value={alertDraft.priceStr}
+                      onChange={(e) =>
+                        setAlertDraft((prev) =>
+                          prev ? { ...prev, priceStr: e.target.value } : prev
+                        )
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void commitPriceAlert();
+                        if (e.key === 'Escape') {
+                          setAlertDraft(null);
+                          onClosePriceAlertTool?.();
+                        }
+                      }}
+                      className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                    />
+                  </div>
+                  <div className="space-y-0.5">
+                    <label
+                      htmlFor={`chart-alert-upper-${paneId}`}
+                      className="block text-[10px] text-[#8b96a8]"
+                    >
+                      Anchor 2 Price
+                    </label>
+                    <input
+                      id={`chart-alert-upper-${paneId}`}
+                      type="number"
+                      step="any"
+                      value={alertDraft.upperPriceStr ?? ''}
+                      onChange={(e) =>
+                        setAlertDraft((prev) =>
+                          prev ? { ...prev, upperPriceStr: e.target.value } : prev
+                        )
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void commitPriceAlert();
+                        if (e.key === 'Escape') {
+                          setAlertDraft(null);
+                          onClosePriceAlertTool?.();
+                        }
+                      }}
+                      className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                    />
+                  </div>
+                </div>
+
+                {liveTrendlinePrice !== null && (
+                  <div className="flex items-center justify-between text-[10px] px-2 py-1 rounded bg-[#07090e] border border-[#1e293b]/80">
+                    <span className="text-[#8b96a8]">Line Level (Now)</span>
+                    <span className="font-mono-tabular font-semibold text-[#00e0ff]">
+                      {formatPrice(liveTrendlinePrice, priceScale)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            ) : isFromRectangle ? (
+              <div className="space-y-1.5">
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between text-[10px] text-[#8b96a8]">
+                    <label htmlFor={`chart-alert-cond-${paneId}`}>Condition</label>
+                    <span className="text-[#00e0ff] font-medium">
+                      {alertDraft.sourceLabel ?? 'Rectangle'}
+                    </span>
+                  </div>
+                  <select
+                    id={`chart-alert-cond-${paneId}`}
+                    data-testid={`rect-alert-condition-${paneId}`}
+                    value={alertDraft.conditionType}
+                    onChange={(e) =>
+                      setAlertDraft((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              conditionType: e.target.value as typeof prev.conditionType,
+                            }
+                          : prev
+                      )
+                    }
+                    className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1.5 text-xs text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                  >
+                    <option value="rect_enter">Entering rectangle</option>
+                    <option value="rect_exit">Exiting rectangle</option>
+                    <option value="rect_inside">Inside rectangle</option>
+                    <option value="rect_outside">Outside rectangle</option>
+                    <option value="price_above">Greater Than (Top)</option>
+                    <option value="price_below">Less Than (Bottom)</option>
+                  </select>
+                </div>
+
+                {isZoneCond ? (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div className="space-y-0.5">
+                      <label
+                        htmlFor={`chart-alert-price-${paneId}`}
+                        className="block text-[10px] text-[#8b96a8]"
+                      >
+                        Bottom
+                      </label>
+                      <input
+                        id={`chart-alert-price-${paneId}`}
+                        type="number"
+                        step="any"
+                        value={alertDraft.priceStr}
+                        onChange={(e) =>
+                          setAlertDraft((prev) =>
+                            prev ? { ...prev, priceStr: e.target.value } : prev
+                          )
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void commitPriceAlert();
+                          if (e.key === 'Escape') {
+                            setAlertDraft(null);
+                            onClosePriceAlertTool?.();
+                          }
+                        }}
+                        className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                      />
+                    </div>
+                    <div className="space-y-0.5">
+                      <label
+                        htmlFor={`chart-alert-upper-${paneId}`}
+                        className="block text-[10px] text-[#8b96a8]"
+                      >
+                        Top
+                      </label>
+                      <input
+                        id={`chart-alert-upper-${paneId}`}
+                        type="number"
+                        step="any"
+                        value={alertDraft.upperPriceStr ?? ''}
+                        onChange={(e) =>
+                          setAlertDraft((prev) =>
+                            prev ? { ...prev, upperPriceStr: e.target.value } : prev
+                          )
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void commitPriceAlert();
+                          if (e.key === 'Escape') {
+                            setAlertDraft(null);
+                            onClosePriceAlertTool?.();
+                          }
+                        }}
+                        className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-0.5">
+                    <label
+                      htmlFor={`chart-alert-price-${paneId}`}
+                      className="block text-[10px] text-[#8b96a8]"
+                    >
+                      {alertDraft.conditionType === 'price_above'
+                        ? 'Target Price (Rectangle Top)'
+                        : 'Target Price (Rectangle Bottom)'}
+                    </label>
+                    <input
+                      id={`chart-alert-price-${paneId}`}
+                      type="number"
+                      step="any"
+                      value={
+                        alertDraft.conditionType === 'price_above'
+                          ? (alertDraft.upperPriceStr ?? alertDraft.priceStr)
+                          : alertDraft.priceStr
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setAlertDraft((prev) => {
+                          if (!prev) return prev;
+                          return prev.conditionType === 'price_above'
+                            ? { ...prev, upperPriceStr: val }
+                            : { ...prev, priceStr: val };
+                        });
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void commitPriceAlert();
+                        if (e.key === 'Escape') {
+                          setAlertDraft(null);
+                          onClosePriceAlertTool?.();
+                        }
+                      }}
+                      className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                    />
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-1.5">
+                <div className="space-y-0.5">
+                  <label
+                    htmlFor={`chart-alert-price-${paneId}`}
+                    className="block text-[10px] text-[#8b96a8]"
+                  >
+                    Target Price
+                  </label>
+                  <input
+                    id={`chart-alert-price-${paneId}`}
+                    type="number"
+                    step="any"
+                    autoFocus
+                    value={alertDraft.priceStr}
+                    onChange={(e) =>
+                      setAlertDraft((prev) => (prev ? { ...prev, priceStr: e.target.value } : prev))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void commitPriceAlert();
+                      if (e.key === 'Escape') {
+                        setAlertDraft(null);
+                        onClosePriceAlertTool?.();
+                      }
+                    }}
+                    className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                  />
+                </div>
+
+                <div className="space-y-0.5">
+                  <label
+                    htmlFor={`chart-alert-cond-${paneId}`}
+                    className="block text-[10px] text-[#8b96a8]"
+                  >
+                    Trigger
+                  </label>
+                  <select
+                    id={`chart-alert-cond-${paneId}`}
+                    value={alertDraft.conditionType}
+                    onChange={(e) =>
+                      setAlertDraft((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              conditionType: e.target.value as typeof prev.conditionType,
+                            }
+                          : prev
+                      )
+                    }
+                    className="w-full bg-[#07090e] border border-[#1e293b] rounded px-1.5 py-1 text-[11px] text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                  >
+                    <option value="price_above">Cross Above ▲</option>
+                    <option value="price_below">Cross Below ▼</option>
+                    <option value="candle_close_above">Close Above ▲</option>
+                    <option value="candle_close_below">Close Below ▼</option>
+                  </select>
+                </div>
+              </div>
+            )}
+
             <div className="space-y-0.5">
               <label
-                htmlFor={`chart-alert-price-${paneId}`}
+                htmlFor={`chart-alert-note-${paneId}`}
                 className="block text-[10px] text-[#8b96a8]"
               >
-                Target Price
+                Note (optional)
               </label>
               <input
-                id={`chart-alert-price-${paneId}`}
-                type="number"
-                step="any"
-                autoFocus
-                value={alertDraft.priceStr}
+                id={`chart-alert-note-${paneId}`}
+                type="text"
+                maxLength={180}
+                value={alertDraft.note}
+                placeholder="e.g. Sweep & reclaim zone"
                 onChange={(e) =>
-                  setAlertDraft((prev) => (prev ? { ...prev, priceStr: e.target.value } : prev))
+                  setAlertDraft((prev) => (prev ? { ...prev, note: e.target.value } : prev))
                 }
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void commitPriceAlert();
@@ -9336,122 +10127,93 @@ export const TradingChartPane = memo(function TradingChartPane({
                     onClosePriceAlertTool?.();
                   }
                 }}
-                className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#f59e0b]"
+                className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-[11px] text-[#f1f5f9] placeholder:text-[#475569] focus:outline-none focus:border-[#00e0ff]"
               />
             </div>
 
-            <div className="space-y-0.5">
-              <label
-                htmlFor={`chart-alert-cond-${paneId}`}
-                className="block text-[10px] text-[#8b96a8]"
-              >
-                Trigger
-              </label>
-              <select
-                id={`chart-alert-cond-${paneId}`}
-                value={alertDraft.conditionType}
-                onChange={(e) =>
-                  setAlertDraft((prev) =>
-                    prev
-                      ? {
-                          ...prev,
-                          conditionType: e.target.value as typeof prev.conditionType,
-                        }
-                      : prev
-                  )
-                }
-                className="w-full bg-[#07090e] border border-[#1e293b] rounded px-1.5 py-1 text-[11px] text-[#f1f5f9] focus:outline-none focus:border-[#f59e0b]"
-              >
-                <option value="price_above">Cross Above ▲</option>
-                <option value="price_below">Cross Below ▼</option>
-                <option value="candle_close_above">Close Above ▲</option>
-                <option value="candle_close_below">Close Below ▼</option>
-              </select>
+            <div className="grid grid-cols-2 gap-1">
+              {(
+                [
+                  { id: 'once', label: 'Once only' },
+                  { id: 'every_time', label: 'Every time' },
+                ] as const
+              ).map((opt) => {
+                const selected = alertDraft.frequency === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`chart-alert-freq-${opt.id}-${paneId}`}
+                    aria-pressed={selected}
+                    onClick={() =>
+                      setAlertDraft((prev) => (prev ? { ...prev, frequency: opt.id } : prev))
+                    }
+                    className={`py-1 text-[10px] font-semibold rounded border transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-[#00e0ff]/18 border-[#00e0ff]/70 text-[#00e0ff]'
+                        : 'bg-[#07090e] border-[#1e293b] text-[#8b96a8]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
-          </div>
 
-          <div className="grid grid-cols-2 gap-1">
-            {(
-              [
-                { id: 'once', label: 'One time' },
-                { id: 'every_time', label: 'Every time' },
-              ] as const
-            ).map((opt) => {
-              const selected = alertDraft.frequency === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  data-testid={`chart-alert-freq-${opt.id}-${paneId}`}
-                  aria-pressed={selected}
-                  onClick={() =>
-                    setAlertDraft((prev) => (prev ? { ...prev, frequency: opt.id } : prev))
-                  }
-                  className={`py-1 text-[10px] font-semibold rounded border transition-colors cursor-pointer ${
-                    selected
-                      ? 'bg-[#f59e0b]/18 border-[#f59e0b]/70 text-[#f59e0b]'
-                      : 'bg-[#07090e] border-[#1e293b] text-[#8b96a8]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  { id: 'in_app', label: 'In-App' },
+                  { id: 'telegram', label: 'Telegram' },
+                  { id: 'fcm', label: 'Push' },
+                ] as const
+              ).map((ch) => {
+                const selected = alertDraft.channels.includes(ch.id);
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() =>
+                      setAlertDraft((prev) => {
+                        if (!prev) return prev;
+                        const next = prev.channels.includes(ch.id)
+                          ? prev.channels.filter((c) => c !== ch.id)
+                          : [...prev.channels, ch.id];
+                        return { ...prev, channels: next.length > 0 ? next : ['in_app'] };
+                      })
+                    }
+                    className={`flex-1 py-1 text-[10px] font-medium rounded border transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-[#00e0ff]/15 border-[#00e0ff]/60 text-[#00e0ff]'
+                        : 'bg-[#07090e] border-[#1e293b] text-[#8b96a8]'
+                    }`}
+                  >
+                    {ch.label}
+                  </button>
+                );
+              })}
+            </div>
 
-          <div className="flex items-center gap-1">
-            {(
-              [
-                { id: 'in_app', label: 'In-App' },
-                { id: 'telegram', label: 'Telegram' },
-                { id: 'fcm', label: 'Push' },
-              ] as const
-            ).map((ch) => {
-              const selected = alertDraft.channels.includes(ch.id);
-              return (
-                <button
-                  key={ch.id}
-                  type="button"
-                  onClick={() =>
-                    setAlertDraft((prev) => {
-                      if (!prev) return prev;
-                      const next = prev.channels.includes(ch.id)
-                        ? prev.channels.filter((c) => c !== ch.id)
-                        : [...prev.channels, ch.id];
-                      return { ...prev, channels: next.length > 0 ? next : ['in_app'] };
-                    })
-                  }
-                  className={`flex-1 py-1 text-[10px] font-medium rounded border transition-colors cursor-pointer ${
-                    selected
-                      ? 'bg-[#f59e0b]/15 border-[#f59e0b]/60 text-[#f59e0b]'
-                      : 'bg-[#07090e] border-[#1e293b] text-[#8b96a8]'
-                  }`}
-                >
-                  {ch.label}
-                </button>
-              );
-            })}
-          </div>
+            {alertDraft.errorMsg && (
+              <div
+                role="alert"
+                className="text-[10.5px] text-[#f43f5e] bg-[#2a121b] border border-[#f43f5e]/40 rounded px-2 py-1"
+              >
+                {alertDraft.errorMsg}
+              </div>
+            )}
 
-          {alertDraft.errorMsg && (
-            <div
-              role="alert"
-              className="text-[10.5px] text-[#f43f5e] bg-[#2a121b] border border-[#f43f5e]/40 rounded px-2 py-1"
+            <button
+              type="button"
+              disabled={alertDraft.saving}
+              onClick={() => void commitPriceAlert()}
+              className="w-full py-1.5 text-xs font-semibold bg-[#00e0ff] text-[#04060d] rounded hover:bg-[#38bdf8] disabled:opacity-50 transition-colors cursor-pointer"
             >
-              {alertDraft.errorMsg}
-            </div>
-          )}
-
-          <button
-            type="button"
-            disabled={alertDraft.saving}
-            onClick={() => void commitPriceAlert()}
-            className="w-full py-1.5 text-xs font-semibold bg-[#f59e0b] text-[#07090e] rounded hover:bg-[#fbbf24] disabled:opacity-50 transition-colors cursor-pointer"
-          >
-            {alertDraft.saving ? 'Syncing Alert...' : 'Set & Sync Alert'}
-          </button>
-        </div>
-      )}
+              {alertDraft.saving ? 'Syncing Alert...' : 'Create Alert'}
+            </button>
+          </div>
+        );
+      })()}
 
       {loading && klines.length === 0 && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#07090e]/75 text-xs text-[#8b96a8]">
@@ -9495,7 +10257,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                 <span
                   className={`font-sentinel text-[9.5px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded border ${
                     selectedExecutionCluster.broker === 'bybit'
-                      ? 'bg-[#f7a600]/12 border-[#f7a600]/40 text-[#f7a600]'
+                      ? 'bg-[#00e0ff]/12 border-[#00e0ff]/40 text-[#00e0ff]'
                       : 'bg-[#00e0ff]/10 border-[#00e0ff]/35 text-[#00e0ff]'
                   }`}
                 >

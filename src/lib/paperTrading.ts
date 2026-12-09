@@ -669,3 +669,252 @@ export function evaluatePaperAccountOnPrices(
   }
   return { next: current, changed: anyChanged };
 }
+
+export interface PaperCandleBar {
+  time: number;
+  startTimeMs?: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
+/**
+ * Evaluates resting orders & open positions against chronological candle OHLC bars for `symbol`.
+ * Non-repainting / zero-false-positive guarantee:
+ * - Only evaluates candles that opened STRICTLY AFTER `ord.createdAt` (or `pos.openedAt`),
+ *   so historical wicks inside the order/entry candle before placement never false-fill or false-stop.
+ * - On post-creation candles: if a Limit order fills AND the same candle's wick pierces Stop Loss,
+ *   Stop Loss triggers conservatively (`reason: 'stop_loss'`).
+ * - On post-entry candles for open positions: checks Stop Loss BEFORE Take Profit if both lie
+ *   inside the same bar's [low, high] range.
+ */
+export function evaluatePaperAccountOnCandles(
+  account: PaperAccountState,
+  symbol: string,
+  candles: readonly PaperCandleBar[],
+  nowMs = Date.now()
+): { next: PaperAccountState; changed: boolean; filledOrderIds: string[]; closedPositionIds: string[] } {
+  if (
+    !symbol ||
+    candles.length === 0 ||
+    (account.orders.length === 0 && account.positions.length === 0)
+  ) {
+    return { next: account, changed: false, filledOrderIds: [], closedPositionIds: [] };
+  }
+
+  const hasSymbolTarget =
+    account.orders.some((o) => o.symbol === symbol) ||
+    account.positions.some((p) => p.symbol === symbol);
+  if (!hasSymbolTarget) {
+    return { next: account, changed: false, filledOrderIds: [], closedPositionIds: [] };
+  }
+
+  const ordered = candles
+    .map((c) => {
+      const startMs =
+        typeof c.startTimeMs === 'number' && Number.isFinite(c.startTimeMs) && c.startTimeMs > 0
+          ? c.startTimeMs
+          : c.time * 1000;
+      return { ...c, startMs };
+    })
+    .filter(
+      (c) =>
+        Number.isFinite(c.startMs) &&
+        c.startMs > 0 &&
+        Number.isFinite(c.low) &&
+        Number.isFinite(c.high) &&
+        c.low > 0 &&
+        c.high >= c.low
+    )
+    .sort((a, b) => a.startMs - b.startMs);
+
+  if (ordered.length === 0) {
+    return { next: account, changed: false, filledOrderIds: [], closedPositionIds: [] };
+  }
+
+  let changed = false;
+  let balanceUsd = account.balanceUsd;
+  let openOrders = [...account.orders];
+  let openPositions = [...account.positions];
+  const nextHistory: PaperClosedTrade[] = [...account.history];
+  const nextExecutions: TradeExecutionMarker[] = [...(account.executions ?? [])];
+  const filledOrderIds: string[] = [];
+  const closedPositionIds: string[] = [];
+
+  for (const bar of ordered) {
+    const barStartMs = bar.startMs;
+
+    // 1. Check active positions whose entry occurred strictly before this candle opened
+    if (openPositions.length > 0) {
+      const survivingPositions: PaperPosition[] = [];
+      for (const pos of openPositions) {
+        if (pos.symbol !== symbol || barStartMs <= pos.openedAt) {
+          survivingPositions.push(pos);
+          continue;
+        }
+        const hitSl =
+          pos.stopLoss !== null &&
+          (pos.side === 'Buy' ? bar.low <= pos.stopLoss : bar.high >= pos.stopLoss);
+        const hitTp =
+          pos.takeProfit !== null &&
+          (pos.side === 'Buy' ? bar.high >= pos.takeProfit : bar.low <= pos.takeProfit);
+
+        if (hitSl || hitTp) {
+          changed = true;
+          closedPositionIds.push(pos.id);
+          // Conservative execution: SL takes priority over TP when both are inside one bar
+          const reason: PaperClosedTrade['reason'] = hitSl ? 'stop_loss' : 'take_profit';
+          const exitPrice = hitSl ? pos.stopLoss! : pos.takeProfit!;
+          const pnlUsd = computePaperPositionPnl(pos, exitPrice);
+          const exitAt = Math.max(barStartMs + 1, pos.openedAt + 1);
+          balanceUsd = Math.max(0, balanceUsd + pnlUsd);
+          nextHistory.unshift({
+            id: pos.id,
+            symbol: pos.symbol,
+            side: pos.side,
+            qty: pos.qty,
+            entryPrice: pos.entryPrice,
+            exitPrice,
+            pnlUsd,
+            reason,
+            openedAt: pos.openedAt,
+            closedAt: exitAt,
+          });
+          nextExecutions.unshift({
+            id: `${pos.id}-exit-${exitAt}-${nowMs}`,
+            broker: 'paper',
+            symbol: pos.symbol,
+            side: pos.side === 'Buy' ? 'Sell' : 'Buy',
+            action: 'exit',
+            qty: pos.qty,
+            price: exitPrice,
+            execTimeMs: exitAt,
+            reason,
+            pnlUsd,
+          });
+        } else {
+          survivingPositions.push(pos);
+        }
+      }
+      openPositions = survivingPositions;
+    }
+
+    // 2. Check resting orders created strictly before this candle opened
+    if (openOrders.length > 0) {
+      const remainingOrders: PaperOrder[] = [];
+      for (const ord of openOrders) {
+        if (ord.symbol !== symbol || barStartMs <= ord.createdAt) {
+          remainingOrders.push(ord);
+          continue;
+        }
+        const shouldFill =
+          ord.orderType === 'Limit'
+            ? ord.side === 'Buy'
+              ? bar.low <= ord.price
+              : bar.high >= ord.price
+            : ord.side === 'Buy'
+              ? bar.high >= ord.price
+              : bar.low <= ord.price;
+
+        if (!shouldFill) {
+          remainingOrders.push(ord);
+          continue;
+        }
+
+        changed = true;
+        filledOrderIds.push(ord.id);
+        const { takeProfit, stopLoss } = sanitizeBracketLevels(
+          ord.side,
+          ord.price,
+          ord.takeProfit,
+          ord.stopLoss
+        );
+        const fillAt = barStartMs;
+        nextExecutions.unshift({
+          id: `${ord.id}-entry`,
+          broker: 'paper',
+          symbol: ord.symbol,
+          side: ord.side,
+          action: 'entry',
+          qty: ord.qty,
+          price: ord.price,
+          execTimeMs: fillAt,
+          orderType: ord.orderType,
+        });
+
+        // For a resting Limit order active before bar open, any wick beyond SL on the fill bar
+        // physically guarantees price traversed Entry -> SL during that bar.
+        const sameBarSlHit =
+          ord.orderType === 'Limit' &&
+          stopLoss !== null &&
+          (ord.side === 'Buy' ? bar.low <= stopLoss : bar.high >= stopLoss);
+
+        const openedPos: PaperPosition = {
+          id: ord.id,
+          symbol: ord.symbol,
+          side: ord.side,
+          qty: ord.qty,
+          entryPrice: ord.price,
+          leverage: ord.leverage,
+          takeProfit,
+          stopLoss,
+          openedAt: fillAt,
+        };
+
+        if (sameBarSlHit && stopLoss !== null) {
+          closedPositionIds.push(ord.id);
+          const pnlUsd = computePaperPositionPnl(openedPos, stopLoss);
+          const exitAt = fillAt + 1;
+          balanceUsd = Math.max(0, balanceUsd + pnlUsd);
+          nextHistory.unshift({
+            id: ord.id,
+            symbol: ord.symbol,
+            side: ord.side,
+            qty: ord.qty,
+            entryPrice: ord.price,
+            exitPrice: stopLoss,
+            pnlUsd,
+            reason: 'stop_loss',
+            openedAt: fillAt,
+            closedAt: exitAt,
+          });
+          nextExecutions.unshift({
+            id: `${ord.id}-exit-${exitAt}-${nowMs}`,
+            broker: 'paper',
+            symbol: ord.symbol,
+            side: ord.side === 'Buy' ? 'Sell' : 'Buy',
+            action: 'exit',
+            qty: ord.qty,
+            price: stopLoss,
+            execTimeMs: exitAt,
+            reason: 'stop_loss',
+            pnlUsd,
+          });
+        } else {
+          openPositions.unshift(openedPos);
+        }
+      }
+      openOrders = remainingOrders;
+    }
+  }
+
+  if (!changed) {
+    return { next: account, changed: false, filledOrderIds: [], closedPositionIds: [] };
+  }
+
+  return {
+    changed: true,
+    filledOrderIds,
+    closedPositionIds,
+    next: {
+      ...account,
+      balanceUsd,
+      positions: openPositions,
+      orders: openOrders,
+      history: nextHistory.slice(0, 80),
+      executions: nextExecutions.slice(0, MAX_PAPER_EXECUTIONS),
+    },
+  };
+}
+

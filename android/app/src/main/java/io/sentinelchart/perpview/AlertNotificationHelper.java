@@ -1,0 +1,184 @@
+package io.sentinelchart.perpview;
+
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+public final class AlertNotificationHelper {
+    public static final String CHANNEL_ID = "sentinel_alerts_high";
+    public static final String CHANNEL_NAME = "Sentinel Price & SMC Alerts";
+    public static final String ALERTS_PREFS = "sentinel_alerts_prefs";
+    public static final String AUTH_PREFS = "sentinel_auth_store";
+    public static final String AUTH_TOKEN_KEY = "jwt_token";
+    public static final String API_BASE_URL_KEY = "api_base_url";
+    public static final String LAST_POLL_ISO_KEY = "last_poll_iso";
+    private static final String SEEN_IDS_KEY = "seen_alert_log_ids";
+    private static final int MAX_SEEN_IDS = 80;
+
+    private AlertNotificationHelper() {}
+
+    public static void ensureChannel(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager manager =
+            (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) return;
+
+        NotificationChannel existing = manager.getNotificationChannel(CHANNEL_ID);
+        if (existing != null) return;
+
+        NotificationChannel channel = new NotificationChannel(
+            CHANNEL_ID,
+            CHANNEL_NAME,
+            NotificationManager.IMPORTANCE_HIGH
+        );
+        channel.setDescription("Real-time price cross, candle close, and SMC Sentinel alerts");
+        channel.enableVibration(true);
+        channel.setVibrationPattern(new long[] { 0, 180, 90, 240 });
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        channel.setShowBadge(true);
+
+        Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+        if (soundUri != null) {
+            AudioAttributes audioAttrs = new AudioAttributes.Builder()
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .build();
+            channel.setSound(soundUri, audioAttrs);
+        }
+
+        manager.createNotificationChannel(channel);
+    }
+
+    public static boolean areNotificationsEnabled(Context ctx) {
+        if (ctx == null) return false;
+        NotificationManager manager =
+            (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) return false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !manager.areNotificationsEnabled()) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return (
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED
+            );
+        }
+        return true;
+    }
+
+    public static synchronized boolean markSeenAndCheckDuplicate(Context ctx, String alertLogId) {
+        if (ctx == null || alertLogId == null || alertLogId.trim().isEmpty()) {
+            return false;
+        }
+        String cleanId = alertLogId.trim();
+        SharedPreferences prefs = ctx.getSharedPreferences(ALERTS_PREFS, Context.MODE_PRIVATE);
+        String raw = prefs.getString(SEEN_IDS_KEY, "");
+        List<String> list = new ArrayList<>();
+        if (raw != null && !raw.isEmpty()) {
+            for (String item : raw.split("\n")) {
+                if (!item.isEmpty()) list.add(item);
+            }
+        }
+        if (list.contains(cleanId)) {
+            return true;
+        }
+        list.add(cleanId);
+        while (list.size() > MAX_SEEN_IDS) {
+            list.remove(0);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append('\n');
+            sb.append(list.get(i));
+        }
+        prefs.edit().putString(SEEN_IDS_KEY, sb.toString()).apply();
+        return false;
+    }
+
+    public static void seedLastPollIsoIfEmpty(Context ctx, String newestIso) {
+        if (ctx == null || newestIso == null || newestIso.trim().isEmpty()) return;
+        SharedPreferences prefs = ctx.getSharedPreferences(ALERTS_PREFS, Context.MODE_PRIVATE);
+        String existing = prefs.getString(LAST_POLL_ISO_KEY, null);
+        if (existing == null || newestIso.compareTo(existing) > 0) {
+            prefs.edit().putString(LAST_POLL_ISO_KEY, newestIso.trim()).apply();
+        }
+    }
+
+    public static boolean showNotification(
+        Context ctx,
+        String alertLogId,
+        String title,
+        String body,
+        String symbol
+    ) {
+        if (ctx == null) return false;
+        ensureChannel(ctx);
+        if (!areNotificationsEnabled(ctx)) return false;
+
+        if (alertLogId != null && !alertLogId.trim().isEmpty()) {
+            if (markSeenAndCheckDuplicate(ctx, alertLogId)) {
+                return false;
+            }
+        }
+
+        NotificationManager manager =
+            (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) return false;
+
+        String safeTitle =
+            (title != null && !title.trim().isEmpty()) ? title.trim() : "SENTINEL Alert Triggered";
+        String safeBody =
+            (body != null && !body.trim().isEmpty()) ? body.trim() : "Price alert condition met.";
+
+        int iconRes = ctx.getApplicationInfo().icon;
+        if (iconRes == 0) {
+            iconRes = android.R.drawable.ic_popup_reminder;
+        }
+
+        Intent launchIntent = new Intent(ctx, MainActivity.class);
+        launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (symbol != null && !symbol.trim().isEmpty()) {
+            launchIntent.putExtra("sentinel_symbol", symbol.trim());
+        }
+
+        int notifyId = (alertLogId != null && !alertLogId.trim().isEmpty())
+            ? (alertLogId.trim().hashCode() & 0x7fffffff)
+            : ((int) (System.currentTimeMillis() & 0x7fffffff));
+
+        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent contentIntent = PendingIntent.getActivity(ctx, notifyId, launchIntent, pendingFlags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_ID)
+            .setSmallIcon(iconRes)
+            .setContentTitle(safeTitle)
+            .setContentText(safeBody)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent);
+
+        manager.notify(notifyId, builder.build());
+        return true;
+    }
+}

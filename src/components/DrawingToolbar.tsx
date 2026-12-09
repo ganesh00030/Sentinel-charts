@@ -189,10 +189,10 @@ export function DrawingToolbar({
                 className={`w-9 h-9 rounded-md flex items-center justify-center transition-all cursor-pointer ${
                   isGroupActive
                     ? group.id === 'price_alert'
-                      ? 'bg-[#f5bf35]/18 text-[#f5bf35] ring-1 ring-[#f5bf35]/55'
+                      ? 'bg-[#00e0ff]/18 text-[#00e0ff] ring-1 ring-[#00e0ff]/55'
                       : 'bg-[#00e0ff]/16 text-[#00e0ff] ring-1 ring-[#00e0ff]/45 shadow-[0_0_12px_rgba(0,224,255,0.16)]'
                     : group.id === 'price_alert'
-                      ? 'text-[#f5bf35]/80 hover:text-[#f5bf35] hover:bg-[#162442]/60'
+                      ? 'text-[#00e0ff]/80 hover:text-[#00e0ff] hover:bg-[#162442]/60'
                       : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/60'
                 }`}
               >
@@ -255,11 +255,11 @@ export function DrawingToolbar({
                               : `Add ${item.label} to floating favorites`
                           }
                           title={isFav ? 'Remove from favorites bar' : 'Add to favorites bar'}
-                          className="p-1 rounded text-[#64779a] hover:text-[#f5bf35] cursor-pointer shrink-0"
+                          className="p-1 rounded text-[#64779a] hover:text-[#00e0ff] cursor-pointer shrink-0"
                         >
                           <Star
                             className={`w-3.5 h-3.5 ${
-                              isFav ? 'fill-[#f5bf35] text-[#f5bf35]' : ''
+                              isFav ? 'fill-[#00e0ff] text-[#00e0ff]' : ''
                             }`}
                             aria-hidden="true"
                           />
@@ -298,7 +298,7 @@ export function DrawingToolbar({
           title={allLocked ? 'Unlock All Drawings' : 'Lock All Drawings'}
           className={`w-9 h-9 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
             allLocked
-              ? 'bg-[#f5bf35]/18 text-[#f5bf35] ring-1 ring-[#f5bf35]/45'
+              ? 'bg-[#00e0ff]/18 text-[#00e0ff] ring-1 ring-[#00e0ff]/45'
               : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/60'
           }`}
         >
@@ -347,12 +347,12 @@ export function DrawingToolbar({
           }
           className={`w-9 h-9 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
             showFloatingFavorites
-              ? 'bg-[#f5bf35]/18 text-[#f5bf35]'
-              : 'text-[#93a7c8] hover:text-[#f5bf35] hover:bg-[#162442]/60'
+              ? 'bg-[#00e0ff]/18 text-[#00e0ff]'
+              : 'text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#162442]/60'
           }`}
         >
           <Star
-            className={`w-4 h-4 ${showFloatingFavorites ? 'fill-[#f5bf35]' : ''}`}
+            className={`w-4 h-4 ${showFloatingFavorites ? 'fill-[#00e0ff]' : ''}`}
             aria-hidden="true"
           />
         </button>

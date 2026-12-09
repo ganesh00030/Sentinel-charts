@@ -26,7 +26,9 @@ import {
 import {
   BYBIT_INTERVALS,
   CRYPTOCAP_USDTD_SYMBOL,
+  evaluateTrendlinePriceAt,
   isCryptocapUsdtD,
+  isTrendlineAlertCondition,
   type AlertConditionType,
   type AlertLogRecord,
   type AlertRuleRecord,
@@ -59,6 +61,12 @@ import {
   formatAlertEventLabel,
   type MutedAlertFilters,
 } from '../lib/alertToastFilters';
+import {
+  dispatchDeviceAlertNotification,
+  getDeviceNotificationPermissionState,
+  isNativeAndroid,
+  requestDeviceNotificationPermission,
+} from '../lib/nativeBridge';
 
 export interface TelegramVerifyResult {
   ok: boolean;
@@ -105,8 +113,10 @@ interface SmcAlertsPanelProps {
     timeframe: BybitInterval;
     conditionType: AlertConditionType;
     thresholdValue: number;
+    thresholdUpper?: number | null;
     channels: string[];
     frequency?: AlertTriggerFrequency;
+    note?: string;
   }) => Promise<void> | void;
   onToggleAlert: (id: string, active: boolean) => Promise<void> | void;
   onDeleteAlert: (id: string) => Promise<void> | void;
@@ -166,6 +176,15 @@ const CONDITION_GROUPS: Array<{
     ],
   },
   {
+    label: 'Rectangle Zone',
+    items: [
+      { value: 'rect_enter', label: 'Entering rectangle', needsThreshold: true },
+      { value: 'rect_exit', label: 'Exiting rectangle', needsThreshold: true },
+      { value: 'rect_inside', label: 'Inside rectangle', needsThreshold: true },
+      { value: 'rect_outside', label: 'Outside rectangle', needsThreshold: true },
+    ],
+  },
+  {
     label: 'Indicators',
     items: [
       { value: 'rsi_above', label: 'RSI-14 Overbought Above', needsThreshold: true, defaultHint: '70' },
@@ -178,9 +197,25 @@ const CONDITION_GROUPS: Array<{
 
 const FLAT_CONDITIONS = CONDITION_GROUPS.flatMap((g) => g.items);
 
-export function getConditionMeta(type: AlertConditionType) {
+type ConditionMetaItem = {
+  value: AlertConditionType;
+  label: string;
+  needsThreshold: boolean;
+  defaultHint?: string;
+};
+
+const TRENDLINE_CONDITION_META: Partial<Record<AlertConditionType, ConditionMetaItem>> = {
+  trendline_cross: { value: 'trendline_cross', label: 'Crossing trendline', needsThreshold: true },
+  trendline_cross_up: { value: 'trendline_cross_up', label: 'Crossing Up trendline', needsThreshold: true },
+  trendline_cross_down: { value: 'trendline_cross_down', label: 'Crossing Down trendline', needsThreshold: true },
+  trendline_above: { value: 'trendline_above', label: 'Greater Than trendline', needsThreshold: true },
+  trendline_below: { value: 'trendline_below', label: 'Less Than trendline', needsThreshold: true },
+};
+
+export function getConditionMeta(type: AlertConditionType): ConditionMetaItem {
   return (
-    FLAT_CONDITIONS.find((c) => c.value === type) ?? {
+    FLAT_CONDITIONS.find((c) => c.value === type) ??
+    TRENDLINE_CONDITION_META[type] ?? {
       value: type,
       label: type,
       needsThreshold: true,
@@ -265,8 +300,10 @@ export function SmcAlertsPanel({
   const [conditionType, setConditionType] = useState<AlertConditionType>('price_above');
   const [alertInterval, setAlertInterval] = useState<BybitInterval>(interval);
   const [thresholdText, setThresholdText] = useState('');
+  const [thresholdUpperText, setThresholdUpperText] = useState('');
+  const [noteText, setNoteText] = useState('');
   const [frequency, setFrequency] = useState<AlertTriggerFrequency>('once');
-  const [channels, setChannels] = useState<string[]>(['in_app']);
+  const [channels, setChannels] = useState<string[]>(() => ['in_app', 'telegram', 'fcm']);
   const [submitting, setSubmitting] = useState(false);
   const [priceAlertError, setPriceAlertError] = useState<string | null>(null);
   const [filterCurrentOnly, setFilterCurrentOnly] = useState(false);
@@ -284,6 +321,34 @@ export function SmcAlertsPanel({
     tone: 'success' | 'warn' | 'error';
     text: string;
   } | null>(null);
+  const [deviceNotifPerm, setDeviceNotifPerm] = useState<'granted' | 'denied' | 'prompt'>('prompt');
+  const [requestingDevicePerm, setRequestingDevicePerm] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const syncPerm = () => {
+      void getDeviceNotificationPermissionState().then((res) => {
+        if (active) setDeviceNotifPerm(res.state);
+      });
+    };
+    syncPerm();
+    const onFocusOrVis = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        syncPerm();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVis);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onFocusOrVis);
+    }
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocusOrVis);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onFocusOrVis);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setAlertInterval((prev) => (prev === interval ? prev : interval));
@@ -369,6 +434,7 @@ export function SmcAlertsPanel({
       directions: ['bullish', 'bearish'],
       trendFilter: 'any',
       symbols: [],
+      channels: ['in_app', 'telegram', 'fcm'],
       updatedAt: Date.now(),
     };
     const next = [newRule, ...smcRules];
@@ -559,6 +625,11 @@ export function SmcAlertsPanel({
 
   // Price Alerts helpers
   const meta = getConditionMeta(conditionType);
+  const isRectConditionSelected =
+    conditionType === 'rect_enter' ||
+    conditionType === 'rect_exit' ||
+    conditionType === 'rect_inside' ||
+    conditionType === 'rect_outside';
   const toggleChannel = (ch: string) => {
     setChannels((prev) => {
       if (prev.includes(ch)) {
@@ -573,7 +644,17 @@ export function SmcAlertsPanel({
     e.preventDefault();
     setPriceAlertError(null);
     let threshold = 0;
-    if (meta.needsThreshold) {
+    let thresholdUpper: number | null = null;
+    if (isRectConditionSelected) {
+      const parsedLow = Number(thresholdText);
+      const parsedHigh = Number(thresholdUpperText);
+      if (!Number.isFinite(parsedLow) || parsedLow <= 0 || !Number.isFinite(parsedHigh) || parsedHigh <= 0) {
+        setPriceAlertError('Enter valid bottom and top prices above 0 for rectangle alert.');
+        return;
+      }
+      threshold = Math.min(parsedLow, parsedHigh);
+      thresholdUpper = Math.max(parsedLow, parsedHigh);
+    } else if (meta.needsThreshold) {
       const parsed = Number(thresholdText);
       if (!Number.isFinite(parsed) || parsed <= 0) {
         setPriceAlertError('Enter a valid price or threshold above 0.');
@@ -586,14 +667,19 @@ export function SmcAlertsPanel({
 
     setSubmitting(true);
     try {
+      const cleanNote = noteText.trim();
       await onCreateAlert({
         symbol,
         timeframe: alertInterval,
         conditionType,
         thresholdValue: threshold,
+        ...(thresholdUpper !== null ? { thresholdUpper } : {}),
         channels,
         frequency,
+        ...(cleanNote ? { note: cleanNote } : {}),
       });
+      setNoteText('');
+      setThresholdUpperText('');
       setThresholdText(
         currentPrice !== undefined && Number.isFinite(currentPrice) && currentPrice > 0
           ? currentPrice.toFixed(priceScale)
@@ -779,10 +865,10 @@ export function SmcAlertsPanel({
           mutedAlertFilters.ruleIds.length + mutedAlertFilters.eventIds.length > 0 && (
             <div
               data-testid="muted-toast-filters-strip"
-              className="w-full rounded-lg border border-[#f5bf35]/35 bg-[#080e1c] px-2.5 py-2 space-y-1.5"
+              className="w-full rounded-lg border border-[#00e0ff]/35 bg-[#080e1c] px-2.5 py-2 space-y-1.5"
             >
               <div className="flex items-center justify-between gap-2 text-[10.5px]">
-                <span className="font-mono-tabular font-semibold text-[#f5bf35] inline-flex items-center gap-1.5">
+                <span className="font-mono-tabular font-semibold text-[#00e0ff] inline-flex items-center gap-1.5">
                   <BellOff className="w-3 h-3 shrink-0" aria-hidden="true" />
                   <span>
                     Muted Toasts (
@@ -823,7 +909,7 @@ export function SmcAlertsPanel({
                     type="button"
                     onClick={() => onUnmuteAlertEvent?.(evId)}
                     title="Click to unmute event toasts"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#13203b] border border-[#f5bf35]/40 text-[10.5px] text-[#fef3c7] hover:bg-[#f5bf35]/20 cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#13203b] border border-[#00e0ff]/40 text-[10.5px] text-[#cffafe] hover:bg-[#00e0ff]/20 cursor-pointer"
                   >
                     <span>Event: {formatAlertEventLabel(evId)}</span>
                     <X className="w-2.5 h-2.5" aria-hidden="true" />
@@ -1344,6 +1430,51 @@ export function SmcAlertsPanel({
                   </div>
                 </div>
 
+                {/* Delivery Channels (default: In-App + Telegram + Push to Android) */}
+                <div className="space-y-1">
+                  <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-[#64779a]">
+                    Notifications
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: 'in_app', label: 'In-App' },
+                        { id: 'telegram', label: 'Telegram' },
+                        { id: 'fcm', label: 'Push' },
+                      ] as const
+                    ).map((ch) => {
+                      const curChannels =
+                        Array.isArray(activeRule.channels) && activeRule.channels.length > 0
+                          ? activeRule.channels
+                          : ['in_app', 'telegram', 'fcm'];
+                      const selected = curChannels.includes(ch.id);
+                      return (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          onClick={() => {
+                            const next = curChannels.includes(ch.id)
+                              ? curChannels.filter((c) => c !== ch.id)
+                              : [...curChannels, ch.id];
+                            updateActiveRule({
+                              channels: (next.length > 0 ? next : ['in_app']) as Array<
+                                'in_app' | 'telegram' | 'fcm'
+                              >,
+                            });
+                          }}
+                          className={`min-h-[34px] px-1.5 rounded-md text-[10.5px] font-semibold border transition-all cursor-pointer ${
+                            selected
+                              ? 'bg-[#00e0ff]/14 border-[#00e0ff]/65 text-[#00e0ff]'
+                              : 'bg-[#04060d] border-[rgba(110,150,215,0.24)] text-[#93a7c8]'
+                          }`}
+                        >
+                          {ch.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {/* Pairs Picker Button (Scoped to Separate Alerts Watchlist) */}
                 <button
                   type="button"
@@ -1612,21 +1743,55 @@ export function SmcAlertsPanel({
                   ))}
                 </select>
 
-                {meta.needsThreshold && (
-                  <input
-                    type="number"
-                    step="any"
-                    value={thresholdText}
-                    onChange={(e) => setThresholdText(e.target.value)}
-                    placeholder={
-                      meta.defaultHint ??
-                      (currentPrice !== undefined ? formatPrice(currentPrice, priceScale) : 'Price')
-                    }
-                    aria-label="Alert target threshold"
-                    className="flex-1 min-w-0 w-0 h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] placeholder:text-[#64779a] focus:outline-none focus:border-[#00e0ff]"
-                  />
+                {isRectConditionSelected ? (
+                  <div className="flex-1 min-w-0 grid grid-cols-2 gap-1.5">
+                    <input
+                      type="number"
+                      step="any"
+                      value={thresholdText}
+                      onChange={(e) => setThresholdText(e.target.value)}
+                      placeholder="Bottom"
+                      aria-label="Rectangle bottom price"
+                      className="min-w-0 h-10 px-2 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] placeholder:text-[#64779a] focus:outline-none focus:border-[#00e0ff]"
+                    />
+                    <input
+                      type="number"
+                      step="any"
+                      value={thresholdUpperText}
+                      onChange={(e) => setThresholdUpperText(e.target.value)}
+                      placeholder="Top"
+                      aria-label="Rectangle top price"
+                      className="min-w-0 h-10 px-2 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] placeholder:text-[#64779a] focus:outline-none focus:border-[#00e0ff]"
+                    />
+                  </div>
+                ) : (
+                  meta.needsThreshold && (
+                    <input
+                      type="number"
+                      step="any"
+                      value={thresholdText}
+                      onChange={(e) => setThresholdText(e.target.value)}
+                      placeholder={
+                        meta.defaultHint ??
+                        (currentPrice !== undefined ? formatPrice(currentPrice, priceScale) : 'Price')
+                      }
+                      aria-label="Alert target threshold"
+                      className="flex-1 min-w-0 w-0 h-10 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.28)] font-mono-tabular text-xs text-[#e6eefc] placeholder:text-[#64779a] focus:outline-none focus:border-[#00e0ff]"
+                    />
+                  )
                 )}
               </div>
+
+              <input
+                type="text"
+                maxLength={240}
+                value={noteText}
+                onChange={(e) => setNoteText(e.target.value)}
+                placeholder="Note (optional) — e.g. Liquidity sweep & reclaim"
+                aria-label="Alert note (optional)"
+                data-testid="price-alert-note-input"
+                className="w-full min-w-0 h-9 px-2.5 rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.24)] text-xs text-[#e6eefc] placeholder:text-[#64779a] focus:outline-none focus:border-[#00e0ff]"
+              />
             </div>
 
             {/* Trigger Frequency (One time vs Every time) */}
@@ -1656,7 +1821,7 @@ export function SmcAlertsPanel({
                       onClick={() => setFrequency(opt.id)}
                       className={`min-h-[34px] min-w-0 px-2 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
                         selected
-                          ? 'bg-[#f5bf35]/14 border-[#f5bf35]/65 text-[#f5bf35]'
+                          ? 'bg-[#00e0ff]/14 border-[#00e0ff]/65 text-[#00e0ff]'
                           : 'bg-[#04060d] border-[rgba(110,150,215,0.24)] text-[#93a7c8]'
                       }`}
                     >
@@ -1705,7 +1870,11 @@ export function SmcAlertsPanel({
 
             <button
               type="submit"
-              disabled={submitting || (meta.needsThreshold && !thresholdText.trim())}
+              disabled={
+                submitting ||
+                (meta.needsThreshold && !thresholdText.trim()) ||
+                (isRectConditionSelected && !thresholdUpperText.trim())
+              }
               className="w-full min-h-[42px] rounded-lg sentinel-grad-btn font-sentinel text-xs font-bold tracking-wider uppercase inline-flex items-center justify-center gap-1.5 disabled:opacity-45 cursor-pointer"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
@@ -1757,10 +1926,15 @@ export function SmcAlertsPanel({
                   </div>
                   <div className="flex items-center justify-between gap-2 text-[10.5px] text-[#8fa3c4] mt-0.5 min-w-0">
                     <span className="flex-1 min-w-0 truncate">{log.message}</span>
-                    <span className="font-mono-tabular text-[#f5bf35] shrink-0">
+                    <span className="font-mono-tabular text-[#00e0ff] shrink-0">
                       {formatPrice(log.triggerPrice, priceScale)}
                     </span>
                   </div>
+                  {log.note && (
+                    <div className="text-[10.5px] text-[#cbd5e1] mt-0.5 truncate">
+                      Note: {log.note}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -1814,7 +1988,7 @@ export function SmcAlertsPanel({
                             isDisarmedOnce
                               ? 'bg-[#64779a]/15 text-[#94a3b8]'
                               : isOnce
-                                ? 'bg-[#f5bf35]/12 text-[#f5bf35]'
+                                ? 'bg-[#00e0ff]/12 text-[#00e0ff]'
                                 : 'bg-[#00ff9d]/10 text-[#00ff9d]'
                           }`}
                         >
@@ -1842,8 +2016,24 @@ export function SmcAlertsPanel({
                       <p className="text-[11px] text-[#93a7c8] leading-tight truncate min-w-0">
                         <span>{cMeta.label}</span>
                         {cMeta.needsThreshold && (
-                          <strong className="ml-1.5 font-mono-tabular text-[#f5bf35]">
-                            {formatPrice(alert.thresholdValue, priceScale)}
+                          <strong className="ml-1.5 font-mono-tabular text-[#00e0ff]">
+                            {isTrendlineAlertCondition(alert.conditionType) && alert.trendline
+                              ? formatPrice(
+                                  evaluateTrendlinePriceAt(alert.trendline, Date.now()) ??
+                                    alert.thresholdValue,
+                                  priceScale
+                                )
+                              : typeof alert.thresholdUpper === 'number' &&
+                                  Number.isFinite(alert.thresholdUpper) &&
+                                  alert.thresholdUpper > 0
+                                ? `${formatPrice(
+                                    Math.min(alert.thresholdValue, alert.thresholdUpper),
+                                    priceScale
+                                  )}–${formatPrice(
+                                    Math.max(alert.thresholdValue, alert.thresholdUpper),
+                                    priceScale
+                                  )}`
+                                : formatPrice(alert.thresholdValue, priceScale)}
                           </strong>
                         )}
                       </p>
@@ -1859,7 +2049,28 @@ export function SmcAlertsPanel({
                               await onTestAlert(alert.id);
                               setTestToast({
                                 title: `Test Alert Sent · ${alert.symbol}`,
-                                body: `${cMeta.label}${cMeta.needsThreshold ? ` @ ${formatPrice(alert.thresholdValue, priceScale)}` : ''}`,
+                                body: `${cMeta.label}${
+                                  cMeta.needsThreshold
+                                    ? isTrendlineAlertCondition(alert.conditionType) &&
+                                      alert.trendline
+                                      ? ` @ ${formatPrice(
+                                          evaluateTrendlinePriceAt(alert.trendline, Date.now()) ??
+                                            alert.thresholdValue,
+                                          priceScale
+                                        )}`
+                                      : typeof alert.thresholdUpper === 'number' &&
+                                          Number.isFinite(alert.thresholdUpper) &&
+                                          alert.thresholdUpper > 0
+                                        ? ` @ ${formatPrice(
+                                            Math.min(alert.thresholdValue, alert.thresholdUpper),
+                                            priceScale
+                                          )}–${formatPrice(
+                                            Math.max(alert.thresholdValue, alert.thresholdUpper),
+                                            priceScale
+                                          )}`
+                                        : ` @ ${formatPrice(alert.thresholdValue, priceScale)}`
+                                    : ''
+                                }`,
                               });
                             } finally {
                               setTestingPriceAlertId(null);
@@ -1902,6 +2113,12 @@ export function SmcAlertsPanel({
                         </button>
                       </div>
                     </div>
+
+                    {alert.note && (
+                      <div className="rounded bg-[#04060d]/85 border border-[rgba(110,150,215,0.16)] px-2 py-1 text-[10.5px] text-[#cbd5e1] break-words">
+                        Note: {alert.note}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1927,12 +2144,12 @@ export function SmcAlertsPanel({
             {telegramOpen && (
               <div className="space-y-2 pt-1 min-w-0">
                 {!user && (
-                  <div className="rounded-lg bg-[#04060d] border border-[#f5bf35]/35 p-2 flex items-center justify-between gap-2 text-[11px] min-w-0">
-                    <span className="text-[#f5bf35] min-w-0">Sign in to sync channels across devices</span>
+                  <div className="rounded-lg bg-[#04060d] border border-[#00e0ff]/35 p-2 flex items-center justify-between gap-2 text-[11px] min-w-0">
+                    <span className="text-[#00e0ff] min-w-0">Sign in to sync channels across devices</span>
                     <button
                       type="button"
                       onClick={onOpenAuth}
-                      className="px-2 py-1 rounded bg-[#f5bf35] text-[#04060d] font-bold text-[10px] shrink-0 cursor-pointer"
+                      className="px-2 py-1 rounded bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] font-bold text-[10px] shrink-0 cursor-pointer"
                     >
                       Sign In
                     </button>
@@ -1972,6 +2189,88 @@ export function SmcAlertsPanel({
                     className="mt-0.5 h-4 w-4 accent-[#00e0ff] shrink-0 cursor-pointer"
                   />
                 </label>
+
+                {/* Android & Device OS Notifications Status & Test */}
+                <div className="rounded-lg bg-[#04060d] border border-[rgba(110,150,215,0.24)] p-2.5 space-y-2 min-w-0">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#e6eefc] min-w-0">
+                      <Smartphone className="w-3.5 h-3.5 text-[#00ff9d] shrink-0" aria-hidden="true" />
+                      <span className="truncate">
+                        {isNativeAndroid() ? 'Android Device Alerts' : 'Device Notifications'}
+                      </span>
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-mono-tabular text-[9.5px] font-bold uppercase shrink-0 ${
+                        deviceNotifPerm === 'granted'
+                          ? 'bg-[#00ff9d]/15 text-[#00ff9d]'
+                          : 'bg-[#00e0ff]/15 text-[#00e0ff]'
+                      }`}
+                    >
+                      {deviceNotifPerm === 'granted' ? 'Enabled' : 'Permission Needed'}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-[#7c90b0] leading-snug break-words">
+                    Delivers native Android OS alert notifications live &amp; via background sync — no google-services.json required.
+                  </p>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {deviceNotifPerm !== 'granted' && (
+                      <button
+                        type="button"
+                        disabled={requestingDevicePerm}
+                        onClick={async () => {
+                          setRequestingDevicePerm(true);
+                          try {
+                            const perm = await requestDeviceNotificationPermission();
+                            setDeviceNotifPerm(perm.state);
+                            setTgStatus({
+                              tone: perm.granted ? 'success' : 'warn',
+                              text: perm.granted
+                                ? 'Device notifications enabled for price & SMC alerts.'
+                                : 'Notification permission was denied. Enable notifications for Sentinel in Android App Info.',
+                            });
+                          } finally {
+                            setRequestingDevicePerm(false);
+                          }
+                        }}
+                        className="flex-1 min-h-[34px] px-2.5 rounded-lg bg-[#00ff9d]/15 border border-[#00ff9d]/50 text-[#00ff9d] font-semibold text-[11px] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Bell className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{requestingDevicePerm ? 'Requesting...' : 'Enable Notifications'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const perm = await requestDeviceNotificationPermission();
+                        setDeviceNotifPerm(perm.state);
+                        if (!perm.granted) {
+                          setTgStatus({
+                            tone: 'warn',
+                            text: 'Enable device notification permission first to receive Android alert banners.',
+                          });
+                          return;
+                        }
+                        const fired = await dispatchDeviceAlertNotification({
+                          id: `device_test_${Date.now()}`,
+                          symbol,
+                          title: `Sentinel Test · ${symbol}`,
+                          body: 'Native OS alert notifications are active.',
+                          allowForegroundWebNotification: true,
+                        });
+                        setTgStatus({
+                          tone: fired ? 'success' : 'warn',
+                          text: fired
+                            ? 'Device test notification posted. Check your Android/system notification shade.'
+                            : 'Could not post notification on this browser/device.',
+                        });
+                      }}
+                      className="flex-1 min-h-[34px] px-2.5 rounded-lg bg-[#00e0ff]/12 border border-[#00e0ff]/45 text-[#00e0ff] hover:bg-[#00e0ff]/22 font-semibold text-[11px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Play className="w-3 h-3 fill-current" aria-hidden="true" />
+                      <span>Test Device Alert</span>
+                    </button>
+                  </div>
+                </div>
 
                 <div className="space-y-1 min-w-0">
                   <label className="text-[10.5px] text-[#93a7c8] flex items-center gap-1">
@@ -2057,7 +2356,7 @@ export function SmcAlertsPanel({
                           const isPrice = key === 'price';
                           const isBull = key.endsWith('_bullish') || key.endsWith('_bull');
                           const badgeTone = isPrice
-                            ? 'bg-[#f5bf35]/12 border-[#f5bf35]/40 text-[#f5bf35]'
+                            ? 'bg-[#00e0ff]/12 border-[#00e0ff]/40 text-[#00e0ff]'
                             : isBull
                               ? 'bg-[#00ff9d]/12 border-[#00ff9d]/40 text-[#00ff9d]'
                               : 'bg-[#ff4d6d]/12 border-[#ff4d6d]/40 text-[#ff4d6d]';
@@ -2081,7 +2380,7 @@ export function SmcAlertsPanel({
                       tgStatus.tone === 'success'
                         ? 'bg-[#00ff9d]/10 border-[#00ff9d]/40 text-[#00ff9d]'
                         : tgStatus.tone === 'warn'
-                          ? 'bg-[#f5bf35]/10 border-[#f5bf35]/40 text-[#f5bf35]'
+                          ? 'bg-[#00e0ff]/10 border-[#00e0ff]/40 text-[#00e0ff]'
                           : 'bg-[#ff4d6d]/10 border-[#ff4d6d]/40 text-[#ff4d6d]'
                     }`}
                   >

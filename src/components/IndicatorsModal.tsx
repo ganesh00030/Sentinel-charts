@@ -212,7 +212,7 @@ export function IndicatorsModal({
                         matched
                           ? 'bg-[#10b981]/10 border-[#10b981]/50'
                           : preset.isDefault
-                            ? 'bg-[#11161f] border-[#f59e0b]/35'
+                            ? 'bg-[#11161f] border-[#00e0ff]/35'
                             : 'bg-[#11161f] border-[#1f2736] hover:border-[#334155]'
                       }`}
                     >
@@ -268,8 +268,8 @@ export function IndicatorsModal({
                           aria-label={`Set ${preset.name} as default`}
                           className={`p-1 rounded transition-colors cursor-pointer ${
                             preset.isDefault
-                              ? 'text-[#f59e0b]'
-                              : 'text-[#64748b] hover:text-[#f59e0b]'
+                              ? 'text-[#00e0ff]'
+                              : 'text-[#64748b] hover:text-[#00e0ff]'
                           }`}
                         >
                           <Star
@@ -316,7 +316,7 @@ export function IndicatorsModal({
               {(
                 [
                   { key: 'ema20', label: 'EMA 20', color: '#38bdf8' },
-                  { key: 'ema50', label: 'EMA 50', color: '#f59e0b' },
+                  { key: 'ema50', label: 'EMA 50', color: '#a855f7' },
                   { key: 'ema200', label: 'EMA 200', color: '#ef4444' },
                   { key: 'sma50', label: 'SMA 50', color: '#cbd5e1' },
                   { key: 'vwap', label: 'Session VWAP', color: '#06b6d4' },
@@ -327,7 +327,7 @@ export function IndicatorsModal({
                   { key: 'tickLevel', label: 'Tick-Level Delta (Sub-Graph)', color: '#10b981' },
                   { key: 'rsi', label: `RSI 1 (${rsiCfg.rsi1Length}) & RSI 2 (${rsiCfg.rsi2Length})`, color: rsiCfg.rsi1Color },
                   { key: 'macd', label: 'MACD 12/26/9 (Pane)', color: '#38bdf8' },
-                  { key: 'atr', label: 'ATR 14 (Pane)', color: '#fbbf24' },
+                  { key: 'atr', label: 'ATR 14 (Pane)', color: '#00e0ff' },
                 ] as const
               ).map((item) => {
                 const enabled = Boolean(indicators[item.key]);

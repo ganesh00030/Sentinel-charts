@@ -4,6 +4,8 @@ import {
   closeAllPaperPositionsForSymbol,
   createDefaultPaperAccount,
   DEFAULT_PAPER_BALANCE_USD,
+  evaluatePaperAccountOnCandles,
+  evaluatePaperAccountOnPrice,
   evaluatePaperAccountOnPrices,
   placePaperOrder,
   reversePaperPosition,
@@ -248,4 +250,119 @@ test('resolveMergedPaperAccount and sanitizePaperAccountState synchronize deskto
   assert.equal(sanitized.orders.length, 1);
   assert.equal(sanitized.positions.length, 1);
 });
+
+test('evaluatePaperAccountOnCandles triggers SL when subsequent candle wick pierces SL after Limit fill even if close recovers', () => {
+  // Exact scenario reported on SHIB1000USDT:
+  // Order filled at 08:11 on 0.003281 with SL 0.003256 (-$50 on 2,000,000 units),
+  // 08:00 bar had an earlier wick (ignored because barStartMs <= openedAt),
+  // 08:15 bar wicked down to 0.003220 (< SL) and bounced to close at 0.003298 (> entry).
+  const t0800 = Date.UTC(2026, 11, 9, 8, 0, 0);
+  const t0811 = Date.UTC(2026, 11, 9, 8, 11, 0);
+  const t0815 = Date.UTC(2026, 11, 9, 8, 15, 0);
+
+  let acc = createDefaultPaperAccount(10_000);
+  acc = placePaperOrder(acc, {
+    id: 'shib-limit-1',
+    symbol: 'SHIB1000USDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 2_000_000,
+    entryPrice: 0.003281,
+    livePrice: 0.00331,
+    leverage: 10,
+    takeProfit: 0.003356,
+    stopLoss: 0.003256,
+    nowMs: t0800 + 30_000,
+  });
+
+  // Live tick at 08:11 fills Limit at 0.003281
+  const filled = evaluatePaperAccountOnPrice(acc, 'SHIB1000USDT', 0.00328, t0811);
+  assert.equal(filled.changed, true);
+  assert.equal(filled.next.positions.length, 1);
+  assert.equal(filled.next.positions[0].openedAt, t0811);
+
+  // Only creation bar (08:00) present initially -> must NOT false-trigger SL
+  const onCreationBarOnly = evaluatePaperAccountOnCandles(filled.next, 'SHIB1000USDT', [
+    {
+      time: Math.floor(t0800 / 1000),
+      startTimeMs: t0800,
+      open: 0.00332,
+      high: 0.00333,
+      low: 0.00324,
+      close: 0.003298,
+    },
+  ]);
+  assert.equal(onCreationBarOnly.changed, false);
+  assert.equal(onCreationBarOnly.next.positions.length, 1);
+
+  // Subsequent 08:15 bar wicks down to 0.003220 (below 0.003256 SL) and recovers to 0.003298 -> MUST close on SL
+  const afterNextBar = evaluatePaperAccountOnCandles(filled.next, 'SHIB1000USDT', [
+    {
+      time: Math.floor(t0800 / 1000),
+      startTimeMs: t0800,
+      open: 0.00332,
+      high: 0.00333,
+      low: 0.00324,
+      close: 0.003298,
+    },
+    {
+      time: Math.floor(t0815 / 1000),
+      startTimeMs: t0815,
+      open: 0.00329,
+      high: 0.003305,
+      low: 0.00322,
+      close: 0.003298,
+    },
+  ]);
+
+  assert.equal(afterNextBar.changed, true);
+  assert.equal(afterNextBar.next.positions.length, 0);
+  assert.equal(afterNextBar.next.history.length, 1);
+  assert.equal(afterNextBar.next.history[0].reason, 'stop_loss');
+  assert.equal(afterNextBar.next.history[0].exitPrice, 0.003256);
+  assert.ok(Math.abs(afterNextBar.next.history[0].pnlUsd - -50) < 1e-6);
+  assert.ok(Math.abs(afterNextBar.next.balanceUsd - 9_950) < 1e-6);
+});
+
+test('evaluatePaperAccountOnCandles catches same-bar resting Limit fill + SL wick conservatively', () => {
+  const t0800 = Date.UTC(2026, 11, 9, 8, 0, 0);
+  const t0815 = Date.UTC(2026, 11, 9, 8, 15, 0);
+
+  let acc = createDefaultPaperAccount(10_000);
+  acc = placePaperOrder(acc, {
+    id: 'ord-rest-same-bar',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 0.1,
+    entryPrice: 90_000,
+    livePrice: 91_000,
+    leverage: 10,
+    takeProfit: 93_000,
+    stopLoss: 89_000,
+    nowMs: t0800 + 60_000,
+  });
+
+  // Bar 08:15 opens strictly after order creation, dips through 90k Limit AND 89k SL, closes 91.5k
+  const res = evaluatePaperAccountOnCandles(acc, 'BTCUSDT', [
+    {
+      time: Math.floor(t0815 / 1000),
+      startTimeMs: t0815,
+      open: 91_000,
+      high: 91_800,
+      low: 88_500,
+      close: 91_500,
+    },
+  ]);
+
+  assert.equal(res.changed, true);
+  assert.equal(res.filledOrderIds.length, 1);
+  assert.equal(res.closedPositionIds.length, 1);
+  assert.equal(res.next.orders.length, 0);
+  assert.equal(res.next.positions.length, 0);
+  assert.equal(res.next.history[0].reason, 'stop_loss');
+  assert.equal(res.next.history[0].exitPrice, 89_000);
+  assert.equal(res.next.balanceUsd, 9_900);
+});
+
 

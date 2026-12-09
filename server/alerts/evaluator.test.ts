@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { BybitKline } from '../../shared/types.ts';
+import { evaluateTrendlinePriceAt, type BybitKline, type TrendlineAlertGeometry } from '../../shared/types.ts';
 import { evaluateCandleAlert, evaluatePriceAlert } from './evaluator.ts';
 
 function buildCandles(closes: number[]): BybitKline[] {
@@ -56,3 +56,129 @@ test('evaluateCandleAlert fires SMC BOS / CHoCH alerts on live structure break c
   assert.ok(bos?.triggered, 'Expected bullish SMC BOS alert to trigger on break bar');
   assert.match(bos.message, /SMC Bullish BOS/);
 });
+
+test('evaluatePriceAlert evaluates rectangle zone conditions cleanly with bounds normalization and non-repainting guards', () => {
+  // Swapped bounds (62000 as thresholdValue, 60000 as thresholdUpper) should normalize to 60000..62000
+  assert.equal(evaluatePriceAlert('rect_enter', 62000, 'BTCUSDT', null, 61000, 60000), null);
+  assert.equal(evaluatePriceAlert('rect_enter', 62000, 'BTCUSDT', 61200, 61500, 60000), null);
+  const entered = evaluatePriceAlert('rect_enter', 62000, 'BTCUSDT', 62100, 61900, 60000);
+  assert.ok(entered?.triggered);
+  assert.match(entered.message, /entered rectangle 60000–62000/);
+
+  assert.equal(evaluatePriceAlert('rect_exit', 60000, 'BTCUSDT', null, 62500, 62000), null);
+  assert.equal(evaluatePriceAlert('rect_exit', 60000, 'BTCUSDT', 62200, 62500, 62000), null);
+  const exited = evaluatePriceAlert('rect_exit', 60000, 'BTCUSDT', 61000, 62100, 62000);
+  assert.ok(exited?.triggered);
+  assert.match(exited.message, /exited rectangle 60000–62000/);
+
+  assert.equal(evaluatePriceAlert('rect_inside', 60000, 'BTCUSDT', 61000, 62500, 62000), null);
+  const inside = evaluatePriceAlert('rect_inside', 60000, 'BTCUSDT', 62500, 61000, 62000);
+  assert.ok(inside?.triggered);
+  assert.match(inside.message, /inside rectangle 60000–62000/);
+
+  assert.equal(evaluatePriceAlert('rect_outside', 60000, 'BTCUSDT', 61000, 61500, 62000), null);
+  const outside = evaluatePriceAlert('rect_outside', 60000, 'BTCUSDT', 61500, 59900, 62000);
+  assert.ok(outside?.triggered);
+  assert.match(outside.message, /outside rectangle 60000–62000/);
+});
+
+test('evaluateTrendlinePriceAt and evaluatePriceAlert handle diagonal trendlines across all 5 conditions accurately', () => {
+  // Descending resistance line: from 62000 at t=1000s down to 60000 at t=2000s
+  const trendline: TrendlineAlertGeometry = {
+    t1Ms: 1_000_000,
+    p1: 62000,
+    t2Ms: 2_000_000,
+    p2: 60000,
+    extendLeft: false,
+    extendRight: true,
+  };
+
+  assert.equal(evaluateTrendlinePriceAt(trendline, 500_000), null); // before start without extendLeft
+  assert.equal(evaluateTrendlinePriceAt(trendline, 1_500_000), 61000);
+  assert.equal(evaluateTrendlinePriceAt(trendline, 2_000_000), 60000);
+  assert.equal(evaluateTrendlinePriceAt(trendline, 2_500_000), 59000); // extendRight defaults true
+
+  // 1) Crossing Up via diagonal convergence (price stays 60500 while line slopes from 61000 -> 60000)
+  assert.equal(
+    evaluatePriceAlert('trendline_cross_up', 60000, 'BTCUSDT', 60500, 60500, null, trendline, 1_500_000, 1_600_000),
+    null // at 1_600_000 line=60800 > 60500
+  );
+  const crossUp = evaluatePriceAlert(
+    'trendline_cross_up',
+    60000,
+    'BTCUSDT',
+    60500,
+    60500,
+    null,
+    trendline,
+    1_500_000, // line = 61000 (price 60500 < 61000)
+    2_000_000  // line = 60000 (price 60500 >= 60000)
+  );
+  assert.ok(crossUp?.triggered);
+  assert.match(crossUp.message, /crossed above trendline 60000/);
+
+  // 2) Crossing Down
+  const crossDown = evaluatePriceAlert(
+    'trendline_cross_down',
+    60000,
+    'BTCUSDT',
+    61500,
+    59800,
+    null,
+    trendline,
+    1_500_000, // line = 61000
+    2_000_000  // line = 60000
+  );
+  assert.ok(crossDown?.triggered);
+  assert.match(crossDown.message, /crossed below trendline 60000/);
+
+  // 3) Crossing (bidirectional)
+  const crossEither = evaluatePriceAlert(
+    'trendline_cross',
+    60000,
+    'BTCUSDT',
+    61200,
+    59900,
+    null,
+    trendline,
+    1_500_000,
+    2_000_000
+  );
+  assert.ok(crossEither?.triggered);
+  assert.match(crossEither.message, /crossed below trendline 60000/);
+
+  // 4) Greater Than / Less Than trendline
+  assert.equal(
+    evaluatePriceAlert('trendline_above', 60000, 'BTCUSDT', 59500, 59900, null, trendline, 1_500_000, 2_000_000),
+    null
+  );
+  const above = evaluatePriceAlert(
+    'trendline_above',
+    60000,
+    'BTCUSDT',
+    59900,
+    60100,
+    null,
+    trendline,
+    1_500_000,
+    2_000_000
+  );
+  assert.ok(above?.triggered);
+  assert.match(above.message, /above trendline 60000/);
+
+  const below = evaluatePriceAlert(
+    'trendline_below',
+    60000,
+    'BTCUSDT',
+    60100,
+    59500,
+    null,
+    trendline,
+    1_500_000,
+    2_000_000
+  );
+  assert.ok(below?.triggered);
+  assert.match(below.message, /below trendline 60000/);
+});
+
+

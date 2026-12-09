@@ -5,6 +5,27 @@ import { PushNotifications } from '@capacitor/push-notifications';
 
 interface SentinelDevicePlugin {
   isFcmConfigured(): Promise<{ configured: boolean }>;
+  checkNotificationPermission(): Promise<{
+    granted: boolean;
+    enabled: boolean;
+    state: 'granted' | 'prompt' | 'denied';
+  }>;
+  requestNotificationPermission(): Promise<{
+    granted: boolean;
+    enabled: boolean;
+    state: 'granted' | 'prompt' | 'denied';
+  }>;
+  showAlertNotification(options: {
+    id: string;
+    title: string;
+    body: string;
+    symbol?: string;
+    triggeredAt?: string;
+  }): Promise<{ shown: boolean }>;
+  configureBackgroundAlertSync(options: {
+    apiBaseUrl: string;
+    enabled: boolean;
+  }): Promise<{ configured: boolean }>;
   saveAuthToken(options: { token: string }): Promise<{ saved: boolean }>;
   getAuthToken(): Promise<{ token: string | null }>;
   clearAuthToken(): Promise<{ cleared: boolean }>;
@@ -195,12 +216,167 @@ export async function clearNativeAuthToken(): Promise<void> {
   }
 }
 
+const DISPATCHED_DEVICE_NOTIF_IDS_KEY = 'sentinel_dispatched_device_notifs_v1';
+const dispatchedDeviceNotifIdsMemory = new Set<string>();
+
+function markDeviceNotificationDispatched(id: string): boolean {
+  const clean = id.trim();
+  if (!clean) return true;
+  if (dispatchedDeviceNotifIdsMemory.has(clean)) return false;
+  dispatchedDeviceNotifIdsMemory.add(clean);
+  if (dispatchedDeviceNotifIdsMemory.size > 150) {
+    const first = dispatchedDeviceNotifIdsMemory.values().next().value;
+    if (first) dispatchedDeviceNotifIdsMemory.delete(first);
+  }
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(DISPATCHED_DEVICE_NOTIF_IDS_KEY);
+      const parsed: string[] = raw ? (JSON.parse(raw) as string[]) : [];
+      if (Array.isArray(parsed) && parsed.includes(clean)) {
+        return false;
+      }
+      const next = [...(Array.isArray(parsed) ? parsed : []), clean].slice(-120);
+      window.localStorage.setItem(DISPATCHED_DEVICE_NOTIF_IDS_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // ignore storage limits
+  }
+  return true;
+}
+
+export async function getDeviceNotificationPermissionState(): Promise<{
+  supported: boolean;
+  granted: boolean;
+  state: 'granted' | 'prompt' | 'denied';
+}> {
+  if (isNativeAndroid()) {
+    try {
+      const res = await SentinelDevice.checkNotificationPermission();
+      return {
+        supported: true,
+        granted: Boolean(res?.granted),
+        state: res?.state ?? (res?.granted ? 'granted' : 'prompt'),
+      };
+    } catch {
+      return { supported: true, granted: false, state: 'prompt' };
+    }
+  }
+  if (typeof window !== 'undefined' && typeof Notification !== 'undefined') {
+    const perm = Notification.permission;
+    return {
+      supported: true,
+      granted: perm === 'granted',
+      state: perm === 'granted' ? 'granted' : perm === 'denied' ? 'denied' : 'prompt',
+    };
+  }
+  return { supported: false, granted: false, state: 'denied' };
+}
+
+export async function requestDeviceNotificationPermission(): Promise<{
+  supported: boolean;
+  granted: boolean;
+  state: 'granted' | 'prompt' | 'denied';
+}> {
+  if (isNativeAndroid()) {
+    try {
+      const res = await SentinelDevice.requestNotificationPermission();
+      return {
+        supported: true,
+        granted: Boolean(res?.granted),
+        state: res?.state ?? (res?.granted ? 'granted' : 'prompt'),
+      };
+    } catch {
+      return { supported: true, granted: false, state: 'prompt' };
+    }
+  }
+  if (typeof window !== 'undefined' && typeof Notification !== 'undefined') {
+    if (Notification.permission === 'granted') {
+      return { supported: true, granted: true, state: 'granted' };
+    }
+    if (Notification.permission === 'denied') {
+      return { supported: true, granted: false, state: 'denied' };
+    }
+    try {
+      const next = await Notification.requestPermission();
+      return {
+        supported: true,
+        granted: next === 'granted',
+        state: next === 'granted' ? 'granted' : next === 'denied' ? 'denied' : 'prompt',
+      };
+    } catch {
+      return { supported: true, granted: false, state: 'prompt' };
+    }
+  }
+  return { supported: false, granted: false, state: 'denied' };
+}
+
+export async function syncAndroidBackgroundAlertPoller(enabled: boolean): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const apiBaseUrl = getApiBaseUrl() || DEFAULT_ANDROID_API_BASE_URL;
+    const res = await SentinelDevice.configureBackgroundAlertSync({ apiBaseUrl, enabled });
+    return Boolean(res?.configured);
+  } catch {
+    return false;
+  }
+}
+
+export async function dispatchDeviceAlertNotification(input: {
+  id: string;
+  symbol: string;
+  title: string;
+  body: string;
+  triggeredAt?: string;
+  allowForegroundWebNotification?: boolean;
+}): Promise<boolean> {
+  if (!markDeviceNotificationDispatched(input.id)) {
+    return false;
+  }
+
+  if (isNativeAndroid()) {
+    try {
+      const res = await SentinelDevice.showAlertNotification({
+        id: input.id,
+        title: input.title,
+        body: input.body,
+        symbol: input.symbol,
+        triggeredAt: input.triggeredAt,
+      });
+      return Boolean(res?.shown);
+    } catch {
+      return false;
+    }
+  }
+
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted' &&
+      (input.allowForegroundWebNotification ||
+        (typeof document !== 'undefined' && document.visibilityState !== 'visible'))
+    ) {
+      new Notification(input.title, {
+        body: input.body,
+        tag: input.id,
+      });
+      return true;
+    }
+  } catch {
+    // Ignore restricted browser Notification constructor contexts
+  }
+  return false;
+}
+
 export async function registerAndroidFcmPush(
   onTokenReceived: (token: string) => void
 ): Promise<() => void> {
   if (!isNativeAndroid()) return () => {};
 
   try {
+    // Always ensure Android OS notification channel & runtime permission are enabled even without google-services.json
+    await requestDeviceNotificationPermission().catch(() => {});
+
     // Guard against calling PushNotifications.register() when google-services.json was not
     // bundled into the APK — otherwise @capacitor/push-notifications invokes
     // FirebaseMessaging.getInstance(), throwing a fatal RuntimeException on the Capacitor thread.

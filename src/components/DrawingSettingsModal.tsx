@@ -19,7 +19,7 @@ const COLOR_SWATCHES: readonly string[] = [
   '#00e0ff',
   '#00ff9d',
   '#10b981',
-  '#f5bf35',
+  '#67e8f9',
   '#f97316',
   '#ff4d6d',
   '#ec4899',

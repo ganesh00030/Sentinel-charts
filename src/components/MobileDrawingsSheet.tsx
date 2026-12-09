@@ -194,8 +194,8 @@ export function MobileDrawingsSheet({
               }}
               className={`py-2 px-2 rounded-lg border text-[11px] font-medium flex flex-col items-center gap-1 transition-colors cursor-pointer ${
                 priceAlertActive
-                  ? 'bg-[#f5bf35]/18 border-[#f5bf35] text-[#f5bf35]'
-                  : 'bg-[#07090e] border-[#1e293b] text-[#f5bf35]/85'
+                  ? 'bg-[#00e0ff]/18 border-[#00e0ff] text-[#00e0ff]'
+                  : 'bg-[#07090e] border-[#1e293b] text-[#00e0ff]/85'
               }`}
             >
               <BellPlus className="w-4 h-4" aria-hidden="true" />
@@ -206,8 +206,8 @@ export function MobileDrawingsSheet({
           {/* FAVORITE DRAWINGS */}
           <section aria-label="Favorite Drawings" className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 font-sentinel text-xs font-bold tracking-wider uppercase text-[#f59e0b]">
-                <Star className="w-3.5 h-3.5 fill-[#f59e0b]" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1.5 font-sentinel text-xs font-bold tracking-wider uppercase text-[#00e0ff]">
+                <Star className="w-3.5 h-3.5 fill-[#00e0ff]" aria-hidden="true" />
                 <span>Favorites</span>
                 <span className="text-[10px] font-mono-tabular text-[#64748b] normal-case font-normal">
                   ({favoriteTools.length})
@@ -220,7 +220,7 @@ export function MobileDrawingsSheet({
                 onClick={onToggleFloatingFavorites}
                 className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[10px] font-semibold transition-colors cursor-pointer ${
                   showFloatingFavorites
-                    ? 'bg-[#f59e0b]/15 border-[#f59e0b]/60 text-[#f59e0b]'
+                    ? 'bg-[#00e0ff]/15 border-[#00e0ff]/60 text-[#00e0ff]'
                     : 'bg-[#07090e] border-[#1e293b] text-[#8b96a8]'
                 }`}
               >
@@ -247,7 +247,7 @@ export function MobileDrawingsSheet({
                       className={`px-2 py-2 rounded-lg border flex flex-col items-center gap-1 transition-colors cursor-pointer ${
                         active
                           ? 'bg-[#00e0ff]/15 border-[#00e0ff] text-[#00e0ff]'
-                          : 'bg-[#07090e] border-[#1e293b] text-[#e2e8f0] hover:border-[#f59e0b]/60'
+                          : 'bg-[#07090e] border-[#1e293b] text-[#e2e8f0] hover:border-[#00e0ff]/60'
                       }`}
                     >
                       <VelaToolIcon svg={svg} className="w-4 h-4" />
@@ -305,7 +305,7 @@ export function MobileDrawingsSheet({
               }
               className={`py-2 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                 autoLock
-                  ? 'bg-[#f5bf35]/18 border-[#f5bf35] text-[#f5bf35]'
+                  ? 'bg-[#00e0ff]/18 border-[#00e0ff] text-[#00e0ff]'
                   : 'bg-[#07090e] border-[#1e293b] text-[#94a3b8]'
               }`}
             >
@@ -437,10 +437,10 @@ export function MobileDrawingsSheet({
                                 ? `Unpin ${tool.label} from favorites`
                                 : `Pin ${tool.label} to favorites`
                             }
-                            className="p-1 text-[#64748b] hover:text-[#f59e0b] cursor-pointer"
+                            className="p-1 text-[#64748b] hover:text-[#00e0ff] cursor-pointer"
                           >
                             <Star
-                              className={`w-3.5 h-3.5 ${isFav ? 'fill-[#f59e0b] text-[#f59e0b]' : ''}`}
+                              className={`w-3.5 h-3.5 ${isFav ? 'fill-[#00e0ff] text-[#00e0ff]' : ''}`}
                               aria-hidden="true"
                             />
                           </button>

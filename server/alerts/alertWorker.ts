@@ -1,12 +1,15 @@
-import type {
-  AlertLogRecord,
-  AlertRuleRecord,
-  BybitInterval,
-  BybitKline,
-  BybitTicker,
-  SmcDirection,
-  SmcSentinelAlertRule,
-  SmcSentinelTimeframe,
+import { createSign } from 'node:crypto';
+import {
+  evaluateTrendlinePriceAt,
+  isTrendlineAlertCondition,
+  type AlertLogRecord,
+  type AlertRuleRecord,
+  type BybitInterval,
+  type BybitKline,
+  type BybitTicker,
+  type SmcDirection,
+  type SmcSentinelAlertRule,
+  type SmcSentinelTimeframe,
 } from '../../shared/types.ts';
 import type { AppDatabase } from '../db/database.ts';
 import type { BybitRestClient } from '../bybit/restClient.ts';
@@ -58,7 +61,19 @@ const RECONCILE_FAILURE_COOLDOWN_MS = 45_000;
 const RECONCILE_CONCURRENCY = 10;
 const ENV_DEFAULT_USER_ID = '__env_default__';
 
-const PRICE_CONDITIONS = new Set(['price_above', 'price_below']);
+const PRICE_CONDITIONS = new Set([
+  'price_above',
+  'price_below',
+  'rect_enter',
+  'rect_exit',
+  'rect_inside',
+  'rect_outside',
+  'trendline_cross',
+  'trendline_cross_up',
+  'trendline_cross_down',
+  'trendline_above',
+  'trendline_below',
+]);
 
 const INTERVAL_DURATION_SEC: Record<BybitInterval, number> = {
   '1': 60,
@@ -195,6 +210,7 @@ export class AlertWorker {
   private envFallbackActive = false;
 
   private readonly lastPriceBySymbol = new Map<string, number>();
+  private readonly lastTickerAtBySymbol = new Map<string, number>();
   private readonly candleBuffers = new Map<string, BybitKline[]>();
   private readonly hydratedBufferKeys = new Set<string>();
   private readonly loadingKeys = new Set<string>();
@@ -221,6 +237,7 @@ export class AlertWorker {
   private unsubReconnect: (() => void) | null = null;
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   private startedAtMs: number | null = null;
+  private cachedFcmAccessToken: { token: string; expiresAtMs: number; clientEmail: string } | null = null;
 
   constructor(
     db: AppDatabase,
@@ -620,8 +637,11 @@ export class AlertWorker {
   public handleTicker(symbol: string, delta: Partial<BybitTicker>): void {
     const price = delta.lastPrice;
     if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) return;
+    const nowMs = Date.now();
     const prev = this.lastPriceBySymbol.get(symbol) ?? null;
+    const prevTimeMs = this.lastTickerAtBySymbol.get(symbol) ?? null;
     this.lastPriceBySymbol.set(symbol, price);
+    this.lastTickerAtBySymbol.set(symbol, nowMs);
 
     const rules = this.activeRules.filter(
       (r) => r.symbol === symbol && PRICE_CONDITIONS.has(r.conditionType)
@@ -630,7 +650,17 @@ export class AlertWorker {
 
     for (const rule of rules) {
       if (this.isOnCooldown(rule.id)) continue;
-      const result = evaluatePriceAlert(rule.conditionType, rule.thresholdValue, symbol, prev, price);
+      const result = evaluatePriceAlert(
+        rule.conditionType,
+        rule.thresholdValue,
+        symbol,
+        prev,
+        price,
+        rule.thresholdUpper,
+        rule.trendline,
+        prevTimeMs,
+        nowMs
+      );
       if (result?.triggered) {
         void this.dispatchAlert(rule, result.triggerPrice, result.message);
       }
@@ -1293,9 +1323,28 @@ export class AlertWorker {
       }
     }
 
-    const message = `[TEST] ${rule.symbol} (${rule.timeframe}) · ${formatConditionLabel(rule.conditionType)}${
-      rule.thresholdValue > 0 ? ` @ ${rule.thresholdValue}` : ''
-    }`;
+    const hasUpper =
+      typeof rule.thresholdUpper === 'number' &&
+      Number.isFinite(rule.thresholdUpper) &&
+      rule.thresholdUpper > 0;
+    const trendlineLevel =
+      isTrendlineAlertCondition(rule.conditionType) && rule.trendline
+        ? evaluateTrendlinePriceAt(rule.trendline, Date.now()) ?? rule.thresholdValue
+        : null;
+    const rangeSuffix =
+      trendlineLevel !== null && trendlineLevel > 0
+        ? ` @ ${Number(trendlineLevel.toPrecision(7))}`
+        : rule.thresholdValue > 0
+          ? hasUpper
+            ? ` @ ${Math.min(rule.thresholdValue, rule.thresholdUpper!)}–${Math.max(
+                rule.thresholdValue,
+                rule.thresholdUpper!
+              )}`
+            : ` @ ${rule.thresholdValue}`
+          : '';
+    const message = `[TEST] ${rule.symbol} (${rule.timeframe}) · ${formatConditionLabel(
+      rule.conditionType
+    )}${rangeSuffix}`;
 
     return this.dispatchAlert({ ...rule, userId }, price, message, true);
   }
@@ -1580,14 +1629,14 @@ export class AlertWorker {
       this.cooldowns.set(rule.id, Date.now());
     }
 
-    let requestedChannels: string[] = ['in_app'];
+    let requestedChannels: string[] = ['in_app', 'telegram', 'fcm'];
     try {
       const parsed = JSON.parse(rule.channelsJson);
       if (Array.isArray(parsed) && parsed.length > 0) {
         requestedChannels = parsed.map(String);
       }
     } catch {
-      requestedChannels = ['in_app'];
+      requestedChannels = ['in_app', 'telegram', 'fcm'];
     }
 
     const deliveredChannels: string[] = [];
@@ -1612,8 +1661,12 @@ export class AlertWorker {
       if (ok) deliveredChannels.push('telegram');
     }
 
+    const cleanNote =
+      typeof rule.note === 'string' && rule.note.trim() ? rule.note.trim().slice(0, 240) : null;
+    const fcmMessage = cleanNote ? `${message} · Note: ${cleanNote}` : message;
+
     if (requestedChannels.includes('fcm')) {
-      const ok = await this.sendFcmAlert(pushConfig.fcmToken, rule.symbol, message);
+      const ok = await this.sendFcmAlert(pushConfig.fcmToken, rule.symbol, fcmMessage, cleanNote);
       if (ok) deliveredChannels.push('fcm');
     }
 
@@ -1623,6 +1676,7 @@ export class AlertWorker {
       symbol: rule.symbol,
       triggerPrice,
       message,
+      note: cleanNote,
       deliveredChannels: deliveredChannels.length > 0 ? deliveredChannels : ['in_app'],
       disarmRule: shouldDisarm,
     });
@@ -1630,6 +1684,7 @@ export class AlertWorker {
     const isPriceCond = PRICE_CONDITIONS.has(rule.conditionType);
     const enrichedLog: AlertLogRecord = {
       ...baseLog,
+      ...(cleanNote ? { note: cleanNote } : {}),
       ...(shouldDisarm ? { disarmed: true } : {}),
       ruleName: `${rule.symbol} ${formatConditionLabel(rule.conditionType)}`,
       ruleIds: [rule.id],
@@ -1646,9 +1701,132 @@ export class AlertWorker {
     return enrichedLog;
   }
 
-  private async sendFcmAlert(fcmToken: string, symbol: string, message: string): Promise<boolean> {
+  private async getFcmV1AccessToken(serviceAccount: {
+    client_email: string;
+    private_key: string;
+    project_id: string;
+  }): Promise<string | null> {
+    const nowMs = Date.now();
+    if (
+      this.cachedFcmAccessToken &&
+      this.cachedFcmAccessToken.clientEmail === serviceAccount.client_email &&
+      nowMs < this.cachedFcmAccessToken.expiresAtMs - 60_000
+    ) {
+      return this.cachedFcmAccessToken.token;
+    }
+
+    try {
+      const iat = Math.floor(nowMs / 1000);
+      const exp = iat + 3600;
+      const toB64Url = (obj: unknown) =>
+        Buffer.from(JSON.stringify(obj), 'utf8').toString('base64url');
+      const header = toB64Url({ alg: 'RS256', typ: 'JWT' });
+      const claim = toB64Url({
+        iss: serviceAccount.client_email,
+        scope: 'https://www.googleapis.com/auth/firebase.messaging',
+        aud: 'https://oauth2.googleapis.com/token',
+        iat,
+        exp,
+      });
+      const unsigned = `${header}.${claim}`;
+      const signer = createSign('RSA-SHA256');
+      signer.update(unsigned);
+      signer.end();
+      const signature = signer.sign(serviceAccount.private_key, 'base64url');
+      const assertion = `${unsigned}.${signature}`;
+
+      const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+          assertion,
+        }),
+      });
+      if (!tokenRes.ok) return null;
+      const tokenJson = (await tokenRes.json()) as { access_token?: string; expires_in?: number };
+      const accessToken = tokenJson.access_token?.trim();
+      if (!accessToken) return null;
+      const expiresInSec = typeof tokenJson.expires_in === 'number' ? tokenJson.expires_in : 3600;
+      this.cachedFcmAccessToken = {
+        token: accessToken,
+        expiresAtMs: nowMs + expiresInSec * 1000,
+        clientEmail: serviceAccount.client_email,
+      };
+      return accessToken;
+    } catch {
+      return null;
+    }
+  }
+
+  private async sendFcmAlert(
+    fcmToken: string,
+    symbol: string,
+    message: string,
+    note?: string | null
+  ): Promise<boolean> {
+    const cleanToken = fcmToken.trim();
+    if (!cleanToken) return false;
+
+    const rawSa = process.env.FCM_SERVICE_ACCOUNT_JSON?.trim();
+    if (rawSa) {
+      try {
+        const decoded = rawSa.startsWith('{')
+          ? rawSa
+          : Buffer.from(rawSa, 'base64').toString('utf8');
+        const sa = JSON.parse(decoded) as {
+          project_id?: string;
+          client_email?: string;
+          private_key?: string;
+        };
+        if (sa.project_id && sa.client_email && sa.private_key) {
+          const accessToken = await this.getFcmV1AccessToken({
+            project_id: sa.project_id,
+            client_email: sa.client_email,
+            private_key: sa.private_key.replace(/\\n/g, '\n'),
+          });
+          if (accessToken) {
+            const res = await fetch(
+              `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`,
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${accessToken}`,
+                },
+                body: JSON.stringify({
+                  message: {
+                    token: cleanToken,
+                    notification: {
+                      title: `SENTINEL CHARTS Alert · ${symbol}`,
+                      body: message,
+                    },
+                    data: {
+                      symbol,
+                      message,
+                      ...(note ? { note } : {}),
+                    },
+                    android: {
+                      priority: 'HIGH',
+                      notification: {
+                        channel_id: 'sentinel_alerts_high',
+                        sound: 'default',
+                      },
+                    },
+                  },
+                }),
+              }
+            );
+            if (res.ok) return true;
+          }
+        }
+      } catch {
+        // Fall through to legacy server key if configured
+      }
+    }
+
     const serverKey = process.env.FCM_SERVER_KEY?.trim();
-    if (!serverKey || !fcmToken.trim()) return false;
+    if (!serverKey) return false;
     try {
       const res = await fetch('https://fcm.googleapis.com/fcm/send', {
         method: 'POST',
@@ -1657,12 +1835,15 @@ export class AlertWorker {
           Authorization: `key=${serverKey}`,
         },
         body: JSON.stringify({
-          to: fcmToken.trim(),
+          to: cleanToken,
+          priority: 'high',
           notification: {
             title: `SENTINEL CHARTS Alert · ${symbol}`,
             body: message,
+            android_channel_id: 'sentinel_alerts_high',
+            sound: 'default',
           },
-          data: { symbol, message },
+          data: { symbol, message, ...(note ? { note } : {}) },
         }),
       });
       return res.ok;
@@ -1676,6 +1857,15 @@ function formatConditionLabel(condition: string): string {
   const labels: Record<string, string> = {
     price_above: 'Price Cross Above',
     price_below: 'Price Cross Below',
+    rect_enter: 'Entering rectangle',
+    rect_exit: 'Exiting rectangle',
+    rect_inside: 'Inside rectangle',
+    rect_outside: 'Outside rectangle',
+    trendline_cross: 'Crossing trendline',
+    trendline_cross_up: 'Crossing Up trendline',
+    trendline_cross_down: 'Crossing Down trendline',
+    trendline_above: 'Greater Than trendline',
+    trendline_below: 'Less Than trendline',
     candle_close_above: 'Candle Close Above',
     candle_close_below: 'Candle Close Below',
     rsi_above: 'RSI-14 Above',

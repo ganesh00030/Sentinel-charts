@@ -13,13 +13,15 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import type {
-  AlertConditionType,
-  AlertRuleRecord,
-  AlertTriggerFrequency,
-  AnalysisNoteRecord,
-  BybitInterval,
-  MultiChartLayoutType,
+import {
+  normalizeTrendlineGeometry,
+  type AlertConditionType,
+  type AlertRuleRecord,
+  type AlertTriggerFrequency,
+  type AnalysisNoteRecord,
+  type BybitInterval,
+  type MultiChartLayoutType,
+  type TrendlineAlertGeometry,
 } from '../../shared/types';
 import { OperationType, db, handleFirestoreError } from '../firebase';
 import {
@@ -66,6 +68,15 @@ export {
 const VALID_CONDITIONS = new Set<AlertConditionType>([
   'price_above',
   'price_below',
+  'rect_enter',
+  'rect_exit',
+  'rect_inside',
+  'rect_outside',
+  'trendline_cross',
+  'trendline_cross_up',
+  'trendline_cross_down',
+  'trendline_above',
+  'trendline_below',
   'rsi_above',
   'rsi_below',
   'ema_cross_bull',
@@ -444,6 +455,20 @@ export function subscribeFirebaseAlerts(
           const conditionType = VALID_CONDITIONS.has(d.conditionType as AlertConditionType)
             ? (d.conditionType as AlertConditionType)
             : 'price_above';
+          const rawChannels = Array.isArray(d.channels)
+            ? d.channels.filter(
+                (c): c is string => c === 'in_app' || c === 'telegram' || c === 'fcm'
+              )
+            : [];
+          const effectiveChannels =
+            rawChannels.length > 0 ? rawChannels : ['in_app', 'telegram', 'fcm'];
+          const upperPrice =
+            typeof d.targetPriceUpper === 'number' &&
+            Number.isFinite(d.targetPriceUpper) &&
+            d.targetPriceUpper > 0
+              ? d.targetPriceUpper
+              : null;
+          const trendline = normalizeTrendlineGeometry(d.trendline);
           return {
             id: docSnap.id,
             userId: safeUid,
@@ -451,8 +476,11 @@ export function subscribeFirebaseAlerts(
             timeframe: typeof d.interval === 'string' ? sanitizeInterval(d.interval) : '15',
             conditionType,
             thresholdValue: typeof d.targetPrice === 'number' ? d.targetPrice : 0,
-            channelsJson: JSON.stringify(['in_app']),
+            thresholdUpper: upperPrice,
+            trendline,
+            channelsJson: JSON.stringify(effectiveChannels),
             frequency: (d.frequency === 'once' ? 'once' : 'every_time') as AlertTriggerFrequency,
+            note: typeof d.note === 'string' && d.note.trim() ? d.note.trim() : null,
             active: typeof d.active === 'boolean' ? d.active : true,
             triggeredCount: 0,
             lastTriggeredAt: null,
@@ -480,7 +508,11 @@ export async function createFirebaseAlert(
     timeframe: BybitInterval;
     conditionType: AlertConditionType;
     thresholdValue: number;
+    thresholdUpper?: number | null;
+    trendline?: TrendlineAlertGeometry | null;
+    channels?: string[];
     message?: string;
+    note?: string;
     frequency?: AlertTriggerFrequency;
   }
 ): Promise<string> {
@@ -500,6 +532,17 @@ export async function createFirebaseAlert(
   const interval = sanitizeInterval(alert.timeframe);
   const defaultMsg = `${symbol} ${interval} ${conditionType}`;
   const frequency: AlertTriggerFrequency = alert.frequency === 'once' ? 'once' : 'every_time';
+  const cleanNote =
+    typeof alert.note === 'string' ? alert.note.trim().slice(0, MAX_ALERT_MESSAGE_LENGTH) : '';
+  const cleanChannels = Array.isArray(alert.channels)
+    ? Array.from(
+        new Set(
+          alert.channels.filter((c) => c === 'in_app' || c === 'telegram' || c === 'fcm')
+        )
+      )
+    : [];
+  const effectiveChannels =
+    cleanChannels.length > 0 ? cleanChannels : ['in_app', 'telegram', 'fcm'];
 
   const payload: Record<string, unknown> = {
     uid: safeUid,
@@ -507,13 +550,28 @@ export async function createFirebaseAlert(
     interval,
     conditionType,
     frequency,
+    channels: effectiveChannels,
     message: (alert.message?.trim() || defaultMsg).slice(0, MAX_ALERT_MESSAGE_LENGTH),
     active: true,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  if (cleanNote) {
+    payload.note = cleanNote;
+  }
   if (typeof alert.thresholdValue === 'number' && Number.isFinite(alert.thresholdValue)) {
     payload.targetPrice = alert.thresholdValue;
+  }
+  if (
+    typeof alert.thresholdUpper === 'number' &&
+    Number.isFinite(alert.thresholdUpper) &&
+    alert.thresholdUpper > 0
+  ) {
+    payload.targetPriceUpper = alert.thresholdUpper;
+  }
+  const normalizedTrendline = normalizeTrendlineGeometry(alert.trendline);
+  if (normalizedTrendline) {
+    payload.trendline = normalizedTrendline;
   }
 
   try {

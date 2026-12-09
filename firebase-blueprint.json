@@ -289,6 +289,15 @@
           "enum": [
             "price_above",
             "price_below",
+            "rect_enter",
+            "rect_exit",
+            "rect_inside",
+            "rect_outside",
+            "trendline_cross",
+            "trendline_cross_up",
+            "trendline_cross_down",
+            "trendline_above",
+            "trendline_below",
             "rsi_above",
             "rsi_below",
             "ema_cross_bull",
@@ -305,7 +314,15 @@
         },
         "targetPrice": {
           "type": "number",
-          "description": "Optional trigger price level for price alerts."
+          "description": "Optional trigger price level (or lower zone bound for rectangle alerts)."
+        },
+        "targetPriceUpper": {
+          "type": "number",
+          "description": "Optional upper zone bound price for rectangle drawing alerts."
+        },
+        "trendline": {
+          "type": "object",
+          "description": "Optional trendline anchor geometry (t1Ms, p1, t2Ms, p2, extendLeft, extendRight) for trendline drawing alerts."
         },
         "message": {
           "type": "string",

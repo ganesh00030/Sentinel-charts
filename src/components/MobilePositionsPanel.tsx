@@ -233,7 +233,7 @@ export function MobilePositionsPanel({
               }}
               className={`inline-flex items-center gap-1.5 px-2 py-1 -ml-1 rounded-md border transition-colors cursor-pointer ${
                 brokerMode === 'bybit'
-                  ? 'border-[#f7a600]/35 bg-[#f7a600]/10 text-[#f7a600]'
+                  ? 'border-[#00e0ff]/35 bg-[#00e0ff]/10 text-[#00e0ff]'
                   : 'border-transparent hover:border-[rgba(110,150,215,0.28)] hover:bg-[#040914] text-[#e6eefc]'
               }`}
             >
@@ -246,7 +246,7 @@ export function MobilePositionsPanel({
                 {brokerMode === 'bybit' ? 'Bybit Positions' : 'Trade Positions'}
               </span>
               {brokerMode === 'bybit' && bybitStatus?.connected && (
-                <span className="px-1 py-0.5 rounded bg-[#f7a600]/15 text-[9px] font-mono-tabular font-bold uppercase text-[#f7a600]">
+                <span className="px-1 py-0.5 rounded bg-[#00e0ff]/15 text-[9px] font-mono-tabular font-bold uppercase text-[#00e0ff]">
                   {bybitEnvBadge}
                 </span>
               )}
@@ -254,7 +254,7 @@ export function MobilePositionsPanel({
                 <ChevronDown
                   className={`w-3.5 h-3.5 shrink-0 transition-transform ${
                     brokerMenuOpen ? 'rotate-180' : ''
-                  } ${brokerMode === 'bybit' ? 'text-[#f7a600]' : 'text-[#93a7c8]'}`}
+                  } ${brokerMode === 'bybit' ? 'text-[#00e0ff]' : 'text-[#93a7c8]'}`}
                   aria-hidden="true"
                 />
               )}
@@ -290,7 +290,7 @@ export function MobilePositionsPanel({
                   onClick={() => handleSelectBrokerMode('bybit')}
                   className={`w-full px-3 py-2 text-left flex items-center gap-2.5 transition-colors cursor-pointer ${
                     brokerMode === 'bybit'
-                      ? 'bg-[#f7a600]/15 text-[#f7a600]'
+                      ? 'bg-[#00e0ff]/15 text-[#00e0ff]'
                       : 'text-[#d1d4dc] hover:bg-[#162442]'
                   }`}
                 >
@@ -345,7 +345,7 @@ export function MobilePositionsPanel({
                   disabled={bybitLoading}
                   aria-label="Refresh Bybit account"
                   title="Refresh Bybit positions & balance"
-                  className="inline-flex items-center justify-center p-1.5 rounded border border-[rgba(110,150,215,0.26)] bg-[#040914] text-[#93a7c8] hover:text-[#f7a600] disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center justify-center p-1.5 rounded border border-[rgba(110,150,215,0.26)] bg-[#040914] text-[#93a7c8] hover:text-[#00e0ff] disabled:opacity-50 cursor-pointer"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${bybitLoading ? 'animate-spin' : ''}`}
@@ -384,7 +384,7 @@ export function MobilePositionsPanel({
         ) : (
           <div
             data-testid="mobile-bybit-balance-strip"
-            className="grid grid-cols-3 gap-1.5 bg-[#040914] border border-[#f7a600]/22 rounded-lg px-2.5 py-1.5 font-mono-tabular text-[11px]"
+            className="grid grid-cols-3 gap-1.5 bg-[#040914] border border-[#00e0ff]/22 rounded-lg px-2.5 py-1.5 font-mono-tabular text-[11px]"
           >
             <div>
               <div className="text-[9.5px] uppercase text-[#64779a]">Wallet</div>
@@ -427,7 +427,7 @@ export function MobilePositionsPanel({
               className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
                 subTab === t.id
                   ? brokerMode === 'bybit'
-                    ? 'bg-[#f7a600]/16 text-[#f7a600] ring-1 ring-[#f7a600]/45'
+                    ? 'bg-[#00e0ff]/16 text-[#00e0ff] ring-1 ring-[#00e0ff]/45'
                     : 'bg-[#00e0ff]/16 text-[#00e0ff] ring-1 ring-[#00e0ff]/45'
                   : 'text-[#93a7c8] bg-[#040914] border border-[rgba(110,150,215,0.16)]'
               }`}
@@ -453,7 +453,7 @@ export function MobilePositionsPanel({
 
             {!user ? (
               <div className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e]/80 p-5 text-center space-y-2.5">
-                <Lock className="w-6 h-6 text-[#f7a600] mx-auto" aria-hidden="true" />
+                <Lock className="w-6 h-6 text-[#00e0ff] mx-auto" aria-hidden="true" />
                 <div className="text-xs text-[#93a7c8]">
                   Sign in to view and manage your live Bybit V5 positions, orders, and executions.
                 </div>
@@ -461,7 +461,7 @@ export function MobilePositionsPanel({
                   <button
                     type="button"
                     onClick={onOpenAuth}
-                    className="px-3.5 py-1.5 rounded-lg bg-[#f7a600] text-[#04060d] text-xs font-bold cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-lg bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-xs font-bold cursor-pointer"
                   >
                     Sign In
                   </button>
@@ -469,14 +469,14 @@ export function MobilePositionsPanel({
               </div>
             ) : !bybitStatus?.connected ? (
               <div className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e]/80 p-5 text-center space-y-2.5">
-                <KeyRound className="w-6 h-6 text-[#f7a600] mx-auto" aria-hidden="true" />
+                <KeyRound className="w-6 h-6 text-[#00e0ff] mx-auto" aria-hidden="true" />
                 <div className="text-xs text-[#93a7c8]">
                   Connect your Bybit V5 API keys in the Trade tab to view live balances, open positions, and orders.
                 </div>
                 <button
                   type="button"
                   onClick={onOpenTradeTab}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#f7a600] text-[#04060d] text-xs font-bold cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-lg bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-xs font-bold cursor-pointer"
                 >
                   Connect Bybit API
                 </button>
@@ -493,7 +493,7 @@ export function MobilePositionsPanel({
                       <button
                         type="button"
                         onClick={onOpenTradeTab}
-                        className="px-3.5 py-1.5 rounded-lg bg-[#f7a600] text-[#04060d] text-xs font-bold cursor-pointer"
+                        className="px-3.5 py-1.5 rounded-lg bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-xs font-bold cursor-pointer"
                       >
                         Open Trade Ticket
                       </button>
@@ -523,14 +523,14 @@ export function MobilePositionsPanel({
                         return (
                           <div
                             key={posKey}
-                            className="rounded-xl border border-[#f7a600]/25 bg-[#090f1e] p-3 font-mono-tabular space-y-2"
+                            className="rounded-xl border border-[#00e0ff]/25 bg-[#090f1e] p-3 font-mono-tabular space-y-2"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-2 min-w-0">
                                 <button
                                   type="button"
                                   onClick={() => onSelectSymbol(pos.symbol)}
-                                  className="text-sm font-bold text-[#e6eefc] hover:text-[#f7a600] cursor-pointer"
+                                  className="text-sm font-bold text-[#e6eefc] hover:text-[#00e0ff] cursor-pointer"
                                 >
                                   {pos.symbol}
                                 </button>
@@ -712,7 +712,7 @@ export function MobilePositionsPanel({
                                         }
                                       })();
                                     }}
-                                    className="px-3 py-1 rounded bg-[#f7a600] text-[#04060d] text-xs font-bold disabled:opacity-50 cursor-pointer"
+                                    className="px-3 py-1 rounded bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-xs font-bold disabled:opacity-50 cursor-pointer"
                                   >
                                     {isBusy ? 'Saving...' : 'Save TP/SL'}
                                   </button>
@@ -794,14 +794,14 @@ export function MobilePositionsPanel({
                         return (
                           <div
                             key={ord.orderId}
-                            className="rounded-xl border border-[#f7a600]/25 bg-[#090f1e] p-3 font-mono-tabular space-y-2"
+                            className="rounded-xl border border-[#00e0ff]/25 bg-[#090f1e] p-3 font-mono-tabular space-y-2"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-2 min-w-0">
                                 <button
                                   type="button"
                                   onClick={() => onSelectSymbol(ord.symbol)}
-                                  className="text-sm font-bold text-[#e6eefc] hover:text-[#f7a600] cursor-pointer"
+                                  className="text-sm font-bold text-[#e6eefc] hover:text-[#00e0ff] cursor-pointer"
                                 >
                                   {ord.symbol}
                                 </button>
@@ -887,14 +887,14 @@ export function MobilePositionsPanel({
                         return (
                           <div
                             key={rec.id}
-                            className="rounded-xl border border-[#f7a600]/20 bg-[#090f1e] p-2.5 font-mono-tabular flex items-center justify-between gap-2 text-xs"
+                            className="rounded-xl border border-[#00e0ff]/20 bg-[#090f1e] p-2.5 font-mono-tabular flex items-center justify-between gap-2 text-xs"
                           >
                             <div className="min-w-0">
                               <div className="font-bold text-[#e6eefc] flex items-center gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => onSelectSymbol(rec.symbol)}
-                                  className="hover:text-[#f7a600] cursor-pointer"
+                                  className="hover:text-[#00e0ff] cursor-pointer"
                                 >
                                   {rec.symbol}
                                 </button>

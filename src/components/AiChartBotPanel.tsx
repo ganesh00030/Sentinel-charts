@@ -211,7 +211,7 @@ export function AiChartBotPanel({
                         className="px-2 py-1 rounded bg-[#0d1118] border border-[#1e293b] text-[10px] font-mono-tabular text-[#cbd5e1]"
                       >
                         {lvl.label}:{' '}
-                        <strong className="text-[#f59e0b]">
+                        <strong className="text-[#00e0ff]">
                           {formatPrice(lvl.price, priceScale)}
                         </strong>
                       </span>
@@ -284,7 +284,7 @@ export function AiChartBotPanel({
               {/* 1-Click Suggested Price Alerts */}
               {result.suggestedAlerts && result.suggestedAlerts.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="font-sentinel text-[11px] font-bold tracking-wider uppercase text-[#f59e0b]">
+                  <div className="font-sentinel text-[11px] font-bold tracking-wider uppercase text-[#00e0ff]">
                     Suggested Price Alerts
                   </div>
                   {result.suggestedAlerts.map((al, idx) => (
@@ -295,7 +295,7 @@ export function AiChartBotPanel({
                       <div className="min-w-0">
                         <div className="text-xs font-mono-tabular text-[#f1f5f9]">
                           {al.conditionType.replace(/_/g, ' ').toUpperCase()} @{' '}
-                          <strong className="text-[#f59e0b]">
+                          <strong className="text-[#00e0ff]">
                             {formatPrice(al.thresholdValue, priceScale)}
                           </strong>
                         </div>
@@ -310,14 +310,14 @@ export function AiChartBotPanel({
                             timeframe: interval,
                             conditionType: al.conditionType,
                             thresholdValue: al.thresholdValue,
-                            channels: ['in_app', 'telegram'],
+                            channels: ['in_app', 'telegram', 'fcm'],
                           });
                           setAppliedState((prev) => ({
                             ...prev,
                             alerts: { ...prev.alerts, [idx]: true },
                           }));
                         }}
-                        className="px-2.5 py-1.5 rounded bg-[#f59e0b]/15 border border-[#f59e0b]/60 text-[#f59e0b] text-[11px] font-semibold shrink-0 hover:bg-[#f59e0b] hover:text-[#07090e] disabled:opacity-50 cursor-pointer inline-flex items-center gap-1"
+                        className="px-2.5 py-1.5 rounded bg-[#00e0ff]/15 border border-[#00e0ff]/60 text-[#00e0ff] text-[11px] font-semibold shrink-0 hover:bg-[#00e0ff] hover:text-[#04060d] disabled:opacity-50 cursor-pointer inline-flex items-center gap-1"
                       >
                         <BellPlus className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>{appliedState.alerts[idx] ? 'Synced' : 'Add Alert'}</span>

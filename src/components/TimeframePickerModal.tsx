@@ -106,7 +106,7 @@ export function TimeframePickerModal({
                         title={isFav ? 'Remove from favorites' : 'Add to favorites'}
                         className={`absolute -top-1 -right-1 w-4 h-4 rounded-full flex items-center justify-center border cursor-pointer transition-colors ${
                           isFav
-                            ? 'bg-[#0d1118] border-[#f59e0b]/70 text-[#f59e0b]'
+                            ? 'bg-[#0d1118] border-[#00e0ff]/70 text-[#00e0ff]'
                             : 'bg-[#0d1118] border-[#1e293b] text-[#475569] hover:text-[#cbd5e1]'
                         }`}
                       >

@@ -67,9 +67,9 @@ export const TRADING_SESSIONS: readonly TradingSessionDefinition[] = [
     localEndHour: 17,
     startHour: 13,
     endHour: 22,
-    color: '#eab308',
-    fillRgba: 'rgba(234, 179, 8, 0.08)',
-    borderRgba: 'rgba(234, 179, 8, 0.65)',
+    color: '#00e0ff',
+    fillRgba: 'rgba(0, 224, 255, 0.08)',
+    borderRgba: 'rgba(0, 224, 255, 0.65)',
   },
 ] as const;
 

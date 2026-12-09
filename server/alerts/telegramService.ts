@@ -1,5 +1,7 @@
 import {
+  evaluateTrendlinePriceAt,
   isCryptocapUsdtD,
+  isTrendlineAlertCondition,
   type AlertConditionType,
   type AlertRuleRecord,
 } from '../../shared/types.ts';
@@ -120,7 +122,19 @@ const TF_LABEL: Record<string, string> = {
 
 export const DEFAULT_SETUP_TIMEFRAMES = ['15m', '1h', '4h', '1d'] as const;
 
-const PRICE_CONDITIONS = new Set<AlertConditionType>(['price_above', 'price_below']);
+const PRICE_CONDITIONS = new Set<AlertConditionType>([
+  'price_above',
+  'price_below',
+  'rect_enter',
+  'rect_exit',
+  'rect_inside',
+  'rect_outside',
+  'trendline_cross',
+  'trendline_cross_up',
+  'trendline_cross_down',
+  'trendline_above',
+  'trendline_below',
+]);
 const BULLISH_CONDITIONS = new Set<AlertConditionType>([
   'smc_bos_bull',
   'smc_choch_bull',
@@ -139,6 +153,15 @@ const BEARISH_CONDITIONS = new Set<AlertConditionType>([
 const CONDITION_LABELS: Record<string, string> = {
   price_above: 'Price Cross Above',
   price_below: 'Price Cross Below',
+  rect_enter: 'Entering rectangle',
+  rect_exit: 'Exiting rectangle',
+  rect_inside: 'Inside rectangle',
+  rect_outside: 'Outside rectangle',
+  trendline_cross: 'Crossing trendline',
+  trendline_cross_up: 'Crossing Up trendline',
+  trendline_cross_down: 'Crossing Down trendline',
+  trendline_above: 'Greater Than trendline',
+  trendline_below: 'Less Than trendline',
   candle_close_above: 'Candle Close Above',
   candle_close_below: 'Candle Close Below',
   rsi_above: 'RSI-14 Above',
@@ -548,7 +571,10 @@ function formatPriceNum(val: number): string {
 }
 
 export function formatTelegramAlertHtml(params: {
-  rule: Pick<AlertRuleRecord, 'symbol' | 'timeframe' | 'conditionType' | 'thresholdValue'>;
+  rule: Pick<
+    AlertRuleRecord,
+    'symbol' | 'timeframe' | 'conditionType' | 'thresholdValue' | 'thresholdUpper' | 'trendline' | 'note'
+  >;
   triggerPrice: number;
   message: string;
   spec: TelegramTopicSpec;
@@ -558,19 +584,67 @@ export function formatTelegramAlertHtml(params: {
   const isUsdtD = isCryptocapUsdtD(rule.symbol);
   const pairLabel = escapeTelegramHtml(isUsdtD ? 'CRYPTOCAP:USDT.D' : `${rule.symbol}.P`);
   const testTag = isTest ? ' [TEST]' : '';
+  const cleanNote = typeof rule.note === 'string' && rule.note.trim() ? rule.note.trim() : '';
 
   if (spec.kind === 'price') {
+    const isRect =
+      rule.conditionType === 'rect_enter' ||
+      rule.conditionType === 'rect_exit' ||
+      rule.conditionType === 'rect_inside' ||
+      rule.conditionType === 'rect_outside';
+    const isTrendline = isTrendlineAlertCondition(rule.conditionType);
+    const hitStr = formatPriceNum(triggerPrice);
+    if (isRect) {
+      const upperVal =
+        typeof rule.thresholdUpper === 'number' && Number.isFinite(rule.thresholdUpper) && rule.thresholdUpper > 0
+          ? rule.thresholdUpper
+          : rule.thresholdValue;
+      const lowStr = formatPriceNum(Math.min(rule.thresholdValue, upperVal));
+      const highStr = formatPriceNum(Math.max(rule.thresholdValue, upperVal));
+      const condLabel = CONDITION_LABELS[rule.conditionType] ?? rule.conditionType;
+      const lines = [
+        `🔔 <u><b>Rectangle alert${testTag}: ${pairLabel}</b></u>`,
+        '',
+        `${escapeTelegramHtml(condLabel)}: <b>${escapeTelegramHtml(lowStr)} – ${escapeTelegramHtml(highStr)}</b>`,
+        `Triggered at: <b>${escapeTelegramHtml(hitStr)}</b>`,
+      ];
+      if (cleanNote) {
+        lines.push(`📝 Note: <i>${escapeTelegramHtml(cleanNote)}</i>`);
+      }
+      lines.push('', `🕒 ${escapeTelegramHtml(formatDisplayTime())}`);
+      return lines.join('\n');
+    }
+    if (isTrendline) {
+      const lineLevel =
+        evaluateTrendlinePriceAt(rule.trendline, Date.now()) ?? rule.thresholdValue;
+      const levelStr = formatPriceNum(lineLevel);
+      const condLabel = CONDITION_LABELS[rule.conditionType] ?? rule.conditionType;
+      const lines = [
+        `🔔 <u><b>Trendline alert${testTag}: ${pairLabel}</b></u>`,
+        '',
+        `${escapeTelegramHtml(condLabel)}: <b>${escapeTelegramHtml(levelStr)}</b>`,
+        `Triggered at: <b>${escapeTelegramHtml(hitStr)}</b>`,
+      ];
+      if (cleanNote) {
+        lines.push(`📝 Note: <i>${escapeTelegramHtml(cleanNote)}</i>`);
+      }
+      lines.push('', `🕒 ${escapeTelegramHtml(formatDisplayTime())}`);
+      return lines.join('\n');
+    }
+
     const word = rule.conditionType === 'price_above' ? 'rose to/above' : 'fell to/below';
     const targetStr = formatPriceNum(rule.thresholdValue);
-    const hitStr = formatPriceNum(triggerPrice);
-    return [
+    const lines = [
       `🔔 <u><b>Price alert${testTag}: ${pairLabel}</b></u>`,
       '',
       `Price ${word} <b>${escapeTelegramHtml(targetStr)}</b>`,
       `Triggered at: <b>${escapeTelegramHtml(hitStr)}</b>`,
-      '',
-      `🕒 ${escapeTelegramHtml(formatDisplayTime())}`,
-    ].join('\n');
+    ];
+    if (cleanNote) {
+      lines.push(`📝 Note: <i>${escapeTelegramHtml(cleanNote)}</i>`);
+    }
+    lines.push('', `🕒 ${escapeTelegramHtml(formatDisplayTime())}`);
+    return lines.join('\n');
   }
 
   const dir = spec.direction ?? 'bullish';
@@ -579,15 +653,18 @@ export function formatTelegramAlertHtml(params: {
   const condLabel = CONDITION_LABELS[rule.conditionType] ?? rule.conditionType;
   const tfShort = formatTelegramTfShort(rule.timeframe);
 
-  return [
+  const lines = [
     `${icon} <u><b> # ${escapeTelegramHtml(tfLabel)} ${escapeTelegramHtml(condLabel)}${testTag}:</b></u>`,
     '',
     `▶️ ${pairLabel} - ${escapeTelegramHtml(tfShort)}`,
     `Details: ${escapeTelegramHtml(message)}`,
     `Price: <b>${escapeTelegramHtml(formatPriceNum(triggerPrice))}</b>`,
-    '',
-    `🕒 ${escapeTelegramHtml(formatDisplayTime())}`,
-  ].join('\n');
+  ];
+  if (cleanNote) {
+    lines.push(`📝 Note: <i>${escapeTelegramHtml(cleanNote)}</i>`);
+  }
+  lines.push('', `🕒 ${escapeTelegramHtml(formatDisplayTime())}`);
+  return lines.join('\n');
 }
 
 export function formatTelegramTfShort(tf: string): string {
@@ -2053,7 +2130,7 @@ export class TelegramService {
   public async sendAlert(params: {
     chatId: string;
     autoTopics: boolean;
-    rule: Pick<AlertRuleRecord, 'symbol' | 'timeframe' | 'conditionType' | 'thresholdValue'>;
+    rule: Pick<AlertRuleRecord, 'symbol' | 'timeframe' | 'conditionType' | 'thresholdValue' | 'note'>;
     triggerPrice: number;
     message: string;
     isTest?: boolean;

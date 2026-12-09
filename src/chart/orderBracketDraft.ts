@@ -294,7 +294,7 @@ export function resolveActiveBracketAxisTags(input: {
     tags.push({
       level: 'sl',
       price: stopLoss,
-      bgColor: '#f59e0b',
+      bgColor: '#00e0ff',
       textColor: '#04060d',
     });
   }
@@ -329,7 +329,7 @@ export function renderActiveBracketZones(
 
   const accentColor = zone.side === 'Buy' ? '#2563eb' : '#f43f5e';
   const tpColor = '#10b981';
-  const slColor = '#f59e0b';
+  const slColor = '#00e0ff';
 
   // Anchor spine to execution/order bar X if visible, else clean right-of-pill offset
   let spineX: number | null =
@@ -365,11 +365,11 @@ export function renderActiveBracketZones(
     const top = Math.min(yEntry, ySl);
     const zoneH = Math.abs(ySl - yEntry);
     if (top < height && top + zoneH > 0) {
-      ctx.fillStyle = 'rgba(245, 158, 11, 0.12)';
+      ctx.fillStyle = 'rgba(0, 224, 255, 0.12)';
       ctx.fillRect(0, Math.max(0, top), width, Math.min(height, top + zoneH) - Math.max(0, top));
     }
     const crispSlY = Math.round(ySl) + 0.5;
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.78)';
+    ctx.strokeStyle = 'rgba(0, 224, 255, 0.78)';
     ctx.lineWidth = 1;
     ctx.setLineDash([7, 3, 2, 3]);
     ctx.beginPath();

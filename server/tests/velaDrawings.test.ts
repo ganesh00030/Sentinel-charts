@@ -650,6 +650,39 @@ test('buildPriceAlertGuideLines emits dashed lines and pin badge metadata only f
   );
 });
 
+test('buildPriceAlertGuideLines emits diagonal Sentinel Cyan guide lines with extendLine=false for trendline alerts', () => {
+  const now = Date.now();
+  const sampleAlerts = [
+    {
+      id: 'tl-alert-1',
+      symbol: 'BTCUSDT',
+      active: true,
+      conditionType: 'trendline_cross_up',
+      thresholdValue: 61500,
+      trendline: {
+        t1Ms: now - 3_600_000,
+        p1: 60000,
+        t2Ms: now,
+        p2: 62000,
+        extendLeft: false,
+        extendRight: true,
+      },
+    },
+  ];
+
+  const lines = buildPriceAlertGuideLines(sampleAlerts, 'BTCUSDT', true, (p) => p.toFixed(2));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].id, 'tl-alert-1');
+  assert.equal(lines[0].color, '#00e0ff');
+  assert.equal(lines[0].lineStyle, 'dashed');
+  assert.equal(lines[0].extendLine, false);
+  assert.equal(lines[0].pin, true);
+  assert.equal(lines[0].pinDirection, 'up');
+  assert.ok(lines[0].trendline);
+  assert.equal(lines[0].trendline?.p1, 60000);
+  assert.equal(lines[0].trendline?.p2, 62000);
+});
+
 test('resolveActivePositionCrosshair tracks Entry while placing and moving Long/Short drawings and active SL/TP handles', async () => {
   const { resolveActivePositionCrosshair, installVelaCrosshairSmoothing } = await import(
     '../../src/chart/velaDrawings.ts'
@@ -3902,7 +3935,7 @@ test('resolveActiveBracketAxisTags shows Entry/TP/SL price-panel badges on click
     []
   );
 
-  // Clicked position: Entry (red for Sell), TP (green), SL (amber)
+  // Clicked position: Entry (red for Sell), TP (green), SL (cyan)
   const clickedPosTags = resolveActiveBracketAxisTags({
     selectedEntityKey: 'position:pos-short',
     draggingEntityKey: null,
@@ -3926,7 +3959,7 @@ test('resolveActiveBracketAxisTags shows Entry/TP/SL price-panel badges on click
   assert.deepEqual(clickedPosTags[2], {
     level: 'sl',
     price: 47600.0,
-    bgColor: '#f59e0b',
+    bgColor: '#00e0ff',
     textColor: '#04060d',
   });
 
@@ -4197,4 +4230,41 @@ test('buildDefaultDrawingResetPatch and drawingHasStyleSupport work across Fib, 
     }
   }
 });
+
+test('buildPriceAlertGuideLines emits shaded rectangle band and range badge for active rectangle alerts', () => {
+  const guidelines = buildPriceAlertGuideLines(
+    [
+      {
+        id: 'rect-alert-1',
+        symbol: 'BTCUSDT',
+        active: true,
+        conditionType: 'rect_enter',
+        thresholdValue: 62000,
+        thresholdUpper: 60000,
+      },
+      {
+        id: 'rect-alert-inactive',
+        symbol: 'BTCUSDT',
+        active: false,
+        conditionType: 'rect_exit',
+        thresholdValue: 59000,
+        thresholdUpper: 58000,
+      },
+    ],
+    'BTCUSDT',
+    true,
+    (p) => p.toFixed(0)
+  );
+
+  assert.equal(guidelines.length, 2);
+  assert.equal(guidelines[0].id, 'rect-alert-1:low');
+  assert.equal(guidelines[0].price, 60000);
+  assert.equal(guidelines[0].bandUpperPrice, 62000);
+  assert.equal(guidelines[0].bandFillColor, 'rgba(0, 224, 255, 0.08)');
+  assert.equal(guidelines[1].id, 'rect-alert-1:high');
+  assert.equal(guidelines[1].price, 62000);
+  assert.equal(guidelines[1].pin, true);
+  assert.equal(guidelines[1].pinText, '60000–62000');
+});
+
 

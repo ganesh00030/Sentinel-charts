@@ -303,7 +303,7 @@ function renderPriceHeatmap(
     ctx.font = '600 9px "JetBrains Mono", monospace';
     const label = `POC ${formatPrice(pocPrice, mapper.priceScale)}`;
     const tw = ctx.measureText(label).width;
-    ctx.fillStyle = 'rgba(245, 158, 11, 0.92)';
+    ctx.fillStyle = 'rgba(0, 224, 255, 0.92)';
     ctx.fillRect(width - tw - 12, pocY - 13, tw + 8, 13);
     ctx.fillStyle = '#07090e';
     ctx.fillText(label, width - tw - 8, pocY - 3);
@@ -635,7 +635,7 @@ function renderTradePreviewOverlay(
       if (top < height && top + h > 0) {
         ctx.fillStyle = 'rgba(244, 63, 94, 0.12)';
         ctx.fillRect(left, top, boxWidth, h);
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.55)';
+        ctx.strokeStyle = 'rgba(0, 224, 255, 0.55)';
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 3]);
         ctx.beginPath();
@@ -949,9 +949,9 @@ function renderFootprintCandles(
         }
       }
 
-      // Gold POC outline on highest-volume level inside candle
+      // Cyan POC outline on highest-volume level inside candle
       if (row.isPoc) {
-        ctx.strokeStyle = '#fbbf24';
+        ctx.strokeStyle = '#00e0ff';
         ctx.lineWidth = 1.2;
         ctx.strokeRect(
           slot.cellsLeft + 0.5,
@@ -1518,7 +1518,7 @@ export function renderChartOverlay(
         const boxTop = Math.min(yTop, yBot);
         const boxHeight = Math.max(4, Math.abs(yBot - yTop));
         if (boxTop + boxHeight >= 0 && boxTop <= height && right - left >= 6) {
-          const oteColor = ote.direction === 'bull' ? '#f59e0b' : '#c084fc';
+          const oteColor = ote.direction === 'bull' ? '#00e0ff' : '#c084fc';
           ctx.save();
           ctx.fillStyle = hexToRgba(oteColor, 0.11 * oteScale);
           ctx.strokeStyle = hexToRgba(oteColor, 0.52 * oteScale);
@@ -1893,7 +1893,7 @@ export function renderChartOverlay(
             : isRrDraft
               ? (posDefaults?.profitColor ?? '#2962FF')
               : draft.tool === 'fib'
-                ? '#f59e0b'
+                ? '#00e0ff'
                 : '#38bdf8';
       const draftLineStyle: DrawingLineStyle | undefined =
         draft.tool === 'trendline'
@@ -2268,7 +2268,7 @@ function drawSingleObject(
       if (ly === null) continue;
 
       const isKey = goldenHighlight.has(lv);
-      const lineColor = isKey ? '#f59e0b' : color;
+      const lineColor = isKey ? '#00e0ff' : color;
 
       if (i > 0) {
         const prevPrice = pts[1].price + diff * levels[i - 1];

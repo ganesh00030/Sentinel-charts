@@ -954,7 +954,7 @@ export function computeFootprintHeatmapColor(
   if (luminance >= 0.56) {
     textColor = '#04060d';
   } else if (input.isImbalance) {
-    textColor = input.side === 'buy' ? '#a7f3d0' : input.side === 'sell' ? '#fecdd3' : '#fef3c7';
+    textColor = input.side === 'buy' ? '#a7f3d0' : input.side === 'sell' ? '#fecdd3' : '#cffafe';
   } else if (level < 0.16) {
     textColor = '#cbd5e1';
   } else {

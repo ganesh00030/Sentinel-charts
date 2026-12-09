@@ -145,7 +145,7 @@ export function IndicatorPresetsSidebar({
                       </span>
                     )}
                     {preset.isDefault && (
-                      <span className="px-1.5 py-0.5 rounded bg-[#f59e0b]/15 text-[#f59e0b] text-[9.5px] font-bold uppercase tracking-wide shrink-0">
+                      <span className="px-1.5 py-0.5 rounded bg-[#00e0ff]/15 text-[#00e0ff] text-[9.5px] font-bold uppercase tracking-wide shrink-0">
                         Default
                       </span>
                     )}
@@ -185,8 +185,8 @@ export function IndicatorPresetsSidebar({
                     aria-label={`Set ${preset.name} as default`}
                     className={`p-1 rounded transition-colors cursor-pointer ${
                       preset.isDefault
-                        ? 'text-[#f59e0b]'
-                        : 'text-[#64779a] hover:text-[#f59e0b]'
+                        ? 'text-[#00e0ff]'
+                        : 'text-[#64779a] hover:text-[#00e0ff]'
                     }`}
                   >
                     <Star

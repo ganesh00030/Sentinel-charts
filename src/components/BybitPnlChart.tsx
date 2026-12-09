@@ -247,7 +247,7 @@ export function BybitPnlChart({
           <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
             <div className="flex items-center gap-1.5 min-w-0">
               {mode === 'live' ? (
-                <Activity className="w-3.5 h-3.5 text-[#f7a600] shrink-0" aria-hidden="true" />
+                <Activity className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
               ) : isPositive ? (
                 <TrendingUp className="w-3.5 h-3.5 text-[#00ff9d] shrink-0" aria-hidden="true" />
               ) : (
@@ -501,7 +501,7 @@ export function BybitPnlChart({
                   >
                     <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono-tabular">
                       <span className="flex items-center gap-1.5 min-w-0">
-                        <span className="font-bold text-[#e6eefc] group-hover:text-[#f7a600] truncate">
+                        <span className="font-bold text-[#e6eefc] group-hover:text-[#00e0ff] truncate">
                           {item.symbol}
                         </span>
                         <span

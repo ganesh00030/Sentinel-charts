@@ -37,6 +37,16 @@ export function sanitizeApiCredential(raw: string): string {
   return raw.replace(/\s+/g, '');
 }
 
+/**
+ * Formats numbers as plain decimal strings without JS scientific notation (e.g. 8e-7 -> "0.0000008"),
+ * which Bybit V5 rejects with retCode 10001 on small-price perpetuals like SHIB/PEPE/BONK.
+ */
+export function formatBybitDecimal(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0';
+  const fixed = value.toFixed(10);
+  return fixed.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '');
+}
+
 export function resolveBybitEnvironment(
   environment?: unknown,
   testnet?: boolean
@@ -489,9 +499,11 @@ export class BybitPrivateClient {
         const liqNum = Number(r.liqPrice);
         const tpNum = Number(r.takeProfit);
         const slNum = Number(r.stopLoss);
+        const posIdxNum = Number(r.positionIdx);
         return {
           symbol: String(r.symbol ?? ''),
           side: r.side === 'Buy' ? 'Buy' : r.side === 'Sell' ? 'Sell' : 'None',
+          positionIdx: Number.isFinite(posIdxNum) ? posIdxNum : undefined,
           size,
           avgPrice: Number(r.avgPrice ?? 0) || 0,
           markPrice: Number(r.markPrice ?? 0) || 0,
@@ -522,18 +534,31 @@ export class BybitPrivateClient {
       list?: Array<Record<string, string>>;
     }>('GET', '/v5/order/realtime', params);
 
-    return (result.list ?? []).map((r): BybitOpenOrder => ({
-      orderId: String(r.orderId ?? ''),
-      symbol: String(r.symbol ?? ''),
-      side: r.side === 'Sell' ? 'Sell' : 'Buy',
-      orderType: r.orderType === 'Limit' ? 'Limit' : 'Market',
-      qty: Number(r.qty ?? 0) || 0,
-      price: Number(r.price ?? 0) || 0,
-      leavesQty: Number(r.leavesQty ?? 0) || 0,
-      reduceOnly: Boolean(r.reduceOnly),
-      orderStatus: String(r.orderStatus ?? 'New'),
-      createdTime: Number(r.createdTime ?? Date.now()) || Date.now(),
-    }));
+    return (result.list ?? []).map((r): BybitOpenOrder => {
+      const tpNum = Number(r.takeProfit);
+      const slNum = Number(r.stopLoss);
+      const stopType = String(r.stopOrderType ?? '').trim();
+      const orderType: BybitOpenOrder['orderType'] =
+        stopType && stopType !== 'UNKNOWN'
+          ? 'Stop'
+          : r.orderType === 'Limit'
+            ? 'Limit'
+            : 'Market';
+      return {
+        orderId: String(r.orderId ?? ''),
+        symbol: String(r.symbol ?? ''),
+        side: r.side === 'Sell' ? 'Sell' : 'Buy',
+        orderType,
+        qty: Number(r.qty ?? 0) || 0,
+        price: Number(r.price || r.triggerPrice || 0) || 0,
+        leavesQty: Number(r.leavesQty ?? 0) || 0,
+        reduceOnly: Boolean(r.reduceOnly),
+        takeProfit: Number.isFinite(tpNum) && tpNum > 0 ? tpNum : null,
+        stopLoss: Number.isFinite(slNum) && slNum > 0 ? slNum : null,
+        orderStatus: String(r.orderStatus ?? 'New'),
+        createdTime: Number(r.createdTime ?? Date.now()) || Date.now(),
+      };
+    });
   }
 
   public async getExecutions(symbol?: string): Promise<BybitExecutionFill[]> {
@@ -649,19 +674,31 @@ export class BybitPrivateClient {
       symbol: req.symbol,
       side: req.side,
       orderType: req.orderType,
-      qty: String(req.qty),
+      qty: formatBybitDecimal(req.qty),
       timeInForce: req.orderType === 'Limit' ? 'GTC' : 'IOC',
       reduceOnly: Boolean(req.reduceOnly),
     };
 
     if (req.orderType === 'Limit' && req.price !== undefined) {
-      payload.price = String(req.price);
+      payload.price = formatBybitDecimal(req.price);
     }
-    if (req.takeProfit !== undefined && req.takeProfit > 0) {
-      payload.takeProfit = String(req.takeProfit);
-    }
-    if (req.stopLoss !== undefined && req.stopLoss > 0) {
-      payload.stopLoss = String(req.stopLoss);
+
+    const hasTp = !req.reduceOnly && req.takeProfit !== undefined && req.takeProfit > 0;
+    const hasSl = !req.reduceOnly && req.stopLoss !== undefined && req.stopLoss > 0;
+    if (hasTp || hasSl) {
+      // Explicit Full + LastPrice + Market conditional triggers so Limit fills activate
+      // immediate market TP/SL protection aligned with chart LastPrice (never silent MarkPrice lag).
+      payload.tpslMode = 'Full';
+      if (hasTp && req.takeProfit !== undefined) {
+        payload.takeProfit = formatBybitDecimal(req.takeProfit);
+        payload.tpTriggerBy = 'LastPrice';
+        payload.tpOrderType = 'Market';
+      }
+      if (hasSl && req.stopLoss !== undefined) {
+        payload.stopLoss = formatBybitDecimal(req.stopLoss);
+        payload.slTriggerBy = 'LastPrice';
+        payload.slOrderType = 'Market';
+      }
     }
 
     const res = await this.signedRequest<{ orderId?: string; orderLinkId?: string }>(
@@ -691,25 +728,53 @@ export class BybitPrivateClient {
     stopLoss?: number | null;
     positionIdx?: number;
   }): Promise<{ ok: boolean }> {
-    const payload: Record<string, string | number | boolean | undefined> = {
-      category: 'linear',
-      symbol: params.symbol,
-      positionIdx: params.positionIdx ?? 0,
-      tpslMode: 'Full',
+    const buildPayload = (positionIdx: number): Record<string, string | number | boolean | undefined> => {
+      const p: Record<string, string | number | boolean | undefined> = {
+        category: 'linear',
+        symbol: params.symbol,
+        positionIdx,
+        tpslMode: 'Full',
+      };
+      if (params.takeProfit !== undefined) {
+        p.takeProfit = params.takeProfit === null ? '0' : formatBybitDecimal(params.takeProfit);
+        if (params.takeProfit !== null && params.takeProfit > 0) {
+          p.tpTriggerBy = 'LastPrice';
+          p.tpOrderType = 'Market';
+        }
+      }
+      if (params.stopLoss !== undefined) {
+        p.stopLoss = params.stopLoss === null ? '0' : formatBybitDecimal(params.stopLoss);
+        if (params.stopLoss !== null && params.stopLoss > 0) {
+          p.slTriggerBy = 'LastPrice';
+          p.slOrderType = 'Market';
+        }
+      }
+      return p;
     };
-    if (params.takeProfit !== undefined) {
-      payload.takeProfit = params.takeProfit === null ? '0' : String(params.takeProfit);
-    }
-    if (params.stopLoss !== undefined) {
-      payload.stopLoss = params.stopLoss === null ? '0' : String(params.stopLoss);
-    }
 
-    await this.signedRequest<Record<string, unknown>>(
-      'POST',
-      '/v5/position/trading-stop',
-      payload
-    );
-    return { ok: true };
+    try {
+      await this.signedRequest<Record<string, unknown>>(
+        'POST',
+        '/v5/position/trading-stop',
+        buildPayload(params.positionIdx ?? 0)
+      );
+      return { ok: true };
+    } catch (err) {
+      // Hedge Mode accounts reject positionIdx=0 with retCode 10001; resolve live positionIdx and retry once.
+      if (params.positionIdx === undefined && err instanceof BybitApiError && err.retCode === 10001) {
+        const positions = await this.getPositions(params.symbol).catch(() => [] as BybitPosition[]);
+        const resolvedIdx = positions.find((pos) => typeof pos.positionIdx === 'number' && pos.positionIdx !== 0)?.positionIdx;
+        if (typeof resolvedIdx === 'number') {
+          await this.signedRequest<Record<string, unknown>>(
+            'POST',
+            '/v5/position/trading-stop',
+            buildPayload(resolvedIdx)
+          );
+          return { ok: true };
+        }
+      }
+      throw err;
+    }
   }
 }
 

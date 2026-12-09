@@ -13,7 +13,14 @@ import {
 } from '../alerts/telegramService.ts';
 import { createAuthMiddleware, type AuthenticatedRequest } from '../auth/authService.ts';
 import { isValidInterval, normalizeSymbol } from '../bybit/parser.ts';
-import { CRYPTOCAP_USDTD_SYMBOL, isCryptocapUsdtD } from '../../shared/types.ts';
+import {
+  CRYPTOCAP_USDTD_SYMBOL,
+  DEFAULT_ALERT_CHANNELS,
+  evaluateTrendlinePriceAt,
+  isCryptocapUsdtD,
+  isTrendlineAlertCondition,
+  normalizeTrendlineGeometry,
+} from '../../shared/types.ts';
 import type {
   AlertChannel,
   AlertConditionType,
@@ -114,7 +121,8 @@ function sanitizeSmcRule(raw: unknown): SmcSentinelAlertRule | null {
           )
         )
       )
-    : undefined;
+    : [...DEFAULT_ALERT_CHANNELS];
+  if (channels.length === 0) channels.push(...DEFAULT_ALERT_CHANNELS);
 
   const updatedAt =
     typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? r.updatedAt : Date.now();
@@ -129,7 +137,7 @@ function sanitizeSmcRule(raw: unknown): SmcSentinelAlertRule | null {
     directions,
     trendFilter,
     symbols,
-    ...(channels && channels.length > 0 ? { channels } : {}),
+    channels,
     updatedAt,
   };
 }
@@ -152,6 +160,15 @@ function sanitizeSmcWatchlist(raw: unknown): string[] {
 const ALLOWED_ALERT_CONDITIONS = new Set<AlertConditionType>([
   'price_above',
   'price_below',
+  'rect_enter',
+  'rect_exit',
+  'rect_inside',
+  'rect_outside',
+  'trendline_cross',
+  'trendline_cross_up',
+  'trendline_cross_down',
+  'trendline_above',
+  'trendline_below',
   'rsi_above',
   'rsi_below',
   'ema_cross_bull',
@@ -618,8 +635,15 @@ export function createUserRouter(
     const symbol = normalizeSymbol(req.body?.symbol);
     const timeframe = typeof req.body?.timeframe === 'string' ? req.body.timeframe.trim() : '15';
     const conditionType = req.body?.conditionType as AlertConditionType;
-    const thresholdValue = Number(req.body?.thresholdValue ?? 0);
-    const rawChannels = Array.isArray(req.body?.channels) ? req.body.channels : ['in_app'];
+    const rawThresholdValue = Number(req.body?.thresholdValue ?? 0);
+    const rawUpperVal = req.body?.thresholdUpper;
+    const parsedUpper =
+      rawUpperVal !== undefined && rawUpperVal !== null && rawUpperVal !== ''
+        ? Number(rawUpperVal)
+        : null;
+    const rawChannels = Array.isArray(req.body?.channels)
+      ? req.body.channels
+      : [...DEFAULT_ALERT_CHANNELS];
 
     if (!symbol) {
       res.status(400).json({ error: 'Valid Bybit Linear Perpetual symbol is required.' });
@@ -633,9 +657,43 @@ export function createUserRouter(
       res.status(400).json({ error: 'Unsupported alert condition type.' });
       return;
     }
-    if (!Number.isFinite(thresholdValue) || thresholdValue < 0) {
+    if (!Number.isFinite(rawThresholdValue) || rawThresholdValue < 0) {
       res.status(400).json({ error: 'Threshold value must be a valid non-negative number.' });
       return;
+    }
+
+    const isRect =
+      conditionType === 'rect_enter' ||
+      conditionType === 'rect_exit' ||
+      conditionType === 'rect_inside' ||
+      conditionType === 'rect_outside';
+    const isTrendline = isTrendlineAlertCondition(conditionType);
+    let thresholdValue = rawThresholdValue;
+    let thresholdUpper: number | null = null;
+    let trendline = null;
+    if (isRect) {
+      if (
+        rawThresholdValue <= 0 ||
+        parsedUpper === null ||
+        !Number.isFinite(parsedUpper) ||
+        parsedUpper <= 0
+      ) {
+        res
+          .status(400)
+          .json({ error: 'Rectangle alerts require valid bottom and top prices above 0.' });
+        return;
+      }
+      thresholdValue = Math.min(rawThresholdValue, parsedUpper);
+      thresholdUpper = Math.max(rawThresholdValue, parsedUpper);
+    } else if (isTrendline) {
+      trendline = normalizeTrendlineGeometry(req.body?.trendline);
+      if (!trendline) {
+        res.status(400).json({ error: 'Trendline alerts require two valid anchor points.' });
+        return;
+      }
+      if (thresholdValue <= 0) {
+        thresholdValue = evaluateTrendlinePriceAt(trendline, Date.now()) ?? trendline.p2;
+      }
     }
 
     const channels: string[] = Array.from(
@@ -645,14 +703,21 @@ export function createUserRouter(
         )
       )
     );
-    if (channels.length === 0) channels.push('in_app');
+    if (channels.length === 0) channels.push(...DEFAULT_ALERT_CHANNELS);
     const frequency = req.body?.frequency === 'once' ? 'once' : 'every_time';
+    const note =
+      typeof req.body?.note === 'string' && req.body.note.trim()
+        ? req.body.note.trim().slice(0, 240)
+        : null;
 
     const alert = db.createAlert(req.user!.id, {
       symbol,
       timeframe,
       conditionType,
       thresholdValue,
+      thresholdUpper,
+      trendline,
+      note,
       channels,
       frequency,
     });
@@ -742,7 +807,9 @@ export function createUserRouter(
       telegramTopics: effectiveChatId ? tg.getMergedTopics(effectiveChatId) : {},
       fcmToken: cfg.fcmToken,
       telegramServerConfigured: tg.isServerConfigured(),
-      fcmServerConfigured: Boolean(process.env.FCM_SERVER_KEY?.trim()),
+      fcmServerConfigured: Boolean(
+        process.env.FCM_SERVICE_ACCOUNT_JSON?.trim() || process.env.FCM_SERVER_KEY?.trim()
+      ),
     });
   });
 
@@ -778,7 +845,9 @@ export function createUserRouter(
       telegramTopics: effectiveChatId ? tg.getMergedTopics(effectiveChatId) : {},
       fcmToken: saved.fcmToken,
       telegramServerConfigured: tg.isServerConfigured(),
-      fcmServerConfigured: Boolean(process.env.FCM_SERVER_KEY?.trim()),
+      fcmServerConfigured: Boolean(
+        process.env.FCM_SERVICE_ACCOUNT_JSON?.trim() || process.env.FCM_SERVER_KEY?.trim()
+      ),
     });
   });
 

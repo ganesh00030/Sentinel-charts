@@ -16,7 +16,12 @@ import {
   type SeriesSpec,
   type VisibleRange,
 } from '@luxalgo/vela';
-import type { BybitKline } from '../../shared/types';
+import {
+  evaluateTrendlinePriceAt,
+  isTrendlineAlertCondition,
+  type BybitKline,
+  type TrendlineAlertGeometry,
+} from '../../shared/types';
 
 export type VelaCoords = RendererLayerArgs['coords'];
 export type VelaPriceScale = RendererLayerArgs['scale'];
@@ -57,11 +62,25 @@ export interface VelaGuideLine {
   pin?: boolean;
   pinDirection?: 'up' | 'down';
   pinText?: string;
+  /** Optional upper price bound for zone/rectangle alert shaded band. */
+  bandUpperPrice?: number;
+  bandFillColor?: string;
+  /** Optional diagonal trendline alert geometry rendered in data space. */
+  trendline?: TrendlineAlertGeometry;
 }
 
 const PRICE_ALERT_CONDITION_SET = new Set([
   'price_above',
   'price_below',
+  'rect_enter',
+  'rect_exit',
+  'rect_inside',
+  'rect_outside',
+  'trendline_cross',
+  'trendline_cross_up',
+  'trendline_cross_down',
+  'trendline_above',
+  'trendline_below',
   'candle_close_above',
   'candle_close_below',
 ]);
@@ -73,6 +92,8 @@ export function buildPriceAlertGuideLines(
     active: boolean;
     conditionType: string;
     thresholdValue: number;
+    thresholdUpper?: number | null;
+    trendline?: TrendlineAlertGeometry | null;
   }>,
   symbol: string,
   showAlertLines: boolean,
@@ -80,6 +101,7 @@ export function buildPriceAlertGuideLines(
 ): VelaGuideLine[] {
   if (!showAlertLines) return [];
   const nextLines: VelaGuideLine[] = [];
+  const nowMs = Date.now();
   for (const rule of alerts) {
     if (
       rule.symbol !== symbol ||
@@ -90,12 +112,73 @@ export function buildPriceAlertGuideLines(
     ) {
       continue;
     }
+    if (isTrendlineAlertCondition(rule.conditionType) && rule.trendline) {
+      const nowLevel = evaluateTrendlinePriceAt(rule.trendline, nowMs) ?? rule.thresholdValue;
+      if (!Number.isFinite(nowLevel) || nowLevel <= 0) continue;
+      const pinDirection: 'up' | 'down' | undefined =
+        rule.conditionType === 'trendline_cross_up' || rule.conditionType === 'trendline_above'
+          ? 'up'
+          : rule.conditionType === 'trendline_cross_down' || rule.conditionType === 'trendline_below'
+            ? 'down'
+            : undefined;
+      nextLines.push({
+        id: rule.id,
+        price: nowLevel,
+        color: '#00e0ff',
+        width: 1.5,
+        lineStyle: 'dashed',
+        extendLine: false,
+        trendline: rule.trendline,
+        pin: true,
+        pinDirection,
+        pinText: formatAlertPrice(nowLevel),
+      });
+      continue;
+    }
+    const isRect =
+      rule.conditionType === 'rect_enter' ||
+      rule.conditionType === 'rect_exit' ||
+      rule.conditionType === 'rect_inside' ||
+      rule.conditionType === 'rect_outside';
+    if (isRect) {
+      const upperVal =
+        typeof rule.thresholdUpper === 'number' &&
+        Number.isFinite(rule.thresholdUpper) &&
+        rule.thresholdUpper > 0
+          ? rule.thresholdUpper
+          : rule.thresholdValue;
+      const low = Math.min(rule.thresholdValue, upperVal);
+      const high = Math.max(rule.thresholdValue, upperVal);
+      nextLines.push({
+        id: `${rule.id}:low`,
+        price: low,
+        color: '#00e0ff',
+        width: 1.25,
+        lineStyle: 'dashed',
+        bandUpperPrice: high,
+        bandFillColor: 'rgba(0, 224, 255, 0.08)',
+      });
+      nextLines.push({
+        id: `${rule.id}:high`,
+        price: high,
+        color: '#00e0ff',
+        width: 1.25,
+        lineStyle: 'dashed',
+        pin: true,
+        pinDirection:
+          rule.conditionType === 'rect_enter' || rule.conditionType === 'rect_inside'
+            ? 'up'
+            : 'down',
+        pinText: `${formatAlertPrice(low)}–${formatAlertPrice(high)}`,
+      });
+      continue;
+    }
     const isUp =
       rule.conditionType === 'price_above' || rule.conditionType === 'candle_close_above';
     nextLines.push({
       id: rule.id,
       price: rule.thresholdValue,
-      color: '#f59e0b',
+      color: '#00e0ff',
       width: 1.5,
       lineStyle: 'dashed',
       pin: true,
@@ -362,7 +445,7 @@ function drawAlertPinBadge(
   ctx.fill();
 
   if (textLabel) {
-    ctx.fillStyle = '#fef3c7';
+    ctx.fillStyle = '#cffafe';
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     ctx.fillText(textLabel, px + padX + pinIconW + gap, py + pillH / 2 + 0.5);
@@ -370,10 +453,41 @@ function drawAlertPinBadge(
   ctx.restore();
 }
 
+function mapEpochMsToCanvasX(
+  coords: VelaCoords,
+  ms: number,
+  bars: readonly OHLCV[]
+): number | null {
+  if (!Number.isFinite(ms)) return null;
+  if (bars.length >= 2) {
+    const firstMs = bars[0].time;
+    const lastMs = bars[bars.length - 1].time;
+    const barMs = Math.max(
+      1000,
+      Math.round(bars[bars.length - 1].time - bars[bars.length - 2].time) ||
+        coords.barInterval ||
+        60_000
+    );
+    if (ms > lastMs) {
+      const logical = bars.length - 1 + (ms - lastMs) / barMs;
+      const x = coords.logicalToX(logical);
+      return Number.isFinite(x) ? x : null;
+    }
+    if (ms < firstMs) {
+      const logical = (ms - firstMs) / barMs;
+      const x = coords.logicalToX(logical);
+      return Number.isFinite(x) ? x : null;
+    }
+  }
+  const x = coords.timeToX(ms);
+  return Number.isFinite(x) ? x : null;
+}
+
 function drawGuideLinesOnCanvas(
   ctx: CanvasRenderingContext2D,
   vp: VelaViewportSnapshot,
-  lines: readonly VelaGuideLine[]
+  lines: readonly VelaGuideLine[],
+  bars: readonly OHLCV[]
 ): void {
   if (lines.length === 0) return;
   ctx.save();
@@ -383,6 +497,93 @@ function drawGuideLinesOnCanvas(
     const rawY = vp.coords.priceToY(line.price, vp.scale, vp.bounds);
     if (!Number.isFinite(rawY)) continue;
     const y = rawY - vp.bounds.top;
+
+    if (line.trendline) {
+      const x1 = mapEpochMsToCanvasX(vp.coords, line.trendline.t1Ms, bars);
+      const x2 = mapEpochMsToCanvasX(vp.coords, line.trendline.t2Ms, bars);
+      const ry1 = vp.coords.priceToY(line.trendline.p1, vp.scale, vp.bounds);
+      const ry2 = vp.coords.priceToY(line.trendline.p2, vp.scale, vp.bounds);
+      if (
+        x1 !== null &&
+        x2 !== null &&
+        Number.isFinite(ry1) &&
+        Number.isFinite(ry2)
+      ) {
+        const y1 = ry1 - vp.bounds.top;
+        const y2 = ry2 - vp.bounds.top;
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        let drawX1 = x1;
+        let drawY1 = y1;
+        let drawX2 = x2;
+        let drawY2 = y2;
+        if (Math.abs(dx) > 1e-4) {
+          const slope = dy / dx;
+          if (line.trendline.extendLeft) {
+            drawX1 = 0;
+            drawY1 = y1 + slope * (0 - x1);
+          }
+          if (line.trendline.extendRight !== false) {
+            drawX2 = vp.width;
+            drawY2 = y1 + slope * (vp.width - x1);
+          }
+        }
+        ctx.save();
+        ctx.strokeStyle = line.color;
+        ctx.lineWidth = Math.max(1, line.width);
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(drawX1, drawY1);
+        ctx.lineTo(drawX2, drawY2);
+        ctx.stroke();
+
+        // Subtle anchor point markers along the trendline
+        ctx.setLineDash([]);
+        ctx.fillStyle = line.color;
+        for (const [ax, ay] of [
+          [x1, y1],
+          [x2, y2],
+        ]) {
+          if (ax >= -6 && ax <= vp.width + 6 && ay >= -6 && ay <= vp.height + 6) {
+            ctx.beginPath();
+            ctx.arc(ax, ay, 2.75, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
+      if (line.pin && y >= -2 && y <= vp.height + 2) {
+        drawAlertPinBadge(
+          ctx,
+          vp,
+          Math.round(y) + 0.5,
+          line.color,
+          line.pinDirection,
+          line.pinText
+        );
+      }
+      continue;
+    }
+
+    if (
+      typeof line.bandUpperPrice === 'number' &&
+      Number.isFinite(line.bandUpperPrice) &&
+      line.bandFillColor
+    ) {
+      const rawUpperY = vp.coords.priceToY(line.bandUpperPrice, vp.scale, vp.bounds);
+      if (Number.isFinite(rawUpperY)) {
+        const upperY = rawUpperY - vp.bounds.top;
+        const bandTop = Math.max(0, Math.min(y, upperY));
+        const bandBot = Math.min(vp.height, Math.max(y, upperY));
+        if (bandBot > bandTop) {
+          ctx.save();
+          ctx.fillStyle = line.bandFillColor;
+          ctx.fillRect(0, bandTop, vp.width, bandBot - bandTop);
+          ctx.restore();
+        }
+      }
+    }
+
     if (y < -2 || y > vp.height + 2) continue;
 
     const crispY = Math.round(y) + 0.5;
@@ -486,7 +687,7 @@ function createOverlayLayerInstance(): RendererLayerInstance {
 
       const guideLines = bridge.getGuideLines();
       if (guideLines.length > 0) {
-        drawGuideLinesOnCanvas(ctx, vp, guideLines);
+        drawGuideLinesOnCanvas(ctx, vp, guideLines, args.bars);
       }
 
       ctx.restore();

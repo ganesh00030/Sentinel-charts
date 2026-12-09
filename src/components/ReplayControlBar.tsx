@@ -133,7 +133,7 @@ export function ReplayControlBar({
     >
       {/* Left: Playback Transport & Start Candle Selection */}
       <div className="flex items-center gap-1.5 flex-wrap">
-        <span className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#f5bf35] px-1.5 py-0.5 rounded bg-[#f5bf35]/12 border border-[#f5bf35]/35">
+        <span className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#00e0ff] px-1.5 py-0.5 rounded bg-[#00e0ff]/12 border border-[#00e0ff]/35">
           Replay · {symbol}
         </span>
 

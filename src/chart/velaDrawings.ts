@@ -4012,7 +4012,7 @@ export function resolveActiveHandleReadout(chart: unknown): ActiveHandleReadout 
         : dtype === VELA_LONG_POSITION_TYPE
           ? '#10b981'
           : dtype === 'fibretracement' || dtype === 'fibextension'
-            ? '#f5bf35'
+            ? '#00e0ff'
             : '#00e0ff';
     return projectReadout(target, st.draft.paneId || 'price', roleLabel, accentColor, null);
   }
@@ -4084,7 +4084,7 @@ export function resolveActiveHandleReadout(chart: unknown): ActiveHandleReadout 
       accentColor = '#00e0ff';
     } else if (dtype === 'fibretracement' || dtype === 'fibextension') {
       roleLabel = `FIB ${anchorIndex + 1}`;
-      accentColor = '#f5bf35';
+      accentColor = '#00e0ff';
     }
 
     return projectReadout(target, paneId, roleLabel, accentColor, deltaPct);
@@ -6137,7 +6137,7 @@ export function installVelaAutoLockSupport(
     btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     btn.setAttribute('aria-label', tip);
     btn.style.opacity = on ? '1' : '0.5';
-    btn.style.color = on ? '#f5bf35' : '';
+    btn.style.color = on ? '#00e0ff' : '';
     btn.innerHTML = iconHitHtml(on ? AUTO_LOCK_ON_SVG : AUTO_LOCK_OFF_SVG);
     ud.toolbar?.tipText?.set(btn, tip);
   };

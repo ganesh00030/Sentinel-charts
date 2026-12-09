@@ -163,7 +163,7 @@ export function SnapshotModal({
                 onClose();
                 onSaveToNote();
               }}
-              className="py-2.5 px-3 rounded-lg bg-[#07090e] text-[#cbd5e1] border border-[#1e293b] font-semibold text-xs inline-flex items-center justify-center gap-1.5 hover:border-[#f59e0b] hover:text-[#f59e0b] transition-colors cursor-pointer"
+              className="py-2.5 px-3 rounded-lg bg-[#07090e] text-[#cbd5e1] border border-[#1e293b] font-semibold text-xs inline-flex items-center justify-center gap-1.5 hover:border-[#00e0ff] hover:text-[#00e0ff] transition-colors cursor-pointer"
             >
               <FileText className="w-4 h-4" aria-hidden="true" />
               <span>Attach to Note</span>

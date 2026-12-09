@@ -856,7 +856,7 @@ export function LiquidationHeatmapPanel({
                 onClick={() => setCoinPickerOpen((v) => !v)}
                 className="h-7 px-2.5 rounded-lg bg-[#151a24] border border-[#242d3e] hover:border-[#384660] text-xs font-bold text-[#f8fafc] inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <span className="w-4 h-4 rounded-full bg-[#f59e0b]/20 text-[#f59e0b] text-[9px] font-bold inline-flex items-center justify-center">
+                <span className="w-4 h-4 rounded-full bg-[#00e0ff]/20 text-[#00e0ff] text-[9px] font-bold inline-flex items-center justify-center">
                   {coinLabel.slice(0, 1)}
                 </span>
                 <span>{scope === 'pair' ? selectedSymbol : coinLabel}</span>

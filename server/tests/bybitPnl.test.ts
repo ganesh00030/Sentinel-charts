@@ -351,3 +351,158 @@ test('computeLiveBybitWalletSummary updates live Open P&L and Equity for non-act
   assert.equal(summary.walletBalance, 2_500);
   assert.equal(summary.availableBalance, 2_100);
 });
+
+test('BybitPrivateClient enforces LastPrice Market TP/SL, decimal formatting, openOrder TP/SL parsing, and Hedge Mode setTradingStop retry', async () => {
+  const captured: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  let tradingStopCalls = 0;
+
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('/v5/market/time')) {
+      return new Response(
+        JSON.stringify({ retCode: 0, retMsg: 'OK', time: 1_700_000_000_000 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    const parsedBody =
+      typeof init?.body === 'string'
+        ? (JSON.parse(init.body) as Record<string, unknown>)
+        : undefined;
+    captured.push({ url, body: parsedBody });
+
+    if (url.includes('/v5/order/create')) {
+      return new Response(
+        JSON.stringify({
+          retCode: 0,
+          retMsg: 'OK',
+          result: { orderId: 'bybit-ord-1', orderLinkId: 'link-1' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/v5/order/realtime')) {
+      return new Response(
+        JSON.stringify({
+          retCode: 0,
+          retMsg: 'OK',
+          result: {
+            list: [
+              {
+                orderId: 'bybit-ord-1',
+                symbol: '1000PEPEUSDT',
+                side: 'Buy',
+                orderType: 'Limit',
+                qty: '5000',
+                price: '0.00000085',
+                leavesQty: '5000',
+                reduceOnly: false,
+                takeProfit: '0.00000095',
+                stopLoss: '0.0000008',
+                orderStatus: 'New',
+                createdTime: '1700000000000',
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/v5/position/list')) {
+      return new Response(
+        JSON.stringify({
+          retCode: 0,
+          retMsg: 'OK',
+          result: {
+            list: [
+              {
+                symbol: 'SHIB1000USDT',
+                side: 'Buy',
+                positionIdx: '1',
+                size: '2000000',
+                avgPrice: '0.003281',
+                markPrice: '0.00329',
+                liqPrice: '0.0029',
+                leverage: '10',
+                unrealisedPnl: '18',
+                positionValue: '6562',
+                takeProfit: '0.003356',
+                stopLoss: '0.003256',
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/v5/position/trading-stop')) {
+      tradingStopCalls += 1;
+      if (parsedBody?.positionIdx === 0) {
+        return new Response(
+          JSON.stringify({
+            retCode: 10001,
+            retMsg: 'position idx not match position mode',
+            result: {},
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ retCode: 0, retMsg: 'OK', result: {} }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+
+    return new Response(JSON.stringify({ retCode: 0, retMsg: 'OK', result: {} }), { status: 200 });
+  };
+
+  const client = new BybitPrivateClient(
+    { apiKey: 'test-key', apiSecret: 'test-secret', testnet: true },
+    fakeFetch
+  );
+
+  await client.placeOrder({
+    symbol: '1000PEPEUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 5000,
+    price: 8.5e-7,
+    takeProfit: 9.5e-7,
+    stopLoss: 8e-7,
+    reduceOnly: false,
+  });
+
+  const orderCreate = captured.find((c) => c.url.includes('/v5/order/create'))?.body;
+  assert.ok(orderCreate);
+  // Plain decimal strings (never "8e-7") + explicit Market & LastPrice SL/TP triggers
+  assert.equal(orderCreate.price, '0.00000085');
+  assert.equal(orderCreate.takeProfit, '0.00000095');
+  assert.equal(orderCreate.stopLoss, '0.0000008');
+  assert.equal(orderCreate.tpslMode, 'Full');
+  assert.equal(orderCreate.tpTriggerBy, 'LastPrice');
+  assert.equal(orderCreate.slTriggerBy, 'LastPrice');
+  assert.equal(orderCreate.tpOrderType, 'Market');
+  assert.equal(orderCreate.slOrderType, 'Market');
+
+  const orders = await client.getOpenOrders('1000PEPEUSDT');
+  assert.equal(orders.length, 1);
+  assert.equal(orders[0].takeProfit, 9.5e-7);
+  assert.equal(orders[0].stopLoss, 8e-7);
+
+  // Hedge mode auto-resolves positionIdx=1 after positionIdx=0 receives retCode 10001
+  const res = await client.setTradingStop({
+    symbol: 'SHIB1000USDT',
+    takeProfit: 0.003356,
+    stopLoss: 0.003256,
+  });
+  assert.equal(res.ok, true);
+  assert.equal(tradingStopCalls, 2);
+  const lastStopCall = captured.filter((c) => c.url.includes('/v5/position/trading-stop')).at(-1)?.body;
+  assert.equal(lastStopCall?.positionIdx, 1);
+  assert.equal(lastStopCall?.slTriggerBy, 'LastPrice');
+  assert.equal(lastStopCall?.slOrderType, 'Market');
+});
+

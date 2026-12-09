@@ -320,6 +320,15 @@ export interface AnalysisNoteRecord {
 export type AlertConditionType =
   | 'price_above'
   | 'price_below'
+  | 'rect_enter'
+  | 'rect_exit'
+  | 'rect_inside'
+  | 'rect_outside'
+  | 'trendline_cross'
+  | 'trendline_cross_up'
+  | 'trendline_cross_down'
+  | 'trendline_above'
+  | 'trendline_below'
   | 'rsi_above'
   | 'rsi_below'
   | 'ema_cross_bull'
@@ -332,7 +341,104 @@ export type AlertConditionType =
   | 'smc_choch_bear'
   | 'smc_ob_tap';
 
+export interface TrendlineAlertGeometry {
+  t1Ms: number;
+  p1: number;
+  t2Ms: number;
+  p2: number;
+  extendLeft?: boolean;
+  extendRight?: boolean;
+}
+
+export function isTrendlineAlertCondition(conditionType: string): boolean {
+  return (
+    conditionType === 'trendline_cross' ||
+    conditionType === 'trendline_cross_up' ||
+    conditionType === 'trendline_cross_down' ||
+    conditionType === 'trendline_above' ||
+    conditionType === 'trendline_below'
+  );
+}
+
+export function normalizeTrendlineGeometry(
+  raw: unknown
+): TrendlineAlertGeometry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const g = raw as Record<string, unknown>;
+  const t1Ms = Number(g.t1Ms);
+  const p1 = Number(g.p1);
+  const t2Ms = Number(g.t2Ms);
+  const p2 = Number(g.p2);
+  if (
+    !Number.isFinite(t1Ms) ||
+    t1Ms <= 0 ||
+    !Number.isFinite(p1) ||
+    p1 <= 0 ||
+    !Number.isFinite(t2Ms) ||
+    t2Ms <= 0 ||
+    !Number.isFinite(p2) ||
+    p2 <= 0
+  ) {
+    return null;
+  }
+  const normalized: TrendlineAlertGeometry =
+    t1Ms <= t2Ms
+      ? {
+          t1Ms,
+          p1,
+          t2Ms,
+          p2,
+          extendLeft: Boolean(g.extendLeft),
+          extendRight: g.extendRight !== false,
+        }
+      : {
+          t1Ms: t2Ms,
+          p1: p2,
+          t2Ms: t1Ms,
+          p2: p1,
+          extendLeft: Boolean(g.extendLeft),
+          extendRight: g.extendRight !== false,
+        };
+  return normalized;
+}
+
+export function evaluateTrendlinePriceAt(
+  geometry: TrendlineAlertGeometry | null | undefined,
+  atMs: number
+): number | null {
+  if (!geometry || !Number.isFinite(atMs)) return null;
+  const { t1Ms, p1, t2Ms, p2, extendLeft = false, extendRight = true } = geometry;
+  if (
+    !Number.isFinite(t1Ms) ||
+    !Number.isFinite(p1) ||
+    p1 <= 0 ||
+    !Number.isFinite(t2Ms) ||
+    !Number.isFinite(p2) ||
+    p2 <= 0
+  ) {
+    return null;
+  }
+  const startT = t1Ms <= t2Ms ? t1Ms : t2Ms;
+  const startP = t1Ms <= t2Ms ? p1 : p2;
+  const endT = t1Ms <= t2Ms ? t2Ms : t1Ms;
+  const endP = t1Ms <= t2Ms ? p2 : p1;
+
+  if (!extendLeft && atMs < startT) return null;
+  if (!extendRight && atMs > endT) return null;
+
+  const dt = endT - startT;
+  const price =
+    Math.abs(dt) < 1
+      ? endP
+      : startP + ((endP - startP) * (atMs - startT)) / dt;
+
+  if (!Number.isFinite(price) || price <= 0) return null;
+  return price;
+}
+
 export type AlertChannel = 'in_app' | 'telegram' | 'fcm';
+
+export const DEFAULT_ALERT_CHANNELS: readonly AlertChannel[] = ['in_app', 'telegram', 'fcm'];
 
 export type AlertTriggerFrequency = 'once' | 'every_time';
 
@@ -343,6 +449,9 @@ export interface AlertRuleRecord {
   timeframe: string;
   conditionType: AlertConditionType;
   thresholdValue: number;
+  thresholdUpper?: number | null;
+  trendline?: TrendlineAlertGeometry | null;
+  note?: string | null;
   channelsJson: string;
   frequency?: AlertTriggerFrequency;
   active: boolean;
@@ -357,6 +466,7 @@ export interface AlertLogRecord {
   symbol: string;
   triggerPrice: number;
   message: string;
+  note?: string | null;
   deliveredChannels: string[];
   triggeredAt: string;
   disarmed?: boolean;
@@ -917,6 +1027,7 @@ export interface BybitWalletSummary {
 export interface BybitPosition {
   symbol: string;
   side: 'Buy' | 'Sell' | 'None';
+  positionIdx?: number;
   size: number;
   avgPrice: number;
   markPrice: number;
@@ -932,11 +1043,13 @@ export interface BybitOpenOrder {
   orderId: string;
   symbol: string;
   side: 'Buy' | 'Sell';
-  orderType: 'Market' | 'Limit';
+  orderType: 'Market' | 'Limit' | 'Stop';
   qty: number;
   price: number;
   leavesQty: number;
   reduceOnly: boolean;
+  takeProfit?: number | null;
+  stopLoss?: number | null;
   orderStatus: string;
   createdTime: number;
 }

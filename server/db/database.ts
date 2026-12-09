@@ -4,6 +4,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_WATCHLIST_SYMBOLS,
+  normalizeTrendlineGeometry,
   upgradeDefaultWatchlistSymbolsIfNeeded,
   type AlertLogRecord,
   type AlertRuleRecord,
@@ -13,6 +14,7 @@ import {
   type DrawingRecord,
   type PaperAccountState,
   type SmcSentinelAlertRule,
+  type TrendlineAlertGeometry,
   type UserProfile,
 } from '../../shared/types.ts';
 
@@ -151,7 +153,10 @@ export class AppDatabase {
         timeframe TEXT NOT NULL,
         condition_type TEXT NOT NULL,
         threshold_value REAL NOT NULL,
-        channels_json TEXT NOT NULL DEFAULT '["in_app"]',
+        threshold_upper REAL,
+        trendline_json TEXT,
+        note TEXT,
+        channels_json TEXT NOT NULL DEFAULT '["in_app","telegram","fcm"]',
         trigger_frequency TEXT NOT NULL DEFAULT 'every_time',
         active INTEGER NOT NULL DEFAULT 1,
         triggered_count INTEGER NOT NULL DEFAULT 0,
@@ -168,6 +173,7 @@ export class AppDatabase {
         symbol TEXT NOT NULL,
         trigger_price REAL NOT NULL,
         message TEXT NOT NULL,
+        note TEXT,
         delivered_channels_json TEXT NOT NULL,
         triggered_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
@@ -238,6 +244,19 @@ export class AppDatabase {
       this.db.exec(
         "ALTER TABLE alert_rules ADD COLUMN trigger_frequency TEXT NOT NULL DEFAULT 'every_time'"
       );
+    }
+    if (!alertCols.some((c) => c.name === 'note')) {
+      this.db.exec('ALTER TABLE alert_rules ADD COLUMN note TEXT');
+    }
+    if (!alertCols.some((c) => c.name === 'threshold_upper')) {
+      this.db.exec('ALTER TABLE alert_rules ADD COLUMN threshold_upper REAL');
+    }
+    if (!alertCols.some((c) => c.name === 'trendline_json')) {
+      this.db.exec('ALTER TABLE alert_rules ADD COLUMN trendline_json TEXT');
+    }
+    const alertLogCols = this.db.prepare('PRAGMA table_info(alert_logs)').all() as Array<{ name: string }>;
+    if (!alertLogCols.some((c) => c.name === 'note')) {
+      this.db.exec('ALTER TABLE alert_logs ADD COLUMN note TEXT');
     }
     const tradeCredCols = this.db
       .prepare('PRAGMA table_info(bybit_trade_credentials)')
@@ -687,7 +706,7 @@ export class AppDatabase {
   public listAlerts(userId: string): AlertRuleRecord[] {
     const rows = this.db
       .prepare(
-        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, trigger_frequency, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE user_id = ? ORDER BY created_at DESC'
+        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, threshold_upper, trendline_json, note, channels_json, trigger_frequency, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE user_id = ? ORDER BY created_at DESC'
       )
       .all(userId) as Array<Record<string, unknown>>;
 
@@ -697,7 +716,7 @@ export class AppDatabase {
   public listAllActiveAlerts(): Array<AlertRuleRecord & { userId: string }> {
     const rows = this.db
       .prepare(
-        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, trigger_frequency, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE active = 1'
+        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, threshold_upper, trendline_json, note, channels_json, trigger_frequency, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE active = 1'
       )
       .all() as Array<Record<string, unknown>>;
 
@@ -707,13 +726,27 @@ export class AppDatabase {
   public findAlertById(userId: string, alertId: string): AlertRuleRecord | undefined {
     const row = this.db
       .prepare(
-        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, trigger_frequency, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE id = ? AND user_id = ?'
+        'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, threshold_upper, trendline_json, note, channels_json, trigger_frequency, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE id = ? AND user_id = ?'
       )
       .get(alertId, userId) as Record<string, unknown> | undefined;
     return row ? this.mapAlertRow(row) : undefined;
   }
 
   private mapAlertRow(r: Record<string, unknown>): AlertRuleRecord {
+    const cleanNote = typeof r.note === 'string' && r.note.trim() ? r.note.trim() : null;
+    const rawUpper = r.threshold_upper;
+    const thresholdUpper =
+      rawUpper !== null && rawUpper !== undefined && Number.isFinite(Number(rawUpper)) && Number(rawUpper) > 0
+        ? Number(rawUpper)
+        : null;
+    let trendline: TrendlineAlertGeometry | null = null;
+    if (typeof r.trendline_json === 'string' && r.trendline_json.trim()) {
+      try {
+        trendline = normalizeTrendlineGeometry(JSON.parse(r.trendline_json));
+      } catch {
+        trendline = null;
+      }
+    }
     return {
       id: String(r.id),
       userId: r.user_id ? String(r.user_id) : undefined,
@@ -721,6 +754,9 @@ export class AppDatabase {
       timeframe: String(r.timeframe),
       conditionType: String(r.condition_type) as AlertRuleRecord['conditionType'],
       thresholdValue: Number(r.threshold_value),
+      thresholdUpper,
+      trendline,
+      note: cleanNote,
       channelsJson: String(r.channels_json),
       frequency: r.trigger_frequency === 'once' ? 'once' : 'every_time',
       active: Boolean(r.active),
@@ -737,6 +773,9 @@ export class AppDatabase {
       timeframe: string;
       conditionType: AlertRuleRecord['conditionType'];
       thresholdValue: number;
+      thresholdUpper?: number | null;
+      trendline?: TrendlineAlertGeometry | null;
+      note?: string | null;
       channels: string[];
       frequency?: AlertTriggerFrequency;
     }
@@ -745,11 +784,19 @@ export class AppDatabase {
     const now = new Date().toISOString();
     const channelsJson = JSON.stringify(input.channels);
     const frequency: AlertTriggerFrequency = input.frequency === 'once' ? 'once' : 'every_time';
+    const cleanNote =
+      typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 240) : null;
+    const thresholdUpper =
+      typeof input.thresholdUpper === 'number' && Number.isFinite(input.thresholdUpper) && input.thresholdUpper > 0
+        ? input.thresholdUpper
+        : null;
+    const trendline = normalizeTrendlineGeometry(input.trendline);
+    const trendlineJson = trendline ? JSON.stringify(trendline) : null;
 
     this.db
       .prepare(
-        `INSERT INTO alert_rules (id, user_id, symbol, timeframe, condition_type, threshold_value, channels_json, trigger_frequency, active, triggered_count, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`
+        `INSERT INTO alert_rules (id, user_id, symbol, timeframe, condition_type, threshold_value, threshold_upper, trendline_json, note, channels_json, trigger_frequency, active, triggered_count, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`
       )
       .run(
         id,
@@ -758,6 +805,9 @@ export class AppDatabase {
         input.timeframe,
         input.conditionType,
         input.thresholdValue,
+        thresholdUpper,
+        trendlineJson,
+        cleanNote,
         channelsJson,
         frequency,
         now
@@ -771,6 +821,9 @@ export class AppDatabase {
       timeframe: input.timeframe,
       conditionType: input.conditionType,
       thresholdValue: input.thresholdValue,
+      thresholdUpper,
+      trendline,
+      note: cleanNote,
       channelsJson,
       frequency,
       active: true,
@@ -803,6 +856,7 @@ export class AppDatabase {
     symbol: string;
     triggerPrice: number;
     message: string;
+    note?: string | null;
     deliveredChannels: string[];
     disarmRule?: boolean;
   }): {
@@ -811,6 +865,7 @@ export class AppDatabase {
     symbol: string;
     triggerPrice: number;
     message: string;
+    note: string | null;
     deliveredChannels: string[];
     triggeredAt: string;
     disarmed?: boolean;
@@ -819,12 +874,14 @@ export class AppDatabase {
     const now = new Date().toISOString();
     const channelsJson = JSON.stringify(input.deliveredChannels);
     const shouldDisarm = Boolean(input.disarmRule);
+    const cleanNote =
+      typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 240) : null;
 
     const tx = this.db.transaction(() => {
       this.db
         .prepare(
-          `INSERT INTO alert_logs (id, alert_id, user_id, symbol, trigger_price, message, delivered_channels_json, triggered_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO alert_logs (id, alert_id, user_id, symbol, trigger_price, message, note, delivered_channels_json, triggered_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           id,
@@ -833,6 +890,7 @@ export class AppDatabase {
           input.symbol,
           input.triggerPrice,
           input.message,
+          cleanNote,
           channelsJson,
           now
         );
@@ -863,6 +921,7 @@ export class AppDatabase {
       symbol: input.symbol,
       triggerPrice: input.triggerPrice,
       message: input.message,
+      note: cleanNote,
       deliveredChannels: input.deliveredChannels,
       triggeredAt: now,
       ...(shouldDisarm ? { disarmed: true } : {}),
@@ -1006,18 +1065,19 @@ export class AppDatabase {
     symbol: string;
     triggerPrice: number;
     message: string;
+    note: string | null;
     deliveredChannels: string[];
     triggeredAt: string;
   }> {
     const rows = this.db
       .prepare(
-        `SELECT id, alert_id, symbol, trigger_price, message, delivered_channels_json, triggered_at
+        `SELECT id, alert_id, symbol, trigger_price, message, note, delivered_channels_json, triggered_at
          FROM (
-           SELECT id, alert_id, symbol, trigger_price, message, delivered_channels_json, triggered_at
+           SELECT id, alert_id, symbol, trigger_price, message, note, delivered_channels_json, triggered_at
            FROM alert_logs
            WHERE user_id = ?
            UNION ALL
-           SELECT id, rule_id AS alert_id, symbol, trigger_price, message, delivered_channels_json, triggered_at
+           SELECT id, rule_id AS alert_id, symbol, trigger_price, message, NULL AS note, delivered_channels_json, triggered_at
            FROM smc_event_logs
            WHERE user_id = ?
          )
@@ -1040,6 +1100,7 @@ export class AppDatabase {
         symbol: String(r.symbol),
         triggerPrice: Number(r.trigger_price),
         message: String(r.message),
+        note: typeof r.note === 'string' && r.note.trim() ? r.note.trim() : null,
         deliveredChannels,
         triggeredAt: String(r.triggered_at),
       };

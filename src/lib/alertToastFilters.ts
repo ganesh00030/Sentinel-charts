@@ -1,5 +1,5 @@
-import { isCryptocapUsdtD, type AlertLogRecord, type SmcDirection } from '../../shared/types';
-import { ALL_SMC_EVENTS_MAP } from './smcSentinelConfig';
+import { isCryptocapUsdtD, type AlertLogRecord, type SmcDirection } from '../../shared/types.ts';
+import { ALL_SMC_EVENTS_MAP } from './smcSentinelConfig.ts';
 
 export interface MutedAlertFilters {
   ruleIds: string[];
@@ -19,6 +19,15 @@ const EXTRA_EVENT_LABELS: Record<string, string> = {
   price_alert: 'Price Alert',
   price_above: 'Price Cross Above',
   price_below: 'Price Cross Below',
+  rect_enter: 'Entering rectangle',
+  rect_exit: 'Exiting rectangle',
+  rect_inside: 'Inside rectangle',
+  rect_outside: 'Outside rectangle',
+  trendline_cross: 'Crossing trendline',
+  trendline_cross_up: 'Crossing Up trendline',
+  trendline_cross_down: 'Crossing Down trendline',
+  trendline_above: 'Greater Than trendline',
+  trendline_below: 'Less Than trendline',
   candle_close_above: 'Candle Close Above',
   candle_close_below: 'Candle Close Below',
   rsi_above: 'RSI-14 Above',
@@ -176,6 +185,33 @@ export function extractEventIdsFromAlertLog(log: AlertLogRecord): string[] {
   if (low.includes('price cross below') || low.includes('fell to/below')) {
     return ['price_below'];
   }
+  if (low.includes('entering rectangle') || low.includes('entered rectangle')) {
+    return ['rect_enter'];
+  }
+  if (low.includes('exiting rectangle') || low.includes('exited rectangle')) {
+    return ['rect_exit'];
+  }
+  if (low.includes('inside rectangle')) {
+    return ['rect_inside'];
+  }
+  if (low.includes('outside rectangle')) {
+    return ['rect_outside'];
+  }
+  if (low.includes('crossed above trendline') || low.includes('crossing up trendline')) {
+    return ['trendline_cross_up'];
+  }
+  if (low.includes('crossed below trendline') || low.includes('crossing down trendline')) {
+    return ['trendline_cross_down'];
+  }
+  if (low.includes('above trendline') || low.includes('greater than trendline')) {
+    return ['trendline_above'];
+  }
+  if (low.includes('below trendline') || low.includes('less than trendline')) {
+    return ['trendline_below'];
+  }
+  if (low.includes('crossed trendline') || low.includes('crossing trendline')) {
+    return ['trendline_cross'];
+  }
   if (low.includes('price alert')) {
     return ['price_alert'];
   }
@@ -324,6 +360,7 @@ export interface FormattedToastDisplay {
   tfShort: string;
   pairs: string[];
   detailLine: string | null;
+  note: string | null;
   timeFooter: string;
   eventIds: string[];
   ruleIds: string[];
@@ -348,11 +385,27 @@ export function formatAlertToastDisplay(log: AlertLogRecord): FormattedToastDisp
   const eventIds = extractEventIdsFromAlertLog(log);
   const ruleIds = extractRuleIdsFromAlertLog(log);
   const isTest = log.message.startsWith('[TEST]');
-  const isPriceAlert =
+  const cleanNote = typeof log.note === 'string' && log.note.trim() ? log.note.trim() : null;
+  const isRectAlert =
     eventIds.length === 1 &&
-    (eventIds[0] === 'price_alert' ||
-      eventIds[0] === 'price_above' ||
-      eventIds[0] === 'price_below');
+    (eventIds[0] === 'rect_enter' ||
+      eventIds[0] === 'rect_exit' ||
+      eventIds[0] === 'rect_inside' ||
+      eventIds[0] === 'rect_outside');
+  const isTrendlineAlert =
+    eventIds.length === 1 &&
+    (eventIds[0] === 'trendline_cross' ||
+      eventIds[0] === 'trendline_cross_up' ||
+      eventIds[0] === 'trendline_cross_down' ||
+      eventIds[0] === 'trendline_above' ||
+      eventIds[0] === 'trendline_below');
+  const isPriceAlert =
+    isRectAlert ||
+    isTrendlineAlert ||
+    (eventIds.length === 1 &&
+      (eventIds[0] === 'price_alert' ||
+        eventIds[0] === 'price_above' ||
+        eventIds[0] === 'price_below'));
 
   const pairs =
     Array.isArray(log.symbols) && log.symbols.length > 0
@@ -366,16 +419,29 @@ export function formatAlertToastDisplay(log: AlertLogRecord): FormattedToastDisp
     (() => {
       const m = /\[([^\]]+)\]\s*$/.exec(log.message);
       if (m?.[1] && m[1].toUpperCase() !== 'TEST') return m[1];
-      return isPriceAlert ? `${log.symbol} Price Alert` : `${log.symbol} Rule`;
+      return isRectAlert
+        ? `${log.symbol} Rectangle Alert`
+        : isTrendlineAlert
+          ? `${log.symbol} Trendline Alert`
+          : isPriceAlert
+            ? `${log.symbol} Price Alert`
+            : `${log.symbol} Rule`;
     })();
 
   if (isPriceAlert) {
+    const pairText = isCryptocapUsdtD(log.symbol) ? log.symbol : `${log.symbol}.P`;
+    const alertKindTitle = isRectAlert
+      ? 'Rectangle alert'
+      : isTrendlineAlert
+        ? 'Trendline alert'
+        : 'Price alert';
     return {
       kind: 'price',
-      headerTitle: `Price alert${isTest ? ' [TEST]' : ''}: ${isCryptocapUsdtD(log.symbol) ? log.symbol : `${log.symbol}.P`}`,
+      headerTitle: `${alertKindTitle}${isTest ? ' [TEST]' : ''}: ${pairText}`,
       tfShort: '',
       pairs,
       detailLine: log.message.replace(/^\[TEST\]\s*/i, ''),
+      note: cleanNote,
       timeFooter: formatAlertCloseTime(Date.parse(log.triggeredAt) || Date.now()),
       eventIds,
       ruleIds,
@@ -429,6 +495,7 @@ export function formatAlertToastDisplay(log: AlertLogRecord): FormattedToastDisp
     tfShort,
     pairs,
     detailLine: pairs.length === 0 ? log.message : null,
+    note: cleanNote,
     timeFooter,
     eventIds,
     ruleIds,

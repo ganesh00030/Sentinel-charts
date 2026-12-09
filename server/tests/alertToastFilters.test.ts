@@ -96,4 +96,67 @@ test('formatAlertToastDisplay renders SMC_bot grouped headers and extracts legac
   const priceView = formatAlertToastDisplay(legacyPriceLog);
   assert.equal(priceView.kind, 'price');
   assert.equal(priceView.headerTitle, 'Price alert: BTCUSDT.P');
+  assert.equal(priceView.note, null);
+
+  const notedPriceLog: AlertLogRecord = {
+    ...legacyPriceLog,
+    id: 'log-p2',
+    note: 'Take partial profits here',
+  };
+  const notedView = formatAlertToastDisplay(notedPriceLog);
+  assert.equal(notedView.kind, 'price');
+  assert.equal(notedView.note, 'Take partial profits here');
+
+  const rectLog: AlertLogRecord = {
+    id: 'log-rect-1',
+    alertId: 'rect-1',
+    symbol: 'BTCUSDT',
+    triggerPrice: 61500,
+    message: 'BTCUSDT (15m) · entered rectangle 60000–62000 @ 61500',
+    deliveredChannels: ['in_app', 'telegram', 'fcm'],
+    triggeredAt: '2026-11-29T06:00:00.000Z',
+  };
+  assert.deepEqual(extractEventIdsFromAlertLog(rectLog), ['rect_enter']);
+  const rectView = formatAlertToastDisplay(rectLog);
+  assert.equal(rectView.kind, 'price');
+  assert.equal(rectView.headerTitle, 'Rectangle alert: BTCUSDT.P');
+
+  const trendLog: AlertLogRecord = {
+    id: 'log-tl-1',
+    alertId: 'tl-1',
+    symbol: 'BTCUSDT',
+    triggerPrice: 62050,
+    message: 'BTCUSDT (5m) · crossed above trendline 62000 @ 62050',
+    deliveredChannels: ['in_app', 'telegram', 'fcm'],
+    triggeredAt: '2026-11-29T06:00:00.000Z',
+  };
+  assert.deepEqual(extractEventIdsFromAlertLog(trendLog), ['trendline_cross_up']);
+  const trendView = formatAlertToastDisplay(trendLog);
+  assert.equal(trendView.kind, 'price');
+  assert.equal(trendView.headerTitle, 'Trendline alert: BTCUSDT.P');
 });
+
+test('normalizeSmcSentinelRule defaults omitted or empty channels to in_app + telegram + fcm', async () => {
+  const { normalizeSmcSentinelRule } = await import('../../src/lib/smcSentinelConfig.ts');
+  const defaulted = normalizeSmcSentinelRule({
+    id: 'smc-default-ch',
+    name: 'CHoCH Test',
+    timeframes: ['1H'],
+    events: ['internal_choch'],
+    directions: ['bullish'],
+  });
+  assert.ok(defaulted);
+  assert.deepEqual(defaulted.channels, ['in_app', 'telegram', 'fcm']);
+
+  const emptyChannels = normalizeSmcSentinelRule({
+    id: 'smc-empty-ch',
+    name: 'BOS Test',
+    timeframes: ['4H'],
+    events: ['swing_bos'],
+    directions: ['bearish'],
+    channels: [],
+  });
+  assert.ok(emptyChannels);
+  assert.deepEqual(emptyChannels.channels, ['in_app', 'telegram', 'fcm']);
+});
+

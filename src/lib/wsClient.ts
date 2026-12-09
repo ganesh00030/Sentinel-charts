@@ -407,6 +407,8 @@ export class PerpWsClient {
   private sidecarConnecting = false;
   private sidecarReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private sidecarPingTimer: ReturnType<typeof setInterval> | null = null;
+  private sidecarWakeCheckTimer: ReturnType<typeof setTimeout> | null = null;
+  private sidecarLastActivityAt = 0;
   private sidecarAttempt = 0;
   private readonly sidecarTopics = new Set<string>();
 
@@ -447,7 +449,7 @@ export class PerpWsClient {
       this.sendHeartbeatPing();
       this.resubscribeAll();
     }
-    this.syncSidecarTransport();
+    this.wakeSidecarOnResume();
   };
 
   private readonly handleVisibilityChange = () => {
@@ -462,8 +464,44 @@ export class PerpWsClient {
           this.resubscribeAll();
         }
       }
+      this.wakeSidecarOnResume();
     }
   };
+
+  private wakeSidecarOnResume(): void {
+    if (!this.needsSidecarBackend()) {
+      this.syncSidecarTransport();
+      return;
+    }
+    if (this.sidecarReconnectTimer) {
+      clearTimeout(this.sidecarReconnectTimer);
+      this.sidecarReconnectTimer = null;
+    }
+    if (!this.sidecarOpen && !this.sidecarConnecting) {
+      this.syncSidecarTransport();
+      return;
+    }
+    if (this.sidecarMode === 'ws' && this.sidecarWs?.readyState !== WebSocket.OPEN && !this.sidecarConnecting) {
+      this.teardownSidecar();
+      this.syncSidecarTransport();
+      return;
+    }
+    if (this.sidecarOpen) {
+      const probeAt = Date.now();
+      this.sendSidecar({ op: 'ping' });
+      if (this.sidecarWakeCheckTimer) {
+        clearTimeout(this.sidecarWakeCheckTimer);
+      }
+      this.sidecarWakeCheckTimer = setTimeout(() => {
+        this.sidecarWakeCheckTimer = null;
+        if (this.disposed || !this.needsSidecarBackend()) return;
+        if (this.sidecarOpen && this.sidecarLastActivityAt < probeAt) {
+          this.teardownSidecar();
+          this.syncSidecarTransport();
+        }
+      }, 4_000);
+    }
+  }
 
   private isTransportOpen(): boolean {
     if (this.transport === 'sse') return this.sseOpen;
@@ -1170,6 +1208,7 @@ export class PerpWsClient {
       opened = true;
       this.sidecarConnecting = false;
       this.sidecarOpen = true;
+      this.sidecarLastActivityAt = Date.now();
       this.sidecarAttempt = 0;
       if (this.authToken) {
         this.sendSidecar({ op: 'auth', token: this.authToken });
@@ -1245,6 +1284,7 @@ export class PerpWsClient {
       opened = true;
       this.sidecarConnecting = false;
       this.sidecarOpen = true;
+      this.sidecarLastActivityAt = Date.now();
       this.sidecarAttempt = 0;
       this.startSidecarPing();
 
@@ -1292,6 +1332,7 @@ export class PerpWsClient {
   }
 
   private handleSidecarMessage(parsed: ServerWsMessage): void {
+    this.sidecarLastActivityAt = Date.now();
     if (parsed.type === 'pong' || parsed.type === 'status') return;
     if (parsed.type === 'kline' || parsed.type === 'ticker') {
       this.lastDataAt = Date.now();
@@ -1359,6 +1400,10 @@ export class PerpWsClient {
 
   private teardownSidecar(): void {
     this.stopSidecarPing();
+    if (this.sidecarWakeCheckTimer) {
+      clearTimeout(this.sidecarWakeCheckTimer);
+      this.sidecarWakeCheckTimer = null;
+    }
     if (this.sidecarReconnectTimer) {
       clearTimeout(this.sidecarReconnectTimer);
       this.sidecarReconnectTimer = null;

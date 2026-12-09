@@ -83,7 +83,7 @@ export function ContractOverview({
         >
           <span
             className={`inline-block w-2 h-2 rounded-full ${
-              isLive ? 'bg-[#22c55e]' : isStalled ? 'bg-[#f59e0b]' : 'bg-[#ef4444]'
+              isLive ? 'bg-[#22c55e]' : isStalled ? 'bg-[#00e0ff]' : 'bg-[#ef4444]'
             }`}
             aria-hidden="true"
           />
@@ -119,7 +119,7 @@ export function ContractOverview({
           <div className="text-sm font-medium font-mono-tabular mt-0.5 flex items-baseline gap-2">
             <span
               className={
-                (ticker?.fundingRate ?? 0) >= 0 ? 'text-[#d97706]' : 'text-[#22c55e]'
+                (ticker?.fundingRate ?? 0) >= 0 ? 'text-[#00e0ff]' : 'text-[#22c55e]'
               }
             >
               {formatFundingRate(ticker?.fundingRate)}

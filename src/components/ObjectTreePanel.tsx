@@ -158,7 +158,7 @@ export function ObjectTreePanel({
                       className="p-1 text-[#8b96a8] hover:text-[#e6edf3] cursor-pointer"
                     >
                       {isLocked ? (
-                        <Lock className="w-3.5 h-3.5 text-[#f59e0b]" aria-hidden="true" />
+                        <Lock className="w-3.5 h-3.5 text-[#00e0ff]" aria-hidden="true" />
                       ) : (
                         <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
                       )}

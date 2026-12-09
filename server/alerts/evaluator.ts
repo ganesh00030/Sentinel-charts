@@ -1,4 +1,10 @@
-import type { AlertConditionType, BybitKline } from '../../shared/types.ts';
+import {
+  evaluateTrendlinePriceAt,
+  isTrendlineAlertCondition,
+  type AlertConditionType,
+  type BybitKline,
+  type TrendlineAlertGeometry,
+} from '../../shared/types.ts';
 import { computeEMA, computeRSI } from '../../src/chart/indicators.ts';
 import { computeSmcAnalysis } from '../../src/chart/smc.ts';
 
@@ -8,12 +14,32 @@ export interface AlertEvaluationResult {
   message: string;
 }
 
+export function isRectangleCondition(conditionType: AlertConditionType): boolean {
+  return (
+    conditionType === 'rect_enter' ||
+    conditionType === 'rect_exit' ||
+    conditionType === 'rect_inside' ||
+    conditionType === 'rect_outside'
+  );
+}
+
+function formatTrendlineLevel(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  if (Math.abs(n) >= 1000) return String(Number(n.toFixed(2)));
+  if (Math.abs(n) >= 1) return String(Number(n.toFixed(4)));
+  return Number(n.toPrecision(6)).toString();
+}
+
 export function evaluatePriceAlert(
   conditionType: AlertConditionType,
   thresholdValue: number,
   symbol: string,
   prevPrice: number | null,
-  currentPrice: number
+  currentPrice: number,
+  thresholdUpper?: number | null,
+  trendline?: TrendlineAlertGeometry | null,
+  prevTimeMs?: number | null,
+  currentTimeMs: number = Date.now()
 ): AlertEvaluationResult | null {
   if (!Number.isFinite(currentPrice) || currentPrice <= 0) return null;
 
@@ -42,6 +68,145 @@ export function evaluatePriceAlert(
         triggerPrice: currentPrice,
         message: `${symbol} crossed below ${thresholdValue} (Last: ${currentPrice})`,
       };
+    }
+  }
+
+  if (isRectangleCondition(conditionType)) {
+    const upperRaw =
+      typeof thresholdUpper === 'number' && Number.isFinite(thresholdUpper) && thresholdUpper > 0
+        ? thresholdUpper
+        : thresholdValue;
+    if (!Number.isFinite(thresholdValue) || thresholdValue <= 0 || upperRaw <= 0) return null;
+    const low = Math.min(thresholdValue, upperRaw);
+    const high = Math.max(thresholdValue, upperRaw);
+    const isInside = (p: number) => p >= low && p <= high;
+    const nowInside = isInside(currentPrice);
+    const wasInside = prevPrice !== null ? isInside(prevPrice) : null;
+
+    if (conditionType === 'rect_enter') {
+      if (wasInside === false && nowInside) {
+        return {
+          triggered: true,
+          triggerPrice: currentPrice,
+          message: `${symbol} entered rectangle ${low}–${high} (Last: ${currentPrice})`,
+        };
+      }
+      return null;
+    }
+
+    if (conditionType === 'rect_exit') {
+      if (wasInside === true && !nowInside) {
+        return {
+          triggered: true,
+          triggerPrice: currentPrice,
+          message: `${symbol} exited rectangle ${low}–${high} (Last: ${currentPrice})`,
+        };
+      }
+      return null;
+    }
+
+    if (conditionType === 'rect_inside') {
+      if (nowInside) {
+        return {
+          triggered: true,
+          triggerPrice: currentPrice,
+          message: `${symbol} inside rectangle ${low}–${high} (Last: ${currentPrice})`,
+        };
+      }
+      return null;
+    }
+
+    if (conditionType === 'rect_outside') {
+      if (!nowInside) {
+        return {
+          triggered: true,
+          triggerPrice: currentPrice,
+          message: `${symbol} outside rectangle ${low}–${high} (Last: ${currentPrice})`,
+        };
+      }
+      return null;
+    }
+  }
+
+  if (isTrendlineAlertCondition(conditionType)) {
+    if (!trendline) return null;
+    const currLinePrice = evaluateTrendlinePriceAt(trendline, currentTimeMs);
+    if (currLinePrice === null || currLinePrice <= 0) return null;
+    const lineLabel = formatTrendlineLevel(currLinePrice);
+    const prevLinePrice =
+      typeof prevTimeMs === 'number' && Number.isFinite(prevTimeMs)
+        ? evaluateTrendlinePriceAt(trendline, prevTimeMs)
+        : currLinePrice;
+
+    if (conditionType === 'trendline_cross_up') {
+      if (
+        prevPrice !== null &&
+        prevLinePrice !== null &&
+        prevPrice < prevLinePrice &&
+        currentPrice >= currLinePrice
+      ) {
+        return {
+          triggered: true,
+          triggerPrice: currentPrice,
+          message: `${symbol} crossed above trendline ${lineLabel} (Last: ${currentPrice})`,
+        };
+      }
+      return null;
+    }
+
+    if (conditionType === 'trendline_cross_down') {
+      if (
+        prevPrice !== null &&
+        prevLinePrice !== null &&
+        prevPrice > prevLinePrice &&
+        currentPrice <= currLinePrice
+      ) {
+        return {
+          triggered: true,
+          triggerPrice: currentPrice,
+          message: `${symbol} crossed below trendline ${lineLabel} (Last: ${currentPrice})`,
+        };
+      }
+      return null;
+    }
+
+    if (conditionType === 'trendline_cross') {
+      if (
+        prevPrice !== null &&
+        prevLinePrice !== null &&
+        ((prevPrice < prevLinePrice && currentPrice >= currLinePrice) ||
+          (prevPrice > prevLinePrice && currentPrice <= currLinePrice))
+      ) {
+        const dirWord = currentPrice >= currLinePrice ? 'crossed above' : 'crossed below';
+        return {
+          triggered: true,
+          triggerPrice: currentPrice,
+          message: `${symbol} ${dirWord} trendline ${lineLabel} (Last: ${currentPrice})`,
+        };
+      }
+      return null;
+    }
+
+    if (conditionType === 'trendline_above') {
+      if (currentPrice > currLinePrice) {
+        return {
+          triggered: true,
+          triggerPrice: currentPrice,
+          message: `${symbol} above trendline ${lineLabel} (Last: ${currentPrice})`,
+        };
+      }
+      return null;
+    }
+
+    if (conditionType === 'trendline_below') {
+      if (currentPrice < currLinePrice) {
+        return {
+          triggered: true,
+          triggerPrice: currentPrice,
+          message: `${symbol} below trendline ${lineLabel} (Last: ${currentPrice})`,
+        };
+      }
+      return null;
     }
   }
 

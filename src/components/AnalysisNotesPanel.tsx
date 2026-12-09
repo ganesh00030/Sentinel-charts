@@ -494,7 +494,7 @@ export function AnalysisNotesPanel({
                     ? 'bg-[#00ff9d]/15 border-[#00ff9d]/70 text-[#00ff9d]'
                     : b === 'Bearish'
                       ? 'bg-[#ff4d6d]/15 border-[#ff4d6d]/70 text-[#ff4d6d]'
-                      : 'bg-[#f5bf35]/15 border-[#f5bf35]/70 text-[#f5bf35]';
+                      : 'bg-[#00e0ff]/15 border-[#00e0ff]/70 text-[#00e0ff]';
                 return (
                   <button
                     key={b}
@@ -610,14 +610,14 @@ export function AnalysisNotesPanel({
                     ? 'text-[#00ff9d]'
                     : meta.bias === 'Bearish'
                       ? 'text-[#ff4d6d]'
-                      : 'text-[#f5bf35]';
+                      : 'text-[#00e0ff]';
 
                 return (
                   <article
                     key={note.id}
                     className={`rounded-lg p-2.5 space-y-1.5 transition-colors ${
                       isPinned
-                        ? 'bg-[#0c1326] border border-[#f5bf35]/55 shadow-[0_0_12px_rgba(245,191,53,0.1)]'
+                        ? 'bg-[#0c1326] border border-[#00e0ff]/55 shadow-[0_0_12px_rgba(0,224,255,0.12)]'
                         : 'bg-[#090f1e] border border-[rgba(110,150,215,0.22)] hover:border-[rgba(0,224,255,0.35)]'
                     }`}
                   >
@@ -657,8 +657,8 @@ export function AnalysisNotesPanel({
                           aria-label={isPinned ? 'Unpin note' : 'Pin note'}
                           className={`w-7 h-7 inline-flex items-center justify-center rounded border bg-[#04060d] cursor-pointer ${
                             isPinned
-                              ? 'border-[#f5bf35]/70 text-[#f5bf35]'
-                              : 'border-[rgba(110,150,215,0.22)] text-[#93a7c8] hover:text-[#f5bf35]'
+                              ? 'border-[#00e0ff]/70 text-[#00e0ff]'
+                              : 'border-[rgba(110,150,215,0.22)] text-[#93a7c8] hover:text-[#00e0ff]'
                           }`}
                         >
                           <Pin className="w-3.5 h-3.5" aria-hidden="true" />

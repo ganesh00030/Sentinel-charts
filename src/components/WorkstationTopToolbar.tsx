@@ -378,7 +378,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
                           : `Add ${INTERVAL_LABELS[tf]} to favorites`
                       }
                       className={`p-1 rounded cursor-pointer ${
-                        isFav ? 'text-[#f59e0b]' : 'text-[#475569] hover:text-[#cbd5e1]'
+                        isFav ? 'text-[#00e0ff]' : 'text-[#475569] hover:text-[#cbd5e1]'
                       }`}
                     >
                       <Star
@@ -616,7 +616,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
           title="Historical Bar Replay"
           className={`hidden lg:inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer h-8 ${
             replayActive
-              ? 'bg-[#f59e0b]/15 border-[#f59e0b] text-[#f59e0b]'
+              ? 'bg-[#00e0ff]/15 border-[#00e0ff] text-[#00e0ff]'
               : 'border-transparent text-[#cbd5e1] hover:text-[#f1f5f9] hover:bg-[#141c2b]'
           }`}
         >
@@ -677,7 +677,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
           onClick={onOpenAlerts}
           aria-label="Open SMC Alerts"
           title="SMC Alerts"
-          className="lg:hidden relative w-8 h-8 rounded flex items-center justify-center text-[#f59e0b] hover:bg-[#141c2b] cursor-pointer"
+          className="lg:hidden relative w-8 h-8 rounded flex items-center justify-center text-[#00e0ff] hover:bg-[#141c2b] cursor-pointer"
         >
           <SmcAlertsIcon className="w-[18px] h-[18px]" />
           {activeAlertCount > 0 && (
@@ -712,12 +712,12 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
           const dotColor = isLive
             ? 'bg-[#10b981]'
             : isStalled
-              ? 'bg-[#f59e0b]'
+              ? 'bg-[#00e0ff]'
               : 'bg-[#ef4444]';
           const borderTextClass = isLive
             ? 'border-[#10b981]/30 text-[#10b981] bg-[#10b981]/10 hover:bg-[#10b981]/20'
             : isStalled
-              ? 'border-[#f59e0b]/45 text-[#f59e0b] bg-[#f59e0b]/15 hover:bg-[#f59e0b]/25'
+              ? 'border-[#00e0ff]/45 text-[#00e0ff] bg-[#00e0ff]/15 hover:bg-[#00e0ff]/25'
               : 'border-[#ef4444]/45 text-[#f87171] bg-[#ef4444]/15 hover:bg-[#ef4444]/25';
 
           return (
@@ -758,7 +758,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
               <span aria-hidden="true">·</span>
               <span
                 className={
-                  (ticker?.fundingRate ?? 0) >= 0 ? 'text-[#f59e0b]' : 'text-[#10b981]'
+                  (ticker?.fundingRate ?? 0) >= 0 ? 'text-[#00e0ff]' : 'text-[#10b981]'
                 }
               >
                 Fund {formatFundingRate(ticker?.fundingRate)}

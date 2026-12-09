@@ -328,9 +328,15 @@ export function createTradeRouter(db: AppDatabase): Router {
       }
     }
 
+    const rawPosIdx = body.positionIdx;
+    const positionIdx =
+      typeof rawPosIdx === 'number' && Number.isInteger(rawPosIdx) && rawPosIdx >= 0 && rawPosIdx <= 2
+        ? rawPosIdx
+        : undefined;
+
     try {
       const client = new BybitPrivateClient(creds);
-      const result = await client.setTradingStop({ symbol, takeProfit, stopLoss });
+      const result = await client.setTradingStop({ symbol, takeProfit, stopLoss, positionIdx });
       res.json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to update Bybit position TP/SL';

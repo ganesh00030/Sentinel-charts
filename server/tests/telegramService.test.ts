@@ -1297,4 +1297,76 @@ test('hydrateTopicsFromTelegram prioritizes botDescription over stale 255-char c
   }
 });
 
+test('formatTelegramAlertHtml renders escaped optional price alert note and omits empty notes', async () => {
+  const { formatTelegramAlertHtml, TELEGRAM_PRICE_TOPIC_COLOR } = await import(
+    '../alerts/telegramService.ts'
+  );
+  const spec = {
+    kind: 'price' as const,
+    key: 'price',
+    name: 'Price Alerts',
+    color: TELEGRAM_PRICE_TOPIC_COLOR,
+  };
+  const withNote = formatTelegramAlertHtml({
+    triggerPrice: 3420.5,
+    message: 'ETHUSDT (15m) · Price Cross Above @ 3420.5',
+    spec,
+    rule: {
+      symbol: 'ETHUSDT',
+      conditionType: 'price_above',
+      thresholdValue: 3420.5,
+      timeframe: '15',
+      note: 'Breakout > $3420 <watch>',
+    },
+  });
+  assert.ok(withNote.includes('📝 Note: <i>Breakout &gt; $3420 &lt;watch&gt;</i>'));
+
+  const withoutNote = formatTelegramAlertHtml({
+    triggerPrice: 3420.5,
+    message: 'ETHUSDT (15m) · Price Cross Above @ 3420.5',
+    spec,
+    rule: {
+      symbol: 'ETHUSDT',
+      conditionType: 'price_above',
+      thresholdValue: 3420.5,
+      timeframe: '15',
+      note: '   ',
+    },
+  });
+  assert.equal(withoutNote.includes('Note:'), false);
+});
+
+test('formatTelegramAlertHtml and resolveAlertTopicSpec format Rectangle zone alerts cleanly', async () => {
+  const { formatTelegramAlertHtml, resolveAlertTopicSpec } = await import(
+    '../alerts/telegramService.ts'
+  );
+  const spec = resolveAlertTopicSpec(
+    'rect_enter',
+    '15',
+    'BTCUSDT (15m) · entered rectangle 60000–62000 @ 61900'
+  );
+  assert.equal(spec.kind, 'price');
+  assert.equal(spec.key, 'price');
+  assert.equal(spec.name, 'Price Alerts');
+
+  const html = formatTelegramAlertHtml({
+    triggerPrice: 61900,
+    message: 'BTCUSDT (15m) · entered rectangle 60000–62000 @ 61900',
+    spec,
+    rule: {
+      symbol: 'BTCUSDT',
+      conditionType: 'rect_enter',
+      thresholdValue: 60000,
+      thresholdUpper: 62000,
+      timeframe: '15',
+      note: '4H OB Zone',
+    },
+  });
+  assert.ok(html.includes('Rectangle alert: BTCUSDT.P'));
+  assert.ok(html.includes('Entering rectangle: <b>60,000 – 62,000</b>'));
+  assert.ok(html.includes('📝 Note: <i>4H OB Zone</i>'));
+});
+
+
+
 

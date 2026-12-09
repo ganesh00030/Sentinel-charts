@@ -1,5 +1,7 @@
 import {
+  DEFAULT_ALERT_CHANNELS,
   DEFAULT_WATCHLIST_SYMBOLS,
+  type AlertChannel,
   type SmcCombineMode,
   type SmcDirection,
   type SmcSentinelAlertRule,
@@ -260,7 +262,7 @@ export const SMC_EVENT_GROUPS: readonly SmcEventGroupDefinition[] = [
     id: 'ob',
     glyph: '⬡',
     label: 'OB',
-    accent: '#f5bf35',
+    accent: '#00e0ff',
     events: [
       {
         id: 'internal_ob_tap',
@@ -606,6 +608,18 @@ export function normalizeSmcSentinelRule(raw: unknown): SmcSentinelAlertRule | n
       )
     : [];
 
+  const allowedChannelSet = new Set<string>(DEFAULT_ALERT_CHANNELS);
+  const channels = Array.isArray(r.channels)
+    ? Array.from(
+        new Set(
+          r.channels
+            .map((c) => String(c).trim())
+            .filter((c): c is AlertChannel => allowedChannelSet.has(c))
+        )
+      )
+    : [...DEFAULT_ALERT_CHANNELS];
+  if (channels.length === 0) channels.push(...DEFAULT_ALERT_CHANNELS);
+
   const updatedAt =
     typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? r.updatedAt : Date.now();
 
@@ -619,6 +633,7 @@ export function normalizeSmcSentinelRule(raw: unknown): SmcSentinelAlertRule | n
     directions,
     trendFilter,
     symbols,
+    channels,
     updatedAt,
   };
 }

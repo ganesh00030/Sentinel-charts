@@ -23,6 +23,7 @@ import {
   type CoinglassHeatmapScope,
   type LiquidationHeatmapResponse,
   type NotificationSettings,
+  type TrendlineAlertGeometry,
   type PaperAccountState,
   type PlaceBybitOrderRequest,
   type SmcEventConfigPayload,
@@ -838,8 +839,11 @@ export async function createUserAlert(input: {
   timeframe: BybitInterval;
   conditionType: AlertConditionType;
   thresholdValue: number;
+  thresholdUpper?: number | null;
+  trendline?: TrendlineAlertGeometry | null;
   channels: string[];
   frequency?: 'once' | 'every_time';
+  note?: string;
 }): Promise<{ alert: AlertRuleRecord }> {
   return apiFetch('/api/user/alerts', {
     method: 'POST',
@@ -1009,6 +1013,7 @@ export async function updateBybitTradingStop(input: {
   symbol: string;
   takeProfit?: number | null;
   stopLoss?: number | null;
+  positionIdx?: number;
 }): Promise<{ ok: boolean }> {
   return apiFetch('/api/trade/position/trading-stop', {
     method: 'POST',

@@ -188,7 +188,7 @@ export function MobileAllSettingsSheet({
                 onClick={() => runAndClose(onOpenGoToDate)}
                 className="flex items-center gap-2 px-3 py-2.5 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#10b981] text-left text-xs text-[#f1f5f9] cursor-pointer"
               >
-                <Calendar className="w-4 h-4 text-[#f59e0b] shrink-0" aria-hidden="true" />
+                <Calendar className="w-4 h-4 text-[#00e0ff] shrink-0" aria-hidden="true" />
                 <span className="truncate font-medium">Go to Date</span>
               </button>
 
@@ -302,18 +302,18 @@ export function MobileAllSettingsSheet({
               <button
                 type="button"
                 onClick={() => runAndClose(onToggleReplay)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#f59e0b] text-left text-xs text-[#f1f5f9] cursor-pointer"
+                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#00e0ff] text-left text-xs text-[#f1f5f9] cursor-pointer"
               >
-                <PlayCircle className="w-4 h-4 text-[#f59e0b] shrink-0" aria-hidden="true" />
+                <PlayCircle className="w-4 h-4 text-[#00e0ff] shrink-0" aria-hidden="true" />
                 <span className="truncate">Bar Replay</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => runAndClose(onOpenAlerts)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#f59e0b] text-left text-xs text-[#f1f5f9] cursor-pointer"
+                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#00e0ff] text-left text-xs text-[#f1f5f9] cursor-pointer"
               >
-                <Bell className="w-4 h-4 text-[#f59e0b] shrink-0" aria-hidden="true" />
+                <Bell className="w-4 h-4 text-[#00e0ff] shrink-0" aria-hidden="true" />
                 <span className="truncate">SMC Alerts</span>
               </button>
 

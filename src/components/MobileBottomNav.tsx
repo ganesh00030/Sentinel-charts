@@ -120,7 +120,7 @@ export function MobileBottomNav({
                   </span>
                 )}
                 {item.badge === true && (
-                  <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-[#f5bf35]" />
+                  <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-[#00e0ff]" />
                 )}
               </div>
               <span className="text-[9px] font-medium leading-none tracking-tight whitespace-nowrap">

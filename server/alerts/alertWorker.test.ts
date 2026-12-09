@@ -104,3 +104,219 @@ test('AlertWorker auto-disarms one-time price alerts on live cross while keeping
     db.close();
   }
 });
+
+test('AlertWorker persists optional price alert note and sends FCM HTTP v1 push payload when service account JSON is configured', async () => {
+  const { generateKeyPairSync } = await import('node:crypto');
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+
+  const db = new AppDatabase(':memory:');
+  const { sentToUser, wsHub, bybitRest, telegram } = createStubEnv();
+  const worker = new AlertWorker(
+    db,
+    bybitRest as never,
+    wsHub as never,
+    telegram as never,
+    { batchWindowMs: 0 }
+  );
+
+  const prevFetch = globalThis.fetch;
+  const prevSa = process.env.FCM_SERVICE_ACCOUNT_JSON;
+  const fcmRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+  try {
+    process.env.FCM_SERVICE_ACCOUNT_JSON = JSON.stringify({
+      project_id: 'sentinel-test-proj',
+      client_email: 'push@sentinel-test-proj.iam.gserviceaccount.com',
+      private_key: pem,
+    });
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return new Response(JSON.stringify({ access_token: 'mock-oauth-token', expires_in: 3600 }), {
+          status: 200,
+        });
+      }
+      if (url.includes('fcm.googleapis.com/v1/projects/sentinel-test-proj/messages:send')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        fcmRequests.push({ url, body });
+        return new Response(JSON.stringify({ name: 'projects/sentinel-test-proj/messages/1' }), {
+          status: 200,
+        });
+      }
+      throw new Error(`Unexpected fetch URL in test: ${url}`);
+    }) as typeof fetch;
+
+    const user = db.createUser('note@example.com', 'Note Trader', 'scrypt:salt:hash');
+    db.upsertPushConfig(user.id, {
+      platform: 'android',
+      telegramChatId: '',
+      fcmToken: 'device-fcm-token-123',
+      telegramAutoTopics: false,
+    });
+
+    const notedRule = db.createAlert(user.id, {
+      symbol: 'SOLUSDT',
+      timeframe: '60',
+      conditionType: 'price_below',
+      thresholdValue: 180,
+      channels: ['in_app', 'fcm'],
+      frequency: 'once',
+      note: 'Sweep liquidity and look for 15m reclaim',
+    });
+
+    assert.equal(notedRule.note, 'Sweep liquidity and look for 15m reclaim');
+    assert.equal(db.listAlerts(user.id)[0]?.note, 'Sweep liquidity and look for 15m reclaim');
+
+    worker.refresh(false);
+    worker.handleTicker('SOLUSDT', { lastPrice: 185 });
+    worker.handleTicker('SOLUSDT', { lastPrice: 179.5 });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const solLog = sentToUser.find(
+      (m) => m.payload.log?.alertId === notedRule.id && !m.payload.log.message.startsWith('[TEST]')
+    )?.payload.log;
+    assert.ok(solLog);
+    assert.equal(solLog.note, 'Sweep liquidity and look for 15m reclaim');
+    assert.ok(solLog.deliveredChannels.includes('fcm'));
+    assert.equal(db.listAlertLogs(user.id, 10)[0]?.note, 'Sweep liquidity and look for 15m reclaim');
+
+    assert.equal(fcmRequests.length, 1);
+    const msg = fcmRequests[0].body.message as {
+      token: string;
+      notification: { title: string; body: string };
+      data: { symbol: string; note?: string };
+      android: { priority: string; notification: { channel_id: string } };
+    };
+    assert.equal(msg.token, 'device-fcm-token-123');
+    assert.equal(msg.data.symbol, 'SOLUSDT');
+    assert.equal(msg.data.note, 'Sweep liquidity and look for 15m reclaim');
+    assert.ok(msg.notification.body.includes('Sweep liquidity and look for 15m reclaim'));
+    assert.equal(msg.android.priority, 'HIGH');
+    assert.equal(msg.android.notification.channel_id, 'sentinel_alerts_high');
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevSa === undefined) delete process.env.FCM_SERVICE_ACCOUNT_JSON;
+    else process.env.FCM_SERVICE_ACCOUNT_JSON = prevSa;
+    worker.stop();
+    db.close();
+  }
+});
+
+test('AlertWorker evaluates rectangle zone alerts with thresholdUpper and defaults channels to in_app + telegram + fcm', async () => {
+  const db = new AppDatabase(':memory:');
+  const { sentToUser, wsHub, bybitRest, telegram } = createStubEnv();
+  const worker = new AlertWorker(
+    db,
+    bybitRest as never,
+    wsHub as never,
+    telegram as never,
+    { batchWindowMs: 0 }
+  );
+
+  try {
+    const user = db.createUser('rect@example.com', 'Rect User', 'scrypt:salt:hash');
+    const rule = db.createAlert(user.id, {
+      symbol: 'ETHUSDT',
+      timeframe: '15',
+      conditionType: 'rect_enter',
+      thresholdValue: 3100,
+      thresholdUpper: 3200,
+      channels: ['in_app', 'telegram', 'fcm'],
+      frequency: 'once',
+      note: 'Demand FVG box',
+    });
+
+    assert.equal(rule.thresholdValue, 3100);
+    assert.equal(rule.thresholdUpper, 3200);
+    assert.deepEqual(JSON.parse(rule.channelsJson), ['in_app', 'telegram', 'fcm']);
+
+    const testLog = await worker.triggerTestAlert(user.id, rule.id);
+    assert.ok(testLog);
+    assert.match(testLog.message, /Entering rectangle @ 3100–3200/);
+
+    worker.refresh(false);
+    // Seed baseline above zone, then cross into rectangle
+    worker.handleTicker('ETHUSDT', { lastPrice: 3250 });
+    worker.handleTicker('ETHUSDT', { lastPrice: 3150 });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const liveLog = sentToUser.find(
+      (m) => m.payload.log?.alertId === rule.id && !m.payload.log.message.startsWith('[TEST]')
+    )?.payload.log;
+    assert.ok(liveLog);
+    assert.match(liveLog.message, /entered rectangle 3100–3200/);
+    assert.equal(liveLog.note, 'Demand FVG box');
+    assert.equal(db.findAlertById(user.id, rule.id)?.active, false);
+  } finally {
+    worker.stop();
+    db.close();
+  }
+});
+
+test('AlertWorker evaluates diagonal trendline alerts across live ticker updates and auto-disarms once rules', async () => {
+  const db = new AppDatabase(':memory:');
+  const { sentToUser, wsHub, bybitRest, telegram } = createStubEnv();
+  const worker = new AlertWorker(
+    db,
+    bybitRest as never,
+    wsHub as never,
+    telegram as never,
+    { batchWindowMs: 0 }
+  );
+
+  try {
+    const now = Date.now();
+    const user = db.createUser('trend@example.com', 'Trend User', 'scrypt:salt:hash');
+    // Flat-to-slightly-upward diagonal trendline anchored near 60000 at `now`
+    const trendline = {
+      t1Ms: now - 3_600_000,
+      p1: 59000,
+      t2Ms: now,
+      p2: 60000,
+      extendLeft: false,
+      extendRight: true,
+    };
+
+    const rule = db.createAlert(user.id, {
+      symbol: 'BTCUSDT',
+      timeframe: '5',
+      conditionType: 'trendline_cross_up',
+      thresholdValue: 60000,
+      trendline,
+      channels: ['in_app', 'telegram', 'fcm'],
+      frequency: 'once',
+      note: 'Descending wedge breakout',
+    });
+
+    assert.ok(rule.trendline);
+    assert.equal(rule.trendline.p1, 59000);
+    assert.equal(rule.trendline.p2, 60000);
+    assert.deepEqual(JSON.parse(rule.channelsJson), ['in_app', 'telegram', 'fcm']);
+
+    const testLog = await worker.triggerTestAlert(user.id, rule.id);
+    assert.ok(testLog);
+    assert.match(testLog.message, /Crossing Up trendline @/);
+
+    worker.refresh(false);
+    // Seed below projected line (~60000), then cross well above projected line
+    worker.handleTicker('BTCUSDT', { lastPrice: 59500 });
+    worker.handleTicker('BTCUSDT', { lastPrice: 60400 });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const liveLog = sentToUser.find(
+      (m) => m.payload.log?.alertId === rule.id && !m.payload.log.message.startsWith('[TEST]')
+    )?.payload.log;
+    assert.ok(liveLog);
+    assert.match(liveLog.message, /crossed above trendline/);
+    assert.equal(liveLog.note, 'Descending wedge breakout');
+    assert.equal(db.findAlertById(user.id, rule.id)?.active, false);
+  } finally {
+    worker.stop();
+    db.close();
+  }
+});
+
+
+
