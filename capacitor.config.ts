@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const LIVE_SERVER_URL = (
-  process.env.VITE_API_BASE_URL?.trim() || 'https://sentinel-charts.onrender.com'
+  process.env.VITE_API_BASE_URL?.trim() || 'https://sentinelcharts.onrender.com'
 ).replace(/\/+$/, '');
 const LIVE_SERVER_HOST = new URL(LIVE_SERVER_URL).hostname;
 
