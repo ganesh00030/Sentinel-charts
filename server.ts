@@ -20,6 +20,9 @@ import {
   renderRuntimeFirebaseConfigScript,
   resolveServerFirebasePublicConfig,
 } from './server/auth/runtimeFirebaseConfig.ts';
+import { loadRenderSecretFilesIntoEnv } from './server/auth/renderSecrets.ts';
+
+loadRenderSecretFilesIntoEnv();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

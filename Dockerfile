@@ -1,14 +1,22 @@
-FROM node:24-slim AS builder
+FROM node:22-slim AS builder
 WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ \
+  && rm -rf /var/lib/apt/lists/*
 COPY package*.json ./
 RUN npm ci --include=dev || npm install --include=dev
 COPY . .
 RUN npm run build
 
-FROM node:24-slim
+FROM node:22-slim AS prod-deps
 WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ \
+  && rm -rf /var/lib/apt/lists/*
 COPY package*.json ./
 RUN npm ci --omit=dev || npm install --omit=dev
+
+FROM node:22-slim
+WORKDIR /app
+COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/shared ./shared

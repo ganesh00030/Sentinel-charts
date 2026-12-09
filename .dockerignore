@@ -1,0 +1,11 @@
+node_modules
+dist
+data
+android
+.git
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-*
+public/assets/aistudio
