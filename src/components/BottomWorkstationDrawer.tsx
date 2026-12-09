@@ -42,6 +42,7 @@ import {
 } from '../lib/bybitPnl';
 import { computePaperPositionPnl } from '../lib/paperTrading';
 import { BybitPnlChart } from './BybitPnlChart';
+import { LivePnlPulseBadge } from './LivePnlPulseBadge';
 import { BybitLogoIcon, SentinelBotLogo } from './SentinelLogoIcon';
 
 export type BottomDrawerTab = 'paper' | 'alerts' | 'replay' | 'alert_logs' | 'scripts';
@@ -89,7 +90,7 @@ interface BottomWorkstationDrawerProps {
   ) => void;
   onUpdatePaperOrderLevels?: (
     orderId: string,
-    patch: { takeProfit?: number | null; stopLoss?: number | null }
+    patch: { qty?: number; price?: number; takeProfit?: number | null; stopLoss?: number | null }
   ) => void;
   onResetPaperAccount?: () => void;
   brokerMode?: TradeBrokerMode;
@@ -102,6 +103,11 @@ interface BottomWorkstationDrawerProps {
   onRefreshBybit?: () => void;
   onCloseBybitPosition?: (pos: BybitPosition) => Promise<void> | void;
   onCancelBybitOrder?: (symbol: string, orderId: string) => Promise<void> | void;
+  onAmendBybitOrder?: (
+    symbol: string,
+    orderId: string,
+    patch: { qty?: number; price?: number; takeProfit?: number | null; stopLoss?: number | null }
+  ) => Promise<void> | void;
   onUpdateBybitPositionLevels?: (
     symbol: string,
     patch: { takeProfit?: number | null; stopLoss?: number | null }
@@ -149,6 +155,7 @@ export function BottomWorkstationDrawer({
   onRefreshBybit,
   onCloseBybitPosition,
   onCancelBybitOrder,
+  onAmendBybitOrder,
   onUpdateBybitPositionLevels,
   onOpenTradePanel,
   onOpenAuth,
@@ -163,9 +170,10 @@ export function BottomWorkstationDrawer({
   );
   const [confirmResetPaper, setConfirmResetPaper] = useState(false);
   const [editingPaperTarget, setEditingPaperTarget] = useState<{
-    kind: 'position' | 'order' | 'bybit_position';
+    kind: 'position' | 'order' | 'bybit_position' | 'bybit_order';
     id: string;
   } | null>(null);
+  const [paperQtyInput, setPaperQtyInput] = useState('');
   const [paperTpInput, setPaperTpInput] = useState('');
   const [paperSlInput, setPaperSlInput] = useState('');
   const [paperTpSlError, setPaperTpSlError] = useState<string | null>(null);
@@ -836,16 +844,8 @@ export function BottomWorkstationDrawer({
                               '—'
                             )}
                           </td>
-                          <td
-                            className={`py-2 px-2 text-right font-semibold ${
-                              pnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
-                            }`}
-                          >
-                            {pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}{' '}
-                            <span className="opacity-80">
-                              ({pnlPct >= 0 ? '+' : ''}
-                              {pnlPct.toFixed(2)}%)
-                            </span>
+                          <td className="py-2 px-2 text-right">
+                            <LivePnlPulseBadge pnlUsd={pnl} roiPct={pnlPct} />
                             {isEditingPos && paperTpSlError && (
                               <div className="text-[10px] text-[#ff4d6d] mt-0.5">{paperTpSlError}</div>
                             )}
@@ -1014,7 +1014,23 @@ export function BottomWorkstationDrawer({
                             </span>
                           </td>
                           <td className="py-2 px-2 text-right text-[#e6eefc]">
-                            {ord.qty.toFixed(ord.qty >= 100 ? 1 : 4)}
+                            {isEditingOrd ? (
+                              <input
+                                type="number"
+                                step="any"
+                                min="0"
+                                value={paperQtyInput}
+                                onChange={(e) => {
+                                  setPaperQtyInput(e.target.value);
+                                  setPaperTpSlError(null);
+                                }}
+                                placeholder="Qty"
+                                aria-label={`Order quantity for ${ord.symbol} order`}
+                                className="w-24 bg-[#04060d] border border-[#00e0ff]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#e6eefc] focus:outline-none"
+                              />
+                            ) : (
+                              <span>{ord.qty.toFixed(ord.qty >= 100 ? 1 : 4)}</span>
+                            )}
                           </td>
                           <td className="py-2 px-2 text-right text-[#e6eefc]">
                             {formatPrice(ord.price, precision)}
@@ -1073,6 +1089,12 @@ export function BottomWorkstationDrawer({
                                     <button
                                       type="button"
                                       onClick={() => {
+                                        const rawQty = paperQtyInput.trim();
+                                        const nextQty = rawQty === '' ? ord.qty : Number(rawQty);
+                                        if (!Number.isFinite(nextQty) || nextQty <= 0) {
+                                          setPaperTpSlError('Invalid order quantity');
+                                          return;
+                                        }
                                         const rawTp = paperTpInput.trim();
                                         const rawSl = paperSlInput.trim();
                                         const nextTp = rawTp === '' ? null : Number(rawTp);
@@ -1108,6 +1130,7 @@ export function BottomWorkstationDrawer({
                                           }
                                         }
                                         onUpdatePaperOrderLevels(ord.id, {
+                                          qty: nextQty,
                                           takeProfit: nextTp,
                                           stopLoss: nextSl,
                                         });
@@ -1134,6 +1157,7 @@ export function BottomWorkstationDrawer({
                                     type="button"
                                     onClick={() => {
                                       setEditingPaperTarget({ kind: 'order', id: ord.id });
+                                      setPaperQtyInput(String(ord.qty));
                                       setPaperTpInput(
                                         ord.takeProfit !== null ? ord.takeProfit.toFixed(precision) : ''
                                       );
@@ -1145,9 +1169,7 @@ export function BottomWorkstationDrawer({
                                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/12 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer"
                                   >
                                     <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
-                                    <span>
-                                      {ord.takeProfit !== null || ord.stopLoss !== null ? 'TP/SL' : '+TP/SL'}
-                                    </span>
+                                    <span>Edit Qty / TP/SL</span>
                                   </button>
                                 ))}
                               {onCancelPaperOrder && (
@@ -1500,17 +1522,8 @@ export function BottomWorkstationDrawer({
                                   '—'
                                 )}
                               </td>
-                              <td
-                                className={`py-2 px-2 text-right font-semibold ${
-                                  livePos.pnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
-                                }`}
-                              >
-                                {livePos.pnlUsd >= 0 ? '+' : '-'}$
-                                {Math.abs(livePos.pnlUsd).toFixed(2)}{' '}
-                                <span className="text-[10px] opacity-85">
-                                  ({livePos.roiPct >= 0 ? '+' : ''}
-                                  {livePos.roiPct.toFixed(1)}%)
-                                </span>
+                              <td className="py-2 px-2 text-right">
+                                <LivePnlPulseBadge pnlUsd={livePos.pnlUsd} roiPct={livePos.roiPct} />
                                 {isEditingPos && paperTpSlError && (
                                   <div className="text-[10px] text-[#ff4d6d] mt-0.5">
                                     {paperTpSlError}
@@ -1757,6 +1770,9 @@ export function BottomWorkstationDrawer({
                           const mark = currentPricesBySymbol[ord.symbol];
                           const precision = ord.price < 0.01 ? 6 : ord.price < 1 ? 5 : ord.price < 100 ? 3 : 2;
                           const isBusy = savingBybitActionKey === ord.orderId;
+                          const isEditingBybitOrd =
+                            editingPaperTarget?.kind === 'bybit_order' &&
+                            editingPaperTarget.id === ord.orderId;
                           return (
                             <tr key={ord.orderId} className="hover:bg-[#090f1e]/80">
                               <td className="py-2 px-3.5">
@@ -1780,7 +1796,28 @@ export function BottomWorkstationDrawer({
                                 </span>
                               </td>
                               <td className="py-2 px-2 text-right text-[#e6eefc]">
-                                {ord.qty.toFixed(ord.qty >= 100 ? 1 : 4)}
+                                {isEditingBybitOrd ? (
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    min="0"
+                                    value={paperQtyInput}
+                                    onChange={(e) => {
+                                      setPaperQtyInput(e.target.value);
+                                      setPaperTpSlError(null);
+                                    }}
+                                    placeholder="Qty"
+                                    aria-label={`Bybit order quantity for ${ord.symbol}`}
+                                    className="w-24 bg-[#04060d] border border-[#00e0ff]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#e6eefc] focus:outline-none"
+                                  />
+                                ) : (
+                                  <span>{ord.qty.toFixed(ord.qty >= 100 ? 1 : 4)}</span>
+                                )}
+                                {isEditingBybitOrd && paperTpSlError && (
+                                  <div className="text-[10px] text-[#ff4d6d] mt-0.5">
+                                    {paperTpSlError}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-2 px-2 text-right text-[#e6eefc]">
                                 {formatPrice(ord.price, precision)}
@@ -1798,24 +1835,89 @@ export function BottomWorkstationDrawer({
                                 {ord.orderStatus}
                               </td>
                               <td className="py-2 px-3.5 text-right">
-                                {onCancelBybitOrder && (
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={async () => {
-                                      setSavingBybitActionKey(ord.orderId);
-                                      try {
-                                        await onCancelBybitOrder(ord.symbol, ord.orderId);
-                                      } finally {
-                                        setSavingBybitActionKey(null);
-                                      }
-                                    }}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/15 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                                  >
-                                    <X className="w-3 h-3" aria-hidden="true" />
-                                    <span>Cancel</span>
-                                  </button>
-                                )}
+                                <div className="inline-flex items-center gap-1.5">
+                                  {onAmendBybitOrder &&
+                                    (isEditingBybitOrd ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy}
+                                          onClick={async () => {
+                                            const rawQty = paperQtyInput.trim();
+                                            const nextQty = Number(rawQty);
+                                            if (!Number.isFinite(nextQty) || nextQty <= 0) {
+                                              setPaperTpSlError('Invalid order quantity');
+                                              return;
+                                            }
+                                            setSavingBybitActionKey(ord.orderId);
+                                            try {
+                                              await onAmendBybitOrder(ord.symbol, ord.orderId, {
+                                                qty: nextQty,
+                                              });
+                                              setEditingPaperTarget(null);
+                                              setPaperTpSlError(null);
+                                            } catch (err) {
+                                              setPaperTpSlError(
+                                                err instanceof Error
+                                                  ? err.message
+                                                  : 'Failed to amend order quantity'
+                                              );
+                                            } finally {
+                                              setSavingBybitActionKey(null);
+                                            }
+                                          }}
+                                          className="px-2 py-0.5 rounded bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                        >
+                                          Save
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingPaperTarget(null);
+                                            setPaperTpSlError(null);
+                                          }}
+                                          className="px-1.5 py-0.5 rounded border border-[rgba(110,150,215,0.28)] text-[#93a7c8] text-[11px] cursor-pointer"
+                                        >
+                                          Cancel
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={isBusy}
+                                        onClick={() => {
+                                          setEditingPaperTarget({
+                                            kind: 'bybit_order',
+                                            id: ord.orderId,
+                                          });
+                                          setPaperQtyInput(String(ord.qty));
+                                          setPaperTpSlError(null);
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/12 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                      >
+                                        <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
+                                        <span>Edit Qty</span>
+                                      </button>
+                                    ))}
+                                  {onCancelBybitOrder && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={async () => {
+                                        setSavingBybitActionKey(ord.orderId);
+                                        try {
+                                          await onCancelBybitOrder(ord.symbol, ord.orderId);
+                                        } finally {
+                                          setSavingBybitActionKey(null);
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/15 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                    >
+                                      <X className="w-3 h-3" aria-hidden="true" />
+                                      <span>Cancel</span>
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           );
@@ -1973,10 +2075,7 @@ export function BottomWorkstationDrawer({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
-                          <span className={pnlUsdt >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}>
-                            {pnlUsdt >= 0 ? '+' : ''}${pnlUsdt.toFixed(2)} ({pnlPct >= 0 ? '+' : ''}
-                            {pnlPct.toFixed(2)}%)
-                          </span>
+                          <LivePnlPulseBadge pnlUsd={pnlUsdt} roiPct={pnlPct} />
                           <button
                             type="button"
                             onClick={() => onClosePosition(pos.id)}

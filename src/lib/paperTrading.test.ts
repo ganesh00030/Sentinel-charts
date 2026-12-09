@@ -365,4 +365,116 @@ test('evaluatePaperAccountOnCandles catches same-bar resting Limit fill + SL wic
   assert.equal(res.next.balanceUsd, 9_900);
 });
 
+test('updatePaperOrderLevels updates limit order quantity (qty) alongside TP/SL and ignores invalid quantities', () => {
+  let acc = createDefaultPaperAccount(10_000);
+  acc = placePaperOrder(acc, {
+    id: 'ord-qty-edit-1',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 0.25,
+    entryPrice: 88_000,
+    livePrice: 90_000,
+    leverage: 10,
+    takeProfit: 92_000,
+    stopLoss: 86_500,
+  });
+
+  // Update order quantity to 0.75 and TP to 93,500
+  const updated = updatePaperOrderLevels(acc, 'ord-qty-edit-1', {
+    qty: 0.75,
+    takeProfit: 93_500,
+    stopLoss: 86_500,
+  });
+  assert.equal(updated.orders.length, 1);
+  assert.equal(updated.orders[0].qty, 0.75);
+  assert.equal(updated.orders[0].takeProfit, 93_500);
+  assert.equal(updated.orders[0].stopLoss, 86_500);
+
+  // Invalid non-positive qty should preserve existing qty
+  const invalidQtyAttempt = updatePaperOrderLevels(updated, 'ord-qty-edit-1', {
+    qty: -2,
+  });
+  assert.equal(invalidQtyAttempt.orders[0].qty, 0.75);
+
+  // When limit order fills, position inherits the updated qty (0.75)
+  const filled = evaluatePaperAccountOnPrice(updated, 'BTCUSDT', 87_950);
+  assert.equal(filled.changed, true);
+  assert.equal(filled.next.positions.length, 1);
+  assert.equal(filled.next.positions[0].qty, 0.75);
+});
+
+test('evaluateLivePnlPulse triggers green and red pulsing glow classes on favorable and adverse price ticks', async () => {
+  const { evaluateLivePnlPulse } = await import('../components/LivePnlPulseBadge.tsx');
+
+  // Initial positive PnL without prior tick -> ambient green glow badge
+  const initialGreen = evaluateLivePnlPulse(null, 42.5);
+  assert.equal(initialGreen.tone, 'green');
+  assert.equal(initialGreen.favorableTick, false);
+  assert.ok(initialGreen.pulseClass.includes('sentinel-pnl-badge-green'));
+
+  // Favorable tick in profit (+42.5 -> +58.0) -> green tick burst glow
+  const favorableGreen = evaluateLivePnlPulse(42.5, 58.0);
+  assert.equal(favorableGreen.tone, 'green');
+  assert.equal(favorableGreen.favorableTick, true);
+  assert.ok(favorableGreen.pulseClass.includes('sentinel-pnl-badge-tick-green'));
+
+  // Favorable tick while still in loss (-30.0 -> -18.5) -> red tick burst glow
+  const favorableRed = evaluateLivePnlPulse(-30.0, -18.5);
+  assert.equal(favorableRed.tone, 'red');
+  assert.equal(favorableRed.favorableTick, true);
+  assert.ok(favorableRed.pulseClass.includes('sentinel-pnl-badge-tick-red'));
+
+  // Adverse tick in loss (-18.5 -> -25.0) -> red tick burst glow
+  const adverseRed = evaluateLivePnlPulse(-18.5, -25.0);
+  assert.equal(adverseRed.tone, 'red');
+  assert.equal(adverseRed.adverseTick, true);
+  assert.ok(adverseRed.pulseClass.includes('sentinel-pnl-badge-tick-red'));
+});
+
+test('BybitPrivateClient.amendOrder sends POST /v5/order/amend with decimal-formatted qty', async () => {
+  const { BybitPrivateClient } = await import('../../server/bybit/privateClient.ts');
+
+  let capturedUrl = '';
+  let capturedBody: Record<string, unknown> = {};
+  const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    capturedUrl = String(input);
+    if (init?.body) {
+      capturedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+    }
+    return new Response(
+      JSON.stringify({
+        retCode: 0,
+        retMsg: 'OK',
+        result: { orderId: 'bybit-ord-999' },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  const client = new BybitPrivateClient(
+    {
+      apiKey: 'test-key',
+      apiSecret: 'test-secret',
+      testnet: true,
+      environment: 'testnet',
+    },
+    mockFetch
+  );
+
+  const res = await client.amendOrder({
+    symbol: 'BTCUSDT',
+    orderId: 'bybit-ord-999',
+    qty: 1.25,
+  });
+
+  assert.equal(res.orderId, 'bybit-ord-999');
+  assert.ok(capturedUrl.endsWith('/v5/order/amend'));
+  assert.equal(capturedBody.category, 'linear');
+  assert.equal(capturedBody.symbol, 'BTCUSDT');
+  assert.equal(capturedBody.orderId, 'bybit-ord-999');
+  assert.equal(capturedBody.qty, '1.25');
+});
+
+
 

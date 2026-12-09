@@ -31,6 +31,7 @@ import {
 } from '../../shared/types';
 import {
   ApiError,
+  amendBybitOrder,
   cancelBybitOrder,
   deleteTradeCredentials,
   fetchTradeDashboard,
@@ -66,6 +67,7 @@ import {
   updatePaperOrderLevels,
   updatePaperPositionLevels,
 } from '../lib/paperTrading';
+import { LivePnlPulseBadge } from './LivePnlPulseBadge';
 import { BybitLogoIcon, SentinelBotLogo } from './SentinelLogoIcon';
 
 export interface TradeLevelDragPatch {
@@ -262,11 +264,12 @@ export function TradePanel({
       : ''
   );
 
-  // Inline TP/SL editor state for existing Paper & Bybit Positions and Paper Open Orders (even if TP/SL weren't set initially)
+  // Inline TP/SL & Qty editor state for existing Paper & Bybit Positions and Open Orders
   const [editingTpSlTarget, setEditingTpSlTarget] = useState<{
-    kind: 'position' | 'order' | 'bybit_position';
+    kind: 'position' | 'order' | 'bybit_position' | 'bybit_order';
     id: string;
   } | null>(null);
+  const [editQtyInput, setEditQtyInput] = useState('');
   const [editTpInput, setEditTpInput] = useState('');
   const [editSlInput, setEditSlInput] = useState('');
   const [editTpSlError, setEditTpSlError] = useState<string | null>(null);
@@ -1779,13 +1782,11 @@ export function TradePanel({
                       key={pos.id}
                       className="bg-[#0d1118] border border-[#242a38] rounded p-2 text-[11px] font-mono-tabular space-y-1.5"
                     >
-                      <div className="flex justify-between">
+                      <div className="flex justify-between items-center">
                         <span className="font-bold">
                           {pos.symbol} {pos.side === 'Buy' ? 'LONG' : 'SHORT'} {pos.leverage}x
                         </span>
-                        <span className={pnl >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
-                          {pnl >= 0 ? '+' : ''}${pnl.toFixed(2)}
-                        </span>
+                        <LivePnlPulseBadge pnlUsd={pnl} showRoi={false} />
                       </div>
                       <div className="flex justify-between items-center text-[10px] text-[#787b86]">
                         <span>
@@ -1996,6 +1997,7 @@ export function TradePanel({
                                 setEditTpSlError(null);
                               } else {
                                 setEditingTpSlTarget({ kind: 'order', id: ord.id });
+                                setEditQtyInput(String(ord.qty));
                                 setEditTpInput(
                                   ord.takeProfit !== null ? ord.takeProfit.toFixed(priceScale) : ''
                                 );
@@ -2008,9 +2010,7 @@ export function TradePanel({
                             className="inline-flex items-center gap-0.5 text-[10px] text-[#00e0ff] hover:underline cursor-pointer"
                           >
                             <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
-                            <span>
-                              {ord.takeProfit !== null || ord.stopLoss !== null ? 'TP/SL' : '+TP/SL'}
-                            </span>
+                            <span>Edit Qty / TP/SL</span>
                           </button>
                           <button
                             type="button"
@@ -2041,6 +2041,23 @@ export function TradePanel({
                       </div>
                       {isEditingOrd && (
                         <div className="pt-1.5 border-t border-[#1e2636] space-y-1.5">
+                          <label className="block space-y-0.5">
+                            <span className="block text-[9.5px] text-[#00e0ff]">
+                              Order Quantity (Qty)
+                            </span>
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={editQtyInput}
+                              onChange={(e) => {
+                                setEditQtyInput(e.target.value);
+                                setEditTpSlError(null);
+                              }}
+                              placeholder="Order quantity"
+                              className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#00e0ff] rounded px-1.5 py-1 text-[11px] text-[#e6eefc] focus:outline-none"
+                            />
+                          </label>
                           <div className="grid grid-cols-2 gap-1.5">
                             <label className="space-y-0.5">
                               <span className="block text-[9.5px] text-[#10b981]">
@@ -2092,6 +2109,12 @@ export function TradePanel({
                             <button
                               type="button"
                               onClick={() => {
+                                const rawQty = editQtyInput.trim();
+                                const nextQty = rawQty === '' ? ord.qty : Number(rawQty);
+                                if (!Number.isFinite(nextQty) || nextQty <= 0) {
+                                  setEditTpSlError('Enter a valid positive order quantity.');
+                                  return;
+                                }
                                 const rawTp = editTpInput.trim();
                                 const rawSl = editSlInput.trim();
                                 const nextTp = rawTp === '' ? null : Number(rawTp);
@@ -2128,17 +2151,18 @@ export function TradePanel({
                                 }
                                 setPaperAccount((prev) =>
                                   updatePaperOrderLevels(prev, ord.id, {
+                                    qty: nextQty,
                                     takeProfit: nextTp,
                                     stopLoss: nextSl,
                                   })
                                 );
                                 setEditingTpSlTarget(null);
                                 setEditTpSlError(null);
-                                setNotice(`Updated TP/SL for ${ord.symbol} order.`);
+                                setNotice(`Updated ${ord.symbol} order quantity & levels.`);
                               }}
                               className="px-2.5 py-0.5 rounded text-[10px] font-semibold bg-[#00c8ff] text-[#04060d] hover:bg-[#38bdf8] cursor-pointer"
                             >
-                              Save TP/SL
+                              Save Order
                             </button>
                           </div>
                         </div>
@@ -2367,17 +2391,11 @@ export function TradePanel({
                           key={posKey}
                           className="bg-[#0d1118] border border-[#242a38] rounded p-2 text-[11px] font-mono-tabular space-y-1"
                         >
-                          <div className="flex justify-between">
+                          <div className="flex justify-between items-center">
                             <span className="font-bold">
                               {pos.symbol} {pos.side === 'Buy' ? 'LONG' : 'SHORT'}
                             </span>
-                            <span
-                              className={
-                                livePos.pnlUsd >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'
-                              }
-                            >
-                              {livePos.pnlUsd >= 0 ? '+' : ''}${livePos.pnlUsd.toFixed(2)}
-                            </span>
+                            <LivePnlPulseBadge pnlUsd={livePos.pnlUsd} showRoi={false} />
                           </div>
                           <div className="flex items-center justify-between text-[10px] text-[#787b86]">
                             <span>
@@ -2565,6 +2583,9 @@ export function TradePanel({
                     </div>
                     {dashboard.openOrders.map((ord) => {
                       const ordScale = ord.price < 0.01 ? 6 : ord.price < 1 ? 5 : ord.price < 100 ? 3 : 2;
+                      const isEditingBybitOrder =
+                        editingTpSlTarget?.kind === 'bybit_order' &&
+                        editingTpSlTarget.id === ord.orderId;
                       return (
                         <div
                           key={ord.orderId}
@@ -2574,14 +2595,33 @@ export function TradePanel({
                             <span>
                               {ord.symbol} {ord.side} {ord.orderType} {ord.qty} @ {formatPrice(ord.price, ordScale)}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => void handleCancelOrder(ord.symbol, ord.orderId)}
-                              aria-label={`Cancel order ${ord.orderId}`}
-                              className="text-[#8b96a8] hover:text-[#f43f5e] cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            </button>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isEditingBybitOrder) {
+                                    setEditingTpSlTarget(null);
+                                    setEditTpSlError(null);
+                                  } else {
+                                    setEditingTpSlTarget({ kind: 'bybit_order', id: ord.orderId });
+                                    setEditQtyInput(String(ord.qty));
+                                    setEditTpSlError(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-0.5 text-[10px] text-[#00e0ff] hover:underline cursor-pointer"
+                              >
+                                <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
+                                <span>Edit Qty</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleCancelOrder(ord.symbol, ord.orderId)}
+                                aria-label={`Cancel order ${ord.orderId}`}
+                                className="text-[#8b96a8] hover:text-[#f43f5e] cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
                           </div>
                           {(ord.takeProfit != null || ord.stopLoss != null) && (
                             <div className="flex items-center justify-between text-[10px] text-[#94a3b8]">
@@ -2597,6 +2637,79 @@ export function TradePanel({
                                   {ord.stopLoss ? formatPrice(ord.stopLoss, ordScale) : 'Not set'}
                                 </strong>
                               </span>
+                            </div>
+                          )}
+                          {isEditingBybitOrder && (
+                            <div className="pt-1.5 border-t border-[#1e2636] space-y-1.5">
+                              <label className="block space-y-0.5">
+                                <span className="block text-[9.5px] text-[#00e0ff]">
+                                  Order Quantity (Qty)
+                                </span>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0"
+                                  value={editQtyInput}
+                                  onChange={(e) => {
+                                    setEditQtyInput(e.target.value);
+                                    setEditTpSlError(null);
+                                  }}
+                                  placeholder="Order quantity"
+                                  className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#00e0ff] rounded px-1.5 py-1 text-[11px] text-[#e6eefc] focus:outline-none"
+                                />
+                              </label>
+                              {editTpSlError && (
+                                <div className="text-[10px] text-[#f43f5e]">{editTpSlError}</div>
+                              )}
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={savingBybitTpSl}
+                                  onClick={() => {
+                                    setEditingTpSlTarget(null);
+                                    setEditTpSlError(null);
+                                  }}
+                                  className="px-2 py-0.5 rounded text-[10px] text-[#94a3b8] hover:text-white border border-[#2a2e39] cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingBybitTpSl}
+                                  onClick={() => {
+                                    void (async () => {
+                                      const nextQty = Number(editQtyInput.trim());
+                                      if (!Number.isFinite(nextQty) || nextQty <= 0) {
+                                        setEditTpSlError('Enter a valid positive order quantity.');
+                                        return;
+                                      }
+                                      setSavingBybitTpSl(true);
+                                      try {
+                                        await amendBybitOrder({
+                                          symbol: ord.symbol,
+                                          orderId: ord.orderId,
+                                          qty: nextQty,
+                                        });
+                                        setEditingTpSlTarget(null);
+                                        setEditTpSlError(null);
+                                        setNotice(`Updated Bybit order quantity for ${ord.symbol}.`);
+                                        await loadDashboard();
+                                      } catch (err) {
+                                        setEditTpSlError(
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'Failed to amend Bybit order quantity'
+                                        );
+                                      } finally {
+                                        setSavingBybitTpSl(false);
+                                      }
+                                    })();
+                                  }}
+                                  className="px-2.5 py-0.5 rounded text-[10px] font-semibold bg-[#00c8ff] text-[#04060d] hover:bg-[#38bdf8] disabled:opacity-50 cursor-pointer"
+                                >
+                                  {savingBybitTpSl ? 'Saving...' : 'Save Qty'}
+                                </button>
+                              </div>
                             </div>
                           )}
                         </div>

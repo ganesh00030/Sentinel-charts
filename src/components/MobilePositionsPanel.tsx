@@ -32,6 +32,7 @@ import {
 import { formatPrice } from '../lib/format';
 import { computePaperPositionPnl } from '../lib/paperTrading';
 import { BybitPnlChart } from './BybitPnlChart';
+import { LivePnlPulseBadge } from './LivePnlPulseBadge';
 import { BybitLogoIcon, SentinelBotLogo } from './SentinelLogoIcon';
 
 interface MobilePositionsPanelProps {
@@ -54,7 +55,7 @@ interface MobilePositionsPanelProps {
   onCancelAllPaperOrders: () => void;
   onUpdatePaperOrderLevels: (
     orderId: string,
-    patch: { takeProfit?: number | null; stopLoss?: number | null }
+    patch: { qty?: number; price?: number; takeProfit?: number | null; stopLoss?: number | null }
   ) => void;
   onResetPaperAccount: () => void;
   onCloseReplayPosition: (posId: string) => void;
@@ -68,6 +69,11 @@ interface MobilePositionsPanelProps {
   onRefreshBybit?: () => void;
   onCloseBybitPosition?: (pos: BybitPosition) => Promise<void> | void;
   onCancelBybitOrder?: (symbol: string, orderId: string) => Promise<void> | void;
+  onAmendBybitOrder?: (
+    symbol: string,
+    orderId: string,
+    patch: { qty?: number; price?: number; takeProfit?: number | null; stopLoss?: number | null }
+  ) => Promise<void> | void;
   onUpdateBybitPositionLevels?: (
     symbol: string,
     patch: { takeProfit?: number | null; stopLoss?: number | null }
@@ -103,6 +109,7 @@ export function MobilePositionsPanel({
   onRefreshBybit,
   onCloseBybitPosition,
   onCancelBybitOrder,
+  onAmendBybitOrder,
   onUpdateBybitPositionLevels,
   onOpenAuth,
 }: MobilePositionsPanelProps) {
@@ -111,9 +118,10 @@ export function MobilePositionsPanel({
   );
   const [confirmReset, setConfirmReset] = useState(false);
   const [editingTarget, setEditingTarget] = useState<{
-    kind: 'position' | 'order' | 'bybit_position';
+    kind: 'position' | 'order' | 'bybit_position' | 'bybit_order';
     id: string;
   } | null>(null);
+  const [qtyInput, setQtyInput] = useState('');
   const [tpInput, setTpInput] = useState('');
   const [slInput, setSlInput] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
@@ -544,15 +552,7 @@ export function MobilePositionsPanel({
                                   {pos.side === 'Buy' ? 'LONG' : 'SHORT'} {pos.leverage}x
                                 </span>
                               </div>
-                              <div
-                                className={`text-xs font-bold ${
-                                  livePos.pnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
-                                }`}
-                              >
-                                {livePos.pnlUsd >= 0 ? '+' : '-'}$
-                                {Math.abs(livePos.pnlUsd).toFixed(2)} ({livePos.roiPct >= 0 ? '+' : ''}
-                                {livePos.roiPct.toFixed(1)}%)
-                              </div>
+                              <LivePnlPulseBadge pnlUsd={livePos.pnlUsd} roiPct={livePos.roiPct} size="sm" />
                             </div>
 
                             <div className="grid grid-cols-3 gap-2 text-[11px]">
@@ -791,6 +791,8 @@ export function MobilePositionsPanel({
                         const mark = currentPricesBySymbol[ord.symbol];
                         const precision = ord.price < 1 ? 5 : ord.price < 100 ? 3 : 2;
                         const isBusy = savingBybitKey === ord.orderId;
+                        const isEditingBybitOrder =
+                          editingTarget?.kind === 'bybit_order' && editingTarget.id === ord.orderId;
                         return (
                           <div
                             key={ord.orderId}
@@ -815,26 +817,48 @@ export function MobilePositionsPanel({
                                   {ord.side} {ord.orderType}
                                 </span>
                               </div>
-                              {onCancelBybitOrder && (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => {
-                                    void (async () => {
-                                      setSavingBybitKey(ord.orderId);
-                                      try {
-                                        await onCancelBybitOrder(ord.symbol, ord.orderId);
-                                      } finally {
-                                        setSavingBybitKey(null);
+                              <div className="flex items-center gap-1.5">
+                                {onAmendBybitOrder && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      if (isEditingBybitOrder) {
+                                        setEditingTarget(null);
+                                        setEditError(null);
+                                      } else {
+                                        setEditingTarget({ kind: 'bybit_order', id: ord.orderId });
+                                        setQtyInput(String(ord.qty));
+                                        setEditError(null);
                                       }
-                                    })();
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/18 text-[#ff4d6d] text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
-                                >
-                                  <X className="w-3 h-3" aria-hidden="true" />
-                                  <span>{isBusy ? 'Canceling...' : 'Cancel'}</span>
-                                </button>
-                              )}
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/14 text-[#00e0ff] text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" aria-hidden="true" />
+                                    <span>Edit Qty</span>
+                                  </button>
+                                )}
+                                {onCancelBybitOrder && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      void (async () => {
+                                        setSavingBybitKey(ord.orderId);
+                                        try {
+                                          await onCancelBybitOrder(ord.symbol, ord.orderId);
+                                        } finally {
+                                          setSavingBybitKey(null);
+                                        }
+                                      })();
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/18 text-[#ff4d6d] text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <X className="w-3 h-3" aria-hidden="true" />
+                                    <span>{isBusy ? 'Canceling...' : 'Cancel'}</span>
+                                  </button>
+                                )}
+                              </div>
                             </div>
 
                             <div className="grid grid-cols-3 gap-2 text-[11px]">
@@ -853,6 +877,76 @@ export function MobilePositionsPanel({
                                 </span>
                               </div>
                             </div>
+
+                            {isEditingBybitOrder && onAmendBybitOrder && (
+                              <div className="pt-2 border-t border-[rgba(110,150,215,0.16)] space-y-2">
+                                <label className="block space-y-0.5">
+                                  <span className="block text-[10px] text-[#00e0ff]">
+                                    Order Quantity (Qty)
+                                  </span>
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    min="0"
+                                    value={qtyInput}
+                                    onChange={(e) => {
+                                      setQtyInput(e.target.value);
+                                      setEditError(null);
+                                    }}
+                                    placeholder="Order quantity"
+                                    className="w-full bg-[#04060d] border border-[rgba(110,150,215,0.3)] focus:border-[#00e0ff] rounded px-2 py-1.5 text-xs text-[#e6eefc] focus:outline-none"
+                                  />
+                                </label>
+                                {editError && (
+                                  <div className="text-[10.5px] text-[#ff4d6d]">{editError}</div>
+                                )}
+                                <div className="flex items-center justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      setEditingTarget(null);
+                                      setEditError(null);
+                                    }}
+                                    className="px-2.5 py-1 rounded border border-[rgba(110,150,215,0.28)] text-xs text-[#93a7c8] cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      void (async () => {
+                                        const nextQty = Number(qtyInput.trim());
+                                        if (!Number.isFinite(nextQty) || nextQty <= 0) {
+                                          setEditError('Enter a valid positive order quantity.');
+                                          return;
+                                        }
+                                        setSavingBybitKey(ord.orderId);
+                                        try {
+                                          await onAmendBybitOrder(ord.symbol, ord.orderId, {
+                                            qty: nextQty,
+                                          });
+                                          setEditingTarget(null);
+                                          setEditError(null);
+                                        } catch (err) {
+                                          setEditError(
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'Failed to amend order quantity'
+                                          );
+                                        } finally {
+                                          setSavingBybitKey(null);
+                                        }
+                                      })();
+                                    }}
+                                    className="px-3 py-1 rounded bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-xs font-bold disabled:opacity-50 cursor-pointer"
+                                  >
+                                    {isBusy ? 'Saving...' : 'Save Qty'}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
 
                             <div className="flex items-center justify-between text-[10.5px] pt-1 border-t border-[rgba(110,150,215,0.14)] text-[#93a7c8]">
                               <span>Status: {ord.orderStatus}</span>
@@ -1069,14 +1163,7 @@ export function MobilePositionsPanel({
                               {pos.side === 'Buy' ? 'LONG' : 'SHORT'} {pos.leverage}x
                             </span>
                           </div>
-                          <div
-                            className={`text-xs font-bold ${
-                              pnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
-                            }`}
-                          >
-                            {pnl >= 0 ? '+' : ''}${pnl.toFixed(2)} ({pnlPct >= 0 ? '+' : ''}
-                            {pnlPct.toFixed(2)}%)
-                          </div>
+                          <LivePnlPulseBadge pnlUsd={pnl} roiPct={pnlPct} size="sm" />
                         </div>
 
                         <div className="grid grid-cols-3 gap-2 text-[11px]">
@@ -1387,6 +1474,7 @@ export function MobilePositionsPanel({
                                 setEditError(null);
                               } else {
                                 setEditingTarget({ kind: 'order', id: ord.id });
+                                setQtyInput(String(ord.qty));
                                 setTpInput(
                                   ord.takeProfit !== null ? ord.takeProfit.toFixed(precision) : ''
                                 );
@@ -1399,16 +1487,29 @@ export function MobilePositionsPanel({
                             className="inline-flex items-center gap-1 text-[#00e0ff] text-[11px] font-semibold cursor-pointer"
                           >
                             <Pencil className="w-3 h-3" aria-hidden="true" />
-                            <span>
-                              {ord.takeProfit !== null || ord.stopLoss !== null
-                                ? 'Edit TP/SL'
-                                : '+ TP/SL'}
-                            </span>
+                            <span>Edit Qty / TP/SL</span>
                           </button>
                         </div>
 
                         {isEditing && (
                           <div className="pt-2 border-t border-[rgba(110,150,215,0.16)] space-y-2">
+                            <label className="block space-y-0.5">
+                              <span className="block text-[10px] text-[#00e0ff]">
+                                Order Quantity (Qty)
+                              </span>
+                              <input
+                                type="number"
+                                step="any"
+                                min="0"
+                                value={qtyInput}
+                                onChange={(e) => {
+                                  setQtyInput(e.target.value);
+                                  setEditError(null);
+                                }}
+                                placeholder="Order quantity"
+                                className="w-full bg-[#04060d] border border-[rgba(110,150,215,0.3)] focus:border-[#00e0ff] rounded px-2 py-1.5 text-xs text-[#e6eefc] focus:outline-none"
+                              />
+                            </label>
                             <div className="grid grid-cols-2 gap-2">
                               <label className="space-y-0.5">
                                 <span className="block text-[10px] text-[#00ff9d]">
@@ -1462,6 +1563,12 @@ export function MobilePositionsPanel({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  const rawQty = qtyInput.trim();
+                                  const nextQty = rawQty === '' ? ord.qty : Number(rawQty);
+                                  if (!Number.isFinite(nextQty) || nextQty <= 0) {
+                                    setEditError('Enter a valid positive order quantity.');
+                                    return;
+                                  }
                                   const rawTp = tpInput.trim();
                                   const rawSl = slInput.trim();
                                   const nextTp = rawTp === '' ? null : Number(rawTp);
@@ -1497,6 +1604,7 @@ export function MobilePositionsPanel({
                                     }
                                   }
                                   onUpdatePaperOrderLevels(ord.id, {
+                                    qty: nextQty,
                                     takeProfit: nextTp,
                                     stopLoss: nextSl,
                                   });
@@ -1505,7 +1613,7 @@ export function MobilePositionsPanel({
                                 }}
                                 className="px-3 py-1 rounded bg-[#00e0ff] text-[#04060d] text-xs font-bold cursor-pointer"
                               >
-                                Save TP/SL
+                                Save Order
                               </button>
                             </div>
                           </div>
@@ -1581,9 +1689,7 @@ export function MobilePositionsPanel({
                               {pos.side.toUpperCase()}
                             </span>
                           </span>
-                          <span className={pnlUsdt >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}>
-                            {pnlUsdt >= 0 ? '+' : ''}${pnlUsdt.toFixed(2)} ({pnlPct.toFixed(2)}%)
-                          </span>
+                          <LivePnlPulseBadge pnlUsd={pnlUsdt} roiPct={pnlPct} />
                         </div>
                         <div className="flex items-center justify-between text-[11px] text-[#93a7c8]">
                           <span>Entry {formatPrice(pos.entryPrice, precision)}</span>

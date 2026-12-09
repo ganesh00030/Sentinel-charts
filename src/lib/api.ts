@@ -1009,6 +1009,20 @@ export async function cancelBybitOrder(
   });
 }
 
+export async function amendBybitOrder(input: {
+  symbol: string;
+  orderId: string;
+  qty?: number;
+  price?: number;
+  takeProfit?: number | null;
+  stopLoss?: number | null;
+}): Promise<{ orderId: string }> {
+  return apiFetch('/api/trade/order/amend', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
 export async function updateBybitTradingStop(input: {
   symbol: string;
   takeProfit?: number | null;

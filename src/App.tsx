@@ -73,6 +73,7 @@ import {
   type WorkspaceBackupPayload,
 } from '../shared/types';
 import {
+  amendBybitOrder,
   cancelBybitOrder,
   createUserAlert,
   deleteUserAlert,
@@ -2237,7 +2238,7 @@ export default function App() {
   const handleBatchUpdatePaperOrderLevels = useCallback(
     (
       orderId: string,
-      patch: { price?: number; takeProfit?: number | null; stopLoss?: number | null }
+      patch: { qty?: number; price?: number; takeProfit?: number | null; stopLoss?: number | null }
     ) => {
       setPaperAccount((prev) => updatePaperOrderLevels(prev, orderId, patch));
     },
@@ -2428,6 +2429,23 @@ export default function App() {
       } catch (err) {
         setBybitError(err instanceof Error ? err.message : 'Failed to cancel Bybit order');
       }
+    },
+    [refreshBybitAccount]
+  );
+
+  const handleAmendBybitOrder = useCallback(
+    async (
+      ordSymbol: string,
+      orderId: string,
+      patch: { qty?: number; price?: number; takeProfit?: number | null; stopLoss?: number | null }
+    ) => {
+      setBybitError(null);
+      await amendBybitOrder({
+        symbol: ordSymbol,
+        orderId,
+        ...patch,
+      });
+      await refreshBybitAccount();
     },
     [refreshBybitAccount]
   );
@@ -5984,6 +6002,7 @@ export default function App() {
                 onRefreshBybit={() => void refreshBybitAccount()}
                 onCloseBybitPosition={handleCloseBybitPosition}
                 onCancelBybitOrder={handleCancelBybitOrder}
+                onAmendBybitOrder={handleAmendBybitOrder}
                 onUpdateBybitPositionLevels={handleUpdateBybitPositionLevels}
                 onOpenTradePanel={() => {
                   setRightSidebarOpen(true);
@@ -6086,6 +6105,7 @@ export default function App() {
               onRefreshBybit={() => void refreshBybitAccount()}
               onCloseBybitPosition={handleCloseBybitPosition}
               onCancelBybitOrder={handleCancelBybitOrder}
+              onAmendBybitOrder={handleAmendBybitOrder}
               onUpdateBybitPositionLevels={handleUpdateBybitPositionLevels}
               onOpenAuth={() => setAuthModalOpen(true)}
             />

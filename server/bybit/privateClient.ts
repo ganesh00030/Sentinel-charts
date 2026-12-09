@@ -722,6 +722,39 @@ export class BybitPrivateClient {
     return { orderId: String(res.orderId ?? orderId) };
   }
 
+  public async amendOrder(params: {
+    symbol: string;
+    orderId: string;
+    qty?: number;
+    price?: number;
+    takeProfit?: number | null;
+    stopLoss?: number | null;
+  }): Promise<{ orderId: string }> {
+    const payload: Record<string, string | number | boolean | undefined> = {
+      category: 'linear',
+      symbol: params.symbol,
+      orderId: params.orderId,
+    };
+    if (typeof params.qty === 'number' && Number.isFinite(params.qty) && params.qty > 0) {
+      payload.qty = formatBybitDecimal(params.qty);
+    }
+    if (typeof params.price === 'number' && Number.isFinite(params.price) && params.price > 0) {
+      payload.price = formatBybitDecimal(params.price);
+    }
+    if (params.takeProfit !== undefined) {
+      payload.takeProfit = params.takeProfit === null ? '0' : formatBybitDecimal(params.takeProfit);
+    }
+    if (params.stopLoss !== undefined) {
+      payload.stopLoss = params.stopLoss === null ? '0' : formatBybitDecimal(params.stopLoss);
+    }
+    const res = await this.signedRequest<Record<string, unknown>>(
+      'POST',
+      '/v5/order/amend',
+      payload
+    );
+    return { orderId: String(res.orderId ?? params.orderId) };
+  }
+
   public async setTradingStop(params: {
     symbol: string;
     takeProfit?: number | null;

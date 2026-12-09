@@ -453,12 +453,16 @@ export function cancelPaperOrder(account: PaperAccountState, orderId: string): P
 export function updatePaperOrderLevels(
   account: PaperAccountState,
   orderId: string,
-  patch: { price?: number; takeProfit?: number | null; stopLoss?: number | null }
+  patch: { qty?: number; price?: number; takeProfit?: number | null; stopLoss?: number | null }
 ): PaperAccountState {
   let updated = false;
   const nextOrders = account.orders.map((ord) => {
     if (ord.id !== orderId) return ord;
     updated = true;
+    const nextQty =
+      typeof patch.qty === 'number' && Number.isFinite(patch.qty) && patch.qty > 0
+        ? patch.qty
+        : ord.qty;
     const nextPrice =
       typeof patch.price === 'number' && Number.isFinite(patch.price) && patch.price > 0
         ? patch.price
@@ -468,6 +472,7 @@ export function updatePaperOrderLevels(
     const sanitized = sanitizeBracketLevels(ord.side, nextPrice, rawTp, rawSl);
     return {
       ...ord,
+      qty: nextQty,
       price: nextPrice,
       takeProfit: sanitized.takeProfit,
       stopLoss: sanitized.stopLoss,
