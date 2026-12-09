@@ -20,6 +20,7 @@ COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/shared ./shared
+COPY --from=builder /app/src ./src
 COPY --from=builder /app/package.json ./package.json
 COPY server.ts tsconfig.json ./
 
