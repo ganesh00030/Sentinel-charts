@@ -317,6 +317,13 @@ async function startServer(): Promise<void> {
         next();
         return;
       }
+      if (req.path === '/sw.js') {
+        res.setHeader('Service-Worker-Allowed', '/');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.sendFile(resolvedPath);
+        return;
+      }
       const cacheControl = req.path.startsWith('/assets/')
         ? 'public, max-age=31536000, immutable'
         : req.path.startsWith('/icons/')

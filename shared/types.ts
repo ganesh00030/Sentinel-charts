@@ -490,6 +490,8 @@ export interface NotificationSettings {
   telegramAutoTopics?: boolean;
   telegramServerConfigured: boolean;
   fcmServerConfigured: boolean;
+  webPushConfigured?: boolean;
+  webPushSubscriptionCount?: number;
   telegramTopics?: Record<string, TelegramTopicRecord>;
 }
 

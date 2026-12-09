@@ -25,6 +25,7 @@ interface SentinelDevicePlugin {
   configureBackgroundAlertSync(options: {
     apiBaseUrl: string;
     enabled: boolean;
+    token?: string;
   }): Promise<{ configured: boolean }>;
   saveAuthToken(options: { token: string }): Promise<{ saved: boolean }>;
   getAuthToken(): Promise<{ token: string | null }>;
@@ -310,14 +311,167 @@ export async function requestDeviceNotificationPermission(): Promise<{
   return { supported: false, granted: false, state: 'denied' };
 }
 
-export async function syncAndroidBackgroundAlertPoller(enabled: boolean): Promise<boolean> {
+export async function syncAndroidBackgroundAlertPoller(
+  enabled: boolean,
+  token?: string
+): Promise<boolean> {
   if (!isNativeAndroid()) return false;
   try {
     const apiBaseUrl = getApiBaseUrl() || DEFAULT_ANDROID_API_BASE_URL;
-    const res = await SentinelDevice.configureBackgroundAlertSync({ apiBaseUrl, enabled });
+    const res = await SentinelDevice.configureBackgroundAlertSync({
+      apiBaseUrl,
+      enabled,
+      ...(token && token.trim() ? { token: token.trim() } : {}),
+    });
     return Boolean(res?.configured);
   } catch {
     return false;
+  }
+}
+
+export function isWebPushSupported(): boolean {
+  if (isNativeAndroid()) return false;
+  return (
+    typeof window !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    'PushManager' in window &&
+    typeof Notification !== 'undefined' &&
+    window.isSecureContext
+  );
+}
+
+let swRegistrationPromise: Promise<ServiceWorkerRegistration | null> | null = null;
+
+export async function ensureNotificationServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (isNativeAndroid()) return null;
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !window.isSecureContext) {
+    return null;
+  }
+  if (!swRegistrationPromise) {
+    swRegistrationPromise = (async () => {
+      try {
+        const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+        try {
+          await navigator.serviceWorker.ready;
+        } catch {
+          // Return initial registration even if ready lags
+        }
+        return reg;
+      } catch {
+        swRegistrationPromise = null;
+        return null;
+      }
+    })();
+  }
+  return swRegistrationPromise;
+}
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputBuffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(outputBuffer);
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+export async function registerWebPushSubscription(options: {
+  fetchPublicKey: () => Promise<{ configured: boolean; publicKey: string }>;
+  saveSubscription: (sub: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    userAgent?: string;
+  }) => Promise<{ ok: boolean; webPushSubscriptionCount: number }>;
+  requestPermission?: boolean;
+}): Promise<{
+  supported: boolean;
+  subscribed: boolean;
+  subscriptionCount?: number;
+  reason?: string;
+}> {
+  if (!isWebPushSupported()) {
+    return { supported: false, subscribed: false, reason: 'Web Push unavailable in this context.' };
+  }
+
+  let perm = Notification.permission;
+  if (perm === 'default' && options.requestPermission) {
+    try {
+      perm = await Notification.requestPermission();
+    } catch {
+      perm = Notification.permission;
+    }
+  }
+  if (perm !== 'granted') {
+    return {
+      supported: true,
+      subscribed: false,
+      reason: perm === 'denied' ? 'Browser notifications are blocked.' : 'Notification permission not granted yet.',
+    };
+  }
+
+  try {
+    const reg = await ensureNotificationServiceWorker();
+    if (!reg || !reg.pushManager) {
+      return { supported: false, subscribed: false, reason: 'Service Worker push manager unavailable.' };
+    }
+
+    const vapid = await options.fetchPublicKey();
+    if (!vapid?.configured || !vapid.publicKey) {
+      return { supported: true, subscribed: false, reason: 'Server Web Push VAPID key unavailable.' };
+    }
+
+    const applicationServerKey = urlBase64ToUint8Array(vapid.publicKey);
+    let existing = await reg.pushManager.getSubscription();
+    if (existing) {
+      // If VAPID public key rotated on the server, re-subscribe cleanly
+      const existingKey = existing.options?.applicationServerKey;
+      if (existingKey) {
+        const existingBytes = new Uint8Array(existingKey);
+        const mismatch =
+          existingBytes.length !== applicationServerKey.length ||
+          existingBytes.some((b, idx) => b !== applicationServerKey[idx]);
+        if (mismatch) {
+          await existing.unsubscribe().catch(() => {});
+          existing = null;
+        }
+      }
+    }
+
+    const subscription =
+      existing ??
+      (await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey,
+      }));
+
+    const serialized = subscription.toJSON();
+    const endpoint = typeof serialized.endpoint === 'string' ? serialized.endpoint : subscription.endpoint;
+    const p256dh = serialized.keys?.p256dh ?? '';
+    const auth = serialized.keys?.auth ?? '';
+    if (!endpoint || !p256dh || !auth) {
+      return { supported: true, subscribed: false, reason: 'Incomplete browser push subscription.' };
+    }
+
+    const saved = await options.saveSubscription({
+      endpoint,
+      keys: { p256dh, auth },
+      userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+    });
+
+    return {
+      supported: true,
+      subscribed: Boolean(saved?.ok),
+      subscriptionCount: saved?.webPushSubscriptionCount,
+    };
+  } catch (err) {
+    return {
+      supported: true,
+      subscribed: false,
+      reason: err instanceof Error ? err.message : 'Failed to subscribe browser to push alerts.',
+    };
   }
 }
 
@@ -348,22 +502,45 @@ export async function dispatchDeviceAlertNotification(input: {
     }
   }
 
-  try {
-    if (
-      typeof window !== 'undefined' &&
-      typeof Notification !== 'undefined' &&
-      Notification.permission === 'granted' &&
-      (input.allowForegroundWebNotification ||
-        (typeof document !== 'undefined' && document.visibilityState !== 'visible'))
-    ) {
+  if (
+    typeof window !== 'undefined' &&
+    typeof Notification !== 'undefined' &&
+    Notification.permission === 'granted' &&
+    (input.allowForegroundWebNotification ||
+      (typeof document !== 'undefined' && document.visibilityState !== 'visible'))
+  ) {
+    // Prefer ServiceWorkerRegistration.showNotification() — required on Android Chrome / mobile PWA
+    // where `new Notification(...)` throws `TypeError: Illegal constructor`.
+    try {
+      const reg = await ensureNotificationServiceWorker();
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(input.title, {
+          body: input.body,
+          icon: '/icons/icon-192x192.png',
+          badge: '/icons/icon-72x72.png',
+          tag: input.id,
+          data: {
+            id: input.id,
+            symbol: input.symbol,
+            url: `/?symbol=${encodeURIComponent(input.symbol)}`,
+          },
+        });
+        return true;
+      }
+    } catch {
+      // Fall through to standard Notification constructor on desktop browsers
+    }
+
+    try {
       new Notification(input.title, {
         body: input.body,
+        icon: '/icons/icon-192x192.png',
         tag: input.id,
       });
       return true;
+    } catch {
+      // Ignore restricted browser Notification constructor contexts
     }
-  } catch {
-    // Ignore restricted browser Notification constructor contexts
   }
   return false;
 }

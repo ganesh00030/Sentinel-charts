@@ -256,6 +256,23 @@ export class AppDatabase {
         state_json TEXT NOT NULL,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS web_push_subscriptions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL UNIQUE,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        user_agent TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_web_push_subscriptions_user ON web_push_subscriptions(user_id, updated_at DESC);
     `);
 
     // Non-destructive column migration for existing SQLite databases
@@ -1211,6 +1228,113 @@ export class AppDatabase {
       telegramChatId: row?.telegram_chat_id ?? '',
       telegramAutoTopics: row?.telegram_auto_topics !== 0,
     };
+  }
+
+  public getAppSetting(key: string): string | null {
+    const row = this.db
+      .prepare('SELECT value FROM app_settings WHERE key = ?')
+      .get(key) as { value?: string } | undefined;
+    return typeof row?.value === 'string' ? row.value : null;
+  }
+
+  public setAppSetting(key: string, value: string): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO app_settings (key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           value = excluded.value,
+           updated_at = excluded.updated_at`
+      )
+      .run(key, value, now);
+    this.notifyMutated();
+  }
+
+  public upsertWebPushSubscription(
+    userId: string,
+    input: { endpoint: string; p256dh: string; auth: string; userAgent?: string }
+  ): number {
+    const now = new Date().toISOString();
+    const id = randomUUID();
+    const ua = (input.userAgent ?? '').trim().slice(0, 240);
+
+    this.db
+      .prepare(
+        `INSERT INTO web_push_subscriptions (id, user_id, endpoint, p256dh, auth, user_agent, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(endpoint) DO UPDATE SET
+           user_id = excluded.user_id,
+           p256dh = excluded.p256dh,
+           auth = excluded.auth,
+           user_agent = excluded.user_agent,
+           updated_at = excluded.updated_at`
+      )
+      .run(id, userId, input.endpoint, input.p256dh, input.auth, ua, now);
+
+    // Keep at most 10 active browser/PWA subscriptions per user (evict oldest)
+    this.db
+      .prepare(
+        `DELETE FROM web_push_subscriptions
+         WHERE user_id = ?
+           AND id NOT IN (
+             SELECT id FROM web_push_subscriptions
+             WHERE user_id = ?
+             ORDER BY updated_at DESC
+             LIMIT 10
+           )`
+      )
+      .run(userId, userId);
+
+    this.notifyMutated();
+    return this.countWebPushSubscriptions(userId);
+  }
+
+  public listWebPushSubscriptions(userId: string): Array<{
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    userAgent: string;
+    updatedAt: string;
+  }> {
+    const rows = this.db
+      .prepare(
+        `SELECT endpoint, p256dh, auth, user_agent, updated_at
+         FROM web_push_subscriptions
+         WHERE user_id = ?
+         ORDER BY updated_at DESC
+         LIMIT 10`
+      )
+      .all(userId) as Array<{
+      endpoint: string;
+      p256dh: string;
+      auth: string;
+      user_agent: string;
+      updated_at: string;
+    }>;
+
+    return rows.map((r) => ({
+      endpoint: String(r.endpoint),
+      p256dh: String(r.p256dh),
+      auth: String(r.auth),
+      userAgent: String(r.user_agent ?? ''),
+      updatedAt: String(r.updated_at),
+    }));
+  }
+
+  public deleteWebPushSubscription(userId: string, endpoint: string): boolean {
+    const info = this.db
+      .prepare('DELETE FROM web_push_subscriptions WHERE user_id = ? AND endpoint = ?')
+      .run(userId, endpoint);
+    if (info.changes > 0) this.notifyMutated();
+    return info.changes > 0;
+  }
+
+  public countWebPushSubscriptions(userId: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS count FROM web_push_subscriptions WHERE user_id = ?')
+      .get(userId) as { count?: number } | undefined;
+    return Number(row?.count ?? 0);
   }
 
   public listConfiguredTelegramChats(): Array<{

@@ -44,6 +44,7 @@ import {
   type TelegramTopicDiagnostics,
   type TelegramTopicSpec,
 } from './telegramService.ts';
+import { WebPushService } from './webPushService.ts';
 
 const ALERT_COOLDOWN_MS = 60_000;
 const MAX_CACHED_CANDLES = 500;
@@ -202,6 +203,7 @@ export class AlertWorker {
   private readonly bybitRest: BybitRestClient;
   private readonly wsHub: BybitWsHub;
   public readonly telegram: TelegramService;
+  public readonly webPush: WebPushService;
   private readonly batchWindowMs: number;
 
   private activeRules: Array<AlertRuleRecord & { userId: string }> = [];
@@ -250,6 +252,7 @@ export class AlertWorker {
     this.bybitRest = bybitRest;
     this.wsHub = wsHub;
     this.telegram = telegram ?? new TelegramService(db);
+    this.webPush = new WebPushService(db);
     this.batchWindowMs =
       typeof options?.batchWindowMs === 'number' && options.batchWindowMs >= 0
         ? options.batchWindowMs
@@ -1566,6 +1569,24 @@ export class AlertWorker {
       if (ok) deliveredChannels.push('fcm');
     }
 
+    if (!isEnvFallbackUser && (requestedChannels.includes('fcm') || requestedChannels.includes('in_app'))) {
+      try {
+        const wpRes = await this.webPush.sendToUser(params.userId, {
+          id: `smc_${params.ruleId}_${params.closeTimeMs}`,
+          title: `SENTINEL SMC · ${params.timeframeLabel} ${params.direction === 'bullish' ? 'Bullish' : 'Bearish'}`,
+          body: params.message,
+          symbol: primarySymbol,
+          triggeredAt: new Date(params.closeTimeMs).toISOString(),
+          url: `/?symbol=${encodeURIComponent(primarySymbol)}`,
+        });
+        if (wpRes.delivered > 0 && !deliveredChannels.includes('web_push')) {
+          deliveredChannels.push('web_push');
+        }
+      } catch (err) {
+        console.warn('[AlertWorker] Web Push SMC delivery failed:', err);
+      }
+    }
+
     const enrichedMeta = {
       ruleName: params.ruleName,
       ruleIds: params.ruleIds,
@@ -1675,6 +1696,24 @@ export class AlertWorker {
         if (ok) deliveredChannels.push('fcm');
       } catch (err) {
         console.warn('[AlertWorker] FCM alert delivery failed:', err);
+      }
+    }
+
+    if (requestedChannels.includes('fcm') || requestedChannels.includes('in_app')) {
+      try {
+        const wpRes = await this.webPush.sendToUser(rule.userId, {
+          id: `alert_${rule.id}_${Date.now()}`,
+          title: `SENTINEL Alert · ${rule.symbol}`,
+          body: fcmMessage,
+          symbol: rule.symbol,
+          triggeredAt: new Date().toISOString(),
+          url: `/?symbol=${encodeURIComponent(rule.symbol)}`,
+        });
+        if (wpRes.delivered > 0 && !deliveredChannels.includes('web_push')) {
+          deliveredChannels.push('web_push');
+        }
+      } catch (err) {
+        console.warn('[AlertWorker] Web Push alert delivery failed:', err);
       }
     }
 
@@ -1858,6 +1897,39 @@ export class AlertWorker {
     } catch {
       return false;
     }
+  }
+
+  public async sendTestDevicePush(
+    userId: string,
+    symbol = 'BTCUSDT'
+  ): Promise<{
+    webPushAttempted: number;
+    webPushDelivered: number;
+    fcmDelivered: boolean;
+  }> {
+    const cleanSymbol = symbol.trim().toUpperCase() || 'BTCUSDT';
+    const message = `Background device push is active for ${cleanSymbol}.`;
+    const pushConfig = this.db.getUserPushConfig(userId);
+
+    const [wpRes, fcmDelivered] = await Promise.all([
+      this.webPush.sendToUser(userId, {
+        id: `test_push_${Date.now()}`,
+        title: `Sentinel Test Push · ${cleanSymbol}`,
+        body: message,
+        symbol: cleanSymbol,
+        triggeredAt: new Date().toISOString(),
+        url: `/?symbol=${encodeURIComponent(cleanSymbol)}`,
+      }),
+      pushConfig.fcmToken
+        ? this.sendFcmAlert(pushConfig.fcmToken, cleanSymbol, message)
+        : Promise.resolve(false),
+    ]);
+
+    return {
+      webPushAttempted: wpRes.attempted,
+      webPushDelivered: wpRes.delivered,
+      fcmDelivered,
+    };
   }
 }
 

@@ -33,6 +33,16 @@ public class MainActivity extends BridgeActivity {
         setIntent(intent);
     }
 
+    @Override
+    public void onStop() {
+        super.onStop();
+        try {
+            AlertPollJobService.schedule(getApplicationContext());
+        } catch (Throwable ignored) {
+            // Non-fatal
+        }
+    }
+
     @CapacitorPlugin(
         name = "SentinelDevice",
         permissions = @Permission(
@@ -139,15 +149,20 @@ public class MainActivity extends BridgeActivity {
                 Context ctx = getContext();
                 if (ctx != null) {
                     String apiBaseUrl = call.getString("apiBaseUrl", "");
+                    String token = call.getString("token", null);
                     boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
                     SharedPreferences prefs = ctx.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE);
                     SharedPreferences.Editor editor = prefs.edit();
                     if (apiBaseUrl != null && !apiBaseUrl.trim().isEmpty()) {
                         editor.putString(API_BASE_URL_KEY, apiBaseUrl.trim().replaceAll("/+$", ""));
                     }
-                    editor.apply();
+                    if (token != null && !token.trim().isEmpty()) {
+                        editor.putString(AUTH_TOKEN_KEY, token.trim());
+                    }
+                    editor.commit();
 
-                    if (enabled && prefs.getString(AUTH_TOKEN_KEY, null) != null) {
+                    if (enabled && AlertPollJobService.hasCredentials(ctx)) {
+                        AlertNotificationHelper.seedLastPollIsoNowIfEmpty(ctx.getApplicationContext());
                         AlertPollJobService.schedule(ctx.getApplicationContext());
                         configured = true;
                     } else if (!enabled) {

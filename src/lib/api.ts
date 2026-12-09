@@ -948,6 +948,40 @@ export async function saveNotificationSettings(input: {
   });
 }
 
+export async function fetchVapidPublicKey(): Promise<{
+  configured: boolean;
+  publicKey: string;
+}> {
+  return apiFetch('/api/user/notifications/vapid-public-key');
+}
+
+export async function saveWebPushSubscription(subscription: {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+  userAgent?: string;
+}): Promise<{
+  ok: boolean;
+  webPushConfigured: boolean;
+  webPushSubscriptionCount: number;
+}> {
+  return apiFetch('/api/user/notifications/web-push', {
+    method: 'POST',
+    body: JSON.stringify({ subscription }),
+  });
+}
+
+export async function sendTestDevicePush(symbol?: string): Promise<{
+  ok: boolean;
+  webPushAttempted: number;
+  webPushDelivered: number;
+  fcmDelivered: boolean;
+}> {
+  return apiFetch('/api/user/notifications/test-device', {
+    method: 'POST',
+    body: JSON.stringify({ symbol }),
+  });
+}
+
 export async function verifyTelegramWebhook(
   telegramChatId: string,
   telegramAutoTopics = true

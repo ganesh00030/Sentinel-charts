@@ -102,6 +102,7 @@ import {
   registerBybitVaultRestoreHandler,
   registerSessionRefreshHandler,
   restoreAuthSession,
+  fetchVapidPublicKey,
   saveNotificationSettings,
   savePaperAccountCloud,
   saveSmcEventConfig,
@@ -109,6 +110,7 @@ import {
   saveUserNote,
   saveUserScript,
   saveUserWatchlist,
+  saveWebPushSubscription,
   setAccessToken,
   setupTelegramTopics,
   testSmcEventRule,
@@ -144,7 +146,10 @@ import {
   dispatchDeviceAlertNotification,
   initNativeAndroidShell,
   isNativeAndroid,
+  isWebPushSupported,
   registerAndroidFcmPush,
+  registerWebPushSubscription,
+  requestDeviceNotificationPermission,
   saveNativeAuthToken,
   syncAndroidBackgroundAlertPoller,
   triggerHaptic,
@@ -2990,6 +2995,7 @@ export default function App() {
       if (!authRes?.token) return false;
       setAccessToken(authRes.token);
       void saveNativeAuthToken(authRes.token);
+      void syncAndroidBackgroundAlertPoller(true, authRes.token);
       try {
         wsRef.current?.authenticate(authRes.token);
       } catch {
@@ -4757,7 +4763,10 @@ export default function App() {
     setAccessToken(auth.token);
     setUser(auth.user);
     void saveNativeAuthToken(auth.token);
-    void syncAndroidBackgroundAlertPoller(true);
+    void syncAndroidBackgroundAlertPoller(true, auth.token);
+    if (isNativeAndroid()) {
+      void requestDeviceNotificationPermission().catch(() => {});
+    }
     try {
       wsRef.current?.authenticate(auth.token);
     } catch {
@@ -4785,6 +4794,23 @@ export default function App() {
                 .catch(() => {});
             }
           }).catch(() => {});
+        } else if (isWebPushSupported() && Notification.permission === 'granted') {
+          // Silently sync browser/PWA background Web Push subscription on login
+          void registerWebPushSubscription({
+            fetchPublicKey: fetchVapidPublicKey,
+            saveSubscription: saveWebPushSubscription,
+            requestPermission: false,
+          })
+            .then((res) => {
+              if (res.subscribed && typeof res.subscriptionCount === 'number') {
+                setNotificationSettings((prev) => ({
+                  ...prev,
+                  webPushConfigured: true,
+                  webPushSubscriptionCount: res.subscriptionCount,
+                }));
+              }
+            })
+            .catch(() => {});
         }
       }
 

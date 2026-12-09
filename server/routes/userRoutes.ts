@@ -11,6 +11,7 @@ import {
   isSupergroupChatId,
   isValidTelegramChatId,
 } from '../alerts/telegramService.ts';
+import { WebPushService, sanitizeWebPushSubscription } from '../alerts/webPushService.ts';
 import { createAuthMiddleware, type AuthenticatedRequest } from '../auth/authService.ts';
 import { isValidInterval, normalizeSymbol } from '../bybit/parser.ts';
 import {
@@ -339,6 +340,7 @@ export function createUserRouter(
   const router = Router();
   const requireAuth = createAuthMiddleware(db);
   const tg = telegramService ?? alertWorker?.telegram ?? new TelegramService(db);
+  const webPush = alertWorker?.webPush ?? new WebPushService(db);
 
   router.use(requireAuth);
 
@@ -811,7 +813,7 @@ export function createUserRouter(
     res.json({ log });
   });
 
-  // --- Notification Delivery Settings (Telegram Chat ID, Forum Topics & Android FCM Token) ---
+  // --- Notification Delivery Settings (Telegram Chat ID, Forum Topics, Web Push & Android FCM Token) ---
   router.get('/notifications', (req: AuthenticatedRequest, res) => {
     const cfg = db.getUserPushConfig(req.user!.id);
     const effectiveChatId = cfg.telegramChatId || tg.getDefaultChatId();
@@ -824,6 +826,81 @@ export function createUserRouter(
       fcmServerConfigured: Boolean(
         process.env.FCM_SERVICE_ACCOUNT_JSON?.trim() || process.env.FCM_SERVER_KEY?.trim()
       ),
+      webPushConfigured: webPush.isConfigured(),
+      webPushSubscriptionCount: db.countWebPushSubscriptions(req.user!.id),
+    });
+  });
+
+  router.get('/notifications/vapid-public-key', (_req: AuthenticatedRequest, res) => {
+    res.json({
+      configured: webPush.isConfigured(),
+      publicKey: webPush.getPublicKey(),
+    });
+  });
+
+  router.post('/notifications/web-push', (req: AuthenticatedRequest, res) => {
+    const sub = sanitizeWebPushSubscription({
+      ...((req.body?.subscription && typeof req.body.subscription === 'object'
+        ? req.body.subscription
+        : req.body) as Record<string, unknown>),
+      userAgent:
+        typeof req.body?.userAgent === 'string'
+          ? req.body.userAgent
+          : typeof req.headers['user-agent'] === 'string'
+            ? req.headers['user-agent']
+            : '',
+    });
+
+    if (!sub) {
+      res.status(400).json({ error: 'Valid HTTPS browser Web Push subscription is required.' });
+      return;
+    }
+
+    const subscriptionCount = db.upsertWebPushSubscription(req.user!.id, sub);
+    res.status(201).json({
+      ok: true,
+      webPushConfigured: webPush.isConfigured(),
+      webPushSubscriptionCount: subscriptionCount,
+    });
+  });
+
+  router.delete('/notifications/web-push', (req: AuthenticatedRequest, res) => {
+    const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+    if (!endpoint) {
+      res.status(400).json({ error: 'Subscription endpoint is required.' });
+      return;
+    }
+    const removed = db.deleteWebPushSubscription(req.user!.id, endpoint);
+    res.json({
+      ok: true,
+      removed,
+      webPushSubscriptionCount: db.countWebPushSubscriptions(req.user!.id),
+    });
+  });
+
+  router.post('/notifications/test-device', async (req: AuthenticatedRequest, res) => {
+    const symbol = normalizeSymbol(req.body?.symbol) ?? 'BTCUSDT';
+    if (alertWorker) {
+      const result = await alertWorker.sendTestDevicePush(req.user!.id, symbol);
+      res.json({
+        ok: result.webPushDelivered > 0 || result.fcmDelivered,
+        ...result,
+      });
+      return;
+    }
+    const wpRes = await webPush.sendToUser(req.user!.id, {
+      id: `test_push_${Date.now()}`,
+      title: `Sentinel Test Push · ${symbol}`,
+      body: `Background device push is active for ${symbol}.`,
+      symbol,
+      triggeredAt: new Date().toISOString(),
+      url: `/?symbol=${encodeURIComponent(symbol)}`,
+    });
+    res.json({
+      ok: wpRes.delivered > 0,
+      webPushAttempted: wpRes.attempted,
+      webPushDelivered: wpRes.delivered,
+      fcmDelivered: false,
     });
   });
 
@@ -862,6 +939,8 @@ export function createUserRouter(
       fcmServerConfigured: Boolean(
         process.env.FCM_SERVICE_ACCOUNT_JSON?.trim() || process.env.FCM_SERVER_KEY?.trim()
       ),
+      webPushConfigured: webPush.isConfigured(),
+      webPushSubscriptionCount: db.countWebPushSubscriptions(req.user!.id),
     });
   });
 

@@ -15,9 +15,12 @@ import android.net.Uri;
 import android.os.Build;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
+import java.util.TimeZone;
 
 public final class AlertNotificationHelper {
     public static final String CHANNEL_ID = "sentinel_alerts_high";
@@ -31,6 +34,45 @@ public final class AlertNotificationHelper {
     private static final int MAX_SEEN_IDS = 80;
 
     private AlertNotificationHelper() {}
+
+    public static long parseIsoToEpochMs(String iso) {
+        if (iso == null) return -1L;
+        String clean = iso.trim();
+        if (clean.isEmpty()) return -1L;
+        String[] patterns = new String[] {
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd HH:mm:ss"
+        };
+        for (String pattern : patterns) {
+            try {
+                SimpleDateFormat fmt = new SimpleDateFormat(pattern, Locale.US);
+                fmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+                Date parsed = fmt.parse(clean);
+                if (parsed != null) return parsed.getTime();
+            } catch (Throwable ignored) {
+                // try next pattern
+            }
+        }
+        return -1L;
+    }
+
+    public static String nowUtcIso() {
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
+        fmt.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return fmt.format(new Date());
+    }
+
+    public static boolean isNewerIso(String candidateIso, String baselineIso) {
+        if (candidateIso == null || candidateIso.trim().isEmpty()) return false;
+        if (baselineIso == null || baselineIso.trim().isEmpty()) return true;
+        long candMs = parseIsoToEpochMs(candidateIso);
+        long baseMs = parseIsoToEpochMs(baselineIso);
+        if (candMs > 0 && baseMs > 0) {
+            return candMs > baseMs;
+        }
+        return candidateIso.trim().compareTo(baselineIso.trim()) > 0;
+    }
 
     public static void ensureChannel(Context ctx) {
         if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
@@ -114,8 +156,17 @@ public final class AlertNotificationHelper {
         if (ctx == null || newestIso == null || newestIso.trim().isEmpty()) return;
         SharedPreferences prefs = ctx.getSharedPreferences(ALERTS_PREFS, Context.MODE_PRIVATE);
         String existing = prefs.getString(LAST_POLL_ISO_KEY, null);
-        if (existing == null || newestIso.compareTo(existing) > 0) {
+        if (isNewerIso(newestIso, existing)) {
             prefs.edit().putString(LAST_POLL_ISO_KEY, newestIso.trim()).apply();
+        }
+    }
+
+    public static void seedLastPollIsoNowIfEmpty(Context ctx) {
+        if (ctx == null) return;
+        SharedPreferences prefs = ctx.getSharedPreferences(ALERTS_PREFS, Context.MODE_PRIVATE);
+        String existing = prefs.getString(LAST_POLL_ISO_KEY, null);
+        if (existing == null || existing.trim().isEmpty()) {
+            prefs.edit().putString(LAST_POLL_ISO_KEY, nowUtcIso()).commit();
         }
     }
 
