@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { Clock, Star, X } from 'lucide-react';
 import { BYBIT_INTERVALS, type BybitInterval } from '../../shared/types';
 import { INTERVAL_LABELS } from '../lib/format';
@@ -28,6 +29,12 @@ export function TimeframePickerModal({
   onToggleFavoriteTimeframe,
   onClose,
 }: TimeframePickerModalProps) {
+  const backdropPointerDownRef = useRef(false);
+
+  useEffect(() => {
+    backdropPointerDownRef.current = false;
+  }, [open]);
+
   if (!open) return null;
 
   return (
@@ -36,8 +43,15 @@ export function TimeframePickerModal({
       aria-modal="true"
       aria-label="Select chart timeframe"
       data-testid="timeframe-picker-modal"
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/75 flex items-end sm:items-center justify-center sm:p-4"
+      onPointerDown={(e) => {
+        backdropPointerDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const shouldClose = e.target === e.currentTarget && backdropPointerDownRef.current;
+        backdropPointerDownRef.current = false;
+        if (shouldClose) onClose();
+      }}
+      className="fixed inset-0 z-[70] bg-black/75 flex items-end sm:items-center justify-center sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}

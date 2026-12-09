@@ -349,22 +349,36 @@ export function createUserRouter(
 
   router.put('/watchlist', async (req: AuthenticatedRequest, res) => {
     const rawSymbols = req.body?.symbols;
-    if (!Array.isArray(rawSymbols) || rawSymbols.length === 0 || rawSymbols.length > 50) {
-      res.status(400).json({ error: 'Watchlist must contain between 1 and 50 Bybit perpetual symbols.' });
+    if (!Array.isArray(rawSymbols) || rawSymbols.length === 0 || rawSymbols.length > 200) {
+      res
+        .status(400)
+        .json({ error: 'Watchlist must contain between 1 and 200 Bybit perpetual symbols.' });
       return;
     }
 
     try {
-      const validInstruments = await bybitRest.getLinearPerpInstruments();
-      const validSet = new Set(validInstruments.map((i) => i.symbol));
-      validSet.add(CRYPTOCAP_USDTD_SYMBOL);
+      let validSet: Set<string> | null = null;
+      try {
+        const validInstruments = await bybitRest.getLinearPerpInstruments();
+        if (validInstruments.length > 0) {
+          validSet = new Set(validInstruments.map((i) => i.symbol));
+          validSet.add(CRYPTOCAP_USDTD_SYMBOL);
+        }
+      } catch {
+        // If Bybit instruments-info is momentarily rate-limited, fall back to strict symbol format validation
+        validSet = null;
+      }
 
       const cleaned: string[] = [];
+      const seen = new Set<string>();
       for (const item of rawSymbols) {
         const norm = normalizeSymbol(item);
-        if (norm && (validSet.has(norm) || isCryptocapUsdtD(norm))) {
-          cleaned.push(norm);
-        }
+        if (!norm || seen.has(norm)) continue;
+        const formatOk = isCryptocapUsdtD(norm) || /^[A-Z0-9]{3,24}$/.test(norm);
+        if (!formatOk) continue;
+        if (validSet && !validSet.has(norm) && !isCryptocapUsdtD(norm)) continue;
+        seen.add(norm);
+        cleaned.push(norm);
       }
 
       if (cleaned.length === 0) {
@@ -375,7 +389,7 @@ export function createUserRouter(
       const saved = db.saveWatchlist(req.user!.id, cleaned);
       res.json(saved);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to validate watchlist symbols';
+      const message = err instanceof Error ? err.message : 'Failed to save watchlist symbols';
       res.status(502).json({ error: message });
     }
   });

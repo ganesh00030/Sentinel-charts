@@ -44,9 +44,20 @@ import {
   computeLiveBybitWalletSummary,
 } from '../lib/bybitPnl';
 import { computePaperPositionPnl } from '../lib/paperTrading';
+import {
+  computePositionCommissionAndBreakeven,
+  formatCommissionRatePct,
+  formatCommissionUsd,
+} from '../lib/positionFees';
 import { BrokerAccountDropdownMenu } from './BrokerAccountDropdownMenu';
 import { BybitPnlChart } from './BybitPnlChart';
+import { CommissionRateEditor, useCommissionRatePct } from './CommissionRateEditor';
 import { LivePnlPulseBadge } from './LivePnlPulseBadge';
+import {
+  PositionActionConfirmSubBar,
+  type PendingPositionActionConfirm,
+  type PositionConfirmActionKind,
+} from './PositionActionConfirm';
 import { BybitLogoIcon } from './SentinelLogoIcon';
 
 export type BottomDrawerTab = 'paper' | 'alerts' | 'replay' | 'alert_logs' | 'scripts';
@@ -198,6 +209,28 @@ export function BottomWorkstationDrawer({
   const [brokerMenuPos, setBrokerMenuPos] = useState<{ left: number; bottom: number } | null>(null);
   const brokerTriggerRef = useRef<HTMLDivElement | null>(null);
   const brokerMenuRef = useRef<HTMLDivElement | null>(null);
+  const [commissionRatePct, setCommissionRatePct] = useCommissionRatePct();
+  const [pendingActionConfirm, setPendingActionConfirm] =
+    useState<PendingPositionActionConfirm | null>(null);
+
+  const toggleActionConfirm = (key: string, action: PositionConfirmActionKind) => {
+    setPendingActionConfirm((prev) =>
+      prev && prev.key === key && prev.action === action ? null : { key, action }
+    );
+  };
+
+  useEffect(() => {
+    setPendingActionConfirm(null);
+  }, [paperSubTab, brokerMode, activeBybitSlot, activeTab]);
+
+  useEffect(() => {
+    if (!pendingActionConfirm) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPendingActionConfirm(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingActionConfirm]);
 
   // Drag-resizable bottom drawer height
   const [drawerHeight, setDrawerHeight] = useState<number>(() => {
@@ -726,6 +759,13 @@ export function BottomWorkstationDrawer({
                 </strong>
               </span>
 
+              <CommissionRateEditor
+                ratePct={commissionRatePct}
+                onChange={setCommissionRatePct}
+                compact
+                testIdPrefix="desktop-paper-commission-rate"
+              />
+
               {paperAccount.orders.length > 0 && onCancelAllPaperOrders && (
                 <button
                   type="button"
@@ -806,6 +846,15 @@ export function BottomWorkstationDrawer({
                       <th className="py-2 px-2 text-right">Qty</th>
                       <th className="py-2 px-2 text-right">Entry</th>
                       <th className="py-2 px-2 text-right">Mark</th>
+                      <th className="py-2 px-2 text-right" title="Commission-adjusted Breakeven price">
+                        BE
+                      </th>
+                      <th
+                        className="py-2 px-2 text-right"
+                        title={`Estimated round-trip commission (${formatCommissionRatePct(commissionRatePct)}/side)`}
+                      >
+                        Comm
+                      </th>
                       <th className="py-2 px-2 text-right">TP</th>
                       <th className="py-2 px-2 text-right">SL</th>
                       <th className="py-2 px-2 text-right">Unrealized P&amp;L</th>
@@ -820,6 +869,16 @@ export function BottomWorkstationDrawer({
                       const margin = notional / Math.max(1, pos.leverage);
                       const pnlPct = margin > 0 ? (pnl / margin) * 100 : 0;
                       const precision = pos.entryPrice < 1 ? 5 : pos.entryPrice < 100 ? 3 : 2;
+                      const feeMetrics = computePositionCommissionAndBreakeven({
+                        side: pos.side,
+                        entryPrice: pos.entryPrice,
+                        qty: pos.qty,
+                        markPrice: mark,
+                        commissionRatePct,
+                      });
+                      const bePriceRounded = Number(feeMetrics.breakevenPrice.toFixed(precision));
+                      const canSetBeSl =
+                        pos.side === 'Buy' ? mark > bePriceRounded : mark < bePriceRounded;
                       const isEditingPos =
                         editingPaperTarget?.kind === 'position' && editingPaperTarget.id === pos.id;
                       return (
@@ -853,6 +912,20 @@ export function BottomWorkstationDrawer({
                           </td>
                           <td className="py-2 px-2 text-right text-[#e6eefc]">
                             {formatPrice(mark, precision)}
+                          </td>
+                          <td
+                            data-testid={`desktop-paper-be-${pos.id}`}
+                            title={`Breakeven price covering entry + exit fees (${formatCommissionRatePct(commissionRatePct)}/side)`}
+                            className="py-2 px-2 text-right text-[#00e0ff] font-semibold"
+                          >
+                            {formatPrice(feeMetrics.breakevenPrice, precision)}
+                          </td>
+                          <td
+                            data-testid={`desktop-paper-comm-${pos.id}`}
+                            title={`Entry ${formatCommissionUsd(feeMetrics.entryCommissionUsd)} + Est. Exit ${formatCommissionUsd(feeMetrics.exitCommissionUsd)} @ ${formatCommissionRatePct(commissionRatePct)}/side`}
+                            className="py-2 px-2 text-right text-[#93a7c8]"
+                          >
+                            -{formatCommissionUsd(feeMetrics.totalCommissionUsd)}
                           </td>
                           <td className="py-2 px-2 text-right text-[#00ff9d]">
                             {isEditingPos ? (
@@ -932,12 +1005,16 @@ export function BottomWorkstationDrawer({
                                             setPaperTpSlError('Invalid SL price');
                                             return;
                                           }
+                                          const slRef =
+                                            pos.side === 'Buy'
+                                              ? Math.max(pos.entryPrice, mark)
+                                              : Math.min(pos.entryPrice, mark);
                                           if (
-                                            (pos.side === 'Buy' && nextSl >= pos.entryPrice) ||
-                                            (pos.side === 'Sell' && nextSl <= pos.entryPrice)
+                                            (pos.side === 'Buy' && nextSl >= slRef) ||
+                                            (pos.side === 'Sell' && nextSl <= slRef)
                                           ) {
                                             setPaperTpSlError(
-                                              `SL must be ${pos.side === 'Buy' ? '<' : '>'} entry`
+                                              `SL must be ${pos.side === 'Buy' ? '<' : '>'} ${formatPrice(slRef, precision)}`
                                             );
                                             return;
                                           }
@@ -965,32 +1042,65 @@ export function BottomWorkstationDrawer({
                                     </button>
                                   </>
                                 ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingPaperTarget({ kind: 'position', id: pos.id });
-                                      setPaperTpInput(
-                                        pos.takeProfit !== null ? pos.takeProfit.toFixed(precision) : ''
-                                      );
-                                      setPaperSlInput(
-                                        pos.stopLoss !== null ? pos.stopLoss.toFixed(precision) : ''
-                                      );
-                                      setPaperTpSlError(null);
-                                    }}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/12 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer"
-                                  >
-                                    <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
-                                    <span>
-                                      {pos.takeProfit !== null || pos.stopLoss !== null ? 'TP/SL' : '+TP/SL'}
-                                    </span>
-                                  </button>
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingPaperTarget({ kind: 'position', id: pos.id });
+                                        setPaperTpInput(
+                                          pos.takeProfit !== null ? pos.takeProfit.toFixed(precision) : ''
+                                        );
+                                        setPaperSlInput(
+                                          pos.stopLoss !== null ? pos.stopLoss.toFixed(precision) : ''
+                                        );
+                                        setPaperTpSlError(null);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/12 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer"
+                                    >
+                                      <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
+                                      <span>
+                                        {pos.takeProfit !== null || pos.stopLoss !== null ? 'TP/SL' : '+TP/SL'}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={!canSetBeSl}
+                                      aria-expanded={
+                                        pendingActionConfirm?.key === `paper:${pos.id}` &&
+                                        pendingActionConfirm.action === 'be'
+                                      }
+                                      title={
+                                        canSetBeSl
+                                          ? `Move SL to Breakeven (${formatPrice(bePriceRounded, precision)})`
+                                          : `Price must move past BE (${formatPrice(bePriceRounded, precision)}) to set Breakeven SL`
+                                      }
+                                      onClick={() => toggleActionConfirm(`paper:${pos.id}`, 'be')}
+                                      className={`px-2 py-0.5 rounded border disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-bold transition-colors cursor-pointer ${
+                                        pendingActionConfirm?.key === `paper:${pos.id}` &&
+                                        pendingActionConfirm.action === 'be'
+                                          ? 'bg-[#00e0ff] border-[#00e0ff] text-[#04060d]'
+                                          : 'bg-[#00e0ff]/12 border-[#00e0ff]/35 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d]'
+                                      }`}
+                                    >
+                                      BE
+                                    </button>
+                                  </>
                                 ))}
                               {onReversePaperPosition && (
                                 <button
                                   type="button"
-                                  onClick={() => onReversePaperPosition(pos.id)}
+                                  aria-expanded={
+                                    pendingActionConfirm?.key === `paper:${pos.id}` &&
+                                    pendingActionConfirm.action === 'reverse'
+                                  }
+                                  onClick={() => toggleActionConfirm(`paper:${pos.id}`, 'reverse')}
                                   title="Reverse position at live price"
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#162442] text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer"
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                                    pendingActionConfirm?.key === `paper:${pos.id}` &&
+                                    pendingActionConfirm.action === 'reverse'
+                                      ? 'bg-[#00e0ff] text-[#04060d]'
+                                      : 'bg-[#162442] text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d]'
+                                  }`}
                                 >
                                   <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
                                   <span>Reverse</span>
@@ -999,14 +1109,52 @@ export function BottomWorkstationDrawer({
                               {onClosePaperPosition && (
                                 <button
                                   type="button"
-                                  onClick={() => onClosePaperPosition(pos.id)}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/18 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white text-[11px] font-semibold cursor-pointer"
+                                  aria-expanded={
+                                    pendingActionConfirm?.key === `paper:${pos.id}` &&
+                                    pendingActionConfirm.action === 'close'
+                                  }
+                                  onClick={() => toggleActionConfirm(`paper:${pos.id}`, 'close')}
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                                    pendingActionConfirm?.key === `paper:${pos.id}` &&
+                                    pendingActionConfirm.action === 'close'
+                                      ? 'bg-[#ff4d6d] text-white'
+                                      : 'bg-[#ff4d6d]/18 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white'
+                                  }`}
                                 >
                                   <X className="w-3 h-3" aria-hidden="true" />
                                   <span>Close</span>
                                 </button>
                               )}
                             </div>
+                            {pendingActionConfirm?.key === `paper:${pos.id}` && (
+                              <div className="mt-1 flex justify-end">
+                                <PositionActionConfirmSubBar
+                                  variant="inline"
+                                  action={pendingActionConfirm.action}
+                                  testIdPrefix={`desktop-paper-confirm-${pos.symbol}`}
+                                  detail={
+                                    pendingActionConfirm.action === 'be'
+                                      ? `@ ${formatPrice(bePriceRounded, precision)}`
+                                      : pos.symbol
+                                  }
+                                  onCancel={() => setPendingActionConfirm(null)}
+                                  onConfirm={() => {
+                                    const action = pendingActionConfirm.action;
+                                    setPendingActionConfirm(null);
+                                    if (action === 'be' && onUpdatePaperPositionLevels && canSetBeSl) {
+                                      onUpdatePaperPositionLevels(pos.id, {
+                                        takeProfit: pos.takeProfit,
+                                        stopLoss: bePriceRounded,
+                                      });
+                                    } else if (action === 'reverse' && onReversePaperPosition) {
+                                      onReversePaperPosition(pos.id);
+                                    } else if (action === 'close' && onClosePaperPosition) {
+                                      onClosePaperPosition(pos.id);
+                                    }
+                                  }}
+                                />
+                              </div>
+                            )}
                           </td>
                         </tr>
                       );
@@ -1396,6 +1544,12 @@ export function BottomWorkstationDrawer({
                   )}
                 </>
               )}
+              <CommissionRateEditor
+                ratePct={commissionRatePct}
+                onChange={setCommissionRatePct}
+                compact
+                testIdPrefix="desktop-bybit-commission-rate"
+              />
               {user && bybitStatus?.connected && onRefreshBybit && (
                 <button
                   type="button"
@@ -1473,6 +1627,15 @@ export function BottomWorkstationDrawer({
                             <th className="py-2 px-2 text-right">Qty</th>
                             <th className="py-2 px-2 text-right">Entry</th>
                             <th className="py-2 px-2 text-right">Mark</th>
+                            <th className="py-2 px-2 text-right" title="Commission-adjusted Breakeven price">
+                              BE
+                            </th>
+                            <th
+                              className="py-2 px-2 text-right"
+                              title={`Estimated round-trip commission (${formatCommissionRatePct(commissionRatePct)}/side)`}
+                            >
+                              Comm
+                            </th>
                             <th className="py-2 px-2 text-right">Liq</th>
                             <th className="py-2 px-2 text-right">TP</th>
                             <th className="py-2 px-2 text-right">SL</th>
@@ -1489,6 +1652,18 @@ export function BottomWorkstationDrawer({
                             );
                             const mark = livePos.markPrice;
                             const precision = pos.avgPrice < 1 ? 5 : pos.avgPrice < 100 ? 3 : 2;
+                            const feeMetrics = computePositionCommissionAndBreakeven({
+                              side: pos.side === 'Buy' ? 'Buy' : 'Sell',
+                              entryPrice: pos.avgPrice,
+                              qty: pos.size,
+                              markPrice: mark,
+                              commissionRatePct,
+                            });
+                            const bePriceRounded = Number(
+                              feeMetrics.breakevenPrice.toFixed(precision)
+                            );
+                            const canSetBeSl =
+                              pos.side === 'Buy' ? mark > bePriceRounded : mark < bePriceRounded;
                             const isEditingPos =
                               editingPaperTarget?.kind === 'bybit_position' &&
                               editingPaperTarget.id === posKey;
@@ -1527,7 +1702,21 @@ export function BottomWorkstationDrawer({
                               <td className="py-2 px-2 text-right text-[#e6eefc]">
                                 {formatPrice(mark, precision)}
                               </td>
-                              <td className="py-2 px-2 text-right text-[#00e0ff]">
+                              <td
+                                data-testid={`desktop-bybit-be-${posKey}`}
+                                title={`Breakeven price covering entry + exit fees (${formatCommissionRatePct(commissionRatePct)}/side)`}
+                                className="py-2 px-2 text-right text-[#00e0ff] font-semibold"
+                              >
+                                {formatPrice(feeMetrics.breakevenPrice, precision)}
+                              </td>
+                              <td
+                                data-testid={`desktop-bybit-comm-${posKey}`}
+                                title={`Entry ${formatCommissionUsd(feeMetrics.entryCommissionUsd)} + Est. Exit ${formatCommissionUsd(feeMetrics.exitCommissionUsd)} @ ${formatCommissionRatePct(commissionRatePct)}/side`}
+                                className="py-2 px-2 text-right text-[#93a7c8]"
+                              >
+                                -{formatCommissionUsd(feeMetrics.totalCommissionUsd)}
+                              </td>
+                              <td className="py-2 px-2 text-right text-[#93a7c8]">
                                 {pos.liqPrice ? formatPrice(pos.liqPrice, precision) : '—'}
                               </td>
                               <td className="py-2 px-2 text-right text-[#00ff9d]">
@@ -1639,54 +1828,130 @@ export function BottomWorkstationDrawer({
                                         </button>
                                       </>
                                     ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setEditingPaperTarget({
-                                            kind: 'bybit_position',
-                                            id: posKey,
-                                          });
-                                          setPaperTpInput(
-                                            pos.takeProfit !== null
-                                              ? pos.takeProfit.toFixed(precision)
-                                              : ''
-                                          );
-                                          setPaperSlInput(
-                                            pos.stopLoss !== null
-                                              ? pos.stopLoss.toFixed(precision)
-                                              : ''
-                                          );
-                                          setPaperTpSlError(null);
-                                        }}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/12 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer"
-                                      >
-                                        <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
-                                        <span>
-                                          {pos.takeProfit !== null || pos.stopLoss !== null
-                                            ? 'TP/SL'
-                                            : '+TP/SL'}
-                                        </span>
-                                      </button>
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingPaperTarget({
+                                              kind: 'bybit_position',
+                                              id: posKey,
+                                            });
+                                            setPaperTpInput(
+                                              pos.takeProfit !== null
+                                                ? pos.takeProfit.toFixed(precision)
+                                                : ''
+                                            );
+                                            setPaperSlInput(
+                                              pos.stopLoss !== null
+                                                ? pos.stopLoss.toFixed(precision)
+                                                : ''
+                                            );
+                                            setPaperTpSlError(null);
+                                          }}
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/12 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer"
+                                        >
+                                          <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
+                                          <span>
+                                            {pos.takeProfit !== null || pos.stopLoss !== null
+                                              ? 'TP/SL'
+                                              : '+TP/SL'}
+                                          </span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isBusy || !canSetBeSl}
+                                          aria-expanded={
+                                            pendingActionConfirm?.key === `bybit:${posKey}` &&
+                                            pendingActionConfirm.action === 'be'
+                                          }
+                                          title={
+                                            canSetBeSl
+                                              ? `Move SL to Breakeven (${formatPrice(bePriceRounded, precision)})`
+                                              : `Price must move past BE (${formatPrice(bePriceRounded, precision)}) to set Breakeven SL`
+                                          }
+                                          onClick={() =>
+                                            toggleActionConfirm(`bybit:${posKey}`, 'be')
+                                          }
+                                          className={`px-2 py-0.5 rounded border disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-bold transition-colors cursor-pointer ${
+                                            pendingActionConfirm?.key === `bybit:${posKey}` &&
+                                            pendingActionConfirm.action === 'be'
+                                              ? 'bg-[#00e0ff] border-[#00e0ff] text-[#04060d]'
+                                              : 'bg-[#00e0ff]/12 border-[#00e0ff]/35 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d]'
+                                          }`}
+                                        >
+                                          BE
+                                        </button>
+                                      </>
                                     ))}
                                   {onCloseBybitPosition && (
                                     <button
                                       type="button"
                                       disabled={isBusy}
-                                      onClick={async () => {
-                                        setSavingBybitActionKey(posKey);
-                                        try {
-                                          await onCloseBybitPosition(pos);
-                                        } finally {
-                                          setSavingBybitActionKey(null);
-                                        }
-                                      }}
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/18 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                      aria-expanded={
+                                        pendingActionConfirm?.key === `bybit:${posKey}` &&
+                                        pendingActionConfirm.action === 'close'
+                                      }
+                                      onClick={() =>
+                                        toggleActionConfirm(`bybit:${posKey}`, 'close')
+                                      }
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                                        pendingActionConfirm?.key === `bybit:${posKey}` &&
+                                        pendingActionConfirm.action === 'close'
+                                          ? 'bg-[#ff4d6d] text-white'
+                                          : 'bg-[#ff4d6d]/18 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white'
+                                      }`}
                                     >
                                       <X className="w-3 h-3" aria-hidden="true" />
                                       <span>Close</span>
                                     </button>
                                   )}
                                 </div>
+                                {pendingActionConfirm?.key === `bybit:${posKey}` && (
+                                  <div className="mt-1 flex justify-end">
+                                    <PositionActionConfirmSubBar
+                                      variant="inline"
+                                      action={pendingActionConfirm.action}
+                                      busy={isBusy}
+                                      testIdPrefix={`desktop-bybit-confirm-${pos.symbol}`}
+                                      detail={
+                                        pendingActionConfirm.action === 'be'
+                                          ? `@ ${formatPrice(bePriceRounded, precision)}`
+                                          : pos.symbol
+                                      }
+                                      onCancel={() => setPendingActionConfirm(null)}
+                                      onConfirm={() => {
+                                        const action = pendingActionConfirm.action;
+                                        setPendingActionConfirm(null);
+                                        if (
+                                          action === 'be' &&
+                                          onUpdateBybitPositionLevels &&
+                                          canSetBeSl
+                                        ) {
+                                          void (async () => {
+                                            setSavingBybitActionKey(posKey);
+                                            try {
+                                              await onUpdateBybitPositionLevels(pos.symbol, {
+                                                takeProfit: pos.takeProfit,
+                                                stopLoss: bePriceRounded,
+                                              });
+                                            } finally {
+                                              setSavingBybitActionKey(null);
+                                            }
+                                          })();
+                                        } else if (action === 'close' && onCloseBybitPosition) {
+                                          void (async () => {
+                                            setSavingBybitActionKey(posKey);
+                                            try {
+                                              await onCloseBybitPosition(pos);
+                                            } finally {
+                                              setSavingBybitActionKey(null);
+                                            }
+                                          })();
+                                        }
+                                      }}
+                                    />
+                                  </div>
+                                )}
                               </td>
                             </tr>
                           );

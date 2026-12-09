@@ -35,9 +35,20 @@ import {
 } from '../lib/bybitPnl';
 import { formatPrice } from '../lib/format';
 import { computePaperPositionPnl } from '../lib/paperTrading';
+import {
+  computePositionCommissionAndBreakeven,
+  formatCommissionRatePct,
+  formatCommissionUsd,
+} from '../lib/positionFees';
 import { BrokerAccountDropdownMenu } from './BrokerAccountDropdownMenu';
 import { BybitPnlChart } from './BybitPnlChart';
+import { CommissionRateEditor, useCommissionRatePct } from './CommissionRateEditor';
 import { LivePnlPulseBadge } from './LivePnlPulseBadge';
+import {
+  PositionActionConfirmSubBar,
+  type PendingPositionActionConfirm,
+  type PositionConfirmActionKind,
+} from './PositionActionConfirm';
 import { BybitLogoIcon } from './SentinelLogoIcon';
 
 interface MobilePositionsPanelProps {
@@ -143,8 +154,21 @@ export function MobilePositionsPanel({
   const [slInput, setSlInput] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
   const [savingBybitKey, setSavingBybitKey] = useState<string | null>(null);
+  const [pendingActionConfirm, setPendingActionConfirm] =
+    useState<PendingPositionActionConfirm | null>(null);
   const [brokerMenuOpen, setBrokerMenuOpen] = useState(false);
   const brokerMenuRef = useRef<HTMLDivElement | null>(null);
+  const [commissionRatePct, setCommissionRatePct] = useCommissionRatePct();
+
+  const toggleActionConfirm = (key: string, action: PositionConfirmActionKind) => {
+    setPendingActionConfirm((prev) =>
+      prev && prev.key === key && prev.action === action ? null : { key, action }
+    );
+  };
+
+  useEffect(() => {
+    setPendingActionConfirm(null);
+  }, [subTab, brokerMode, activeBybitSlot]);
 
   useEffect(() => {
     if (!brokerMenuOpen) return;
@@ -475,24 +499,32 @@ export function MobilePositionsPanel({
           </div>
         )}
 
-        {/* Sub-Tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {subTabs.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setSubTab(t.id)}
-              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-                subTab === t.id
-                  ? brokerMode === 'bybit'
+        {/* Sub-Tabs + Editable Commission Rate */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden min-w-0">
+            {subTabs.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id)}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                  subTab === t.id
                     ? 'bg-[#00e0ff]/16 text-[#00e0ff] ring-1 ring-[#00e0ff]/45'
-                    : 'bg-[#00e0ff]/16 text-[#00e0ff] ring-1 ring-[#00e0ff]/45'
-                  : 'text-[#93a7c8] bg-[#040914] border border-[rgba(110,150,215,0.16)]'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+                    : 'text-[#93a7c8] bg-[#040914] border border-[rgba(110,150,215,0.16)]'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          {subTab === 'positions' && (
+            <CommissionRateEditor
+              ratePct={commissionRatePct}
+              onChange={setCommissionRatePct}
+              compact
+              testIdPrefix="mobile-commission-rate"
+            />
+          )}
         </div>
       </div>
 
@@ -566,6 +598,16 @@ export function MobilePositionsPanel({
                         );
                         const mark = livePos.markPrice;
                         const precision = pos.avgPrice < 1 ? 5 : pos.avgPrice < 100 ? 3 : 2;
+                        const feeMetrics = computePositionCommissionAndBreakeven({
+                          side: pos.side === 'Buy' ? 'Buy' : 'Sell',
+                          entryPrice: pos.avgPrice,
+                          qty: pos.size,
+                          markPrice: mark,
+                          commissionRatePct,
+                        });
+                        const bePriceRounded = Number(feeMetrics.breakevenPrice.toFixed(precision));
+                        const canSetBeSl =
+                          pos.side === 'Buy' ? mark > bePriceRounded : mark < bePriceRounded;
                         const isEditing =
                           editingTarget?.kind === 'bybit_position' && editingTarget.id === posKey;
                         const isBusy = savingBybitKey === posKey;
@@ -612,6 +654,39 @@ export function MobilePositionsPanel({
                               <div className="text-right">
                                 <span className="block text-[9.5px] text-[#64779a]">Mark</span>
                                 <span className="text-[#e6eefc]">{formatPrice(mark, precision)}</span>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-2 text-[11px] pt-1 border-t border-[rgba(110,150,215,0.12)]">
+                              <div
+                                title={`Breakeven price covering entry + exit fees (${formatCommissionRatePct(commissionRatePct)}/side)`}
+                              >
+                                <span className="block text-[9.5px] text-[#64779a]">BE</span>
+                                <span
+                                  data-testid={`mobile-bybit-be-${posKey}`}
+                                  className="text-[#00e0ff] font-semibold"
+                                >
+                                  {formatPrice(feeMetrics.breakevenPrice, precision)}
+                                </span>
+                              </div>
+                              <div
+                                title={`Entry ${formatCommissionUsd(feeMetrics.entryCommissionUsd)} + Est. Exit ${formatCommissionUsd(feeMetrics.exitCommissionUsd)} @ ${formatCommissionRatePct(commissionRatePct)}/side`}
+                              >
+                                <span className="block text-[9.5px] text-[#64779a]">
+                                  Comm ({formatCommissionRatePct(commissionRatePct)})
+                                </span>
+                                <span
+                                  data-testid={`mobile-bybit-comm-${posKey}`}
+                                  className="text-[#cbd5e1]"
+                                >
+                                  -{formatCommissionUsd(feeMetrics.totalCommissionUsd)}
+                                </span>
+                              </div>
+                              <div className="text-right">
+                                <span className="block text-[9.5px] text-[#64779a]">Liq</span>
+                                <span className="text-[#93a7c8]">
+                                  {pos.liqPrice ? formatPrice(pos.liqPrice, precision) : '—'}
+                                </span>
                               </div>
                             </div>
 
@@ -724,12 +799,16 @@ export function MobilePositionsPanel({
                                             setEditError('Enter a valid Stop Loss price.');
                                             return;
                                           }
+                                          const slRef =
+                                            pos.side === 'Buy'
+                                              ? Math.max(pos.avgPrice, mark)
+                                              : Math.min(pos.avgPrice, mark);
                                           if (
-                                            (pos.side === 'Buy' && nextSl >= pos.avgPrice) ||
-                                            (pos.side === 'Sell' && nextSl <= pos.avgPrice)
+                                            (pos.side === 'Buy' && nextSl >= slRef) ||
+                                            (pos.side === 'Sell' && nextSl <= slRef)
                                           ) {
                                             setEditError(
-                                              `SL must be ${pos.side === 'Buy' ? 'below' : 'above'} entry (${formatPrice(pos.avgPrice, precision)}).`
+                                              `SL must be ${pos.side === 'Buy' ? 'below' : 'above'} ${formatPrice(slRef, precision)}.`
                                             );
                                             return;
                                           }
@@ -763,42 +842,111 @@ export function MobilePositionsPanel({
 
                             <div className="flex items-center gap-2 pt-1">
                               {onUpdateBybitPositionLevels && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (isEditing) {
-                                      setEditingTarget(null);
-                                      setEditError(null);
-                                    } else {
-                                      setEditingTarget({ kind: 'bybit_position', id: posKey });
-                                      setTpInput(
-                                        pos.takeProfit !== null
-                                          ? pos.takeProfit.toFixed(precision)
-                                          : ''
-                                      );
-                                      setSlInput(
-                                        pos.stopLoss !== null
-                                          ? pos.stopLoss.toFixed(precision)
-                                          : ''
-                                      );
-                                      setEditError(null);
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isEditing) {
+                                        setEditingTarget(null);
+                                        setEditError(null);
+                                      } else {
+                                        setEditingTarget({ kind: 'bybit_position', id: posKey });
+                                        setTpInput(
+                                          pos.takeProfit !== null
+                                            ? pos.takeProfit.toFixed(precision)
+                                            : ''
+                                        );
+                                        setSlInput(
+                                          pos.stopLoss !== null
+                                            ? pos.stopLoss.toFixed(precision)
+                                            : ''
+                                        );
+                                        setEditError(null);
+                                      }
+                                    }}
+                                    className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 rounded-md bg-[#00e0ff]/14 text-[#00e0ff] text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" aria-hidden="true" />
+                                    <span>
+                                      {pos.takeProfit !== null || pos.stopLoss !== null
+                                        ? 'Edit TP/SL'
+                                        : '+ TP/SL'}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy || !canSetBeSl}
+                                    aria-expanded={
+                                      pendingActionConfirm?.key === `bybit:${posKey}` &&
+                                      pendingActionConfirm.action === 'be'
                                     }
-                                  }}
-                                  className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 rounded-md bg-[#00e0ff]/14 text-[#00e0ff] text-[11px] font-semibold cursor-pointer"
-                                >
-                                  <Pencil className="w-3 h-3" aria-hidden="true" />
-                                  <span>
-                                    {pos.takeProfit !== null || pos.stopLoss !== null
-                                      ? 'Edit TP/SL'
-                                      : '+ TP/SL'}
-                                  </span>
-                                </button>
+                                    title={
+                                      canSetBeSl
+                                        ? `Move SL to Breakeven (${formatPrice(bePriceRounded, precision)})`
+                                        : `Price must move past BE (${formatPrice(bePriceRounded, precision)}) to set Breakeven SL`
+                                    }
+                                    onClick={() => toggleActionConfirm(`bybit:${posKey}`, 'be')}
+                                    className={`inline-flex items-center justify-center px-2.5 py-1.5 rounded-md border disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-bold transition-colors cursor-pointer ${
+                                      pendingActionConfirm?.key === `bybit:${posKey}` &&
+                                      pendingActionConfirm.action === 'be'
+                                        ? 'bg-[#00e0ff] border-[#00e0ff] text-[#04060d]'
+                                        : 'bg-[#00e0ff]/12 border-[#00e0ff]/35 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d]'
+                                    }`}
+                                  >
+                                    BE
+                                  </button>
+                                </>
                               )}
                               {onCloseBybitPosition && (
                                 <button
                                   type="button"
                                   disabled={isBusy}
-                                  onClick={() => {
+                                  aria-expanded={
+                                    pendingActionConfirm?.key === `bybit:${posKey}` &&
+                                    pendingActionConfirm.action === 'close'
+                                  }
+                                  onClick={() => toggleActionConfirm(`bybit:${posKey}`, 'close')}
+                                  className={`inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-md text-[11px] font-semibold disabled:opacity-50 transition-colors cursor-pointer ${
+                                    pendingActionConfirm?.key === `bybit:${posKey}` &&
+                                    pendingActionConfirm.action === 'close'
+                                      ? 'bg-[#ff4d6d] text-white'
+                                      : 'bg-[#ff4d6d]/20 text-[#ff4d6d]'
+                                  }`}
+                                >
+                                  <X className="w-3 h-3" aria-hidden="true" />
+                                  <span>{isBusy ? 'Closing...' : 'Close Mkt'}</span>
+                                </button>
+                              )}
+                            </div>
+
+                            {pendingActionConfirm?.key === `bybit:${posKey}` && (
+                              <PositionActionConfirmSubBar
+                                variant="card"
+                                action={pendingActionConfirm.action}
+                                busy={isBusy}
+                                testIdPrefix={`mobile-bybit-confirm-${pos.symbol}`}
+                                detail={
+                                  pendingActionConfirm.action === 'be'
+                                    ? `Set ${pos.symbol} SL to BE @ ${formatPrice(bePriceRounded, precision)}`
+                                    : `Market close ${pos.symbol} (${pos.size})`
+                                }
+                                onCancel={() => setPendingActionConfirm(null)}
+                                onConfirm={() => {
+                                  const action = pendingActionConfirm.action;
+                                  setPendingActionConfirm(null);
+                                  if (action === 'be' && onUpdateBybitPositionLevels && canSetBeSl) {
+                                    void (async () => {
+                                      setSavingBybitKey(posKey);
+                                      try {
+                                        await onUpdateBybitPositionLevels(pos.symbol, {
+                                          takeProfit: pos.takeProfit,
+                                          stopLoss: bePriceRounded,
+                                        });
+                                      } finally {
+                                        setSavingBybitKey(null);
+                                      }
+                                    })();
+                                  } else if (action === 'close' && onCloseBybitPosition) {
                                     void (async () => {
                                       setSavingBybitKey(posKey);
                                       try {
@@ -807,14 +955,10 @@ export function MobilePositionsPanel({
                                         setSavingBybitKey(null);
                                       }
                                     })();
-                                  }}
-                                  className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-md bg-[#ff4d6d]/20 text-[#ff4d6d] text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
-                                >
-                                  <X className="w-3 h-3" aria-hidden="true" />
-                                  <span>{isBusy ? 'Closing...' : 'Close Mkt'}</span>
-                                </button>
-                              )}
-                            </div>
+                                  }
+                                }}
+                              />
+                            )}
                           </div>
                         );
                       })}
@@ -1277,6 +1421,16 @@ export function MobilePositionsPanel({
                     const margin = notional / Math.max(1, pos.leverage);
                     const pnlPct = margin > 0 ? (pnl / margin) * 100 : 0;
                     const precision = pos.entryPrice < 1 ? 5 : pos.entryPrice < 100 ? 3 : 2;
+                    const feeMetrics = computePositionCommissionAndBreakeven({
+                      side: pos.side,
+                      entryPrice: pos.entryPrice,
+                      qty: pos.qty,
+                      markPrice: mark,
+                      commissionRatePct,
+                    });
+                    const bePriceRounded = Number(feeMetrics.breakevenPrice.toFixed(precision));
+                    const canSetBeSl =
+                      pos.side === 'Buy' ? mark > bePriceRounded : mark < bePriceRounded;
                     const isEditing =
                       editingTarget?.kind === 'position' && editingTarget.id === pos.id;
                     return (
@@ -1322,6 +1476,34 @@ export function MobilePositionsPanel({
                           <div className="text-right">
                             <span className="block text-[9.5px] text-[#64779a]">Mark</span>
                             <span className="text-[#e6eefc]">{formatPrice(mark, precision)}</span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 text-[11px] pt-1 border-t border-[rgba(110,150,215,0.12)]">
+                          <div
+                            title={`Breakeven price covering entry + exit fees (${formatCommissionRatePct(commissionRatePct)}/side)`}
+                          >
+                            <span className="block text-[9.5px] text-[#64779a]">BE</span>
+                            <span
+                              data-testid={`mobile-paper-be-${pos.id}`}
+                              className="text-[#00e0ff] font-semibold"
+                            >
+                              {formatPrice(feeMetrics.breakevenPrice, precision)}
+                            </span>
+                          </div>
+                          <div
+                            className="text-right"
+                            title={`Entry ${formatCommissionUsd(feeMetrics.entryCommissionUsd)} + Est. Exit ${formatCommissionUsd(feeMetrics.exitCommissionUsd)} @ ${formatCommissionRatePct(commissionRatePct)}/side`}
+                          >
+                            <span className="block text-[9.5px] text-[#64779a]">
+                              Comm ({formatCommissionRatePct(commissionRatePct)})
+                            </span>
+                            <span
+                              data-testid={`mobile-paper-comm-${pos.id}`}
+                              className="text-[#cbd5e1]"
+                            >
+                              -{formatCommissionUsd(feeMetrics.totalCommissionUsd)}
+                            </span>
                           </div>
                         </div>
 
@@ -1431,12 +1613,16 @@ export function MobilePositionsPanel({
                                       setEditError('Enter a valid Stop Loss price.');
                                       return;
                                     }
+                                    const slRef =
+                                      pos.side === 'Buy'
+                                        ? Math.max(pos.entryPrice, mark)
+                                        : Math.min(pos.entryPrice, mark);
                                     if (
-                                      (pos.side === 'Buy' && nextSl >= pos.entryPrice) ||
-                                      (pos.side === 'Sell' && nextSl <= pos.entryPrice)
+                                      (pos.side === 'Buy' && nextSl >= slRef) ||
+                                      (pos.side === 'Sell' && nextSl <= slRef)
                                     ) {
                                       setEditError(
-                                        `SL must be ${pos.side === 'Buy' ? 'below' : 'above'} entry (${formatPrice(pos.entryPrice, precision)}).`
+                                        `SL must be ${pos.side === 'Buy' ? 'below' : 'above'} ${formatPrice(slRef, precision)}.`
                                       );
                                       return;
                                     }
@@ -1485,21 +1671,91 @@ export function MobilePositionsPanel({
                           </button>
                           <button
                             type="button"
-                            onClick={() => onReversePaperPosition(pos.id)}
-                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md bg-[#162442] text-[#e6eefc] text-[11px] font-semibold cursor-pointer"
+                            disabled={!canSetBeSl}
+                            aria-expanded={
+                              pendingActionConfirm?.key === `paper:${pos.id}` &&
+                              pendingActionConfirm.action === 'be'
+                            }
+                            title={
+                              canSetBeSl
+                                ? `Move SL to Breakeven (${formatPrice(bePriceRounded, precision)})`
+                                : `Price must move past BE (${formatPrice(bePriceRounded, precision)}) to set Breakeven SL`
+                            }
+                            onClick={() => toggleActionConfirm(`paper:${pos.id}`, 'be')}
+                            className={`inline-flex items-center justify-center px-2.5 py-1.5 rounded-md border disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-bold transition-colors cursor-pointer ${
+                              pendingActionConfirm?.key === `paper:${pos.id}` &&
+                              pendingActionConfirm.action === 'be'
+                                ? 'bg-[#00e0ff] border-[#00e0ff] text-[#04060d]'
+                                : 'bg-[#00e0ff]/12 border-[#00e0ff]/35 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d]'
+                            }`}
+                          >
+                            BE
+                          </button>
+                          <button
+                            type="button"
+                            aria-expanded={
+                              pendingActionConfirm?.key === `paper:${pos.id}` &&
+                              pendingActionConfirm.action === 'reverse'
+                            }
+                            onClick={() => toggleActionConfirm(`paper:${pos.id}`, 'reverse')}
+                            className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                              pendingActionConfirm?.key === `paper:${pos.id}` &&
+                              pendingActionConfirm.action === 'reverse'
+                                ? 'bg-[#00e0ff] text-[#04060d]'
+                                : 'bg-[#162442] text-[#e6eefc]'
+                            }`}
                           >
                             <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
                             <span>Rev</span>
                           </button>
                           <button
                             type="button"
-                            onClick={() => onClosePaperPosition(pos.id)}
-                            className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md bg-[#ff4d6d]/20 text-[#ff4d6d] text-[11px] font-semibold cursor-pointer"
+                            aria-expanded={
+                              pendingActionConfirm?.key === `paper:${pos.id}` &&
+                              pendingActionConfirm.action === 'close'
+                            }
+                            onClick={() => toggleActionConfirm(`paper:${pos.id}`, 'close')}
+                            className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                              pendingActionConfirm?.key === `paper:${pos.id}` &&
+                              pendingActionConfirm.action === 'close'
+                                ? 'bg-[#ff4d6d] text-white'
+                                : 'bg-[#ff4d6d]/20 text-[#ff4d6d]'
+                            }`}
                           >
                             <X className="w-3 h-3" aria-hidden="true" />
                             <span>Close</span>
                           </button>
                         </div>
+
+                        {pendingActionConfirm?.key === `paper:${pos.id}` && (
+                          <PositionActionConfirmSubBar
+                            variant="card"
+                            action={pendingActionConfirm.action}
+                            testIdPrefix={`mobile-paper-confirm-${pos.symbol}`}
+                            detail={
+                              pendingActionConfirm.action === 'be'
+                                ? `Set ${pos.symbol} SL to BE @ ${formatPrice(bePriceRounded, precision)}`
+                                : pendingActionConfirm.action === 'reverse'
+                                  ? `Flip ${pos.symbol} ${pos.side === 'Buy' ? 'LONG → SHORT' : 'SHORT → LONG'} at market`
+                                  : `Close ${pos.symbol} (${pos.qty}) at market`
+                            }
+                            onCancel={() => setPendingActionConfirm(null)}
+                            onConfirm={() => {
+                              const action = pendingActionConfirm.action;
+                              setPendingActionConfirm(null);
+                              if (action === 'be' && canSetBeSl) {
+                                onUpdatePaperPositionLevels(pos.id, {
+                                  takeProfit: pos.takeProfit,
+                                  stopLoss: bePriceRounded,
+                                });
+                              } else if (action === 'reverse') {
+                                onReversePaperPosition(pos.id);
+                              } else if (action === 'close') {
+                                onClosePaperPosition(pos.id);
+                              }
+                            }}
+                          />
+                        )}
                       </div>
                     );
                   })}

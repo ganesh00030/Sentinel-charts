@@ -172,6 +172,12 @@ export function RedListContextMenu({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [menu, onClose]);
 
+  const backdropPointerDownRef = useRef(false);
+
+  useEffect(() => {
+    backdropPointerDownRef.current = false;
+  }, [menu]);
+
   if (!menu) return null;
 
   const menuWidth = 204;
@@ -185,9 +191,14 @@ export function RedListContextMenu({
   return (
     <div
       data-testid="red-list-context-backdrop"
+      onPointerDown={(e) => {
+        backdropPointerDownRef.current = e.target === e.currentTarget;
+      }}
       onClick={(e) => {
         e.stopPropagation();
-        onClose();
+        const shouldClose = e.target === e.currentTarget && backdropPointerDownRef.current;
+        backdropPointerDownRef.current = false;
+        if (shouldClose) onClose();
       }}
       onContextMenu={(e) => {
         e.preventDefault();

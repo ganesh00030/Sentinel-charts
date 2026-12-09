@@ -201,13 +201,26 @@ export function sanitizeBracketLevels(
   side: 'Buy' | 'Sell',
   entryPrice: number,
   takeProfit: number | null,
-  stopLoss: number | null
+  stopLoss: number | null,
+  livePrice?: number
 ): { takeProfit: number | null; stopLoss: number | null } {
+  const hasLive = typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0;
+  const tpRef = hasLive
+    ? side === 'Buy'
+      ? Math.min(entryPrice, livePrice!)
+      : Math.max(entryPrice, livePrice!)
+    : entryPrice;
+  const slRef = hasLive
+    ? side === 'Buy'
+      ? Math.max(entryPrice, livePrice!)
+      : Math.min(entryPrice, livePrice!)
+    : entryPrice;
+
   const validTp =
     takeProfit !== null &&
     Number.isFinite(takeProfit) &&
     takeProfit > 0 &&
-    (side === 'Buy' ? takeProfit > entryPrice : takeProfit < entryPrice)
+    (side === 'Buy' ? takeProfit > tpRef : takeProfit < tpRef)
       ? takeProfit
       : null;
 
@@ -215,7 +228,7 @@ export function sanitizeBracketLevels(
     stopLoss !== null &&
     Number.isFinite(stopLoss) &&
     stopLoss > 0 &&
-    (side === 'Buy' ? stopLoss < entryPrice : stopLoss > entryPrice)
+    (side === 'Buy' ? stopLoss < slRef : stopLoss > slRef)
       ? stopLoss
       : null;
 
@@ -484,7 +497,8 @@ export function updatePaperOrderLevels(
 export function updatePaperPositionLevels(
   account: PaperAccountState,
   positionId: string,
-  patch: { takeProfit?: number | null; stopLoss?: number | null }
+  patch: { takeProfit?: number | null; stopLoss?: number | null },
+  livePrice?: number
 ): PaperAccountState {
   let updated = false;
   const nextPositions = account.positions.map((pos) => {
@@ -492,7 +506,7 @@ export function updatePaperPositionLevels(
     updated = true;
     const rawTp = patch.takeProfit !== undefined ? patch.takeProfit : pos.takeProfit;
     const rawSl = patch.stopLoss !== undefined ? patch.stopLoss : pos.stopLoss;
-    const sanitized = sanitizeBracketLevels(pos.side, pos.entryPrice, rawTp, rawSl);
+    const sanitized = sanitizeBracketLevels(pos.side, pos.entryPrice, rawTp, rawSl, livePrice);
     return {
       ...pos,
       takeProfit: sanitized.takeProfit,

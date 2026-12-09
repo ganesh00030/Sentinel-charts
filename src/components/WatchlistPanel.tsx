@@ -29,6 +29,7 @@ import {
   type WatchlistCollection,
 } from '../../shared/types';
 import { formatPercent, formatPrice } from '../lib/format';
+import { rankAndFilterInstruments } from '../lib/symbolSearch';
 import {
   computeTickerChange24h,
   formatPriceChange,
@@ -367,17 +368,14 @@ export const WatchlistPanel = memo(function WatchlistPanel({
   );
 
   const searchResults = useMemo(() => {
-    const q = searchQuery.trim().toUpperCase();
+    const q = searchQuery.trim();
     if (!q) return [];
-    return instruments
-      .filter(
-        (inst) =>
-          inst.symbol.includes(q) ||
-          inst.baseCoin.includes(q) ||
-          Boolean(inst.fullName && inst.fullName.toUpperCase().includes(q))
-      )
-      .slice(0, 35);
-  }, [instruments, searchQuery]);
+    return rankAndFilterInstruments(instruments, q, {
+      exchangeFilter: 'all',
+      limit: 50,
+      watchlist,
+    });
+  }, [instruments, searchQuery, watchlist]);
 
   const isSearching = searchQuery.trim().length > 0;
   const showRemoveCol = watchlist.length > 1 || Boolean(activeList?.isRedFlag);
@@ -974,7 +972,15 @@ export const WatchlistPanel = memo(function WatchlistPanel({
 
                   <button
                     type="button"
-                    onClick={() => (inList ? onRemoveSymbol(inst.symbol) : onAddSymbol(inst.symbol))}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (inList) {
+                        onRemoveSymbol(inst.symbol);
+                      } else {
+                        onAddSymbol(inst.symbol);
+                      }
+                    }}
                     aria-label={
                       inList
                         ? `Remove ${inst.symbol} from watchlist`
@@ -1218,7 +1224,11 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                       {/* Quick Red Flag toggle */}
                       <button
                         type="button"
-                        onClick={() => onToggleRedFlagSymbol(symbol)}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleRedFlagSymbol(symbol);
+                        }}
                         aria-label={
                           isFlagged
                             ? `Remove ${symbol} from Red flagged list`

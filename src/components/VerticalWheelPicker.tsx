@@ -26,10 +26,11 @@ interface VerticalWheelPickerProps<T extends string> {
   loop?: boolean;
 }
 
-const DRAG_ACTIVATION_PX = 6;
+const DRAG_ACTIVATION_PX = 10;
 const PIXELS_PER_STEP = 28;
 const RELEASE_DISMISS_MS = 160;
 const WHEEL_IDLE_DISMISS_MS = 520;
+const POST_DRAG_CLICK_SUPPRESS_MS = 400;
 
 /**
  * Mobile touch-scrub + wheel 3D drum picker.
@@ -90,10 +91,19 @@ export function VerticalWheelPicker<T extends string>({
   const dragStartYRef = useRef(0);
   const dragStartIndexRef = useRef(0);
   const didDragRef = useRef(false);
+  const suppressNextClickRef = useRef(false);
+  const suppressClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastDetentRef = useRef(activeIdx);
   const pendingFractionRef = useRef<number | null>(null);
   const rafRef = useRef<number | null>(null);
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearSuppressClickTimer = useCallback(() => {
+    if (suppressClickTimerRef.current !== null) {
+      clearTimeout(suppressClickTimerRef.current);
+      suppressClickTimerRef.current = null;
+    }
+  }, []);
 
   const clearDismissTimer = useCallback(() => {
     if (dismissTimerRef.current !== null) {
@@ -119,11 +129,12 @@ export function VerticalWheelPicker<T extends string>({
   useEffect(() => {
     return () => {
       clearDismissTimer();
+      clearSuppressClickTimer();
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current);
       }
     };
-  }, [clearDismissTimer]);
+  }, [clearDismissTimer, clearSuppressClickTimer]);
 
   const shouldLoop = loop && renderedItems.length >= 3;
 
@@ -192,6 +203,8 @@ export function VerticalWheelPicker<T extends string>({
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     clearDismissTimer();
+    clearSuppressClickTimer();
+    suppressNextClickRef.current = false;
 
     const list = latestItemsRef.current;
     const foundIdx = list.findIndex((i) => i.value === value);
@@ -202,12 +215,6 @@ export function VerticalWheelPicker<T extends string>({
     dragStartIndexRef.current = startIdx;
     lastDetentRef.current = startIdx;
     didDragRef.current = false;
-
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore synthetic pointer capture rejections in non-browser tests
-    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -221,6 +228,11 @@ export function VerticalWheelPicker<T extends string>({
       setRenderedItems(latestItemsRef.current);
       setIsDragging(true);
       setOverlayOpen(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore synthetic pointer capture rejections in non-browser tests
+      }
     }
 
     const list = renderedItemsRef.current.length > 0 ? renderedItemsRef.current : latestItemsRef.current;
@@ -268,11 +280,17 @@ export function VerticalWheelPicker<T extends string>({
     }
 
     if (!didDragRef.current) {
-      if (!cancelled && onTapActive) {
-        onTapActive();
-      }
+      // Short taps fire cleanly via onClick so newly opened modals never receive a trailing ghost click.
       return;
     }
+
+    // Suppress any trailing click emitted right after finishing a vertical scrub drag
+    suppressNextClickRef.current = true;
+    clearSuppressClickTimer();
+    suppressClickTimerRef.current = setTimeout(() => {
+      suppressNextClickRef.current = false;
+      suppressClickTimerRef.current = null;
+    }, POST_DRAG_CLICK_SUPPRESS_MS);
 
     const finalFraction = pendingFractionRef.current ?? fractionalIndex;
     pendingFractionRef.current = null;
@@ -287,6 +305,18 @@ export function VerticalWheelPicker<T extends string>({
       commitSnappedIndex(snapped, list);
     }
     finishInteractionLater(RELEASE_DISMISS_MS);
+  };
+
+  const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      clearSuppressClickTimer();
+      e.preventDefault();
+      return;
+    }
+    if (onTapActive) {
+      onTapActive();
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -418,6 +448,8 @@ export function VerticalWheelPicker<T extends string>({
         onPointerMove={handlePointerMove}
         onPointerUp={(e) => releaseDrag(e, false)}
         onPointerCancel={(e) => releaseDrag(e, true)}
+        onClick={handleClick}
+        onContextMenu={(e) => e.preventDefault()}
         onKeyDown={handleKeyDown}
         className={`relative h-[38px] ${widthClass ?? defaultWidth} shrink-0 rounded-lg touch-none select-none cursor-ns-resize flex items-center justify-center transition-colors ${
           isPair

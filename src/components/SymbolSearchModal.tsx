@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Search, Trash2, X } from 'lucide-react';
+import { Plus, RefreshCw, Search, Trash2, X } from 'lucide-react';
 import { isCryptocapUsdtD, type BybitPerpInstrument } from '../../shared/types';
+import { rankAndFilterInstruments, type SymbolExchangeFilter } from '../lib/symbolSearch';
 import {
   RedListContextMenu,
   RedTagFlagIcon,
@@ -11,6 +12,8 @@ interface SymbolSearchModalProps {
   open: boolean;
   initialQuery?: string;
   instruments: BybitPerpInstrument[];
+  instrumentsLoading?: boolean;
+  onRetryLoadInstruments?: () => void;
   watchlist: string[];
   redFlagSymbols?: string[];
   onSelectSymbol: (symbol: string) => void;
@@ -24,6 +27,8 @@ export function SymbolSearchModal({
   open,
   initialQuery = '',
   instruments,
+  instrumentsLoading = false,
+  onRetryLoadInstruments,
   watchlist,
   redFlagSymbols = [],
   onSelectSymbol,
@@ -33,8 +38,9 @@ export function SymbolSearchModal({
   onClose,
 }: SymbolSearchModalProps) {
   const [query, setQuery] = useState(initialQuery);
-  const [exchangeFilter, setExchangeFilter] = useState<'all' | 'bybit' | 'cryptocap'>('all');
+  const [exchangeFilter, setExchangeFilter] = useState<SymbolExchangeFilter>('all');
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const backdropPointerDownRef = useRef(false);
   const watchlistSet = useMemo(() => new Set(watchlist), [watchlist]);
   const redFlagSet = useMemo(() => new Set(redFlagSymbols), [redFlagSymbols]);
   const {
@@ -45,8 +51,12 @@ export function SymbolSearchModal({
   } = useLongPressRedListMenu();
 
   useEffect(() => {
+    backdropPointerDownRef.current = false;
     if (open) {
       setQuery(initialQuery);
+      if (instruments.length <= 1 && onRetryLoadInstruments) {
+        onRetryLoadInstruments();
+      }
       requestAnimationFrame(() => {
         const el = inputRef.current;
         if (el) {
@@ -57,29 +67,17 @@ export function SymbolSearchModal({
     } else {
       closeRedListMenu();
     }
-  }, [open, initialQuery, closeRedListMenu]);
+  }, [open, initialQuery, closeRedListMenu, instruments.length, onRetryLoadInstruments]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toUpperCase();
-    return instruments
-      .filter((inst) => {
-        const isCryptocap = inst.exchange === 'CRYPTOCAP' || isCryptocapUsdtD(inst.symbol);
-        if (exchangeFilter === 'cryptocap') {
-          if (!isCryptocap) return false;
-        } else if (exchangeFilter === 'bybit') {
-          if (isCryptocap || inst.quoteCoin !== 'USDT') return false;
-        } else {
-          if (!isCryptocap && inst.quoteCoin !== 'USDT') return false;
-        }
-        if (!q) return true;
-        return (
-          inst.symbol.includes(q) ||
-          inst.baseCoin.includes(q) ||
-          Boolean(inst.fullName && inst.fullName.toUpperCase().includes(q))
-        );
-      })
-      .slice(0, 80);
-  }, [instruments, query, exchangeFilter]);
+  const filtered = useMemo(
+    () =>
+      rankAndFilterInstruments(instruments, query, {
+        exchangeFilter,
+        limit: 80,
+        watchlist,
+      }),
+    [instruments, query, exchangeFilter, watchlist]
+  );
 
   if (!open) return null;
 
@@ -88,17 +86,33 @@ export function SymbolSearchModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="symbol-search-title"
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/70 flex items-start justify-center pt-16 p-4"
+      data-testid="symbol-search-modal"
+      onPointerDown={(e) => {
+        backdropPointerDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const shouldClose = e.target === e.currentTarget && backdropPointerDownRef.current;
+        backdropPointerDownRef.current = false;
+        if (shouldClose) onClose();
+      }}
+      className="fixed inset-0 z-[70] bg-black/70 flex items-start justify-center pt-12 sm:pt-16 p-3 sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl bg-[#11161f] border border-[#242e40] rounded-lg overflow-hidden shadow-2xl flex flex-col max-h-[75vh]"
+        className="w-full max-w-xl bg-[#11161f] border border-[#242e40] rounded-lg overflow-hidden shadow-2xl flex flex-col max-h-[80dvh] sm:max-h-[75vh]"
       >
         <div className="px-4 py-3 border-b border-[#1f2736] flex items-center justify-between gap-3">
-          <h2 id="symbol-search-title" className="text-sm font-semibold text-[#e6edf3]">
-            Symbol Search
-          </h2>
+          <div className="flex items-center gap-2">
+            <h2 id="symbol-search-title" className="text-sm font-semibold text-[#e6edf3]">
+              Symbol Search
+            </h2>
+            {instrumentsLoading && (
+              <RefreshCw
+                className="w-3.5 h-3.5 text-[#00e0ff] animate-spin"
+                aria-label="Loading USDT pairs"
+              />
+            )}
+          </div>
           <button
             type="button"
             onClick={onClose}
@@ -119,6 +133,11 @@ export function SymbolSearchModal({
               ref={inputRef}
               type="text"
               autoFocus
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              enterKeyHint="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -130,40 +149,84 @@ export function SymbolSearchModal({
               }}
               placeholder="Search Bybit perps or CRYPTOCAP:USDT.D (BTC, ETH, USDT.D...)"
               aria-label="Search Bybit perpetual contracts and CRYPTOCAP:USDT.D"
-              className="w-full bg-[#0b0e14] border border-[#242e40] rounded pl-9 pr-3 py-2 text-sm text-[#e6edf3] focus:outline-none focus:border-[#3b82f6]"
+              className="w-full bg-[#0b0e14] border border-[#242e40] rounded pl-9 pr-9 py-2 text-sm text-[#e6edf3] focus:outline-none focus:border-[#00e0ff]"
             />
+            {query && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  inputRef.current?.focus();
+                }}
+                aria-label="Clear symbol search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-[#8b96a8] hover:text-[#e6edf3] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
 
-          <div role="tablist" aria-label="Filter by exchange" className="flex items-center gap-1.5">
-            {(
-              [
-                { id: 'all', label: 'All' },
-                { id: 'bybit', label: 'Bybit' },
-                { id: 'cryptocap', label: 'CRYPTOCAP' },
-              ] as const
-            ).map((tab) => (
+          <div className="flex items-center justify-between gap-2">
+            <div role="tablist" aria-label="Filter by exchange" className="flex items-center gap-1.5">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'bybit', label: 'Bybit' },
+                  { id: 'cryptocap', label: 'CRYPTOCAP' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={exchangeFilter === tab.id}
+                  onClick={() => setExchangeFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                    exchangeFilter === tab.id
+                      ? 'bg-[#00e0ff]/16 text-[#00e0ff] border border-[#00e0ff]/50'
+                      : 'bg-[#0b0e14] text-[#8b96a8] border border-[#1f2736] hover:text-[#e6edf3]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {instruments.length <= 1 && onRetryLoadInstruments && (
               <button
-                key={tab.id}
                 type="button"
-                role="tab"
-                aria-selected={exchangeFilter === tab.id}
-                onClick={() => setExchangeFilter(tab.id)}
-                className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
-                  exchangeFilter === tab.id
-                    ? 'bg-[#252d3d] text-[#f1f5f9] border border-[#3b82f6]/50'
-                    : 'bg-[#0b0e14] text-[#8b96a8] border border-[#1f2736] hover:text-[#e6edf3]'
-                }`}
+                onClick={onRetryLoadInstruments}
+                disabled={instrumentsLoading}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-[#0b0e14] border border-[#242e40] text-[#00e0ff] hover:border-[#00e0ff]/60 disabled:opacity-50 cursor-pointer"
               >
-                {tab.label}
+                <RefreshCw
+                  className={`w-3 h-3 ${instrumentsLoading ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{instrumentsLoading ? 'Loading pairs...' : 'Reload all pairs'}</span>
               </button>
-            ))}
+            )}
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto divide-y divide-[#18202e]">
+        <div className="flex-1 overflow-y-auto divide-y divide-[#18202e] overscroll-contain">
           {filtered.length === 0 ? (
-            <div className="p-8 text-center text-xs text-[#8b96a8]">
-              No active contracts or CRYPTOCAP:USDT.D match "{query}".
+            <div className="p-8 text-center space-y-2.5">
+              <div className="text-xs text-[#8b96a8]">
+                {instrumentsLoading
+                  ? 'Loading Bybit USDT perpetual pairs...'
+                  : `No active contracts or CRYPTOCAP:USDT.D match "${query}".`}
+              </div>
+              {!instrumentsLoading && instruments.length <= 1 && onRetryLoadInstruments && (
+                <button
+                  type="button"
+                  onClick={onRetryLoadInstruments}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-[#00e0ff]/15 border border-[#00e0ff]/45 text-[#00e0ff] hover:bg-[#00e0ff]/25 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Retry loading Bybit pairs</span>
+                </button>
+              )}
             </div>
           ) : (
             filtered.map((inst) => {
@@ -212,11 +275,15 @@ export function SymbolSearchModal({
 
                   <button
                     type="button"
-                    onClick={() =>
-                      inWatchlist
-                        ? onRemoveFromWatchlist(inst.symbol)
-                        : onAddToWatchlist(inst.symbol)
-                    }
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (inWatchlist) {
+                        onRemoveFromWatchlist(inst.symbol);
+                      } else {
+                        onAddToWatchlist(inst.symbol);
+                      }
+                    }}
                     disabled={inWatchlist && watchlist.length <= 1}
                     aria-label={
                       inWatchlist
@@ -226,7 +293,7 @@ export function SymbolSearchModal({
                     className={`p-1.5 rounded border cursor-pointer disabled:opacity-40 ${
                       inWatchlist
                         ? 'border-[#242e40] text-[#8b96a8] hover:text-[#ef4444]'
-                        : 'border-[#3b82f6]/40 text-[#3b82f6] hover:bg-[#3b82f6]/10'
+                        : 'border-[#00e0ff]/45 text-[#00e0ff] hover:bg-[#00e0ff]/12'
                     }`}
                   >
                     {inWatchlist ? (

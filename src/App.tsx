@@ -484,6 +484,8 @@ export default function App() {
   const [instruments, setInstruments] = useState<BybitPerpInstrument[]>(
     () => readCachedInstruments() ?? []
   );
+  const [instrumentsLoading, setInstrumentsLoading] = useState(false);
+  const instrumentsFetchInFlightRef = useRef(false);
   const [tickers, setTickers] = useState<Record<string, BybitTicker>>(
     () => readCachedTickers() ?? {}
   );
@@ -1538,14 +1540,19 @@ export default function App() {
       const raw = window.localStorage.getItem(AUTOSAVE_STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw) as Partial<WorkspaceBackupPayload> & { savedAt?: string };
-      if (Array.isArray(parsed.watchlists) && parsed.watchlists.length > 0) {
-        setWatchlists(upgradeDefaultWatchlistCollectionsIfNeeded(parsed.watchlists).collections);
-        if (parsed.activeWatchlistId) setActiveWatchlistId(parsed.activeWatchlistId);
-      } else if (Array.isArray(parsed.watchlist) && parsed.watchlist.length > 0) {
-        const nextSymbols = upgradeDefaultWatchlistSymbolsIfNeeded(parsed.watchlist).symbols;
-        setWatchlists((prev) =>
-          prev.map((w) => (w.id === 'list-1' ? { ...w, symbols: nextSymbols } : w))
-        );
+      const hasSavedWatchlists = Boolean(window.localStorage.getItem(WATCHLISTS_STORAGE_KEY));
+      if (!hasSavedWatchlists) {
+        if (Array.isArray(parsed.watchlists) && parsed.watchlists.length > 0) {
+          setWatchlists(upgradeDefaultWatchlistCollectionsIfNeeded(parsed.watchlists).collections);
+          if (parsed.activeWatchlistId) setActiveWatchlistId(parsed.activeWatchlistId);
+        } else if (Array.isArray(parsed.watchlist) && parsed.watchlist.length > 0) {
+          const nextSymbols = upgradeDefaultWatchlistSymbolsIfNeeded(parsed.watchlist).symbols;
+          setWatchlists((prev) =>
+            upgradeDefaultWatchlistCollectionsIfNeeded(
+              prev.map((w) => (w.id === 'list-1' ? { ...w, symbols: nextSymbols } : w))
+            ).collections
+          );
+        }
       }
       const hasSavedDesktopTabs = Boolean(window.localStorage.getItem(DESKTOP_TABS_STORAGE_KEY));
       if (!hasSavedDesktopTabs) {
@@ -1621,20 +1628,64 @@ export default function App() {
     };
   }, []);
 
-  // 1. Fetch Bybit V5 Linear Perpetual catalog (hydrates & persists public offline cache)
-  useEffect(() => {
-    let cancelled = false;
+  // 1. Fetch Bybit V5 Linear Perpetual catalog (hydrates & persists public offline cache with retry)
+  const refreshInstruments = useCallback(() => {
+    if (instrumentsFetchInFlightRef.current) return;
+    instrumentsFetchInFlightRef.current = true;
+    setInstrumentsLoading(true);
     fetchInstruments()
       .then((res) => {
-        if (cancelled) return;
         const list = Array.isArray(res?.instruments) ? res.instruments : [];
-        if (list.length === 0) return;
-        setInstruments(list);
-        writeCachedInstruments(list);
+        if (list.length > 0) {
+          setInstruments(list);
+          writeCachedInstruments(list);
+        }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        instrumentsFetchInFlightRef.current = false;
+        setInstrumentsLoading(false);
+      });
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const loadWithRetry = (attempt: number) => {
+      if (cancelled) return;
+      instrumentsFetchInFlightRef.current = true;
+      setInstrumentsLoading(true);
+      fetchInstruments()
+        .then((res) => {
+          if (cancelled) return;
+          const list = Array.isArray(res?.instruments) ? res.instruments : [];
+          if (list.length > 0) {
+            setInstruments(list);
+            writeCachedInstruments(list);
+            return;
+          }
+          if (attempt < 2) {
+            retryTimer = setTimeout(() => loadWithRetry(attempt + 1), 2500 * (attempt + 1));
+          }
+        })
+        .catch(() => {
+          if (!cancelled && attempt < 2) {
+            retryTimer = setTimeout(() => loadWithRetry(attempt + 1), 2500 * (attempt + 1));
+          }
+        })
+        .finally(() => {
+          instrumentsFetchInFlightRef.current = false;
+          if (!cancelled) {
+            setInstrumentsLoading(false);
+          }
+        });
+    };
+
+    loadWithRetry(0);
     return () => {
       cancelled = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
     };
   }, []);
 
@@ -2357,13 +2408,16 @@ export default function App() {
 
   const handleUpdatePaperPositionLevel = useCallback(
     (posId: string, level: 'tp' | 'sl', nextPrice: number | null) => {
-      setPaperAccount((prev) =>
-        updatePaperPositionLevels(
+      setPaperAccount((prev) => {
+        const target = prev.positions.find((p) => p.id === posId);
+        const liveMark = target ? currentPricesBySymbolRef.current[target.symbol] : undefined;
+        return updatePaperPositionLevels(
           prev,
           posId,
-          level === 'tp' ? { takeProfit: nextPrice } : { stopLoss: nextPrice }
-        )
-      );
+          level === 'tp' ? { takeProfit: nextPrice } : { stopLoss: nextPrice },
+          liveMark
+        );
+      });
     },
     []
   );
@@ -2380,7 +2434,11 @@ export default function App() {
 
   const handleBatchUpdatePaperPositionLevels = useCallback(
     (posId: string, patch: { takeProfit?: number | null; stopLoss?: number | null }) => {
-      setPaperAccount((prev) => updatePaperPositionLevels(prev, posId, patch));
+      setPaperAccount((prev) => {
+        const target = prev.positions.find((p) => p.id === posId);
+        const liveMark = target ? currentPricesBySymbolRef.current[target.symbol] : undefined;
+        return updatePaperPositionLevels(prev, posId, patch, liveMark);
+      });
     },
     []
   );
@@ -3801,7 +3859,9 @@ export default function App() {
           if (w.id !== activeWatchlistId) return w;
           if (w.symbols.includes(symbol)) return w;
           const nextSymbols = [...w.symbols, symbol];
-          void persistWatchlistIfSignedIn(nextSymbols);
+          if (w.id === 'list-1') {
+            void persistWatchlistIfSignedIn(nextSymbols);
+          }
           return { ...w, symbols: nextSymbols };
         })
       );
@@ -3816,7 +3876,9 @@ export default function App() {
           if (w.id !== activeWatchlistId) return w;
           if (!w.isRedFlag && w.symbols.length <= 1) return w;
           const updated = removeSymbolFromWatchlistCollection(w, symbol);
-          void persistWatchlistIfSignedIn(updated.symbols);
+          if (w.id === 'list-1') {
+            void persistWatchlistIfSignedIn(updated.symbols);
+          }
           return updated;
         })
       );
@@ -3976,7 +4038,11 @@ export default function App() {
             updatedAtMs: nowMs,
           })
         );
-        void saveUserWatchlist(watchlist).catch(() => {});
+        const primaryList1Symbols =
+          watchlists.find((w) => w.id === 'list-1')?.symbols ?? payload.watchlistSymbols;
+        if (primaryList1Symbols.length > 0) {
+          void saveUserWatchlist(primaryList1Symbols).catch(() => {});
+        }
       }
       await Promise.all(saveTasks);
       setSaveStatus('Saved');
@@ -4000,7 +4066,7 @@ export default function App() {
       syncConfig,
       indicators,
       candleStyle,
-      watchlist,
+      watchlist: watchlists.find((w) => w.id === 'list-1')?.symbols ?? watchlist,
       watchlists,
       activeWatchlistId,
       indicatorPresets,
@@ -4038,7 +4104,7 @@ export default function App() {
           syncConfig,
           indicators,
           candleStyle,
-          watchlist,
+          watchlist: watchlists.find((w) => w.id === 'list-1')?.symbols ?? watchlist,
           watchlists,
           activeWatchlistId,
           indicatorPresets,
@@ -4078,7 +4144,11 @@ export default function App() {
         sourceClientId: paperSyncClientIdRef.current,
         updatedAtMs: payload.updatedAtMs ?? Date.now(),
       }).catch(() => {});
-      void saveUserWatchlist(watchlist).catch(() => {});
+      const primaryList1Symbols =
+        watchlists.find((w) => w.id === 'list-1')?.symbols ?? payload.watchlistSymbols;
+      if (primaryList1Symbols.length > 0) {
+        void saveUserWatchlist(primaryList1Symbols).catch(() => {});
+      }
     }
   }, [
     layoutType,
@@ -4510,7 +4580,7 @@ export default function App() {
           (input.redFlagSymbols && input.redFlagSymbols.length > 0)
         ) {
           setWatchlists((prev) => {
-            const nextWl = prev.map((w) => {
+            const mapped = prev.map((w) => {
               if (w.id === 'list-1' && input.watchlistSymbols && input.watchlistSymbols.length > 0) {
                 return {
                   ...w,
@@ -4525,6 +4595,7 @@ export default function App() {
               }
               return w;
             });
+            const nextWl = upgradeDefaultWatchlistCollectionsIfNeeded(mapped).collections;
             return JSON.stringify(prev) === JSON.stringify(nextWl) ? prev : nextWl;
           });
         }
@@ -4645,7 +4716,7 @@ export default function App() {
           (input.redFlagSymbols && input.redFlagSymbols.length > 0)
         ) {
           setWatchlists((prev) => {
-            const nextWl = prev.map((w) => {
+            const mapped = prev.map((w) => {
               if (w.id === 'list-1' && input.watchlistSymbols && input.watchlistSymbols.length > 0) {
                 return {
                   ...w,
@@ -4660,6 +4731,7 @@ export default function App() {
               }
               return w;
             });
+            const nextWl = upgradeDefaultWatchlistCollectionsIfNeeded(mapped).collections;
             return JSON.stringify(prev) === JSON.stringify(nextWl) ? prev : nextWl;
           });
         }
@@ -4716,41 +4788,46 @@ export default function App() {
         }
       }
 
-      if (Array.isArray(ws?.watchlist?.symbols) && ws.watchlist.symbols.length > 0) {
-        const nextSymbols = upgradeDefaultWatchlistSymbolsIfNeeded(ws.watchlist.symbols).symbols;
-        setWatchlists((prev) => {
-          const nextWl = prev.map((w) => (w.id === 'list-1' ? { ...w, symbols: nextSymbols } : w));
-          return JSON.stringify(prev) === JSON.stringify(nextWl) ? prev : nextWl;
-        });
-      }
       if (Array.isArray(ws?.layouts) && ws.layouts.length > 0) {
         const latest = ws.layouts[0];
         if (latest) {
           applyRemoteWorkspaceUi({
             uiStateJson: latest.configJson,
             layoutType: latest.layoutType,
-            watchlistSymbols: ws.watchlist?.symbols
-              ? upgradeDefaultWatchlistSymbolsIfNeeded(ws.watchlist.symbols).symbols
-              : undefined,
+            watchlistSymbols:
+              Array.isArray(ws?.watchlist?.symbols) && ws.watchlist.symbols.length > 0
+                ? upgradeDefaultWatchlistSymbolsIfNeeded(ws.watchlist.symbols).symbols
+                : undefined,
             updatedAtMs: Date.parse(latest.updatedAt) || undefined,
           });
         }
-      } else if (buildFirebaseWorkspacePayloadRef.current) {
-        // First time this account connects to backend: seed current workspace layout immediately
-        const seedPayload = buildFirebaseWorkspacePayloadRef.current();
-        const sig = buildCanonicalWorkspaceSig(seedPayload);
-        lastBackendUiSigRef.current = sig;
-        lastAppliedBackendUiTsRef.current = seedPayload.updatedAtMs ?? Date.now();
-        const boundedJson = buildBoundedUiStateJson(seedPayload.uiStateJson) ?? seedPayload.uiStateJson;
-        if (boundedJson) {
-          void saveUserLayout({
-            id: `default-workstation:${auth.user.id}`,
-            name: 'SMC Sentinel Workstation',
-            layoutType: seedPayload.layoutType,
-            configJson: boundedJson,
-            sourceClientId: paperSyncClientIdRef.current,
-            updatedAtMs: seedPayload.updatedAtMs ?? Date.now(),
-          }).catch(() => {});
+      } else {
+        if (Array.isArray(ws?.watchlist?.symbols) && ws.watchlist.symbols.length > 0) {
+          const nextSymbols = upgradeDefaultWatchlistSymbolsIfNeeded(ws.watchlist.symbols).symbols;
+          setWatchlists((prev) => {
+            const mapped = prev.map((w) => (w.id === 'list-1' ? { ...w, symbols: nextSymbols } : w));
+            const nextWl = upgradeDefaultWatchlistCollectionsIfNeeded(mapped).collections;
+            return JSON.stringify(prev) === JSON.stringify(nextWl) ? prev : nextWl;
+          });
+        }
+        if (buildFirebaseWorkspacePayloadRef.current) {
+          // First time this account connects to backend: seed current workspace layout immediately
+          const seedPayload = buildFirebaseWorkspacePayloadRef.current();
+          const sig = buildCanonicalWorkspaceSig(seedPayload);
+          lastBackendUiSigRef.current = sig;
+          lastAppliedBackendUiTsRef.current = seedPayload.updatedAtMs ?? Date.now();
+          const boundedJson =
+            buildBoundedUiStateJson(seedPayload.uiStateJson) ?? seedPayload.uiStateJson;
+          if (boundedJson) {
+            void saveUserLayout({
+              id: `default-workstation:${auth.user.id}`,
+              name: 'SMC Sentinel Workstation',
+              layoutType: seedPayload.layoutType,
+              configJson: boundedJson,
+              sourceClientId: paperSyncClientIdRef.current,
+              updatedAtMs: seedPayload.updatedAtMs ?? Date.now(),
+            }).catch(() => {});
+          }
         }
       }
       backendUiHydratedRef.current = true;
@@ -7194,6 +7271,8 @@ export default function App() {
         open={symbolSearchOpen}
         initialQuery={symbolSearchInitialQuery}
         instruments={instruments}
+        instrumentsLoading={instrumentsLoading}
+        onRetryLoadInstruments={refreshInstruments}
         watchlist={watchlist}
         redFlagSymbols={redFlagSymbols}
         onSelectSymbol={handleSelectSymbol}

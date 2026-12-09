@@ -264,6 +264,38 @@ test('Watchlist 1 defaults to all 74 USDT pairs from Events Watchlist and auto-u
   ]);
   assert.equal(reorderedLegacy.upgraded, true);
   assert.deepEqual(reorderedLegacy.symbols, DEFAULT_ALERTS_WATCHLIST);
+
+  // Watchlist 1 corrupted by an earlier bug that saved Red List / List 2 / List 3 symbols into list-1 auto-recovers
+  const redCorrupted = upgradeDefaultWatchlistCollectionsIfNeeded([
+    { id: 'red', label: 'Red', isRedFlag: true, symbols: ['BTCUSDT', 'SOLUSDT'] },
+    { id: 'list-1', label: '1', symbols: ['BTCUSDT', 'SOLUSDT'] },
+    { id: 'list-2', label: '2', symbols: ['XRPUSDT', 'DOGEUSDT', 'SUIUSDT', 'AVAXUSDT'] },
+  ]);
+  assert.equal(redCorrupted.upgraded, true);
+  assert.deepEqual(
+    redCorrupted.collections.find((c) => c.id === 'list-1')?.symbols,
+    DEFAULT_ALERTS_WATCHLIST
+  );
+
+  const list2Corrupted = upgradeDefaultWatchlistCollectionsIfNeeded([
+    { id: 'red', label: 'Red', isRedFlag: true, symbols: ['BTCUSDT'] },
+    { id: 'list-1', label: '1', symbols: ['PEPEUSDT', 'WIFUSDT', 'BONKUSDT'] },
+    { id: 'list-2', label: '2', symbols: ['BONKUSDT', 'PEPEUSDT', 'WIFUSDT'] },
+  ]);
+  assert.equal(list2Corrupted.upgraded, true);
+  assert.deepEqual(
+    list2Corrupted.collections.find((c) => c.id === 'list-1')?.symbols,
+    DEFAULT_ALERTS_WATCHLIST
+  );
+
+  const starterCorruptedStandalone = upgradeDefaultWatchlistCollectionsIfNeeded([
+    { id: 'list-1', label: '1', symbols: ['XRPUSDT', 'DOGEUSDT', 'SUIUSDT', 'AVAXUSDT'] },
+  ]);
+  assert.equal(starterCorruptedStandalone.upgraded, true);
+  assert.deepEqual(
+    starterCorruptedStandalone.collections.find((c) => c.id === 'list-1')?.symbols,
+    DEFAULT_ALERTS_WATCHLIST
+  );
 });
 
 test('getSortedWatchlistCollectionSymbols orders ungrouped and section symbols by the last selected sort for mobile roller', () => {

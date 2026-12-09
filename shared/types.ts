@@ -1223,6 +1223,19 @@ export const DEFAULT_WATCHLIST_COLLECTIONS: WatchlistCollection[] = [
   },
 ];
 
+function sameSymbolSet(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  const setA = new Set(a);
+  if (setA.size !== b.length) return false;
+  return b.every((s) => setA.has(s));
+}
+
+const KNOWN_NON_PRIMARY_STARTER_SETS: ReadonlyArray<readonly string[]> = [
+  ['BTCUSDT', 'SOLUSDT'],
+  ['XRPUSDT', 'DOGEUSDT', 'SUIUSDT', 'AVAXUSDT'],
+  ['LINKUSDT', 'ADAUSDT', 'NEARUSDT', 'APTUSDT'],
+];
+
 export function upgradeDefaultWatchlistCollectionsIfNeeded(
   collections: WatchlistCollection[]
 ): {
@@ -1230,6 +1243,10 @@ export function upgradeDefaultWatchlistCollectionsIfNeeded(
   upgraded: boolean;
 } {
   let upgraded = false;
+  const siblingSymbolLists = collections
+    .filter((c) => c.id !== 'list-1' && Array.isArray(c.symbols) && c.symbols.length > 0)
+    .map((c) => c.symbols);
+
   const next: WatchlistCollection[] = collections.map((col, idx) => {
     const rawCol = col as WatchlistCollection & { name?: string };
     const rawLabel =
@@ -1252,7 +1269,13 @@ export function upgradeDefaultWatchlistCollectionsIfNeeded(
     }
 
     if (col.id === 'list-1') {
-      if (baseSymbols.length === 0) {
+      const overwrittenBySmallSibling =
+        baseSymbols.length > 0 &&
+        baseSymbols.length <= 12 &&
+        (siblingSymbolLists.some((sib) => sameSymbolSet(baseSymbols, sib)) ||
+          KNOWN_NON_PRIMARY_STARTER_SETS.some((starter) => sameSymbolSet(baseSymbols, starter)));
+
+      if (baseSymbols.length === 0 || overwrittenBySmallSibling) {
         upgraded = true;
         return { ...col, label: nextLabel, symbols: [...DEFAULT_WATCHLIST_SYMBOLS] };
       }
