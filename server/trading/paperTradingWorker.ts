@@ -254,6 +254,7 @@ export class PaperTradingWorker {
         interval: plan[0].interval,
         limit: plan[0].limit,
       });
+      if (page.symbol && page.symbol !== symbol) return;
       bars = page.klines;
     } else if (plan.length >= 2) {
       const [coarsePage, finePage] = await Promise.all([
@@ -268,6 +269,12 @@ export class PaperTradingWorker {
           limit: plan[1].limit,
         }),
       ]);
+      if (
+        (coarsePage.symbol && coarsePage.symbol !== symbol) ||
+        (finePage.symbol && finePage.symbol !== symbol)
+      ) {
+        return;
+      }
       bars = combineReconcileCandles(coarsePage.klines, finePage.klines);
     }
 
@@ -288,10 +295,12 @@ export class PaperTradingWorker {
       if (candleRes.changed) {
         state = candleRes.next;
         changed = true;
-      }
-
-      if (typeof latestClose === 'number' && Number.isFinite(latestClose) && latestClose > 0) {
-        const priceRes = evaluatePaperAccountOnPrice(state, symbol, latestClose, evalNow);
+      } else if (
+        typeof latestClose === 'number' &&
+        Number.isFinite(latestClose) &&
+        latestClose > 0
+      ) {
+        const priceRes = evaluatePaperAccountOnPrice(state, symbol, latestClose, evalNow, evalNow);
         if (priceRes.changed) {
           state = priceRes.next;
           changed = true;
@@ -317,7 +326,7 @@ export class PaperTradingWorker {
     for (const userId of Array.from(userIds)) {
       const latest = this.db.getPaperAccount(userId);
       if (!latest) continue;
-      const res = evaluatePaperAccountOnPrice(latest.state, symbol, livePrice, nowMs);
+      const res = evaluatePaperAccountOnPrice(latest.state, symbol, livePrice, nowMs, nowMs);
       if (res.changed) {
         this.commitEvaluation(userId, latest.updatedAt, res.next);
       }
@@ -341,10 +350,8 @@ export class PaperTradingWorker {
       if (candleRes.changed) {
         state = candleRes.next;
         changed = true;
-      }
-
-      if (Number.isFinite(kline.close) && kline.close > 0) {
-        const priceRes = evaluatePaperAccountOnPrice(state, symbol, kline.close, nowMs);
+      } else if (Number.isFinite(kline.close) && kline.close > 0) {
+        const priceRes = evaluatePaperAccountOnPrice(state, symbol, kline.close, nowMs, nowMs);
         if (priceRes.changed) {
           state = priceRes.next;
           changed = true;

@@ -134,6 +134,7 @@ export function parseDirectBybitWsFrame(rawText: string, nowMs = Date.now()): Se
     const symbol = topic.slice('tickers.'.length);
     const d = msg.data as Record<string, unknown> | undefined;
     if (!symbol || !d || typeof d !== 'object') return [];
+    if (typeof d.symbol === 'string' && d.symbol && d.symbol !== symbol) return [];
     const delta: Partial<BybitTicker> = { symbol, updatedAt: ts };
     const lastPrice = toFiniteNumber(d.lastPrice);
     if (lastPrice !== undefined) delta.lastPrice = lastPrice;

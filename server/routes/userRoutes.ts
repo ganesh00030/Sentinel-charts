@@ -233,6 +233,11 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
           typeof p.stopLoss === 'number' && Number.isFinite(p.stopLoss) && p.stopLoss > 0
             ? p.stopLoss
             : null,
+        ...(typeof p.orderCreatedAt === 'number' &&
+        Number.isFinite(p.orderCreatedAt) &&
+        p.orderCreatedAt > 0
+          ? { orderCreatedAt: Math.round(p.orderCreatedAt) }
+          : {}),
         openedAt:
           typeof p.openedAt === 'number' && Number.isFinite(p.openedAt) ? p.openedAt : Date.now(),
       });
@@ -302,6 +307,12 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
           ? h.reason
           : 'manual';
       if (!id || !symbol || !side || !qty || !entryPrice || !exitPrice) continue;
+      const orderCreatedAt =
+        typeof h.orderCreatedAt === 'number' &&
+        Number.isFinite(h.orderCreatedAt) &&
+        h.orderCreatedAt > 0
+          ? Math.round(h.orderCreatedAt)
+          : undefined;
       const openedAt =
         typeof h.openedAt === 'number' && Number.isFinite(h.openedAt) && h.openedAt > 0
           ? Math.round(h.openedAt)
@@ -315,6 +326,7 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
         exitPrice,
         pnlUsd,
         reason,
+        ...(orderCreatedAt !== undefined ? { orderCreatedAt } : {}),
         ...(openedAt !== undefined ? { openedAt } : {}),
         closedAt:
           typeof h.closedAt === 'number' && Number.isFinite(h.closedAt) ? h.closedAt : Date.now(),

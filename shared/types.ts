@@ -1376,6 +1376,7 @@ export interface PaperPosition {
   leverage: number;
   takeProfit: number | null;
   stopLoss: number | null;
+  orderCreatedAt?: number;
   openedAt: number;
 }
 
@@ -1416,6 +1417,7 @@ export interface PaperClosedTrade {
   exitPrice: number;
   pnlUsd: number;
   reason: 'manual' | 'take_profit' | 'stop_loss';
+  orderCreatedAt?: number;
   openedAt?: number;
   closedAt: number;
 }

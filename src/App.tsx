@@ -310,9 +310,8 @@ import {
   combineReconcileCandles,
   createDefaultPaperAccount,
   evaluatePaperAccountOnCandles,
+  evaluatePaperAccountOnLivePrices,
   evaluatePaperAccountOnPrice,
-  evaluatePaperAccountOnPrices,
-  evaluateSymbolTaggedCandles,
   getEarliestPaperTargetTimestamp,
   loadPaperAccount,
   resolveMergedPaperAccount,
@@ -321,6 +320,7 @@ import {
   savePaperAccount,
   updatePaperOrderLevels,
   updatePaperPositionLevels,
+  type LivePaperPriceSample,
   type PaperCandleBar,
 } from './lib/paperTrading';
 import {
@@ -1812,6 +1812,9 @@ export default function App() {
     return Array.from(new Set([...watchlist, ...tabSymbols, ...tradeSymbols]));
   }, [watchlist, isDesktopViewport, desktopTabs, activeDesktopTab, trackedTradeSymbolsKey]);
 
+  const liveSessionPricesRef = useRef<Record<string, LivePaperPriceSample>>({});
+  const [liveSessionPricesVersion, setLiveSessionPricesVersion] = useState(0);
+
   useEffect(() => {
     let cancelled = false;
     fetchTickers(monitoredSymbols)
@@ -1819,6 +1822,32 @@ export default function App() {
         if (cancelled) return;
         const incoming = Array.isArray(res?.tickers) ? res.tickers : [];
         if (incoming.length === 0) return;
+        const fetchedAtMs = Date.now();
+        const curPaper = paperAccountRef.current;
+        let touchedTrackedPaper = false;
+        for (const t of incoming) {
+          if (
+            t?.symbol &&
+            typeof t.lastPrice === 'number' &&
+            Number.isFinite(t.lastPrice) &&
+            t.lastPrice > 0
+          ) {
+            liveSessionPricesRef.current[t.symbol] = {
+              price: t.lastPrice,
+              receivedAtMs: fetchedAtMs,
+            };
+            if (
+              !touchedTrackedPaper &&
+              (curPaper.orders.some((o) => o.symbol === t.symbol) ||
+                curPaper.positions.some((p) => p.symbol === t.symbol))
+            ) {
+              touchedTrackedPaper = true;
+            }
+          }
+        }
+        if (touchedTrackedPaper) {
+          setLiveSessionPricesVersion((v) => v + 1);
+        }
         setTickers((prev) => {
           const next = { ...prev };
           for (const t of incoming) {
@@ -2002,15 +2031,28 @@ export default function App() {
           Number.isFinite(rawLastPrice) &&
           rawLastPrice > 0
         ) {
-          const curPaper = paperAccountRef.current;
-          const hasOpenForSymbol =
-            curPaper.orders.some((o) => o.symbol === msg.symbol) ||
-            curPaper.positions.some((p) => p.symbol === msg.symbol);
-          if (hasOpenForSymbol) {
-            setPaperAccount((prev) => {
-              const res = evaluatePaperAccountOnPrice(prev, msg.symbol, rawLastPrice);
-              return res.changed ? res.next : prev;
-            });
+          const tickNow = Date.now();
+          liveSessionPricesRef.current[msg.symbol] = {
+            price: rawLastPrice,
+            receivedAtMs: tickNow,
+          };
+          if (!replayActiveRef.current) {
+            const curPaper = paperAccountRef.current;
+            const hasOpenForSymbol =
+              curPaper.orders.some((o) => o.symbol === msg.symbol) ||
+              curPaper.positions.some((p) => p.symbol === msg.symbol);
+            if (hasOpenForSymbol) {
+              setPaperAccount((prev) => {
+                const res = evaluatePaperAccountOnPrice(
+                  prev,
+                  msg.symbol,
+                  rawLastPrice,
+                  tickNow,
+                  tickNow
+                );
+                return res.changed ? res.next : prev;
+              });
+            }
           }
         }
 
@@ -2153,6 +2195,32 @@ export default function App() {
           if (cancelled) return;
           const incoming = Array.isArray(res?.tickers) ? res.tickers : [];
           if (incoming.length === 0) return;
+          const fetchedAtMs = Date.now();
+          const curPaper = paperAccountRef.current;
+          let touchedTrackedPaper = false;
+          for (const t of incoming) {
+            if (
+              t?.symbol &&
+              typeof t.lastPrice === 'number' &&
+              Number.isFinite(t.lastPrice) &&
+              t.lastPrice > 0
+            ) {
+              liveSessionPricesRef.current[t.symbol] = {
+                price: t.lastPrice,
+                receivedAtMs: fetchedAtMs,
+              };
+              if (
+                !touchedTrackedPaper &&
+                (curPaper.orders.some((o) => o.symbol === t.symbol) ||
+                  curPaper.positions.some((p) => p.symbol === t.symbol))
+              ) {
+                touchedTrackedPaper = true;
+              }
+            }
+          }
+          if (touchedTrackedPaper) {
+            setLiveSessionPricesVersion((v) => v + 1);
+          }
           setTickers((prev) => {
             let changed = false;
             const next = { ...prev };
@@ -2379,91 +2447,43 @@ export default function App() {
     };
   }, [user]);
 
-  const trackedPaperPricesSig = useMemo(() => {
-    if (paperAccount.orders.length === 0 && paperAccount.positions.length === 0) return '';
-    const symbols = new Set<string>();
-    for (const ord of paperAccount.orders) symbols.add(ord.symbol);
-    for (const pos of paperAccount.positions) symbols.add(pos.symbol);
-    return Array.from(symbols)
-      .sort()
-      .map((sym) => `${sym}:${currentPricesBySymbol[sym] ?? ''}`)
-      .join('|');
-  }, [paperAccount.orders, paperAccount.positions, currentPricesBySymbol]);
-
   const currentPricesBySymbolRef = useRef(currentPricesBySymbol);
   currentPricesBySymbolRef.current = currentPricesBySymbol;
-  const lastPaperEvalSigRef = useRef<string>('');
 
+  // Live-only paper evaluation: strictly consumes verified live session ticks (WS/REST),
+  // NEVER stale localStorage cached tickers, bar-replay candles, or coarse/cached chart klines.
   useEffect(() => {
-    if (!trackedPaperPricesSig) return;
-    const evalKey = `${trackedPaperPricesSig}#${paperAccount.orders.length}#${paperAccount.positions.length}`;
-    if (evalKey === lastPaperEvalSigRef.current) return;
-    lastPaperEvalSigRef.current = evalKey;
-    const prices = currentPricesBySymbolRef.current;
-    if (Object.keys(prices).length === 0) return;
+    if (replayActive) return;
+    if (paperAccount.orders.length === 0 && paperAccount.positions.length === 0) return;
+    const samples = liveSessionPricesRef.current;
+    if (Object.keys(samples).length === 0) return;
     setPaperAccount((prev) => {
-      const res = evaluatePaperAccountOnPrices(prev, prices);
-      return res.changed ? res.next : prev;
-    });
-  }, [trackedPaperPricesSig, paperAccount.orders.length, paperAccount.positions.length]);
-
-  const lastCandlePaperEvalSigRef = useRef<string>('');
-  useEffect(() => {
-    if (
-      replayActive ||
-      !activeSymbol ||
-      activeKlinesState.symbol !== activeSymbol ||
-      activeKlinesState.interval !== activeInterval ||
-      activeKlinesState.items.length === 0
-    ) {
-      return;
-    }
-    const hasOpenForActive =
-      paperAccount.orders.some((o) => o.symbol === activeSymbol) ||
-      paperAccount.positions.some((p) => p.symbol === activeSymbol);
-    if (!hasOpenForActive) return;
-
-    const bars = activeKlinesState.items;
-    const barsSymbol = activeKlinesState.symbol;
-    const barsInterval = activeKlinesState.interval;
-    const lastBar = bars[bars.length - 1];
-    const sig = `${activeSymbol}#${barsSymbol}#${barsInterval}#${bars.length}#${lastBar?.time ?? 0}#${lastBar?.high ?? 0}#${lastBar?.low ?? 0}#${paperAccount.orders.length}#${paperAccount.positions.length}`;
-    if (sig === lastCandlePaperEvalSigRef.current) return;
-    lastCandlePaperEvalSigRef.current = sig;
-
-    setPaperAccount((prev) => {
-      const res = evaluateSymbolTaggedCandles(prev, activeSymbol, barsSymbol, bars, Date.now(), {
-        klinesInterval: barsInterval,
-        targetInterval: activeInterval,
-      });
+      const res = evaluatePaperAccountOnLivePrices(prev, samples, Date.now());
       return res.changed ? res.next : prev;
     });
   }, [
     replayActive,
-    activeSymbol,
-    activeInterval,
-    activeKlinesState,
-    paperAccount.orders,
-    paperAccount.positions,
+    liveSessionPricesVersion,
+    paperAccount.orders.length,
+    paperAccount.positions.length,
   ]);
 
   // Background multi-symbol 1m-candle reconciler: ensures resting Limit/Stop orders and open TP/SL
   // positions on ANY USDT pair (not just the currently open chart) fill/close accurately after
-  // background sleep, app resume, or fast intra-minute wicks without having to open that pair.
-  const trackedPaperSymbolsKey = useMemo(() => {
+  // background sleep, app resume, or fast intra-minute wicks without relying on coarse chart bars.
+  const trackedPaperTargetsKey = useMemo(() => {
     if (paperAccount.orders.length === 0 && paperAccount.positions.length === 0) return '';
-    const syms = new Set<string>();
-    for (const ord of paperAccount.orders) {
-      if (ord.symbol) syms.add(ord.symbol);
-    }
-    for (const pos of paperAccount.positions) {
-      if (pos.symbol) syms.add(pos.symbol);
-    }
-    return Array.from(syms).sort().join(',');
+    const orderKeys = paperAccount.orders
+      .map((ord) => `O:${ord.id}:${ord.symbol}:${ord.price}:${ord.stopLoss ?? ''}:${ord.takeProfit ?? ''}`)
+      .sort();
+    const posKeys = paperAccount.positions
+      .map((pos) => `P:${pos.id}:${pos.symbol}:${pos.stopLoss ?? ''}:${pos.takeProfit ?? ''}`)
+      .sort();
+    return [...orderKeys, ...posKeys].join('|');
   }, [paperAccount.orders, paperAccount.positions]);
 
   useEffect(() => {
-    if (replayActive || !trackedPaperSymbolsKey) return;
+    if (replayActive || !trackedPaperTargetsKey) return;
     let disposed = false;
     let inFlight = false;
     let rerunQueued = false;
@@ -2527,6 +2547,12 @@ export default function App() {
               if (disposed || bars.length === 0) continue;
               const latestClose = bars[bars.length - 1]?.close;
               const evalNow = Date.now();
+              if (typeof latestClose === 'number' && Number.isFinite(latestClose) && latestClose > 0) {
+                liveSessionPricesRef.current[sym] = {
+                  price: latestClose,
+                  receivedAtMs: evalNow,
+                };
+              }
 
               setPaperAccount((prev) => {
                 let state = prev;
@@ -2535,9 +2561,18 @@ export default function App() {
                 if (candleRes.changed) {
                   state = candleRes.next;
                   changed = true;
-                }
-                if (typeof latestClose === 'number' && Number.isFinite(latestClose) && latestClose > 0) {
-                  const priceRes = evaluatePaperAccountOnPrice(state, sym, latestClose, evalNow);
+                } else if (
+                  typeof latestClose === 'number' &&
+                  Number.isFinite(latestClose) &&
+                  latestClose > 0
+                ) {
+                  const priceRes = evaluatePaperAccountOnPrice(
+                    state,
+                    sym,
+                    latestClose,
+                    evalNow,
+                    evalNow
+                  );
                   if (priceRes.changed) {
                     state = priceRes.next;
                     changed = true;
@@ -2589,7 +2624,7 @@ export default function App() {
         document.removeEventListener('visibilitychange', onResume);
       }
     };
-  }, [replayActive, trackedPaperSymbolsKey]);
+  }, [replayActive, trackedPaperTargetsKey]);
 
   const handleCancelPaperOrder = useCallback((orderId: string) => {
     setPaperAccount((prev) => cancelPaperOrder(prev, orderId));
@@ -6662,6 +6697,7 @@ export default function App() {
                 alertLogs={alertLogs}
                 activeAlertCount={activeAlertCount}
                 paperAccount={paperAccount}
+                timezone={chartSettings.symbol.timezone}
                 alertsPanelNode={
                   <SmcAlertsPanel
                     layout="horizontal"
@@ -6782,6 +6818,7 @@ export default function App() {
               currentPricesBySymbol={currentPricesBySymbol}
               ticker={tickers[activeSymbol]}
               instrument={activeInstrument}
+              timezone={chartSettings.symbol.timezone}
               user={user}
               brokerMode={tradeBrokerMode}
               onBrokerModeChange={setTradeBrokerMode}
@@ -6813,6 +6850,7 @@ export default function App() {
               activeSymbol={activeSymbol}
               paperAccount={paperAccount}
               currentPricesBySymbol={currentPricesBySymbol}
+              timezone={chartSettings.symbol.timezone}
               replayActive={replayActive}
               replayPositions={replayPositions}
               replayClosedTrades={replayClosedTrades}
@@ -7058,6 +7096,7 @@ export default function App() {
                   currentPricesBySymbol={currentPricesBySymbol}
                   ticker={tickers[activeSymbol]}
                   instrument={activeInstrument}
+                  timezone={chartSettings.symbol.timezone}
                   user={user}
                   brokerMode={tradeBrokerMode}
                   onBrokerModeChange={setTradeBrokerMode}
@@ -7806,6 +7845,7 @@ export default function App() {
               currentPricesBySymbol={currentPricesBySymbol}
               ticker={tickers[activeSymbol]}
               instrument={activeInstrument}
+              timezone={chartSettings.symbol.timezone}
               user={user}
               brokerMode={tradeBrokerMode}
               onBrokerModeChange={setTradeBrokerMode}

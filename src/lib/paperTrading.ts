@@ -286,6 +286,7 @@ export function placePaperOrder(
       leverage: input.leverage,
       takeProfit,
       stopLoss,
+      orderCreatedAt: now,
       openedAt: now,
     };
     const execMarker: TradeExecutionMarker = {
@@ -356,6 +357,7 @@ export function closePaperPosition(
     exitPrice: safeExit,
     pnlUsd,
     reason,
+    orderCreatedAt: target.orderCreatedAt ?? target.openedAt,
     openedAt: target.openedAt,
     closedAt: nowMs,
   };
@@ -421,6 +423,7 @@ export function closeAllPaperPositionsForSymbol(
       exitPrice: safeExit,
       pnlUsd,
       reason: 'manual',
+      orderCreatedAt: pos.orderCreatedAt ?? pos.openedAt,
       openedAt: pos.openedAt,
       closedAt: nowMs,
     };
@@ -537,32 +540,99 @@ export function updatePaperPositionLevels(
     : account;
 }
 
+export interface LivePaperPriceSample {
+  price: number;
+  receivedAtMs: number;
+}
+
 /**
  * Evaluates live Bybit market price against open Vela Paper Trading pending orders
  * (Limit/Stop fills) and active positions (TP/SL exits) for a single symbol.
+ *
+ * Safety guarantees:
+ * - Never executes an order or position against a stale tick (`priceTimeMs < createdAt` / `openedAt`).
+ * - Never fills a resting order AND closes its new position in the exact same 0ms tick call;
+ *   newly filled positions are evaluated on subsequent live ticks / 1m candles.
  */
 export function evaluatePaperAccountOnPrice(
   account: PaperAccountState,
   symbol: string,
   livePrice: number,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  priceTimeMs = nowMs
 ): { next: PaperAccountState; changed: boolean; filledOrderIds: string[]; closedPositionIds: string[] } {
   if (!Number.isFinite(livePrice) || livePrice <= 0) {
     return { next: account, changed: false, filledOrderIds: [], closedPositionIds: [] };
   }
+  const safePriceTimeMs =
+    typeof priceTimeMs === 'number' && Number.isFinite(priceTimeMs) && priceTimeMs > 0
+      ? priceTimeMs
+      : nowMs;
 
   let changed = false;
   let balanceUsd = account.balanceUsd;
   const remainingOrders: PaperOrder[] = [];
-  const nextPositions: PaperPosition[] = [...account.positions];
+  const newlyFilledPositions: PaperPosition[] = [];
   const nextHistory: PaperClosedTrade[] = [...account.history];
   const nextExecutions: TradeExecutionMarker[] = [...(account.executions ?? [])];
   const filledOrderIds: string[] = [];
   const closedPositionIds: string[] = [];
 
-  // 1. Check pending Limit / Stop orders for fill
+  // 1. Check active positions that were ALREADY open before this tick for TP / SL hits
+  const survivingPositions: PaperPosition[] = [];
+  for (const pos of account.positions) {
+    if (pos.symbol !== symbol || safePriceTimeMs < pos.openedAt) {
+      survivingPositions.push(pos);
+      continue;
+    }
+    const hitTp =
+      pos.takeProfit !== null &&
+      (pos.side === 'Buy' ? livePrice >= pos.takeProfit : livePrice <= pos.takeProfit);
+    const hitSl =
+      pos.stopLoss !== null &&
+      (pos.side === 'Buy' ? livePrice <= pos.stopLoss : livePrice >= pos.stopLoss);
+
+    if (hitTp || hitSl) {
+      changed = true;
+      closedPositionIds.push(pos.id);
+      const exitPrice = hitTp ? pos.takeProfit! : pos.stopLoss!;
+      const pnlUsd = computePaperPositionPnl(pos, exitPrice);
+      const reason = hitTp ? 'take_profit' : 'stop_loss';
+      const closedAt = Math.max(nowMs, pos.openedAt + 1);
+      balanceUsd = Math.max(0, balanceUsd + pnlUsd);
+      nextHistory.unshift({
+        id: pos.id,
+        symbol: pos.symbol,
+        side: pos.side,
+        qty: pos.qty,
+        entryPrice: pos.entryPrice,
+        exitPrice,
+        pnlUsd,
+        reason,
+        orderCreatedAt: pos.orderCreatedAt ?? pos.openedAt,
+        openedAt: pos.openedAt,
+        closedAt,
+      });
+      nextExecutions.unshift({
+        id: `${pos.id}-exit-${closedAt}`,
+        broker: 'paper',
+        symbol: pos.symbol,
+        side: pos.side === 'Buy' ? 'Sell' : 'Buy',
+        action: 'exit',
+        qty: pos.qty,
+        price: exitPrice,
+        execTimeMs: closedAt,
+        reason,
+        pnlUsd,
+      });
+    } else {
+      survivingPositions.push(pos);
+    }
+  }
+
+  // 2. Check pending Limit / Stop orders created at or before this tick for fill
   for (const ord of account.orders) {
-    if (ord.symbol !== symbol) {
+    if (ord.symbol !== symbol || safePriceTimeMs < ord.createdAt) {
       remainingOrders.push(ord);
       continue;
     }
@@ -584,7 +654,8 @@ export function evaluatePaperAccountOnPrice(
         ord.takeProfit,
         ord.stopLoss
       );
-      nextPositions.unshift({
+      const openedAt = Math.max(nowMs, ord.createdAt);
+      newlyFilledPositions.unshift({
         id: ord.id,
         symbol: ord.symbol,
         side: ord.side,
@@ -593,7 +664,8 @@ export function evaluatePaperAccountOnPrice(
         leverage: ord.leverage,
         takeProfit,
         stopLoss,
-        openedAt: nowMs,
+        orderCreatedAt: ord.createdAt,
+        openedAt,
       });
       nextExecutions.unshift({
         id: `${ord.id}-entry`,
@@ -603,61 +675,11 @@ export function evaluatePaperAccountOnPrice(
         action: 'entry',
         qty: ord.qty,
         price: ord.price,
-        execTimeMs: nowMs,
+        execTimeMs: openedAt,
         orderType: ord.orderType,
       });
     } else {
       remainingOrders.push(ord);
-    }
-  }
-
-  // 2. Check active positions for TP / SL hits
-  const survivingPositions: PaperPosition[] = [];
-  for (const pos of nextPositions) {
-    if (pos.symbol !== symbol) {
-      survivingPositions.push(pos);
-      continue;
-    }
-    const hitTp =
-      pos.takeProfit !== null &&
-      (pos.side === 'Buy' ? livePrice >= pos.takeProfit : livePrice <= pos.takeProfit);
-    const hitSl =
-      pos.stopLoss !== null &&
-      (pos.side === 'Buy' ? livePrice <= pos.stopLoss : livePrice >= pos.stopLoss);
-
-    if (hitTp || hitSl) {
-      changed = true;
-      closedPositionIds.push(pos.id);
-      const exitPrice = hitTp ? pos.takeProfit! : pos.stopLoss!;
-      const pnlUsd = computePaperPositionPnl(pos, exitPrice);
-      const reason = hitTp ? 'take_profit' : 'stop_loss';
-      balanceUsd = Math.max(0, balanceUsd + pnlUsd);
-      nextHistory.unshift({
-        id: pos.id,
-        symbol: pos.symbol,
-        side: pos.side,
-        qty: pos.qty,
-        entryPrice: pos.entryPrice,
-        exitPrice,
-        pnlUsd,
-        reason,
-        openedAt: pos.openedAt,
-        closedAt: nowMs,
-      });
-      nextExecutions.unshift({
-        id: `${pos.id}-exit-${nowMs}`,
-        broker: 'paper',
-        symbol: pos.symbol,
-        side: pos.side === 'Buy' ? 'Sell' : 'Buy',
-        action: 'exit',
-        qty: pos.qty,
-        price: exitPrice,
-        execTimeMs: nowMs,
-        reason,
-        pnlUsd,
-      });
-    } else {
-      survivingPositions.push(pos);
     }
   }
 
@@ -672,7 +694,7 @@ export function evaluatePaperAccountOnPrice(
     next: {
       ...account,
       balanceUsd,
-      positions: survivingPositions,
+      positions: [...newlyFilledPositions, ...survivingPositions],
       orders: remainingOrders,
       history: nextHistory.slice(0, 80),
       executions: nextExecutions.slice(0, MAX_PAPER_EXECUTIONS),
@@ -702,7 +724,56 @@ export function evaluatePaperAccountOnPrices(
   for (const sym of symbols) {
     const price = pricesBySymbol[sym];
     if (!Number.isFinite(price) || price <= 0) continue;
-    const res = evaluatePaperAccountOnPrice(current, sym, price, nowMs);
+    const res = evaluatePaperAccountOnPrice(current, sym, price, nowMs, nowMs);
+    if (res.changed) {
+      current = res.next;
+      anyChanged = true;
+    }
+  }
+  return { next: current, changed: anyChanged };
+}
+
+/**
+ * Evaluates open paper orders and positions strictly against timestamped LIVE-session price samples
+ * (never offline-cached localStorage tickers or historical replay bars).
+ */
+export function evaluatePaperAccountOnLivePrices(
+  account: PaperAccountState,
+  livePricesBySymbol: Record<string, LivePaperPriceSample | undefined>,
+  nowMs = Date.now(),
+  maxStaleAgeMs = 120_000
+): { next: PaperAccountState; changed: boolean } {
+  if (account.orders.length === 0 && account.positions.length === 0) {
+    return { next: account, changed: false };
+  }
+
+  const symbols = new Set<string>();
+  for (const o of account.orders) symbols.add(o.symbol);
+  for (const p of account.positions) symbols.add(p.symbol);
+
+  let current = account;
+  let anyChanged = false;
+  for (const sym of symbols) {
+    const sample = livePricesBySymbol[sym];
+    if (
+      !sample ||
+      !Number.isFinite(sample.price) ||
+      sample.price <= 0 ||
+      !Number.isFinite(sample.receivedAtMs) ||
+      sample.receivedAtMs <= 0
+    ) {
+      continue;
+    }
+    if (nowMs - sample.receivedAtMs > maxStaleAgeMs) {
+      continue;
+    }
+    const res = evaluatePaperAccountOnPrice(
+      current,
+      sym,
+      sample.price,
+      nowMs,
+      sample.receivedAtMs
+    );
     if (res.changed) {
       current = res.next;
       anyChanged = true;
@@ -819,6 +890,7 @@ export function evaluatePaperAccountOnCandles(
             exitPrice,
             pnlUsd,
             reason,
+            orderCreatedAt: pos.orderCreatedAt ?? pos.openedAt,
             openedAt: pos.openedAt,
             closedAt: exitAt,
           });
@@ -908,6 +980,7 @@ export function evaluatePaperAccountOnCandles(
           leverage: ord.leverage,
           takeProfit,
           stopLoss,
+          orderCreatedAt: ord.createdAt,
           openedAt: fillAt,
         };
 
@@ -925,6 +998,7 @@ export function evaluatePaperAccountOnCandles(
             exitPrice: stopLoss,
             pnlUsd,
             reason: 'stop_loss',
+            orderCreatedAt: ord.createdAt,
             openedAt: fillAt,
             closedAt: exitAt,
           });
@@ -954,6 +1028,7 @@ export function evaluatePaperAccountOnCandles(
             exitPrice: takeProfit,
             pnlUsd,
             reason: 'take_profit',
+            orderCreatedAt: ord.createdAt,
             openedAt: fillAt,
             closedAt: exitAt,
           });
@@ -1103,5 +1178,52 @@ export function combineReconcileCandles(
   const olderCoarse = coarseBars.filter((bar) => toStartMs(bar) < earliestFineMs);
   return [...olderCoarse, ...fineBars];
 }
+
+/**
+ * Human-readable exit timing label for closed paper trades (`TP'ed`, `SL'ed`, or `Closed`).
+ */
+export function getPaperExitTimingLabel(reason: PaperClosedTrade['reason']): string {
+  if (reason === 'take_profit') return "TP'ed";
+  if (reason === 'stop_loss') return "SL'ed";
+  return 'Closed';
+}
+
+/**
+ * Formats a paper trading lifecycle timestamp (Created / Entered / TP'ed / SL'ed)
+ * in compact tabular format (`Dec 10, 16:47:12`) using the active chart timezone.
+ */
+export function formatPaperTradeTimestamp(
+  tsMs?: number | null,
+  timezone?: string
+): string {
+  if (typeof tsMs !== 'number' || !Number.isFinite(tsMs) || tsMs <= 0) return '—';
+  const d = new Date(tsMs);
+  const safeTz = timezone && timezone !== 'Local' ? timezone : undefined;
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: safeTz,
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(d);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+    const mon = get('month');
+    const day = get('day');
+    const hr = get('hour') === '24' ? '00' : get('hour');
+    const min = get('minute');
+    const sec = get('second');
+    if (mon && day && hr && min && sec) {
+      return `${mon} ${day}, ${hr}:${min}:${sec}`;
+    }
+  } catch {
+    // Fallback to UTC ISO slice
+  }
+  const iso = d.toISOString();
+  return `${iso.slice(5, 10)} ${iso.slice(11, 19)} UTC`;
+}
+
 
 

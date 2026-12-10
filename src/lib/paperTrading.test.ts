@@ -727,6 +727,155 @@ test('evaluateSymbolTaggedCandles blocks stale/cross-symbol bars from false-stop
   assert.equal(sameSymbol.next.positions.length, 1);
 });
 
+test('evaluatePaperAccountOnLivePrices blocks stale cached prices from false take-profit exits and ignores pre-entry ticks', async () => {
+  const { evaluatePaperAccountOnLivePrices } = await import('./paperTrading.ts');
+
+  const tOrderCreated = Date.UTC(2026, 11, 10, 11, 10, 0);
+  const tEntered = Date.UTC(2026, 11, 10, 11, 17, 0);
+  const tNow = Date.UTC(2026, 11, 10, 11, 18, 0);
+
+  let acc = createDefaultPaperAccount(10_000);
+  acc = placePaperOrder(acc, {
+    id: 'near-tp-bug-repro',
+    symbol: 'NEARUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 380,
+    entryPrice: 2.768,
+    livePrice: 2.785,
+    leverage: 10,
+    takeProfit: 3.04,
+    stopLoss: 2.702,
+    nowMs: tOrderCreated,
+  });
+
+  // Order fills on fresh live tick at 11:17 UTC
+  const filled = evaluatePaperAccountOnPrice(acc, 'NEARUSDT', 2.767, tEntered, tEntered);
+  assert.equal(filled.changed, true);
+  assert.equal(filled.next.positions.length, 1);
+  assert.equal(filled.next.positions[0].orderCreatedAt, tOrderCreated);
+  assert.equal(filled.next.positions[0].openedAt, tEntered);
+
+  // 1. Stale cached price from earlier session (3.080 > 3.040 TP) must NEVER close the open Long
+  const staleCacheEval = evaluatePaperAccountOnLivePrices(
+    filled.next,
+    {
+      NEARUSDT: {
+        price: 3.08,
+        receivedAtMs: tOrderCreated - 3_600_000, // 1 hour prior
+      },
+    },
+    tNow
+  );
+  assert.equal(staleCacheEval.changed, false);
+  assert.equal(staleCacheEval.next.positions.length, 1);
+  assert.equal(staleCacheEval.next.history.length, 0);
+
+  // 2. Price sample received BEFORE entry (even if within 120s staleness window) must NOT trigger exit
+  const preEntrySampleEval = evaluatePaperAccountOnLivePrices(
+    filled.next,
+    {
+      NEARUSDT: {
+        price: 3.05,
+        receivedAtMs: tEntered - 5_000,
+      },
+    },
+    tNow
+  );
+  assert.equal(preEntrySampleEval.changed, false);
+  assert.equal(preEntrySampleEval.next.positions.length, 1);
+
+  // 3. Fresh live tick at 2.776 keeps position open without false TP
+  const freshNeutral = evaluatePaperAccountOnLivePrices(
+    filled.next,
+    {
+      NEARUSDT: {
+        price: 2.776,
+        receivedAtMs: tNow,
+      },
+    },
+    tNow
+  );
+  assert.equal(freshNeutral.changed, false);
+  assert.equal(freshNeutral.next.positions.length, 1);
+
+  // 4. Genuine post-entry live tick reaching 3.042 closes at TP and preserves all 3 timestamps
+  const tTpHit = tNow + 15 * 60_000;
+  const genuineTp = evaluatePaperAccountOnLivePrices(
+    filled.next,
+    {
+      NEARUSDT: {
+        price: 3.042,
+        receivedAtMs: tTpHit,
+      },
+    },
+    tTpHit
+  );
+  assert.equal(genuineTp.changed, true);
+  assert.equal(genuineTp.next.positions.length, 0);
+  assert.equal(genuineTp.next.history.length, 1);
+  assert.equal(genuineTp.next.history[0].reason, 'take_profit');
+  assert.equal(genuineTp.next.history[0].orderCreatedAt, tOrderCreated);
+  assert.equal(genuineTp.next.history[0].openedAt, tEntered);
+  assert.equal(genuineTp.next.history[0].closedAt, tTpHit);
+});
+
+test('evaluatePaperAccountOnPrice never fills and closes a resting order on the exact same tick, and timing helpers format cleanly', async () => {
+  const {
+    formatPaperTradeTimestamp,
+    getPaperExitTimingLabel,
+  } = await import('./paperTrading.ts');
+
+  const tCreated = Date.UTC(2026, 11, 10, 10, 0, 0);
+  const tFill = Date.UTC(2026, 11, 10, 10, 5, 0);
+  const tSl = Date.UTC(2026, 11, 10, 10, 8, 0);
+
+  let acc = createDefaultPaperAccount(10_000);
+  acc = placePaperOrder(acc, {
+    id: 'ord-same-tick-guard',
+    symbol: 'SOLUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 10,
+    entryPrice: 150,
+    livePrice: 155,
+    leverage: 10,
+    takeProfit: 165,
+    stopLoss: 145,
+    nowMs: tCreated,
+  });
+
+  // Single tick drops straight to 144 (below both Limit 150 and SL 145):
+  // Loop 1 runs on existing positions only; Loop 2 fills the resting order without closing it in the same 0ms call.
+  const firstTick = evaluatePaperAccountOnPrice(acc, 'SOLUSDT', 144, tFill, tFill);
+  assert.equal(firstTick.changed, true);
+  assert.equal(firstTick.filledOrderIds.length, 1);
+  assert.equal(firstTick.closedPositionIds.length, 0);
+  assert.equal(firstTick.next.positions.length, 1);
+  assert.equal(firstTick.next.positions[0].orderCreatedAt, tCreated);
+  assert.equal(firstTick.next.positions[0].openedAt, tFill);
+
+  // Subsequent tick after fill at 144.5 triggers SL cleanly with distinct timestamps
+  const secondTick = evaluatePaperAccountOnPrice(firstTick.next, 'SOLUSDT', 144.5, tSl, tSl);
+  assert.equal(secondTick.changed, true);
+  assert.equal(secondTick.next.positions.length, 0);
+  assert.equal(secondTick.next.history.length, 1);
+  assert.equal(secondTick.next.history[0].reason, 'stop_loss');
+  assert.equal(secondTick.next.history[0].orderCreatedAt, tCreated);
+  assert.equal(secondTick.next.history[0].openedAt, tFill);
+  assert.equal(secondTick.next.history[0].closedAt, tSl);
+
+  assert.equal(getPaperExitTimingLabel('take_profit'), "TP'ed");
+  assert.equal(getPaperExitTimingLabel('stop_loss'), "SL'ed");
+  assert.equal(getPaperExitTimingLabel('manual'), 'Closed');
+
+  const utcFormatted = formatPaperTradeTimestamp(Date.UTC(2026, 11, 10, 11, 15, 30), 'UTC');
+  assert.ok(utcFormatted.includes('11:15:30'), `Expected UTC time in "${utcFormatted}"`);
+
+  const istFormatted = formatPaperTradeTimestamp(Date.UTC(2026, 11, 10, 11, 15, 30), 'Asia/Kolkata');
+  assert.ok(istFormatted.includes('16:45:30'), `Expected IST time in "${istFormatted}"`);
+});
+
 
 
 

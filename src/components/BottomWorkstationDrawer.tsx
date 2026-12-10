@@ -43,7 +43,11 @@ import {
   computeLiveBybitPositionPnl,
   computeLiveBybitWalletSummary,
 } from '../lib/bybitPnl';
-import { computePaperPositionPnl } from '../lib/paperTrading';
+import {
+  computePaperPositionPnl,
+  formatPaperTradeTimestamp,
+  getPaperExitTimingLabel,
+} from '../lib/paperTrading';
 import {
   computePositionCommissionAndBreakeven,
   formatCommissionRatePct,
@@ -76,6 +80,7 @@ interface BottomWorkstationDrawerProps {
   activeAlertCount?: number;
   alertsPanelNode?: ReactNode;
   paperAccount?: PaperAccountState;
+  timezone?: string;
   positions: ReplayPosition[];
   closedTrades: ReplayClosedTrade[];
   currentPricesBySymbol: Record<string, number>;
@@ -146,6 +151,7 @@ export function BottomWorkstationDrawer({
   activeAlertCount = 0,
   alertsPanelNode,
   paperAccount,
+  timezone = 'UTC',
   positions,
   closedTrades,
   currentPricesBySymbol,
@@ -857,6 +863,7 @@ export function BottomWorkstationDrawer({
                       </th>
                       <th className="py-2 px-2 text-right">TP</th>
                       <th className="py-2 px-2 text-right">SL</th>
+                      <th className="py-2 px-2">Timing</th>
                       <th className="py-2 px-2 text-right">Unrealized P&amp;L</th>
                       <th className="py-2 px-3.5 text-right">Actions</th>
                     </tr>
@@ -966,6 +973,20 @@ export function BottomWorkstationDrawer({
                             ) : (
                               '—'
                             )}
+                          </td>
+                          <td className="py-2 px-2 text-[10.5px] leading-tight whitespace-nowrap text-[#93a7c8]">
+                            {pos.orderCreatedAt && pos.orderCreatedAt !== pos.openedAt && (
+                              <div>
+                                <span className="text-[#64779a]">Created:</span>{' '}
+                                {formatPaperTradeTimestamp(pos.orderCreatedAt, timezone)}
+                              </div>
+                            )}
+                            <div>
+                              <span className="text-[#64779a]">Entered:</span>{' '}
+                              <span className="text-[#cbd5e1]">
+                                {formatPaperTradeTimestamp(pos.openedAt, timezone)}
+                              </span>
+                            </div>
                           </td>
                           <td className="py-2 px-2 text-right">
                             <LivePnlPulseBadge pnlUsd={pnl} roiPct={pnlPct} />
@@ -1180,6 +1201,7 @@ export function BottomWorkstationDrawer({
                       <th className="py-2 px-2 text-right">Mark</th>
                       <th className="py-2 px-2 text-right">TP</th>
                       <th className="py-2 px-2 text-right">SL</th>
+                      <th className="py-2 px-2">Created</th>
                       <th className="py-2 px-3.5 text-right">Action</th>
                     </tr>
                   </thead>
@@ -1278,6 +1300,9 @@ export function BottomWorkstationDrawer({
                             {isEditingOrd && paperTpSlError && (
                               <div className="text-[10px] text-[#ff4d6d] mt-0.5">{paperTpSlError}</div>
                             )}
+                          </td>
+                          <td className="py-2 px-2 text-[10.5px] whitespace-nowrap text-[#93a7c8]">
+                            {formatPaperTradeTimestamp(ord.createdAt, timezone)}
                           </td>
                           <td className="py-2 px-3.5 text-right">
                             <div className="inline-flex items-center gap-1.5">
@@ -1404,6 +1429,7 @@ export function BottomWorkstationDrawer({
                       <th className="py-2 px-2 text-right">Entry</th>
                       <th className="py-2 px-2 text-right">Exit</th>
                       <th className="py-2 px-2">Reason</th>
+                      <th className="py-2 px-2">Timing</th>
                       <th className="py-2 px-3.5 text-right">Realized P&amp;L</th>
                     </tr>
                   </thead>
@@ -1412,6 +1438,14 @@ export function BottomWorkstationDrawer({
                       const precision = item.entryPrice < 1 ? 5 : item.entryPrice < 100 ? 3 : 2;
                       const notional = item.entryPrice * item.qty;
                       const pnlPct = notional > 0 ? (item.pnlUsd / notional) * 100 : 0;
+                      const createdTs = item.orderCreatedAt ?? item.openedAt;
+                      const exitLabel = getPaperExitTimingLabel(item.reason);
+                      const exitColorClass =
+                        item.reason === 'take_profit'
+                          ? 'text-[#00ff9d]'
+                          : item.reason === 'stop_loss'
+                            ? 'text-[#ff4d6d]'
+                            : 'text-[#cbd5e1]';
                       return (
                         <tr key={item.id} className="hover:bg-[#090f1e]/80">
                           <td className="py-2 px-3.5 font-bold text-[#e6eefc]">{item.symbol}</td>
@@ -1435,6 +1469,24 @@ export function BottomWorkstationDrawer({
                           </td>
                           <td className="py-2 px-2 text-[10.5px] uppercase text-[#7c90b0]">
                             {item.reason.replace('_', ' ')}
+                          </td>
+                          <td className="py-2 px-2 text-[10.5px] leading-snug whitespace-nowrap text-[#93a7c8]">
+                            <div>
+                              <span className="text-[#64779a]">Created:</span>{' '}
+                              {formatPaperTradeTimestamp(createdTs, timezone)}
+                            </div>
+                            <div>
+                              <span className="text-[#64779a]">Entered:</span>{' '}
+                              <span className="text-[#cbd5e1]">
+                                {formatPaperTradeTimestamp(item.openedAt, timezone)}
+                              </span>
+                            </div>
+                            <div>
+                              <span className={exitColorClass}>{exitLabel}:</span>{' '}
+                              <span className={exitColorClass}>
+                                {formatPaperTradeTimestamp(item.closedAt, timezone)}
+                              </span>
+                            </div>
                           </td>
                           <td
                             className={`py-2 px-3.5 text-right font-semibold ${

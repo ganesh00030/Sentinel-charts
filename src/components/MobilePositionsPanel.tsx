@@ -34,7 +34,11 @@ import {
   computeLiveBybitWalletSummary,
 } from '../lib/bybitPnl';
 import { formatPrice } from '../lib/format';
-import { computePaperPositionPnl } from '../lib/paperTrading';
+import {
+  computePaperPositionPnl,
+  formatPaperTradeTimestamp,
+  getPaperExitTimingLabel,
+} from '../lib/paperTrading';
 import {
   computePositionCommissionAndBreakeven,
   formatCommissionRatePct,
@@ -55,6 +59,7 @@ interface MobilePositionsPanelProps {
   activeSymbol: string;
   paperAccount: PaperAccountState;
   currentPricesBySymbol: Record<string, number>;
+  timezone?: string;
   replayActive: boolean;
   replayPositions: ReplayPosition[];
   replayClosedTrades: ReplayClosedTrade[];
@@ -107,6 +112,7 @@ export function MobilePositionsPanel({
   activeSymbol,
   paperAccount,
   currentPricesBySymbol,
+  timezone = 'UTC',
   replayActive,
   replayPositions,
   replayClosedTrades,
@@ -1534,6 +1540,23 @@ export function MobilePositionsPanel({
                           </span>
                         </div>
 
+                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px] text-[#7c90b0] pt-1 border-t border-[rgba(110,150,215,0.1)]">
+                          {pos.orderCreatedAt && pos.orderCreatedAt !== pos.openedAt && (
+                            <span>
+                              Created:{' '}
+                              <span className="text-[#93a7c8]">
+                                {formatPaperTradeTimestamp(pos.orderCreatedAt, timezone)}
+                              </span>
+                            </span>
+                          )}
+                          <span>
+                            Entered:{' '}
+                            <span className="text-[#cbd5e1]">
+                              {formatPaperTradeTimestamp(pos.openedAt, timezone)}
+                            </span>
+                          </span>
+                        </div>
+
                         {isEditing && (
                           <div className="pt-2 border-t border-[rgba(110,150,215,0.16)] space-y-2">
                             <div className="grid grid-cols-2 gap-2">
@@ -1887,6 +1910,13 @@ export function MobilePositionsPanel({
                           </button>
                         </div>
 
+                        <div className="text-[10px] text-[#7c90b0] pt-1 border-t border-[rgba(110,150,215,0.1)]">
+                          Created:{' '}
+                          <span className="text-[#cbd5e1]">
+                            {formatPaperTradeTimestamp(ord.createdAt, timezone)}
+                          </span>
+                        </div>
+
                         {isEditing && (
                           <div className="pt-2 border-t border-[rgba(110,150,215,0.16)] space-y-2">
                             <label className="block space-y-0.5">
@@ -2028,32 +2058,59 @@ export function MobilePositionsPanel({
               ) : (
                 paperAccount.history.map((item) => {
                   const precision = item.entryPrice < 1 ? 5 : item.entryPrice < 100 ? 3 : 2;
+                  const createdTs = item.orderCreatedAt ?? item.openedAt;
+                  const exitLabel = getPaperExitTimingLabel(item.reason);
+                  const exitColorClass =
+                    item.reason === 'take_profit'
+                      ? 'text-[#00ff9d]'
+                      : item.reason === 'stop_loss'
+                        ? 'text-[#ff4d6d]'
+                        : 'text-[#cbd5e1]';
                   return (
                     <div
                       key={item.id}
-                      className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e] p-2.5 font-mono-tabular flex items-center justify-between gap-2 text-xs"
+                      className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e] p-2.5 font-mono-tabular space-y-1.5 text-xs"
                     >
-                      <div>
-                        <div className="font-bold text-[#e6eefc]">
-                          {item.symbol}{' '}
-                          <span
-                            className={item.side === 'Buy' ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}
-                          >
-                            {item.side === 'Buy' ? 'LONG' : 'SHORT'}
-                          </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-[#e6eefc]">
+                            {item.symbol}{' '}
+                            <span
+                              className={item.side === 'Buy' ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}
+                            >
+                              {item.side === 'Buy' ? 'LONG' : 'SHORT'}
+                            </span>
+                          </div>
+                          <div className="text-[10.5px] text-[#93a7c8]">
+                            {formatPrice(item.entryPrice, precision)} →{' '}
+                            {formatPrice(item.exitPrice, precision)} ·{' '}
+                            <span className="uppercase">{item.reason.replace('_', ' ')}</span>
+                          </div>
                         </div>
-                        <div className="text-[10.5px] text-[#93a7c8]">
-                          {formatPrice(item.entryPrice, precision)} →{' '}
-                          {formatPrice(item.exitPrice, precision)} ·{' '}
-                          <span className="uppercase">{item.reason}</span>
+                        <div
+                          className={`font-bold shrink-0 ${
+                            item.pnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                          }`}
+                        >
+                          {item.pnlUsd >= 0 ? '+' : ''}${item.pnlUsd.toFixed(2)}
                         </div>
                       </div>
-                      <div
-                        className={`font-bold ${
-                          item.pnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
-                        }`}
-                      >
-                        {item.pnlUsd >= 0 ? '+' : ''}${item.pnlUsd.toFixed(2)}
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[#7c90b0] pt-1 border-t border-[rgba(110,150,215,0.12)]">
+                        <span>
+                          Created:{' '}
+                          <span className="text-[#93a7c8]">
+                            {formatPaperTradeTimestamp(createdTs, timezone)}
+                          </span>
+                        </span>
+                        <span>
+                          Entered:{' '}
+                          <span className="text-[#cbd5e1]">
+                            {formatPaperTradeTimestamp(item.openedAt, timezone)}
+                          </span>
+                        </span>
+                        <span className={exitColorClass}>
+                          {exitLabel}: {formatPaperTradeTimestamp(item.closedAt, timezone)}
+                        </span>
                       </div>
                     </div>
                   );

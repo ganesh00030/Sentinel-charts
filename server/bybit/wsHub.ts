@@ -731,6 +731,7 @@ export class BybitWsHub {
       const symbol = topic.slice('tickers.'.length);
       const data = msg.data as RawBybitTicker | undefined;
       if (!data) return;
+      if (typeof data.symbol === 'string' && data.symbol && data.symbol !== symbol) return;
       const delta = parseTickerDelta({ ...data, symbol }, now);
       if (hasClientSubs && subscribers) {
         this.fanOut(subscribers, { type: 'ticker', symbol, data: delta });

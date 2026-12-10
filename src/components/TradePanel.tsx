@@ -62,6 +62,8 @@ import {
   createDefaultPaperAccount,
   DEFAULT_PAPER_BALANCE_USD,
   evaluatePaperAccountOnPrice,
+  formatPaperTradeTimestamp,
+  getPaperExitTimingLabel,
   loadPaperAccount,
   placePaperOrder,
   resolvePaperPositionMarkPrice,
@@ -85,6 +87,7 @@ interface TradePanelProps {
   currentPricesBySymbol?: Record<string, number>;
   ticker?: BybitTicker;
   instrument?: BybitPerpInstrument;
+  timezone?: string;
   user: UserProfile | null;
   brokerMode?: TradeBrokerMode;
   onBrokerModeChange?: (mode: TradeBrokerMode) => void;
@@ -145,6 +148,7 @@ export function TradePanel({
   currentPricesBySymbol,
   ticker,
   instrument,
+  timezone = 'UTC',
   user,
   brokerMode: externalBrokerMode,
   onBrokerModeChange,
@@ -1873,6 +1877,12 @@ export function TradePanel({
                           </strong>
                         </span>
                       </div>
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9.5px] text-[#787b86]">
+                        {pos.orderCreatedAt && pos.orderCreatedAt !== pos.openedAt && (
+                          <span>Created: {formatPaperTradeTimestamp(pos.orderCreatedAt, timezone)}</span>
+                        )}
+                        <span>Entered: {formatPaperTradeTimestamp(pos.openedAt, timezone)}</span>
+                      </div>
                       {isEditingThis && (
                         <div className="pt-1.5 border-t border-[#1e2636] space-y-1.5">
                           <div className="grid grid-cols-2 gap-1.5">
@@ -2064,6 +2074,9 @@ export function TradePanel({
                           </strong>
                         </span>
                       </div>
+                      <div className="text-[9.5px] text-[#787b86]">
+                        Created: {formatPaperTradeTimestamp(ord.createdAt, timezone)}
+                      </div>
                       {isEditingOrd && (
                         <div className="pt-1.5 border-t border-[#1e2636] space-y-1.5">
                           <label className="block space-y-0.5">
@@ -2203,19 +2216,39 @@ export function TradePanel({
                 <div className="text-[10px] font-semibold uppercase text-[#787b86]">
                   Recent Paper Fills ({paperAccount.history.length})
                 </div>
-                {paperAccount.history.slice(0, 4).map((tr) => (
-                  <div
-                    key={tr.id}
-                    className="bg-[#0d1118]/70 border border-[#1f2634] rounded px-2 py-1 flex items-center justify-between text-[10px] font-mono-tabular"
-                  >
-                    <span className="text-[#94a3b8]">
-                      {tr.symbol} {tr.side === 'Buy' ? 'LONG' : 'SHORT'} ({tr.reason.toUpperCase()})
-                    </span>
-                    <span className={tr.pnlUsd >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
-                      {tr.pnlUsd >= 0 ? '+' : ''}${tr.pnlUsd.toFixed(2)}
-                    </span>
-                  </div>
-                ))}
+                {paperAccount.history.slice(0, 4).map((tr) => {
+                  const createdTs = tr.orderCreatedAt ?? tr.openedAt;
+                  const exitLabel = getPaperExitTimingLabel(tr.reason);
+                  const exitColorClass =
+                    tr.reason === 'take_profit'
+                      ? 'text-[#10b981]'
+                      : tr.reason === 'stop_loss'
+                        ? 'text-[#f43f5e]'
+                        : 'text-[#cbd5e1]';
+                  return (
+                    <div
+                      key={tr.id}
+                      className="bg-[#0d1118]/70 border border-[#1f2634] rounded px-2 py-1.5 space-y-0.5 text-[10px] font-mono-tabular"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#94a3b8]">
+                          {tr.symbol} {tr.side === 'Buy' ? 'LONG' : 'SHORT'} (
+                          {tr.reason.replace('_', ' ').toUpperCase()})
+                        </span>
+                        <span className={tr.pnlUsd >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+                          {tr.pnlUsd >= 0 ? '+' : ''}${tr.pnlUsd.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[9.5px] text-[#787b86]">
+                        <span>Created: {formatPaperTradeTimestamp(createdTs, timezone)}</span>
+                        <span>Entered: {formatPaperTradeTimestamp(tr.openedAt, timezone)}</span>
+                        <span className={exitColorClass}>
+                          {exitLabel}: {formatPaperTradeTimestamp(tr.closedAt, timezone)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
