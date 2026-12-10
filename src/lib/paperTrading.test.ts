@@ -648,6 +648,86 @@ test('PaperTradingWorker fills and closes background Limit orders on any symbol 
   }
 });
 
+test('evaluateSymbolTaggedCandles blocks stale/cross-symbol bars from false-stopping an open position on symbol switch', async () => {
+  const { evaluateSymbolTaggedCandles } = await import('./paperTrading.ts');
+
+  const t1415 = Date.UTC(2026, 11, 10, 8, 45, 0);
+  const t1430 = Date.UTC(2026, 11, 10, 9, 0, 0);
+
+  let acc = createDefaultPaperAccount(10_000);
+  acc = placePaperOrder(acc, {
+    id: 'near-long-1',
+    symbol: 'NEARUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 377.7,
+    entryPrice: 2.768,
+    livePrice: 2.768,
+    leverage: 10,
+    takeProfit: 2.998,
+    stopLoss: 2.702,
+    nowMs: t1415,
+  });
+  assert.equal(acc.positions.length, 1);
+
+  // Stale candles from previous chart symbol (e.g., XRPUSDT trading near 2.15 < 2.702)
+  const staleOtherSymbolBars = [
+    {
+      time: Math.floor(t1415 / 1000),
+      startTimeMs: t1415,
+      open: 2.16,
+      high: 2.18,
+      low: 2.14,
+      close: 2.15,
+    },
+    {
+      time: Math.floor(t1430 / 1000),
+      startTimeMs: t1430,
+      open: 2.15,
+      high: 2.17,
+      low: 2.12,
+      close: 2.16,
+    },
+  ];
+
+  // Mismatched symbol tag must NEVER touch NEARUSDT's position or balance
+  const blocked = evaluateSymbolTaggedCandles(
+    acc,
+    'NEARUSDT',
+    'XRPUSDT',
+    staleOtherSymbolBars,
+    t1430 + 120_000,
+    { klinesInterval: '15', targetInterval: '15' }
+  );
+  assert.equal(blocked.changed, false);
+  assert.equal(blocked.next.positions.length, 1);
+  assert.equal(blocked.next.history.length, 0);
+  assert.equal(blocked.next.balanceUsd, 10_000);
+
+  // Matching NEARUSDT candles that stay above SL keep the position cleanly open
+  const nearBars = [
+    {
+      time: Math.floor(t1430 / 1000),
+      startTimeMs: t1430,
+      open: 2.769,
+      high: 2.779,
+      low: 2.767,
+      close: 2.77,
+    },
+  ];
+  const sameSymbol = evaluateSymbolTaggedCandles(
+    acc,
+    'NEARUSDT',
+    'NEARUSDT',
+    nearBars,
+    t1430 + 120_000,
+    { klinesInterval: '15', targetInterval: '15' }
+  );
+  assert.equal(sameSymbol.changed, false);
+  assert.equal(sameSymbol.next.positions.length, 1);
+});
+
+
 
 
 

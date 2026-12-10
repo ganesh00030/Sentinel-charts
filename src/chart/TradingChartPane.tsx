@@ -346,7 +346,7 @@ interface TradingChartPaneProps {
   }) => Promise<void> | void;
   onDeleteAlert?: (id: string) => Promise<void> | void;
   onAdjustTradeLevel?: (level: 'entry' | 'tp' | 'sl', nextPrice: number) => void;
-  onKlinesChange?: (klines: BybitKline[]) => void;
+  onKlinesChange?: (klines: BybitKline[], symbol: string, interval: BybitInterval) => void;
   onRegisterSnapshotter?: (captureFn: (() => string | null) | null) => void;
   isRedFlagged?: boolean;
   onToggleRedFlag?: (symbol: string) => void;
@@ -1449,14 +1449,29 @@ export const TradingChartPane = memo(function TradingChartPane({
     };
   }, [isActive, emitDrawingUiState, applyAutoLockState]);
 
-  const lastNotifiedKlinesRef = useRef<BybitKline[] | null>(null);
+  const lastNotifiedKlinesRef = useRef<{
+    symbol: string;
+    interval: BybitInterval;
+    items: BybitKline[];
+  } | null>(null);
   // Notify parent when active pane full klines update (for Replay, Custom Scripts & AI Chart Bot)
   useEffect(() => {
-    if (isActive && lastNotifiedKlinesRef.current !== klines) {
-      lastNotifiedKlinesRef.current = klines;
-      onKlinesChangeRef.current?.(klines);
+    if (!isActive) {
+      lastNotifiedKlinesRef.current = null;
+      return;
     }
-  }, [isActive, klines]);
+    const prev = lastNotifiedKlinesRef.current;
+    if (
+      prev &&
+      prev.symbol === symbol &&
+      prev.interval === interval &&
+      prev.items === klines
+    ) {
+      return;
+    }
+    lastNotifiedKlinesRef.current = { symbol, interval, items: klines };
+    onKlinesChangeRef.current?.(klines, symbol, interval);
+  }, [isActive, symbol, interval, klines]);
 
   // Mutable live refs read synchronously by Vela's native layer renderers (zero stale closures, zero React re-renders)
   const indicatorsRef = useRef(indicators);

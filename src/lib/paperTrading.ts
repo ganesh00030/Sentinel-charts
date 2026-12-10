@@ -998,6 +998,32 @@ export function evaluatePaperAccountOnCandles(
 }
 
 /**
+ * Evaluates `candles` against `targetSymbol` ONLY when the candle stream's own symbol tag
+ * matches `targetSymbol` (and optional interval tag matches when provided). Prevents cross-symbol
+ * or stale-pane chart buffers from triggering Limit fills or SL/TP exits on symbol/pane switches.
+ */
+export function evaluateSymbolTaggedCandles(
+  account: PaperAccountState,
+  targetSymbol: string,
+  klinesSymbol: string,
+  candles: readonly PaperCandleBar[],
+  nowMs = Date.now(),
+  options?: { klinesInterval?: string; targetInterval?: string }
+): { next: PaperAccountState; changed: boolean; filledOrderIds: string[]; closedPositionIds: string[] } {
+  if (
+    !targetSymbol ||
+    !klinesSymbol ||
+    klinesSymbol !== targetSymbol ||
+    (options?.targetInterval &&
+      options?.klinesInterval &&
+      options.klinesInterval !== options.targetInterval)
+  ) {
+    return { next: account, changed: false, filledOrderIds: [], closedPositionIds: [] };
+  }
+  return evaluatePaperAccountOnCandles(account, targetSymbol, candles, nowMs);
+}
+
+/**
  * Returns the earliest open-order `createdAt` or open-position `openedAt` timestamp (ms)
  * for `symbol`, or `null` if the account has no active orders/positions on `symbol`.
  */

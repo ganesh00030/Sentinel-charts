@@ -312,6 +312,7 @@ import {
   evaluatePaperAccountOnCandles,
   evaluatePaperAccountOnPrice,
   evaluatePaperAccountOnPrices,
+  evaluateSymbolTaggedCandles,
   getEarliestPaperTargetTimestamp,
   loadPaperAccount,
   resolveMergedPaperAccount,
@@ -338,6 +339,8 @@ function paperAccountContentSig(state: PaperAccountState): string {
     e: state.executions ?? [],
   });
 }
+
+const EMPTY_ACTIVE_KLINES: BybitKline[] = [];
 
 type RightTab =
   | 'watchlist'
@@ -845,7 +848,21 @@ export default function App() {
     return DEFAULT_CHART_SETTINGS;
   });
   const [customScripts, setCustomScripts] = useState<CustomIndicatorScript[]>(INITIAL_SCRIPTS);
-  const [activeKlines, setActiveKlines] = useState<BybitKline[]>([]);
+  const [activeKlinesState, setActiveKlinesState] = useState<{
+    symbol: string;
+    interval: BybitInterval;
+    items: BybitKline[];
+  }>({ symbol: '', interval: '15', items: EMPTY_ACTIVE_KLINES });
+  const handleActiveKlinesChange = useCallback(
+    (klines: BybitKline[], symbol: string, interval: BybitInterval) => {
+      setActiveKlinesState((prev) =>
+        prev.symbol === symbol && prev.interval === interval && prev.items === klines
+          ? prev
+          : { symbol, interval, items: klines }
+      );
+    },
+    []
+  );
 
   // Vela Native Drawing Controller & UI State
   const drawingControllerRef = useRef<VelaDrawingControllerHandle | null>(null);
@@ -1304,8 +1321,16 @@ export default function App() {
     [panes, activePaneId]
   );
   const activeSymbol = activePane.symbol;
+  const activeInterval = activePane.interval;
   const activeSymbolRef = useRef(activeSymbol);
   activeSymbolRef.current = activeSymbol;
+  const activeKlines = useMemo(
+    () =>
+      activeKlinesState.symbol === activeSymbol && activeKlinesState.interval === activeInterval
+        ? activeKlinesState.items
+        : EMPTY_ACTIVE_KLINES,
+    [activeKlinesState, activeSymbol, activeInterval]
+  );
 
   const visiblePanes = useMemo(
     () => panes.slice(0, getVisiblePaneCount(layoutType)),
@@ -2384,25 +2409,40 @@ export default function App() {
 
   const lastCandlePaperEvalSigRef = useRef<string>('');
   useEffect(() => {
-    if (replayActive || !activeSymbol || activeKlines.length === 0) return;
+    if (
+      replayActive ||
+      !activeSymbol ||
+      activeKlinesState.symbol !== activeSymbol ||
+      activeKlinesState.interval !== activeInterval ||
+      activeKlinesState.items.length === 0
+    ) {
+      return;
+    }
     const hasOpenForActive =
       paperAccount.orders.some((o) => o.symbol === activeSymbol) ||
       paperAccount.positions.some((p) => p.symbol === activeSymbol);
     if (!hasOpenForActive) return;
 
-    const lastBar = activeKlines[activeKlines.length - 1];
-    const sig = `${activeSymbol}#${activeKlines.length}#${lastBar?.time ?? 0}#${lastBar?.high ?? 0}#${lastBar?.low ?? 0}#${paperAccount.orders.length}#${paperAccount.positions.length}`;
+    const bars = activeKlinesState.items;
+    const barsSymbol = activeKlinesState.symbol;
+    const barsInterval = activeKlinesState.interval;
+    const lastBar = bars[bars.length - 1];
+    const sig = `${activeSymbol}#${barsSymbol}#${barsInterval}#${bars.length}#${lastBar?.time ?? 0}#${lastBar?.high ?? 0}#${lastBar?.low ?? 0}#${paperAccount.orders.length}#${paperAccount.positions.length}`;
     if (sig === lastCandlePaperEvalSigRef.current) return;
     lastCandlePaperEvalSigRef.current = sig;
 
     setPaperAccount((prev) => {
-      const res = evaluatePaperAccountOnCandles(prev, activeSymbol, activeKlines);
+      const res = evaluateSymbolTaggedCandles(prev, activeSymbol, barsSymbol, bars, Date.now(), {
+        klinesInterval: barsInterval,
+        targetInterval: activeInterval,
+      });
       return res.changed ? res.next : prev;
     });
   }, [
     replayActive,
     activeSymbol,
-    activeKlines,
+    activeInterval,
+    activeKlinesState,
     paperAccount.orders,
     paperAccount.positions,
   ]);
@@ -2465,6 +2505,7 @@ export default function App() {
                   interval: plan[0].interval,
                   limit: plan[0].limit,
                 });
+                if (page.symbol !== sym) continue;
                 bars = page.klines;
               } else if (plan.length >= 2) {
                 const [coarsePage, finePage] = await Promise.all([
@@ -2479,6 +2520,7 @@ export default function App() {
                     limit: plan[1].limit,
                   }),
                 ]);
+                if (coarsePage.symbol !== sym || finePage.symbol !== sym) continue;
                 bars = combineReconcileCandles(coarsePage.klines, finePage.klines);
               }
 
@@ -6571,7 +6613,7 @@ export default function App() {
                             ? handleBatchUpdatePaperPositionLevels
                             : handleBatchUpdateChartBybitPositionLevels
                         }
-                        onKlinesChange={isPaneActive ? setActiveKlines : undefined}
+                        onKlinesChange={isPaneActive ? handleActiveKlinesChange : undefined}
                         onRegisterSnapshotter={
                           isPaneActive ? handleRegisterSnapshotter : undefined
                         }
