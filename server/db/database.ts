@@ -1665,6 +1665,7 @@ export class AppDatabase {
       positions: Array.isArray(state.positions) ? state.positions.slice(0, 100) : [],
       orders: Array.isArray(state.orders) ? state.orders.slice(0, 100) : [],
       history: Array.isArray(state.history) ? state.history.slice(0, 200) : [],
+      executions: Array.isArray(state.executions) ? state.executions.slice(0, 200) : [],
       updatedAt: ts,
     };
     this.db

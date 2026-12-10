@@ -1,7 +1,12 @@
-import { useState } from 'react';
-import { Check, Download, FileText, Share2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { AlertCircle, Check, Download, FileText, Share2, X } from 'lucide-react';
 import type { BybitInterval } from '../../shared/types';
 import { INTERVAL_LABELS } from '../lib/format';
+import {
+  isNativeAndroid,
+  saveSnapshotImageToDevice,
+  shareSnapshotImageToApps,
+} from '../lib/nativeBridge';
 
 interface SnapshotModalProps {
   open: boolean;
@@ -10,12 +15,6 @@ interface SnapshotModalProps {
   interval: BybitInterval;
   onSaveToNote: () => void;
   onClose: () => void;
-}
-
-async function dataUrlToPngFile(dataUrl: string, filename: string): Promise<File> {
-  const res = await fetch(dataUrl);
-  const blob = await res.blob();
-  return new File([blob], filename, { type: 'image/png' });
 }
 
 export function SnapshotModal({
@@ -27,59 +26,55 @@ export function SnapshotModal({
   onClose,
 }: SnapshotModalProps) {
   const [status, setStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [sharing, setSharing] = useState(false);
+
+  useEffect(() => {
+    setStatus(null);
+    setError(null);
+    setSaving(false);
+    setSharing(false);
+  }, [open, dataUrl]);
 
   if (!open) return null;
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const filename = `sentinel-${symbol}-${INTERVAL_LABELS[interval]}-${stamp}.png`;
+  const nativeAndroid = isNativeAndroid();
 
-  const handleSaveImage = () => {
-    if (!dataUrl) return;
-    const link = document.createElement('a');
-    link.href = dataUrl;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setStatus('Chart PNG saved to device.');
+  const handleSaveImage = async () => {
+    if (!dataUrl || saving) return;
+    setSaving(true);
+    setStatus(null);
+    setError(null);
+    try {
+      const res = await saveSnapshotImageToDevice(dataUrl, filename);
+      setStatus(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save snapshot image.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleShareImage = async () => {
-    if (!dataUrl) return;
+    if (!dataUrl || sharing) return;
     setSharing(true);
     setStatus(null);
+    setError(null);
     try {
-      const file = await dataUrlToPngFile(dataUrl, filename);
-      const nav = navigator as Navigator & {
-        canShare?: (data?: ShareData) => boolean;
-      };
-
-      if (typeof nav.share === 'function' && (!nav.canShare || nav.canShare({ files: [file] }))) {
-        await nav.share({
-          title: `Sentinel Chart Terminal · ${symbol} (${INTERVAL_LABELS[interval]})`,
-          text: `${symbol} ${INTERVAL_LABELS[interval]} Bybit Linear Perpetual snapshot from Sentinel Chart Terminal`,
-          files: [file],
-        });
-        setStatus('Shared snapshot to selected app.');
-      } else if (
-        typeof navigator.clipboard?.write === 'function' &&
-        typeof ClipboardItem !== 'undefined'
-      ) {
-        const blob = await (await fetch(dataUrl)).blob();
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        setStatus('Snapshot copied to clipboard — paste into Telegram, X, or Discord.');
-      } else {
-        handleSaveImage();
-        setStatus('System share sheet unavailable here — PNG downloaded so you can share it.');
+      const res = await shareSnapshotImageToApps({
+        dataUrl,
+        filename,
+        title: `Sentinel Chart Terminal · ${symbol} (${INTERVAL_LABELS[interval]})`,
+        text: `${symbol} ${INTERVAL_LABELS[interval]} Bybit Linear Perpetual snapshot from Sentinel Chart Terminal`,
+      });
+      if (res.message) {
+        setStatus(res.message);
       }
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        setStatus(null);
-      } else {
-        handleSaveImage();
-        setStatus('Share fallback: PNG downloaded to your device.');
-      }
+      setError(err instanceof Error ? err.message : 'Failed to share snapshot image.');
     } finally {
       setSharing(false);
     }
@@ -103,7 +98,9 @@ export function SnapshotModal({
               Chart Snapshot · {symbol} ({INTERVAL_LABELS[interval]})
             </h2>
             <p className="text-[11px] text-[#8b96a8]">
-              Save high-res PNG or share directly to other apps
+              {nativeAndroid
+                ? 'Save high-res PNG to Gallery or share directly to other apps'
+                : 'Save high-res PNG or share directly to other apps'}
             </p>
           </div>
           <button
@@ -136,15 +133,22 @@ export function SnapshotModal({
             </div>
           )}
 
+          {error && (
+            <div className="flex items-center gap-2 text-xs text-[#f43f5e] bg-[#f43f5e]/10 border border-[#f43f5e]/35 rounded-md px-3 py-2">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{error}</span>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <button
               type="button"
-              disabled={!dataUrl}
-              onClick={handleSaveImage}
+              disabled={!dataUrl || saving}
+              onClick={() => void handleSaveImage()}
               className="py-2.5 px-3 rounded-lg bg-[#10b981] text-[#07090e] font-semibold text-xs inline-flex items-center justify-center gap-1.5 hover:bg-[#0ea572] disabled:opacity-40 transition-colors cursor-pointer"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
-              <span>Save Image</span>
+              <span>{saving ? 'Saving...' : nativeAndroid ? 'Save to Gallery' : 'Save Image'}</span>
             </button>
 
             <button

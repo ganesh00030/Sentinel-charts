@@ -4267,4 +4267,87 @@ test('buildPriceAlertGuideLines emits shaded rectangle band and range badge for 
   assert.equal(guidelines[1].pinText, '60000–62000');
 });
 
+test('AppDatabase preserves paper executions (Buy & Sell arrows) and derivePaperExecutionMarkers backfills legacy Buy positions/history', async () => {
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const fs = await import('node:fs');
+  const { AppDatabase } = await import('../db/database.ts');
+  const {
+    createDefaultPaperAccount,
+    placePaperOrder,
+    closePaperPosition,
+  } = await import('../../src/lib/paperTrading.ts');
+  const { derivePaperExecutionMarkers } = await import('../../src/chart/executionArrows.ts');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-paper-exec-'));
+  const dbPath = path.join(tmpDir, 'exec.sqlite');
+  const db = new AppDatabase(dbPath);
+  const user = db.createUser('arrows@sentinel.test', 'Arrows', 'hash123');
+
+  let acct = createDefaultPaperAccount(10_000);
+  acct = placePaperOrder(acct, {
+    id: 'buy-open-1',
+    symbol: 'AUCTIONUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 100,
+    entryPrice: 2.02,
+    livePrice: 2.02,
+    leverage: 10,
+    takeProfit: 2.2,
+    stopLoss: 1.98,
+    nowMs: 1_765_350_000_000,
+  });
+  acct = placePaperOrder(acct, {
+    id: 'buy-closed-1',
+    symbol: 'AUCTIONUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 50,
+    entryPrice: 2.04,
+    livePrice: 2.04,
+    leverage: 10,
+    takeProfit: null,
+    stopLoss: null,
+    nowMs: 1_765_350_900_000,
+  });
+  acct = closePaperPosition(acct, 'buy-closed-1', 2.155, 'manual', 1_765_351_800_000);
+
+  db.savePaperAccount(user.id, acct, 1_765_351_800_000);
+  const loaded = db.getPaperAccount(user.id);
+  assert.ok(loaded);
+  assert.equal(loaded.state.executions?.length, 3);
+  assert.equal(
+    loaded.state.executions?.filter((m) => m.side === 'Buy').length,
+    2,
+    'DB must preserve both Buy entry execution markers'
+  );
+  assert.equal(loaded.state.history[0]?.openedAt, 1_765_350_900_000);
+
+  // Even if legacy/remote state had only the Sell exit in `executions`,
+  // derivePaperExecutionMarkers must still reconstruct the missing Buy arrows from positions & history!
+  const partialLegacyState = {
+    ...acct,
+    executions: acct.executions?.filter((m) => m.side === 'Sell') ?? [],
+  };
+  const recovered = derivePaperExecutionMarkers(partialLegacyState);
+  const buyMarkers = recovered.filter((m) => m.side === 'Buy');
+  const sellMarkers = recovered.filter((m) => m.side === 'Sell');
+  assert.equal(buyMarkers.length, 2, 'Expected both open and closed Buy entry arrows to be restored');
+  assert.equal(sellMarkers.length, 1);
+
+  db.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('dataUrlToPngBlob decodes base64 PNG snapshot cleanly for save & share', async () => {
+  const { dataUrlToPngBlob } = await import('../../src/lib/nativeBridge.ts');
+  const samplePngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const blob = dataUrlToPngBlob(`data:image/png;base64,${samplePngBase64}`);
+  assert.equal(blob.type, 'image/png');
+  assert.equal(blob.size, Buffer.from(samplePngBase64, 'base64').length);
+});
+
+
 

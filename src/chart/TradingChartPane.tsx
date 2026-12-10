@@ -1209,23 +1209,51 @@ export const TradingChartPane = memo(function TradingChartPane({
       if (!chart) return null;
       try {
         const baseCanvas = chart.renderer.screenshotCanvas();
-        if (!baseCanvas) return null;
+        if (baseCanvas && baseCanvas.width > 0 && baseCanvas.height > 0) {
+          const out = document.createElement('canvas');
+          out.width = baseCanvas.width;
+          out.height = baseCanvas.height;
+          const ctx = out.getContext('2d');
+          if (!ctx) return null;
+          const cfg = chartSettingsRef.current.canvas;
+          if (cfg.bgType === 'gradient') {
+            const grad = ctx.createLinearGradient(0, 0, 0, out.height);
+            grad.addColorStop(0, cfg.bgColor);
+            grad.addColorStop(1, cfg.bgColorBottom);
+            ctx.fillStyle = grad;
+          } else {
+            ctx.fillStyle = cfg.bgColor || '#07090e';
+          }
+          ctx.fillRect(0, 0, out.width, out.height);
+          ctx.drawImage(baseCanvas, 0, 0);
+          return out.toDataURL('image/png');
+        }
+
+        const container = containerRef.current;
+        if (!container) return null;
+        const rect = container.getBoundingClientRect();
+        const width = Math.max(1, Math.round(rect.width * (window.devicePixelRatio || 1)));
+        const height = Math.max(1, Math.round(rect.height * (window.devicePixelRatio || 1)));
+        const canvases = Array.from(container.querySelectorAll('canvas')).filter(
+          (c) => c.width > 0 && c.height > 0
+        );
+        if (canvases.length === 0) return null;
         const out = document.createElement('canvas');
-        out.width = baseCanvas.width;
-        out.height = baseCanvas.height;
+        out.width = width;
+        out.height = height;
         const ctx = out.getContext('2d');
         if (!ctx) return null;
-        const cfg = chartSettingsRef.current.canvas;
-        if (cfg.bgType === 'gradient') {
-          const grad = ctx.createLinearGradient(0, 0, 0, out.height);
-          grad.addColorStop(0, cfg.bgColor);
-          grad.addColorStop(1, cfg.bgColorBottom);
-          ctx.fillStyle = grad;
-        } else {
-          ctx.fillStyle = cfg.bgColor || '#07090e';
-        }
+        ctx.fillStyle = chartSettingsRef.current.canvas.bgColor || '#07090e';
         ctx.fillRect(0, 0, out.width, out.height);
-        ctx.drawImage(baseCanvas, 0, 0);
+        const dpr = window.devicePixelRatio || 1;
+        for (const c of canvases) {
+          const cr = c.getBoundingClientRect();
+          const dx = Math.round((cr.left - rect.left) * dpr);
+          const dy = Math.round((cr.top - rect.top) * dpr);
+          const dw = Math.max(1, Math.round(cr.width * dpr));
+          const dh = Math.max(1, Math.round(cr.height * dpr));
+          ctx.drawImage(c, dx, dy, dw, dh);
+        }
         return out.toDataURL('image/png');
       } catch {
         return null;

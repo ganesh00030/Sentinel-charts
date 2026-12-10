@@ -36,58 +36,134 @@ export function derivePaperExecutionMarkers(
   account: PaperAccountState | null | undefined
 ): TradeExecutionMarker[] {
   if (!account) return [];
+
+  const result: TradeExecutionMarker[] = [];
+  const seenIds = new Set<string>();
   const explicit = Array.isArray(account.executions) ? account.executions : [];
-  if (explicit.length > 0) {
-    return explicit.filter((m) => m && m.broker === 'paper' && m.qty > 0 && m.price > 0);
+
+  for (const m of explicit) {
+    if (!m || m.broker !== 'paper' || m.qty <= 0 || m.price <= 0 || m.execTimeMs <= 0) continue;
+    if (seenIds.has(m.id)) continue;
+    seenIds.add(m.id);
+    result.push(m);
   }
 
-  // Legacy fallback: reconstruct entry/exit arrows if positions/history exist without `executions`
-  const derived: TradeExecutionMarker[] = [];
-  for (const pos of account.positions ?? []) {
-    if (pos.qty > 0 && pos.entryPrice > 0 && pos.openedAt > 0) {
-      derived.push({
-        id: `${pos.id}-entry`,
-        broker: 'paper',
-        symbol: pos.symbol,
-        side: pos.side,
-        action: 'entry',
-        qty: pos.qty,
-        price: pos.entryPrice,
-        execTimeMs: pos.openedAt,
-      });
+  const hasMatchingMarker = (
+    idCandidates: string[],
+    idPrefixes: string[],
+    symbol: string,
+    side: 'Buy' | 'Sell',
+    action: 'entry' | 'exit',
+    execTimeMs: number,
+    qty: number
+  ): boolean => {
+    for (const cid of idCandidates) {
+      if (seenIds.has(cid)) return true;
     }
+    return result.some((r) => {
+      if (idPrefixes.some((pref) => r.id.startsWith(pref))) return true;
+      return (
+        r.symbol === symbol &&
+        r.side === side &&
+        r.action === action &&
+        Math.abs(r.execTimeMs - execTimeMs) <= 10_000 &&
+        Math.abs(r.qty - qty) <= Math.max(1e-6, qty * 0.005)
+      );
+    });
+  };
+
+  // Backfill any open positions or closed history trades not already represented in `executions`
+  // (e.g., legacy positions or state synced before executions tracking)
+  for (const pos of account.positions ?? []) {
+    if (pos.qty <= 0 || pos.entryPrice <= 0 || pos.openedAt <= 0) continue;
+    const entryId = `${pos.id}-entry`;
+    if (
+      hasMatchingMarker(
+        [entryId],
+        [entryId],
+        pos.symbol,
+        pos.side,
+        'entry',
+        pos.openedAt,
+        pos.qty
+      )
+    ) {
+      continue;
+    }
+    seenIds.add(entryId);
+    result.push({
+      id: entryId,
+      broker: 'paper',
+      symbol: pos.symbol,
+      side: pos.side,
+      action: 'entry',
+      qty: pos.qty,
+      price: pos.entryPrice,
+      execTimeMs: pos.openedAt,
+    });
   }
+
   for (const tr of account.history ?? []) {
     if (tr.qty <= 0) continue;
     if (tr.openedAt && tr.openedAt > 0 && tr.entryPrice > 0) {
-      derived.push({
-        id: `${tr.id}-entry`,
-        broker: 'paper',
-        symbol: tr.symbol,
-        side: tr.side,
-        action: 'entry',
-        qty: tr.qty,
-        price: tr.entryPrice,
-        execTimeMs: tr.openedAt,
-      });
+      const entryId = `${tr.id}-entry`;
+      if (
+        !hasMatchingMarker(
+          [entryId],
+          [entryId],
+          tr.symbol,
+          tr.side,
+          'entry',
+          tr.openedAt,
+          tr.qty
+        )
+      ) {
+        seenIds.add(entryId);
+        result.push({
+          id: entryId,
+          broker: 'paper',
+          symbol: tr.symbol,
+          side: tr.side,
+          action: 'entry',
+          qty: tr.qty,
+          price: tr.entryPrice,
+          execTimeMs: tr.openedAt,
+        });
+      }
     }
     if (tr.exitPrice > 0 && tr.closedAt > 0) {
-      derived.push({
-        id: `${tr.id}-exit-${tr.closedAt}`,
-        broker: 'paper',
-        symbol: tr.symbol,
-        side: tr.side === 'Buy' ? 'Sell' : 'Buy',
-        action: 'exit',
-        qty: tr.qty,
-        price: tr.exitPrice,
-        execTimeMs: tr.closedAt,
-        reason: tr.reason,
-        pnlUsd: tr.pnlUsd,
-      });
+      const exitSide: 'Buy' | 'Sell' = tr.side === 'Buy' ? 'Sell' : 'Buy';
+      const exitId = `${tr.id}-exit-${tr.closedAt}`;
+      if (
+        !hasMatchingMarker(
+          [exitId],
+          [`${tr.id}-exit-`],
+          tr.symbol,
+          exitSide,
+          'exit',
+          tr.closedAt,
+          tr.qty
+        )
+      ) {
+        seenIds.add(exitId);
+        result.push({
+          id: exitId,
+          broker: 'paper',
+          symbol: tr.symbol,
+          side: exitSide,
+          action: 'exit',
+          qty: tr.qty,
+          price: tr.exitPrice,
+          execTimeMs: tr.closedAt,
+          reason: tr.reason,
+          pnlUsd: tr.pnlUsd,
+        });
+      }
     }
   }
-  derived.sort((a, b) => b.execTimeMs - a.execTimeMs);
-  return derived;
+
+  result.sort((a, b) => b.execTimeMs - a.execTimeMs);
+  return result;
 }
 
 /**
@@ -164,7 +240,7 @@ function findExecutionCandle(
   if (execTimeSec < first.time) return null;
   if (execTimeSec >= last.time) {
     // Allow fills on the currently forming bar or slightly ahead of last bar open
-    return execTimeSec <= last.time + safeInterval * 2 ? last : null;
+    return execTimeSec <= last.time + Math.max(safeInterval * 2, 300) ? last : null;
   }
 
   // Binary search for the rightmost candle with candle.time <= execTimeSec

@@ -1,14 +1,24 @@
 package io.sentinelchart.perpview;
 
 import android.Manifest;
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.media.MediaScannerConnection;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.provider.MediaStore;
+import android.util.Base64;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -18,6 +28,9 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
 
 public class MainActivity extends BridgeActivity {
     @Override
@@ -45,16 +58,24 @@ public class MainActivity extends BridgeActivity {
 
     @CapacitorPlugin(
         name = "SentinelDevice",
-        permissions = @Permission(
-            strings = { Manifest.permission.POST_NOTIFICATIONS },
-            alias = SentinelDevicePlugin.NOTIFICATIONS_ALIAS
-        )
+        permissions = {
+            @Permission(
+                strings = { Manifest.permission.POST_NOTIFICATIONS },
+                alias = SentinelDevicePlugin.NOTIFICATIONS_ALIAS
+            ),
+            @Permission(
+                strings = { Manifest.permission.WRITE_EXTERNAL_STORAGE },
+                alias = SentinelDevicePlugin.STORAGE_ALIAS
+            )
+        }
     )
     public static class SentinelDevicePlugin extends Plugin {
         static final String NOTIFICATIONS_ALIAS = "notifications";
+        static final String STORAGE_ALIAS = "storage";
         private static final String AUTH_PREFS = AlertNotificationHelper.AUTH_PREFS;
         private static final String AUTH_TOKEN_KEY = AlertNotificationHelper.AUTH_TOKEN_KEY;
         private static final String API_BASE_URL_KEY = AlertNotificationHelper.API_BASE_URL_KEY;
+        private static final int MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
 
         @Override
         public void load() {
@@ -244,6 +265,223 @@ public class MainActivity extends BridgeActivity {
             JSObject result = new JSObject();
             result.put("cleared", cleared);
             call.resolve(result);
+        }
+
+        private static byte[] decodePngDataUrl(String dataUrl) {
+            if (dataUrl == null || dataUrl.isEmpty()) return null;
+            String trimmed = dataUrl.trim();
+            if (!trimmed.startsWith("data:image/")) return null;
+            int commaIdx = trimmed.indexOf(',');
+            if (commaIdx <= 0 || commaIdx >= trimmed.length() - 1) return null;
+            String header = trimmed.substring(0, commaIdx).toLowerCase();
+            if (!header.contains(";base64")) return null;
+            String b64 = trimmed.substring(commaIdx + 1);
+            byte[] decoded = Base64.decode(b64, Base64.DEFAULT);
+            if (decoded == null || decoded.length == 0 || decoded.length > MAX_SNAPSHOT_BYTES) {
+                return null;
+            }
+            return decoded;
+        }
+
+        private static String sanitizePngFilename(String rawName) {
+            String base = rawName != null ? rawName.trim() : "";
+            base = base.replaceAll("[^a-zA-Z0-9._-]", "_");
+            while (base.startsWith(".")) {
+                base = base.substring(1);
+            }
+            if (base.isEmpty()) {
+                base = "sentinel-chart-" + System.currentTimeMillis() + ".png";
+            }
+            if (!base.toLowerCase().endsWith(".png")) {
+                base = base + ".png";
+            }
+            if (base.length() > 96) {
+                base = base.substring(0, 92) + ".png";
+            }
+            return base;
+        }
+
+        @PluginMethod
+        public void saveSnapshotToGallery(PluginCall call) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && getPermissionState(STORAGE_ALIAS) != PermissionState.GRANTED) {
+                requestPermissionForAlias(STORAGE_ALIAS, call, "saveSnapshotStorageCallback");
+                return;
+            }
+            performSaveSnapshotToGallery(call);
+        }
+
+        @PermissionCallback
+        private void saveSnapshotStorageCallback(PluginCall call) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && getPermissionState(STORAGE_ALIAS) != PermissionState.GRANTED) {
+                call.reject("Storage permission denied. Allow storage permission to save to Gallery.");
+                return;
+            }
+            performSaveSnapshotToGallery(call);
+        }
+
+        @SuppressWarnings("deprecation")
+        private void performSaveSnapshotToGallery(PluginCall call) {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Android context unavailable.");
+                return;
+            }
+            byte[] pngBytes = decodePngDataUrl(call.getString("dataUrl", ""));
+            if (pngBytes == null) {
+                call.reject("Snapshot image data is empty or invalid.");
+                return;
+            }
+            String filename = sanitizePngFilename(call.getString("filename", "sentinel-chart.png"));
+
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentResolver resolver = ctx.getContentResolver();
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Images.Media.DISPLAY_NAME, filename);
+                    values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                    values.put(
+                        MediaStore.Images.Media.RELATIVE_PATH,
+                        Environment.DIRECTORY_PICTURES + File.separator + "Sentinel Chart"
+                    );
+                    values.put(MediaStore.Images.Media.IS_PENDING, 1);
+
+                    Uri collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                    Uri itemUri = resolver.insert(collection, values);
+                    if (itemUri == null) {
+                        call.reject("Could not create MediaStore gallery entry.");
+                        return;
+                    }
+                    try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                        if (out == null) {
+                            resolver.delete(itemUri, null, null);
+                            call.reject("Could not open gallery output stream.");
+                            return;
+                        }
+                        out.write(pngBytes);
+                        out.flush();
+                    } catch (Throwable writeErr) {
+                        resolver.delete(itemUri, null, null);
+                        throw writeErr;
+                    }
+                    values.clear();
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0);
+                    resolver.update(itemUri, values, null, null);
+
+                    JSObject result = new JSObject();
+                    result.put("saved", true);
+                    result.put("uri", itemUri.toString());
+                    result.put("location", "Pictures/Sentinel Chart");
+                    call.resolve(result);
+                    return;
+                }
+
+                File picturesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
+                File appPicturesDir = new File(picturesDir, "Sentinel Chart");
+                if (!appPicturesDir.exists() && !appPicturesDir.mkdirs()) {
+                    call.reject("Could not create Pictures/Sentinel Chart directory.");
+                    return;
+                }
+                File outFile = new File(appPicturesDir, filename);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(pngBytes);
+                    fos.flush();
+                }
+                MediaScannerConnection.scanFile(
+                    ctx.getApplicationContext(),
+                    new String[] { outFile.getAbsolutePath() },
+                    new String[] { "image/png" },
+                    null
+                );
+
+                JSObject result = new JSObject();
+                result.put("saved", true);
+                result.put("uri", Uri.fromFile(outFile).toString());
+                result.put("location", "Pictures/Sentinel Chart");
+                call.resolve(result);
+            } catch (Throwable err) {
+                call.reject("Failed to save snapshot to Gallery: " + err.getMessage());
+            }
+        }
+
+        @PluginMethod
+        public void shareSnapshotImage(PluginCall call) {
+            Context ctx = getContext();
+            Activity activity = getActivity();
+            if (ctx == null || activity == null) {
+                call.reject("Android activity unavailable for sharing.");
+                return;
+            }
+            byte[] pngBytes = decodePngDataUrl(call.getString("dataUrl", ""));
+            if (pngBytes == null) {
+                call.reject("Snapshot image data is empty or invalid.");
+                return;
+            }
+            String filename = sanitizePngFilename(call.getString("filename", "sentinel-chart.png"));
+            String title = call.getString("title", "Sentinel Chart Snapshot");
+            String text = call.getString("text", "");
+
+            try {
+                File snapshotsDir = new File(ctx.getCacheDir(), "snapshots");
+                if (!snapshotsDir.exists() && !snapshotsDir.mkdirs()) {
+                    call.reject("Could not prepare snapshot cache folder.");
+                    return;
+                }
+                long cutoffMs = System.currentTimeMillis() - 3600_000L;
+                File[] existingFiles = snapshotsDir.listFiles();
+                if (existingFiles != null) {
+                    for (File f : existingFiles) {
+                        if (f.isFile() && f.lastModified() < cutoffMs) {
+                            //noinspection ResultOfMethodCallIgnored
+                            f.delete();
+                        }
+                    }
+                }
+
+                File outFile = new File(snapshotsDir, filename);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(pngBytes);
+                    fos.flush();
+                }
+
+                Uri contentUri = FileProvider.getUriForFile(
+                    ctx,
+                    ctx.getPackageName() + ".fileprovider",
+                    outFile
+                );
+
+                Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                shareIntent.setType("image/png");
+                shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                if (title != null && !title.trim().isEmpty()) {
+                    shareIntent.putExtra(Intent.EXTRA_SUBJECT, title.trim());
+                }
+                if (text != null && !text.trim().isEmpty()) {
+                    shareIntent.putExtra(Intent.EXTRA_TEXT, text.trim());
+                }
+                shareIntent.setClipData(ClipData.newUri(ctx.getContentResolver(), filename, contentUri));
+                shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+                Intent chooser = Intent.createChooser(
+                    shareIntent,
+                    title != null && !title.trim().isEmpty() ? title.trim() : "Share Chart Snapshot"
+                );
+                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+                activity.runOnUiThread(() -> {
+                    try {
+                        activity.startActivity(chooser);
+                        JSObject result = new JSObject();
+                        result.put("shared", true);
+                        call.resolve(result);
+                    } catch (Throwable launchErr) {
+                        call.reject("No app available to share image: " + launchErr.getMessage());
+                    }
+                });
+            } catch (Throwable err) {
+                call.reject("Failed to share snapshot: " + err.getMessage());
+            }
         }
 
         @SuppressWarnings("deprecation")

@@ -30,6 +30,16 @@ interface SentinelDevicePlugin {
   saveAuthToken(options: { token: string }): Promise<{ saved: boolean }>;
   getAuthToken(): Promise<{ token: string | null }>;
   clearAuthToken(): Promise<{ cleared: boolean }>;
+  saveSnapshotToGallery(options: {
+    dataUrl: string;
+    filename: string;
+  }): Promise<{ saved: boolean; uri?: string; location?: string }>;
+  shareSnapshotImage(options: {
+    dataUrl: string;
+    filename: string;
+    title?: string;
+    text?: string;
+  }): Promise<{ shared: boolean }>;
   tickHaptic(): Promise<{ performed: boolean }>;
 }
 
@@ -579,3 +589,139 @@ export async function registerAndroidFcmPush(
     return () => {};
   }
 }
+
+export function dataUrlToPngBlob(dataUrl: string): Blob {
+  const trimmed = dataUrl.trim();
+  const commaIdx = trimmed.indexOf(',');
+  if (!trimmed.startsWith('data:image/') || commaIdx <= 0) {
+    throw new Error('Invalid image snapshot format.');
+  }
+  const header = trimmed.slice(0, commaIdx);
+  const mimeMatch = /^data:(image\/[a-zA-Z0-9.+-]+);base64$/i.exec(header);
+  const mimeType = mimeMatch?.[1] || 'image/png';
+  const base64Data = trimmed.slice(commaIdx + 1);
+  const binary =
+    typeof atob === 'function'
+      ? atob(base64Data)
+      : Buffer.from(base64Data, 'base64').toString('binary');
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
+}
+
+function triggerBrowserBlobDownload(blob: Blob, filename: string): void {
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(objectUrl);
+  }, 15_000);
+}
+
+export async function saveSnapshotImageToDevice(
+  dataUrl: string,
+  filename: string
+): Promise<{ saved: boolean; message: string }> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+    throw new Error('Chart snapshot is not ready yet.');
+  }
+
+  if (isNativeAndroid()) {
+    const res = await SentinelDevice.saveSnapshotToGallery({ dataUrl, filename });
+    if (!res?.saved) {
+      throw new Error('Android could not save snapshot to Gallery.');
+    }
+    const loc = res.location || 'Pictures/Sentinel Chart';
+    return {
+      saved: true,
+      message: `Saved to Gallery (${loc}).`,
+    };
+  }
+
+  const blob = dataUrlToPngBlob(dataUrl);
+  triggerBrowserBlobDownload(blob, filename);
+  return {
+    saved: true,
+    message: 'Chart PNG downloaded to device.',
+  };
+}
+
+export async function shareSnapshotImageToApps(options: {
+  dataUrl: string;
+  filename: string;
+  title: string;
+  text: string;
+}): Promise<{ shared: boolean; cancelled?: boolean; message?: string }> {
+  const { dataUrl, filename, title, text } = options;
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+    throw new Error('Chart snapshot is not ready yet.');
+  }
+
+  if (isNativeAndroid()) {
+    const res = await SentinelDevice.shareSnapshotImage({
+      dataUrl,
+      filename,
+      title,
+      text,
+    });
+    if (!res?.shared) {
+      throw new Error('Could not open Android Share sheet.');
+    }
+    return {
+      shared: true,
+      message: 'Opened Android share sheet.',
+    };
+  }
+
+  const blob = dataUrlToPngBlob(dataUrl);
+  const file = new File([blob], filename, { type: 'image/png' });
+  const nav = navigator as Navigator & {
+    canShare?: (data?: ShareData) => boolean;
+  };
+
+  if (typeof nav.share === 'function' && (!nav.canShare || nav.canShare({ files: [file] }))) {
+    try {
+      await nav.share({
+        title,
+        text,
+        files: [file],
+      });
+      return {
+        shared: true,
+        message: 'Shared snapshot to selected app.',
+      };
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return { shared: false, cancelled: true };
+      }
+      // Fall through to clipboard or download fallback
+    }
+  }
+
+  if (typeof navigator.clipboard?.write === 'function' && typeof ClipboardItem !== 'undefined') {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      return {
+        shared: true,
+        message: 'Snapshot copied to clipboard — paste into Telegram, X, or Discord.',
+      };
+    } catch {
+      // Fall through to download fallback
+    }
+  }
+
+  triggerBrowserBlobDownload(blob, filename);
+  return {
+    shared: true,
+    message: 'System share unavailable here — PNG downloaded so you can share it.',
+  };
+}
+

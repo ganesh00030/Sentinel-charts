@@ -34,6 +34,7 @@ import type {
   SmcSentinelAlertRule,
   SmcSentinelTimeframe,
   SmcTrendFilter,
+  TradeExecutionMarker,
 } from '../../shared/types.ts';
 
 const ALLOWED_SMC_TIMEFRAMES = new Set<SmcSentinelTimeframe>([
@@ -300,6 +301,10 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
           ? h.reason
           : 'manual';
       if (!id || !symbol || !side || !qty || !entryPrice || !exitPrice) continue;
+      const openedAt =
+        typeof h.openedAt === 'number' && Number.isFinite(h.openedAt) && h.openedAt > 0
+          ? Math.round(h.openedAt)
+          : undefined;
       history.push({
         id,
         symbol,
@@ -309,8 +314,57 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
         exitPrice,
         pnlUsd,
         reason,
+        ...(openedAt !== undefined ? { openedAt } : {}),
         closedAt:
           typeof h.closedAt === 'number' && Number.isFinite(h.closedAt) ? h.closedAt : Date.now(),
+      });
+    }
+  }
+
+  const executions: TradeExecutionMarker[] = [];
+  if (Array.isArray(r.executions)) {
+    for (const item of r.executions.slice(0, 200)) {
+      if (!item || typeof item !== 'object') continue;
+      const e = item as Record<string, unknown>;
+      const id = typeof e.id === 'string' && e.id.trim() ? e.id.trim().slice(0, 96) : '';
+      const symbol = normalizeSymbol(e.symbol);
+      const side = e.side === 'Buy' || e.side === 'Sell' ? e.side : null;
+      const action = e.action === 'exit' ? 'exit' : e.action === 'entry' ? 'entry' : null;
+      const qty = typeof e.qty === 'number' && Number.isFinite(e.qty) && e.qty > 0 ? e.qty : 0;
+      const price =
+        typeof e.price === 'number' && Number.isFinite(e.price) && e.price > 0 ? e.price : 0;
+      const execTimeMs =
+        typeof e.execTimeMs === 'number' && Number.isFinite(e.execTimeMs) && e.execTimeMs > 0
+          ? Math.round(e.execTimeMs)
+          : 0;
+      if (!id || !symbol || !side || !action || !qty || !price || !execTimeMs) continue;
+      const orderType =
+        e.orderType === 'Market' || e.orderType === 'Limit' || e.orderType === 'Stop'
+          ? e.orderType
+          : undefined;
+      const reason =
+        e.reason === 'manual' || e.reason === 'take_profit' || e.reason === 'stop_loss'
+          ? e.reason
+          : undefined;
+      const pnlUsd =
+        typeof e.pnlUsd === 'number' && Number.isFinite(e.pnlUsd) ? e.pnlUsd : undefined;
+      const sourceDrawingId =
+        typeof e.sourceDrawingId === 'string' && e.sourceDrawingId.trim()
+          ? e.sourceDrawingId.trim().slice(0, 80)
+          : undefined;
+      executions.push({
+        id,
+        broker: 'paper',
+        symbol,
+        side,
+        action,
+        qty,
+        price,
+        execTimeMs,
+        ...(orderType ? { orderType } : {}),
+        ...(reason ? { reason } : {}),
+        ...(pnlUsd !== undefined ? { pnlUsd } : {}),
+        ...(sourceDrawingId ? { sourceDrawingId } : {}),
       });
     }
   }
@@ -326,6 +380,7 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
     positions,
     orders,
     history,
+    executions,
     updatedAt,
   };
 }
