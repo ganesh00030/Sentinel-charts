@@ -251,9 +251,38 @@ export function createTradeRouter(db: AppDatabase): Router {
     const symbol = typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : '';
     const side = req.body?.side === 'Sell' ? 'Sell' : req.body?.side === 'Buy' ? 'Buy' : null;
     const orderType =
-      req.body?.orderType === 'Limit' ? 'Limit' : req.body?.orderType === 'Market' ? 'Market' : null;
+      req.body?.orderType === 'Stop'
+        ? 'Stop'
+        : req.body?.orderType === 'Limit'
+          ? 'Limit'
+          : req.body?.orderType === 'Market'
+            ? 'Market'
+            : null;
     const qty = Number(req.body?.qty);
     const price = req.body?.price !== undefined && req.body?.price !== '' ? Number(req.body.price) : undefined;
+    const rawTriggerPrice =
+      req.body?.triggerPrice !== undefined && req.body?.triggerPrice !== ''
+        ? Number(req.body.triggerPrice)
+        : orderType === 'Stop'
+          ? price
+          : undefined;
+    const rawTriggerDir = req.body?.triggerDirection !== undefined ? Number(req.body.triggerDirection) : undefined;
+    const triggerDirection: 1 | 2 | undefined =
+      orderType === 'Stop'
+        ? rawTriggerDir === 2
+          ? 2
+          : rawTriggerDir === 1
+            ? 1
+            : side === 'Buy'
+              ? 1
+              : 2
+        : undefined;
+    const triggerBy =
+      req.body?.triggerBy === 'MarkPrice' || req.body?.triggerBy === 'IndexPrice'
+        ? req.body.triggerBy
+        : orderType === 'Stop'
+          ? 'LastPrice'
+          : undefined;
     const takeProfit =
       req.body?.takeProfit !== undefined && req.body?.takeProfit !== ''
         ? Number(req.body.takeProfit)
@@ -269,7 +298,7 @@ export function createTradeRouter(db: AppDatabase): Router {
       return;
     }
     if (!side || !orderType) {
-      res.status(400).json({ error: 'side (Buy/Sell) and orderType (Market/Limit) are required.' });
+      res.status(400).json({ error: 'side (Buy/Sell) and orderType (Market/Limit/Stop) are required.' });
       return;
     }
     if (!Number.isFinite(qty) || qty <= 0) {
@@ -278,6 +307,13 @@ export function createTradeRouter(db: AppDatabase): Router {
     }
     if (orderType === 'Limit' && (price === undefined || !Number.isFinite(price) || price <= 0)) {
       res.status(400).json({ error: 'Limit orders require a valid positive price.' });
+      return;
+    }
+    if (
+      orderType === 'Stop' &&
+      (rawTriggerPrice === undefined || !Number.isFinite(rawTriggerPrice) || rawTriggerPrice <= 0)
+    ) {
+      res.status(400).json({ error: 'Stop orders require a valid positive triggerPrice.' });
       return;
     }
     if (takeProfit !== undefined && (!Number.isFinite(takeProfit) || takeProfit <= 0)) {
@@ -294,7 +330,10 @@ export function createTradeRouter(db: AppDatabase): Router {
       side,
       orderType,
       qty,
-      price,
+      price: orderType === 'Limit' ? price : undefined,
+      triggerPrice: orderType === 'Stop' ? rawTriggerPrice : undefined,
+      triggerDirection,
+      triggerBy,
       takeProfit,
       stopLoss,
       reduceOnly,

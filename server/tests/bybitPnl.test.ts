@@ -506,3 +506,114 @@ test('BybitPrivateClient enforces LastPrice Market TP/SL, decimal formatting, op
   assert.equal(lastStopCall?.slOrderType, 'Market');
 });
 
+test('BybitPrivateClient places conditional Stop entry orders with triggerPrice & triggerDirection and parses conditional open orders cleanly', async () => {
+  const captured: Array<{ url: string; body?: Record<string, unknown> }> = [];
+  const fakeFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+    captured.push({ url, body });
+
+    if (url.includes('/v5/market/time')) {
+      return new Response(JSON.stringify({ retCode: 0, retMsg: 'OK', time: Date.now() }), {
+        status: 200,
+      });
+    }
+    if (url.includes('/v5/order/create')) {
+      return new Response(
+        JSON.stringify({
+          retCode: 0,
+          retMsg: 'OK',
+          result: { orderId: 'bybit-stop-ord-1', orderLinkId: '' },
+        }),
+        { status: 200 }
+      );
+    }
+    if (url.includes('/v5/order/realtime')) {
+      return new Response(
+        JSON.stringify({
+          retCode: 0,
+          retMsg: 'OK',
+          result: {
+            list: [
+              {
+                orderId: 'bybit-stop-ord-1',
+                symbol: 'BTCUSDT',
+                side: 'Buy',
+                orderType: 'Market',
+                stopOrderType: 'Stop',
+                qty: '0.1',
+                price: '0',
+                triggerPrice: '95250',
+                leavesQty: '0.1',
+                reduceOnly: false,
+                takeProfit: '98000',
+                stopLoss: '94000',
+                orderStatus: 'Untriggered',
+                createdTime: '1700000000000',
+              },
+            ],
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ retCode: 0, retMsg: 'OK', result: {} }), { status: 200 });
+  };
+
+  const client = new BybitPrivateClient(
+    { apiKey: 'test-key', apiSecret: 'test-secret', testnet: true },
+    fakeFetch
+  );
+
+  // Buy Stop above market -> triggerDirection: 1, Market conditional (no Limit price!)
+  await client.placeOrder({
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Stop',
+    qty: 0.1,
+    triggerPrice: 95250,
+    takeProfit: 98000,
+    stopLoss: 94000,
+    reduceOnly: false,
+  });
+
+  // Sell Stop below market -> triggerDirection: 2, Market conditional
+  await client.placeOrder({
+    symbol: 'BTCUSDT',
+    side: 'Sell',
+    orderType: 'Stop',
+    qty: 0.2,
+    triggerPrice: 88500,
+    reduceOnly: false,
+  });
+
+  const creates = captured.filter((c) => c.url.includes('/v5/order/create')).map((c) => c.body!);
+  assert.equal(creates.length, 2);
+
+  const buyStop = creates[0];
+  assert.equal(buyStop.orderType, 'Market');
+  assert.equal(buyStop.timeInForce, 'IOC');
+  assert.equal(buyStop.price, undefined);
+  assert.equal(buyStop.triggerPrice, '95250');
+  assert.equal(buyStop.triggerDirection, 1);
+  assert.equal(buyStop.triggerBy, 'LastPrice');
+  assert.equal(buyStop.takeProfit, '98000');
+  assert.equal(buyStop.stopLoss, '94000');
+  assert.equal(buyStop.tpslMode, 'Full');
+
+  const sellStop = creates[1];
+  assert.equal(sellStop.orderType, 'Market');
+  assert.equal(sellStop.price, undefined);
+  assert.equal(sellStop.triggerPrice, '88500');
+  assert.equal(sellStop.triggerDirection, 2);
+  assert.equal(sellStop.triggerBy, 'LastPrice');
+
+  // Conditional open order where Bybit returns price="0" & triggerPrice="95250" must resolve price=95250 & orderType="Stop"
+  const openOrders = await client.getOpenOrders('BTCUSDT');
+  assert.equal(openOrders.length, 1);
+  assert.equal(openOrders[0].orderType, 'Stop');
+  assert.equal(openOrders[0].price, 95250);
+  assert.equal(openOrders[0].takeProfit, 98000);
+  assert.equal(openOrders[0].stopLoss, 94000);
+});
+

@@ -122,9 +122,6 @@ const SIZING_MODES: ReadonlyArray<{
   unitTag: string;
   hint: string;
 }> = [
-  { id: 'units', label: 'Units', unitTag: 'QTY', hint: 'Exact base contract quantity' },
-  { id: 'usd_margin', label: 'USD margin', unitTag: 'USD', hint: 'Margin USD committed at leverage' },
-  { id: 'pct_balance', label: '% balance', unitTag: '%', hint: '% of account balance as margin' },
   {
     id: 'risk_usd',
     label: 'Risk USD',
@@ -137,6 +134,9 @@ const SIZING_MODES: ReadonlyArray<{
     unitTag: '%',
     hint: 'Calculates units so Entry -> SL equals % of balance',
   },
+  { id: 'pct_balance', label: '% balance', unitTag: '%', hint: '% of account balance as margin' },
+  { id: 'usd_margin', label: 'USD margin', unitTag: 'USD', hint: 'Margin USD committed at leverage' },
+  { id: 'units', label: 'Units', unitTag: 'QTY', hint: 'Exact base contract quantity' },
 ];
 
 const QUICK_RR_PRESETS = [1, 1.5, 2, 3, 5] as const;
@@ -267,11 +267,9 @@ export function TradePanel({
       ? tradeDraft.entryPrice.toFixed(priceScale)
       : ''
   );
-  const [sizingMode, setSizingMode] = useState<TradeSizingMode>(() =>
-    hasDraftSl ? 'risk_pct_balance' : 'pct_balance'
-  );
+  const [sizingMode, setSizingMode] = useState<TradeSizingMode>('risk_usd');
   const [sizingMenuOpen, setSizingMenuOpen] = useState(false);
-  const [sizingValueStr, setSizingValueStr] = useState(() => (hasDraftSl ? '1' : '5'));
+  const [sizingValueStr, setSizingValueStr] = useState('100');
   const [balanceStr, setBalanceStr] = useState(() => {
     const bal = (externalPaperAccount ?? loadPaperAccount()).balanceUsd;
     return (Number.isFinite(bal) && bal > 0 ? bal : DEFAULT_PAPER_BALANCE_USD).toFixed(2);
@@ -429,23 +427,23 @@ export function TradePanel({
       });
     }
 
-    // When coming from a Long/Short drawing with SL, automatically ensure risk-based unit calculation
-    // (if user was in raw 'units' mode or had an empty/zero sizing value, switch to 1% risk of balance)
+    // When coming from a Long/Short drawing with SL, default to Risk USD sizing if coming from raw units or empty value
     const curSizingMode = sizingModeRef.current;
     const currentSizingNum = Number(sizingValueStrRef.current);
     if (hasSl) {
       if (curSizingMode === 'units' || !Number.isFinite(currentSizingNum) || currentSizingNum <= 0) {
-        setSizingMode('risk_pct_balance');
-        setSizingValueStr('1');
+        setSizingMode('risk_usd');
+        setSizingValueStr('100');
       }
-    } else if (
-      curSizingMode === 'risk_usd' ||
-      curSizingMode === 'risk_pct_balance' ||
-      !Number.isFinite(currentSizingNum) ||
-      currentSizingNum <= 0
-    ) {
-      setSizingMode('pct_balance');
-      setSizingValueStr('5');
+    } else if (!Number.isFinite(currentSizingNum) || currentSizingNum <= 0) {
+      if (curSizingMode === 'risk_usd') {
+        setSizingValueStr('100');
+      } else if (curSizingMode === 'risk_pct_balance') {
+        setSizingValueStr('1');
+      } else {
+        setSizingMode('pct_balance');
+        setSizingValueStr('5');
+      }
     }
 
     setLinkedDrawingSymbol(tradeDraft.sourceDrawingId ? tradeDraft.symbol : null);
@@ -877,8 +875,30 @@ export function TradePanel({
       return;
     }
 
-    const mappedType: 'Market' | 'Limit' = orderType === 'Market' ? 'Market' : 'Limit';
-    const execPrice = mappedType === 'Limit' ? effectiveEntry : undefined;
+    const liveRef = (side === 'Buy' ? askPrice : bidPrice) || liveMarkPrice;
+    if (orderType === 'Limit') {
+      if (!effectiveEntry || !Number.isFinite(effectiveEntry) || effectiveEntry <= 0) {
+        setError('Enter a valid Limit price.');
+        return;
+      }
+    } else if (orderType === 'Stop') {
+      if (!effectiveEntry || !Number.isFinite(effectiveEntry) || effectiveEntry <= 0) {
+        setError('Enter a valid Stop trigger price.');
+        return;
+      }
+      if (liveRef > 0 && side === 'Buy' && effectiveEntry <= liveRef) {
+        setError(
+          `Buy Stop trigger price must be above current price (${formatPrice(liveRef, priceScale)}). Use Limit to buy below market.`
+        );
+        return;
+      }
+      if (liveRef > 0 && side === 'Sell' && effectiveEntry >= liveRef) {
+        setError(
+          `Sell Stop trigger price must be below current price (${formatPrice(liveRef, priceScale)}). Use Limit to sell above market.`
+        );
+        return;
+      }
+    }
 
     setSubmitting(true);
     setError(null);
@@ -887,16 +907,19 @@ export function TradePanel({
       const res = await placeBybitOrder({
         symbol,
         side,
-        orderType: mappedType,
+        orderType,
         qty: riskCalc.units,
-        price: execPrice,
+        price: orderType === 'Limit' ? effectiveEntry : undefined,
+        triggerPrice: orderType === 'Stop' ? effectiveEntry : undefined,
+        triggerDirection: orderType === 'Stop' ? (side === 'Buy' ? 1 : 2) : undefined,
+        triggerBy: orderType === 'Stop' ? 'LastPrice' : undefined,
         takeProfit: parsedTp ?? undefined,
         stopLoss: parsedSl ?? undefined,
         reduceOnly,
         accountSlot: activeBybitSlot,
       });
-      if (mappedType === 'Market') {
-        const fillPx = (side === 'Buy' ? askPrice : bidPrice) || liveMarkPrice || effectiveEntry;
+      if (orderType === 'Market') {
+        const fillPx = liveRef || effectiveEntry;
         if (fillPx > 0) {
           onBybitExecutionRecord?.(
             {
@@ -915,8 +938,14 @@ export function TradePanel({
           );
         }
       }
+      const orderDesc =
+        orderType === 'Stop'
+          ? `Stop (trigger @ ${formatPrice(effectiveEntry, priceScale)})`
+          : orderType === 'Limit'
+            ? `Limit (@ ${formatPrice(effectiveEntry, priceScale)})`
+            : 'Market';
       setNotice(
-        `[${activeBybitName}] ${side === 'Buy' ? 'Buy / Long' : 'Sell / Short'} ${riskCalc.units} ${symbol} submitted (#${res.orderId.slice(-6)})`
+        `[${activeBybitName}] ${side === 'Buy' ? 'Buy / Long' : 'Sell / Short'} ${orderDesc} ${riskCalc.units} ${symbol} submitted (#${res.orderId.slice(-6)})`
       );
       await loadDashboard(activeBybitSlot);
     } catch (err) {
@@ -1250,7 +1279,7 @@ export function TradePanel({
         {/* Entry Price Input */}
         <div className="space-y-1">
           <label htmlFor="tv-trade-price" className="block text-[11px] text-[#9598a1]">
-            Price
+            {orderType === 'Stop' ? 'Stop trigger price' : 'Price'}
           </label>
           <div className="flex items-center bg-[#0d1118] border border-[#2a2e39] rounded-md px-2.5 py-1.5 focus-within:border-[#2962ff]">
             <input
@@ -1336,6 +1365,13 @@ export function TradePanel({
                 : `${riskCalc.units} ${instrument?.baseCoin ?? 'QTY'}`}
             </span>
           </div>
+          {(sizingMode === 'risk_usd' || sizingMode === 'risk_pct_balance') &&
+            (!slEnabled || parsedSl === null) && (
+              <div className="text-[10px] text-[#f59e0b]">
+                Enable Stop Loss below to calculate position size from your{' '}
+                {sizingMode === 'risk_usd' ? 'USD risk' : '% balance risk'}.
+              </div>
+            )}
 
           {/* TradingView-style Quick Risk / Balance Slider */}
           <div className="space-y-1 pt-0.5">

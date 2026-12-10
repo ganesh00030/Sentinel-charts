@@ -1143,9 +1143,12 @@ export interface BybitTradeDashboard {
 export interface PlaceBybitOrderRequest {
   symbol: string;
   side: 'Buy' | 'Sell';
-  orderType: 'Market' | 'Limit';
+  orderType: 'Market' | 'Limit' | 'Stop';
   qty: number;
   price?: number;
+  triggerPrice?: number;
+  triggerDirection?: 1 | 2;
+  triggerBy?: 'LastPrice' | 'MarkPrice' | 'IndexPrice';
   takeProfit?: number;
   stopLoss?: number;
   reduceOnly?: boolean;

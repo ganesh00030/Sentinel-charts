@@ -538,19 +538,29 @@ export class BybitPrivateClient {
       const tpNum = Number(r.takeProfit);
       const slNum = Number(r.stopLoss);
       const stopType = String(r.stopOrderType ?? '').trim();
-      const orderType: BybitOpenOrder['orderType'] =
-        stopType && stopType !== 'UNKNOWN'
-          ? 'Stop'
-          : r.orderType === 'Limit'
-            ? 'Limit'
-            : 'Market';
+      const rawPrice = Number(r.price);
+      const rawTriggerPrice = Number(r.triggerPrice);
+      const resolvedPrice =
+        Number.isFinite(rawPrice) && rawPrice > 0
+          ? rawPrice
+          : Number.isFinite(rawTriggerPrice) && rawTriggerPrice > 0
+            ? rawTriggerPrice
+            : 0;
+      const isConditionalStop =
+        (stopType !== '' && stopType !== 'UNKNOWN') ||
+        (Number.isFinite(rawTriggerPrice) && rawTriggerPrice > 0 && (!Number.isFinite(rawPrice) || rawPrice <= 0));
+      const orderType: BybitOpenOrder['orderType'] = isConditionalStop
+        ? 'Stop'
+        : r.orderType === 'Limit'
+          ? 'Limit'
+          : 'Market';
       return {
         orderId: String(r.orderId ?? ''),
         symbol: String(r.symbol ?? ''),
         side: r.side === 'Sell' ? 'Sell' : 'Buy',
         orderType,
         qty: Number(r.qty ?? 0) || 0,
-        price: Number(r.price || r.triggerPrice || 0) || 0,
+        price: resolvedPrice,
         leavesQty: Number(r.leavesQty ?? 0) || 0,
         reduceOnly: Boolean(r.reduceOnly),
         takeProfit: Number.isFinite(tpNum) && tpNum > 0 ? tpNum : null,
@@ -669,24 +679,36 @@ export class BybitPrivateClient {
   }
 
   public async placeOrder(req: PlaceBybitOrderRequest): Promise<{ orderId: string; orderLinkId: string }> {
+    const isStopOrder = req.orderType === 'Stop';
+    const bybitOrderType: 'Market' | 'Limit' = req.orderType === 'Limit' ? 'Limit' : 'Market';
     const payload: Record<string, string | number | boolean | undefined> = {
       category: 'linear',
       symbol: req.symbol,
       side: req.side,
-      orderType: req.orderType,
+      orderType: bybitOrderType,
       qty: formatBybitDecimal(req.qty),
-      timeInForce: req.orderType === 'Limit' ? 'GTC' : 'IOC',
+      timeInForce: bybitOrderType === 'Limit' ? 'GTC' : 'IOC',
       reduceOnly: Boolean(req.reduceOnly),
     };
 
-    if (req.orderType === 'Limit' && req.price !== undefined) {
+    if (isStopOrder) {
+      const triggerPx = req.triggerPrice ?? req.price;
+      if (triggerPx === undefined || !Number.isFinite(triggerPx) || triggerPx <= 0) {
+        throw new BybitApiError('Stop orders require a valid positive triggerPrice.', {
+          environment: this.environment,
+        });
+      }
+      payload.triggerPrice = formatBybitDecimal(triggerPx);
+      payload.triggerDirection = req.triggerDirection ?? (req.side === 'Buy' ? 1 : 2);
+      payload.triggerBy = req.triggerBy ?? 'LastPrice';
+    } else if (req.orderType === 'Limit' && req.price !== undefined) {
       payload.price = formatBybitDecimal(req.price);
     }
 
     const hasTp = !req.reduceOnly && req.takeProfit !== undefined && req.takeProfit > 0;
     const hasSl = !req.reduceOnly && req.stopLoss !== undefined && req.stopLoss > 0;
     if (hasTp || hasSl) {
-      // Explicit Full + LastPrice + Market conditional triggers so Limit fills activate
+      // Explicit Full + LastPrice + Market conditional triggers so Limit/Stop fills activate
       // immediate market TP/SL protection aligned with chart LastPrice (never silent MarkPrice lag).
       payload.tpslMode = 'Full';
       if (hasTp && req.takeProfit !== undefined) {
@@ -727,6 +749,7 @@ export class BybitPrivateClient {
     orderId: string;
     qty?: number;
     price?: number;
+    triggerPrice?: number;
     takeProfit?: number | null;
     stopLoss?: number | null;
   }): Promise<{ orderId: string }> {
@@ -740,6 +763,13 @@ export class BybitPrivateClient {
     }
     if (typeof params.price === 'number' && Number.isFinite(params.price) && params.price > 0) {
       payload.price = formatBybitDecimal(params.price);
+    }
+    if (
+      typeof params.triggerPrice === 'number' &&
+      Number.isFinite(params.triggerPrice) &&
+      params.triggerPrice > 0
+    ) {
+      payload.triggerPrice = formatBybitDecimal(params.triggerPrice);
     }
     if (params.takeProfit !== undefined) {
       payload.takeProfit = params.takeProfit === null ? '0' : formatBybitDecimal(params.takeProfit);
