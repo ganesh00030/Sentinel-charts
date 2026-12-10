@@ -476,5 +476,178 @@ test('BybitPrivateClient.amendOrder sends POST /v5/order/amend with decimal-form
   assert.equal(capturedBody.qty, '1.25');
 });
 
+test('buildPaperReconcileKlinePlan, combineReconcileCandles, and same-bar Limit fill + close TP work accurately', async () => {
+  const {
+    buildPaperReconcileKlinePlan,
+    combineReconcileCandles,
+    getEarliestPaperTargetTimestamp,
+  } = await import('./paperTrading.ts');
+
+  const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+  // 2 hours old -> single 1m fetch
+  const shortPlan = buildPaperReconcileKlinePlan(nowMs - 120 * 60_000, nowMs);
+  assert.equal(shortPlan.length, 1);
+  assert.equal(shortPlan[0].interval, '1');
+  assert.equal(shortPlan[0].limit, 123);
+
+  // 2 days old -> 15m coarse + 1m fine tail
+  const longPlan = buildPaperReconcileKlinePlan(nowMs - 48 * 3_600_000, nowMs);
+  assert.equal(longPlan.length, 2);
+  assert.equal(longPlan[0].interval, '15');
+  assert.equal(longPlan[1].interval, '1');
+  assert.equal(longPlan[1].limit, 240);
+
+  // combineReconcileCandles drops coarse bars that overlap the fine 1m window
+  const combined = combineReconcileCandles(
+    [
+      { time: 1000, startTimeMs: 1_000_000, open: 10, high: 11, low: 9, close: 10.5 },
+      { time: 2000, startTimeMs: 2_000_000, open: 10.5, high: 12, low: 10, close: 11 },
+    ],
+    [{ time: 1800, startTimeMs: 1_800_000, open: 10.4, high: 11.5, low: 10.2, close: 11.2 }]
+  );
+  assert.equal(combined.length, 2);
+  assert.equal(combined[0].startTimeMs, 1_000_000);
+  assert.equal(combined[1].startTimeMs, 1_800_000);
+
+  // Same-bar Buy Limit fill + close >= TP (without touching SL) closes cleanly in take_profit
+  const t0 = Date.UTC(2026, 11, 10, 10, 0, 0);
+  const t1 = Date.UTC(2026, 11, 10, 10, 1, 0);
+  let acc = createDefaultPaperAccount(10_000);
+  acc = placePaperOrder(acc, {
+    id: 'ord-same-bar-tp',
+    symbol: 'AAVEUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 10,
+    entryPrice: 100,
+    livePrice: 102,
+    leverage: 10,
+    takeProfit: 104,
+    stopLoss: 97,
+    nowMs: t0,
+  });
+  assert.equal(getEarliestPaperTargetTimestamp(acc, 'AAVEUSDT'), t0);
+  assert.equal(getEarliestPaperTargetTimestamp(acc, 'BTCUSDT'), null);
+
+  const res = evaluatePaperAccountOnCandles(
+    acc,
+    'AAVEUSDT',
+    [{ time: Math.floor(t1 / 1000), startTimeMs: t1, open: 102, high: 105, low: 99.5, close: 104.5 }],
+    t1 + 60_000
+  );
+  assert.equal(res.changed, true);
+  assert.equal(res.next.orders.length, 0);
+  assert.equal(res.next.positions.length, 0);
+  assert.equal(res.next.history.length, 1);
+  assert.equal(res.next.history[0].reason, 'take_profit');
+  assert.equal(res.next.history[0].exitPrice, 104);
+  assert.equal(res.next.balanceUsd, 10_040);
+});
+
+test('PaperTradingWorker fills and closes background Limit orders on any symbol and broadcasts updates without opening that chart', async () => {
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const fs = await import('node:fs');
+  const { AppDatabase } = await import('../../server/db/database.ts');
+  const { PaperTradingWorker } = await import('../../server/trading/paperTradingWorker.ts');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-paper-worker-'));
+  const db = new AppDatabase(path.join(tmpDir, 'worker.sqlite'));
+  try {
+    const user = db.createUser('bg-paper@sentinel.test', 'Trader', 'hash123');
+    const tCreated = Date.now() - 5 * 60_000;
+    const tFillBar = tCreated + 60_000;
+    const tExitBar = tCreated + 120_000;
+
+    let initial = createDefaultPaperAccount(10_000);
+    initial = placePaperOrder(initial, {
+      id: 'bg-limit-aave',
+      symbol: 'AAVEUSDT',
+      side: 'Buy',
+      orderType: 'Limit',
+      qty: 10,
+      entryPrice: 100,
+      livePrice: 103,
+      leverage: 10,
+      takeProfit: 106,
+      stopLoss: 97,
+      nowMs: tCreated,
+    });
+    db.savePaperAccount(user.id, initial, tCreated);
+
+    const pinnedTopicsHistory: string[][] = [];
+    const sentMessages: Array<{ userId: string; payload: Record<string, unknown> }> = [];
+    const fakeWsHub = {
+      onTicker: () => () => {},
+      onKline: () => () => {},
+      onUpstreamReconnect: () => () => {},
+      pinServerTopics: (_owner: string, topics: string[]) => {
+        pinnedTopicsHistory.push([...topics]);
+      },
+      sendToUser: (uid: string, payload: Record<string, unknown>) => {
+        sentMessages.push({ userId: uid, payload });
+        return 1;
+      },
+    };
+
+    const fakeRest = {
+      getKlines: async ({ symbol }: { symbol: string }) => ({
+        symbol,
+        interval: '1' as const,
+        klines: [
+          {
+            time: Math.floor(tFillBar / 1000),
+            startTimeMs: tFillBar,
+            open: 102,
+            high: 103,
+            low: 99.5,
+            close: 101,
+            volume: 100,
+            turnover: 10_000,
+          },
+          {
+            time: Math.floor(tExitBar / 1000),
+            startTimeMs: tExitBar,
+            open: 101,
+            high: 106.5,
+            low: 100.8,
+            close: 103.5, // Retraced back below TP & above Limit so spot price alone would miss it!
+            volume: 120,
+            turnover: 12_000,
+          },
+        ],
+        nextEndMs: null,
+        hasMore: false,
+      }),
+    };
+
+    const worker = new PaperTradingWorker(db, fakeRest as never, fakeWsHub as never);
+    await worker.reconcileAllActiveSymbols();
+
+    const updated = db.getPaperAccount(user.id);
+    assert.ok(updated);
+    assert.equal(updated.state.orders.length, 0, 'Resting Limit order must be filled in background');
+    assert.equal(updated.state.positions.length, 0, 'TP exit must close position in background');
+    assert.equal(updated.state.history.length, 1);
+    assert.equal(updated.state.history[0].symbol, 'AAVEUSDT');
+    assert.equal(updated.state.history[0].reason, 'take_profit');
+    assert.equal(updated.state.balanceUsd, 10_060);
+
+    // Server must immediately push the updated paper state to connected devices
+    assert.equal(sentMessages.length, 1);
+    assert.equal(sentMessages[0].userId, user.id);
+    assert.equal(sentMessages[0].payload.type, 'paper_account_updated');
+
+    // Once all orders/positions close, worker unpins the symbol cleanly
+    assert.equal(worker.getActiveTrackedSymbolCount(), 0);
+    assert.deepEqual(pinnedTopicsHistory[pinnedTopicsHistory.length - 1], []);
+    worker.stop();
+  } finally {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+
 
 

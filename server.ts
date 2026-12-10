@@ -15,6 +15,7 @@ import { createTradeRouter } from './server/routes/tradeRoutes.ts';
 import { createAiRouter } from './server/routes/aiRoutes.ts';
 import { AlertWorker } from './server/alerts/alertWorker.ts';
 import { TelegramService } from './server/alerts/telegramService.ts';
+import { PaperTradingWorker } from './server/trading/paperTradingWorker.ts';
 import { CryptocapUsdtDFeed } from './server/market/cryptocapFeed.ts';
 import {
   renderRuntimeFirebaseConfigScript,
@@ -106,6 +107,7 @@ async function startServer(): Promise<void> {
   wsHub.setCryptocapFeed(cryptocapFeed);
   const telegramService = new TelegramService(db);
   const alertWorker = new AlertWorker(db, bybitRest, wsHub, telegramService);
+  const paperTradingWorker = new PaperTradingWorker(db, bybitRest, wsHub);
 
   app.get('/healthz', (_req, res) => {
     res.status(200).json({ ok: true, service: 'sentinel-chart-bybit-backend' });
@@ -124,6 +126,7 @@ async function startServer(): Promise<void> {
       bybitStreamConnected: wsStatus.upstreamConnected,
       subscribedTopics: wsStatus.subscribedTopics.length,
       activeAlertRules: alertWorker.getActiveCount(),
+      activePaperSymbols: paperTradingWorker.getActiveTrackedSymbolCount(),
       ...alertDiag,
       hasRegisteredAccounts: db.hasAnyUsers(),
       timestamp: new Date().toISOString(),
@@ -132,7 +135,10 @@ async function startServer(): Promise<void> {
 
   app.use('/api/auth', createAuthRouter(db));
   app.use('/api/market', createMarketRouter(bybitRest, wsHub));
-  app.use('/api/user', createUserRouter(db, bybitRest, alertWorker, telegramService, wsHub));
+  app.use(
+    '/api/user',
+    createUserRouter(db, bybitRest, alertWorker, telegramService, wsHub, paperTradingWorker)
+  );
   app.use('/api/trade', createTradeRouter(db));
   app.use('/api/ai', createAiRouter());
 
@@ -367,12 +373,14 @@ async function startServer(): Promise<void> {
       if (shuttingDown) return;
       wsHub.attach(httpServer);
       alertWorker.start();
+      paperTradingWorker.start();
     });
   });
 
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    paperTradingWorker.stop();
     alertWorker.stop();
     cryptocapFeed.dispose();
     wsHub.close();

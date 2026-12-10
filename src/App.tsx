@@ -86,6 +86,7 @@ import {
   deleteUserScript,
   exchangeFirebaseSession,
   fetchInstruments,
+  fetchKlines,
   fetchNotificationSettings,
   fetchOrderbook,
   fetchPaperAccount,
@@ -302,13 +303,16 @@ import {
 } from './lib/firebaseUsername';
 import { restoreBybitCredentialsFromFirebaseVault } from './lib/bybitVaultSync';
 import {
+  buildPaperReconcileKlinePlan,
   cancelPaperOrder,
   closeAllPaperPositionsForSymbol,
   closePaperPosition,
+  combineReconcileCandles,
   createDefaultPaperAccount,
   evaluatePaperAccountOnCandles,
   evaluatePaperAccountOnPrice,
   evaluatePaperAccountOnPrices,
+  getEarliestPaperTargetTimestamp,
   loadPaperAccount,
   resolveMergedPaperAccount,
   reversePaperPosition,
@@ -316,6 +320,7 @@ import {
   savePaperAccount,
   updatePaperOrderLevels,
   updatePaperPositionLevels,
+  type PaperCandleBar,
 } from './lib/paperTrading';
 import {
   derivePaperExecutionMarkers,
@@ -1937,6 +1942,11 @@ export default function App() {
           ...msg.state,
           updatedAt: msg.updatedAt ?? msg.state?.updatedAt ?? Date.now(),
         });
+        const localTs = paperAccountRef.current.updatedAt ?? 0;
+        const incomingTs = incoming.updatedAt ?? 0;
+        if (localTs > 0 && incomingTs > 0 && incomingTs < localTs) {
+          return;
+        }
         const sig = paperAccountContentSig(incoming);
         lastSyncedPaperSigRef.current = sig;
         savePaperAccount(incoming);
@@ -2396,6 +2406,148 @@ export default function App() {
     paperAccount.orders,
     paperAccount.positions,
   ]);
+
+  // Background multi-symbol 1m-candle reconciler: ensures resting Limit/Stop orders and open TP/SL
+  // positions on ANY USDT pair (not just the currently open chart) fill/close accurately after
+  // background sleep, app resume, or fast intra-minute wicks without having to open that pair.
+  const trackedPaperSymbolsKey = useMemo(() => {
+    if (paperAccount.orders.length === 0 && paperAccount.positions.length === 0) return '';
+    const syms = new Set<string>();
+    for (const ord of paperAccount.orders) {
+      if (ord.symbol) syms.add(ord.symbol);
+    }
+    for (const pos of paperAccount.positions) {
+      if (pos.symbol) syms.add(pos.symbol);
+    }
+    return Array.from(syms).sort().join(',');
+  }, [paperAccount.orders, paperAccount.positions]);
+
+  useEffect(() => {
+    if (replayActive || !trackedPaperSymbolsKey) return;
+    let disposed = false;
+    let inFlight = false;
+    let rerunQueued = false;
+
+    const reconcileAllTrackedPaperSymbols = async () => {
+      if (disposed) return;
+      if (inFlight) {
+        rerunQueued = true;
+        return;
+      }
+      inFlight = true;
+
+      try {
+        const snapshot = paperAccountRef.current;
+        const symbols = Array.from(
+          new Set([
+            ...snapshot.orders.map((o) => o.symbol),
+            ...snapshot.positions.map((p) => p.symbol),
+          ])
+        ).filter(Boolean);
+
+        if (symbols.length === 0) return;
+
+        let cursor = 0;
+        const workerCount = Math.min(2, symbols.length);
+        const workers = Array.from({ length: workerCount }, async () => {
+          while (!disposed && cursor < symbols.length) {
+            const sym = symbols[cursor];
+            cursor += 1;
+            const earliestMs = getEarliestPaperTargetTimestamp(paperAccountRef.current, sym);
+            if (earliestMs === null) continue;
+
+            try {
+              const plan = buildPaperReconcileKlinePlan(earliestMs, Date.now());
+              let bars: PaperCandleBar[] = [];
+              if (plan.length === 1) {
+                const page = await fetchKlines({
+                  symbol: sym,
+                  interval: plan[0].interval,
+                  limit: plan[0].limit,
+                });
+                bars = page.klines;
+              } else if (plan.length >= 2) {
+                const [coarsePage, finePage] = await Promise.all([
+                  fetchKlines({
+                    symbol: sym,
+                    interval: plan[0].interval,
+                    limit: plan[0].limit,
+                  }),
+                  fetchKlines({
+                    symbol: sym,
+                    interval: plan[1].interval,
+                    limit: plan[1].limit,
+                  }),
+                ]);
+                bars = combineReconcileCandles(coarsePage.klines, finePage.klines);
+              }
+
+              if (disposed || bars.length === 0) continue;
+              const latestClose = bars[bars.length - 1]?.close;
+              const evalNow = Date.now();
+
+              setPaperAccount((prev) => {
+                let state = prev;
+                let changed = false;
+                const candleRes = evaluatePaperAccountOnCandles(state, sym, bars, evalNow);
+                if (candleRes.changed) {
+                  state = candleRes.next;
+                  changed = true;
+                }
+                if (typeof latestClose === 'number' && Number.isFinite(latestClose) && latestClose > 0) {
+                  const priceRes = evaluatePaperAccountOnPrice(state, sym, latestClose, evalNow);
+                  if (priceRes.changed) {
+                    state = priceRes.next;
+                    changed = true;
+                  }
+                }
+                return changed ? state : prev;
+              });
+            } catch {
+              // Non-fatal: retry on next visibility resume or periodic tick
+            }
+          }
+        });
+
+        await Promise.all(workers);
+      } finally {
+        inFlight = false;
+        if (!disposed && rerunQueued) {
+          rerunQueued = false;
+          void reconcileAllTrackedPaperSymbols();
+        }
+      }
+    };
+
+    void reconcileAllTrackedPaperSymbols();
+
+    const onResume = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void reconcileAllTrackedPaperSymbols();
+      }
+    };
+
+    window.addEventListener('focus', onResume);
+    window.addEventListener('online', onResume);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onResume);
+    }
+
+    const pollId = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      void reconcileAllTrackedPaperSymbols();
+    }, 20_000);
+
+    return () => {
+      disposed = true;
+      clearInterval(pollId);
+      window.removeEventListener('focus', onResume);
+      window.removeEventListener('online', onResume);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onResume);
+      }
+    };
+  }, [replayActive, trackedPaperSymbolsKey]);
 
   const handleCancelPaperOrder = useCallback((orderId: string) => {
     setPaperAccount((prev) => cancelPaperOrder(prev, orderId));
@@ -4706,11 +4858,12 @@ export default function App() {
         }
         if (rich.paperAccount && typeof rich.paperAccount === 'object') {
           const incomingPaper = sanitizePaperAccountState(rich.paperAccount);
-          const incomingSig = paperAccountContentSig(incomingPaper);
-          if (incomingSig !== paperAccountContentSig(paperAccountRef.current)) {
-            lastSyncedPaperSigRef.current = incomingSig;
-            savePaperAccount(incomingPaper);
-            setPaperAccount(incomingPaper);
+          const merged = resolveMergedPaperAccount(paperAccountRef.current, incomingPaper);
+          const mergedSig = paperAccountContentSig(merged.state);
+          if (mergedSig !== paperAccountContentSig(paperAccountRef.current)) {
+            lastSyncedPaperSigRef.current = mergedSig;
+            savePaperAccount(merged.state);
+            setPaperAccount(merged.state);
           }
         }
         if (Array.isArray(rich.smcRules) && rich.smcRules.length > 0) {

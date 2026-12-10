@@ -3,6 +3,7 @@ import type { AppDatabase } from '../db/database.ts';
 import type { BybitRestClient } from '../bybit/restClient.ts';
 import type { BybitWsHub } from '../bybit/wsHub.ts';
 import type { AlertWorker } from '../alerts/alertWorker.ts';
+import type { PaperTradingWorker } from '../trading/paperTradingWorker.ts';
 import {
   TelegramService,
   TELEGRAM_PRICE_TOPIC_COLOR,
@@ -390,7 +391,8 @@ export function createUserRouter(
   bybitRest: BybitRestClient,
   alertWorker?: AlertWorker,
   telegramService?: TelegramService,
-  wsHub?: BybitWsHub
+  wsHub?: BybitWsHub,
+  paperTradingWorker?: PaperTradingWorker
 ): Router {
   const router = Router();
   const requireAuth = createAuthMiddleware(db);
@@ -1185,8 +1187,10 @@ export function createUserRouter(
     });
   });
 
-  router.get('/paper-account', (req: AuthenticatedRequest, res) => {
-    const saved = db.getPaperAccount(req.user!.id);
+  router.get('/paper-account', async (req: AuthenticatedRequest, res) => {
+    const userId = req.user!.id;
+    await paperTradingWorker?.reconcileUserNow(userId).catch(() => {});
+    const saved = db.getPaperAccount(userId);
     res.json({
       paperAccount: saved?.state ?? null,
       updatedAt: saved?.updatedAt ?? 0,
@@ -1213,6 +1217,8 @@ export function createUserRouter(
     const nextTs = existing ? Math.max(incomingTs, existing.updatedAt + 1) : incomingTs;
     const saved = db.savePaperAccount(userId, sanitized, nextTs);
 
+    paperTradingWorker?.refreshUser(userId);
+
     wsHub?.sendToUser(userId, {
       type: 'paper_account_updated',
       state: saved.state,
@@ -1226,9 +1232,10 @@ export function createUserRouter(
     });
   });
 
-  router.get('/workspace', (req: AuthenticatedRequest, res) => {
+  router.get('/workspace', async (req: AuthenticatedRequest, res) => {
     const userId = req.user!.id;
     const symbol = normalizeSymbol(req.query.symbol) ?? undefined;
+    await paperTradingWorker?.reconcileUserNow(userId).catch(() => {});
     const paperSaved = db.getPaperAccount(userId);
     res.json({
       watchlist: db.getWatchlist(userId),

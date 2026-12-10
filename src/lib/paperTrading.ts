@@ -300,10 +300,12 @@ export function placePaperOrder(
       orderType: input.orderType,
       sourceDrawingId: input.sourceDrawingId,
     };
+    const nextUpdatedAt = Math.max(now, (account.updatedAt ?? 0) + 1);
     return {
       ...account,
       positions: [pos, ...account.positions],
       executions: [execMarker, ...(account.executions ?? [])].slice(0, MAX_PAPER_EXECUTIONS),
+      updatedAt: nextUpdatedAt,
     };
   }
 
@@ -326,9 +328,11 @@ export function placePaperOrder(
     stopLoss,
     createdAt: now,
   };
+  const nextUpdatedAt = Math.max(now, (account.updatedAt ?? 0) + 1);
   return {
     ...account,
     orders: [order, ...account.orders],
+    updatedAt: nextUpdatedAt,
   };
 }
 
@@ -373,6 +377,7 @@ export function closePaperPosition(
     positions: account.positions.filter((p) => p.id !== positionId),
     history: [closed, ...account.history].slice(0, 80),
     executions: [exitExec, ...(account.executions ?? [])].slice(0, MAX_PAPER_EXECUTIONS),
+    updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
   };
 }
 
@@ -427,6 +432,7 @@ export function closeAllPaperPositionsForSymbol(
     positions: account.positions.filter((p) => p.symbol !== symbol),
     history: [...closedTrades, ...account.history].slice(0, 80),
     executions: [...exitExecs, ...(account.executions ?? [])].slice(0, MAX_PAPER_EXECUTIONS),
+    updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
   };
 }
 
@@ -457,9 +463,12 @@ export function reversePaperPosition(
 }
 
 export function cancelPaperOrder(account: PaperAccountState, orderId: string): PaperAccountState {
+  const nextOrders = account.orders.filter((o) => o.id !== orderId);
+  if (nextOrders.length === account.orders.length) return account;
   return {
     ...account,
-    orders: account.orders.filter((o) => o.id !== orderId),
+    orders: nextOrders,
+    updatedAt: Math.max(Date.now(), (account.updatedAt ?? 0) + 1),
   };
 }
 
@@ -491,7 +500,13 @@ export function updatePaperOrderLevels(
       stopLoss: sanitized.stopLoss,
     };
   });
-  return updated ? { ...account, orders: nextOrders } : account;
+  return updated
+    ? {
+        ...account,
+        orders: nextOrders,
+        updatedAt: Math.max(Date.now(), (account.updatedAt ?? 0) + 1),
+      }
+    : account;
 }
 
 export function updatePaperPositionLevels(
@@ -513,7 +528,13 @@ export function updatePaperPositionLevels(
       stopLoss: sanitized.stopLoss,
     };
   });
-  return updated ? { ...account, positions: nextPositions } : account;
+  return updated
+    ? {
+        ...account,
+        positions: nextPositions,
+        updatedAt: Math.max(Date.now(), (account.updatedAt ?? 0) + 1),
+      }
+    : account;
 }
 
 /**
@@ -655,6 +676,7 @@ export function evaluatePaperAccountOnPrice(
       orders: remainingOrders,
       history: nextHistory.slice(0, 80),
       executions: nextExecutions.slice(0, MAX_PAPER_EXECUTIONS),
+      updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
     },
   };
 }
@@ -862,12 +884,20 @@ export function evaluatePaperAccountOnCandles(
           orderType: ord.orderType,
         });
 
-        // For a resting Limit order active before bar open, any wick beyond SL on the fill bar
-        // physically guarantees price traversed Entry -> SL during that bar.
+        // For a resting Limit order active before bar open:
+        // 1. Any wick beyond SL on the fill bar physically guarantees Entry -> SL traversal.
+        // 2. If SL was NOT touched and the bar's final close already reached TP, price is
+        //    mathematically guaranteed to have traversed Entry -> TP before bar close.
         const sameBarSlHit =
           ord.orderType === 'Limit' &&
           stopLoss !== null &&
           (ord.side === 'Buy' ? bar.low <= stopLoss : bar.high >= stopLoss);
+
+        const sameBarTpHit =
+          ord.orderType === 'Limit' &&
+          !sameBarSlHit &&
+          takeProfit !== null &&
+          (ord.side === 'Buy' ? bar.close >= takeProfit : bar.close <= takeProfit);
 
         const openedPos: PaperPosition = {
           id: ord.id,
@@ -910,6 +940,35 @@ export function evaluatePaperAccountOnCandles(
             reason: 'stop_loss',
             pnlUsd,
           });
+        } else if (sameBarTpHit && takeProfit !== null) {
+          closedPositionIds.push(ord.id);
+          const pnlUsd = computePaperPositionPnl(openedPos, takeProfit);
+          const exitAt = fillAt + 1;
+          balanceUsd = Math.max(0, balanceUsd + pnlUsd);
+          nextHistory.unshift({
+            id: ord.id,
+            symbol: ord.symbol,
+            side: ord.side,
+            qty: ord.qty,
+            entryPrice: ord.price,
+            exitPrice: takeProfit,
+            pnlUsd,
+            reason: 'take_profit',
+            openedAt: fillAt,
+            closedAt: exitAt,
+          });
+          nextExecutions.unshift({
+            id: `${ord.id}-exit-${exitAt}-${nowMs}`,
+            broker: 'paper',
+            symbol: ord.symbol,
+            side: ord.side === 'Buy' ? 'Sell' : 'Buy',
+            action: 'exit',
+            qty: ord.qty,
+            price: takeProfit,
+            execTimeMs: exitAt,
+            reason: 'take_profit',
+            pnlUsd,
+          });
         } else {
           openPositions.unshift(openedPos);
         }
@@ -933,7 +992,90 @@ export function evaluatePaperAccountOnCandles(
       orders: openOrders,
       history: nextHistory.slice(0, 80),
       executions: nextExecutions.slice(0, MAX_PAPER_EXECUTIONS),
+      updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
     },
   };
 }
+
+/**
+ * Returns the earliest open-order `createdAt` or open-position `openedAt` timestamp (ms)
+ * for `symbol`, or `null` if the account has no active orders/positions on `symbol`.
+ */
+export function getEarliestPaperTargetTimestamp(
+  account: PaperAccountState,
+  symbol: string
+): number | null {
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const ord of account.orders) {
+    if (ord.symbol === symbol && Number.isFinite(ord.createdAt) && ord.createdAt > 0) {
+      if (ord.createdAt < earliest) earliest = ord.createdAt;
+    }
+  }
+  for (const pos of account.positions) {
+    if (pos.symbol === symbol && Number.isFinite(pos.openedAt) && pos.openedAt > 0) {
+      if (pos.openedAt < earliest) earliest = pos.openedAt;
+    }
+  }
+  return Number.isFinite(earliest) ? earliest : null;
+}
+
+export interface PaperReconcileKlineRequest {
+  interval: '1' | '15' | '60';
+  limit: number;
+}
+
+/**
+ * Builds the minimal Bybit kline fetch plan needed to reconcile every candle since `earliestMs`:
+ * - Up to ~16 hours old: a single `1m` fetch (10–1000 bars) for minute-level wick accuracy.
+ * - Older than ~16 hours: a coarse (`15m` or `60m`) backfill + recent `1m` tail (240 bars).
+ */
+export function buildPaperReconcileKlinePlan(
+  earliestMs: number,
+  nowMs = Date.now()
+): PaperReconcileKlineRequest[] {
+  const safeAgeMs = Math.max(0, nowMs - earliestMs);
+  const elapsedMin = Math.ceil(safeAgeMs / 60_000) + 3;
+  if (elapsedMin <= 1000) {
+    return [{ interval: '1', limit: Math.max(10, Math.min(1000, elapsedMin)) }];
+  }
+
+  const fineLimit = 240; // Last 4 hours at 1m granularity
+  const coarseInterval: '15' | '60' = elapsedMin > 14_000 ? '60' : '15';
+  const coarseStepMin = coarseInterval === '60' ? 60 : 15;
+  const coarseLimit = Math.max(10, Math.min(1000, Math.ceil(elapsedMin / coarseStepMin) + 3));
+  return [
+    { interval: coarseInterval, limit: coarseLimit },
+    { interval: '1', limit: fineLimit },
+  ];
+}
+
+/**
+ * Combines optional coarse older bars + fine 1m recent bars into a single strictly chronological,
+ * non-overlapping candle sequence for `evaluatePaperAccountOnCandles`.
+ */
+export function combineReconcileCandles(
+  coarseBars: readonly PaperCandleBar[],
+  fineBars: readonly PaperCandleBar[]
+): PaperCandleBar[] {
+  const toStartMs = (c: PaperCandleBar): number =>
+    typeof c.startTimeMs === 'number' && Number.isFinite(c.startTimeMs) && c.startTimeMs > 0
+      ? c.startTimeMs
+      : c.time * 1000;
+
+  if (coarseBars.length === 0) return [...fineBars];
+  if (fineBars.length === 0) return [...coarseBars];
+
+  let earliestFineMs = Number.POSITIVE_INFINITY;
+  for (const bar of fineBars) {
+    const ms = toStartMs(bar);
+    if (Number.isFinite(ms) && ms > 0 && ms < earliestFineMs) {
+      earliestFineMs = ms;
+    }
+  }
+  if (!Number.isFinite(earliestFineMs)) return [...coarseBars];
+
+  const olderCoarse = coarseBars.filter((bar) => toStartMs(bar) < earliestFineMs);
+  return [...olderCoarse, ...fineBars];
+}
+
 

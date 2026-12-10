@@ -1644,6 +1644,39 @@ export class AppDatabase {
     }
   }
 
+  public listActivePaperAccounts(): Array<{
+    userId: string;
+    state: PaperAccountState;
+    updatedAt: number;
+  }> {
+    const rows = this.db
+      .prepare('SELECT user_id, state_json, updated_at FROM user_paper_accounts')
+      .all() as Array<{ user_id: string; state_json: string; updated_at: number }>;
+
+    const active: Array<{ userId: string; state: PaperAccountState; updatedAt: number }> = [];
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.state_json) as PaperAccountState;
+        if (!parsed || typeof parsed !== 'object') continue;
+        const ordersCount = Array.isArray(parsed.orders) ? parsed.orders.length : 0;
+        const positionsCount = Array.isArray(parsed.positions) ? parsed.positions.length : 0;
+        if (ordersCount === 0 && positionsCount === 0) continue;
+        const updatedAt = Number(row.updated_at) || Date.now();
+        active.push({
+          userId: row.user_id,
+          state: {
+            ...parsed,
+            updatedAt,
+          },
+          updatedAt,
+        });
+      } catch {
+        // Ignore corrupt JSON rows
+      }
+    }
+    return active;
+  }
+
   public savePaperAccount(
     userId: string,
     state: PaperAccountState,
