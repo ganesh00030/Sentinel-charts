@@ -65,6 +65,7 @@ interface WorkstationTopToolbarProps {
   rightSidebarOpen: boolean;
   saveStatus: string | null;
   user: UserProfile | null;
+  firebaseUsername?: string | null;
   onOpenSymbolSearch: () => void;
   onChangeInterval: (interval: BybitInterval) => void;
   onToggleFavoriteTimeframe: (interval: BybitInterval) => void;
@@ -120,6 +121,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
   rightSidebarOpen,
   saveStatus,
   user,
+  firebaseUsername = null,
   onOpenSymbolSearch,
   onChangeInterval,
   onToggleFavoriteTimeframe,
@@ -218,12 +220,12 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
             }}
             aria-label={
               user
-                ? `Sentinel Chart Terminal account: ${user.displayName}`
+                ? `Sentinel Chart Terminal account: ${firebaseUsername || user.email || user.displayName}`
                 : 'Sign in to Sentinel Chart Terminal account'
             }
             title={
               user
-                ? `Signed in as ${user.displayName} — Click for account`
+                ? `Signed in as ${firebaseUsername || user.email || user.displayName} — Click for account`
                 : 'Sign In / Sentinel Chart Terminal Account'
             }
             className="relative flex items-center gap-1.5 px-1.5 py-1 rounded-md hover:bg-[#141c2b] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
@@ -246,7 +248,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
             <div
               role="menu"
               data-testid="sentinel-account-menu"
-              className="absolute left-0 top-full mt-1 w-56 bg-[#0d1118] border border-[#1e293b] rounded-lg p-2.5 shadow-2xl z-50 space-y-2"
+              className="absolute left-0 top-full mt-1 w-60 bg-[#0d1118] border border-[#1e293b] rounded-lg p-2.5 shadow-2xl z-50 space-y-2"
             >
               <div className="flex items-center gap-2 pb-2 border-b border-[#1a2232]">
                 <div className="w-8 h-8 rounded-full bg-[#10b981]/15 border border-[#10b981]/40 flex items-center justify-center text-[#10b981] shrink-0">
@@ -254,11 +256,23 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-[#f1f5f9] truncate">
-                    {user.displayName}
+                    {firebaseUsername ? `@${firebaseUsername}` : 'No snapshot username'}
                   </div>
                   <div className="text-[10px] text-[#8b96a8] truncate">{user.email}</div>
                 </div>
               </div>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  onOpenAuth();
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-xs font-medium text-[#00e0ff] hover:bg-[#00e0ff]/10 transition-colors cursor-pointer"
+              >
+                <span>{firebaseUsername ? 'Change Snapshot Username' : 'Set Snapshot Username'}</span>
+              </button>
 
               <button
                 type="button"

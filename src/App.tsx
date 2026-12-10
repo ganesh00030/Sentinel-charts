@@ -284,16 +284,22 @@ import {
   saveFirebaseBybitAccountNames,
   saveFirebaseDrawings,
   saveFirebaseNote,
+  saveFirebaseUsername,
   saveFirebaseWorkspace,
   subscribeFirebaseAlerts,
   subscribeFirebaseDrawings,
   subscribeFirebaseNotes,
+  subscribeFirebaseUserProfile,
   subscribeFirebaseWorkspace,
   toggleFirebaseAlert,
   type FirebaseWorkspaceData,
   type ScopedChartViewportState,
   type WorkspaceDeviceKind,
 } from './lib/firebaseSync';
+import {
+  loadCachedFirebaseUsername,
+  saveCachedFirebaseUsername,
+} from './lib/firebaseUsername';
 import { restoreBybitCredentialsFromFirebaseVault } from './lib/bybitVaultSync';
 import {
   cancelPaperOrder,
@@ -1132,6 +1138,10 @@ export default function App() {
   firebaseUserRef.current = firebaseUser;
   const userDocReadyRef = useRef(userDocReady);
   userDocReadyRef.current = userDocReady;
+  const [firebaseUsername, setFirebaseUsername] = useState<string | null>(() =>
+    loadCachedFirebaseUsername(firebaseUser?.uid)
+  );
+  const prevSnapshotUsernameRef = useRef<string | null>(firebaseUsername);
   const syncDisarmedAlertsToFirebaseRef = useRef((ids: readonly string[]) => {
     const fbUser = firebaseUserRef.current;
     if (!fbUser || !userDocReadyRef.current || ids.length === 0) return;
@@ -4309,6 +4319,30 @@ export default function App() {
     setSnapshotModalOpen(true);
   }, [captureActiveChartSnapshot]);
 
+  const handleSaveFirebaseUsername = useCallback(
+    async (rawUsername: string | null): Promise<string | null> => {
+      const fbUser = firebaseUserRef.current;
+      if (!fbUser) {
+        throw new Error('Sign in with Google / Firebase first to save a username.');
+      }
+      const saved = await saveFirebaseUsername(fbUser.uid, rawUsername);
+      setFirebaseUsername(saved);
+      saveCachedFirebaseUsername(fbUser.uid, saved);
+      return saved;
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (prevSnapshotUsernameRef.current === firebaseUsername) return;
+    prevSnapshotUsernameRef.current = firebaseUsername;
+    if (!snapshotModalOpen) return;
+    const refreshed = captureActiveChartSnapshot();
+    if (refreshed) {
+      setSnapshotDataUrl(refreshed);
+    }
+  }, [firebaseUsername, snapshotModalOpen, captureActiveChartSnapshot]);
+
   const handleApplyAiIndicatorPatch = useCallback(
     (patch: Partial<Omit<IndicatorSettings, 'smc'>> & { smcEnabled?: boolean }) => {
       setIndicators((prev) => {
@@ -5267,7 +5301,14 @@ export default function App() {
       remoteMobileChartStateRef.current = null;
       drawingTemplatesHydratedRef.current = false;
       hasRemoteDrawingTemplatesRef.current = false;
+      setFirebaseUsername(null);
+      saveCachedFirebaseUsername(null, null);
       return;
+    }
+
+    const cachedName = loadCachedFirebaseUsername(firebaseUser.uid);
+    if (cachedName) {
+      setFirebaseUsername((prev) => prev ?? cachedName);
     }
 
     const nextEmail = firebaseUser.email ?? '';
@@ -5292,6 +5333,17 @@ export default function App() {
     if (!userDocReady) return;
 
     const uid = firebaseUser.uid;
+    const unsubProfile = subscribeFirebaseUserProfile(
+      uid,
+      (profile) => {
+        const nextUsername = profile?.username ?? null;
+        setFirebaseUsername(nextUsername);
+        saveCachedFirebaseUsername(uid, nextUsername);
+      },
+      () => {
+        // Non-fatal: keep cached username on transient read errors
+      }
+    );
     const unsubWorkspace = subscribeFirebaseWorkspace(
       uid,
       (ws) => {
@@ -5410,6 +5462,7 @@ export default function App() {
 
     return () => {
       if (drawingsPushTimer) clearTimeout(drawingsPushTimer);
+      unsubProfile();
       unsubWorkspace();
       unsubDrawings();
       unsubLocalDrawings();
@@ -6179,6 +6232,7 @@ export default function App() {
           onOpenSettings={() => setSettingsModalOpen(true)}
           onSaveLayout={() => void handleSaveLayout()}
           onToggleRightSidebar={() => setRightSidebarOpen((v) => !v)}
+          firebaseUsername={firebaseUsername}
           onOpenAuth={() => setAuthModalOpen(true)}
           onLogout={handleLogout}
         />
@@ -6377,7 +6431,7 @@ export default function App() {
                         onToggleMaximizePane={() => handleToggleMaximizePane(tab.id, pane.id)}
                         maximizeShortcutHint={maximizeShortcutHint}
                         doubleClickHudToMaximize={shortcutConfig.options.doubleClickHudToMaximize}
-                        snapshotAuthorName={user?.displayName}
+                        snapshotAuthorName={firebaseUsername ?? undefined}
                       />
                     );
                   })}
@@ -7415,6 +7469,7 @@ export default function App() {
         sessionSettings={sessionSettings}
         isFullscreen={chartFullscreen}
         user={user}
+        firebaseUsername={firebaseUsername}
         onChangeChartType={handleChangeChartType}
         onToggleSessionClock={() =>
           setSessionSettings((prev) => ({ ...prev, showClock: !prev.showClock }))
@@ -7480,6 +7535,10 @@ export default function App() {
         open={authModalOpen}
         onClose={handleCloseAuthModal}
         onAuthenticated={handleModalAuthenticated}
+        firebaseUsername={firebaseUsername}
+        userEmail={user?.email ?? firebaseUser?.email ?? null}
+        onSaveFirebaseUsername={handleSaveFirebaseUsername}
+        onLogout={handleLogout}
       />
 
       <GoogleHandoffOverlay
@@ -7526,6 +7585,10 @@ export default function App() {
         dataUrl={snapshotDataUrl}
         symbol={activeSymbol}
         interval={activePane.interval}
+        firebaseSignedIn={Boolean(firebaseUser)}
+        snapshotUsername={firebaseUsername}
+        onSaveUsername={handleSaveFirebaseUsername}
+        onOpenAuth={() => setAuthModalOpen(true)}
         onSaveToNote={handleQuickSnapshotToNote}
         onClose={() => setSnapshotModalOpen(false)}
       />
@@ -7599,6 +7662,10 @@ export default function App() {
         sessionSettings={sessionSettings}
         userEmail={user?.email ?? firebaseUser?.email ?? null}
         hasBackendSession={Boolean(user && getAccessToken())}
+        firebaseSignedIn={Boolean(firebaseUser)}
+        firebaseUsername={firebaseUsername}
+        onSaveFirebaseUsername={handleSaveFirebaseUsername}
+        onOpenAuth={() => setAuthModalOpen(true)}
         onToggleAutoSave={() => setAutoSaveEnabled((v) => !v)}
         onTriggerAutoSaveNow={performBackgroundAutoSave}
         onChangeSessionSettings={setSessionSettings}

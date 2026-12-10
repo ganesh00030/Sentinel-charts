@@ -4418,5 +4418,42 @@ test('snapshotComposer formats USDT pair, timeframe, price/change, timezone, and
   assert.ok(twoLine.headerHeight > oneLine.headerHeight);
 });
 
+test('firebaseUsername helpers normalize, validate, and sanitize custom snapshot usernames safely', async () => {
+  const {
+    normalizeFirebaseUsernameInput,
+    validateFirebaseUsername,
+    sanitizeStoredFirebaseUsername,
+  } = await import('../../src/lib/firebaseUsername.ts');
+
+  assert.equal(normalizeFirebaseUsernameInput('  @Gani_Trades  '), 'Gani_Trades');
+  assert.equal(normalizeFirebaseUsernameInput('  Gani   Trades  '), 'Gani Trades');
+
+  assert.deepEqual(validateFirebaseUsername('@@Gani_Trades'), {
+    ok: true,
+    username: 'Gani_Trades',
+  });
+  assert.deepEqual(validateFirebaseUsername('Sentinel-01.pro'), {
+    ok: true,
+    username: 'Sentinel-01.pro',
+  });
+
+  const emptyRes = validateFirebaseUsername('   ');
+  assert.equal(emptyRes.ok, false);
+
+  const shortRes = validateFirebaseUsername('A');
+  assert.equal(shortRes.ok, false);
+
+  const longRes = validateFirebaseUsername('A'.repeat(33));
+  assert.equal(longRes.ok, false);
+
+  const xssRes = validateFirebaseUsername('<script>alert(1)</script>');
+  assert.equal(xssRes.ok, false);
+
+  assert.equal(sanitizeStoredFirebaseUsername('@Gani_Trades'), 'Gani_Trades');
+  assert.equal(sanitizeStoredFirebaseUsername('<bad>'), null);
+  assert.equal(sanitizeStoredFirebaseUsername(123), null);
+});
+
+
 
 

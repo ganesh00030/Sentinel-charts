@@ -326,11 +326,9 @@ export function composeSentinelSnapshotCanvas(
   const cardX = metrics.padX;
   const cardY = metrics.topMetaHeight;
 
-  // 2. Top Author + Timestamp Header (above the bordered chart frame)
-  const author = meta.authorName?.trim() || 'Gani Trades';
-  const createdPrefix = `${author} `;
-  const createdMid = 'created with ';
-  const createdBrand = 'Sentinel Charts';
+  // 2. Top Username + Timestamp Header (above the bordered chart frame)
+  // Uses custom Firebase username when configured; never falls back to Gmail full name.
+  const author = meta.authorName?.trim() || '';
   const line1Y = Math.round(18 * s);
   const line2Y = Math.round(35 * s);
 
@@ -339,19 +337,29 @@ export function composeSentinelSnapshotCanvas(
   ctx.textAlign = 'left';
 
   let cursorX = cardX;
-  ctx.font = `600 ${Math.round(11 * s)}px ${SENTINEL_HUD_FONT}`;
-  ctx.fillStyle = '#e6eefc';
-  ctx.fillText(createdPrefix, cursorX, line1Y);
-  cursorX += ctx.measureText(createdPrefix).width;
+  if (author) {
+    const createdPrefix = `${author} `;
+    ctx.font = `600 ${Math.round(11 * s)}px ${SENTINEL_HUD_FONT}`;
+    ctx.fillStyle = '#e6eefc';
+    ctx.fillText(createdPrefix, cursorX, line1Y);
+    cursorX += ctx.measureText(createdPrefix).width;
 
-  ctx.font = `500 ${Math.round(11 * s)}px ${SENTINEL_HUD_FONT}`;
-  ctx.fillStyle = '#93a7c8';
-  ctx.fillText(createdMid, cursorX, line1Y);
-  cursorX += ctx.measureText(createdMid).width;
+    const createdMid = 'created with ';
+    ctx.font = `500 ${Math.round(11 * s)}px ${SENTINEL_HUD_FONT}`;
+    ctx.fillStyle = '#93a7c8';
+    ctx.fillText(createdMid, cursorX, line1Y);
+    cursorX += ctx.measureText(createdMid).width;
+  } else {
+    const createdMid = 'Created with ';
+    ctx.font = `500 ${Math.round(11 * s)}px ${SENTINEL_HUD_FONT}`;
+    ctx.fillStyle = '#93a7c8';
+    ctx.fillText(createdMid, cursorX, line1Y);
+    cursorX += ctx.measureText(createdMid).width;
+  }
 
   ctx.font = `700 ${Math.round(10.5 * s)}px ${SENTINEL_BRAND_FONT}`;
   ctx.fillStyle = '#00e0ff';
-  ctx.fillText(createdBrand, cursorX, line1Y);
+  ctx.fillText('Sentinel Charts', cursorX, line1Y);
 
   const timestampText = formatSnapshotTimestamp(
     meta.nowMs ?? Date.now(),

@@ -3,6 +3,7 @@ import {
   Timestamp,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   onSnapshot,
@@ -53,6 +54,10 @@ import {
   type ScopedChartViewportState,
   type WorkspaceDeviceKind,
 } from './firebaseSyncHelpers';
+import {
+  sanitizeStoredFirebaseUsername,
+  validateFirebaseUsername,
+} from './firebaseUsername';
 
 export {
   buildBoundedDrawingsJson,
@@ -128,6 +133,12 @@ function timestampToIso(value: unknown): string {
   return new Date().toISOString();
 }
 
+export interface FirebaseUserProfileData {
+  uid: string;
+  displayName: string;
+  username: string | null;
+}
+
 /**
  * Ensures /users/{uid} (non-PII profile) exists first (Master Gate),
  * then synchronizes isolated PII at /users/{uid}/private/info.
@@ -155,10 +166,13 @@ export async function ensureFirebaseUserDocs(fbUser: FirebaseUser): Promise<void
       if (photoURL) payload.photoURL = photoURL;
       await setDoc(userRef, payload);
     } else {
+      const existingData = existing.data() ?? {};
       const updatePayload: Record<string, unknown> = {
-        displayName,
         updatedAt: serverTimestamp(),
       };
+      if (typeof existingData.displayName !== 'string' || !existingData.displayName.trim()) {
+        updatePayload.displayName = displayName;
+      }
       if (photoURL) updatePayload.photoURL = photoURL;
       await updateDoc(userRef, updatePayload);
     }
@@ -188,6 +202,89 @@ export async function ensureFirebaseUserDocs(fbUser: FirebaseUser): Promise<void
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, privatePath);
     }
+  }
+}
+
+export function subscribeFirebaseUserProfile(
+  uid: string,
+  onProfile: (profile: FirebaseUserProfileData | null) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!db) return () => {};
+  const safeUid = sanitizeId(uid, 'u');
+  const userPath = `users/${safeUid}`;
+  const userRef = doc(db, 'users', safeUid);
+
+  return onSnapshot(
+    userRef,
+    (snap) => {
+      if (!snap.exists()) {
+        onProfile(null);
+        return;
+      }
+      const data = snap.data() ?? {};
+      onProfile({
+        uid: safeUid,
+        displayName:
+          typeof data.displayName === 'string' && data.displayName.trim()
+            ? data.displayName.trim()
+            : 'Trader',
+        username: sanitizeStoredFirebaseUsername(data.username),
+      });
+    },
+    (err) => {
+      if (onError) onError(err);
+      handleFirestoreError(err, OperationType.GET, userPath);
+    }
+  );
+}
+
+export async function saveFirebaseUsername(
+  uid: string,
+  rawUsername: string | null
+): Promise<string | null> {
+  if (!db) {
+    throw new Error('Firebase Firestore is not configured in this build.');
+  }
+  const safeUid = sanitizeId(uid, 'u');
+  const userPath = `users/${safeUid}`;
+  const userRef = doc(db, 'users', safeUid);
+
+  if (rawUsername === null || !rawUsername.trim()) {
+    try {
+      await setDoc(
+        userRef,
+        {
+          uid: safeUid,
+          username: deleteField(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      return null;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, userPath);
+    }
+  }
+
+  const check = validateFirebaseUsername(rawUsername);
+  if (!check.ok) {
+    throw new Error(check.error);
+  }
+
+  try {
+    await setDoc(
+      userRef,
+      {
+        uid: safeUid,
+        username: check.username,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return check.username;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, userPath);
   }
 }
 

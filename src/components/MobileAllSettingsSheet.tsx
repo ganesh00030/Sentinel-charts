@@ -27,6 +27,7 @@ interface MobileAllSettingsSheetProps {
   sessionSettings: TradingSessionSettings;
   isFullscreen: boolean;
   user: UserProfile | null;
+  firebaseUsername?: string | null;
   onChangeChartType: (ct: ChartType) => void;
   onToggleSessionClock: () => void;
   onToggleSessionBoxes: () => void;
@@ -69,6 +70,7 @@ export function MobileAllSettingsSheet({
   sessionSettings,
   isFullscreen,
   user,
+  firebaseUsername = null,
   onChangeChartType,
   onToggleSessionClock,
   onToggleSessionBoxes,
@@ -354,7 +356,13 @@ export function MobileAllSettingsSheet({
           >
             <span className="inline-flex items-center gap-2 text-[#f1f5f9] font-medium">
               <User className="w-4 h-4 text-[#10b981]" aria-hidden="true" />
-              <span>{user ? `Signed in as ${user.displayName}` : 'Sign In / Cloud Sync'}</span>
+              <span>
+                {user
+                  ? firebaseUsername
+                    ? `@${firebaseUsername} · Set Username`
+                    : 'Firebase Account · Set Username'
+                  : 'Sign In / Cloud Sync'}
+              </span>
             </span>
             <Settings className="w-3.5 h-3.5 text-[#8b96a8]" aria-hidden="true" />
           </button>

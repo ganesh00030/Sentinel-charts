@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { Activity, Check, Clock, Download, Globe, HardDrive, Upload, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Activity, AtSign, Check, Clock, Download, Globe, HardDrive, Upload, X } from 'lucide-react';
 import type {
   TradingSessionSettings,
   WorkspaceBackupPayload,
@@ -13,6 +13,10 @@ interface WorkspaceSettingsModalProps {
   sessionSettings: TradingSessionSettings;
   userEmail?: string | null;
   hasBackendSession?: boolean;
+  firebaseSignedIn?: boolean;
+  firebaseUsername?: string | null;
+  onSaveFirebaseUsername?: (username: string | null) => Promise<string | null>;
+  onOpenAuth?: () => void;
   onToggleAutoSave: () => void;
   onTriggerAutoSaveNow: () => void;
   onChangeSessionSettings: (next: TradingSessionSettings) => void;
@@ -26,6 +30,11 @@ export function WorkspaceSettingsModal({
   lastAutoSaveAt,
   autoSaveEnabled,
   sessionSettings,
+  userEmail,
+  firebaseSignedIn = false,
+  firebaseUsername = null,
+  onSaveFirebaseUsername,
+  onOpenAuth,
   onToggleAutoSave,
   onTriggerAutoSaveNow,
   onChangeSessionSettings,
@@ -37,8 +46,37 @@ export function WorkspaceSettingsModal({
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [usernameInput, setUsernameInput] = useState(firebaseUsername ?? '');
+  const [savingUsername, setSavingUsername] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setUsernameInput(firebaseUsername ?? '');
+    setStatus(null);
+    setError(null);
+  }, [open, firebaseUsername]);
 
   if (!open) return null;
+
+  const handleSaveUsername = async () => {
+    if (!onSaveFirebaseUsername || savingUsername) return;
+    setError(null);
+    setStatus(null);
+    setSavingUsername(true);
+    try {
+      const saved = await onSaveFirebaseUsername(usernameInput);
+      setUsernameInput(saved ?? '');
+      setStatus(
+        saved
+          ? `Firebase snapshot username saved as "${saved}".`
+          : 'Firebase snapshot username cleared.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update Firebase username.');
+    } finally {
+      setSavingUsername(false);
+    }
+  };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -94,6 +132,73 @@ export function WorkspaceSettingsModal({
           </div>
 
           <div className="p-4 space-y-4 overflow-y-auto">
+            {/* Firebase Snapshot Username */}
+            <section className="bg-[#07090e] border border-[#1a2232] rounded-lg p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <AtSign className="w-4 h-4 text-[#00e0ff]" aria-hidden="true" />
+                  <div>
+                    <h3 className="text-xs font-semibold text-[#f1f5f9]">
+                      Firebase Snapshot Username
+                    </h3>
+                    <p className="text-[11px] text-[#8b96a8]">
+                      Shown on exported chart snapshots instead of Gmail full name.
+                    </p>
+                  </div>
+                </div>
+                {firebaseUsername && (
+                  <span className="text-[11px] font-mono-tabular text-[#00e0ff] shrink-0">
+                    @{firebaseUsername}
+                  </span>
+                )}
+              </div>
+
+              {firebaseSignedIn ? (
+                <div className="space-y-2 pt-1 border-t border-[#141c2a]">
+                  {userEmail && (
+                    <div className="text-[10.5px] text-[#64779a] truncate">{userEmail}</div>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={usernameInput}
+                      onChange={(e) => setUsernameInput(e.target.value)}
+                      placeholder="e.g. Gani_Trades"
+                      maxLength={32}
+                      disabled={savingUsername}
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[#04060d] border border-[#1e2d4a] focus:border-[#00e0ff] outline-none text-xs text-[#f1f5f9] placeholder:text-[#64779a]"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingUsername || !onSaveFirebaseUsername}
+                      onClick={() => void handleSaveUsername()}
+                      className="px-3 py-1.5 rounded-md sentinel-grad-btn text-xs font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+                    >
+                      {savingUsername ? 'Saving...' : 'Save'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="pt-1 border-t border-[#141c2a] flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#8b96a8]">
+                    Sign in with Firebase to save your snapshot username.
+                  </span>
+                  {onOpenAuth && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenAuth();
+                      }}
+                      className="px-2.5 py-1 rounded bg-[#141c2b] border border-[#243248] text-[#00e0ff] text-xs font-semibold hover:border-[#00e0ff] cursor-pointer shrink-0"
+                    >
+                      Sign In
+                    </button>
+                  )}
+                </div>
+              )}
+            </section>
+
             {/* Trading Sessions Overlay & Progress Pill */}
             <section className="bg-[#07090e] border border-[#1a2232] rounded-lg p-3.5 space-y-3">
               <div className="flex items-center gap-2">

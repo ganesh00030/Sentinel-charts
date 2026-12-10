@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, Check, Download, FileText, Share2, X } from 'lucide-react';
+import { AlertCircle, AtSign, Check, Download, FileText, Share2, X } from 'lucide-react';
 import type { BybitInterval } from '../../shared/types';
 import { INTERVAL_LABELS } from '../lib/format';
 import {
@@ -13,6 +13,10 @@ interface SnapshotModalProps {
   dataUrl: string | null;
   symbol: string;
   interval: BybitInterval;
+  firebaseSignedIn?: boolean;
+  snapshotUsername?: string | null;
+  onSaveUsername?: (username: string | null) => Promise<string | null>;
+  onOpenAuth?: () => void;
   onSaveToNote: () => void;
   onClose: () => void;
 }
@@ -22,6 +26,10 @@ export function SnapshotModal({
   dataUrl,
   symbol,
   interval,
+  firebaseSignedIn = false,
+  snapshotUsername = null,
+  onSaveUsername,
+  onOpenAuth,
   onSaveToNote,
   onClose,
 }: SnapshotModalProps) {
@@ -29,13 +37,21 @@ export function SnapshotModal({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [editingUsername, setEditingUsername] = useState(false);
+  const [usernameDraft, setUsernameDraft] = useState(snapshotUsername ?? '');
+  const [savingUsername, setSavingUsername] = useState(false);
 
   useEffect(() => {
     setStatus(null);
     setError(null);
     setSaving(false);
     setSharing(false);
-  }, [open, dataUrl]);
+    setEditingUsername(false);
+  }, [open]);
+
+  useEffect(() => {
+    setUsernameDraft(snapshotUsername ?? '');
+  }, [snapshotUsername]);
 
   if (!open) return null;
 
@@ -80,6 +96,27 @@ export function SnapshotModal({
     }
   };
 
+  const handleSaveInlineUsername = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveUsername || savingUsername) return;
+    setError(null);
+    setStatus(null);
+    setSavingUsername(true);
+    try {
+      const saved = await onSaveUsername(usernameDraft);
+      setEditingUsername(false);
+      setStatus(
+        saved
+          ? `Snapshot updated with Firebase username "${saved}".`
+          : 'Snapshot updated without username.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update Firebase username.');
+    } finally {
+      setSavingUsername(false);
+    }
+  };
+
   return (
     <div
       role="dialog"
@@ -113,16 +150,85 @@ export function SnapshotModal({
           </button>
         </div>
 
-        <div className="p-4 overflow-y-auto space-y-4">
+        <div className="p-4 overflow-y-auto space-y-3">
           <div className="rounded-lg border border-[#18243c] bg-[#04060d] overflow-hidden flex items-center justify-center min-h-[180px] p-1">
             {dataUrl ? (
               <img
                 src={dataUrl}
                 alt={`${symbol} ${INTERVAL_LABELS[interval]} chart snapshot`}
-                className="w-full h-auto max-h-[58dvh] object-contain rounded"
+                className="w-full h-auto max-h-[55dvh] object-contain rounded"
               />
             ) : (
               <span className="text-xs text-[#93a7c8]">Capturing chart canvas...</span>
+            )}
+          </div>
+
+          {/* Firebase Snapshot Username Bar */}
+          <div className="rounded-lg border border-[#18243c] bg-[#070b16] px-3 py-2">
+            {editingUsername && firebaseSignedIn && onSaveUsername ? (
+              <form onSubmit={(e) => void handleSaveInlineUsername(e)} className="flex items-center gap-2">
+                <AtSign className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
+                <input
+                  type="text"
+                  value={usernameDraft}
+                  onChange={(e) => setUsernameDraft(e.target.value)}
+                  placeholder="Enter Firebase username (e.g. Gani_Trades)"
+                  maxLength={32}
+                  disabled={savingUsername}
+                  autoFocus
+                  className="flex-1 min-w-0 px-2.5 py-1 rounded bg-[#04060d] border border-[#1e2d4a] focus:border-[#00e0ff] outline-none text-xs text-[#e6eefc] placeholder:text-[#64779a]"
+                />
+                <button
+                  type="submit"
+                  disabled={savingUsername}
+                  className="px-2.5 py-1 rounded sentinel-grad-btn text-xs font-semibold cursor-pointer shrink-0"
+                >
+                  {savingUsername ? 'Saving...' : 'Save'}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingUsername}
+                  onClick={() => {
+                    setEditingUsername(false);
+                    setUsernameDraft(snapshotUsername ?? '');
+                  }}
+                  className="px-2 py-1 rounded text-xs text-[#93a7c8] hover:text-[#e6eefc] cursor-pointer shrink-0"
+                >
+                  Cancel
+                </button>
+              </form>
+            ) : (
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <AtSign className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
+                  <span className="text-[#93a7c8] truncate">
+                    Snapshot username:{' '}
+                    <strong className="text-[#e6eefc]">
+                      {snapshotUsername ? snapshotUsername : 'None (Gmail name hidden)'}
+                    </strong>
+                  </span>
+                </div>
+                {firebaseSignedIn && onSaveUsername ? (
+                  <button
+                    type="button"
+                    onClick={() => setEditingUsername(true)}
+                    className="text-[#00e0ff] hover:underline font-medium shrink-0 cursor-pointer"
+                  >
+                    {snapshotUsername ? 'Edit Username' : 'Create Username'}
+                  </button>
+                ) : onOpenAuth ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenAuth();
+                    }}
+                    className="text-[#00e0ff] hover:underline font-medium shrink-0 cursor-pointer"
+                  >
+                    Sign in to set username
+                  </button>
+                ) : null}
+              </div>
             )}
           </div>
 

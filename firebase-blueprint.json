@@ -18,6 +18,13 @@
           "maxLength": 80,
           "description": "Public display name shown in the terminal header."
         },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9._ -]+$",
+          "description": "Custom Firebase handle chosen by the user for chart snapshots instead of Gmail full name."
+        },
         "photoURL": {
           "type": "string",
           "maxLength": 512,
