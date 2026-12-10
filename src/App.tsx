@@ -6377,6 +6377,7 @@ export default function App() {
                         onToggleMaximizePane={() => handleToggleMaximizePane(tab.id, pane.id)}
                         maximizeShortcutHint={maximizeShortcutHint}
                         doubleClickHudToMaximize={shortcutConfig.options.doubleClickHudToMaximize}
+                        snapshotAuthorName={user?.displayName}
                       />
                     );
                   })}

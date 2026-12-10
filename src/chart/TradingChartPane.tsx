@@ -250,6 +250,7 @@ import {
 } from '../lib/crosshairSync';
 import { FuturisticSettingsIcon } from '../components/SentinelLogoIcon';
 import { RedTagFlagIcon } from '../components/RedTagFlagIcon';
+import { composeSentinelSnapshotCanvas } from './snapshotComposer';
 
 export type { CrosshairSyncBus, CrosshairSyncEvent };
 
@@ -354,6 +355,7 @@ interface TradingChartPaneProps {
   onToggleMaximizePane?: () => void;
   maximizeShortcutHint?: string;
   doubleClickHudToMaximize?: boolean;
+  snapshotAuthorName?: string;
 }
 
 const MTF_INTERVALS: readonly BybitInterval[] = ['15', '60', '240', 'D'];
@@ -434,6 +436,7 @@ export const TradingChartPane = memo(function TradingChartPane({
   onToggleMaximizePane,
   maximizeShortcutHint,
   doubleClickHudToMaximize = true,
+  snapshotAuthorName,
 }: TradingChartPaneProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const paneRootRef = useRef<HTMLDivElement | null>(null);
@@ -807,10 +810,17 @@ export const TradingChartPane = memo(function TradingChartPane({
   const symbolRef = useRef(symbol);
   const intervalRef = useRef(interval);
   const replayActiveRef = useRef(replayActive);
+  const instrumentRef = useRef(instrument);
+  const tickerRef = useRef(ticker);
+  const snapshotAuthorRef = useRef(snapshotAuthorName);
+  const sentinelIconImgRef = useRef<HTMLImageElement | null>(null);
 
   symbolRef.current = symbol;
   intervalRef.current = interval;
   replayActiveRef.current = replayActive;
+  instrumentRef.current = instrument;
+  tickerRef.current = ticker;
+  snapshotAuthorRef.current = snapshotAuthorName;
 
   // Helper to snapshot & push Vela's current drawing UI state to App (deduplicated to avoid redundant parent re-renders)
   const emitDrawingUiState = useCallback((force = false) => {
@@ -1201,6 +1211,21 @@ export const TradingChartPane = memo(function TradingChartPane({
     indicators.atr,
   ]);
 
+  // Preload Sentinel icon & display fonts for synchronous high-res Canvas snapshot composition
+  useEffect(() => {
+    if (typeof Image !== 'undefined' && !sentinelIconImgRef.current) {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = '/icons/icon-192x192.png';
+      sentinelIconImgRef.current = img;
+    }
+    if (typeof document !== 'undefined' && 'fonts' in document) {
+      void document.fonts.load('700 12px "Orbitron"').catch(() => {});
+      void document.fonts.load('600 12px "Chakra Petch"').catch(() => {});
+      void document.fonts.load('600 12px "JetBrains Mono"').catch(() => {});
+    }
+  }, []);
+
   // Register composite PNG snapshotter for active pane (Vela composites candles, indicators, Sentinel layers, AND Vela user drawings)
   useEffect(() => {
     if (!isActive) return;
@@ -1208,53 +1233,80 @@ export const TradingChartPane = memo(function TradingChartPane({
       const chart = chartRef.current;
       if (!chart) return null;
       try {
+        let rawChartCanvas: HTMLCanvasElement | null = null;
         const baseCanvas = chart.renderer.screenshotCanvas();
         if (baseCanvas && baseCanvas.width > 0 && baseCanvas.height > 0) {
-          const out = document.createElement('canvas');
-          out.width = baseCanvas.width;
-          out.height = baseCanvas.height;
-          const ctx = out.getContext('2d');
-          if (!ctx) return null;
-          const cfg = chartSettingsRef.current.canvas;
-          if (cfg.bgType === 'gradient') {
-            const grad = ctx.createLinearGradient(0, 0, 0, out.height);
-            grad.addColorStop(0, cfg.bgColor);
-            grad.addColorStop(1, cfg.bgColorBottom);
-            ctx.fillStyle = grad;
-          } else {
-            ctx.fillStyle = cfg.bgColor || '#07090e';
+          const chartOut = document.createElement('canvas');
+          chartOut.width = baseCanvas.width;
+          chartOut.height = baseCanvas.height;
+          const ctx = chartOut.getContext('2d');
+          if (ctx) {
+            const cfg = chartSettingsRef.current.canvas;
+            if (cfg.bgType === 'gradient') {
+              const grad = ctx.createLinearGradient(0, 0, 0, chartOut.height);
+              grad.addColorStop(0, cfg.bgColor);
+              grad.addColorStop(1, cfg.bgColorBottom);
+              ctx.fillStyle = grad;
+            } else {
+              ctx.fillStyle = cfg.bgColor || '#000000';
+            }
+            ctx.fillRect(0, 0, chartOut.width, chartOut.height);
+            ctx.drawImage(baseCanvas, 0, 0);
+            rawChartCanvas = chartOut;
           }
-          ctx.fillRect(0, 0, out.width, out.height);
-          ctx.drawImage(baseCanvas, 0, 0);
-          return out.toDataURL('image/png');
         }
 
         const container = containerRef.current;
-        if (!container) return null;
-        const rect = container.getBoundingClientRect();
-        const width = Math.max(1, Math.round(rect.width * (window.devicePixelRatio || 1)));
-        const height = Math.max(1, Math.round(rect.height * (window.devicePixelRatio || 1)));
-        const canvases = Array.from(container.querySelectorAll('canvas')).filter(
-          (c) => c.width > 0 && c.height > 0
-        );
-        if (canvases.length === 0) return null;
-        const out = document.createElement('canvas');
-        out.width = width;
-        out.height = height;
-        const ctx = out.getContext('2d');
-        if (!ctx) return null;
-        ctx.fillStyle = chartSettingsRef.current.canvas.bgColor || '#07090e';
-        ctx.fillRect(0, 0, out.width, out.height);
-        const dpr = window.devicePixelRatio || 1;
-        for (const c of canvases) {
-          const cr = c.getBoundingClientRect();
-          const dx = Math.round((cr.left - rect.left) * dpr);
-          const dy = Math.round((cr.top - rect.top) * dpr);
-          const dw = Math.max(1, Math.round(cr.width * dpr));
-          const dh = Math.max(1, Math.round(cr.height * dpr));
-          ctx.drawImage(c, dx, dy, dw, dh);
+        if (!rawChartCanvas && container) {
+          const rect = container.getBoundingClientRect();
+          const dpr = window.devicePixelRatio || 1;
+          const width = Math.max(1, Math.round(rect.width * dpr));
+          const height = Math.max(1, Math.round(rect.height * dpr));
+          const canvases = Array.from(container.querySelectorAll('canvas')).filter(
+            (c) => c.width > 0 && c.height > 0
+          );
+          if (canvases.length > 0) {
+            const fallbackOut = document.createElement('canvas');
+            fallbackOut.width = width;
+            fallbackOut.height = height;
+            const ctx = fallbackOut.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = chartSettingsRef.current.canvas.bgColor || '#000000';
+              ctx.fillRect(0, 0, fallbackOut.width, fallbackOut.height);
+              for (const c of canvases) {
+                const cr = c.getBoundingClientRect();
+                const dx = Math.round((cr.left - rect.left) * dpr);
+                const dy = Math.round((cr.top - rect.top) * dpr);
+                const dw = Math.max(1, Math.round(cr.width * dpr));
+                const dh = Math.max(1, Math.round(cr.height * dpr));
+                ctx.drawImage(c, dx, dy, dw, dh);
+              }
+              rawChartCanvas = fallbackOut;
+            }
+          }
         }
-        return out.toDataURL('image/png');
+
+        if (!rawChartCanvas) return null;
+
+        const containerWidth = container?.getBoundingClientRect().width ?? 0;
+        const actualDpr =
+          containerWidth > 0
+            ? rawChartCanvas.width / containerWidth
+            : window.devicePixelRatio || 1;
+
+        const framedCanvas = composeSentinelSnapshotCanvas(rawChartCanvas, {
+          symbol: symbolRef.current,
+          interval: intervalRef.current,
+          instrument: instrumentRef.current,
+          ticker: tickerRef.current,
+          chartSettings: chartSettingsRef.current,
+          authorName: snapshotAuthorRef.current,
+          nowMs: Date.now(),
+          dpr: actualDpr,
+          brandIcon: sentinelIconImgRef.current,
+        });
+
+        return (framedCanvas ?? rawChartCanvas).toDataURL('image/png');
       } catch {
         return null;
       }

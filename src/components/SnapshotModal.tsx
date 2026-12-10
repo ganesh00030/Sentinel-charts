@@ -90,51 +90,51 @@ export function SnapshotModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl bg-[#0d1118] border border-[#1e293b] rounded-xl overflow-hidden shadow-2xl flex flex-col max-h-[90dvh]"
+        className="w-full max-w-2xl bg-[#090f1e] border border-[#1e2d4a] rounded-xl overflow-hidden shadow-2xl flex flex-col max-h-[92dvh]"
       >
-        <div className="px-4 py-3 border-b border-[#1a2232] flex items-center justify-between">
+        <div className="px-4 py-3 border-b border-[#18243c] flex items-center justify-between bg-[#0c1326]">
           <div>
-            <h2 className="font-sentinel text-sm font-bold tracking-wider uppercase text-[#f1f5f9]">
-              Chart Snapshot · {symbol} ({INTERVAL_LABELS[interval]})
+            <h2 className="font-sentinel-brand text-xs sm:text-sm font-bold tracking-wider uppercase text-[#e6eefc]">
+              Chart Snapshot · <span className="text-[#00e0ff]">{symbol}</span> ({INTERVAL_LABELS[interval]})
             </h2>
-            <p className="text-[11px] text-[#8b96a8]">
+            <p className="text-[11px] text-[#93a7c8]">
               {nativeAndroid
-                ? 'Save high-res PNG to Gallery or share directly to other apps'
-                : 'Save high-res PNG or share directly to other apps'}
+                ? 'Save high-res Sentinel PNG to Gallery or share directly to other apps'
+                : 'Save high-res Sentinel PNG or share directly to other apps'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close snapshot modal"
-            className="p-1 text-[#8b96a8] hover:text-[#f1f5f9] cursor-pointer"
+            className="p-1 text-[#93a7c8] hover:text-[#00e0ff] cursor-pointer"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
         <div className="p-4 overflow-y-auto space-y-4">
-          <div className="rounded-lg border border-[#1a2232] bg-[#07090e] overflow-hidden flex items-center justify-center min-h-[180px]">
+          <div className="rounded-lg border border-[#18243c] bg-[#04060d] overflow-hidden flex items-center justify-center min-h-[180px] p-1">
             {dataUrl ? (
               <img
                 src={dataUrl}
                 alt={`${symbol} ${INTERVAL_LABELS[interval]} chart snapshot`}
-                className="w-full h-auto max-h-[52dvh] object-contain"
+                className="w-full h-auto max-h-[58dvh] object-contain rounded"
               />
             ) : (
-              <span className="text-xs text-[#8b96a8]">Capturing chart canvas...</span>
+              <span className="text-xs text-[#93a7c8]">Capturing chart canvas...</span>
             )}
           </div>
 
           {status && (
-            <div className="flex items-center gap-2 text-xs text-[#10b981] bg-[#10b981]/10 border border-[#10b981]/35 rounded-md px-3 py-2">
+            <div className="flex items-center gap-2 text-xs text-[#00ff9d] bg-[#00ff9d]/10 border border-[#00ff9d]/35 rounded-md px-3 py-2">
               <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{status}</span>
             </div>
           )}
 
           {error && (
-            <div className="flex items-center gap-2 text-xs text-[#f43f5e] bg-[#f43f5e]/10 border border-[#f43f5e]/35 rounded-md px-3 py-2">
+            <div className="flex items-center gap-2 text-xs text-[#ff4d6d] bg-[#ff4d6d]/10 border border-[#ff4d6d]/35 rounded-md px-3 py-2">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{error}</span>
             </div>
@@ -145,7 +145,7 @@ export function SnapshotModal({
               type="button"
               disabled={!dataUrl || saving}
               onClick={() => void handleSaveImage()}
-              className="py-2.5 px-3 rounded-lg bg-[#10b981] text-[#07090e] font-semibold text-xs inline-flex items-center justify-center gap-1.5 hover:bg-[#0ea572] disabled:opacity-40 transition-colors cursor-pointer"
+              className="py-2.5 px-3 rounded-lg sentinel-grad-btn font-semibold text-xs inline-flex items-center justify-center gap-1.5 disabled:opacity-40 transition-all cursor-pointer"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
               <span>{saving ? 'Saving...' : nativeAndroid ? 'Save to Gallery' : 'Save Image'}</span>
@@ -155,9 +155,9 @@ export function SnapshotModal({
               type="button"
               disabled={!dataUrl || sharing}
               onClick={() => void handleShareImage()}
-              className="py-2.5 px-3 rounded-lg bg-[#1e293b] text-[#f1f5f9] border border-[#334155] font-semibold text-xs inline-flex items-center justify-center gap-1.5 hover:border-[#10b981] disabled:opacity-40 transition-colors cursor-pointer"
+              className="py-2.5 px-3 rounded-lg bg-[#0c1326] text-[#e6eefc] border border-[#1e2d4a] font-semibold text-xs inline-flex items-center justify-center gap-1.5 hover:border-[#00e0ff] disabled:opacity-40 transition-colors cursor-pointer"
             >
-              <Share2 className="w-4 h-4 text-[#38bdf8]" aria-hidden="true" />
+              <Share2 className="w-4 h-4 text-[#00e0ff]" aria-hidden="true" />
               <span>{sharing ? 'Opening Share...' : 'Share Image'}</span>
             </button>
 
@@ -167,7 +167,7 @@ export function SnapshotModal({
                 onClose();
                 onSaveToNote();
               }}
-              className="py-2.5 px-3 rounded-lg bg-[#07090e] text-[#cbd5e1] border border-[#1e293b] font-semibold text-xs inline-flex items-center justify-center gap-1.5 hover:border-[#00e0ff] hover:text-[#00e0ff] transition-colors cursor-pointer"
+              className="py-2.5 px-3 rounded-lg bg-[#04060d] text-[#cbd5e1] border border-[#18243c] font-semibold text-xs inline-flex items-center justify-center gap-1.5 hover:border-[#00e0ff] hover:text-[#00e0ff] transition-colors cursor-pointer"
             >
               <FileText className="w-4 h-4" aria-hidden="true" />
               <span>Attach to Note</span>

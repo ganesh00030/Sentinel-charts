@@ -4349,5 +4349,74 @@ test('dataUrlToPngBlob decodes base64 PNG snapshot cleanly for save & share', as
   assert.equal(blob.size, Buffer.from(samplePngBase64, 'base64').length);
 });
 
+test('snapshotComposer formats USDT pair, timeframe, price/change, timezone, and Sentinel Charts brand', async () => {
+  const {
+    buildSnapshotPairSummary,
+    formatSnapshotTimestamp,
+    resolveSnapshotLayoutMetrics,
+    SENTINEL_BRAND_FONT,
+    SENTINEL_BRAND_TEXT,
+  } = await import('../../src/chart/snapshotComposer.ts');
+
+  assert.equal(SENTINEL_BRAND_TEXT, 'SENTINEL CHARTS');
+  assert.ok(SENTINEL_BRAND_FONT.includes('Orbitron'));
+
+  const summary = buildSnapshotPairSummary({
+    symbol: 'AAVEUSDT',
+    interval: '15',
+    instrument: {
+      symbol: 'AAVEUSDT',
+      baseCoin: 'AAVE',
+      quoteCoin: 'USDT',
+      settleCoin: 'USDT',
+      contractType: 'LinearPerpetual',
+      status: 'Trading',
+      priceScale: 2,
+      tickSize: 0.01,
+      minOrderQty: 0.1,
+      qtyStep: 0.1,
+      maxLeverage: 50,
+      fundingIntervalMinutes: 480,
+      launchTime: 1600000000000,
+    },
+    ticker: {
+      symbol: 'AAVEUSDT',
+      lastPrice: 97.75,
+      prevPrice24h: 97.97,
+      price24hPcnt: -0.0022,
+      highPrice24h: 102,
+      lowPrice24h: 94,
+      turnover24h: 50000000,
+      volume24h: 500000,
+      fundingRate: 0.0001,
+      nextFundingTime: Date.now() + 3600000,
+      openInterest: 100000,
+      openInterestValue: 9775000,
+      markPrice: 97.75,
+      indexPrice: 97.74,
+      bid1Price: 97.74,
+      ask1Price: 97.76,
+      updatedAt: Date.now(),
+    },
+  });
+
+  assert.equal(summary.symbol, 'AAVEUSDT');
+  assert.equal(summary.timeframeLabel, '15m');
+  assert.equal(summary.quoteCoin, 'USDT');
+  assert.equal(summary.contractLabel, 'AAVEUSDT Perpetual Contract · 15m · Bybit');
+  assert.equal(summary.priceText, '97.75');
+  assert.equal(summary.changeText, '-0.22 (-0.22%)');
+  assert.equal(summary.isPositive, false);
+
+  const formattedTime = formatSnapshotTimestamp(Date.UTC(2026, 11, 10, 4, 4, 0), 'Asia/Kolkata');
+  assert.match(formattedTime, /Dec 10, 2026 09:34 UTC\+5:30/);
+
+  const oneLine = resolveSnapshotLayoutMetrics(1080, 1800, 3, false);
+  const twoLine = resolveSnapshotLayoutMetrics(1080, 1800, 3, true);
+  assert.ok(oneLine.totalWidth > 1080);
+  assert.ok(oneLine.totalHeight > 1800);
+  assert.ok(twoLine.headerHeight > oneLine.headerHeight);
+});
+
 
 
