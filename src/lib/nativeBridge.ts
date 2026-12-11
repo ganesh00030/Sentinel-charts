@@ -27,6 +27,16 @@ interface SentinelDevicePlugin {
     enabled: boolean;
     token?: string;
   }): Promise<{ configured: boolean }>;
+  getBackgroundAlertDiagnostics(): Promise<{
+    hasCredentials: boolean;
+    notificationsEnabled: boolean;
+    ignoringBatteryOptimizations: boolean;
+    lastPollAtMs: number;
+    lastPollHttpCode: number;
+    lastPollError: string;
+    lastPollDelivered: number;
+  }>;
+  openBatteryOptimizationSettings(): Promise<{ opened: boolean }>;
   saveAuthToken(options: { token: string }): Promise<{ saved: boolean }>;
   getAuthToken(): Promise<{ token: string | null }>;
   clearAuthToken(): Promise<{ cleared: boolean }>;
@@ -321,6 +331,17 @@ export async function requestDeviceNotificationPermission(): Promise<{
   return { supported: false, granted: false, state: 'denied' };
 }
 
+export interface AndroidBackgroundAlertDiagnostics {
+  supported: boolean;
+  hasCredentials: boolean;
+  notificationsEnabled: boolean;
+  ignoringBatteryOptimizations: boolean;
+  lastPollAtMs: number;
+  lastPollHttpCode: number;
+  lastPollError: string;
+  lastPollDelivered: number;
+}
+
 export async function syncAndroidBackgroundAlertPoller(
   enabled: boolean,
   token?: string
@@ -334,6 +355,55 @@ export async function syncAndroidBackgroundAlertPoller(
       ...(token && token.trim() ? { token: token.trim() } : {}),
     });
     return Boolean(res?.configured);
+  } catch {
+    return false;
+  }
+}
+
+export async function getAndroidBackgroundAlertDiagnostics(): Promise<AndroidBackgroundAlertDiagnostics> {
+  if (!isNativeAndroid()) {
+    return {
+      supported: false,
+      hasCredentials: false,
+      notificationsEnabled: false,
+      ignoringBatteryOptimizations: true,
+      lastPollAtMs: 0,
+      lastPollHttpCode: 0,
+      lastPollError: '',
+      lastPollDelivered: 0,
+    };
+  }
+  try {
+    const res = await SentinelDevice.getBackgroundAlertDiagnostics();
+    return {
+      supported: true,
+      hasCredentials: Boolean(res?.hasCredentials),
+      notificationsEnabled: Boolean(res?.notificationsEnabled),
+      ignoringBatteryOptimizations: Boolean(res?.ignoringBatteryOptimizations),
+      lastPollAtMs: typeof res?.lastPollAtMs === 'number' ? res.lastPollAtMs : 0,
+      lastPollHttpCode: typeof res?.lastPollHttpCode === 'number' ? res.lastPollHttpCode : 0,
+      lastPollError: typeof res?.lastPollError === 'string' ? res.lastPollError : '',
+      lastPollDelivered: typeof res?.lastPollDelivered === 'number' ? res.lastPollDelivered : 0,
+    };
+  } catch {
+    return {
+      supported: false,
+      hasCredentials: false,
+      notificationsEnabled: false,
+      ignoringBatteryOptimizations: true,
+      lastPollAtMs: 0,
+      lastPollHttpCode: 0,
+      lastPollError: '',
+      lastPollDelivered: 0,
+    };
+  }
+}
+
+export async function requestIgnoreAndroidBatteryOptimizations(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await SentinelDevice.openBatteryOptimizationSettings();
+    return Boolean(res?.opened);
   } catch {
     return false;
   }

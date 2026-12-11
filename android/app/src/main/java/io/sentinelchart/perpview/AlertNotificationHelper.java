@@ -13,6 +13,7 @@ import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import java.text.SimpleDateFormat;
@@ -30,8 +31,13 @@ public final class AlertNotificationHelper {
     public static final String AUTH_TOKEN_KEY = "jwt_token";
     public static final String API_BASE_URL_KEY = "api_base_url";
     public static final String LAST_POLL_ISO_KEY = "last_poll_iso";
+    public static final String LAST_POLL_AT_MS_KEY = "last_poll_at_ms";
+    public static final String LAST_POLL_HTTP_CODE_KEY = "last_poll_http_code";
+    public static final String LAST_POLL_ERROR_KEY = "last_poll_error";
+    public static final String LAST_POLL_DELIVERED_KEY = "last_poll_delivered";
     private static final String SEEN_IDS_KEY = "seen_alert_log_ids";
     private static final int MAX_SEEN_IDS = 80;
+    private static final int ACCENT_COLOR_GREEN = 0xFF00FF9D;
 
     private AlertNotificationHelper() {}
 
@@ -39,9 +45,27 @@ public final class AlertNotificationHelper {
         if (iso == null) return -1L;
         String clean = iso.trim();
         if (clean.isEmpty()) return -1L;
+
+        // Normalize "+00:00" suffix and microsecond/nanosecond precision to 3-digit milliseconds
+        if (clean.endsWith("+00:00")) {
+            clean = clean.substring(0, clean.length() - 6) + "Z";
+        }
+        int dotIdx = clean.indexOf('.');
+        if (dotIdx > 0 && clean.endsWith("Z")) {
+            String frac = clean.substring(dotIdx + 1, clean.length() - 1);
+            if (frac.length() > 3) {
+                clean = clean.substring(0, dotIdx + 1) + frac.substring(0, 3) + "Z";
+            } else if (frac.length() == 1) {
+                clean = clean.substring(0, dotIdx + 1) + frac + "00Z";
+            } else if (frac.length() == 2) {
+                clean = clean.substring(0, dotIdx + 1) + frac + "0Z";
+            }
+        }
+
         String[] patterns = new String[] {
             "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
             "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd HH:mm:ss.SSS",
             "yyyy-MM-dd HH:mm:ss"
         };
         for (String pattern : patterns) {
@@ -72,6 +96,32 @@ public final class AlertNotificationHelper {
             return candMs > baseMs;
         }
         return candidateIso.trim().compareTo(baselineIso.trim()) > 0;
+    }
+
+    public static boolean isIgnoringBatteryOptimizations(Context ctx) {
+        if (ctx == null) return true;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            return pm == null || pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    public static void recordPollOutcome(Context ctx, int httpCode, int deliveredCount, String errorMsg) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(ALERTS_PREFS, Context.MODE_PRIVATE);
+            prefs.edit()
+                .putLong(LAST_POLL_AT_MS_KEY, System.currentTimeMillis())
+                .putInt(LAST_POLL_HTTP_CODE_KEY, httpCode)
+                .putInt(LAST_POLL_DELIVERED_KEY, Math.max(0, deliveredCount))
+                .putString(LAST_POLL_ERROR_KEY, errorMsg != null ? errorMsg : "")
+                .apply();
+        } catch (Throwable ignored) {
+            // Non-fatal diagnostics
+        }
     }
 
     public static void ensureChannel(Context ctx) {
@@ -196,11 +246,6 @@ public final class AlertNotificationHelper {
         String safeBody =
             (body != null && !body.trim().isEmpty()) ? body.trim() : "Price alert condition met.";
 
-        int iconRes = ctx.getApplicationInfo().icon;
-        if (iconRes == 0) {
-            iconRes = android.R.drawable.ic_popup_reminder;
-        }
-
         Intent launchIntent = new Intent(ctx, MainActivity.class);
         launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (symbol != null && !symbol.trim().isEmpty()) {
@@ -218,7 +263,8 @@ public final class AlertNotificationHelper {
         PendingIntent contentIntent = PendingIntent.getActivity(ctx, notifyId, launchIntent, pendingFlags);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_ID)
-            .setSmallIcon(iconRes)
+            .setSmallIcon(R.drawable.ic_stat_sentinel)
+            .setColor(ACCENT_COLOR_GREEN)
             .setContentTitle(safeTitle)
             .setContentText(safeBody)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))

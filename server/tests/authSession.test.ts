@@ -6,7 +6,11 @@ import http from 'node:http';
 import { AppDatabase } from '../db/database.ts';
 import { createAuthRouter } from '../routes/authRoutes.ts';
 import { verifyFirebaseIdToken } from '../auth/firebaseTokenVerifier.ts';
-import { signAccessToken } from '../auth/authService.ts';
+import {
+  initAuthSigningSecret,
+  signAccessToken,
+  verifyAccessToken,
+} from '../auth/authService.ts';
 import { createUserRouter } from '../routes/userRoutes.ts';
 
 async function withAuthServer(
@@ -450,5 +454,26 @@ test('Google OAuth Handoff endpoints complete passwordless Gmail login for Andro
   } finally {
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     db.close();
+  }
+});
+
+test('initAuthSigningSecret persists fallback JWT signing secret in SQLite app_settings when JWT_SECRET is unset', () => {
+  const prevJwtSecret = process.env.JWT_SECRET;
+  delete process.env.JWT_SECRET;
+  const db = new AppDatabase(':memory:');
+
+  try {
+    initAuthSigningSecret(db);
+    const savedSecret = db.getAppSetting('auth_jwt_fallback_secret_v1');
+    assert.ok(savedSecret && savedSecret.length >= 32);
+
+    const token = signAccessToken({ id: 'user-bg-poll', email: 'bg@sentinel.test' });
+    const verified = verifyAccessToken(token);
+    assert.deepEqual(verified, { sub: 'user-bg-poll', email: 'bg@sentinel.test' });
+  } finally {
+    db.close();
+    if (prevJwtSecret !== undefined) {
+      process.env.JWT_SECRET = prevJwtSecret;
+    }
   }
 });

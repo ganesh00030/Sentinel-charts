@@ -7,9 +7,30 @@ import type { AppDatabase } from '../db/database.ts';
 const SCRYPT_KEY_LENGTH = 64;
 const JWT_EXPIRY = '30d';
 
+const JWT_FALLBACK_SETTING_KEY = 'auth_jwt_fallback_secret_v1';
+
 // Runtime-generated fallback ensures zero hardcoded signing keys if JWT_SECRET is not set.
+// When initAuthSigningSecret(db) is called on boot, it persists this fallback in SQLite app_settings
+// so Render restarts/redeploys never invalidate existing Android background poller or user JWTs.
 const FALLBACK_EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
+let persistedFallbackSecret: string | null = null;
 let warnedShortJwtSecret = false;
+
+export function initAuthSigningSecret(db: AppDatabase): void {
+  if (process.env.JWT_SECRET?.trim()) return;
+  try {
+    const existing = db.getAppSetting(JWT_FALLBACK_SETTING_KEY)?.trim();
+    if (existing && existing.length >= 32) {
+      persistedFallbackSecret = existing;
+      return;
+    }
+    const nextSecret = persistedFallbackSecret ?? FALLBACK_EPHEMERAL_SECRET;
+    db.setAppSetting(JWT_FALLBACK_SETTING_KEY, nextSecret);
+    persistedFallbackSecret = nextSecret;
+  } catch (err) {
+    console.warn('[Auth] Failed to persist fallback JWT signing secret:', err);
+  }
+}
 
 function getJwtSecret(): string {
   let configured = process.env.JWT_SECRET?.trim() ?? '';
@@ -20,7 +41,7 @@ function getJwtSecret(): string {
     configured = configured.slice(1, -1).trim();
   }
   if (!configured) {
-    return FALLBACK_EPHEMERAL_SECRET;
+    return persistedFallbackSecret ?? FALLBACK_EPHEMERAL_SECRET;
   }
   if (configured.length < 16) {
     if (!warnedShortJwtSecret) {

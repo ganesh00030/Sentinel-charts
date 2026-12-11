@@ -22,17 +22,32 @@ import org.json.JSONObject;
  * even when no google-services.json / FCM cloud push project is bundled, and fires native
  * Android notifications for newly triggered alerts.
  *
- * Uses a fast chained one-shot job (~90-180s while awake) backed by a 15-minute persisted
- * periodic watchdog job so alerts arrive promptly without requiring FCM.
+ * Coordinates a 15-minute persisted periodic JobScheduler watchdog, a fast chained job,
+ * an immediate cold-start catch-up job, and AlertPollAlarmReceiver for Doze resilience.
  */
 public class AlertPollJobService extends JobService {
     private static final int JOB_ID_PERIODIC = 4401;
     private static final int JOB_ID_FAST = 4402;
+    private static final int JOB_ID_CATCHUP = 4404;
     private static final long PERIODIC_INTERVAL_MS = 15L * 60L * 1000L;
-    private static final long FAST_MIN_LATENCY_MS = 90L * 1000L;
-    private static final long FAST_MAX_DEADLINE_MS = 180L * 1000L;
+    private static final long FAST_MIN_LATENCY_MS = 120L * 1000L;
+    private static final long FAST_MAX_DEADLINE_MS = 240L * 1000L;
+    private static final int JOB_CONNECT_TIMEOUT_MS = 25_000;
+    private static final int JOB_READ_TIMEOUT_MS = 25_000;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private volatile boolean cancelled = false;
+
+    public enum PollOutcome {
+        OK,
+        NOTIFICATIONS_DISABLED,
+        NO_CREDENTIALS,
+        AUTH_EXPIRED,
+        NETWORK_ERROR
+    }
+
+    public interface CancelCheck {
+        boolean isCancelled();
+    }
 
     public static boolean hasCredentials(Context ctx) {
         if (ctx == null) return false;
@@ -46,6 +61,7 @@ public class AlertPollJobService extends JobService {
     public static void schedule(Context ctx) {
         if (ctx == null || !hasCredentials(ctx)) return;
         AlertNotificationHelper.seedLastPollIsoNowIfEmpty(ctx);
+        AlertPollAlarmReceiver.scheduleNext(ctx);
 
         JobScheduler scheduler = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         if (scheduler == null) return;
@@ -68,6 +84,23 @@ public class AlertPollJobService extends JobService {
         scheduleFastChain(ctx, scheduler, component, false);
     }
 
+    public static void scheduleImmediateCatchUp(Context ctx) {
+        if (ctx == null || !hasCredentials(ctx)) return;
+        JobScheduler scheduler = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+        if (scheduler == null) return;
+        ComponentName component = new ComponentName(ctx, AlertPollJobService.class);
+        JobInfo catchupJob = new JobInfo.Builder(JOB_ID_CATCHUP, component)
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setMinimumLatency(0L)
+            .setOverrideDeadline(5_000L)
+            .build();
+        try {
+            scheduler.schedule(catchupJob);
+        } catch (Throwable ignored) {
+            // Non-fatal
+        }
+    }
+
     private static void scheduleFastChain(
         Context ctx,
         JobScheduler scheduler,
@@ -85,17 +118,19 @@ public class AlertPollJobService extends JobService {
         try {
             scheduler.schedule(fastJob);
         } catch (Throwable ignored) {
-            // Fall back to periodic watchdog job
+            // Fall back to periodic watchdog job + AlarmManager receiver
         }
     }
 
     public static void cancel(Context ctx) {
         if (ctx == null) return;
+        AlertPollAlarmReceiver.cancel(ctx);
         JobScheduler scheduler = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         if (scheduler != null) {
             try {
                 scheduler.cancel(JOB_ID_PERIODIC);
                 scheduler.cancel(JOB_ID_FAST);
+                scheduler.cancel(JOB_ID_CATCHUP);
             } catch (Throwable ignored) {
                 // ignore
             }
@@ -108,9 +143,15 @@ public class AlertPollJobService extends JobService {
         final Context appCtx = getApplicationContext();
         executor.execute(() -> {
             try {
-                pollAlertLogs(appCtx);
+                pollAlertLogsSync(
+                    appCtx,
+                    JOB_CONNECT_TIMEOUT_MS,
+                    JOB_READ_TIMEOUT_MS,
+                    () -> cancelled
+                );
             } finally {
                 if (!cancelled && hasCredentials(appCtx)) {
+                    AlertPollAlarmReceiver.scheduleNext(appCtx);
                     JobScheduler scheduler =
                         (JobScheduler) appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
                     if (scheduler != null) {
@@ -140,15 +181,25 @@ public class AlertPollJobService extends JobService {
         super.onDestroy();
     }
 
-    private void pollAlertLogs(Context ctx) {
-        if (cancelled || !AlertNotificationHelper.areNotificationsEnabled(ctx)) return;
+    public static PollOutcome pollAlertLogsSync(
+        Context ctx,
+        int connectTimeoutMs,
+        int readTimeoutMs,
+        CancelCheck cancelCheck
+    ) {
+        if (ctx == null) return PollOutcome.NO_CREDENTIALS;
+        if (cancelCheck != null && cancelCheck.isCancelled()) return PollOutcome.NETWORK_ERROR;
+        if (!AlertNotificationHelper.areNotificationsEnabled(ctx)) {
+            AlertNotificationHelper.recordPollOutcome(ctx, 0, 0, "Notification permission off");
+            return PollOutcome.NOTIFICATIONS_DISABLED;
+        }
 
         SharedPreferences authPrefs =
             ctx.getSharedPreferences(AlertNotificationHelper.AUTH_PREFS, Context.MODE_PRIVATE);
         String token = authPrefs.getString(AlertNotificationHelper.AUTH_TOKEN_KEY, null);
         String baseUrl = authPrefs.getString(AlertNotificationHelper.API_BASE_URL_KEY, null);
         if (token == null || token.trim().isEmpty() || baseUrl == null || baseUrl.trim().isEmpty()) {
-            return;
+            return PollOutcome.NO_CREDENTIALS;
         }
 
         String endpoint = baseUrl.trim().replaceAll("/+$", "") + "/api/user/alerts/logs?limit=15";
@@ -157,13 +208,25 @@ public class AlertPollJobService extends JobService {
             URL url = new URL(endpoint);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
-            conn.setConnectTimeout(10_000);
-            conn.setReadTimeout(10_000);
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
             conn.setRequestProperty("Authorization", "Bearer " + token.trim());
             conn.setRequestProperty("Accept", "application/json");
 
             int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) return;
+            if (code == 401 || code == 403) {
+                AlertNotificationHelper.recordPollOutcome(
+                    ctx,
+                    code,
+                    0,
+                    "Session expired (" + code + ") — open Sentinel to refresh"
+                );
+                return PollOutcome.AUTH_EXPIRED;
+            }
+            if (code < 200 || code >= 300) {
+                AlertNotificationHelper.recordPollOutcome(ctx, code, 0, "HTTP " + code);
+                return PollOutcome.NETWORK_ERROR;
+            }
 
             StringBuilder sb = new StringBuilder();
             try (BufferedReader reader = new BufferedReader(
@@ -177,7 +240,10 @@ public class AlertPollJobService extends JobService {
 
             JSONObject json = new JSONObject(sb.toString());
             JSONArray logs = json.optJSONArray("logs");
-            if (logs == null || logs.length() == 0) return;
+            if (logs == null || logs.length() == 0) {
+                AlertNotificationHelper.recordPollOutcome(ctx, code, 0, "");
+                return PollOutcome.OK;
+            }
 
             SharedPreferences alertPrefs =
                 ctx.getSharedPreferences(AlertNotificationHelper.ALERTS_PREFS, Context.MODE_PRIVATE);
@@ -197,12 +263,14 @@ public class AlertPollJobService extends JobService {
                 if (newestIso != null) {
                     alertPrefs.edit().putString(AlertNotificationHelper.LAST_POLL_ISO_KEY, newestIso).apply();
                 }
-                return;
+                AlertNotificationHelper.recordPollOutcome(ctx, code, 0, "");
+                return PollOutcome.OK;
             }
 
+            int deliveredCount = 0;
             // Iterate oldest-to-newest for clean notification ordering
             for (int i = logs.length() - 1; i >= 0; i--) {
-                if (cancelled) break;
+                if (cancelCheck != null && cancelCheck.isCancelled()) break;
                 JSONObject item = logs.optJSONObject(i);
                 if (item == null) continue;
                 String triggeredAt = item.optString("triggeredAt", "");
@@ -222,14 +290,23 @@ public class AlertPollJobService extends JobService {
                 String body = (!note.isEmpty() && !"null".equalsIgnoreCase(note))
                     ? (message + "\nNote: " + note)
                     : message;
-                AlertNotificationHelper.showNotification(ctx, id, title, body, symbol);
+                if (AlertNotificationHelper.showNotification(ctx, id, title, body, symbol)) {
+                    deliveredCount += 1;
+                }
             }
 
             if (newestIso != null && !newestIso.equals(lastIso)) {
                 alertPrefs.edit().putString(AlertNotificationHelper.LAST_POLL_ISO_KEY, newestIso).apply();
             }
-        } catch (Throwable ignored) {
-            // Silent network failure; next job will catch up
+            AlertNotificationHelper.recordPollOutcome(ctx, code, deliveredCount, "");
+            return PollOutcome.OK;
+        } catch (Throwable err) {
+            String msg = err.getClass().getSimpleName();
+            if (err.getMessage() != null && !err.getMessage().trim().isEmpty()) {
+                msg = msg + ": " + err.getMessage().trim();
+            }
+            AlertNotificationHelper.recordPollOutcome(ctx, 0, 0, msg);
+            return PollOutcome.NETWORK_ERROR;
         } finally {
             if (conn != null) {
                 conn.disconnect();

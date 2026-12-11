@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monochrome Sentinel Chart notification icon (hexagon frame + candlestick pulse) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.9"
+        android:strokeLineJoin="round"
+        android:pathData="M12,2.2 L20.4,7 L20.4,17 L12,21.8 L3.6,17 L3.6,7 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M7.6,9.5 H9.4 V14.5 H7.6 Z M8.15,7.2 H8.85 V9.5 H8.15 Z M8.15,14.5 H8.85 V16.8 H8.15 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M11.1,7.8 H12.9 V13.2 H11.1 Z M11.65,5.8 H12.35 V7.8 H11.65 Z M11.65,13.2 H12.35 V15.4 H11.65 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M14.6,10.2 H16.4 V15.8 H14.6 Z M15.15,8.2 H15.85 V10.2 H15.15 Z M15.15,15.8 H15.85 V17.8 H15.15 Z" />
+</vector>

@@ -1303,7 +1303,11 @@ export class PerpWsClient {
           buffer = buffer.slice(splitIdx + 2);
           splitIdx = buffer.indexOf('\n\n');
           const trimmed = rawEvent.trim();
-          if (!trimmed || trimmed.startsWith(':')) continue;
+          if (!trimmed) continue;
+          if (trimmed.startsWith(':')) {
+            this.sidecarLastActivityAt = Date.now();
+            continue;
+          }
           const dataLines: string[] = [];
           for (const line of trimmed.split('\n')) {
             if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
@@ -1371,9 +1375,14 @@ export class PerpWsClient {
   private startSidecarPing(): void {
     this.stopSidecarPing();
     this.sidecarPingTimer = setInterval(() => {
-      if (this.sidecarOpen) {
-        this.sendSidecar({ op: 'ping' });
+      if (!this.sidecarOpen) return;
+      const now = Date.now();
+      if (this.sidecarLastActivityAt > 0 && now - this.sidecarLastActivityAt > 75_000) {
+        this.teardownSidecar();
+        this.syncSidecarTransport();
+        return;
       }
+      this.sendSidecar({ op: 'ping' });
     }, 30_000);
   }
 

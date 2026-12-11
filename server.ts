@@ -9,6 +9,7 @@ import { AppDatabase } from './server/db/database.ts';
 import { BybitRestClient } from './server/bybit/restClient.ts';
 import { BybitWsHub } from './server/bybit/wsHub.ts';
 import { createAuthRouter } from './server/routes/authRoutes.ts';
+import { initAuthSigningSecret } from './server/auth/authService.ts';
 import { createMarketRouter } from './server/routes/marketRoutes.ts';
 import { createUserRouter } from './server/routes/userRoutes.ts';
 import { createTradeRouter } from './server/routes/tradeRoutes.ts';
@@ -100,6 +101,7 @@ async function startServer(): Promise<void> {
   });
 
   const db = new AppDatabase(SQLITE_DB_PATH);
+  initAuthSigningSecret(db);
   const cryptocapFeed = new CryptocapUsdtDFeed();
   const bybitRest = new BybitRestClient();
   bybitRest.setCryptocapFeed(cryptocapFeed);

@@ -17,6 +17,7 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Base64;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
@@ -38,6 +39,11 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SentinelDevicePlugin.class);
         super.onCreate(savedInstanceState);
         AlertNotificationHelper.ensureChannel(getApplicationContext());
+        try {
+            AlertPollJobService.schedule(getApplicationContext());
+        } catch (Throwable ignored) {
+            // Non-fatal
+        }
     }
 
     @Override
@@ -195,6 +201,76 @@ public class MainActivity extends BridgeActivity {
             }
             JSObject result = new JSObject();
             result.put("configured", configured);
+            call.resolve(result);
+        }
+
+        @PluginMethod
+        public void getBackgroundAlertDiagnostics(PluginCall call) {
+            JSObject result = new JSObject();
+            try {
+                Context ctx = getContext();
+                if (ctx != null) {
+                    SharedPreferences alertPrefs =
+                        ctx.getSharedPreferences(AlertNotificationHelper.ALERTS_PREFS, Context.MODE_PRIVATE);
+                    result.put("hasCredentials", AlertPollJobService.hasCredentials(ctx));
+                    result.put("notificationsEnabled", AlertNotificationHelper.areNotificationsEnabled(ctx));
+                    result.put("ignoringBatteryOptimizations", AlertNotificationHelper.isIgnoringBatteryOptimizations(ctx));
+                    result.put("lastPollAtMs", alertPrefs.getLong(AlertNotificationHelper.LAST_POLL_AT_MS_KEY, 0L));
+                    result.put("lastPollHttpCode", alertPrefs.getInt(AlertNotificationHelper.LAST_POLL_HTTP_CODE_KEY, 0));
+                    result.put("lastPollError", alertPrefs.getString(AlertNotificationHelper.LAST_POLL_ERROR_KEY, ""));
+                    result.put("lastPollDelivered", alertPrefs.getInt(AlertNotificationHelper.LAST_POLL_DELIVERED_KEY, 0));
+                }
+            } catch (Throwable ignored) {
+                result.put("hasCredentials", false);
+            }
+            call.resolve(result);
+        }
+
+        @PluginMethod
+        public void openBatteryOptimizationSettings(PluginCall call) {
+            boolean opened = false;
+            try {
+                Context ctx = getContext();
+                Activity activity = getActivity();
+                if (ctx != null && activity != null) {
+                    if (
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                        !AlertNotificationHelper.isIgnoringBatteryOptimizations(ctx)
+                    ) {
+                        try {
+                            Intent reqIntent = new Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:" + ctx.getPackageName())
+                            );
+                            activity.startActivity(reqIntent);
+                            opened = true;
+                        } catch (Throwable ignored) {
+                            // Fall through to battery optimization list or app info
+                        }
+                    }
+                    if (!opened && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        try {
+                            Intent listIntent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                            activity.startActivity(listIntent);
+                            opened = true;
+                        } catch (Throwable ignored) {
+                            // Fall through to app details
+                        }
+                    }
+                    if (!opened) {
+                        Intent appInfoIntent = new Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + ctx.getPackageName())
+                        );
+                        activity.startActivity(appInfoIntent);
+                        opened = true;
+                    }
+                }
+            } catch (Throwable ignored) {
+                opened = false;
+            }
+            JSObject result = new JSObject();
+            result.put("opened", opened);
             call.resolve(result);
         }
 

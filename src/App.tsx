@@ -5961,9 +5961,41 @@ export default function App() {
         });
     };
 
+    let lastWebPushSyncAt = 0;
+
+    const syncDeviceNotificationChannelOnResume = () => {
+      const token = getAccessToken();
+      if (!token) return;
+      if (isNativeAndroid()) {
+        void syncAndroidBackgroundAlertPoller(true, token);
+      } else if (
+        isWebPushSupported() &&
+        Notification.permission === 'granted' &&
+        Date.now() - lastWebPushSyncAt > 10 * 60_000
+      ) {
+        lastWebPushSyncAt = Date.now();
+        void registerWebPushSubscription({
+          fetchPublicKey: fetchVapidPublicKey,
+          saveSubscription: saveWebPushSubscription,
+          requestPermission: false,
+        })
+          .then((res) => {
+            if (res.subscribed && typeof res.subscriptionCount === 'number') {
+              setNotificationSettings((prev) => ({
+                ...prev,
+                webPushConfigured: true,
+                webPushSubscriptionCount: res.subscriptionCount!,
+              }));
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
     const onResume = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         pullMissedAlertLogs();
+        syncDeviceNotificationChannelOnResume();
       }
     };
 

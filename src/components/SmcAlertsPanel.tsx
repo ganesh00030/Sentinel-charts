@@ -63,13 +63,16 @@ import {
 } from '../lib/alertToastFilters';
 import {
   dispatchDeviceAlertNotification,
+  getAndroidBackgroundAlertDiagnostics,
   getDeviceNotificationPermissionState,
   isAndroidFcmConfigured,
   isNativeAndroid,
   isWebPushSupported,
   registerWebPushSubscription,
   requestDeviceNotificationPermission,
+  requestIgnoreAndroidBatteryOptimizations,
   syncAndroidBackgroundAlertPoller,
+  type AndroidBackgroundAlertDiagnostics,
 } from '../lib/nativeBridge';
 import {
   fetchVapidPublicKey,
@@ -335,6 +338,7 @@ export function SmcAlertsPanel({
   const [requestingDevicePerm, setRequestingDevicePerm] = useState(false);
   const [testingDevicePush, setTestingDevicePush] = useState(false);
   const [androidFcmReady, setAndroidFcmReady] = useState(false);
+  const [androidBgDiag, setAndroidBgDiag] = useState<AndroidBackgroundAlertDiagnostics | null>(null);
   const [webPushCount, setWebPushCount] = useState<number>(
     notificationSettings.webPushSubscriptionCount ?? 0
   );
@@ -352,6 +356,9 @@ export function SmcAlertsPanel({
       if (isNativeAndroid()) {
         void isAndroidFcmConfigured().then((ready) => {
           if (active) setAndroidFcmReady(ready);
+        });
+        void getAndroidBackgroundAlertDiagnostics().then((diag) => {
+          if (active && diag.supported) setAndroidBgDiag(diag);
         });
       }
     };
@@ -2225,7 +2232,14 @@ export function SmcAlertsPanel({
                     </span>
                     <span
                       className={`px-1.5 py-0.5 rounded font-mono-tabular text-[9.5px] font-bold uppercase shrink-0 ${
-                        deviceNotifPerm === 'granted' && (isNativeAndroid() || webPushCount > 0)
+                        deviceNotifPerm === 'granted' &&
+                        (isNativeAndroid()
+                          ? (androidBgDiag?.lastPollHttpCode === 401 ||
+                              androidBgDiag?.lastPollHttpCode === 403 ||
+                              androidBgDiag?.ignoringBatteryOptimizations === false
+                            ? false
+                            : true)
+                          : webPushCount > 0)
                           ? 'bg-[#00ff9d]/15 text-[#00ff9d]'
                           : 'bg-[#00e0ff]/15 text-[#00e0ff]'
                       }`}
@@ -2235,7 +2249,12 @@ export function SmcAlertsPanel({
                         : isNativeAndroid()
                           ? androidFcmReady && notificationSettings.fcmServerConfigured
                             ? 'FCM Push Ready'
-                            : 'Background Sync'
+                            : androidBgDiag?.lastPollHttpCode === 401 ||
+                                androidBgDiag?.lastPollHttpCode === 403
+                              ? 'Re-Sync Needed'
+                              : androidBgDiag?.ignoringBatteryOptimizations === false
+                                ? 'Battery Optimized'
+                                : 'Background Sync'
                           : webPushCount > 0
                             ? `Push Active (${webPushCount})`
                             : 'Tap Enable Push'}
@@ -2247,7 +2266,20 @@ export function SmcAlertsPanel({
                         'Real-time Android FCM push & background sync are active for outside-app alerts.'
                       ) : (
                         <>
-                          Real-time push needs <code className="font-mono-tabular">google-services.json</code> in the Android APK build and <code className="font-mono-tabular">FCM_SERVICE_ACCOUNT_JSON</code> on the server. Without it, Android falls back to background polling (set Sentinel Battery to <b>Unrestricted</b> in Android App Info).
+                          Background alarm & job polling is active (~2m Doze-aware wakeup). Keep Sentinel Battery on <b>Unrestricted</b> in Android App Info for reliable alerts.
+                          {androidBgDiag && androidBgDiag.lastPollAtMs > 0 && (
+                            <span className="block mt-1 font-mono-tabular text-[9.5px] text-[#9fb2cf]">
+                              Last background poll:{' '}
+                              {new Date(androidBgDiag.lastPollAtMs).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}{' '}
+                              ·{' '}
+                              {androidBgDiag.lastPollError
+                                ? androidBgDiag.lastPollError
+                                : `OK (HTTP ${androidBgDiag.lastPollHttpCode || 200})`}
+                            </span>
+                          )}
                         </>
                       )
                     ) : isWebPushSupported() ? (
@@ -2256,6 +2288,23 @@ export function SmcAlertsPanel({
                       'Open Sentinel over HTTPS (or install as Chrome/Safari Home Screen PWA) to receive outside-app push alerts.'
                     )}
                   </p>
+                  {isNativeAndroid() && androidBgDiag && !androidBgDiag.ignoringBatteryOptimizations && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await requestIgnoreAndroidBatteryOptimizations();
+                        window.setTimeout(() => {
+                          void getAndroidBackgroundAlertDiagnostics().then((diag) => {
+                            if (diag.supported) setAndroidBgDiag(diag);
+                          });
+                        }, 800);
+                      }}
+                      className="w-full min-h-[32px] px-2.5 rounded-lg bg-[#ffb74d]/15 border border-[#ffb74d]/45 text-[#ffb74d] font-semibold text-[11px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Zap className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Allow Unrestricted Battery (Fix Doze Delay)</span>
+                    </button>
+                  )}
                   <div className="flex items-center gap-1.5 min-w-0">
                     {(deviceNotifPerm !== 'granted' || (!isNativeAndroid() && webPushCount === 0)) && (
                       <button
@@ -2278,6 +2327,8 @@ export function SmcAlertsPanel({
                             if (isNativeAndroid()) {
                               const token = getAccessToken() ?? undefined;
                               await syncAndroidBackgroundAlertPoller(true, token);
+                              const diag = await getAndroidBackgroundAlertDiagnostics();
+                              if (diag.supported) setAndroidBgDiag(diag);
                               setTgStatus({
                                 tone: 'success',
                                 text: 'Android notification permission & background alert sync enabled.',
@@ -2336,6 +2387,13 @@ export function SmcAlertsPanel({
                               text: 'Enable device notification permission first to receive outside-app alert banners.',
                             });
                             return;
+                          }
+
+                          if (isNativeAndroid()) {
+                            const token = getAccessToken() ?? undefined;
+                            await syncAndroidBackgroundAlertPoller(true, token);
+                            const diag = await getAndroidBackgroundAlertDiagnostics();
+                            if (diag.supported) setAndroidBgDiag(diag);
                           }
 
                           if (!isNativeAndroid() && user && isWebPushSupported()) {
