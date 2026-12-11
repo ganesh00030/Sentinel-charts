@@ -1,6 +1,6 @@
 import { Check, X } from 'lucide-react';
 
-export type PositionConfirmActionKind = 'be' | 'reverse' | 'close';
+export type PositionConfirmActionKind = 'be' | 'reverse' | 'close' | 'cancel';
 
 export interface PendingPositionActionConfirm {
   key: string;
@@ -25,6 +25,7 @@ const ACTION_COPY: Record<
   be: { title: 'Confirm BE', tone: 'cyan' },
   reverse: { title: 'Confirm Reverse', tone: 'cyan' },
   close: { title: 'Confirm Close', tone: 'danger' },
+  cancel: { title: 'Confirm Cancel', tone: 'danger' },
 };
 
 /**

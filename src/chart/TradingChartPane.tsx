@@ -228,6 +228,7 @@ import {
   type SmcStructurePulseEntry,
 } from './smcPulse';
 import { TradingSessionsWidget } from '../components/TradingSessionsWidget';
+import { PositionActionConfirmSubBar } from '../components/PositionActionConfirm';
 import {
   formatBarCountdown,
   formatCompactNumber,
@@ -591,6 +592,7 @@ export const TradingChartPane = memo(function TradingChartPane({
   const [activeBracketEntityKey, setActiveBracketEntityKey] = useState<string | null>(null);
   const activeBracketEntityKeyRef = useRef<string | null>(null);
   activeBracketEntityKeyRef.current = activeBracketEntityKey;
+  const [pendingChartCloseEntityKey, setPendingChartCloseEntityKey] = useState<string | null>(null);
   const entryWasSelectedBeforePointerDownRef = useRef(false);
   const suppressNextBracketClickRef = useRef(false);
   const [hoveredBracketEntityKey, setHoveredBracketEntityKey] = useState<string | null>(null);
@@ -993,23 +995,46 @@ export const TradingChartPane = memo(function TradingChartPane({
     setBracketDraft(null);
     setActiveBracketEntityKey(null);
     setHoveredBracketEntityKey(null);
+    setPendingChartCloseEntityKey(null);
     setDraggingBracket(null);
   }, [symbol]);
 
   useEffect(() => {
-    if (!selectedExecutionCluster && !bracketDraft && !activeBracketEntityKey) return;
+    if (
+      pendingChartCloseEntityKey &&
+      activeBracketEntityKey !== pendingChartCloseEntityKey
+    ) {
+      setPendingChartCloseEntityKey(null);
+    }
+  }, [activeBracketEntityKey, pendingChartCloseEntityKey]);
+
+  useEffect(() => {
+    if (
+      !selectedExecutionCluster &&
+      !bracketDraft &&
+      !activeBracketEntityKey &&
+      !pendingChartCloseEntityKey
+    ) {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSelectedExecutionCluster(null);
         setBracketDraft(null);
         setActiveBracketEntityKey(null);
+        setPendingChartCloseEntityKey(null);
       }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [selectedExecutionCluster, bracketDraft, activeBracketEntityKey]);
+  }, [
+    selectedExecutionCluster,
+    bracketDraft,
+    activeBracketEntityKey,
+    pendingChartCloseEntityKey,
+  ]);
 
   // 1-second live bar countdown & timezone clock updated directly via DOM refs (zero 1Hz React re-renders)
   useEffect(() => {
@@ -6003,6 +6028,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       }
       const entityKey = `${entity.kind}:${entity.id}`;
       setActiveBracketEntityKey(entityKey);
+      setPendingChartCloseEntityKey(null);
       setBracketDraft((prev) => {
         if (prev && prev.kind === entity.kind && prev.id === entity.id) {
           return prev;
@@ -6051,6 +6077,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     setBracketDraft(null);
     setDraggingBracket(null);
     setActiveBracketEntityKey(null);
+    setPendingChartCloseEntityKey(null);
     triggerHaptic('light');
   }, [
     onBatchUpdatePaperOrderLevels,
@@ -6063,6 +6090,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     setBracketDraft(null);
     setDraggingBracket(null);
     setActiveBracketEntityKey(null);
+    setPendingChartCloseEntityKey(null);
     triggerHaptic('light');
   }, []);
 
@@ -6574,7 +6602,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     const targetEl = e.target as HTMLElement | null;
     if (
       targetEl?.closest(
-        'textarea, input, .vela-dpop, .vela-popover, .vela-dialog, [data-slot="popover"], [data-slot="dialog-content"], [data-testid^="execution-detail-card-"], [data-testid^="paper-chart-pill-"], [data-testid^="paper-ghost-"]'
+        'textarea, input, .vela-dpop, .vela-popover, .vela-dialog, [data-slot="popover"], [data-slot="dialog-content"], [data-testid^="execution-detail-card-"], [data-testid^="paper-chart-pill-"], [data-testid^="paper-ghost-"], [data-testid^="paper-close-confirm-"]'
       )
     ) {
       executionArrowTapRef.current = null;
@@ -6584,6 +6612,9 @@ export const TradingChartPane = memo(function TradingChartPane({
       isTouchInteractionRef.current = true;
     } else if (e.pointerType === 'mouse') {
       isTouchInteractionRef.current = false;
+    }
+    if (pendingChartCloseEntityKey) {
+      setPendingChartCloseEntityKey(null);
     }
     if (activeBracketEntityKey && !hasBracketDraftChanges(bracketDraftRef.current)) {
       setActiveBracketEntityKey(null);
@@ -7774,13 +7805,15 @@ export const TradingChartPane = memo(function TradingChartPane({
       {/* Vela Paper Trading Interactive Order & Position Chart Controls (Hover on Desktop / Click on Mobile for TP/SL Drag + Back/OK + Click-Revealed Remove) */}
       {paperChartGroups.map((group) => {
         const isSelected = activeBracketEntityKey === group.entityKey;
+        const isConfirmingClose = pendingChartCloseEntityKey === group.entityKey;
         const isHovered = hoveredBracketEntityKey === group.entityKey;
         const isDraggingThis =
           draggingBracket !== null &&
           draggingBracket.kind === group.kind &&
           draggingBracket.id === group.id;
-        const controlsExpanded = isSelected || isHovered || group.isDirty || isDraggingThis;
-        const showActionButtons = isSelected || group.isDirty;
+        const controlsExpanded =
+          isSelected || isHovered || group.isDirty || isDraggingThis || isConfirmingClose;
+        const showActionButtons = isSelected || group.isDirty || isConfirmingClose;
         const isBuy = group.side === 'Buy';
         const accentBg = isBuy ? 'bg-[#2563eb]' : 'bg-[#f43f5e]';
         const accentHoverBg = isBuy ? 'hover:bg-[#3b82f6]' : 'hover:bg-[#fb7185]';
@@ -7799,8 +7832,10 @@ export const TradingChartPane = memo(function TradingChartPane({
 
         // Profit side sits above Entry for Buy/Long and below Entry for Sell/Short
         const tpAboveEntry = isBuy;
-        const showGhostTp = controlsExpanded && group.takeProfit === null;
-        const showGhostSl = controlsExpanded && group.stopLoss === null;
+        const showGhostTp = controlsExpanded && !isConfirmingClose && group.takeProfit === null;
+        const showGhostSl = controlsExpanded && !isConfirmingClose && group.stopLoss === null;
+        const confirmPlaceAbove =
+          group.entryY > Math.max(120, (containerRef.current?.clientHeight ?? 360) - 96);
 
         const entryPillKey = `${group.kind}-${group.id}`;
         const tpPillKey = `${group.kind}-tp-${group.id}`;
@@ -7857,7 +7892,9 @@ export const TradingChartPane = memo(function TradingChartPane({
                     entryWasSelectedBeforePointerDownRef.current ? null : group.entityKey
                   );
                 }}
-                className="absolute z-[29] flex items-center gap-1 lg:gap-1.5 select-none"
+                className={`absolute flex items-center gap-1 lg:gap-1.5 select-none ${
+                  isConfirmingClose ? 'z-[34]' : 'z-[29]'
+                }`}
               >
                 {/* Left circular action buttons: Back (↩) + OK (✓) when dirty, else Close/Delete (×) ONLY when clicked */}
                 {group.isDirty ? (
@@ -7898,15 +7935,15 @@ export const TradingChartPane = memo(function TradingChartPane({
                     <button
                       type="button"
                       data-testid={`paper-entry-remove-${group.id}`}
+                      aria-expanded={isConfirmingClose}
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (group.kind === 'position') {
-                          onClosePaperPosition?.(group.id, liveMark);
-                        } else {
-                          onCancelPaperOrder?.(group.id);
-                        }
-                        setActiveBracketEntityKey(null);
+                        setActiveBracketEntityKey(group.entityKey);
+                        setPendingChartCloseEntityKey((prev) =>
+                          prev === group.entityKey ? null : group.entityKey
+                        );
+                        triggerHaptic('light');
                       }}
                       title={
                         group.kind === 'position'
@@ -7918,7 +7955,9 @@ export const TradingChartPane = memo(function TradingChartPane({
                           ? 'Close position at market'
                           : 'Delete pending order'
                       }
-                      className={`w-[19px] h-[19px] lg:w-[22px] lg:h-[22px] rounded-full inline-flex items-center justify-center shrink-0 ${accentBg} ${accentHoverBg} text-white shadow-md transition-colors cursor-pointer`}
+                      className={`w-[19px] h-[19px] lg:w-[22px] lg:h-[22px] rounded-full inline-flex items-center justify-center shrink-0 ${accentBg} ${accentHoverBg} text-white shadow-md transition-colors cursor-pointer ${
+                        isConfirmingClose ? 'ring-2 ring-white/80' : ''
+                      }`}
                     >
                       <X className="w-2.5 h-2.5 lg:w-3 lg:h-3 stroke-[2.5]" aria-hidden="true" />
                     </button>
@@ -7957,9 +7996,9 @@ export const TradingChartPane = memo(function TradingChartPane({
                     onPointerDown={(e) => {
                       entryWasSelectedBeforePointerDownRef.current =
                         activeBracketEntityKeyRef.current === group.entityKey;
-                      if (canEditOrderEntry && controlsExpanded) {
+                      if (canEditOrderEntry && controlsExpanded && !isConfirmingClose) {
                         beginBracketDrag(group.baseEntity, 'entry', e);
-                      } else if (canEditOrderEntry && e.pointerType === 'mouse') {
+                      } else if (canEditOrderEntry && e.pointerType === 'mouse' && !isConfirmingClose) {
                         beginBracketDrag(group.baseEntity, 'entry', e);
                       }
                     }}
@@ -8034,6 +8073,44 @@ export const TradingChartPane = memo(function TradingChartPane({
                     </button>
                   )}
                 </div>
+
+                {/* On-Chart Yes / No Confirmation Submenu before Closing Position or Canceling Pending Order */}
+                {isConfirmingClose && (
+                  <div
+                    data-testid={`paper-close-confirm-${group.id}`}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                    className={`absolute ${
+                      orderPositionAlignment === 'left' ? 'left-0' : 'right-0'
+                    } ${
+                      confirmPlaceAbove ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+                    } z-[35] rounded-lg bg-[#070b14]/98 backdrop-blur-md shadow-[0_12px_32px_rgba(0,0,0,0.78)]`}
+                  >
+                    <PositionActionConfirmSubBar
+                      variant="inline"
+                      action={group.kind === 'position' ? 'close' : 'cancel'}
+                      testIdPrefix={`chart-trade-confirm-${group.id}`}
+                      detail={
+                        group.kind === 'position'
+                          ? `${livePnlParts.amount} ${livePnlParts.unit}`
+                          : `${group.orderType ?? 'LIMIT'} @ ${formatPrice(group.entryPrice, priceScale)}`
+                      }
+                      onCancel={() => {
+                        setPendingChartCloseEntityKey(null);
+                      }}
+                      onConfirm={() => {
+                        setPendingChartCloseEntityKey(null);
+                        setActiveBracketEntityKey(null);
+                        if (group.kind === 'position') {
+                          onClosePaperPosition?.(group.id, liveMark);
+                        } else {
+                          onCancelPaperOrder?.(group.id);
+                        }
+                        triggerHaptic('light');
+                      }}
+                    />
+                  </div>
+                )}
               </div>
             )}
 
