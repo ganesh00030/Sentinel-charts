@@ -1,5 +1,6 @@
 import type {
   BybitClosedPnlRecord,
+  BybitOpenOrder,
   BybitPosition,
   BybitTradeDashboard,
 } from '../../shared/types';
@@ -273,4 +274,90 @@ export function computeClosedRecordRoiPct(rec: BybitClosedPnlRecord): number {
   const notional = rec.avgEntryPrice * rec.qty;
   const margin = notional > 0 ? notional / Math.max(1, rec.leverage || 1) : 0;
   return margin > 0 ? (rec.closedPnl / margin) * 100 : 0;
+}
+
+const POSITION_TPSL_STOP_ORDER_TYPES = new Set([
+  'takeprofit',
+  'stoploss',
+  'partialtakeprofit',
+  'partialstoploss',
+  'trailingstop',
+  'tpslorder',
+  'bidirectionaltpslorder',
+  'mmrateclose',
+]);
+
+function pricesMatchCloseEnough(a: number, b: number | null | undefined): boolean {
+  if (typeof b !== 'number' || !Number.isFinite(b) || b <= 0 || !Number.isFinite(a) || a <= 0) {
+    return false;
+  }
+  const tol = Math.max(1e-8, Math.max(a, b) * 1e-5);
+  return Math.abs(a - b) <= tol;
+}
+
+/**
+ * Returns true if a Bybit open order represents an attached position TP/SL or trailing-stop
+ * exit trigger (rendered on the chart via the position's interactive USDT TP/SL pills),
+ * rather than a resting Limit or conditional Stop entry order.
+ */
+export function isBybitPositionTpSlOrder(
+  order: BybitOpenOrder,
+  positions: readonly BybitPosition[]
+): boolean {
+  const stopType = (order.stopOrderType ?? '').trim().toLowerCase();
+  if (stopType) {
+    if (
+      POSITION_TPSL_STOP_ORDER_TYPES.has(stopType) ||
+      stopType.includes('takeprofit') ||
+      stopType.includes('stoploss') ||
+      stopType.includes('tpsl')
+    ) {
+      return true;
+    }
+  }
+
+  // Fallback for payloads missing stopOrderType (e.g. cached snapshots):
+  // a reduce-only conditional Stop order opposing an active position with TP/SL or closeOnTrigger
+  // mirrors the position's TP/SL trigger and would otherwise duplicate the USDT TP/SL pill.
+  if (order.orderType === 'Stop' && (order.reduceOnly || order.closeOnTrigger)) {
+    const opposingPositions = positions.filter(
+      (p) =>
+        p.symbol === order.symbol &&
+        p.side !== 'None' &&
+        p.size > 0 &&
+        p.side !== order.side
+    );
+    if (opposingPositions.length > 0) {
+      if (order.closeOnTrigger) return true;
+      for (const pos of opposingPositions) {
+        if (
+          pricesMatchCloseEnough(order.price, pos.takeProfit) ||
+          pricesMatchCloseEnough(order.price, pos.stopLoss)
+        ) {
+          return true;
+        }
+        if (
+          (pos.takeProfit !== null || pos.stopLoss !== null) &&
+          order.takeProfit == null &&
+          order.stopLoss == null
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Filters Bybit open orders for chart overlay rendering so attached position TP/SL triggers
+ * do not render duplicate "STOP <price>" pills on top of the position's USDT TP/SL pills.
+ */
+export function filterChartOverlayBybitOrders(
+  openOrders: readonly BybitOpenOrder[],
+  positions: readonly BybitPosition[]
+): BybitOpenOrder[] {
+  if (!openOrders || openOrders.length === 0) return [];
+  return openOrders.filter((order) => !isBybitPositionTpSlOrder(order, positions));
 }

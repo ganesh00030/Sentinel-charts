@@ -534,6 +534,9 @@ export class BybitPrivateClient {
       list?: Array<Record<string, string>>;
     }>('GET', '/v5/order/realtime', params);
 
+    const isTruthyFlag = (value: unknown): boolean =>
+      value === true || String(value ?? '').trim().toLowerCase() === 'true';
+
     return (result.list ?? []).map((r): BybitOpenOrder => {
       const tpNum = Number(r.takeProfit);
       const slNum = Number(r.stopLoss);
@@ -559,10 +562,12 @@ export class BybitPrivateClient {
         symbol: String(r.symbol ?? ''),
         side: r.side === 'Sell' ? 'Sell' : 'Buy',
         orderType,
+        ...(stopType && stopType !== 'UNKNOWN' ? { stopOrderType: stopType } : {}),
         qty: Number(r.qty ?? 0) || 0,
         price: resolvedPrice,
         leavesQty: Number(r.leavesQty ?? 0) || 0,
-        reduceOnly: Boolean(r.reduceOnly),
+        reduceOnly: isTruthyFlag(r.reduceOnly),
+        closeOnTrigger: isTruthyFlag(r.closeOnTrigger),
         takeProfit: Number.isFinite(tpNum) && tpNum > 0 ? tpNum : null,
         stopLoss: Number.isFinite(slNum) && slNum > 0 ? slNum : null,
         orderStatus: String(r.orderStatus ?? 'New'),

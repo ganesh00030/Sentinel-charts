@@ -302,6 +302,7 @@ import {
   saveCachedFirebaseUsername,
 } from './lib/firebaseUsername';
 import { restoreBybitCredentialsFromFirebaseVault } from './lib/bybitVaultSync';
+import { filterChartOverlayBybitOrders } from './lib/bybitPnl';
 import {
   buildPaperReconcileKlinePlan,
   cancelPaperOrder,
@@ -3092,7 +3093,7 @@ export default function App() {
 
   const chartBybitOrders = useMemo<PaperOrder[]>(() => {
     if (tradeBrokerMode !== 'bybit' || !bybitStatus?.connected || !bybitDashboard) return [];
-    return bybitDashboard.openOrders
+    return filterChartOverlayBybitOrders(bybitDashboard.openOrders, bybitDashboard.positions)
       .filter((o) => o.qty > 0 && o.price > 0)
       .map((o) => ({
         id: `bybit-ord:${o.symbol}:${o.orderId}`,

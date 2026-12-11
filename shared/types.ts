@@ -1087,10 +1087,12 @@ export interface BybitOpenOrder {
   symbol: string;
   side: 'Buy' | 'Sell';
   orderType: 'Market' | 'Limit' | 'Stop';
+  stopOrderType?: string;
   qty: number;
   price: number;
   leavesQty: number;
   reduceOnly: boolean;
+  closeOnTrigger?: boolean;
   takeProfit?: number | null;
   stopLoss?: number | null;
   orderStatus: string;

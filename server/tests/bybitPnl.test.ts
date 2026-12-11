@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type {
   BybitClosedPnlRecord,
+  BybitOpenOrder,
   BybitPosition,
   BybitTradeDashboard,
   PaperPosition,
@@ -12,6 +13,7 @@ import {
   computeLiveBybitPortfolioPnl,
   computeLiveBybitPositionPnl,
   computeLiveBybitWalletSummary,
+  filterChartOverlayBybitOrders,
 } from '../../src/lib/bybitPnl.ts';
 import {
   computePaperPortfolioUnrealizedPnl,
@@ -612,8 +614,161 @@ test('BybitPrivateClient places conditional Stop entry orders with triggerPrice 
   const openOrders = await client.getOpenOrders('BTCUSDT');
   assert.equal(openOrders.length, 1);
   assert.equal(openOrders[0].orderType, 'Stop');
+  assert.equal(openOrders[0].stopOrderType, 'Stop');
+  assert.equal(openOrders[0].reduceOnly, false);
   assert.equal(openOrders[0].price, 95250);
   assert.equal(openOrders[0].takeProfit, 98000);
   assert.equal(openOrders[0].stopLoss, 94000);
 });
+
+test('filterChartOverlayBybitOrders hides attached position TP/SL triggers so only USDT TP/SL pills render, while preserving Limit & Stop entry orders', async () => {
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('/v5/market/time')) {
+      return new Response(JSON.stringify({ retCode: 0, retMsg: 'OK', time: Date.now() }), {
+        status: 200,
+      });
+    }
+    if (url.includes('/v5/order/realtime')) {
+      return new Response(
+        JSON.stringify({
+          retCode: 0,
+          retMsg: 'OK',
+          result: {
+            list: [
+              // Position TP conditional order returned by Bybit for open EGLDUSDT Long
+              {
+                orderId: 'tp-ord-1',
+                symbol: 'EGLDUSDT',
+                side: 'Sell',
+                orderType: 'Market',
+                stopOrderType: 'TakeProfit',
+                qty: '530',
+                price: '0',
+                triggerPrice: '2.011',
+                leavesQty: '530',
+                reduceOnly: true,
+                closeOnTrigger: true,
+                orderStatus: 'Untriggered',
+                createdTime: '1700000001000',
+              },
+              // Position SL conditional order returned by Bybit for open EGLDUSDT Long
+              {
+                orderId: 'sl-ord-1',
+                symbol: 'EGLDUSDT',
+                side: 'Sell',
+                orderType: 'Market',
+                stopOrderType: 'StopLoss',
+                qty: '530',
+                price: '0',
+                triggerPrice: '1.814',
+                leavesQty: '530',
+                reduceOnly: true,
+                closeOnTrigger: true,
+                orderStatus: 'Untriggered',
+                createdTime: '1700000001001',
+              },
+              // Genuine resting Limit entry order
+              {
+                orderId: 'limit-entry-1',
+                symbol: 'EGLDUSDT',
+                side: 'Buy',
+                orderType: 'Limit',
+                stopOrderType: '',
+                qty: '250',
+                price: '1.780',
+                triggerPrice: '0',
+                leavesQty: '250',
+                reduceOnly: false,
+                closeOnTrigger: false,
+                orderStatus: 'New',
+                createdTime: '1700000001002',
+              },
+              // Genuine resting Stop entry order
+              {
+                orderId: 'stop-entry-1',
+                symbol: 'EGLDUSDT',
+                side: 'Buy',
+                orderType: 'Market',
+                stopOrderType: 'Stop',
+                qty: '300',
+                price: '0',
+                triggerPrice: '1.940',
+                leavesQty: '300',
+                reduceOnly: false,
+                closeOnTrigger: false,
+                orderStatus: 'Untriggered',
+                createdTime: '1700000001003',
+              },
+            ],
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ retCode: 0, retMsg: 'OK', result: {} }), { status: 200 });
+  };
+
+  const client = new BybitPrivateClient(
+    { apiKey: 'test-key', apiSecret: 'test-secret', testnet: true },
+    fakeFetch
+  );
+  const parsedOrders = await client.getOpenOrders('EGLDUSDT');
+  assert.equal(parsedOrders.length, 4);
+  assert.equal(parsedOrders[0].stopOrderType, 'TakeProfit');
+  assert.equal(parsedOrders[1].stopOrderType, 'StopLoss');
+  assert.equal(parsedOrders[2].stopOrderType, undefined);
+  assert.equal(parsedOrders[3].stopOrderType, 'Stop');
+
+  const activePositions: BybitPosition[] = [
+    makePosition({
+      symbol: 'EGLDUSDT',
+      side: 'Buy',
+      size: 530,
+      avgPrice: 1.861,
+      markPrice: 1.846,
+      takeProfit: 2.032, // Even mid-drag when position TP moved from 2.011 -> 2.032!
+      stopLoss: 1.814,
+    }),
+  ];
+
+  // Fallback legacy/snapshot payload missing stopOrderType still gets filtered out when reduceOnly opposes active position
+  const snapshotOrderWithoutStopType: BybitOpenOrder = {
+    orderId: 'legacy-sl-1',
+    symbol: 'EGLDUSDT',
+    side: 'Sell',
+    orderType: 'Stop',
+    qty: 530,
+    price: 1.814,
+    leavesQty: 530,
+    reduceOnly: true,
+    orderStatus: 'Untriggered',
+    createdTime: 1700000001004,
+  };
+
+  const partialTpOrder: BybitOpenOrder = {
+    orderId: 'partial-tp-1',
+    symbol: 'EGLDUSDT',
+    side: 'Sell',
+    orderType: 'Stop',
+    stopOrderType: 'PartialTakeProfit',
+    qty: 265,
+    price: 2.05,
+    leavesQty: 265,
+    reduceOnly: true,
+    orderStatus: 'Untriggered',
+    createdTime: 1700000001005,
+  };
+
+  const visibleOverlayOrders = filterChartOverlayBybitOrders(
+    [...parsedOrders, snapshotOrderWithoutStopType, partialTpOrder],
+    activePositions
+  );
+
+  assert.deepEqual(
+    visibleOverlayOrders.map((o) => o.orderId),
+    ['limit-entry-1', 'stop-entry-1']
+  );
+});
+
 
