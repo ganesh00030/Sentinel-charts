@@ -38,9 +38,28 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(SentinelDevicePlugin.class);
         super.onCreate(savedInstanceState);
-        AlertNotificationHelper.ensureChannel(getApplicationContext());
+        Context appCtx = getApplicationContext();
+        AlertNotificationHelper.ensureChannel(appCtx);
+        AlertNotificationHelper.ensureMonitorChannel(appCtx);
         try {
-            AlertPollJobService.schedule(getApplicationContext());
+            AlertPollJobService.schedule(appCtx);
+        } catch (Throwable ignored) {
+            // Non-fatal
+        }
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        Context appCtx = getApplicationContext();
+        try {
+            if (
+                AlertPollJobService.hasCredentials(appCtx) &&
+                AlertNotificationHelper.isBackgroundSyncEnabled(appCtx)
+            ) {
+                AlertPollJobService.schedule(appCtx);
+                AlertForegroundService.startSafely(appCtx);
+            }
         } catch (Throwable ignored) {
             // Non-fatal
         }
@@ -55,8 +74,14 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onStop() {
         super.onStop();
+        Context appCtx = getApplicationContext();
         try {
-            AlertPollJobService.schedule(getApplicationContext());
+            if (
+                AlertPollJobService.hasCredentials(appCtx) &&
+                AlertNotificationHelper.isBackgroundSyncEnabled(appCtx)
+            ) {
+                AlertPollJobService.schedule(appCtx);
+            }
         } catch (Throwable ignored) {
             // Non-fatal
         }
@@ -85,7 +110,9 @@ public class MainActivity extends BridgeActivity {
 
         @Override
         public void load() {
-            AlertNotificationHelper.ensureChannel(getContext());
+            Context ctx = getContext();
+            AlertNotificationHelper.ensureChannel(ctx);
+            AlertNotificationHelper.ensureMonitorChannel(ctx);
         }
 
         @PluginMethod
@@ -124,8 +151,12 @@ public class MainActivity extends BridgeActivity {
         public void requestNotificationPermission(PluginCall call) {
             Context ctx = getContext();
             AlertNotificationHelper.ensureChannel(ctx);
+            AlertNotificationHelper.ensureMonitorChannel(ctx);
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
                 || getPermissionState(NOTIFICATIONS_ALIAS) == PermissionState.GRANTED) {
+                if (ctx != null) {
+                    AlertForegroundService.startSafely(ctx.getApplicationContext());
+                }
                 resolveNotificationPermissionState(call);
                 return;
             }
@@ -134,6 +165,12 @@ public class MainActivity extends BridgeActivity {
 
         @PermissionCallback
         private void notificationsPermissionCallback(PluginCall call) {
+            Context ctx = getContext();
+            if (ctx != null && AlertNotificationHelper.areNotificationsEnabled(ctx)) {
+                Context appCtx = ctx.getApplicationContext();
+                AlertPollJobService.schedule(appCtx);
+                AlertForegroundService.startSafely(appCtx);
+            }
             resolveNotificationPermissionState(call);
         }
 
@@ -175,6 +212,7 @@ public class MainActivity extends BridgeActivity {
             try {
                 Context ctx = getContext();
                 if (ctx != null) {
+                    Context appCtx = ctx.getApplicationContext();
                     String apiBaseUrl = call.getString("apiBaseUrl", "");
                     String token = call.getString("token", null);
                     boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
@@ -186,14 +224,15 @@ public class MainActivity extends BridgeActivity {
                     if (token != null && !token.trim().isEmpty()) {
                         editor.putString(AUTH_TOKEN_KEY, token.trim());
                     }
+                    editor.putBoolean(AlertNotificationHelper.BG_SYNC_ENABLED_KEY, enabled);
                     editor.commit();
 
-                    if (enabled && AlertPollJobService.hasCredentials(ctx)) {
-                        AlertNotificationHelper.seedLastPollIsoNowIfEmpty(ctx.getApplicationContext());
-                        AlertPollJobService.schedule(ctx.getApplicationContext());
+                    if (enabled && AlertPollJobService.hasCredentials(appCtx)) {
+                        AlertPollJobService.schedule(appCtx);
+                        AlertForegroundService.startSafely(appCtx);
                         configured = true;
                     } else if (!enabled) {
-                        AlertPollJobService.cancel(ctx.getApplicationContext());
+                        AlertPollJobService.cancel(appCtx);
                     }
                 }
             } catch (Throwable ignored) {
@@ -215,6 +254,8 @@ public class MainActivity extends BridgeActivity {
                     result.put("hasCredentials", AlertPollJobService.hasCredentials(ctx));
                     result.put("notificationsEnabled", AlertNotificationHelper.areNotificationsEnabled(ctx));
                     result.put("ignoringBatteryOptimizations", AlertNotificationHelper.isIgnoringBatteryOptimizations(ctx));
+                    result.put("foregroundServiceActive", AlertForegroundService.isRunning());
+                    result.put("exactAlarmAllowed", AlertNotificationHelper.canScheduleExactAlarms(ctx));
                     result.put("lastPollAtMs", alertPrefs.getLong(AlertNotificationHelper.LAST_POLL_AT_MS_KEY, 0L));
                     result.put("lastPollHttpCode", alertPrefs.getInt(AlertNotificationHelper.LAST_POLL_HTTP_CODE_KEY, 0));
                     result.put("lastPollError", alertPrefs.getString(AlertNotificationHelper.LAST_POLL_ERROR_KEY, ""));
@@ -275,25 +316,67 @@ public class MainActivity extends BridgeActivity {
         }
 
         @PluginMethod
+        public void openExactAlarmSettings(PluginCall call) {
+            boolean opened = false;
+            try {
+                Context ctx = getContext();
+                Activity activity = getActivity();
+                if (ctx != null && activity != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        try {
+                            Intent alarmIntent = new Intent(
+                                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                Uri.parse("package:" + ctx.getPackageName())
+                            );
+                            activity.startActivity(alarmIntent);
+                            opened = true;
+                        } catch (Throwable ignored) {
+                            // Fall through to app info
+                        }
+                    }
+                    if (!opened) {
+                        Intent appInfoIntent = new Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + ctx.getPackageName())
+                        );
+                        activity.startActivity(appInfoIntent);
+                        opened = true;
+                    }
+                }
+            } catch (Throwable ignored) {
+                opened = false;
+            }
+            JSObject result = new JSObject();
+            result.put("opened", opened);
+            call.resolve(result);
+        }
+
+        @PluginMethod
         public void saveAuthToken(PluginCall call) {
             boolean saved = false;
             try {
                 Context ctx = getContext();
                 String token = call.getString("token");
                 if (ctx != null) {
+                    Context appCtx = ctx.getApplicationContext();
                     SharedPreferences prefs = ctx.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE);
                     SharedPreferences.Editor editor = prefs.edit();
                     if (token == null || token.trim().isEmpty()) {
                         editor.remove(AUTH_TOKEN_KEY);
-                        AlertPollJobService.cancel(ctx.getApplicationContext());
+                        AlertPollJobService.cancel(appCtx);
                     } else {
                         editor.putString(AUTH_TOKEN_KEY, token.trim());
                     }
                     saved = editor.commit();
                     if (saved && token != null && !token.trim().isEmpty()) {
                         String existingUrl = prefs.getString(API_BASE_URL_KEY, null);
-                        if (existingUrl != null && !existingUrl.trim().isEmpty()) {
-                            AlertPollJobService.schedule(ctx.getApplicationContext());
+                        if (
+                            existingUrl != null &&
+                            !existingUrl.trim().isEmpty() &&
+                            AlertNotificationHelper.isBackgroundSyncEnabled(appCtx)
+                        ) {
+                            AlertPollJobService.schedule(appCtx);
+                            AlertForegroundService.startSafely(appCtx);
                         }
                     }
                 }

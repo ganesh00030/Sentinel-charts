@@ -69,6 +69,7 @@ import {
   isNativeAndroid,
   isWebPushSupported,
   registerWebPushSubscription,
+  requestAndroidExactAlarmPermission,
   requestDeviceNotificationPermission,
   requestIgnoreAndroidBatteryOptimizations,
   syncAndroidBackgroundAlertPoller,
@@ -2234,11 +2235,11 @@ export function SmcAlertsPanel({
                       className={`px-1.5 py-0.5 rounded font-mono-tabular text-[9.5px] font-bold uppercase shrink-0 ${
                         deviceNotifPerm === 'granted' &&
                         (isNativeAndroid()
-                          ? (androidBgDiag?.lastPollHttpCode === 401 ||
-                              androidBgDiag?.lastPollHttpCode === 403 ||
-                              androidBgDiag?.ignoringBatteryOptimizations === false
+                          ? androidBgDiag?.lastPollHttpCode === 401 ||
+                            androidBgDiag?.lastPollHttpCode === 403
                             ? false
-                            : true)
+                            : Boolean(androidBgDiag?.foregroundServiceActive) ||
+                              androidBgDiag?.ignoringBatteryOptimizations !== false
                           : webPushCount > 0)
                           ? 'bg-[#00ff9d]/15 text-[#00ff9d]'
                           : 'bg-[#00e0ff]/15 text-[#00e0ff]'
@@ -2252,9 +2253,11 @@ export function SmcAlertsPanel({
                             : androidBgDiag?.lastPollHttpCode === 401 ||
                                 androidBgDiag?.lastPollHttpCode === 403
                               ? 'Re-Sync Needed'
-                              : androidBgDiag?.ignoringBatteryOptimizations === false
-                                ? 'Battery Optimized'
-                                : 'Background Sync'
+                              : androidBgDiag?.foregroundServiceActive
+                                ? 'Live 24/7 Monitor'
+                                : androidBgDiag?.ignoringBatteryOptimizations === false
+                                  ? 'Battery Optimized'
+                                  : 'Background Sync'
                           : webPushCount > 0
                             ? `Push Active (${webPushCount})`
                             : 'Tap Enable Push'}
@@ -2266,7 +2269,9 @@ export function SmcAlertsPanel({
                         'Real-time Android FCM push & background sync are active for outside-app alerts.'
                       ) : (
                         <>
-                          Background alarm & job polling is active (~2m Doze-aware wakeup). Keep Sentinel Battery on <b>Unrestricted</b> in Android App Info for reliable alerts.
+                          {androidBgDiag?.foregroundServiceActive
+                            ? '24/7 live alert stream + backup alarms are running in background.'
+                            : 'Background alarm & job polling is active (~90s Doze-aware wakeup). Keep Sentinel Battery on Unrestricted in Android App Info for reliable alerts.'}
                           {androidBgDiag && androidBgDiag.lastPollAtMs > 0 && (
                             <span className="block mt-1 font-mono-tabular text-[9.5px] text-[#9fb2cf]">
                               Last background poll:{' '}
@@ -2303,6 +2308,23 @@ export function SmcAlertsPanel({
                     >
                       <Zap className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Allow Unrestricted Battery (Fix Doze Delay)</span>
+                    </button>
+                  )}
+                  {isNativeAndroid() && androidBgDiag && !androidBgDiag.exactAlarmAllowed && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await requestAndroidExactAlarmPermission();
+                        window.setTimeout(() => {
+                          void getAndroidBackgroundAlertDiagnostics().then((diag) => {
+                            if (diag.supported) setAndroidBgDiag(diag);
+                          });
+                        }, 800);
+                      }}
+                      className="w-full min-h-[32px] px-2.5 rounded-lg bg-[#00e0ff]/12 border border-[#00e0ff]/40 text-[#00e0ff] font-semibold text-[11px] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Allow Exact Alarms (Reliable Sleep Wakeup)</span>
                     </button>
                   )}
                   <div className="flex items-center gap-1.5 min-w-0">

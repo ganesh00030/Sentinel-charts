@@ -1006,6 +1006,7 @@ export class AppDatabase {
         channelsJson,
         now
       );
+    this.notifyMutated();
 
     return {
       id,

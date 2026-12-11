@@ -1,6 +1,7 @@
 package io.sentinelchart.perpview;
 
 import android.Manifest;
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -26,18 +27,23 @@ import java.util.TimeZone;
 public final class AlertNotificationHelper {
     public static final String CHANNEL_ID = "sentinel_alerts_high";
     public static final String CHANNEL_NAME = "Sentinel Price & SMC Alerts";
+    public static final String MONITOR_CHANNEL_ID = "sentinel_bg_monitor_low";
+    public static final String MONITOR_CHANNEL_NAME = "Sentinel 24/7 Background Monitor";
     public static final String ALERTS_PREFS = "sentinel_alerts_prefs";
     public static final String AUTH_PREFS = "sentinel_auth_store";
     public static final String AUTH_TOKEN_KEY = "jwt_token";
     public static final String API_BASE_URL_KEY = "api_base_url";
+    public static final String BG_SYNC_ENABLED_KEY = "bg_sync_enabled";
+    public static final String BG_CLIENT_ID_KEY = "bg_sse_client_id";
     public static final String LAST_POLL_ISO_KEY = "last_poll_iso";
     public static final String LAST_POLL_AT_MS_KEY = "last_poll_at_ms";
     public static final String LAST_POLL_HTTP_CODE_KEY = "last_poll_http_code";
     public static final String LAST_POLL_ERROR_KEY = "last_poll_error";
     public static final String LAST_POLL_DELIVERED_KEY = "last_poll_delivered";
     private static final String SEEN_IDS_KEY = "seen_alert_log_ids";
-    private static final int MAX_SEEN_IDS = 80;
+    private static final int MAX_SEEN_IDS = 200;
     private static final int ACCENT_COLOR_GREEN = 0xFF00FF9D;
+    private static final int MONITOR_LAUNCH_REQUEST_CODE = 4410;
 
     private AlertNotificationHelper() {}
 
@@ -81,10 +87,14 @@ public final class AlertNotificationHelper {
         return -1L;
     }
 
-    public static String nowUtcIso() {
+    public static String epochMsToUtcIso(long epochMs) {
         SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US);
         fmt.setTimeZone(TimeZone.getTimeZone("UTC"));
-        return fmt.format(new Date());
+        return fmt.format(new Date(Math.max(0L, epochMs)));
+    }
+
+    public static String nowUtcIso() {
+        return epochMsToUtcIso(System.currentTimeMillis());
     }
 
     public static boolean isNewerIso(String candidateIso, String baselineIso) {
@@ -98,6 +108,21 @@ public final class AlertNotificationHelper {
         return candidateIso.trim().compareTo(baselineIso.trim()) > 0;
     }
 
+    public static boolean isWithinSkewWindowOrNewer(
+        String candidateIso,
+        String baselineIso,
+        long skewToleranceMs
+    ) {
+        if (candidateIso == null || candidateIso.trim().isEmpty()) return false;
+        if (baselineIso == null || baselineIso.trim().isEmpty()) return true;
+        long candMs = parseIsoToEpochMs(candidateIso);
+        long baseMs = parseIsoToEpochMs(baselineIso);
+        if (candMs > 0 && baseMs > 0) {
+            return candMs >= Math.max(0L, baseMs - Math.max(0L, skewToleranceMs));
+        }
+        return candidateIso.trim().compareTo(baselineIso.trim()) >= 0;
+    }
+
     public static boolean isIgnoringBatteryOptimizations(Context ctx) {
         if (ctx == null) return true;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
@@ -109,7 +134,35 @@ public final class AlertNotificationHelper {
         }
     }
 
-    public static void recordPollOutcome(Context ctx, int httpCode, int deliveredCount, String errorMsg) {
+    public static boolean canScheduleExactAlarms(Context ctx) {
+        if (ctx == null) return false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true;
+        try {
+            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+            return am != null && am.canScheduleExactAlarms();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isBackgroundSyncEnabled(Context ctx) {
+        if (ctx == null) return false;
+        SharedPreferences prefs = ctx.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE);
+        return prefs.getBoolean(BG_SYNC_ENABLED_KEY, true);
+    }
+
+    public static void setBackgroundSyncEnabled(Context ctx, boolean enabled) {
+        if (ctx == null) return;
+        SharedPreferences prefs = ctx.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE);
+        prefs.edit().putBoolean(BG_SYNC_ENABLED_KEY, enabled).commit();
+    }
+
+    public static synchronized void recordPollOutcome(
+        Context ctx,
+        int httpCode,
+        int deliveredCount,
+        String errorMsg
+    ) {
         if (ctx == null) return;
         try {
             SharedPreferences prefs = ctx.getSharedPreferences(ALERTS_PREFS, Context.MODE_PRIVATE);
@@ -156,6 +209,59 @@ public final class AlertNotificationHelper {
         manager.createNotificationChannel(channel);
     }
 
+    public static void ensureMonitorChannel(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        NotificationManager manager =
+            (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) return;
+
+        NotificationChannel existing = manager.getNotificationChannel(MONITOR_CHANNEL_ID);
+        if (existing != null) return;
+
+        NotificationChannel channel = new NotificationChannel(
+            MONITOR_CHANNEL_ID,
+            MONITOR_CHANNEL_NAME,
+            NotificationManager.IMPORTANCE_LOW
+        );
+        channel.setDescription("Keeps 24/7 price and SMC alert delivery active in the background");
+        channel.enableVibration(false);
+        channel.setSound(null, null);
+        channel.setShowBadge(false);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
+        manager.createNotificationChannel(channel);
+    }
+
+    public static Notification buildForegroundMonitorNotification(Context ctx) {
+        ensureMonitorChannel(ctx);
+
+        Intent launchIntent = new Intent(ctx, MainActivity.class);
+        launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent contentIntent = PendingIntent.getActivity(
+            ctx,
+            MONITOR_LAUNCH_REQUEST_CODE,
+            launchIntent,
+            pendingFlags
+        );
+
+        return new NotificationCompat.Builder(ctx, MONITOR_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_sentinel)
+            .setColor(ACCENT_COLOR_GREEN)
+            .setContentTitle("Sentinel 24/7 Alert Monitor")
+            .setContentText("Background alert stream active")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setOngoing(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setContentIntent(contentIntent)
+            .build();
+    }
+
     public static boolean areNotificationsEnabled(Context ctx) {
         if (ctx == null) return false;
         NotificationManager manager =
@@ -198,11 +304,11 @@ public final class AlertNotificationHelper {
             if (i > 0) sb.append('\n');
             sb.append(list.get(i));
         }
-        prefs.edit().putString(SEEN_IDS_KEY, sb.toString()).apply();
+        prefs.edit().putString(SEEN_IDS_KEY, sb.toString()).commit();
         return false;
     }
 
-    public static void seedLastPollIsoIfEmpty(Context ctx, String newestIso) {
+    public static synchronized void seedLastPollIsoIfEmpty(Context ctx, String newestIso) {
         if (ctx == null || newestIso == null || newestIso.trim().isEmpty()) return;
         SharedPreferences prefs = ctx.getSharedPreferences(ALERTS_PREFS, Context.MODE_PRIVATE);
         String existing = prefs.getString(LAST_POLL_ISO_KEY, null);
@@ -211,13 +317,13 @@ public final class AlertNotificationHelper {
         }
     }
 
+    /**
+     * Intentionally does NOT write an uncalibrated phone clock into LAST_POLL_ISO_KEY.
+     * Instead, if LAST_POLL_ISO_KEY is empty, the first server poll seeds the baseline
+     * from actual server log timestamps / HTTP Date header so phone-ahead clock skew never drops alerts.
+     */
     public static void seedLastPollIsoNowIfEmpty(Context ctx) {
-        if (ctx == null) return;
-        SharedPreferences prefs = ctx.getSharedPreferences(ALERTS_PREFS, Context.MODE_PRIVATE);
-        String existing = prefs.getString(LAST_POLL_ISO_KEY, null);
-        if (existing == null || existing.trim().isEmpty()) {
-            prefs.edit().putString(LAST_POLL_ISO_KEY, nowUtcIso()).commit();
-        }
+        // No-op: server-anchored watermark is established on first poll response.
     }
 
     public static boolean showNotification(

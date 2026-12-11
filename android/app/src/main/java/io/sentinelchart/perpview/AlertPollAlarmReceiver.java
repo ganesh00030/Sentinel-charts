@@ -13,13 +13,13 @@ import java.util.concurrent.Executors;
 
 /**
  * Doze-resilient AlarmManager fallback wakeup for background alert polling.
- * Uses setAndAllowWhileIdle (or setExactAndAllowWhileIdle when permitted) every 2 minutes
- * so OEM task killers and JobScheduler quotas on ColorOS/OxygenOS/Android 12+ do not defer
- * Sentinel price and SMC alert notifications when Background Activity is allowed.
+ * Uses setExactAndAllowWhileIdle when permitted (Android <12 or SCHEDULE_EXACT_ALARM granted),
+ * falling back to setAndAllowWhileIdle every 90 seconds so ColorOS/OxygenOS/Android 12+
+ * do not defer Sentinel price and SMC alert notifications when Background Activity is allowed.
  */
 public class AlertPollAlarmReceiver extends BroadcastReceiver {
     private static final int ALARM_REQUEST_CODE = 4403;
-    private static final long ALARM_INTERVAL_MS = 2L * 60L * 1000L;
+    private static final long ALARM_INTERVAL_MS = 90L * 1000L;
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
 
     private static PendingIntent buildPendingIntent(Context ctx, int flags) {
@@ -33,7 +33,13 @@ public class AlertPollAlarmReceiver extends BroadcastReceiver {
     }
 
     public static void scheduleNext(Context ctx) {
-        if (ctx == null || !AlertPollJobService.hasCredentials(ctx)) return;
+        if (
+            ctx == null ||
+            !AlertPollJobService.hasCredentials(ctx) ||
+            !AlertNotificationHelper.isBackgroundSyncEnabled(ctx)
+        ) {
+            return;
+        }
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
 
@@ -48,13 +54,17 @@ public class AlertPollAlarmReceiver extends BroadcastReceiver {
                     am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi);
                 }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi);
+                am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi);
             } else {
                 am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi);
             }
         } catch (Throwable ignored) {
             try {
-                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi);
+                } else {
+                    am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi);
+                }
             } catch (Throwable ignoredAgain) {
                 // Non-fatal
             }
@@ -80,7 +90,10 @@ public class AlertPollAlarmReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         if (context == null) return;
         final Context appCtx = context.getApplicationContext();
-        if (!AlertPollJobService.hasCredentials(appCtx)) {
+        if (
+            !AlertPollJobService.hasCredentials(appCtx) ||
+            !AlertNotificationHelper.isBackgroundSyncEnabled(appCtx)
+        ) {
             cancel(appCtx);
             return;
         }
@@ -110,7 +123,10 @@ public class AlertPollAlarmReceiver extends BroadcastReceiver {
                     AlertPollJobService.scheduleImmediateCatchUp(appCtx);
                 }
             } finally {
-                if (AlertPollJobService.hasCredentials(appCtx)) {
+                if (
+                    AlertPollJobService.hasCredentials(appCtx) &&
+                    AlertNotificationHelper.isBackgroundSyncEnabled(appCtx)
+                ) {
                     scheduleNext(appCtx);
                 }
                 if (wakeLock != null && wakeLock.isHeld()) {

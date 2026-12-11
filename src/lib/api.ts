@@ -689,7 +689,6 @@ export async function restoreAuthSession(): Promise<AuthResponse | null> {
   }
 
   accessToken = null;
-  await clearNativeAuthToken();
   return null;
 }
 

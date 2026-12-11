@@ -5493,26 +5493,69 @@ export default function App() {
     }
 
     let cancelled = false;
-    void firebaseUser
-      .getIdToken()
-      .then((idToken) => {
-        if (cancelled || !idToken) return null;
-        return exchangeFirebaseSession(idToken);
-      })
-      .then(async (authRes) => {
-        if (cancelled || !authRes) return;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let inFlight = false;
+    let attempt = 0;
+    const retryDelays = [3_000, 8_000, 20_000, 45_000];
+
+    const attemptBridge = async (forceRefreshToken = false) => {
+      if (cancelled || inFlight || bridgedFirebaseUidRef.current === firebaseUser.uid) {
+        return;
+      }
+      inFlight = true;
+      try {
+        const idToken = await firebaseUser.getIdToken(forceRefreshToken);
+        if (cancelled || !idToken) return;
+        const authRes = await exchangeFirebaseSession(idToken);
+        if (cancelled || !authRes?.token) {
+          throw new Error('Firebase session bridge returned empty token');
+        }
         bridgedFirebaseUidRef.current = firebaseUser.uid;
         await handleAuthenticatedRef.current(authRes, {
           isRestore: true,
           isFirebaseBridge: true,
         });
-      })
-      .catch(() => {
-        // Non-fatal: Firestore direct sync still operates even if backend token bridge is unreachable
-      });
+      } catch {
+        // Retry automatically on Render cold-start or brief offline wakeups so background alerts & sync always attach
+        if (cancelled || bridgedFirebaseUidRef.current === firebaseUser.uid) return;
+        if (attempt < retryDelays.length) {
+          const delayMs = retryDelays[attempt];
+          attempt += 1;
+          if (retryTimer !== null) clearTimeout(retryTimer);
+          retryTimer = setTimeout(() => {
+            if (!cancelled) void attemptBridge(attempt >= 2);
+          }, delayMs);
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const handleConnectivityWake = () => {
+      if (
+        !cancelled &&
+        bridgedFirebaseUidRef.current !== firebaseUser.uid &&
+        (typeof document === 'undefined' || document.visibilityState === 'visible')
+      ) {
+        void attemptBridge(false);
+      }
+    };
+
+    void attemptBridge(false);
+    window.addEventListener('online', handleConnectivityWake);
+    window.addEventListener('focus', handleConnectivityWake);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleConnectivityWake);
+    }
 
     return () => {
       cancelled = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
+      window.removeEventListener('online', handleConnectivityWake);
+      window.removeEventListener('focus', handleConnectivityWake);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleConnectivityWake);
+      }
       registerSessionRefreshHandler(null);
     };
   }, [authReady, firebaseUser]);
@@ -5962,6 +6005,7 @@ export default function App() {
     };
 
     let lastWebPushSyncAt = 0;
+    let webPushConfirmed = false;
 
     const syncDeviceNotificationChannelOnResume = () => {
       const token = getAccessToken();
@@ -5971,7 +6015,7 @@ export default function App() {
       } else if (
         isWebPushSupported() &&
         Notification.permission === 'granted' &&
-        Date.now() - lastWebPushSyncAt > 10 * 60_000
+        Date.now() - lastWebPushSyncAt > (webPushConfirmed ? 10 * 60_000 : 30_000)
       ) {
         lastWebPushSyncAt = Date.now();
         void registerWebPushSubscription({
@@ -5980,12 +6024,15 @@ export default function App() {
           requestPermission: false,
         })
           .then((res) => {
-            if (res.subscribed && typeof res.subscriptionCount === 'number') {
-              setNotificationSettings((prev) => ({
-                ...prev,
-                webPushConfigured: true,
-                webPushSubscriptionCount: res.subscriptionCount!,
-              }));
+            if (res.subscribed) {
+              webPushConfirmed = true;
+              if (typeof res.subscriptionCount === 'number') {
+                setNotificationSettings((prev) => ({
+                  ...prev,
+                  webPushConfigured: true,
+                  webPushSubscriptionCount: res.subscriptionCount!,
+                }));
+              }
             }
           })
           .catch(() => {});

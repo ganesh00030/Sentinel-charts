@@ -227,6 +227,10 @@ export class WebPushService {
             this.db.deleteWebPushSubscription(userId, sub.endpoint);
             removed += 1;
           } else {
+            console.warn(
+              `[WebPush] Delivery error (status ${statusCode || 'unknown'}):`,
+              err instanceof Error ? err.message : String(err)
+            );
             failed += 1;
           }
         }

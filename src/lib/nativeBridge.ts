@@ -31,12 +31,15 @@ interface SentinelDevicePlugin {
     hasCredentials: boolean;
     notificationsEnabled: boolean;
     ignoringBatteryOptimizations: boolean;
+    foregroundServiceActive?: boolean;
+    exactAlarmAllowed?: boolean;
     lastPollAtMs: number;
     lastPollHttpCode: number;
     lastPollError: string;
     lastPollDelivered: number;
   }>;
   openBatteryOptimizationSettings(): Promise<{ opened: boolean }>;
+  openExactAlarmSettings(): Promise<{ opened: boolean }>;
   saveAuthToken(options: { token: string }): Promise<{ saved: boolean }>;
   getAuthToken(): Promise<{ token: string | null }>;
   clearAuthToken(): Promise<{ cleared: boolean }>;
@@ -336,6 +339,8 @@ export interface AndroidBackgroundAlertDiagnostics {
   hasCredentials: boolean;
   notificationsEnabled: boolean;
   ignoringBatteryOptimizations: boolean;
+  foregroundServiceActive: boolean;
+  exactAlarmAllowed: boolean;
   lastPollAtMs: number;
   lastPollHttpCode: number;
   lastPollError: string;
@@ -367,6 +372,8 @@ export async function getAndroidBackgroundAlertDiagnostics(): Promise<AndroidBac
       hasCredentials: false,
       notificationsEnabled: false,
       ignoringBatteryOptimizations: true,
+      foregroundServiceActive: false,
+      exactAlarmAllowed: true,
       lastPollAtMs: 0,
       lastPollHttpCode: 0,
       lastPollError: '',
@@ -380,6 +387,9 @@ export async function getAndroidBackgroundAlertDiagnostics(): Promise<AndroidBac
       hasCredentials: Boolean(res?.hasCredentials),
       notificationsEnabled: Boolean(res?.notificationsEnabled),
       ignoringBatteryOptimizations: Boolean(res?.ignoringBatteryOptimizations),
+      foregroundServiceActive: Boolean(res?.foregroundServiceActive),
+      exactAlarmAllowed:
+        typeof res?.exactAlarmAllowed === 'boolean' ? res.exactAlarmAllowed : true,
       lastPollAtMs: typeof res?.lastPollAtMs === 'number' ? res.lastPollAtMs : 0,
       lastPollHttpCode: typeof res?.lastPollHttpCode === 'number' ? res.lastPollHttpCode : 0,
       lastPollError: typeof res?.lastPollError === 'string' ? res.lastPollError : '',
@@ -391,6 +401,8 @@ export async function getAndroidBackgroundAlertDiagnostics(): Promise<AndroidBac
       hasCredentials: false,
       notificationsEnabled: false,
       ignoringBatteryOptimizations: true,
+      foregroundServiceActive: false,
+      exactAlarmAllowed: true,
       lastPollAtMs: 0,
       lastPollHttpCode: 0,
       lastPollError: '',
@@ -403,6 +415,16 @@ export async function requestIgnoreAndroidBatteryOptimizations(): Promise<boolea
   if (!isNativeAndroid()) return false;
   try {
     const res = await SentinelDevice.openBatteryOptimizationSettings();
+    return Boolean(res?.opened);
+  } catch {
+    return false;
+  }
+}
+
+export async function requestAndroidExactAlarmPermission(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await SentinelDevice.openExactAlarmSettings();
     return Boolean(res?.opened);
   } catch {
     return false;
