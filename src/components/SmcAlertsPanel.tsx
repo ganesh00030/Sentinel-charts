@@ -2254,7 +2254,7 @@ export function SmcAlertsPanel({
                                 androidBgDiag?.lastPollHttpCode === 403
                               ? 'Re-Sync Needed'
                               : androidBgDiag?.foregroundServiceActive
-                                ? 'Live 24/7 Monitor'
+                                ? 'Silent 24/7 Sync'
                                 : androidBgDiag?.ignoringBatteryOptimizations === false
                                   ? 'Battery Optimized'
                                   : 'Background Sync'
@@ -2266,12 +2266,12 @@ export function SmcAlertsPanel({
                   <p className="text-[10px] text-[#7c90b0] leading-snug break-words">
                     {isNativeAndroid() ? (
                       androidFcmReady && notificationSettings.fcmServerConfigured ? (
-                        'Real-time Android FCM push & background sync are active for outside-app alerts.'
+                        'Real-time Android FCM push & silent background sync are active for outside-app alerts.'
                       ) : (
                         <>
                           {androidBgDiag?.foregroundServiceActive
-                            ? '24/7 live alert stream + backup alarms are running in background.'
-                            : 'Background alarm & job polling is active (~90s Doze-aware wakeup). Keep Sentinel Battery on Unrestricted in Android App Info for reliable alerts.'}
+                            ? 'Silent background alert stream + 30s Doze-proof wakeup alarms are active (no ongoing notification card).'
+                            : 'Silent background alarm & job polling is active (30s–60s Doze-aware wakeup). Keep Sentinel Battery on Unrestricted in Android App Info for reliable alerts.'}
                           {androidBgDiag && androidBgDiag.lastPollAtMs > 0 && (
                             <span className="block mt-1 font-mono-tabular text-[9.5px] text-[#9fb2cf]">
                               Last background poll:{' '}

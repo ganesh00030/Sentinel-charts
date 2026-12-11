@@ -18,9 +18,10 @@ public class AlertBootReceiver extends BroadcastReceiver {
         ) {
             Context appCtx = context.getApplicationContext();
             AlertNotificationHelper.ensureChannel(appCtx);
-            AlertNotificationHelper.ensureMonitorChannel(appCtx);
+            AlertNotificationHelper.clearLegacyMonitorNotification(appCtx);
             AlertPollJobService.schedule(appCtx);
             AlertPollJobService.scheduleImmediateCatchUp(appCtx);
+            BackgroundAlertStreamManager.startOrRefresh(appCtx);
         }
     }
 }

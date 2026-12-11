@@ -27,8 +27,8 @@ import java.util.TimeZone;
 public final class AlertNotificationHelper {
     public static final String CHANNEL_ID = "sentinel_alerts_high";
     public static final String CHANNEL_NAME = "Sentinel Price & SMC Alerts";
-    public static final String MONITOR_CHANNEL_ID = "sentinel_bg_monitor_low";
-    public static final String MONITOR_CHANNEL_NAME = "Sentinel 24/7 Background Monitor";
+    private static final String LEGACY_MONITOR_CHANNEL_ID = "sentinel_bg_monitor_low";
+    private static final int LEGACY_MONITOR_NOTIF_ID = 4409;
     public static final String ALERTS_PREFS = "sentinel_alerts_prefs";
     public static final String AUTH_PREFS = "sentinel_auth_store";
     public static final String AUTH_TOKEN_KEY = "jwt_token";
@@ -44,7 +44,6 @@ public final class AlertNotificationHelper {
     private static final String SEEN_IDS_KEY = "seen_alert_log_ids";
     private static final int MAX_SEEN_IDS = 200;
     private static final int ACCENT_COLOR_GREEN = 0xFF00FF9D;
-    private static final int MONITOR_LAUNCH_REQUEST_CODE = 4410;
 
     private AlertNotificationHelper() {}
 
@@ -225,57 +224,19 @@ public final class AlertNotificationHelper {
         manager.createNotificationChannel(channel);
     }
 
-    public static void ensureMonitorChannel(Context ctx) {
-        if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        NotificationManager manager =
-            (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (manager == null) return;
-
-        NotificationChannel existing = manager.getNotificationChannel(MONITOR_CHANNEL_ID);
-        if (existing != null) return;
-
-        NotificationChannel channel = new NotificationChannel(
-            MONITOR_CHANNEL_ID,
-            MONITOR_CHANNEL_NAME,
-            NotificationManager.IMPORTANCE_LOW
-        );
-        channel.setDescription("Keeps 24/7 price and SMC alert delivery active in the background");
-        channel.enableVibration(false);
-        channel.setSound(null, null);
-        channel.setShowBadge(false);
-        channel.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
-        manager.createNotificationChannel(channel);
-    }
-
-    public static Notification buildForegroundMonitorNotification(Context ctx) {
-        ensureMonitorChannel(ctx);
-
-        Intent launchIntent = new Intent(ctx, MainActivity.class);
-        launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+    public static void clearLegacyMonitorNotification(Context ctx) {
+        if (ctx == null) return;
+        try {
+            NotificationManager manager =
+                (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            manager.cancel(LEGACY_MONITOR_NOTIF_ID);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager.deleteNotificationChannel(LEGACY_MONITOR_CHANNEL_ID);
+            }
+        } catch (Throwable ignored) {
+            // Non-fatal cleanup
         }
-        PendingIntent contentIntent = PendingIntent.getActivity(
-            ctx,
-            MONITOR_LAUNCH_REQUEST_CODE,
-            launchIntent,
-            pendingFlags
-        );
-
-        return new NotificationCompat.Builder(ctx, MONITOR_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_sentinel)
-            .setColor(ACCENT_COLOR_GREEN)
-            .setContentTitle("Sentinel 24/7 Alert Monitor")
-            .setContentText("Background alert stream active")
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-            .setOngoing(true)
-            .setSilent(true)
-            .setShowWhen(false)
-            .setContentIntent(contentIntent)
-            .build();
     }
 
     public static boolean areNotificationsEnabled(Context ctx) {

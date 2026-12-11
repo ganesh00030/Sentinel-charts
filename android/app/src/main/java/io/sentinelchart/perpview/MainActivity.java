@@ -40,9 +40,10 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         Context appCtx = getApplicationContext();
         AlertNotificationHelper.ensureChannel(appCtx);
-        AlertNotificationHelper.ensureMonitorChannel(appCtx);
+        AlertNotificationHelper.clearLegacyMonitorNotification(appCtx);
         try {
             AlertPollJobService.schedule(appCtx);
+            BackgroundAlertStreamManager.startOrRefresh(appCtx);
         } catch (Throwable ignored) {
             // Non-fatal
         }
@@ -52,13 +53,14 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         Context appCtx = getApplicationContext();
+        AlertNotificationHelper.clearLegacyMonitorNotification(appCtx);
         try {
             if (
                 AlertPollJobService.hasCredentials(appCtx) &&
                 AlertNotificationHelper.isBackgroundSyncEnabled(appCtx)
             ) {
                 AlertPollJobService.schedule(appCtx);
-                AlertForegroundService.startSafely(appCtx);
+                BackgroundAlertStreamManager.startOrRefresh(appCtx);
             }
         } catch (Throwable ignored) {
             // Non-fatal
@@ -74,9 +76,7 @@ public class MainActivity extends BridgeActivity {
                 AlertNotificationHelper.isBackgroundSyncEnabled(appCtx)
             ) {
                 AlertPollJobService.schedule(appCtx);
-                if (!AlertForegroundService.isRunning()) {
-                    AlertForegroundService.startSafely(appCtx);
-                }
+                BackgroundAlertStreamManager.startOrRefresh(appCtx);
             }
         } catch (Throwable ignored) {
             // Non-fatal
@@ -131,7 +131,7 @@ public class MainActivity extends BridgeActivity {
         public void load() {
             Context ctx = getContext();
             AlertNotificationHelper.ensureChannel(ctx);
-            AlertNotificationHelper.ensureMonitorChannel(ctx);
+            AlertNotificationHelper.clearLegacyMonitorNotification(ctx);
         }
 
         @PluginMethod
@@ -170,11 +170,11 @@ public class MainActivity extends BridgeActivity {
         public void requestNotificationPermission(PluginCall call) {
             Context ctx = getContext();
             AlertNotificationHelper.ensureChannel(ctx);
-            AlertNotificationHelper.ensureMonitorChannel(ctx);
+            AlertNotificationHelper.clearLegacyMonitorNotification(ctx);
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
                 || getPermissionState(NOTIFICATIONS_ALIAS) == PermissionState.GRANTED) {
                 if (ctx != null) {
-                    AlertForegroundService.startSafely(ctx.getApplicationContext());
+                    BackgroundAlertStreamManager.startOrRefresh(ctx.getApplicationContext());
                 }
                 resolveNotificationPermissionState(call);
                 return;
@@ -188,7 +188,7 @@ public class MainActivity extends BridgeActivity {
             if (ctx != null && AlertNotificationHelper.areNotificationsEnabled(ctx)) {
                 Context appCtx = ctx.getApplicationContext();
                 AlertPollJobService.schedule(appCtx);
-                AlertForegroundService.startSafely(appCtx);
+                BackgroundAlertStreamManager.startOrRefresh(appCtx);
             }
             resolveNotificationPermissionState(call);
         }
@@ -248,7 +248,7 @@ public class MainActivity extends BridgeActivity {
 
                     if (enabled && AlertPollJobService.hasCredentials(appCtx)) {
                         AlertPollJobService.schedule(appCtx);
-                        AlertForegroundService.startSafely(appCtx);
+                        BackgroundAlertStreamManager.startOrRefresh(appCtx);
                         configured = true;
                     } else if (!enabled) {
                         AlertPollJobService.cancel(appCtx);
@@ -273,7 +273,7 @@ public class MainActivity extends BridgeActivity {
                     result.put("hasCredentials", AlertPollJobService.hasCredentials(ctx));
                     result.put("notificationsEnabled", AlertNotificationHelper.areNotificationsEnabled(ctx));
                     result.put("ignoringBatteryOptimizations", AlertNotificationHelper.isIgnoringBatteryOptimizations(ctx));
-                    result.put("foregroundServiceActive", AlertForegroundService.isRunning());
+                    result.put("foregroundServiceActive", BackgroundAlertStreamManager.isRunning());
                     result.put("exactAlarmAllowed", AlertNotificationHelper.canScheduleExactAlarms(ctx));
                     result.put("lastPollAtMs", alertPrefs.getLong(AlertNotificationHelper.LAST_POLL_AT_MS_KEY, 0L));
                     result.put("lastPollHttpCode", alertPrefs.getInt(AlertNotificationHelper.LAST_POLL_HTTP_CODE_KEY, 0));
@@ -394,7 +394,7 @@ public class MainActivity extends BridgeActivity {
                     if (saved && token != null && !token.trim().isEmpty()) {
                         if (AlertNotificationHelper.isBackgroundSyncEnabled(appCtx)) {
                             AlertPollJobService.schedule(appCtx);
-                            AlertForegroundService.startSafely(appCtx);
+                            BackgroundAlertStreamManager.startOrRefresh(appCtx);
                         }
                     }
                 }

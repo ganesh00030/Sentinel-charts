@@ -22,17 +22,17 @@ import org.json.JSONObject;
  * even when no google-services.json / FCM cloud push project is bundled, and fires native
  * Android notifications for newly triggered alerts.
  *
- * Coordinates with AlertForegroundService (live SSE + 45s REST), a 15-minute persisted
- * periodic JobScheduler watchdog, a fast chained job, an immediate catch-up job, and
- * AlertPollAlarmReceiver for Doze resilience.
+ * Coordinates with BackgroundAlertStreamManager (silent live SSE + 30s REST, zero ongoing
+ * notification), a 15-minute persisted periodic JobScheduler watchdog, a 60s fast chained job,
+ * an immediate catch-up job, and AlertPollAlarmReceiver (30s/60s Doze-aware wakeup).
  */
 public class AlertPollJobService extends JobService {
     private static final int JOB_ID_PERIODIC = 4401;
     private static final int JOB_ID_FAST = 4402;
     private static final int JOB_ID_CATCHUP = 4404;
     private static final long PERIODIC_INTERVAL_MS = 15L * 60L * 1000L;
-    private static final long FAST_MIN_LATENCY_MS = 90L * 1000L;
-    private static final long FAST_MAX_DEADLINE_MS = 180L * 1000L;
+    private static final long FAST_MIN_LATENCY_MS = 60L * 1000L;
+    private static final long FAST_MAX_DEADLINE_MS = 120L * 1000L;
     private static final long CLOCK_SKEW_OVERLAP_MS = 15_000L;
     private static final int JOB_CONNECT_TIMEOUT_MS = 25_000;
     private static final int JOB_READ_TIMEOUT_MS = 25_000;
@@ -130,7 +130,7 @@ public class AlertPollJobService extends JobService {
 
     public static void cancel(Context ctx) {
         if (ctx == null) return;
-        AlertForegroundService.stop(ctx);
+        BackgroundAlertStreamManager.stop(ctx);
         AlertPollAlarmReceiver.cancel(ctx);
         JobScheduler scheduler = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         if (scheduler != null) {
@@ -163,6 +163,7 @@ public class AlertPollJobService extends JobService {
                     AlertNotificationHelper.isBackgroundSyncEnabled(appCtx)
                 ) {
                     AlertPollAlarmReceiver.scheduleNext(appCtx);
+                    BackgroundAlertStreamManager.startOrRefresh(appCtx);
                     JobScheduler scheduler =
                         (JobScheduler) appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
                     if (scheduler != null) {

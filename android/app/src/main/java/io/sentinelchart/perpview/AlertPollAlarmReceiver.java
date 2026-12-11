@@ -12,14 +12,15 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Doze-resilient AlarmManager fallback wakeup for background alert polling.
- * Uses setExactAndAllowWhileIdle when permitted (Android <12 or SCHEDULE_EXACT_ALARM granted),
- * falling back to setAndAllowWhileIdle every 90 seconds so ColorOS/OxygenOS/Android 12+
- * do not defer Sentinel price and SMC alert notifications when Background Activity is allowed.
+ * Doze-resilient AlarmManager background alert wakeup (ZERO persistent notification).
+ * Uses setExactAndAllowWhileIdle every 30s when permitted (Android <12 or SCHEDULE_EXACT_ALARM
+ * granted), falling back to setAndAllowWhileIdle every 60s so ColorOS/OxygenOS/Android 12+
+ * deliver Sentinel price and SMC alerts reliably in background without a status-bar monitor card.
  */
 public class AlertPollAlarmReceiver extends BroadcastReceiver {
     private static final int ALARM_REQUEST_CODE = 4403;
-    private static final long ALARM_INTERVAL_MS = 90L * 1000L;
+    private static final long ALARM_INTERVAL_EXACT_MS = 30L * 1000L;
+    private static final long ALARM_INTERVAL_FALLBACK_MS = 60L * 1000L;
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
 
     private static PendingIntent buildPendingIntent(Context ctx, int flags) {
@@ -44,11 +45,14 @@ public class AlertPollAlarmReceiver extends BroadcastReceiver {
         if (am == null) return;
 
         PendingIntent pi = buildPendingIntent(ctx, PendingIntent.FLAG_UPDATE_CURRENT);
-        long triggerAtElapsed = SystemClock.elapsedRealtime() + ALARM_INTERVAL_MS;
+        boolean canExact =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am.canScheduleExactAlarms();
+        long intervalMs = canExact ? ALARM_INTERVAL_EXACT_MS : ALARM_INTERVAL_FALLBACK_MS;
+        long triggerAtElapsed = SystemClock.elapsedRealtime() + intervalMs;
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                if (am.canScheduleExactAlarms()) {
+                if (canExact) {
                     am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi);
                 } else {
                     am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtElapsed, pi);
@@ -127,7 +131,9 @@ public class AlertPollAlarmReceiver extends BroadcastReceiver {
                     AlertPollJobService.hasCredentials(appCtx) &&
                     AlertNotificationHelper.isBackgroundSyncEnabled(appCtx)
                 ) {
+                    AlertNotificationHelper.clearLegacyMonitorNotification(appCtx);
                     AlertPollJobService.schedule(appCtx);
+                    BackgroundAlertStreamManager.startOrRefresh(appCtx);
                 }
                 if (wakeLock != null && wakeLock.isHeld()) {
                     try {
