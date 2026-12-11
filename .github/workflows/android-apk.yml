@@ -1,14 +1,21 @@
 name: Build Sentinel Chart Terminal Android APK
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       render_url:
         description: 'Render Web Service HTTPS URL (e.g., https://sentinelcharts.onrender.com)'
         required: false
         default: ''
+      delete_old_apks:
+        description: 'Delete old APK artifacts from previous builds'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: write
 
 jobs:
   build-android-apk:
@@ -58,8 +65,20 @@ jobs:
       - name: Build Android Debug APK
         working-directory: android
         run: |
+          rm -rf app/build/outputs/apk
           chmod +x gradlew
           ./gradlew assembleDebug
+
+      - name: Delete old Android APK artifacts
+        if: ${{ github.event.inputs.delete_old_apks != false && github.event.inputs.delete_old_apks != 'false' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IDS=$(gh api --paginate "repos/${{ github.repository }}/actions/artifacts?per_page=100" --jq '.artifacts[] | select(.name == "sentinel-chart-terminal-android-apk") | .id')
+          for id in $IDS; do
+            echo "Deleting old APK artifact $id"
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" || true
+          done
 
       - name: Upload Sentinel Chart Terminal APK Artifact
         uses: actions/upload-artifact@v6
