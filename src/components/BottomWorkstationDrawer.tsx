@@ -25,6 +25,7 @@ import {
   type AlertLogRecord,
   type BybitAccountSlot,
   type BybitKline,
+  type BybitPerpInstrument,
   type BybitPosition,
   type BybitTradeDashboard,
   type BybitTradeStatus,
@@ -41,7 +42,7 @@ import {
   type PnlSnapshotPayload,
 } from '../chart/pnlSnapshotComposer';
 import { computeUnrealizedPnl } from '../chart/replay';
-import { formatPrice } from '../lib/format';
+import { formatPrice, resolveInstrumentPricePrecision } from '../lib/format';
 import {
   computeBybitClosedPnlStats,
   computeClosedRecordRoiPct,
@@ -57,6 +58,7 @@ import {
   computePositionCommissionAndBreakeven,
   formatCommissionRatePct,
   formatCommissionUsd,
+  roundBreakevenPriceToTick,
 } from '../lib/positionFees';
 import { BrokerAccountDropdownMenu } from './BrokerAccountDropdownMenu';
 import { BybitPnlChart } from './BybitPnlChart';
@@ -139,9 +141,10 @@ interface BottomWorkstationDrawerProps {
     orderId: string,
     patch: { qty?: number; price?: number; takeProfit?: number | null; stopLoss?: number | null }
   ) => Promise<void> | void;
+  instrumentsBySymbol?: Map<string, BybitPerpInstrument>;
   onUpdateBybitPositionLevels?: (
     symbol: string,
-    patch: { takeProfit?: number | null; stopLoss?: number | null }
+    patch: { takeProfit?: number | null; stopLoss?: number | null; positionIdx?: number }
   ) => Promise<void> | void;
   onOpenTradePanel?: () => void;
   onOpenAuth?: () => void;
@@ -195,6 +198,7 @@ export function BottomWorkstationDrawer({
   onCloseBybitPosition,
   onCancelBybitOrder,
   onAmendBybitOrder,
+  instrumentsBySymbol,
   onUpdateBybitPositionLevels,
   onOpenTradePanel,
   onOpenAuth,
@@ -882,7 +886,17 @@ export function BottomWorkstationDrawer({
                       const notional = pos.entryPrice * pos.qty;
                       const margin = notional / Math.max(1, pos.leverage);
                       const pnlPct = margin > 0 ? (pnl / margin) * 100 : 0;
-                      const precision = pos.entryPrice < 1 ? 5 : pos.entryPrice < 100 ? 3 : 2;
+                      const inst = instrumentsBySymbol?.get(pos.symbol);
+                      const fallbackPrecision = pos.entryPrice < 1 ? 5 : pos.entryPrice < 100 ? 3 : 2;
+                      const { priceScale: precision, tickSize } = inst
+                        ? resolveInstrumentPricePrecision({
+                            activeInstrument: inst,
+                            symbol: pos.symbol,
+                          })
+                        : {
+                            priceScale: fallbackPrecision,
+                            tickSize: Math.pow(10, -fallbackPrecision),
+                          };
                       const feeMetrics = computePositionCommissionAndBreakeven({
                         side: pos.side,
                         entryPrice: pos.entryPrice,
@@ -890,7 +904,12 @@ export function BottomWorkstationDrawer({
                         markPrice: mark,
                         commissionRatePct,
                       });
-                      const bePriceRounded = Number(feeMetrics.breakevenPrice.toFixed(precision));
+                      const bePriceRounded = roundBreakevenPriceToTick(
+                        feeMetrics.breakevenPrice,
+                        pos.side,
+                        tickSize,
+                        precision
+                      );
                       const canSetBeSl =
                         pos.side === 'Buy' ? mark > bePriceRounded : mark < bePriceRounded;
                       const isEditingPos =
@@ -1196,7 +1215,6 @@ export function BottomWorkstationDrawer({
                                     setPendingActionConfirm(null);
                                     if (action === 'be' && onUpdatePaperPositionLevels && canSetBeSl) {
                                       onUpdatePaperPositionLevels(pos.id, {
-                                        takeProfit: pos.takeProfit,
                                         stopLoss: bePriceRounded,
                                       });
                                     } else if (action === 'reverse' && onReversePaperPosition) {
@@ -1775,19 +1793,34 @@ export function BottomWorkstationDrawer({
                               currentPricesBySymbol[pos.symbol]
                             );
                             const mark = livePos.markPrice;
-                            const precision = pos.avgPrice < 1 ? 5 : pos.avgPrice < 100 ? 3 : 2;
+                            const inst = instrumentsBySymbol?.get(pos.symbol);
+                            const fallbackPrecision =
+                              pos.avgPrice < 1 ? 5 : pos.avgPrice < 100 ? 3 : 2;
+                            const { priceScale: precision, tickSize } = inst
+                              ? resolveInstrumentPricePrecision({
+                                  activeInstrument: inst,
+                                  symbol: pos.symbol,
+                                })
+                              : {
+                                  priceScale: fallbackPrecision,
+                                  tickSize: Math.pow(10, -fallbackPrecision),
+                                };
+                            const posSide: 'Buy' | 'Sell' = pos.side === 'Buy' ? 'Buy' : 'Sell';
                             const feeMetrics = computePositionCommissionAndBreakeven({
-                              side: pos.side === 'Buy' ? 'Buy' : 'Sell',
+                              side: posSide,
                               entryPrice: pos.avgPrice,
                               qty: pos.size,
                               markPrice: mark,
                               commissionRatePct,
                             });
-                            const bePriceRounded = Number(
-                              feeMetrics.breakevenPrice.toFixed(precision)
+                            const bePriceRounded = roundBreakevenPriceToTick(
+                              feeMetrics.breakevenPrice,
+                              posSide,
+                              tickSize,
+                              precision
                             );
                             const canSetBeSl =
-                              pos.side === 'Buy' ? mark > bePriceRounded : mark < bePriceRounded;
+                              posSide === 'Buy' ? mark > bePriceRounded : mark < bePriceRounded;
                             const isEditingPos =
                               editingPaperTarget?.kind === 'bybit_position' &&
                               editingPaperTarget.id === posKey;
@@ -1923,6 +1956,9 @@ export function BottomWorkstationDrawer({
                                               await onUpdateBybitPositionLevels(pos.symbol, {
                                                 takeProfit: nextTp,
                                                 stopLoss: nextSl,
+                                                ...(typeof pos.positionIdx === 'number'
+                                                  ? { positionIdx: pos.positionIdx }
+                                                  : {}),
                                               });
                                               setEditingPaperTarget(null);
                                               setPaperTpSlError(null);
@@ -2087,9 +2123,13 @@ export function BottomWorkstationDrawer({
                                             setSavingBybitActionKey(posKey);
                                             try {
                                               await onUpdateBybitPositionLevels(pos.symbol, {
-                                                takeProfit: pos.takeProfit,
                                                 stopLoss: bePriceRounded,
+                                                ...(typeof pos.positionIdx === 'number'
+                                                  ? { positionIdx: pos.positionIdx }
+                                                  : {}),
                                               });
+                                            } catch {
+                                              // Handled via parent bybitError banner
                                             } finally {
                                               setSavingBybitActionKey(null);
                                             }

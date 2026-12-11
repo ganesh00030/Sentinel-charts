@@ -2032,21 +2032,37 @@ export function TradePanel({
                                     setEditTpSlError('Enter a valid Stop Loss price.');
                                     return;
                                   }
+                                  const posMark =
+                                    currentPricesBySymbol?.[pos.symbol] ??
+                                    (pos.symbol === symbol ? liveMarkPrice : undefined) ??
+                                    pos.entryPrice;
+                                  const slRef =
+                                    pos.side === 'Buy'
+                                      ? Math.max(pos.entryPrice, posMark)
+                                      : Math.min(pos.entryPrice, posMark);
                                   if (
-                                    (pos.side === 'Buy' && nextSl >= pos.entryPrice) ||
-                                    (pos.side === 'Sell' && nextSl <= pos.entryPrice)
+                                    (pos.side === 'Buy' && nextSl >= slRef) ||
+                                    (pos.side === 'Sell' && nextSl <= slRef)
                                   ) {
                                     setEditTpSlError(
-                                      `SL must be ${pos.side === 'Buy' ? 'below' : 'above'} entry (${formatPrice(pos.entryPrice, priceScale)}).`
+                                      `SL must be ${pos.side === 'Buy' ? 'below' : 'above'} ${formatPrice(slRef, priceScale)}.`
                                     );
                                     return;
                                   }
                                 }
+                                const posLiveMark =
+                                  currentPricesBySymbol?.[pos.symbol] ??
+                                  (pos.symbol === symbol ? liveMarkPrice : undefined);
                                 setPaperAccount((prev) =>
-                                  updatePaperPositionLevels(prev, pos.id, {
-                                    takeProfit: nextTp,
-                                    stopLoss: nextSl,
-                                  })
+                                  updatePaperPositionLevels(
+                                    prev,
+                                    pos.id,
+                                    {
+                                      takeProfit: nextTp,
+                                      stopLoss: nextSl,
+                                    },
+                                    posLiveMark
+                                  )
                                 );
                                 setEditingTpSlTarget(null);
                                 setEditTpSlError(null);

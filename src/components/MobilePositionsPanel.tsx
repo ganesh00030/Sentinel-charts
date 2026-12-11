@@ -18,6 +18,7 @@ import {
   BYBIT_ACCOUNT_SLOTS,
   DEFAULT_BYBIT_ACCOUNT_NAMES,
   type BybitAccountSlot,
+  type BybitPerpInstrument,
   type BybitPosition,
   type BybitTradeDashboard,
   type BybitTradeStatus,
@@ -38,7 +39,7 @@ import {
   computeLiveBybitPositionPnl,
   computeLiveBybitWalletSummary,
 } from '../lib/bybitPnl';
-import { formatPrice } from '../lib/format';
+import { formatPrice, resolveInstrumentPricePrecision } from '../lib/format';
 import {
   computePaperPositionPnl,
   formatPaperTradeTimestamp,
@@ -48,6 +49,7 @@ import {
   computePositionCommissionAndBreakeven,
   formatCommissionRatePct,
   formatCommissionUsd,
+  roundBreakevenPriceToTick,
 } from '../lib/positionFees';
 import { BrokerAccountDropdownMenu } from './BrokerAccountDropdownMenu';
 import { BybitPnlChart } from './BybitPnlChart';
@@ -64,6 +66,7 @@ interface MobilePositionsPanelProps {
   activeSymbol: string;
   paperAccount: PaperAccountState;
   currentPricesBySymbol: Record<string, number>;
+  instrumentsBySymbol?: Map<string, BybitPerpInstrument>;
   timezone?: string;
   replayActive: boolean;
   replayPositions: ReplayPosition[];
@@ -108,7 +111,7 @@ interface MobilePositionsPanelProps {
   ) => Promise<void> | void;
   onUpdateBybitPositionLevels?: (
     symbol: string,
-    patch: { takeProfit?: number | null; stopLoss?: number | null }
+    patch: { takeProfit?: number | null; stopLoss?: number | null; positionIdx?: number }
   ) => Promise<void> | void;
   onOpenAuth?: () => void;
   onSharePnl?: (payload: PnlSnapshotPayload) => void;
@@ -118,6 +121,7 @@ export function MobilePositionsPanel({
   activeSymbol,
   paperAccount,
   currentPricesBySymbol,
+  instrumentsBySymbol,
   timezone = 'UTC',
   replayActive,
   replayPositions,
@@ -610,17 +614,33 @@ export function MobilePositionsPanel({
                           currentPricesBySymbol[pos.symbol]
                         );
                         const mark = livePos.markPrice;
-                        const precision = pos.avgPrice < 1 ? 5 : pos.avgPrice < 100 ? 3 : 2;
+                        const inst = instrumentsBySymbol?.get(pos.symbol);
+                        const fallbackPrecision = pos.avgPrice < 1 ? 5 : pos.avgPrice < 100 ? 3 : 2;
+                        const { priceScale: precision, tickSize } = inst
+                          ? resolveInstrumentPricePrecision({
+                              activeInstrument: inst,
+                              symbol: pos.symbol,
+                            })
+                          : {
+                              priceScale: fallbackPrecision,
+                              tickSize: Math.pow(10, -fallbackPrecision),
+                            };
+                        const posSide: 'Buy' | 'Sell' = pos.side === 'Buy' ? 'Buy' : 'Sell';
                         const feeMetrics = computePositionCommissionAndBreakeven({
-                          side: pos.side === 'Buy' ? 'Buy' : 'Sell',
+                          side: posSide,
                           entryPrice: pos.avgPrice,
                           qty: pos.size,
                           markPrice: mark,
                           commissionRatePct,
                         });
-                        const bePriceRounded = Number(feeMetrics.breakevenPrice.toFixed(precision));
+                        const bePriceRounded = roundBreakevenPriceToTick(
+                          feeMetrics.breakevenPrice,
+                          posSide,
+                          tickSize,
+                          precision
+                        );
                         const canSetBeSl =
-                          pos.side === 'Buy' ? mark > bePriceRounded : mark < bePriceRounded;
+                          posSide === 'Buy' ? mark > bePriceRounded : mark < bePriceRounded;
                         const isEditing =
                           editingTarget?.kind === 'bybit_position' && editingTarget.id === posKey;
                         const isBusy = savingBybitKey === posKey;
@@ -831,6 +851,9 @@ export function MobilePositionsPanel({
                                           await onUpdateBybitPositionLevels(pos.symbol, {
                                             takeProfit: nextTp,
                                             stopLoss: nextSl,
+                                            ...(typeof pos.positionIdx === 'number'
+                                              ? { positionIdx: pos.positionIdx }
+                                              : {}),
                                           });
                                           setEditingTarget(null);
                                           setEditError(null);
@@ -984,9 +1007,13 @@ export function MobilePositionsPanel({
                                       setSavingBybitKey(posKey);
                                       try {
                                         await onUpdateBybitPositionLevels(pos.symbol, {
-                                          takeProfit: pos.takeProfit,
                                           stopLoss: bePriceRounded,
+                                          ...(typeof pos.positionIdx === 'number'
+                                            ? { positionIdx: pos.positionIdx }
+                                            : {}),
                                         });
+                                      } catch {
+                                        // Handled via parent bybitError banner
                                       } finally {
                                         setSavingBybitKey(null);
                                       }
@@ -1507,7 +1534,17 @@ export function MobilePositionsPanel({
                     const notional = pos.entryPrice * pos.qty;
                     const margin = notional / Math.max(1, pos.leverage);
                     const pnlPct = margin > 0 ? (pnl / margin) * 100 : 0;
-                    const precision = pos.entryPrice < 1 ? 5 : pos.entryPrice < 100 ? 3 : 2;
+                    const inst = instrumentsBySymbol?.get(pos.symbol);
+                    const fallbackPrecision = pos.entryPrice < 1 ? 5 : pos.entryPrice < 100 ? 3 : 2;
+                    const { priceScale: precision, tickSize } = inst
+                      ? resolveInstrumentPricePrecision({
+                          activeInstrument: inst,
+                          symbol: pos.symbol,
+                        })
+                      : {
+                          priceScale: fallbackPrecision,
+                          tickSize: Math.pow(10, -fallbackPrecision),
+                        };
                     const feeMetrics = computePositionCommissionAndBreakeven({
                       side: pos.side,
                       entryPrice: pos.entryPrice,
@@ -1515,7 +1552,12 @@ export function MobilePositionsPanel({
                       markPrice: mark,
                       commissionRatePct,
                     });
-                    const bePriceRounded = Number(feeMetrics.breakevenPrice.toFixed(precision));
+                    const bePriceRounded = roundBreakevenPriceToTick(
+                      feeMetrics.breakevenPrice,
+                      pos.side,
+                      tickSize,
+                      precision
+                    );
                     const canSetBeSl =
                       pos.side === 'Buy' ? mark > bePriceRounded : mark < bePriceRounded;
                     const isEditing =
@@ -1874,7 +1916,6 @@ export function MobilePositionsPanel({
                               setPendingActionConfirm(null);
                               if (action === 'be' && canSetBeSl) {
                                 onUpdatePaperPositionLevels(pos.id, {
-                                  takeProfit: pos.takeProfit,
                                   stopLoss: bePriceRounded,
                                 });
                               } else if (action === 'reverse') {

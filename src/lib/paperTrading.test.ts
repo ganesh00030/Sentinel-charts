@@ -876,6 +876,126 @@ test('evaluatePaperAccountOnPrice never fills and closes a resting order on the 
   assert.ok(istFormatted.includes('16:45:30'), `Expected IST time in "${istFormatted}"`);
 });
 
+test('moving SL to BE on a profitable position never retroactively closes on entry/historical candles, and triggers only on future ticks/bars', async () => {
+  const { roundBreakevenPriceToTick, computePositionCommissionAndBreakeven } = await import(
+    './positionFees.ts'
+  );
+
+  const tEntry = Date.UTC(2026, 11, 11, 14, 30, 0);
+  const tDipBar = Date.UTC(2026, 11, 11, 14, 35, 0);
+  const tRallyBar = Date.UTC(2026, 11, 11, 15, 15, 0);
+  const tClickBe = Date.UTC(2026, 11, 11, 15, 19, 44);
+  const tFutureSafeBar = Date.UTC(2026, 11, 11, 15, 20, 0);
+  const tFutureBeHitBar = Date.UTC(2026, 11, 11, 15, 25, 0);
+
+  let acc = createDefaultPaperAccount(10_000);
+  acc = placePaperOrder(acc, {
+    id: 'ltc-be-regression',
+    symbol: 'LTCUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 20,
+    entryPrice: 36.75,
+    livePrice: 36.75,
+    leverage: 10,
+    takeProfit: 38.05,
+    stopLoss: 36.35,
+    nowMs: tEntry,
+  });
+
+  // Price rallies to 37.79 (~1:3 profit). User clicks BE -> Yes.
+  const feeMetrics = computePositionCommissionAndBreakeven({
+    side: 'Buy',
+    entryPrice: 36.75,
+    qty: 20,
+    markPrice: 37.79,
+    commissionRatePct: 0.03,
+  });
+  const bePrice = roundBreakevenPriceToTick(feeMetrics.breakevenPrice, 'Buy', 0.01, 2);
+  assert.equal(bePrice, 36.78);
+
+  // Verify SHORT tick rounding rounds down conservatively to exact tickSize too
+  const shortBe = roundBreakevenPriceToTick(36.728, 'Sell', 0.01, 2);
+  assert.equal(shortBe, 36.72);
+
+  acc = updatePaperPositionLevels(acc, 'ltc-be-regression', { stopLoss: bePrice }, 37.79, tClickBe);
+  assert.equal(acc.positions.length, 1);
+  assert.equal(acc.positions[0].stopLoss, 36.78);
+  assert.equal(acc.positions[0].stopLossUpdatedAt, tClickBe);
+  assert.equal(acc.positions[0].takeProfit, 38.05);
+  assert.equal(acc.positions[0].takeProfitUpdatedAt, undefined);
+
+  // Historical reconciliation runs immediately after BE click with bars from entry -> now,
+  // including the post-entry dip bar (low 36.68 <= 36.78 BE) and the in-progress 15:15 bar.
+  const histReconcile = evaluatePaperAccountOnCandles(
+    acc,
+    'LTCUSDT',
+    [
+      { time: tEntry / 1000, startTimeMs: tEntry, open: 36.75, high: 36.85, low: 36.70, close: 36.74 },
+      { time: tDipBar / 1000, startTimeMs: tDipBar, open: 36.74, high: 37.10, low: 36.68, close: 37.05 },
+      { time: tRallyBar / 1000, startTimeMs: tRallyBar, open: 37.50, high: 37.98, low: 36.76, close: 37.79 },
+    ],
+    tClickBe + 500
+  );
+  assert.equal(histReconcile.changed, false);
+  assert.equal(histReconcile.next.positions.length, 1);
+  assert.equal(histReconcile.next.positions[0].stopLoss, 36.78);
+  assert.equal(histReconcile.next.history.length, 0);
+
+  // A stale price tick timestamped BEFORE tClickBe cannot trigger the newly moved BE SL
+  const staleTick = evaluatePaperAccountOnPrice(
+    histReconcile.next,
+    'LTCUSDT',
+    36.76,
+    tClickBe + 1000,
+    tClickBe - 5000
+  );
+  assert.equal(staleTick.changed, false);
+  assert.equal(staleTick.next.positions.length, 1);
+
+  // Future bar after BE click stays above BE -> remains open
+  const safeFuture = evaluatePaperAccountOnCandles(
+    histReconcile.next,
+    'LTCUSDT',
+    [
+      {
+        time: tFutureSafeBar / 1000,
+        startTimeMs: tFutureSafeBar,
+        open: 37.79,
+        high: 37.95,
+        low: 37.40,
+        close: 37.65,
+      },
+    ],
+    tFutureSafeBar + 60_000
+  );
+  assert.equal(safeFuture.changed, false);
+  assert.equal(safeFuture.next.positions.length, 1);
+
+  // Future bar after BE click pulls back to BE (36.78) -> closes cleanly at BE on the future bar!
+  const hitFuture = evaluatePaperAccountOnCandles(
+    safeFuture.next,
+    'LTCUSDT',
+    [
+      {
+        time: tFutureBeHitBar / 1000,
+        startTimeMs: tFutureBeHitBar,
+        open: 37.10,
+        high: 37.12,
+        low: 36.74,
+        close: 36.85,
+      },
+    ],
+    tFutureBeHitBar + 60_000
+  );
+  assert.equal(hitFuture.changed, true);
+  assert.equal(hitFuture.next.positions.length, 0);
+  assert.equal(hitFuture.next.history.length, 1);
+  assert.equal(hitFuture.next.history[0].reason, 'stop_loss');
+  assert.equal(hitFuture.next.history[0].exitPrice, 36.78);
+  assert.ok(hitFuture.next.history[0].closedAt > tFutureBeHitBar);
+});
+
 
 
 

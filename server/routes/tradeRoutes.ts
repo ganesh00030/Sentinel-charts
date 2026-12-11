@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { createAuthMiddleware, type AuthenticatedRequest } from '../auth/authService.ts';
 import type { AppDatabase } from '../db/database.ts';
+import type { BybitRestClient } from '../bybit/restClient.ts';
 import {
   BybitApiError,
   BybitPrivateClient,
@@ -109,7 +110,19 @@ function resolveCredentials(
   };
 }
 
-export function createTradeRouter(db: AppDatabase): Router {
+function snapPriceToTick(price: number, tickSize: number): number {
+  if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(tickSize) || tickSize <= 0) {
+    return price;
+  }
+  const fixedTick = tickSize.toFixed(10).replace(/0+$/, '');
+  const dot = fixedTick.indexOf('.');
+  const decimals = dot === -1 ? 0 : Math.min(8, fixedTick.length - dot - 1);
+  const ticks = Math.round(price / tickSize);
+  const snapped = Math.max(tickSize, ticks * tickSize);
+  return Number(snapped.toFixed(decimals));
+}
+
+export function createTradeRouter(db: AppDatabase, bybitRest?: BybitRestClient): Router {
   const router = Router();
   router.use(createAuthMiddleware(db));
 
@@ -512,8 +525,31 @@ export function createTradeRouter(db: AppDatabase): Router {
         : undefined;
 
     try {
+      let snappedTp = takeProfit;
+      let snappedSl = stopLoss;
+      if (bybitRest && ((typeof snappedTp === 'number' && snappedTp > 0) || (typeof snappedSl === 'number' && snappedSl > 0))) {
+        try {
+          const instruments = await bybitRest.getLinearPerpInstruments();
+          const inst = instruments.find((item) => item.symbol === symbol);
+          if (inst && Number.isFinite(inst.tickSize) && inst.tickSize > 0) {
+            if (typeof snappedTp === 'number' && snappedTp > 0) {
+              snappedTp = snapPriceToTick(snappedTp, inst.tickSize);
+            }
+            if (typeof snappedSl === 'number' && snappedSl > 0) {
+              snappedSl = snapPriceToTick(snappedSl, inst.tickSize);
+            }
+          }
+        } catch {
+          // Non-fatal: proceed with client-supplied precision
+        }
+      }
       const client = new BybitPrivateClient(creds);
-      const result = await client.setTradingStop({ symbol, takeProfit, stopLoss, positionIdx });
+      const result = await client.setTradingStop({
+        symbol,
+        takeProfit: snappedTp,
+        stopLoss: snappedSl,
+        positionIdx,
+      });
       res.json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to update Bybit position TP/SL';

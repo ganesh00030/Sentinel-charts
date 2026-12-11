@@ -83,6 +83,38 @@ export function computePositionCommissionAndBreakeven(input: {
   };
 }
 
+/**
+ * Aligns a computed Breakeven (BE) price strictly to the exchange instrument's `tickSize`
+ * without floating-point drift:
+ * - LONG (`Buy`): rounds UP to the nearest valid tick so exit fees remain covered.
+ * - SHORT (`Sell`): rounds DOWN to the nearest valid tick so exit fees remain covered.
+ */
+export function roundBreakevenPriceToTick(
+  rawBePrice: number,
+  side: 'Buy' | 'Sell',
+  tickSize?: number,
+  fallbackDecimals = 2
+): number {
+  if (!Number.isFinite(rawBePrice) || rawBePrice <= 0) return 0;
+  const safeDecimals = Math.max(0, Math.min(8, Math.trunc(fallbackDecimals)));
+  const effectiveTick =
+    typeof tickSize === 'number' && Number.isFinite(tickSize) && tickSize > 0
+      ? tickSize
+      : Math.pow(10, -safeDecimals);
+
+  const tickDecimals = (() => {
+    const fixed = effectiveTick.toFixed(10).replace(/0+$/, '');
+    const dot = fixed.indexOf('.');
+    return dot === -1 ? 0 : Math.min(8, fixed.length - dot - 1);
+  })();
+
+  const ratio = rawBePrice / effectiveTick;
+  const eps = 1e-9;
+  const ticks = side === 'Buy' ? Math.ceil(ratio - eps) : Math.floor(ratio + eps);
+  const snapped = Math.max(effectiveTick, ticks * effectiveTick);
+  return Number(snapped.toFixed(Math.max(tickDecimals, 0)));
+}
+
 export function formatCommissionRatePct(ratePct: number): string {
   const safe = sanitizeCommissionRatePct(ratePct);
   if (safe === 0) return '0%';

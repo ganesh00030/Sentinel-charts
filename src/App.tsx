@@ -3070,14 +3070,21 @@ export default function App() {
       const matchedPosIdx =
         patch.positionIdx ??
         bybitDashboard?.positions.find((p) => p.symbol === posSymbol)?.positionIdx;
-      await updateBybitTradingStop({
-        symbol: posSymbol,
-        takeProfit: patch.takeProfit,
-        stopLoss: patch.stopLoss,
-        ...(typeof matchedPosIdx === 'number' ? { positionIdx: matchedPosIdx } : {}),
-        accountSlot: activeBybitSlot,
-      });
-      await refreshBybitAccount();
+      try {
+        await updateBybitTradingStop({
+          symbol: posSymbol,
+          takeProfit: patch.takeProfit,
+          stopLoss: patch.stopLoss,
+          ...(typeof matchedPosIdx === 'number' ? { positionIdx: matchedPosIdx } : {}),
+          accountSlot: activeBybitSlot,
+        });
+        await refreshBybitAccount();
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Failed to update Bybit position TP/SL';
+        setBybitError(message);
+        throw err;
+      }
     },
     [activeBybitSlot, bybitDashboard?.positions, refreshBybitAccount]
   );
@@ -6854,6 +6861,7 @@ export default function App() {
                 onCloseBybitPosition={handleCloseBybitPosition}
                 onCancelBybitOrder={handleCancelBybitOrder}
                 onAmendBybitOrder={handleAmendBybitOrder}
+                instrumentsBySymbol={instrumentsBySymbol}
                 onUpdateBybitPositionLevels={handleUpdateBybitPositionLevels}
                 onOpenTradePanel={() => {
                   setRightSidebarOpen(true);
@@ -6941,6 +6949,7 @@ export default function App() {
               activeSymbol={activeSymbol}
               paperAccount={paperAccount}
               currentPricesBySymbol={currentPricesBySymbol}
+              instrumentsBySymbol={instrumentsBySymbol}
               timezone={chartSettings.symbol.timezone}
               replayActive={replayActive}
               replayPositions={replayPositions}

@@ -527,7 +527,8 @@ export function updatePaperPositionLevels(
   account: PaperAccountState,
   positionId: string,
   patch: { takeProfit?: number | null; stopLoss?: number | null },
-  livePrice?: number
+  livePrice?: number,
+  nowMs = Date.now()
 ): PaperAccountState {
   let updated = false;
   const nextPositions = account.positions.map((pos) => {
@@ -536,17 +537,45 @@ export function updatePaperPositionLevels(
     const rawTp = patch.takeProfit !== undefined ? patch.takeProfit : pos.takeProfit;
     const rawSl = patch.stopLoss !== undefined ? patch.stopLoss : pos.stopLoss;
     const sanitized = sanitizeBracketLevels(pos.side, pos.entryPrice, rawTp, rawSl, livePrice);
-    return {
+
+    const tpChanged = sanitized.takeProfit !== pos.takeProfit;
+    const slChanged = sanitized.stopLoss !== pos.stopLoss;
+
+    const nextTpUpdatedAt =
+      sanitized.takeProfit === null
+        ? undefined
+        : tpChanged
+          ? Math.max(nowMs, pos.openedAt)
+          : pos.takeProfitUpdatedAt;
+    const nextSlUpdatedAt =
+      sanitized.stopLoss === null
+        ? undefined
+        : slChanged
+          ? Math.max(nowMs, pos.openedAt)
+          : pos.stopLossUpdatedAt;
+
+    const nextPos: PaperPosition = {
       ...pos,
       takeProfit: sanitized.takeProfit,
       stopLoss: sanitized.stopLoss,
     };
+    if (nextTpUpdatedAt !== undefined) {
+      nextPos.takeProfitUpdatedAt = nextTpUpdatedAt;
+    } else {
+      delete nextPos.takeProfitUpdatedAt;
+    }
+    if (nextSlUpdatedAt !== undefined) {
+      nextPos.stopLossUpdatedAt = nextSlUpdatedAt;
+    } else {
+      delete nextPos.stopLossUpdatedAt;
+    }
+    return nextPos;
   });
   return updated
     ? {
         ...account,
         positions: nextPositions,
-        updatedAt: Math.max(Date.now(), (account.updatedAt ?? 0) + 1),
+        updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
       }
     : account;
 }
@@ -596,11 +625,16 @@ export function evaluatePaperAccountOnPrice(
       survivingPositions.push(pos);
       continue;
     }
+    const tpActiveAfterMs = Math.max(pos.openedAt, pos.takeProfitUpdatedAt ?? 0);
+    const slActiveAfterMs = Math.max(pos.openedAt, pos.stopLossUpdatedAt ?? 0);
+
     const hitTp =
       pos.takeProfit !== null &&
+      safePriceTimeMs >= tpActiveAfterMs &&
       (pos.side === 'Buy' ? livePrice >= pos.takeProfit : livePrice <= pos.takeProfit);
     const hitSl =
       pos.stopLoss !== null &&
+      safePriceTimeMs >= slActiveAfterMs &&
       (pos.side === 'Buy' ? livePrice <= pos.stopLoss : livePrice >= pos.stopLoss);
 
     if (hitTp || hitSl) {
@@ -609,7 +643,8 @@ export function evaluatePaperAccountOnPrice(
       const exitPrice = hitTp ? pos.takeProfit! : pos.stopLoss!;
       const pnlUsd = computePaperPositionPnl(pos, exitPrice);
       const reason = hitTp ? 'take_profit' : 'stop_loss';
-      const closedAt = Math.max(nowMs, pos.openedAt + 1);
+      const activeFloorMs = hitTp ? tpActiveAfterMs : slActiveAfterMs;
+      const closedAt = Math.max(nowMs, activeFloorMs + 1);
       balanceUsd = Math.max(0, balanceUsd + pnlUsd);
       nextHistory.unshift({
         id: pos.id,
@@ -869,7 +904,7 @@ export function evaluatePaperAccountOnCandles(
   for (const bar of ordered) {
     const barStartMs = bar.startMs;
 
-    // 1. Check active positions whose entry occurred strictly before this candle opened
+    // 1. Check active positions whose entry (and modified SL/TP level) occurred strictly before this candle opened
     if (openPositions.length > 0) {
       const survivingPositions: PaperPosition[] = [];
       for (const pos of openPositions) {
@@ -877,11 +912,16 @@ export function evaluatePaperAccountOnCandles(
           survivingPositions.push(pos);
           continue;
         }
+        const slActiveAfterMs = Math.max(pos.openedAt, pos.stopLossUpdatedAt ?? 0);
+        const tpActiveAfterMs = Math.max(pos.openedAt, pos.takeProfitUpdatedAt ?? 0);
+
         const hitSl =
           pos.stopLoss !== null &&
+          barStartMs > slActiveAfterMs &&
           (pos.side === 'Buy' ? bar.low <= pos.stopLoss : bar.high >= pos.stopLoss);
         const hitTp =
           pos.takeProfit !== null &&
+          barStartMs > tpActiveAfterMs &&
           (pos.side === 'Buy' ? bar.high >= pos.takeProfit : bar.low <= pos.takeProfit);
 
         if (hitSl || hitTp) {
@@ -891,7 +931,8 @@ export function evaluatePaperAccountOnCandles(
           const reason: PaperClosedTrade['reason'] = hitSl ? 'stop_loss' : 'take_profit';
           const exitPrice = hitSl ? pos.stopLoss! : pos.takeProfit!;
           const pnlUsd = computePaperPositionPnl(pos, exitPrice);
-          const exitAt = Math.max(barStartMs + 1, pos.openedAt + 1);
+          const activeFloorMs = hitSl ? slActiveAfterMs : tpActiveAfterMs;
+          const exitAt = Math.max(barStartMs + 1, activeFloorMs + 1);
           balanceUsd = Math.max(0, balanceUsd + pnlUsd);
           nextHistory.unshift({
             id: pos.id,
@@ -1128,8 +1169,15 @@ export function getEarliestPaperTargetTimestamp(
     }
   }
   for (const pos of account.positions) {
-    if (pos.symbol === symbol && Number.isFinite(pos.openedAt) && pos.openedAt > 0) {
-      if (pos.openedAt < earliest) earliest = pos.openedAt;
+    if (pos.symbol !== symbol || !Number.isFinite(pos.openedAt) || pos.openedAt <= 0) continue;
+    if (pos.stopLoss === null && pos.takeProfit === null) continue;
+    const slSince =
+      pos.stopLoss !== null ? Math.max(pos.openedAt, pos.stopLossUpdatedAt ?? 0) : Number.POSITIVE_INFINITY;
+    const tpSince =
+      pos.takeProfit !== null ? Math.max(pos.openedAt, pos.takeProfitUpdatedAt ?? 0) : Number.POSITIVE_INFINITY;
+    const posEarliest = Math.min(slSince, tpSince);
+    if (Number.isFinite(posEarliest) && posEarliest < earliest) {
+      earliest = posEarliest;
     }
   }
   return Number.isFinite(earliest) ? earliest : null;

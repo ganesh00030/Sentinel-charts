@@ -142,7 +142,7 @@ async function startServer(): Promise<void> {
     '/api/user',
     createUserRouter(db, bybitRest, alertWorker, telegramService, wsHub, paperTradingWorker)
   );
-  app.use('/api/trade', createTradeRouter(db));
+  app.use('/api/trade', createTradeRouter(db, bybitRest));
   app.use('/api/ai', createAiRouter());
 
   // Expose strictly public Firebase Web SDK identifiers at runtime so Render deployments

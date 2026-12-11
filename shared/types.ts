@@ -1385,6 +1385,10 @@ export interface PaperPosition {
   stopLoss: number | null;
   orderCreatedAt?: number;
   openedAt: number;
+  /** Timestamp (ms) when stopLoss was last modified (e.g., moved to BE) so past candles never false-trigger it */
+  stopLossUpdatedAt?: number;
+  /** Timestamp (ms) when takeProfit was last modified so past candles never false-trigger it */
+  takeProfitUpdatedAt?: number;
 }
 
 export interface PaperOrder {

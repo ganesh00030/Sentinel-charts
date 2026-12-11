@@ -240,6 +240,16 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
           : {}),
         openedAt:
           typeof p.openedAt === 'number' && Number.isFinite(p.openedAt) ? p.openedAt : Date.now(),
+        ...(typeof p.stopLossUpdatedAt === 'number' &&
+        Number.isFinite(p.stopLossUpdatedAt) &&
+        p.stopLossUpdatedAt > 0
+          ? { stopLossUpdatedAt: Math.round(p.stopLossUpdatedAt) }
+          : {}),
+        ...(typeof p.takeProfitUpdatedAt === 'number' &&
+        Number.isFinite(p.takeProfitUpdatedAt) &&
+        p.takeProfitUpdatedAt > 0
+          ? { takeProfitUpdatedAt: Math.round(p.takeProfitUpdatedAt) }
+          : {}),
       });
     }
   }
