@@ -57,7 +57,7 @@ public class AlertPollJobService extends JobService {
         SharedPreferences authPrefs =
             ctx.getSharedPreferences(AlertNotificationHelper.AUTH_PREFS, Context.MODE_PRIVATE);
         String token = authPrefs.getString(AlertNotificationHelper.AUTH_TOKEN_KEY, null);
-        String baseUrl = authPrefs.getString(AlertNotificationHelper.API_BASE_URL_KEY, null);
+        String baseUrl = AlertNotificationHelper.getEffectiveApiBaseUrl(ctx);
         return token != null && !token.trim().isEmpty() && baseUrl != null && !baseUrl.trim().isEmpty();
     }
 
@@ -98,7 +98,7 @@ public class AlertPollJobService extends JobService {
         JobInfo catchupJob = new JobInfo.Builder(JOB_ID_CATCHUP, component)
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setMinimumLatency(0L)
-            .setOverrideDeadline(5_000L)
+            .setOverrideDeadline(60_000L)
             .build();
         try {
             scheduler.schedule(catchupJob);
@@ -209,7 +209,7 @@ public class AlertPollJobService extends JobService {
             SharedPreferences authPrefs =
                 ctx.getSharedPreferences(AlertNotificationHelper.AUTH_PREFS, Context.MODE_PRIVATE);
             String token = authPrefs.getString(AlertNotificationHelper.AUTH_TOKEN_KEY, null);
-            String baseUrl = authPrefs.getString(AlertNotificationHelper.API_BASE_URL_KEY, null);
+            String baseUrl = AlertNotificationHelper.getEffectiveApiBaseUrl(ctx);
             if (
                 token == null ||
                 token.trim().isEmpty() ||
@@ -219,7 +219,7 @@ public class AlertPollJobService extends JobService {
                 return PollOutcome.NO_CREDENTIALS;
             }
 
-            String endpoint = baseUrl.trim().replaceAll("/+$", "") + "/api/user/alerts/logs?limit=15";
+            String endpoint = baseUrl + "/api/user/alerts/logs?limit=15";
             HttpURLConnection conn = null;
             try {
                 URL url = new URL(endpoint);
@@ -282,22 +282,43 @@ public class AlertPollJobService extends JobService {
                 }
 
                 String newestIso = lastIso;
-                // First poll on a fresh session: anchor watermark from server logs / server clock
-                // and mark existing historical items seen so they don't flood the shade.
+                // First poll on a fresh session: anchor watermark from server logs / server clock.
+                // Mark older historical items seen silently, but STILL deliver any real alert that
+                // triggered within the last 2 minutes so cold-start delays never swallow fresh alerts.
                 if (lastIso == null || lastIso.trim().isEmpty()) {
+                    long serverNowMs = serverDateMs > 0L ? serverDateMs : System.currentTimeMillis();
+                    long recentCutoffMs = Math.max(0L, serverNowMs - 120_000L);
+                    int initialDelivered = 0;
                     for (int i = logs.length() - 1; i >= 0; i--) {
+                        if (cancelCheck != null && cancelCheck.isCancelled()) break;
                         JSONObject item = logs.optJSONObject(i);
                         if (item == null) continue;
                         String id = item.optString("id", "");
-                        if (!id.isEmpty()) {
-                            AlertNotificationHelper.markSeenAndCheckDuplicate(ctx, id);
-                        }
                         String triggeredAt = item.optString("triggeredAt", "");
                         if (
                             !triggeredAt.isEmpty() &&
                             AlertNotificationHelper.isNewerIso(triggeredAt, newestIso)
                         ) {
                             newestIso = triggeredAt;
+                        }
+                        long triggeredMs = AlertNotificationHelper.parseIsoToEpochMs(triggeredAt);
+                        String message = item.optString("message", "");
+                        boolean isRecentFreshAlert =
+                            triggeredMs > 0L &&
+                            triggeredMs >= recentCutoffMs &&
+                            !message.startsWith("[TEST]");
+                        if (isRecentFreshAlert) {
+                            String symbol = item.optString("symbol", "ALERT");
+                            String note = item.optString("note", "");
+                            String title = "SENTINEL Alert · " + symbol;
+                            String body = (!note.isEmpty() && !"null".equalsIgnoreCase(note))
+                                ? (message + "\nNote: " + note)
+                                : message;
+                            if (AlertNotificationHelper.showNotification(ctx, id, title, body, symbol)) {
+                                initialDelivered += 1;
+                            }
+                        } else if (!id.isEmpty()) {
+                            AlertNotificationHelper.markSeenAndCheckDuplicate(ctx, id);
                         }
                     }
                     if (newestIso == null || newestIso.trim().isEmpty()) {
@@ -310,7 +331,7 @@ public class AlertPollJobService extends JobService {
                         .edit()
                         .putString(AlertNotificationHelper.LAST_POLL_ISO_KEY, newestIso)
                         .commit();
-                    AlertNotificationHelper.recordPollOutcome(ctx, code, 0, "");
+                    AlertNotificationHelper.recordPollOutcome(ctx, code, initialDelivered, "");
                     return PollOutcome.OK;
                 }
 

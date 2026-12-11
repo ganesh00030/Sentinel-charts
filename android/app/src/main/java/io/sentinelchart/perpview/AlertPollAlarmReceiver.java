@@ -127,7 +127,7 @@ public class AlertPollAlarmReceiver extends BroadcastReceiver {
                     AlertPollJobService.hasCredentials(appCtx) &&
                     AlertNotificationHelper.isBackgroundSyncEnabled(appCtx)
                 ) {
-                    scheduleNext(appCtx);
+                    AlertPollJobService.schedule(appCtx);
                 }
                 if (wakeLock != null && wakeLock.isHeld()) {
                     try {

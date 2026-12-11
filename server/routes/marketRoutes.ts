@@ -2,6 +2,8 @@ import { Router, type Response } from 'express';
 import { BybitRateLimitError, type BybitRestClient } from '../bybit/restClient.ts';
 import type { BybitWsHub } from '../bybit/wsHub.ts';
 import { isValidInterval, normalizeSymbol } from '../bybit/parser.ts';
+import { verifyAccessToken } from '../auth/authService.ts';
+import type { AppDatabase } from '../db/database.ts';
 import { CRYPTOCAP_USDTD_INSTRUMENT } from '../../shared/types.ts';
 import {
   getLiquidationHeatmapData,
@@ -27,7 +29,11 @@ function sendMarketError(res: Response, err: unknown, fallbackMessage: string): 
   res.status(502).json({ error: message });
 }
 
-export function createMarketRouter(bybitRest: BybitRestClient, wsHub: BybitWsHub): Router {
+export function createMarketRouter(
+  bybitRest: BybitRestClient,
+  wsHub: BybitWsHub,
+  db?: AppDatabase
+): Router {
   const router = Router();
 
   router.get('/instruments', async (req, res) => {
@@ -186,6 +192,15 @@ export function createMarketRouter(bybitRest: BybitRestClient, wsHub: BybitWsHub
     const authToken = authHeader.toLowerCase().startsWith('bearer ')
       ? authHeader.slice(7).trim()
       : undefined;
+
+    const requireAuth = req.query.requireAuth === '1' || req.query.requireAuth === 'true';
+    if (requireAuth) {
+      const claims = authToken ? verifyAccessToken(authToken) : null;
+      if (!claims || (db && !db.findUserById(claims.sub))) {
+        res.status(401).json({ error: 'Invalid or expired session token' });
+        return;
+      }
+    }
 
     const detach = wsHub.attachSseClient(res, {
       clientId: rawClientId,

@@ -33,6 +33,7 @@ public final class AlertNotificationHelper {
     public static final String AUTH_PREFS = "sentinel_auth_store";
     public static final String AUTH_TOKEN_KEY = "jwt_token";
     public static final String API_BASE_URL_KEY = "api_base_url";
+    public static final String DEFAULT_API_BASE_URL = "https://sentinelcharts.onrender.com";
     public static final String BG_SYNC_ENABLED_KEY = "bg_sync_enabled";
     public static final String BG_CLIENT_ID_KEY = "bg_sse_client_id";
     public static final String LAST_POLL_ISO_KEY = "last_poll_iso";
@@ -155,6 +156,21 @@ public final class AlertNotificationHelper {
         if (ctx == null) return;
         SharedPreferences prefs = ctx.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE);
         prefs.edit().putBoolean(BG_SYNC_ENABLED_KEY, enabled).commit();
+    }
+
+    public static String getEffectiveApiBaseUrl(Context ctx) {
+        if (ctx != null) {
+            try {
+                SharedPreferences prefs = ctx.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE);
+                String stored = prefs.getString(API_BASE_URL_KEY, null);
+                if (stored != null && !stored.trim().isEmpty()) {
+                    return stored.trim().replaceAll("/+$", "");
+                }
+            } catch (Throwable ignored) {
+                // Fall back to default URL
+            }
+        }
+        return DEFAULT_API_BASE_URL;
     }
 
     public static synchronized void recordPollOutcome(

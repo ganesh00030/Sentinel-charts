@@ -66,6 +66,25 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onPause() {
+        Context appCtx = getApplicationContext();
+        try {
+            if (
+                AlertPollJobService.hasCredentials(appCtx) &&
+                AlertNotificationHelper.isBackgroundSyncEnabled(appCtx)
+            ) {
+                AlertPollJobService.schedule(appCtx);
+                if (!AlertForegroundService.isRunning()) {
+                    AlertForegroundService.startSafely(appCtx);
+                }
+            }
+        } catch (Throwable ignored) {
+            // Non-fatal
+        }
+        super.onPause();
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
@@ -366,15 +385,14 @@ public class MainActivity extends BridgeActivity {
                         AlertPollJobService.cancel(appCtx);
                     } else {
                         editor.putString(AUTH_TOKEN_KEY, token.trim());
+                        String existingUrl = prefs.getString(API_BASE_URL_KEY, null);
+                        if (existingUrl == null || existingUrl.trim().isEmpty()) {
+                            editor.putString(API_BASE_URL_KEY, AlertNotificationHelper.DEFAULT_API_BASE_URL);
+                        }
                     }
                     saved = editor.commit();
                     if (saved && token != null && !token.trim().isEmpty()) {
-                        String existingUrl = prefs.getString(API_BASE_URL_KEY, null);
-                        if (
-                            existingUrl != null &&
-                            !existingUrl.trim().isEmpty() &&
-                            AlertNotificationHelper.isBackgroundSyncEnabled(appCtx)
-                        ) {
+                        if (AlertNotificationHelper.isBackgroundSyncEnabled(appCtx)) {
                             AlertPollJobService.schedule(appCtx);
                             AlertForegroundService.startSafely(appCtx);
                         }

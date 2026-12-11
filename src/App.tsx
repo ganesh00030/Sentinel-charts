@@ -117,6 +117,7 @@ import {
   testSmcEventRule,
   testUserAlert,
   toggleUserAlert,
+  triggerSessionRefresh,
   updateBybitAccountName,
   updateBybitTradingStop,
   verifyTelegramWebhook,
@@ -305,6 +306,7 @@ import { restoreBybitCredentialsFromFirebaseVault } from './lib/bybitVaultSync';
 import { filterChartOverlayBybitOrders } from './lib/bybitPnl';
 import {
   buildPaperReconcileKlinePlan,
+  cancelAllPaperOrders,
   cancelPaperOrder,
   closeAllPaperPositionsForSymbol,
   closePaperPosition,
@@ -1955,6 +1957,10 @@ export default function App() {
       setStreamConnected((prev) => (prev === health.connected ? prev : health.connected));
     });
 
+    const unsubAuthErr = wsClient.onAuthError(() => {
+      void triggerSessionRefresh();
+    });
+
     const unsubMsg = wsClient.onMessage((msg) => {
       if (msg.type === 'status') {
         setStreamConnected((prev) => (prev === msg.connected ? prev : msg.connected));
@@ -2172,6 +2178,7 @@ export default function App() {
       pendingTickersRef.current = {};
       unsubConn();
       unsubHealth();
+      unsubAuthErr();
       unsubMsg();
     };
   }, [wsClient, pushAlertToast]);
@@ -2632,9 +2639,7 @@ export default function App() {
   }, []);
 
   const handleCancelAllPaperOrders = useCallback(() => {
-    setPaperAccount((prev) =>
-      prev.orders.length === 0 ? prev : { ...prev, orders: [] }
-    );
+    setPaperAccount((prev) => cancelAllPaperOrders(prev));
   }, []);
 
   const handleClosePaperPosition = useCallback(

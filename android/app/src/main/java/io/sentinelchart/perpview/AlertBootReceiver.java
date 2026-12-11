@@ -16,8 +16,11 @@ public class AlertBootReceiver extends BroadcastReceiver {
             Intent.ACTION_BOOT_COMPLETED.equals(action) ||
             Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
         ) {
-            AlertNotificationHelper.ensureChannel(context.getApplicationContext());
-            AlertPollJobService.schedule(context.getApplicationContext());
+            Context appCtx = context.getApplicationContext();
+            AlertNotificationHelper.ensureChannel(appCtx);
+            AlertNotificationHelper.ensureMonitorChannel(appCtx);
+            AlertPollJobService.schedule(appCtx);
+            AlertPollJobService.scheduleImmediateCatchUp(appCtx);
         }
     }
 }

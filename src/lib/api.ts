@@ -95,6 +95,10 @@ async function runSessionRefresh(): Promise<string | null> {
   return inFlightSessionRefresh;
 }
 
+export async function triggerSessionRefresh(): Promise<string | null> {
+  return runSessionRefresh();
+}
+
 function extractTradeSlotFromRequest(path: string, init: RequestInit): BybitAccountSlot {
   const qIdx = path.indexOf('?');
   if (qIdx >= 0) {

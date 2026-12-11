@@ -38,6 +38,7 @@ export interface WsStreamHealth {
 type MessageListener = (msg: ServerWsMessage) => void;
 type ConnectionListener = (connected: boolean) => void;
 type HealthListener = (health: WsStreamHealth) => void;
+type AuthErrorListener = () => void;
 
 export const BYBIT_PUBLIC_LINEAR_WS_URL = 'wss://stream.bybit.com/v5/public/linear';
 export const WS_BASE_RETRY_MS = 1_000;
@@ -427,6 +428,8 @@ export class PerpWsClient {
   private readonly messageListeners = new Set<MessageListener>();
   private readonly connectionListeners = new Set<ConnectionListener>();
   private readonly healthListeners = new Set<HealthListener>();
+  private readonly authErrorListeners = new Set<AuthErrorListener>();
+  private lastAuthErrorNotifyAt = 0;
 
   private connected = false;
   private upstreamConnected = true;
@@ -655,6 +658,9 @@ export class PerpWsClient {
 
       const contentType = response.headers.get('content-type') ?? '';
       if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
+        if (response.status === 401 || response.status === 403) {
+          this.notifyAuthError();
+        }
         this.sseConnecting = false;
         this.sseAbort = null;
         this.sseClientId = null;
@@ -836,6 +842,14 @@ export class PerpWsClient {
       }
     }
 
+    if (
+      parsed.type === 'error' &&
+      typeof parsed.message === 'string' &&
+      /auth|token/i.test(parsed.message)
+    ) {
+      this.notifyAuthError();
+    }
+
     for (const listener of this.messageListeners) {
       listener(parsed);
     }
@@ -963,6 +977,26 @@ export class PerpWsClient {
     return () => {
       this.healthListeners.delete(listener);
     };
+  }
+
+  public onAuthError(listener: AuthErrorListener): () => void {
+    this.authErrorListeners.add(listener);
+    return () => {
+      this.authErrorListeners.delete(listener);
+    };
+  }
+
+  private notifyAuthError(): void {
+    const now = Date.now();
+    if (now - this.lastAuthErrorNotifyAt < 15_000) return;
+    this.lastAuthErrorNotifyAt = now;
+    for (const listener of this.authErrorListeners) {
+      try {
+        listener();
+      } catch {
+        // Isolate listener error
+      }
+    }
   }
 
   public getHealth(): WsStreamHealth {
@@ -1258,6 +1292,8 @@ export class PerpWsClient {
     const params = new URLSearchParams({ clientId });
     if (this.sidecarTopics.size > 0) {
       params.set('topics', Array.from(this.sidecarTopics).slice(0, 64).join(','));
+    } else if (this.authToken) {
+      params.set('requireAuth', '1');
     }
     const headers: Record<string, string> = { Accept: 'text/event-stream' };
     if (this.authToken) {
@@ -1275,6 +1311,9 @@ export class PerpWsClient {
       if (this.sidecarSseAbort !== abort || this.disposed) return;
       const contentType = response.headers.get('content-type') ?? '';
       if (!response.ok || !contentType.includes('text/event-stream') || !response.body) {
+        if (response.status === 401 || response.status === 403) {
+          this.notifyAuthError();
+        }
         this.sidecarConnecting = false;
         this.sidecarSseAbort = null;
         this.sidecarSseClientId = null;
@@ -1339,6 +1378,14 @@ export class PerpWsClient {
   private handleSidecarMessage(parsed: ServerWsMessage): void {
     this.sidecarLastActivityAt = Date.now();
     if (parsed.type === 'pong' || parsed.type === 'status') return;
+    if (
+      parsed.type === 'error' &&
+      typeof parsed.message === 'string' &&
+      /auth|token/i.test(parsed.message)
+    ) {
+      this.notifyAuthError();
+      return;
+    }
     if (parsed.type === 'kline' || parsed.type === 'ticker') {
       this.lastDataAt = Date.now();
     }

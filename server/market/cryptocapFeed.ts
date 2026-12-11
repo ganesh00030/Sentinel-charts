@@ -199,6 +199,7 @@ export class CryptocapUsdtDFeed {
   private streamWs: WebSocket | null = null;
   private streamConnected = false;
   private streamHasConnected = false;
+  private lastStreamActivityAt = 0;
   private streamBuf = '';
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -311,6 +312,7 @@ export class CryptocapUsdtDFeed {
       if (this.streamWs !== ws) return;
       this.streamConnected = true;
       this.streamHasConnected = true;
+      this.lastStreamActivityAt = Date.now();
       this.reconnectAttempt = 0;
       this.quoteSubscribed = false;
       this.activeChartSessions.clear();
@@ -321,6 +323,7 @@ export class CryptocapUsdtDFeed {
 
     ws.on('message', (raw) => {
       if (this.streamWs !== ws) return;
+      this.lastStreamActivityAt = Date.now();
       this.streamBuf += raw.toString();
       const { frames, remainder } = decodeTradingViewFrames(this.streamBuf);
       this.streamBuf = remainder;
@@ -353,12 +356,27 @@ export class CryptocapUsdtDFeed {
       this.streamConnected = false;
     });
 
-    // Keep ticker hydrated periodically while subscribers are active even if TV qsd is quiet
+    // Keep ticker hydrated periodically while subscribers are active and recover from silent TV socket stalls
     if (!this.scannerFallbackTimer) {
       this.scannerFallbackTimer = setInterval(() => {
         if (!this.wantTickerStream && this.desiredIntervals.size === 0) return;
+        const now = Date.now();
+        if (
+          this.streamWs &&
+          this.streamConnected &&
+          this.lastStreamActivityAt > 0 &&
+          now - this.lastStreamActivityAt > 65_000
+        ) {
+          const stalledWs = this.streamWs;
+          this.streamWs = null;
+          this.streamConnected = false;
+          this.quoteSubscribed = false;
+          this.activeChartSessions.clear();
+          safeCloseWebSocket(stalledWs);
+          this.scheduleReconnect();
+        }
         const stale =
-          !this.cachedTicker || Date.now() - this.cachedTicker.updatedAt > 25_000;
+          !this.cachedTicker || now - this.cachedTicker.updatedAt > 25_000;
         if (stale) {
           void this.getTicker(true).catch(() => {});
         }

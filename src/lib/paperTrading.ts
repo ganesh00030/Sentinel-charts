@@ -475,6 +475,15 @@ export function cancelPaperOrder(account: PaperAccountState, orderId: string): P
   };
 }
 
+export function cancelAllPaperOrders(account: PaperAccountState): PaperAccountState {
+  if (account.orders.length === 0) return account;
+  return {
+    ...account,
+    orders: [],
+    updatedAt: Math.max(Date.now(), (account.updatedAt ?? 0) + 1),
+  };
+}
+
 export function updatePaperOrderLevels(
   account: PaperAccountState,
   orderId: string,

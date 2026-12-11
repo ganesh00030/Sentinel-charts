@@ -75,8 +75,14 @@ export class BybitWsHub {
   private readonly tickerListeners = new Set<TickerListener>();
   private readonly klineListeners = new Set<KlineListener>();
   private readonly reconnectListeners = new Set<ReconnectListener>();
+  private userValidator: ((userId: string) => boolean) | null = null;
+  private silentWatchdogStrikes = 0;
   private cryptocapFeed: CryptocapUsdtDFeed | null = null;
   private cryptocapUnsubscribes: Array<() => void> = [];
+
+  public setUserValidator(validator: ((userId: string) => boolean) | null): void {
+    this.userValidator = validator;
+  }
 
   public attach(server: http.Server): void {
     this.wss = new WebSocketServer({ server, path: '/ws' });
@@ -413,7 +419,7 @@ export class BybitWsHub {
     const trimmed = token.trim();
     if (!trimmed) return;
     const claims = verifyAccessToken(trimmed);
-    if (!claims) {
+    if (!claims || (this.userValidator && !this.userValidator(claims.sub))) {
       this.sendToClient(client, { type: 'error', message: 'Invalid WebSocket auth token' });
       return;
     }
@@ -524,6 +530,7 @@ export class BybitWsHub {
       this.upstreamConnected = true;
       this.lastUpstreamActivityAt = Date.now();
       this.lastUpstreamDataAt = Date.now();
+      this.silentWatchdogStrikes = 0;
       this.reconnectAttempt = 0;
       this.upstreamSubscribedTopics.clear();
       this.startHeartbeat();
@@ -596,15 +603,37 @@ export class BybitWsHub {
         }
         return;
       }
-      // If upstream is responding to pongs but zero market data has arrived for >25s while
-      // clients are actively subscribed, re-send any missing client subscriptions.
+      // Monitor BOTH browser client topics and 24/7 background serverPins (alert/paper workers).
+      // Exclude CRYPTOCAP:USDT.D topics which stream over TradingView WS rather than Bybit WS.
+      const activeBybitTopics = this.getAllActiveUpstreamTopics().filter((t) => !isCryptocapTopic(t));
       if (
-        this.topicSubscribers.size > 0 &&
+        activeBybitTopics.length > 0 &&
         this.lastUpstreamDataAt > 0 &&
         now - this.lastUpstreamDataAt > BYBIT_DATA_WATCHDOG_MS
       ) {
+        this.silentWatchdogStrikes += 1;
+        if (this.silentWatchdogStrikes >= 2) {
+          console.warn(
+            '[BybitWsHub] Upstream produced zero market data across consecutive watchdog windows — terminating to force reconnect & reconciliation'
+          );
+          this.silentWatchdogStrikes = 0;
+          this.upstreamConnected = false;
+          try {
+            this.upstream.terminate();
+          } catch {
+            // ignore terminate errors
+          }
+          return;
+        }
         this.lastUpstreamDataAt = now;
-        this.sendUpstreamOp('subscribe', Array.from(this.topicSubscribers.keys()), true);
+        const clientActiveBybit = activeBybitTopics.filter((t) => this.topicSubscribers.has(t));
+        const serverPinnedBybit = activeBybitTopics.filter((t) => !this.topicSubscribers.has(t));
+        if (clientActiveBybit.length > 0) {
+          this.sendUpstreamOp('subscribe', clientActiveBybit, true, true);
+        }
+        if (serverPinnedBybit.length > 0) {
+          this.sendUpstreamOp('subscribe', serverPinnedBybit, false, true);
+        }
       }
       try {
         this.upstream.send(JSON.stringify({ op: 'ping' }));
@@ -632,7 +661,12 @@ export class BybitWsHub {
     }, delayMs);
   }
 
-  private sendUpstreamOp(op: 'subscribe' | 'unsubscribe', topics: string[], priority = false): void {
+  private sendUpstreamOp(
+    op: 'subscribe' | 'unsubscribe',
+    topics: string[],
+    priority = false,
+    forceResubscribe = false
+  ): void {
     if (!this.upstream || this.upstream.readyState !== WebSocket.OPEN || topics.length === 0) return;
 
     const filtered: string[] = [];
@@ -642,7 +676,7 @@ export class BybitWsHub {
       if (seen.has(t)) continue;
       seen.add(t);
       if (op === 'subscribe') {
-        if (!this.upstreamSubscribedTopics.has(t)) {
+        if (forceResubscribe || !this.upstreamSubscribedTopics.has(t)) {
           this.upstreamSubscribedTopics.add(t);
           filtered.push(t);
         }
@@ -664,7 +698,13 @@ export class BybitWsHub {
     // Send small priority bursts synchronously so browser chart/ticker subscriptions take effect immediately
     if (chunks.length <= 4 && (this.upstreamOpQueue.length === 0 || priority)) {
       for (const chunk of chunks) {
-        this.upstream.send(JSON.stringify({ op, args: chunk }));
+        try {
+          if (this.upstream && this.upstream.readyState === WebSocket.OPEN) {
+            this.upstream.send(JSON.stringify({ op, args: chunk }));
+          }
+        } catch {
+          // ignore send errors; close handler reconnects
+        }
       }
       return;
     }
@@ -689,12 +729,17 @@ export class BybitWsHub {
     }
     const next = this.upstreamOpQueue.shift();
     if (!next) return;
-    this.upstream.send(JSON.stringify({ op: next.op, args: next.args }));
+    try {
+      this.upstream.send(JSON.stringify({ op: next.op, args: next.args }));
+    } catch {
+      this.upstreamOpQueue.length = 0;
+      return;
+    }
     if (this.upstreamOpQueue.length > 0) {
       this.upstreamOpTimer = setTimeout(() => {
         this.upstreamOpTimer = null;
         this.flushUpstreamOpQueue();
-      }, 35);
+      }, 55);
     }
   }
 
@@ -723,6 +768,7 @@ export class BybitWsHub {
     if (!topic) return;
 
     this.lastUpstreamDataAt = Date.now();
+    this.silentWatchdogStrikes = 0;
     const subscribers = this.topicSubscribers.get(topic);
     const hasClientSubs = Boolean(subscribers && subscribers.size > 0);
     const now = typeof msg.ts === 'number' ? msg.ts : Date.now();
