@@ -5,7 +5,6 @@ import type {
 } from '../../shared/types';
 import { formatPrice, resolveInstrumentPricePrecision } from '../lib/format';
 import {
-  formatSnapshotTimestamp,
   SENTINEL_BRAND_FONT,
   SENTINEL_BRAND_TEXT,
   SENTINEL_HUD_FONT,
@@ -454,8 +453,8 @@ function drawObsidianBackgroundGraph(
   const isProfit = outcome === 'closed_profit' || outcome === 'open_profit';
   const isLoss = outcome === 'closed_loss' || outcome === 'open_loss';
 
-  const bandTop = cardY + cardH * 0.28;
-  const bandBottom = cardY + cardH * 0.76;
+  const bandTop = cardY + cardH * 0.25;
+  const bandBottom = cardY + cardH * 0.78;
   const bandH = bandBottom - bandTop;
 
   // Faint horizontal reference lines
@@ -644,12 +643,6 @@ export function composePnlSnapshotCanvas(
     ? 'In Pos'
     : formatTradeCellTimestamp(payload.closedAtMs, resolvedTz);
 
-  const displayTsMs =
-    !payload.isOpen && payload.closedAtMs && payload.closedAtMs > 0
-      ? payload.closedAtMs
-      : nowMs;
-  const timestampText = formatSnapshotTimestamp(displayTsMs, resolvedTz);
-
   // 1. Outer deep obsidian canvas backdrop
   const bgGrad = ctx.createLinearGradient(0, 0, width, height);
   bgGrad.addColorStop(0, '#04060d');
@@ -659,7 +652,7 @@ export function composePnlSnapshotCanvas(
   ctx.fillRect(0, 0, width, height);
 
   // 2. Main Square Sentinel Obsidian Card Frame
-  const pad = 28;
+  const pad = 24;
   const cardX = pad;
   const cardY = pad;
   const cardW = width - pad * 2;
@@ -694,46 +687,45 @@ export function composePnlSnapshotCanvas(
   ctx.strokeStyle = 'rgba(100, 145, 215, 0.28)';
   ctx.stroke();
 
-  const innerX = cardX + 54;
-  const innerRight = cardX + cardW - 54;
+  const innerX = cardX + 52;
+  const innerRight = cardX + cardW - 52;
   const innerW = innerRight - innerX;
 
-  // 3. HEADER BAR: Sentinel Brand (Left) + Username & Account (Right)
-  const headerY = cardY + 48;
-  const emblemSize = 52;
+  // 3. HEADER BAR: Sentinel Brand (Left) + Username & Clean Account Name (Right)
+  const headerY = cardY + 52;
+  const emblemSize = 56;
   drawSentinelEmblem(ctx, innerX, headerY, emblemSize, options.brandIcon);
 
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
-  ctx.font = `700 23px ${SENTINEL_BRAND_FONT}`;
-  const brandGrad = ctx.createLinearGradient(innerX + 64, headerY, innerX + 370, headerY + emblemSize);
+  ctx.font = `700 25px ${SENTINEL_BRAND_FONT}`;
+  const brandGrad = ctx.createLinearGradient(innerX + 68, headerY, innerX + 390, headerY + emblemSize);
   brandGrad.addColorStop(0, '#e6eefc');
   brandGrad.addColorStop(0.55, '#00e0ff');
   brandGrad.addColorStop(1, '#9d85ff');
   ctx.fillStyle = brandGrad;
-  ctx.fillText(SENTINEL_BRAND_TEXT, innerX + emblemSize + 16, headerY + 18);
+  ctx.fillText(SENTINEL_BRAND_TEXT, innerX + emblemSize + 18, headerY + 19);
 
-  ctx.font = `600 13px ${SENTINEL_HUD_FONT}`;
+  ctx.font = `600 14px ${SENTINEL_HUD_FONT}`;
   ctx.fillStyle = '#7087aa';
-  ctx.fillText('PERPETUAL FUTURES TERMINAL', innerX + emblemSize + 17, headerY + 41);
+  ctx.fillText('PERPETUAL FUTURES TERMINAL', innerX + emblemSize + 19, headerY + 44);
 
-  // Right-aligned metadata: Username + Account
+  // Right-aligned metadata: Username + Exact Account Name (no redundant badge suffix)
   ctx.textAlign = 'right';
   if (cleanUsername) {
-    ctx.font = `700 21px ${SENTINEL_HUD_FONT}`;
+    ctx.font = `700 23px ${SENTINEL_HUD_FONT}`;
     ctx.fillStyle = '#f1f5f9';
     ctx.fillText(
       cleanUsername.startsWith('@') ? cleanUsername : `@${cleanUsername}`,
       innerRight,
-      cleanAccount ? headerY + 14 : headerY + emblemSize / 2
+      cleanAccount ? headerY + 16 : headerY + emblemSize / 2
     );
   }
   if (cleanAccount) {
-    const accY = cleanUsername ? headerY + 39 : headerY + emblemSize / 2;
-    const badgePart = payload.accountBadge ? ` · ${payload.accountBadge.toUpperCase()}` : '';
-    ctx.font = `600 16px ${SENTINEL_MONO_FONT}`;
+    const accY = cleanUsername ? headerY + 44 : headerY + emblemSize / 2;
+    ctx.font = `600 18px ${SENTINEL_MONO_FONT}`;
     ctx.fillStyle = '#93a7c8';
-    ctx.fillText(`${cleanAccount}${badgePart}`, innerRight, accY);
+    ctx.fillText(cleanAccount, innerRight, accY);
   }
 
   // Divider under header
@@ -746,76 +738,78 @@ export function composePnlSnapshotCanvas(
   ctx.stroke();
 
   // 4. AUTO OUTCOME STATUS + AUTO TAGLINE ROW
-  const statusY = dividerY + 36;
+  const statusY = dividerY + 42;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
 
   ctx.beginPath();
-  ctx.arc(innerX + 6, statusY, 5.5, 0, Math.PI * 2);
+  ctx.arc(innerX + 6, statusY, 6, 0, Math.PI * 2);
   ctx.fillStyle = palette.accent;
   ctx.fill();
 
-  ctx.font = `700 16px ${SENTINEL_HUD_FONT}`;
+  ctx.font = `700 18px ${SENTINEL_HUD_FONT}`;
   ctx.fillStyle = palette.tagText;
-  ctx.fillText(resolveOutcomeStatusLabel(outcome, payload.closeReason), innerX + 22, statusY);
+  ctx.fillText(resolveOutcomeStatusLabel(outcome, payload.closeReason), innerX + 24, statusY);
 
   ctx.textAlign = 'right';
-  ctx.font = `600 14px ${SENTINEL_HUD_FONT}`;
+  ctx.font = `600 15px ${SENTINEL_HUD_FONT}`;
   ctx.fillStyle = '#8ea4c8';
   ctx.fillText(bannerText, innerRight, statusY);
 
-  // 5. CONTRACT IDENTITY LINE: Ticker + Side + Leverage (single clean occurrence, no USDT PERP label)
-  const tickerRowY = statusY + 74;
+  // 5. CONTRACT IDENTITY LINE: Ticker + Side + Leverage
+  const tickerRowY = statusY + 86;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
 
   const cleanSymbol = (payload.symbol || 'BTCUSDT').trim().toUpperCase();
-  const symFontSize = cleanSymbol.length > 10 ? 50 : 60;
+  const symFontSize = cleanSymbol.length > 10 ? 56 : 68;
   ctx.font = `800 ${symFontSize}px ${SENTINEL_HUD_FONT}`;
   ctx.fillStyle = '#f8fafc';
   ctx.fillText(cleanSymbol, innerX, tickerRowY);
   const symbolW = ctx.measureText(cleanSymbol).width;
 
-  const sepX = innerX + symbolW + 24;
+  const sepX = innerX + symbolW + 26;
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(sepX, tickerRowY - 22);
-  ctx.lineTo(sepX, tickerRowY + 22);
+  ctx.moveTo(sepX, tickerRowY - 25);
+  ctx.lineTo(sepX, tickerRowY + 25);
   ctx.stroke();
 
-  const sideX = sepX + 24;
-  ctx.font = `800 34px ${SENTINEL_HUD_FONT}`;
+  const sideX = sepX + 26;
+  ctx.font = `800 38px ${SENTINEL_HUD_FONT}`;
   ctx.fillStyle = sideColor;
   ctx.fillText(sideLabel, sideX, tickerRowY + 1);
   const sideW = ctx.measureText(sideLabel).width;
 
-  ctx.font = `700 32px ${SENTINEL_MONO_FONT}`;
+  ctx.font = `700 36px ${SENTINEL_MONO_FONT}`;
   ctx.fillStyle = '#00e0ff';
-  ctx.fillText(leverageText, sideX + sideW + 18, tickerRowY + 1);
+  ctx.fillText(leverageText, sideX + sideW + 20, tickerRowY + 1);
 
-  // 6. CENTER HERO METRIC: Primary USDT PnL + Secondary ROI % over Background Graph Line
-  const heroCenterY = cardY + cardH * 0.50;
+  // 6. CENTER HERO METRIC: Primary USDT PnL + Secondary ROI % balanced cleanly between ticker & info box
+  const infoH = 196;
+  const infoTopY = cardY + cardH - 52 - infoH;
+  const heroCenterY = showRoi ? cardY + 516 : cardY + 556;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
 
-  ctx.font = `600 16px ${SENTINEL_HUD_FONT}`;
+  ctx.font = `600 18px ${SENTINEL_HUD_FONT}`;
   ctx.fillStyle = '#8fa6cc';
-  ctx.fillText(payload.isOpen ? 'UNREALIZED PNL' : 'REALIZED PNL', innerX, heroCenterY - 84);
+  ctx.fillText(payload.isOpen ? 'UNREALIZED PNL' : 'REALIZED PNL', innerX, heroCenterY - 96);
 
   // Dynamically fit giant primary USDT amount + USDT unit within innerW so long figures never clip
-  let heroFontSize = pnlAmountText.length > 11 ? 98 : pnlAmountText.length > 9 ? 114 : 132;
+  let heroFontSize = pnlAmountText.length > 11 ? 108 : pnlAmountText.length > 9 ? 126 : 148;
   let unitFontSize = Math.round(heroFontSize * 0.34);
   let amountW = 0;
   let unitW = 0;
-  const unitGap = 18;
+  const unitGap = 20;
   while (true) {
     ctx.font = `800 ${heroFontSize}px ${SENTINEL_MONO_FONT}`;
     amountW = ctx.measureText(pnlAmountText).width;
     unitFontSize = Math.round(heroFontSize * 0.34);
     ctx.font = `700 ${unitFontSize}px ${SENTINEL_HUD_FONT}`;
     unitW = ctx.measureText('USDT').width;
-    if (amountW + unitGap + unitW <= innerW || heroFontSize <= 60) break;
+    if (amountW + unitGap + unitW <= innerW || heroFontSize <= 64) break;
     heroFontSize -= 6;
   }
 
@@ -825,7 +819,7 @@ export function composePnlSnapshotCanvas(
   ctx.font = `800 ${heroFontSize}px ${SENTINEL_MONO_FONT}`;
   ctx.fillStyle = palette.heroColor;
   ctx.shadowColor = palette.accentGlow;
-  ctx.shadowBlur = 28;
+  ctx.shadowBlur = 30;
   ctx.fillText(pnlAmountText, innerX, heroBaselineY);
 
   ctx.shadowBlur = 0;
@@ -835,25 +829,23 @@ export function composePnlSnapshotCanvas(
   ctx.restore();
 
   if (showRoi) {
-    const roiY = heroCenterY + 102;
+    const roiY = heroCenterY + 124;
     ctx.textBaseline = 'middle';
-    ctx.font = `600 15px ${SENTINEL_HUD_FONT}`;
+    ctx.font = `600 17px ${SENTINEL_HUD_FONT}`;
     ctx.fillStyle = '#8fa6cc';
     ctx.fillText(payload.isOpen ? 'UNREALIZED ROI' : 'REALIZED ROI', innerX, roiY);
 
-    ctx.font = `700 46px ${SENTINEL_MONO_FONT}`;
+    ctx.font = `700 54px ${SENTINEL_MONO_FONT}`;
     ctx.fillStyle = isBe ? '#e2ecff' : palette.heroColor;
-    ctx.fillText(roiText, innerX + 168, roiY - 1);
+    ctx.fillText(roiText, innerX + 186, roiY - 1);
   }
 
   // 7. CLEAN INFO BOX: Entry Price (+ Entry Time) | Exit/Mark Price (+ Exit Time / In Pos) | Duration
-  const infoTopY = cardY + cardH - 246;
-  const infoH = 152;
-  drawRoundedRect(ctx, innerX, infoTopY, innerW, infoH, 20);
-  ctx.fillStyle = 'rgba(6, 10, 22, 0.84)';
+  drawRoundedRect(ctx, innerX, infoTopY, innerW, infoH, 22);
+  ctx.fillStyle = 'rgba(6, 10, 22, 0.86)';
   ctx.fill();
-  ctx.lineWidth = 1.3;
-  ctx.strokeStyle = 'rgba(110, 150, 215, 0.22)';
+  ctx.lineWidth = 1.4;
+  ctx.strokeStyle = 'rgba(110, 150, 215, 0.24)';
   ctx.stroke();
 
   interface DetailCell {
@@ -894,71 +886,52 @@ export function composePnlSnapshotCanvas(
   }
 
   const cellW = innerW / cells.length;
+  const maxValW = cellW - 48;
   cells.forEach((cell, idx) => {
     const cx = innerX + idx * cellW;
     if (idx > 0) {
       ctx.strokeStyle = 'rgba(110, 150, 215, 0.16)';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.moveTo(cx, infoTopY + 22);
-      ctx.lineTo(cx, infoTopY + infoH - 22);
+      ctx.moveTo(cx, infoTopY + 26);
+      ctx.lineTo(cx, infoTopY + infoH - 26);
       ctx.stroke();
     }
 
     const tx = cx + 28;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = `600 14px ${SENTINEL_HUD_FONT}`;
+    ctx.font = `600 15px ${SENTINEL_HUD_FONT}`;
     ctx.fillStyle = '#7f95b8';
-    ctx.fillText(cell.label, tx, infoTopY + 34);
+    ctx.fillText(cell.label, tx, infoTopY + 42);
 
-    const isThreeCols = cells.length === 3;
-    const valFontSize = isThreeCols
-      ? cell.value.length > 16
-        ? 23
-        : cell.value.length > 13
-          ? 27
-          : 31
-      : cell.value.length > 18
-        ? 28
-        : 36;
-    ctx.font = `700 ${valFontSize}px ${SENTINEL_MONO_FONT}`;
+    // Dynamically fit value font size inside cell width so long USDT prices never touch the divider
+    let valFontSize = cells.length === 3 ? 34 : 40;
+    while (true) {
+      ctx.font = `700 ${valFontSize}px ${SENTINEL_MONO_FONT}`;
+      if (ctx.measureText(cell.value).width <= maxValW || valFontSize <= 20) break;
+      valFontSize -= 2;
+    }
     ctx.fillStyle = cell.valueColor;
-    ctx.fillText(cell.value, tx, infoTopY + 76);
+    ctx.fillText(cell.value, tx, infoTopY + 98);
 
     if (cell.subValue) {
-      const subY = infoTopY + 118;
+      const subY = infoTopY + 152;
       if (cell.subLiveDot) {
         ctx.beginPath();
-        ctx.arc(tx + 4, subY, 4, 0, Math.PI * 2);
+        ctx.arc(tx + 5, subY, 4.5, 0, Math.PI * 2);
         ctx.fillStyle = '#00ff9d';
         ctx.fill();
-        ctx.font = `600 16px ${SENTINEL_HUD_FONT}`;
+        ctx.font = `600 18px ${SENTINEL_HUD_FONT}`;
         ctx.fillStyle = cell.subColor ?? '#00e0ff';
-        ctx.fillText(cell.subValue, tx + 16, subY);
+        ctx.fillText(cell.subValue, tx + 18, subY);
       } else {
-        ctx.font = `500 16px ${SENTINEL_MONO_FONT}`;
+        ctx.font = `500 18px ${SENTINEL_MONO_FONT}`;
         ctx.fillStyle = cell.subColor ?? '#8ea4c8';
         ctx.fillText(cell.subValue, tx, subY);
       }
     }
   });
-
-  // 8. FOOTER: Timestamp + Brand Attribution
-  const footerY = cardY + cardH - 46;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.font = `500 16px ${SENTINEL_MONO_FONT}`;
-  ctx.fillStyle = '#6f85a8';
-  ctx.fillText(timestampText, innerX, footerY);
-
-  ctx.textAlign = 'right';
-  ctx.font = `600 15px ${SENTINEL_HUD_FONT}`;
-  ctx.fillStyle = '#889ec2';
-  const footerAttribution = cleanUsername
-    ? `Shared by ${cleanUsername} · Sentinel Charts`
-    : 'Captured with Sentinel Charts';
-  ctx.fillText(footerAttribution, innerRight, footerY);
 
   return canvas;
 }
