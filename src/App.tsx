@@ -207,6 +207,7 @@ import { createCrosshairSyncBus } from './lib/crosshairSync';
 import { WorkstationTopToolbar } from './components/WorkstationTopToolbar';
 import { WatchlistPanel } from './components/WatchlistPanel';
 import {
+  appendSymbolToWatchlistCollection,
   createWatchlistSection,
   deleteWatchlistSection,
   getSortedWatchlistCollectionSymbols,
@@ -258,6 +259,8 @@ import { AuthModal } from './components/AuthModal';
 import { GoogleHandoffOverlay } from './components/GoogleHandoffOverlay';
 import { MobileDrawingsSheet } from './components/MobileDrawingsSheet';
 import { SnapshotModal } from './components/SnapshotModal';
+import { PnlSnapshotModal } from './components/PnlSnapshotModal';
+import type { PnlSnapshotPayload } from './chart/pnlSnapshotComposer';
 import { TradePanel, type TradeLevelDragPatch } from './components/TradePanel';
 import { AiChartBotPanel } from './components/AiChartBotPanel';
 import { WorkspaceSettingsModal } from './components/WorkspaceSettingsModal';
@@ -1255,6 +1258,7 @@ export default function App() {
   const [chartFullscreen, setChartFullscreen] = useState(false);
   const [snapshotModalOpen, setSnapshotModalOpen] = useState(false);
   const [snapshotDataUrl, setSnapshotDataUrl] = useState<string | null>(null);
+  const [pnlSnapshotPayload, setPnlSnapshotPayload] = useState<PnlSnapshotPayload | null>(null);
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
   const [aiBotOpen, setAiBotOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
@@ -4141,7 +4145,7 @@ export default function App() {
         if (exists) {
           return removeSymbolFromWatchlistCollection(w, symbol);
         }
-        return { ...w, symbols: [symbol, ...w.symbols] };
+        return appendSymbolToWatchlistCollection(w, symbol);
       });
     });
   }, []);
@@ -4152,11 +4156,11 @@ export default function App() {
         prev.map((w) => {
           if (w.id !== activeWatchlistId) return w;
           if (w.symbols.includes(symbol)) return w;
-          const nextSymbols = [...w.symbols, symbol];
+          const updated = appendSymbolToWatchlistCollection(w, symbol);
           if (w.id === 'list-1') {
-            void persistWatchlistIfSignedIn(nextSymbols);
+            void persistWatchlistIfSignedIn(updated.symbols);
           }
-          return { ...w, symbols: nextSymbols };
+          return updated;
         })
       );
     },
@@ -6856,6 +6860,7 @@ export default function App() {
                   setRightTab('trade');
                 }}
                 onOpenAuth={() => setAuthModalOpen(true)}
+                onSharePnl={setPnlSnapshotPayload}
               />
             </div>
           )}
@@ -6925,6 +6930,7 @@ export default function App() {
               tradeLevelPatch={tradeLevelPatch}
               onPreviewChange={handleTradePreviewChange}
               onOpenAuth={() => setAuthModalOpen(true)}
+              onSharePnl={setPnlSnapshotPayload}
             />
           </div>
         )}
@@ -6969,6 +6975,7 @@ export default function App() {
               onAmendBybitOrder={handleAmendBybitOrder}
               onUpdateBybitPositionLevels={handleUpdateBybitPositionLevels}
               onOpenAuth={() => setAuthModalOpen(true)}
+              onSharePnl={setPnlSnapshotPayload}
             />
           </div>
         )}
@@ -7203,6 +7210,7 @@ export default function App() {
                   externalBybitDashboard={bybitDashboard}
                   onPreviewChange={handleTradePreviewChange}
                   onOpenAuth={() => setAuthModalOpen(true)}
+                  onSharePnl={setPnlSnapshotPayload}
                 />
               )}
 
@@ -7912,6 +7920,23 @@ export default function App() {
         onClose={() => setSnapshotModalOpen(false)}
       />
 
+      <PnlSnapshotModal
+        open={pnlSnapshotPayload !== null}
+        payload={pnlSnapshotPayload}
+        instrument={
+          pnlSnapshotPayload
+            ? (instrumentsBySymbol.get(pnlSnapshotPayload.symbol) ?? null)
+            : null
+        }
+        precisionSetting={chartSettings.symbol.precision}
+        timezone={chartSettings.symbol.timezone}
+        firebaseSignedIn={Boolean(firebaseUser)}
+        snapshotUsername={firebaseUsername}
+        onSaveUsername={handleSaveFirebaseUsername}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onClose={() => setPnlSnapshotPayload(null)}
+      />
+
       {tradeModalOpen && (
         <div
           role="dialog"
@@ -7955,6 +7980,7 @@ export default function App() {
                 setTradeModalOpen(false);
                 setAuthModalOpen(true);
               }}
+              onSharePnl={setPnlSnapshotPayload}
               onClose={() => setTradeModalOpen(false)}
             />
           </div>

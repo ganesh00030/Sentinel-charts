@@ -3,6 +3,7 @@ package io.sentinelchart.perpview;
 import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -658,6 +659,76 @@ public class MainActivity extends BridgeActivity {
                 });
             } catch (Throwable err) {
                 call.reject("Failed to share snapshot: " + err.getMessage());
+            }
+        }
+
+        @PluginMethod
+        public void copySnapshotImage(PluginCall call) {
+            Context ctx = getContext();
+            Activity activity = getActivity();
+            if (ctx == null || activity == null) {
+                call.reject("Android activity unavailable for clipboard copy.");
+                return;
+            }
+            byte[] pngBytes = decodePngDataUrl(call.getString("dataUrl", ""));
+            if (pngBytes == null) {
+                call.reject("Snapshot image data is empty or invalid.");
+                return;
+            }
+            String filename = sanitizePngFilename(call.getString("filename", "sentinel-pnl.png"));
+
+            try {
+                File snapshotsDir = new File(ctx.getCacheDir(), "snapshots");
+                if (!snapshotsDir.exists() && !snapshotsDir.mkdirs()) {
+                    call.reject("Could not prepare snapshot cache folder.");
+                    return;
+                }
+                long cutoffMs = System.currentTimeMillis() - 3600_000L;
+                File[] existingFiles = snapshotsDir.listFiles();
+                if (existingFiles != null) {
+                    for (File f : existingFiles) {
+                        if (f.isFile() && f.lastModified() < cutoffMs) {
+                            //noinspection ResultOfMethodCallIgnored
+                            f.delete();
+                        }
+                    }
+                }
+
+                File outFile = new File(snapshotsDir, filename);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(pngBytes);
+                    fos.flush();
+                }
+
+                Uri contentUri = FileProvider.getUriForFile(
+                    ctx,
+                    ctx.getPackageName() + ".fileprovider",
+                    outFile
+                );
+
+                activity.runOnUiThread(() -> {
+                    try {
+                        ClipboardManager clipboard =
+                            (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (clipboard == null) {
+                            call.reject("Android clipboard service unavailable.");
+                            return;
+                        }
+                        ClipData clip = ClipData.newUri(
+                            ctx.getContentResolver(),
+                            "Sentinel Snapshot",
+                            contentUri
+                        );
+                        clipboard.setPrimaryClip(clip);
+                        JSObject result = new JSObject();
+                        result.put("copied", true);
+                        call.resolve(result);
+                    } catch (Throwable clipErr) {
+                        call.reject("Failed to copy image to clipboard: " + clipErr.getMessage());
+                    }
+                });
+            } catch (Throwable err) {
+                call.reject("Failed to copy snapshot image: " + err.getMessage());
             }
         }
 

@@ -318,6 +318,36 @@ export function removeSymbolFromWatchlistCollection(
   };
 }
 
+/**
+ * Appends a new symbol to the visual bottom of a watchlist collection.
+ * When the collection has sections, appends to the last section's symbol list
+ * (expanding it if collapsed) so the new ticker does not jump to the ungrouped top.
+ */
+export function appendSymbolToWatchlistCollection(
+  col: WatchlistCollection,
+  symbol: string
+): WatchlistCollection {
+  if (col.symbols.includes(symbol)) return col;
+  const nextSymbols = [...col.symbols, symbol];
+  if (!col.sections || col.sections.length === 0) {
+    return { ...col, symbols: nextSymbols };
+  }
+  const lastIdx = col.sections.length - 1;
+  const nextSections = col.sections.map((sec, idx) =>
+    idx === lastIdx
+      ? {
+          ...sec,
+          symbols: sec.symbols.includes(symbol) ? sec.symbols : [...sec.symbols, symbol],
+        }
+      : sec
+  );
+  return {
+    ...col,
+    symbols: nextSymbols,
+    sections: nextSections,
+  };
+}
+
 export interface WatchlistVisibleOrderSnapshot {
   ungrouped: readonly string[];
   sections?: ReadonlyArray<{ id: string; symbols: readonly string[] }>;

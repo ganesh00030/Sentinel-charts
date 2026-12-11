@@ -9,6 +9,7 @@ import {
   Pencil,
   RefreshCw,
   RotateCcw,
+  Share2,
   Trash2,
   Wallet,
   X,
@@ -26,6 +27,10 @@ import {
   type TradeBrokerMode,
   type UserProfile,
 } from '../../shared/types';
+import {
+  estimateBybitTradeOpenedAt,
+  type PnlSnapshotPayload,
+} from '../chart/pnlSnapshotComposer';
 import { computeUnrealizedPnl } from '../chart/replay';
 import {
   computeBybitClosedPnlStats,
@@ -106,6 +111,7 @@ interface MobilePositionsPanelProps {
     patch: { takeProfit?: number | null; stopLoss?: number | null }
   ) => Promise<void> | void;
   onOpenAuth?: () => void;
+  onSharePnl?: (payload: PnlSnapshotPayload) => void;
 }
 
 export function MobilePositionsPanel({
@@ -146,6 +152,7 @@ export function MobilePositionsPanel({
   onAmendBybitOrder,
   onUpdateBybitPositionLevels,
   onOpenAuth,
+  onSharePnl,
 }: MobilePositionsPanelProps) {
   const [subTab, setSubTab] = useState<
     'positions' | 'orders' | 'overall_pnl' | 'closed_pnl' | 'history' | 'replay'
@@ -923,6 +930,38 @@ export function MobilePositionsPanel({
                                   <span>{isBusy ? 'Closing...' : 'Close Mkt'}</span>
                                 </button>
                               )}
+                              {onSharePnl && (
+                                <button
+                                  type="button"
+                                  title="Share PnL Snapshot"
+                                  aria-label={`Share PnL snapshot for ${pos.symbol}`}
+                                  onClick={() => {
+                                    const openedAtMs = estimateBybitTradeOpenedAt({
+                                      symbol: pos.symbol,
+                                      positionSide: pos.side === 'Buy' ? 'Buy' : 'Sell',
+                                      endTimeMs: Date.now(),
+                                      executions: bybitDashboard?.executions,
+                                      fallbackOpenedAtMs: pos.createdTime ?? pos.updatedTime ?? null,
+                                    });
+                                    onSharePnl({
+                                      symbol: pos.symbol,
+                                      side: pos.side === 'Buy' ? 'long' : 'short',
+                                      isOpen: true,
+                                      accountLabel: activeBybitName,
+                                      accountBadge: bybitEnvBadge,
+                                      leverage: pos.leverage,
+                                      entryPrice: pos.avgPrice,
+                                      exitPrice: mark,
+                                      roiPct: livePos.roiPct,
+                                      pnlUsd: livePos.pnlUsd,
+                                      openedAtMs,
+                                    });
+                                  }}
+                                  className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-md bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                                >
+                                  <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                              )}
                             </div>
 
                             {pendingActionConfirm?.key === `bybit:${posKey}` && (
@@ -1308,23 +1347,65 @@ export function MobilePositionsPanel({
                                 </div>
                               )}
                             </div>
-                            <div className="text-right shrink-0">
-                              <div
-                                className={`font-bold ${
-                                  rec.closedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
-                                }`}
-                              >
-                                {rec.closedPnl >= 0 ? '+' : '-'}$
-                                {Math.abs(rec.closedPnl).toFixed(2)}
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="text-right">
+                                <div
+                                  className={`font-bold ${
+                                    rec.closedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                  }`}
+                                >
+                                  {rec.closedPnl >= 0 ? '+' : '-'}$
+                                  {Math.abs(rec.closedPnl).toFixed(2)}
+                                </div>
+                                <div
+                                  className={`text-[10px] ${
+                                    roiPct >= 0 ? 'text-[#00ff9d]/85' : 'text-[#ff4d6d]/85'
+                                  }`}
+                                >
+                                  {roiPct >= 0 ? '+' : ''}
+                                  {roiPct.toFixed(1)}%
+                                </div>
                               </div>
-                              <div
-                                className={`text-[10px] ${
-                                  roiPct >= 0 ? 'text-[#00ff9d]/85' : 'text-[#ff4d6d]/85'
-                                }`}
-                              >
-                                {roiPct >= 0 ? '+' : ''}
-                                {roiPct.toFixed(1)}%
-                              </div>
+                              {onSharePnl && (
+                                <button
+                                  type="button"
+                                  title="Share PnL Snapshot"
+                                  aria-label={`Share PnL snapshot for closed ${rec.symbol} trade`}
+                                  onClick={() => {
+                                    const closedMs = rec.updatedTime || rec.createdTime || Date.now();
+                                    const fallbackStart =
+                                      rec.createdTime > 0 &&
+                                      rec.updatedTime > rec.createdTime &&
+                                      rec.updatedTime - rec.createdTime >= 1000
+                                        ? rec.createdTime
+                                        : null;
+                                    const openedAtMs = estimateBybitTradeOpenedAt({
+                                      symbol: rec.symbol,
+                                      positionSide: rec.side,
+                                      endTimeMs: closedMs,
+                                      executions: bybitDashboard?.executions,
+                                      fallbackOpenedAtMs: fallbackStart,
+                                    });
+                                    onSharePnl({
+                                      symbol: rec.symbol,
+                                      side: rec.side === 'Buy' ? 'long' : 'short',
+                                      isOpen: false,
+                                      accountLabel: activeBybitName,
+                                      accountBadge: bybitEnvBadge,
+                                      leverage: rec.leverage,
+                                      entryPrice: rec.avgEntryPrice,
+                                      exitPrice: rec.avgExitPrice,
+                                      roiPct,
+                                      pnlUsd: rec.closedPnl,
+                                      openedAtMs,
+                                      closedAtMs: closedMs,
+                                    });
+                                  }}
+                                  className="w-8 h-8 inline-flex items-center justify-center rounded-lg bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                                >
+                                  <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                              )}
                             </div>
                           </div>
                         );
@@ -1748,6 +1829,31 @@ export function MobilePositionsPanel({
                             <X className="w-3 h-3" aria-hidden="true" />
                             <span>Close</span>
                           </button>
+                          {onSharePnl && (
+                            <button
+                              type="button"
+                              title="Share PnL Snapshot"
+                              aria-label={`Share PnL snapshot for ${pos.symbol}`}
+                              onClick={() =>
+                                onSharePnl({
+                                  symbol: pos.symbol,
+                                  side: pos.side === 'Buy' ? 'long' : 'short',
+                                  isOpen: true,
+                                  accountLabel: 'Sentinel Paper',
+                                  accountBadge: 'PAPER',
+                                  leverage: pos.leverage,
+                                  entryPrice: pos.entryPrice,
+                                  exitPrice: mark,
+                                  roiPct: pnlPct,
+                                  pnlUsd: pnl,
+                                  openedAtMs: pos.openedAt,
+                                })
+                              }
+                              className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-md bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                            >
+                              <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          )}
                         </div>
 
                         {pendingActionConfirm?.key === `paper:${pos.id}` && (
@@ -2058,6 +2164,10 @@ export function MobilePositionsPanel({
               ) : (
                 paperAccount.history.map((item) => {
                   const precision = item.entryPrice < 1 ? 5 : item.entryPrice < 100 ? 3 : 2;
+                  const lev = item.leverage && item.leverage > 0 ? item.leverage : 1;
+                  const notional = item.entryPrice * item.qty;
+                  const margin = notional / lev;
+                  const roiPct = margin > 0 ? (item.pnlUsd / margin) * 100 : 0;
                   const createdTs = item.orderCreatedAt ?? item.openedAt;
                   const exitLabel = getPaperExitTimingLabel(item.reason);
                   const exitColorClass =
@@ -2080,6 +2190,11 @@ export function MobilePositionsPanel({
                             >
                               {item.side === 'Buy' ? 'LONG' : 'SHORT'}
                             </span>
+                            {item.leverage ? (
+                              <span className="ml-1 text-[10px] font-normal text-[#64779a]">
+                                {item.leverage}x
+                              </span>
+                            ) : null}
                           </div>
                           <div className="text-[10.5px] text-[#93a7c8]">
                             {formatPrice(item.entryPrice, precision)} →{' '}
@@ -2087,12 +2202,51 @@ export function MobilePositionsPanel({
                             <span className="uppercase">{item.reason.replace('_', ' ')}</span>
                           </div>
                         </div>
-                        <div
-                          className={`font-bold shrink-0 ${
-                            item.pnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
-                          }`}
-                        >
-                          {item.pnlUsd >= 0 ? '+' : ''}${item.pnlUsd.toFixed(2)}
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="text-right">
+                            <div
+                              className={`font-bold ${
+                                item.pnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                              }`}
+                            >
+                              {item.pnlUsd >= 0 ? '+' : ''}${item.pnlUsd.toFixed(2)}
+                            </div>
+                            <div
+                              className={`text-[10px] ${
+                                roiPct >= 0 ? 'text-[#00ff9d]/85' : 'text-[#ff4d6d]/85'
+                              }`}
+                            >
+                              {roiPct >= 0 ? '+' : ''}
+                              {roiPct.toFixed(1)}%
+                            </div>
+                          </div>
+                          {onSharePnl && (
+                            <button
+                              type="button"
+                              title="Share PnL Snapshot"
+                              aria-label={`Share PnL snapshot for closed ${item.symbol} trade`}
+                              onClick={() =>
+                                onSharePnl({
+                                  symbol: item.symbol,
+                                  side: item.side === 'Buy' ? 'long' : 'short',
+                                  isOpen: false,
+                                  accountLabel: 'Sentinel Paper',
+                                  accountBadge: 'PAPER',
+                                  leverage: lev,
+                                  entryPrice: item.entryPrice,
+                                  exitPrice: item.exitPrice,
+                                  roiPct,
+                                  pnlUsd: item.pnlUsd,
+                                  openedAtMs: item.openedAt ?? null,
+                                  closedAtMs: item.closedAt,
+                                  closeReason: item.reason,
+                                })
+                              }
+                              className="w-8 h-8 inline-flex items-center justify-center rounded-lg bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                            >
+                              <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          )}
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[#7c90b0] pt-1 border-t border-[rgba(110,150,215,0.12)]">
@@ -2146,17 +2300,117 @@ export function MobilePositionsPanel({
                         </div>
                         <div className="flex items-center justify-between text-[11px] text-[#93a7c8]">
                           <span>Entry {formatPrice(pos.entryPrice, precision)}</span>
-                          <button
-                            type="button"
-                            onClick={() => onCloseReplayPosition(pos.id)}
-                            className="px-2 py-0.5 rounded bg-[#ff4d6d]/18 text-[#ff4d6d] font-semibold cursor-pointer"
-                          >
-                            Close
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            {onSharePnl && (
+                              <button
+                                type="button"
+                                title="Share PnL Snapshot"
+                                aria-label={`Share PnL snapshot for replay ${pos.symbol}`}
+                                onClick={() =>
+                                  onSharePnl({
+                                    symbol: pos.symbol,
+                                    side: pos.side,
+                                    isOpen: true,
+                                    accountLabel: 'Bar Replay',
+                                    accountBadge: 'REPLAY',
+                                    leverage: 1,
+                                    entryPrice: pos.entryPrice,
+                                    exitPrice: mark,
+                                    roiPct: pnlPct,
+                                    pnlUsd: pnlUsdt,
+                                    openedAtMs: pos.openedAtTime * 1000,
+                                  })
+                                }
+                                className="inline-flex items-center justify-center p-1 rounded bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                              >
+                                <Share2 className="w-3 h-3" aria-hidden="true" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onCloseReplayPosition(pos.id)}
+                              className="px-2 py-0.5 rounded bg-[#ff4d6d]/18 text-[#ff4d6d] font-semibold cursor-pointer"
+                            >
+                              Close
+                            </button>
+                          </div>
                         </div>
                       </div>
                     );
                   })
+                )}
+
+                {replayClosedTrades.length > 0 && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#7c90b0]">
+                      Closed Replay Trades ({replayClosedTrades.length})
+                    </div>
+                    {replayClosedTrades.map((trade) => {
+                      const precision = trade.entryPrice < 1 ? 5 : trade.entryPrice < 100 ? 3 : 2;
+                      return (
+                        <div
+                          key={`${trade.id}-${trade.closedAtTime}`}
+                          className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e] p-2.5 font-mono-tabular flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-[#e6eefc]">
+                              {trade.symbol}{' '}
+                              <span
+                                className={
+                                  trade.side === 'long' ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                }
+                              >
+                                {trade.side.toUpperCase()}
+                              </span>
+                            </div>
+                            <div className="text-[10.5px] text-[#93a7c8]">
+                              {formatPrice(trade.entryPrice, precision)} →{' '}
+                              {formatPrice(trade.exitPrice, precision)} ·{' '}
+                              <span className="uppercase">{trade.reason.replace('_', ' ')}</span>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span
+                              className={`font-bold ${
+                                trade.pnlUsdt >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                              }`}
+                            >
+                              {trade.pnlUsdt >= 0 ? '+' : ''}${trade.pnlUsdt.toFixed(2)} (
+                              {trade.pnlPct >= 0 ? '+' : ''}
+                              {trade.pnlPct.toFixed(1)}%)
+                            </span>
+                            {onSharePnl && (
+                              <button
+                                type="button"
+                                title="Share PnL Snapshot"
+                                aria-label={`Share PnL snapshot for closed replay ${trade.symbol}`}
+                                onClick={() =>
+                                  onSharePnl({
+                                    symbol: trade.symbol,
+                                    side: trade.side,
+                                    isOpen: false,
+                                    accountLabel: 'Bar Replay',
+                                    accountBadge: 'REPLAY',
+                                    leverage: 1,
+                                    entryPrice: trade.entryPrice,
+                                    exitPrice: trade.exitPrice,
+                                    roiPct: trade.pnlPct,
+                                    pnlUsd: trade.pnlUsdt,
+                                    openedAtMs: trade.openedAtTime * 1000,
+                                    closedAtMs: trade.closedAtTime * 1000,
+                                    closeReason: trade.reason,
+                                  })
+                                }
+                                className="w-8 h-8 inline-flex items-center justify-center rounded-lg bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                              >
+                                <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             )}

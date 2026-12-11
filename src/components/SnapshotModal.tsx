@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, AtSign, Check, Download, FileText, Share2, X } from 'lucide-react';
+import { AlertCircle, AtSign, Check, Copy, Download, FileText, Share2, X } from 'lucide-react';
 import type { BybitInterval } from '../../shared/types';
 import { INTERVAL_LABELS } from '../lib/format';
 import {
+  copySnapshotImageToClipboard,
   isNativeAndroid,
   saveSnapshotImageToDevice,
   shareSnapshotImageToApps,
@@ -37,6 +38,7 @@ export function SnapshotModal({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [copying, setCopying] = useState(false);
   const [editingUsername, setEditingUsername] = useState(false);
   const [usernameDraft, setUsernameDraft] = useState(snapshotUsername ?? '');
   const [savingUsername, setSavingUsername] = useState(false);
@@ -46,6 +48,7 @@ export function SnapshotModal({
     setError(null);
     setSaving(false);
     setSharing(false);
+    setCopying(false);
     setEditingUsername(false);
   }, [open]);
 
@@ -93,6 +96,21 @@ export function SnapshotModal({
       setError(err instanceof Error ? err.message : 'Failed to share snapshot image.');
     } finally {
       setSharing(false);
+    }
+  };
+
+  const handleCopyImage = async () => {
+    if (!dataUrl || copying) return;
+    setCopying(true);
+    setStatus(null);
+    setError(null);
+    try {
+      const res = await copySnapshotImageToClipboard(dataUrl, filename);
+      setStatus(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to copy image to clipboard.');
+    } finally {
+      setCopying(false);
     }
   };
 
@@ -246,25 +264,35 @@ export function SnapshotModal({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <button
+              type="button"
+              disabled={!dataUrl || copying}
+              onClick={() => void handleCopyImage()}
+              className="py-2.5 px-3 rounded-lg sentinel-grad-btn font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-40 transition-all cursor-pointer"
+            >
+              <Copy className="w-4 h-4" aria-hidden="true" />
+              <span>{copying ? 'Copying...' : 'Copy Image'}</span>
+            </button>
+
             <button
               type="button"
               disabled={!dataUrl || saving}
               onClick={() => void handleSaveImage()}
-              className="py-2.5 px-3 rounded-lg sentinel-grad-btn font-semibold text-xs inline-flex items-center justify-center gap-1.5 disabled:opacity-40 transition-all cursor-pointer"
+              className="py-2.5 px-3 rounded-lg bg-[#0c1326] text-[#e6eefc] border border-[#1e2d4a] font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap hover:border-[#00e0ff] disabled:opacity-40 transition-colors cursor-pointer"
             >
-              <Download className="w-4 h-4" aria-hidden="true" />
-              <span>{saving ? 'Saving...' : nativeAndroid ? 'Save to Gallery' : 'Save Image'}</span>
+              <Download className="w-4 h-4 text-[#00e0ff]" aria-hidden="true" />
+              <span>{saving ? 'Saving...' : nativeAndroid ? 'Save Gallery' : 'Save PNG'}</span>
             </button>
 
             <button
               type="button"
               disabled={!dataUrl || sharing}
               onClick={() => void handleShareImage()}
-              className="py-2.5 px-3 rounded-lg bg-[#0c1326] text-[#e6eefc] border border-[#1e2d4a] font-semibold text-xs inline-flex items-center justify-center gap-1.5 hover:border-[#00e0ff] disabled:opacity-40 transition-colors cursor-pointer"
+              className="py-2.5 px-3 rounded-lg bg-[#0c1326] text-[#e6eefc] border border-[#1e2d4a] font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap hover:border-[#00e0ff] disabled:opacity-40 transition-colors cursor-pointer"
             >
               <Share2 className="w-4 h-4 text-[#00e0ff]" aria-hidden="true" />
-              <span>{sharing ? 'Opening Share...' : 'Share Image'}</span>
+              <span>{sharing ? 'Sharing...' : 'Share Image'}</span>
             </button>
 
             <button
@@ -273,10 +301,10 @@ export function SnapshotModal({
                 onClose();
                 onSaveToNote();
               }}
-              className="py-2.5 px-3 rounded-lg bg-[#04060d] text-[#cbd5e1] border border-[#18243c] font-semibold text-xs inline-flex items-center justify-center gap-1.5 hover:border-[#00e0ff] hover:text-[#00e0ff] transition-colors cursor-pointer"
+              className="py-2.5 px-3 rounded-lg bg-[#04060d] text-[#cbd5e1] border border-[#18243c] font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap hover:border-[#00e0ff] hover:text-[#00e0ff] transition-colors cursor-pointer"
             >
               <FileText className="w-4 h-4" aria-hidden="true" />
-              <span>Attach to Note</span>
+              <span>Attach Note</span>
             </button>
           </div>
         </div>

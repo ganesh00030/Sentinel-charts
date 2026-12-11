@@ -317,6 +317,10 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
         typeof h.openedAt === 'number' && Number.isFinite(h.openedAt) && h.openedAt > 0
           ? Math.round(h.openedAt)
           : undefined;
+      const leverage =
+        typeof h.leverage === 'number' && Number.isFinite(h.leverage) && h.leverage >= 1 && h.leverage <= 200
+          ? Math.round(h.leverage * 100) / 100
+          : undefined;
       history.push({
         id,
         symbol,
@@ -324,6 +328,7 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
         qty,
         entryPrice,
         exitPrice,
+        ...(leverage !== undefined ? { leverage } : {}),
         pnlUsd,
         reason,
         ...(orderCreatedAt !== undefined ? { orderCreatedAt } : {}),

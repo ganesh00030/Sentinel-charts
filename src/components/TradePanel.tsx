@@ -8,6 +8,7 @@ import {
   Pencil,
   RefreshCw,
   RotateCcw,
+  Share2,
   ShieldCheck,
   Trash2,
   Unplug,
@@ -48,6 +49,10 @@ import {
   persistBybitCredentialsToFirebaseVault,
   restoreBybitCredentialsFromFirebaseVault,
 } from '../lib/bybitVaultSync';
+import {
+  estimateBybitTradeOpenedAt,
+  type PnlSnapshotPayload,
+} from '../chart/pnlSnapshotComposer';
 import { formatPrice } from '../lib/format';
 import { calculateTradeRisk } from '../lib/riskCalculator';
 import {
@@ -113,6 +118,7 @@ interface TradePanelProps {
   tradeLevelPatch?: TradeLevelDragPatch | null;
   onPreviewChange?: (preview: TradeChartPreview | null) => void;
   onOpenAuth: () => void;
+  onSharePnl?: (payload: PnlSnapshotPayload) => void;
   onClose?: () => void;
 }
 
@@ -170,6 +176,7 @@ export function TradePanel({
   tradeLevelPatch,
   onPreviewChange,
   onOpenAuth,
+  onSharePnl,
   onClose,
 }: TradePanelProps) {
   // Broker Switcher: Vela Paper Trading vs Bybit Live/Demo/Testnet API (2 simultaneous slots)
@@ -1847,11 +1854,40 @@ export function TradePanel({
                       key={pos.id}
                       className="bg-[#0d1118] border border-[#242a38] rounded p-2 text-[11px] font-mono-tabular space-y-1.5"
                     >
-                      <div className="flex justify-between items-center">
+                      <div className="flex justify-between items-center gap-1.5">
                         <span className="font-bold">
                           {pos.symbol} {pos.side === 'Buy' ? 'LONG' : 'SHORT'} {pos.leverage}x
                         </span>
-                        <LivePnlPulseBadge pnlUsd={pnl} showRoi={false} />
+                        <div className="flex items-center gap-1.5">
+                          <LivePnlPulseBadge pnlUsd={pnl} showRoi={false} />
+                          {onSharePnl && (
+                            <button
+                              type="button"
+                              title="Share PnL Snapshot"
+                              aria-label={`Share PnL snapshot for ${pos.symbol}`}
+                              onClick={() => {
+                                const margin = (pos.entryPrice * pos.qty) / Math.max(1, pos.leverage);
+                                const roiPct = margin > 0 ? (pnl / margin) * 100 : 0;
+                                onSharePnl({
+                                  symbol: pos.symbol,
+                                  side: pos.side === 'Buy' ? 'long' : 'short',
+                                  isOpen: true,
+                                  accountLabel: 'Sentinel Paper',
+                                  accountBadge: 'PAPER',
+                                  leverage: pos.leverage,
+                                  entryPrice: pos.entryPrice,
+                                  exitPrice: mark,
+                                  roiPct,
+                                  pnlUsd: pnl,
+                                  openedAtMs: pos.openedAt,
+                                });
+                              }}
+                              className="p-1 rounded text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#162033] transition-colors cursor-pointer"
+                            >
+                              <Share2 className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div className="flex justify-between items-center text-[10px] text-[#787b86]">
                         <span>
@@ -2271,9 +2307,41 @@ export function TradePanel({
                           {tr.symbol} {tr.side === 'Buy' ? 'LONG' : 'SHORT'} (
                           {tr.reason.replace('_', ' ').toUpperCase()})
                         </span>
-                        <span className={tr.pnlUsd >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
-                          {tr.pnlUsd >= 0 ? '+' : ''}${tr.pnlUsd.toFixed(2)}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className={tr.pnlUsd >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+                            {tr.pnlUsd >= 0 ? '+' : ''}${tr.pnlUsd.toFixed(2)}
+                          </span>
+                          {onSharePnl && (
+                            <button
+                              type="button"
+                              title="Share PnL Snapshot"
+                              aria-label={`Share PnL snapshot for closed ${tr.symbol} trade`}
+                              onClick={() => {
+                                const lev = tr.leverage && tr.leverage > 0 ? tr.leverage : 1;
+                                const margin = (tr.entryPrice * tr.qty) / lev;
+                                const roiPct = margin > 0 ? (tr.pnlUsd / margin) * 100 : 0;
+                                onSharePnl({
+                                  symbol: tr.symbol,
+                                  side: tr.side === 'Buy' ? 'long' : 'short',
+                                  isOpen: false,
+                                  accountLabel: 'Sentinel Paper',
+                                  accountBadge: 'PAPER',
+                                  leverage: lev,
+                                  entryPrice: tr.entryPrice,
+                                  exitPrice: tr.exitPrice,
+                                  roiPct,
+                                  pnlUsd: tr.pnlUsd,
+                                  openedAtMs: tr.openedAt ?? null,
+                                  closedAtMs: tr.closedAt,
+                                  closeReason: tr.reason,
+                                });
+                              }}
+                              className="p-0.5 rounded text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#162033] transition-colors cursor-pointer"
+                            >
+                              <Share2 className="w-3 h-3" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[9.5px] text-[#787b86]">
                         <span>Created: {formatPaperTradeTimestamp(createdTs, timezone)}</span>
@@ -2489,11 +2557,51 @@ export function TradePanel({
                           key={posKey}
                           className="bg-[#0d1118] border border-[#242a38] rounded p-2 text-[11px] font-mono-tabular space-y-1"
                         >
-                          <div className="flex justify-between items-center">
+                          <div className="flex justify-between items-center gap-1.5">
                             <span className="font-bold">
-                              {pos.symbol} {pos.side === 'Buy' ? 'LONG' : 'SHORT'}
+                              {pos.symbol} {pos.side === 'Buy' ? 'LONG' : 'SHORT'} {pos.leverage}x
                             </span>
-                            <LivePnlPulseBadge pnlUsd={livePos.pnlUsd} showRoi={false} />
+                            <div className="flex items-center gap-1.5">
+                              <LivePnlPulseBadge pnlUsd={livePos.pnlUsd} showRoi={false} />
+                              {onSharePnl && (
+                                <button
+                                  type="button"
+                                  title="Share PnL Snapshot"
+                                  aria-label={`Share PnL snapshot for ${pos.symbol}`}
+                                  onClick={() => {
+                                    const envBadge =
+                                      status?.environment === 'demo'
+                                        ? 'DEMO'
+                                        : status?.testnet || status?.environment === 'testnet'
+                                          ? 'TESTNET'
+                                          : 'LIVE';
+                                    const openedAtMs = estimateBybitTradeOpenedAt({
+                                      symbol: pos.symbol,
+                                      positionSide: pos.side === 'Buy' ? 'Buy' : 'Sell',
+                                      endTimeMs: Date.now(),
+                                      executions: dashboard?.executions,
+                                      fallbackOpenedAtMs: pos.createdTime ?? pos.updatedTime ?? null,
+                                    });
+                                    onSharePnl({
+                                      symbol: pos.symbol,
+                                      side: pos.side === 'Buy' ? 'long' : 'short',
+                                      isOpen: true,
+                                      accountLabel: activeBybitName,
+                                      accountBadge: envBadge,
+                                      leverage: pos.leverage,
+                                      entryPrice: pos.avgPrice,
+                                      exitPrice: livePos.markPrice,
+                                      roiPct: livePos.roiPct,
+                                      pnlUsd: livePos.pnlUsd,
+                                      openedAtMs,
+                                    });
+                                  }}
+                                  className="p-1 rounded text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#162033] transition-colors cursor-pointer"
+                                >
+                                  <Share2 className="w-3 h-3" aria-hidden="true" />
+                                </button>
+                              )}
+                            </div>
                           </div>
                           <div className="flex items-center justify-between text-[10px] text-[#787b86]">
                             <span>

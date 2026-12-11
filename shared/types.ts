@@ -1080,6 +1080,8 @@ export interface BybitPosition {
   positionValue: number;
   takeProfit: number | null;
   stopLoss: number | null;
+  createdTime?: number;
+  updatedTime?: number;
 }
 
 export interface BybitOpenOrder {
@@ -1420,6 +1422,7 @@ export interface PaperClosedTrade {
   qty: number;
   entryPrice: number;
   exitPrice: number;
+  leverage?: number;
   pnlUsd: number;
   reason: 'manual' | 'take_profit' | 'stop_loss';
   orderCreatedAt?: number;

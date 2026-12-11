@@ -53,6 +53,10 @@ interface SentinelDevicePlugin {
     title?: string;
     text?: string;
   }): Promise<{ shared: boolean }>;
+  copySnapshotImage(options: {
+    dataUrl: string;
+    filename: string;
+  }): Promise<{ copied: boolean }>;
   tickHaptic(): Promise<{ performed: boolean }>;
 }
 
@@ -816,4 +820,36 @@ export async function shareSnapshotImageToApps(options: {
     message: 'System share unavailable here — PNG downloaded so you can share it.',
   };
 }
+
+export async function copySnapshotImageToClipboard(
+  dataUrl: string,
+  filename: string
+): Promise<{ copied: boolean; message: string }> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) {
+    throw new Error('Snapshot image is not ready yet.');
+  }
+
+  if (isNativeAndroid()) {
+    const res = await SentinelDevice.copySnapshotImage({ dataUrl, filename });
+    if (!res?.copied) {
+      throw new Error('Android could not copy snapshot image to clipboard.');
+    }
+    return {
+      copied: true,
+      message: 'Snapshot image copied to clipboard — paste into Telegram, X, WhatsApp, or Discord.',
+    };
+  }
+
+  if (typeof navigator.clipboard?.write !== 'function' || typeof ClipboardItem === 'undefined') {
+    throw new Error('Image clipboard copy is not supported in this browser context.');
+  }
+
+  const blob = dataUrlToPngBlob(dataUrl);
+  await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+  return {
+    copied: true,
+    message: 'Snapshot image copied to clipboard — paste directly into Telegram, X, or Discord.',
+  };
+}
+
 

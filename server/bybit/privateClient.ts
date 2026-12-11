@@ -500,6 +500,8 @@ export class BybitPrivateClient {
         const tpNum = Number(r.takeProfit);
         const slNum = Number(r.stopLoss);
         const posIdxNum = Number(r.positionIdx);
+        const createdTimeNum = Number(r.createdTime);
+        const updatedTimeNum = Number(r.updatedTime);
         return {
           symbol: String(r.symbol ?? ''),
           side: r.side === 'Buy' ? 'Buy' : r.side === 'Sell' ? 'Sell' : 'None',
@@ -513,6 +515,12 @@ export class BybitPrivateClient {
           positionValue: Number(r.positionValue ?? 0) || 0,
           takeProfit: Number.isFinite(tpNum) && tpNum > 0 ? tpNum : null,
           stopLoss: Number.isFinite(slNum) && slNum > 0 ? slNum : null,
+          ...(Number.isFinite(createdTimeNum) && createdTimeNum > 0
+            ? { createdTime: Math.round(createdTimeNum) }
+            : {}),
+          ...(Number.isFinite(updatedTimeNum) && updatedTimeNum > 0
+            ? { updatedTime: Math.round(updatedTimeNum) }
+            : {}),
         };
       })
       .filter((p) => p.size > 0 && p.side !== 'None');
