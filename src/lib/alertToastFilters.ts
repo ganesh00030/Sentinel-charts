@@ -39,6 +39,11 @@ const EXTRA_EVENT_LABELS: Record<string, string> = {
   smc_choch_bull: 'SMC Bullish CHoCH',
   smc_choch_bear: 'SMC Bearish CHoCH',
   smc_ob_tap: 'SMC Order Block Tap',
+  heatmap_24h_max_short: '24h Max Short Liquidation',
+  heatmap_24h_max_long: '24h Max Long Liquidation',
+  order_filled: 'Order Filled',
+  order_filled_limit: 'Limit Order Filled',
+  order_filled_stop: 'Stop Order Filled',
 };
 
 const FIXED_DIRECTION_EVENTS = new Set<string>([
@@ -214,6 +219,15 @@ export function extractEventIdsFromAlertLog(log: AlertLogRecord): string[] {
   }
   if (low.includes('price alert')) {
     return ['price_alert'];
+  }
+  if (
+    log.alertId === 'order_filled' ||
+    /\b(?:limit|stop)\s+order\s+filled\b/i.test(msg)
+  ) {
+    return [
+      'order_filled',
+      /\bstop\s+order\s+filled\b/i.test(low) ? 'order_filled_stop' : 'order_filled_limit',
+    ];
   }
 
   const found: string[] = [];
@@ -427,6 +441,76 @@ export function formatAlertToastDisplay(log: AlertLogRecord): FormattedToastDisp
             ? `${log.symbol} Price Alert`
             : `${log.symbol} Rule`;
     })();
+
+  const isHeatmapShort =
+    eventIds.includes('heatmap_24h_max_short') ||
+    log.alertId === 'heatmap_24h_max_short' ||
+    /24h\s+Heatmap\s+·\s+Max\s+Short\s+Liq/i.test(log.message);
+  const isHeatmapLong =
+    eventIds.includes('heatmap_24h_max_long') ||
+    log.alertId === 'heatmap_24h_max_long' ||
+    /24h\s+Heatmap\s+·\s+Max\s+Long\s+Liq/i.test(log.message);
+
+  if (isHeatmapShort || isHeatmapLong) {
+    const pairText = isCryptocapUsdtD(log.symbol) ? log.symbol : `${log.symbol}.P`;
+    const label = isHeatmapShort ? '24h Max Short Liq' : '24h Max Long Liq';
+    return {
+      kind: isHeatmapShort ? 'bearish' : 'bullish',
+      headerTitle: `${label}${isTest ? ' [TEST]' : ''}: ${pairText}`,
+      tfShort: '24h',
+      pairs,
+      detailLine: log.message.replace(/^\[TEST\]\s*/i, ''),
+      note: cleanNote,
+      timeFooter: formatAlertCloseTime(Date.parse(log.triggeredAt) || Date.now()),
+      eventIds: eventIds.length > 0 ? eventIds : [isHeatmapShort ? 'heatmap_24h_max_short' : 'heatmap_24h_max_long'],
+      ruleIds,
+      ruleDisplayName: log.ruleName || `${log.symbol} ${label}`,
+      isTest,
+    };
+  }
+
+  const isOrderFilled =
+    log.alertId === 'order_filled' ||
+    eventIds.includes('order_filled') ||
+    eventIds.includes('order_filled_limit') ||
+    eventIds.includes('order_filled_stop') ||
+    /\b(?:Limit|Stop)\s+Order\s+Filled\b/i.test(log.message);
+
+  if (isOrderFilled) {
+    const pairText = isCryptocapUsdtD(log.symbol) ? log.symbol : `${log.symbol}.P`;
+    const cleanMsg = log.message.replace(/^\[TEST\]\s*/i, '');
+    const orderTypeLabel: 'Limit' | 'Stop' = /\bStop\s+Order\s+Filled\b/i.test(cleanMsg) ||
+      eventIds.includes('order_filled_stop')
+      ? 'Stop'
+      : 'Limit';
+    const parts = cleanMsg.split(/\s+·\s+/);
+    const parsedAccount =
+      parts.length >= 2 && parts[0].trim() && !parts[0].trim().startsWith(log.symbol)
+        ? parts[0].trim()
+        : '';
+    const fillKind: SmcDirection =
+      log.direction ?? (/\bSell\b/i.test(cleanMsg) ? 'bearish' : 'bullish');
+    const resolvedPairs = pairs.length > 0 ? pairs : log.symbol ? [log.symbol] : [];
+    const headerPrefix = parsedAccount ? `${parsedAccount} · ` : '';
+
+    return {
+      kind: fillKind,
+      headerTitle: `${headerPrefix}${orderTypeLabel} Order Filled: ${pairText}`,
+      tfShort: orderTypeLabel,
+      pairs: resolvedPairs,
+      detailLine: cleanMsg,
+      note: cleanNote,
+      timeFooter: formatAlertCloseTime(Date.parse(log.triggeredAt) || Date.now()),
+      eventIds:
+        eventIds.length > 0
+          ? eventIds
+          : ['order_filled', orderTypeLabel === 'Stop' ? 'order_filled_stop' : 'order_filled_limit'],
+      ruleIds,
+      ruleDisplayName:
+        log.ruleName || `${headerPrefix}${log.symbol} ${orderTypeLabel} Order Filled`,
+      isTest,
+    };
+  }
 
   if (isPriceAlert) {
     const pairText = isCryptocapUsdtD(log.symbol) ? log.symbol : `${log.symbol}.P`;

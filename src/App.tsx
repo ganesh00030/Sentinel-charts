@@ -334,6 +334,10 @@ import {
   mapBybitExecutionsToMarkers,
   mergeBybitExecutionMarkers,
 } from './chart/executionArrows';
+import {
+  buildOrderFillAlertLog,
+  extractFilledPaperOrders,
+} from '../shared/orderFillAlerts';
 
 function paperAccountContentSig(state: PaperAccountState): string {
   return JSON.stringify({
@@ -984,6 +988,8 @@ export default function App() {
   const [paperAccount, setPaperAccount] = useState<PaperAccountState>(() => loadPaperAccount());
   const paperAccountRef = useRef<PaperAccountState>(paperAccount);
   paperAccountRef.current = paperAccount;
+  const prevPaperFillSnapshotRef = useRef<PaperAccountState | null>(null);
+  const seenLocalPaperFillIdsRef = useRef<Set<string>>(new Set());
   // Shared Live Bybit Multi-Account State (2 simultaneous accounts: bybit_1 & bybit_2)
   const [activeBybitSlot, setActiveBybitSlot] = useState<BybitAccountSlot>(() => {
     try {
@@ -1504,15 +1510,28 @@ export default function App() {
   const pushAlertToast = useCallback(
     (log: AlertLogRecord) => {
       updateLastSeenAlertWatermark(log.triggeredAt);
+      const orderFillTag =
+        log.alertId === 'order_filled' && Array.isArray(log.ruleIds) && log.ruleIds[0]
+          ? log.ruleIds[0]
+          : undefined;
+      const matchesExistingFillTag = (existing: AlertLogRecord) =>
+        Boolean(
+          orderFillTag &&
+            existing.alertId === 'order_filled' &&
+            Array.isArray(existing.ruleIds) &&
+            existing.ruleIds.includes(orderFillTag)
+        );
       setAlertLogs((prev) => {
-        if (prev.some((existing) => existing.id === log.id)) return prev;
+        if (prev.some((existing) => existing.id === log.id || matchesExistingFillTag(existing))) {
+          return prev;
+        }
         return [log, ...prev].slice(0, 100);
       });
       if (isAlertLogMuted(log, mutedAlertFiltersRef.current)) {
         return;
       }
       setToasts((prev) => {
-        if (prev.some((t) => t.id === log.id)) return prev;
+        if (prev.some((t) => t.id === log.id || matchesExistingFillTag(t))) return prev;
         return [log, ...prev].slice(0, 4);
       });
       scheduleToastAutoDismiss(log.id, 9000);
@@ -1526,6 +1545,7 @@ export default function App() {
       const bodyParts = [summary, view.note ? `Note: ${view.note}` : null].filter(Boolean);
       void dispatchDeviceAlertNotification({
         id: log.id,
+        tag: orderFillTag,
         symbol: log.symbol,
         title: view.headerTitle,
         body: bodyParts.join(' · '),
@@ -2479,6 +2499,24 @@ export default function App() {
     paperAccount.orders.length,
     paperAccount.positions.length,
   ]);
+
+  // Guest/local-mode Paper Limit & Stop order-fill alerts (signed-in users receive 24/7 server WS + FCM + Web Push)
+  useEffect(() => {
+    const prev = prevPaperFillSnapshotRef.current;
+    prevPaperFillSnapshotRef.current = paperAccount;
+    if (!prev || user) return;
+
+    const fills = extractFilledPaperOrders(prev, paperAccount, [], Date.now());
+    for (const fill of fills) {
+      if (seenLocalPaperFillIdsRef.current.has(fill.orderId)) continue;
+      seenLocalPaperFillIdsRef.current.add(fill.orderId);
+      if (seenLocalPaperFillIdsRef.current.size > 500) {
+        const oldest = seenLocalPaperFillIdsRef.current.values().next().value;
+        if (oldest !== undefined) seenLocalPaperFillIdsRef.current.delete(oldest);
+      }
+      pushAlertToast(buildOrderFillAlertLog(fill));
+    }
+  }, [paperAccount, user, pushAlertToast]);
 
   // Background multi-symbol 1m-candle reconciler: ensures resting Limit/Stop orders and open TP/SL
   // positions on ANY USDT pair (not just the currently open chart) fill/close accurately after
@@ -5110,7 +5148,6 @@ export default function App() {
           void registerAndroidFcmPush((token) => {
             if (token && token !== notif.fcmToken) {
               void saveNotificationSettings({
-                telegramChatId: notif.telegramChatId,
                 fcmToken: token,
                 platform: 'android',
               })
@@ -7044,6 +7081,9 @@ export default function App() {
               activeSymbol={activeSymbol}
               instruments={instruments}
               compact
+              user={user}
+              alertLogs={alertLogs}
+              onOpenAuth={() => setAuthModalOpen(true)}
             />
           </div>
         )}
@@ -7257,6 +7297,9 @@ export default function App() {
                 <LiquidationHeatmapPanel
                   activeSymbol={activeSymbol}
                   instruments={instruments}
+                  user={user}
+                  alertLogs={alertLogs}
+                  onOpenAuth={() => setAuthModalOpen(true)}
                 />
               )}
 

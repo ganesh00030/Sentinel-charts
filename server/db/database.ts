@@ -16,11 +16,13 @@ import {
   type BybitAccountSlot,
   type ChartLayoutRecord,
   type DrawingRecord,
+  type HeatmapAlertConfig,
   type PaperAccountState,
   type SmcSentinelAlertRule,
   type TrendlineAlertGeometry,
   type UserProfile,
 } from '../../shared/types.ts';
+import { sanitizeHeatmapAlertConfig } from '../alerts/heatmapEvaluator.ts';
 
 export interface DbUserRow {
   id: string;
@@ -206,6 +208,12 @@ export class AppDatabase {
         user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         rules_json TEXT NOT NULL,
         watchlist_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS heatmap_alert_configs (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        config_json TEXT NOT NULL,
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
@@ -1111,6 +1119,63 @@ export class AppDatabase {
     });
   }
 
+  public getHeatmapAlertConfig(userId: string): HeatmapAlertConfig | null {
+    const row = this.db
+      .prepare('SELECT config_json, updated_at FROM heatmap_alert_configs WHERE user_id = ?')
+      .get(userId) as { config_json: string; updated_at: string } | undefined;
+    if (!row) return null;
+    try {
+      const parsed = JSON.parse(row.config_json);
+      return sanitizeHeatmapAlertConfig({
+        ...(parsed && typeof parsed === 'object' ? parsed : {}),
+        updatedAt: String(row.updated_at),
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  public upsertHeatmapAlertConfig(
+    userId: string,
+    config: HeatmapAlertConfig
+  ): HeatmapAlertConfig {
+    const now = new Date().toISOString();
+    const clean = sanitizeHeatmapAlertConfig({ ...config, updatedAt: now });
+    this.db
+      .prepare(
+        `INSERT INTO heatmap_alert_configs (user_id, config_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           config_json = excluded.config_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(userId, JSON.stringify(clean), now);
+    this.notifyMutated();
+    return clean;
+  }
+
+  public listAllHeatmapAlertConfigs(): Array<{ userId: string; config: HeatmapAlertConfig }> {
+    const rows = this.db
+      .prepare('SELECT user_id, config_json, updated_at FROM heatmap_alert_configs')
+      .all() as Array<{ user_id: string; config_json: string; updated_at: string }>;
+    const out: Array<{ userId: string; config: HeatmapAlertConfig }> = [];
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.config_json);
+        out.push({
+          userId: String(row.user_id),
+          config: sanitizeHeatmapAlertConfig({
+            ...(parsed && typeof parsed === 'object' ? parsed : {}),
+            updatedAt: String(row.updated_at),
+          }),
+        });
+      } catch {
+        // skip malformed row
+      }
+    }
+    return out;
+  }
+
   public listAlertLogs(userId: string, limit = 50): Array<{
     id: string;
     alertId: string;
@@ -1615,6 +1680,107 @@ export class AppDatabase {
       .run(userId, slot, cleanLabel, now);
     this.notifyMutated();
     return cleanLabel;
+  }
+
+  public listConnectedTradeCredentials(): Array<{
+    userId: string;
+    accountSlot: BybitAccountSlot;
+    apiKeyEnc: string;
+    apiSecretEnc: string;
+    testnet: boolean;
+    environment: 'mainnet' | 'demo' | 'testnet';
+    accountName: string;
+  }> {
+    const out: Array<{
+      userId: string;
+      accountSlot: BybitAccountSlot;
+      apiKeyEnc: string;
+      apiSecretEnc: string;
+      testnet: boolean;
+      environment: 'mainnet' | 'demo' | 'testnet';
+      accountName: string;
+    }> = [];
+    const seen = new Set<string>();
+    const labelsCache = new Map<string, Record<BybitAccountSlot, string>>();
+    const getLabels = (userId: string) => {
+      let labels = labelsCache.get(userId);
+      if (!labels) {
+        labels = this.getTradeAccountLabels(userId);
+        labelsCache.set(userId, labels);
+      }
+      return labels;
+    };
+
+    const normalizeRow = (r: {
+      user_id: string;
+      account_slot: string;
+      api_key_enc: string;
+      api_secret_enc: string;
+      testnet: number;
+      environment?: string;
+    }) => {
+      const slot = normalizeBybitAccountSlot(r.account_slot);
+      const key = `${r.user_id}:${slot}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const environment: 'mainnet' | 'demo' | 'testnet' =
+        r.environment === 'demo' || r.environment === 'testnet' || r.environment === 'mainnet'
+          ? r.environment
+          : r.testnet
+            ? 'testnet'
+            : 'mainnet';
+      const labels = getLabels(r.user_id);
+      out.push({
+        userId: r.user_id,
+        accountSlot: slot,
+        apiKeyEnc: r.api_key_enc,
+        apiSecretEnc: r.api_secret_enc,
+        testnet: environment === 'testnet' || Boolean(r.testnet),
+        environment,
+        accountName: labels[slot],
+      });
+    };
+
+    const accountRows = this.db
+      .prepare(
+        'SELECT user_id, account_slot, api_key_enc, api_secret_enc, testnet, environment FROM bybit_trade_accounts'
+      )
+      .all() as Array<{
+      user_id: string;
+      account_slot: string;
+      api_key_enc: string;
+      api_secret_enc: string;
+      testnet: number;
+      environment?: string;
+    }>;
+    for (const row of accountRows) {
+      normalizeRow(row);
+    }
+
+    const legacyRows = this.db
+      .prepare(
+        "SELECT user_id, 'bybit_1' AS account_slot, api_key_enc, api_secret_enc, testnet, environment FROM bybit_trade_credentials"
+      )
+      .all() as Array<{
+      user_id: string;
+      account_slot: string;
+      api_key_enc: string;
+      api_secret_enc: string;
+      testnet: number;
+      environment?: string;
+    }>;
+    for (const row of legacyRows) {
+      normalizeRow(row);
+    }
+
+    return out;
+  }
+
+  public getFirstUserId(): string | null {
+    const row = this.db
+      .prepare('SELECT id FROM users ORDER BY created_at ASC LIMIT 1')
+      .get() as { id?: string } | undefined;
+    return row?.id ? String(row.id) : null;
   }
 
   public hasAnyUsers(): boolean {

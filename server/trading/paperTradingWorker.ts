@@ -1,4 +1,10 @@
-import type { BybitInterval, BybitKline, BybitTicker, PaperAccountState } from '../../shared/types.ts';
+import type {
+  BybitInterval,
+  BybitKline,
+  BybitTicker,
+  OrderFillNotificationInput,
+  PaperAccountState,
+} from '../../shared/types.ts';
 import type { AppDatabase } from '../db/database.ts';
 import type { BybitRestClient } from '../bybit/restClient.ts';
 import type { BybitWsHub } from '../bybit/wsHub.ts';
@@ -10,6 +16,7 @@ import {
   getEarliestPaperTargetTimestamp,
   type PaperCandleBar,
 } from '../../src/lib/paperTrading.ts';
+import { extractFilledPaperOrders } from '../../shared/orderFillAlerts.ts';
 
 const PAPER_PIN_OWNER_ID = 'paper-trading-worker';
 const RECONCILE_INTERVAL_MS = 30_000;
@@ -29,10 +36,15 @@ const USER_RECONCILE_TIMEOUT_MS = 2_500;
  *    and on-demand when a client fetches `/api/user/paper-account` or `/api/user/workspace`
  *  - Commits atomically to SQLite and broadcasts `paper_account_updated` to all user devices
  */
+export interface PaperTradingWorkerOptions {
+  onOrderFilled?: (userId: string, payload: OrderFillNotificationInput) => void | Promise<void>;
+}
+
 export class PaperTradingWorker {
   private readonly db: AppDatabase;
   private readonly bybitRest: BybitRestClient;
   private readonly wsHub: BybitWsHub;
+  private onOrderFilled?: (userId: string, payload: OrderFillNotificationInput) => void | Promise<void>;
 
   private readonly symbolUsers = new Map<string, Set<string>>();
   private readonly userSymbols = new Map<string, Set<string>>();
@@ -44,10 +56,22 @@ export class PaperTradingWorker {
   private reconcileAllInFlight: Promise<void> | null = null;
   private pinnedSymbolsKey = '';
 
-  constructor(db: AppDatabase, bybitRest: BybitRestClient, wsHub: BybitWsHub) {
+  constructor(
+    db: AppDatabase,
+    bybitRest: BybitRestClient,
+    wsHub: BybitWsHub,
+    options?: PaperTradingWorkerOptions
+  ) {
     this.db = db;
     this.bybitRest = bybitRest;
     this.wsHub = wsHub;
+    this.onOrderFilled = options?.onOrderFilled;
+  }
+
+  public setOrderFilledHandler(
+    handler: (userId: string, payload: OrderFillNotificationInput) => void | Promise<void>
+  ): void {
+    this.onOrderFilled = handler;
   }
 
   public start(): void {
@@ -290,11 +314,13 @@ export class PaperTradingWorker {
 
       let state = latest.state;
       let changed = false;
+      let filledOrderIds: string[] = [];
 
       const candleRes = evaluatePaperAccountOnCandles(state, symbol, bars, evalNow);
       if (candleRes.changed) {
         state = candleRes.next;
         changed = true;
+        filledOrderIds = candleRes.filledOrderIds;
       } else if (
         typeof latestClose === 'number' &&
         Number.isFinite(latestClose) &&
@@ -304,11 +330,12 @@ export class PaperTradingWorker {
         if (priceRes.changed) {
           state = priceRes.next;
           changed = true;
+          filledOrderIds = priceRes.filledOrderIds;
         }
       }
 
       if (changed) {
-        this.commitEvaluation(userId, latest.updatedAt, state);
+        this.commitEvaluation(userId, latest.state, latest.updatedAt, state, filledOrderIds);
       }
     }
   }
@@ -328,7 +355,7 @@ export class PaperTradingWorker {
       if (!latest) continue;
       const res = evaluatePaperAccountOnPrice(latest.state, symbol, livePrice, nowMs, nowMs);
       if (res.changed) {
-        this.commitEvaluation(userId, latest.updatedAt, res.next);
+        this.commitEvaluation(userId, latest.state, latest.updatedAt, res.next, res.filledOrderIds);
       }
     }
   }
@@ -345,30 +372,40 @@ export class PaperTradingWorker {
 
       let state = latest.state;
       let changed = false;
+      let filledOrderIds: string[] = [];
 
       const candleRes = evaluatePaperAccountOnCandles(state, symbol, [kline], nowMs);
       if (candleRes.changed) {
         state = candleRes.next;
         changed = true;
+        filledOrderIds = candleRes.filledOrderIds;
       } else if (Number.isFinite(kline.close) && kline.close > 0) {
         const priceRes = evaluatePaperAccountOnPrice(state, symbol, kline.close, nowMs, nowMs);
         if (priceRes.changed) {
           state = priceRes.next;
           changed = true;
+          filledOrderIds = priceRes.filledOrderIds;
         }
       }
 
       if (changed) {
-        this.commitEvaluation(userId, latest.updatedAt, state);
+        this.commitEvaluation(userId, latest.state, latest.updatedAt, state, filledOrderIds);
       }
     }
   }
 
   private commitEvaluation(
     userId: string,
+    prevState: PaperAccountState,
     prevUpdatedAt: number,
-    nextState: PaperAccountState
+    nextState: PaperAccountState,
+    filledOrderIds: readonly string[] = []
   ): void {
+    const filledOrders =
+      this.onOrderFilled && filledOrderIds.length > 0
+        ? extractFilledPaperOrders(prevState, nextState, filledOrderIds)
+        : [];
+
     const nextTs = Math.max(Date.now(), prevUpdatedAt + 1, nextState.updatedAt ?? 0);
     const saved = this.db.savePaperAccount(userId, nextState, nextTs);
     this.setUserSymbolsInternal(userId, this.extractActiveSymbols(saved.state));
@@ -379,6 +416,16 @@ export class PaperTradingWorker {
       state: saved.state,
       updatedAt: saved.updatedAt,
     });
+
+    if (this.onOrderFilled && filledOrders.length > 0) {
+      for (const fill of filledOrders) {
+        try {
+          void Promise.resolve(this.onOrderFilled(userId, fill)).catch(() => {});
+        } catch {
+          // Non-fatal notification callback error
+        }
+      }
+    }
   }
 
   private extractActiveSymbols(state: PaperAccountState): Set<string> {

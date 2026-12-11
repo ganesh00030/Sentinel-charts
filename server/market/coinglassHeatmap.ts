@@ -111,7 +111,12 @@ function summarizeHeatmapLevels(params: {
     if (val <= 0) continue;
     const price = yAxis[y];
     const distancePct = currentPrice > 0 ? ((price - currentPrice) / currentPrice) * 100 : 0;
-    if (price >= currentPrice) {
+    // Exclude the exact current price row from liquidation pools when strictly on top of spot
+    const rowStep = yAxis.length > 1 ? Math.abs(yAxis[1] - yAxis[0]) : 0;
+    if (rowStep > 0 && Math.abs(price - currentPrice) < rowStep * 0.35) {
+      continue;
+    }
+    if (price > currentPrice) {
       shortsAboveUsd += val;
       aboveAll.push({ price, valueUsd: val, distancePct, side: 'short' });
     } else {
@@ -135,7 +140,7 @@ function summarizeHeatmapLevels(params: {
         picked.push(item);
       }
     }
-    return picked.sort((a, b) => (descendingByPrice ? b.price - a.price : b.price - a.price));
+    return picked.sort((a, b) => (descendingByPrice ? b.price - a.price : a.price - b.price));
   };
 
   const aboveLevels = pickDistinctTop(aboveAll, true);
@@ -166,11 +171,12 @@ function summarizeHeatmapLevels(params: {
   const liquidated24hShortsUsd =
     params.liquidated24hShortsUsd ?? Math.max(0, est24hTotal - liquidated24hLongsUsd);
 
-  const largestSingleLevelUsd = Math.max(
+  const largestOpenLevelUsd = Math.max(
     maxShortLevel?.valueUsd ?? 0,
-    maxLongLevel?.valueUsd ?? 0,
-    maxCellValue
+    maxLongLevel?.valueUsd ?? 0
   );
+  const largestSingleLevelUsd =
+    largestOpenLevelUsd > 0 ? largestOpenLevelUsd : maxCellValue;
 
   return {
     maxCellValue,
@@ -427,21 +433,26 @@ function buildBybitLiveHeatmap(params: {
   let sweptLongsUsd = 0;
   let sweptShortsUsd = 0;
 
-  // Pre-seed baseline resting liquidity from swing highs/lows & live orderbook walls
-  if (orderbook) {
-    const obScale = totalLiquidityBudget * 0.08;
-    const totalBookNotional =
-      orderbook.bids.reduce((s, l) => s + l.price * l.size, 0) +
-      orderbook.asks.reduce((s, l) => s + l.price * l.size, 0);
-    if (totalBookNotional > 0) {
-      for (const bid of orderbook.bids) {
-        const r = priceToRow(bid.price);
-        openGrid[r] += ((bid.price * bid.size) / totalBookNotional) * obScale;
-      }
-      for (const ask of orderbook.asks) {
-        const r = priceToRow(ask.price);
-        openGrid[r] += ((ask.price * ask.size) / totalBookNotional) * obScale;
-      }
+  // Seed realistic pre-window resting leverage pools anchored to the opening bar's open price
+  // (never inject current live orderbook at x=0, which previously created a fake neon streak
+  // across historical bars and blew out color normalization!).
+  const anchorOpenPrice = candlesticks[0]?.open ?? currentPrice;
+  const priorSeedNotional = totalLiquidityBudget * 0.22;
+  for (const [, dist, weight] of tiers) {
+    const shortLiqPrice = anchorOpenPrice * (1 + dist);
+    const longLiqPrice = anchorOpenPrice * (1 - dist);
+    const halfVal = priorSeedNotional * 0.5 * weight;
+    if (shortLiqPrice >= yMin && shortLiqPrice <= yMax) {
+      const sRow = priceToRow(shortLiqPrice);
+      openGrid[sRow] += halfVal * 0.64;
+      if (sRow > 0) openGrid[sRow - 1] += halfVal * 0.18;
+      if (sRow < numRows - 1) openGrid[sRow + 1] += halfVal * 0.18;
+    }
+    if (longLiqPrice >= yMin && longLiqPrice <= yMax) {
+      const lRow = priceToRow(longLiqPrice);
+      openGrid[lRow] += halfVal * 0.64;
+      if (lRow > 0) openGrid[lRow - 1] += halfVal * 0.18;
+      if (lRow < numRows - 1) openGrid[lRow + 1] += halfVal * 0.18;
     }
   }
 
@@ -454,44 +465,66 @@ function buildBybitLiveHeatmap(params: {
     const longBias = isBullBar ? 0.57 : 0.43;
     const shortBias = 1 - longBias;
 
-    // 1. Add new leveraged positions' liquidation bands above (shorts) & below (longs)
-    for (const [, dist, weight] of tiers) {
-      const shortLiqPrice = bodyMid * (1 + dist);
-      const longLiqPrice = bodyMid * (1 - dist);
-
-      const sRow = priceToRow(shortLiqPrice);
-      const lRow = priceToRow(longLiqPrice);
-      const sVal = barNotional * shortBias * weight;
-      const lVal = barNotional * longBias * weight;
-
-      if (shortLiqPrice >= yMin && shortLiqPrice <= yMax) {
-        openGrid[sRow] += sVal * 0.68;
-        if (sRow > 0) openGrid[sRow - 1] += sVal * 0.16;
-        if (sRow < numRows - 1) openGrid[sRow + 1] += sVal * 0.16;
-      }
-      if (longLiqPrice >= yMin && longLiqPrice <= yMax) {
-        openGrid[lRow] += lVal * 0.68;
-        if (lRow > 0) openGrid[lRow - 1] += lVal * 0.16;
-        if (lRow < numRows - 1) openGrid[lRow + 1] += lVal * 0.16;
-      }
-    }
-
-    // 2. Sweep/liquidate any clusters hit by this candle's high-low range
+    // 1. First sweep/liquidate existing resting clusters hit by this candle's high-low range
     const lowRow = priceToRow(c.low);
     const highRow = priceToRow(c.high);
     for (let r = lowRow; r <= highRow; r += 1) {
       if (openGrid[r] > 0) {
-        const swept = openGrid[r] * 0.82;
+        const swept = openGrid[r] * 0.94;
         if (yAxis[r] >= c.open) {
           sweptShortsUsd += swept;
         } else {
           sweptLongsUsd += swept;
         }
-        openGrid[r] *= 0.18;
+        openGrid[r] *= 0.06;
       }
     }
 
-    // 3. Emit snapshot for column x
+    // 2. Add new leveraged positions' liquidation bands strictly outside this candle's swept range
+    for (const [, dist, weight] of tiers) {
+      const shortLiqPrice = bodyMid * (1 + dist);
+      const longLiqPrice = bodyMid * (1 - dist);
+
+      const sVal = barNotional * shortBias * weight;
+      const lVal = barNotional * longBias * weight;
+
+      if (shortLiqPrice > c.high && shortLiqPrice >= yMin && shortLiqPrice <= yMax) {
+        const sRow = priceToRow(shortLiqPrice);
+        openGrid[sRow] += sVal * 0.68;
+        if (sRow > 0 && yAxis[sRow - 1] > c.high) openGrid[sRow - 1] += sVal * 0.16;
+        if (sRow < numRows - 1) openGrid[sRow + 1] += sVal * 0.16;
+      }
+      if (longLiqPrice < c.low && longLiqPrice >= yMin && longLiqPrice <= yMax) {
+        const lRow = priceToRow(longLiqPrice);
+        openGrid[lRow] += lVal * 0.68;
+        if (lRow > 0) openGrid[lRow - 1] += lVal * 0.16;
+        if (lRow < numRows - 1 && yAxis[lRow + 1] < c.low) openGrid[lRow + 1] += lVal * 0.16;
+      }
+    }
+
+    // 3. On the live rightmost bar only, blend subtle resting orderbook imbalance away from spot
+    if (x === candlesticks.length - 1 && orderbook) {
+      const obScale = totalLiquidityBudget * 0.015;
+      const totalBookNotional =
+        orderbook.bids.reduce((s, l) => s + l.price * l.size, 0) +
+        orderbook.asks.reduce((s, l) => s + l.price * l.size, 0);
+      if (totalBookNotional > 0) {
+        for (const bid of orderbook.bids) {
+          if (bid.price < c.low && bid.price >= yMin) {
+            const r = priceToRow(bid.price);
+            openGrid[r] += ((bid.price * bid.size) / totalBookNotional) * obScale;
+          }
+        }
+        for (const ask of orderbook.asks) {
+          if (ask.price > c.high && ask.price <= yMax) {
+            const r = priceToRow(ask.price);
+            openGrid[r] += ((ask.price * ask.size) / totalBookNotional) * obScale;
+          }
+        }
+      }
+    }
+
+    // 4. Emit snapshot for column x
     for (let r = 0; r < numRows; r += 1) {
       const val = openGrid[r];
       if (val > 0) {

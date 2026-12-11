@@ -1367,6 +1367,114 @@ test('formatTelegramAlertHtml and resolveAlertTopicSpec format Rectangle zone al
   assert.ok(html.includes('📝 Note: <i>4H OB Zone</i>'));
 });
 
+test('resolveAlertTopicSpec routes candle_close price alerts to Price Alerts with timeframe formatting', () => {
+  const aboveSpec = resolveAlertTopicSpec('candle_close_above', '15', 'TAOUSDT 15m candle closed above 143.46');
+  assert.equal(aboveSpec.kind, 'price');
+  assert.equal(aboveSpec.key, 'price');
+  assert.equal(aboveSpec.name, 'Price Alerts');
 
+  const belowSpec = resolveAlertTopicSpec('candle_close_below', '60', 'TAOUSDT 1H candle closed below 143.46');
+  assert.equal(belowSpec.kind, 'price');
+  assert.equal(belowSpec.key, 'price');
 
+  const html = formatTelegramAlertHtml({
+    triggerPrice: 143.2,
+    message: 'TAOUSDT 1H candle closed below 143.46',
+    spec: belowSpec,
+    rule: {
+      symbol: 'TAOUSDT',
+      conditionType: 'candle_close_below',
+      thresholdValue: 143.46,
+      timeframe: '60',
+      note: 'Sweep level',
+    },
+  });
+  assert.ok(html.includes('Price alert: TAOUSDT.P (1H)'));
+  assert.ok(html.includes('1H Candle closed below <b>143.46</b>'));
+  assert.ok(html.includes('📝 Note: <i>Sweep level</i>'));
+});
 
+test('sendAlert recovers when Price Alerts topic is closed and General topic is also closed (reopenGeneralForumTopic)', async () => {
+  const { TelegramService } = await import('../alerts/telegramService.ts');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-tg-closed-'));
+  const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
+  const prevToken = process.env.TELEGRAM_BOT_TOKEN;
+  const origFetch = globalThis.fetch;
+
+  process.env.TELEGRAM_BOT_TOKEN = '123456:TEST_TOKEN_SECRET';
+  db.upsertTelegramTopic('-1001234567890', 'price', 88, 'Price Alerts');
+
+  let generalReopened = false;
+  let deliveredCount = 0;
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const body =
+      typeof init?.body === 'string'
+        ? (JSON.parse(init.body) as Record<string, unknown>)
+        : {};
+
+    if (url.includes('/reopenForumTopic')) {
+      return new Response(
+        JSON.stringify({ ok: false, description: 'Bad Request: not enough rights to manage topics' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/reopenGeneralForumTopic')) {
+      generalReopened = true;
+      return new Response(JSON.stringify({ ok: true, result: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.includes('/sendMessage')) {
+      if (body.message_thread_id === 88) {
+        return new Response(
+          JSON.stringify({ ok: false, description: 'Bad Request: TOPIC_CLOSED' }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (!generalReopened) {
+        return new Response(
+          JSON.stringify({ ok: false, description: 'Bad Request: TOPIC_CLOSED' }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      deliveredCount += 1;
+      return new Response(
+        JSON.stringify({ ok: true, result: { message_id: 501 } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ ok: true, result: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const tg = new TelegramService(db);
+    const ok = await tg.sendAlert({
+      chatId: '-1001234567890',
+      autoTopics: true,
+      rule: {
+        symbol: 'TAOUSDT',
+        timeframe: '15',
+        conditionType: 'price_below',
+        thresholdValue: 143.46,
+        note: null,
+      },
+      triggerPrice: 143.4,
+      message: 'TAOUSDT fell below 143.46',
+    });
+
+    assert.equal(ok, true);
+    assert.equal(generalReopened, true);
+    assert.equal(deliveredCount, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevToken !== undefined) process.env.TELEGRAM_BOT_TOKEN = prevToken;
+    else delete process.env.TELEGRAM_BOT_TOKEN;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

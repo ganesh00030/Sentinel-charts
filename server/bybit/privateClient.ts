@@ -599,19 +599,25 @@ export class BybitPrivateClient {
     }>('GET', '/v5/execution/list', params);
 
     return (result.list ?? [])
-      .map((r): BybitExecutionFill => ({
-        execId: String(r.execId ?? `${r.orderId ?? 'ord'}-${r.execTime ?? Date.now()}`),
-        orderId: String(r.orderId ?? ''),
-        symbol: String(r.symbol ?? ''),
-        side: r.side === 'Sell' ? 'Sell' : 'Buy',
-        execQty: Number(r.execQty ?? 0) || 0,
-        execPrice: Number(r.execPrice ?? 0) || 0,
-        execTime: Number(r.execTime ?? 0) || 0,
-        closedSize: Number(r.closedSize ?? 0) || 0,
-        execPnl: Number(r.execPnl ?? 0) || 0,
-        orderType: r.orderType === 'Limit' ? 'Limit' : r.orderType === 'Market' ? 'Market' : undefined,
-        execType: typeof r.execType === 'string' ? r.execType : undefined,
-      }))
+      .map((r): BybitExecutionFill => {
+        const rawStopType = typeof r.stopOrderType === 'string' ? r.stopOrderType.trim() : '';
+        const rawCreateType = typeof r.createType === 'string' ? r.createType.trim() : '';
+        return {
+          execId: String(r.execId ?? `${r.orderId ?? 'ord'}-${r.execTime ?? Date.now()}`),
+          orderId: String(r.orderId ?? ''),
+          symbol: String(r.symbol ?? ''),
+          side: r.side === 'Sell' ? 'Sell' : 'Buy',
+          execQty: Number(r.execQty ?? 0) || 0,
+          execPrice: Number(r.execPrice ?? 0) || 0,
+          execTime: Number(r.execTime ?? 0) || 0,
+          closedSize: Number(r.closedSize ?? 0) || 0,
+          execPnl: Number(r.execPnl ?? 0) || 0,
+          orderType: r.orderType === 'Limit' ? 'Limit' : r.orderType === 'Market' ? 'Market' : undefined,
+          execType: typeof r.execType === 'string' ? r.execType : undefined,
+          ...(rawStopType && rawStopType !== 'UNKNOWN' ? { stopOrderType: rawStopType } : {}),
+          ...(rawCreateType ? { createType: rawCreateType } : {}),
+        };
+      })
       .filter((f) => f.symbol.length > 0 && f.execQty > 0 && f.execPrice > 0 && f.execTime > 0);
   }
 

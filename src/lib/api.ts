@@ -23,6 +23,7 @@ import {
   type CoinglassHeatmapModel,
   type CoinglassHeatmapRange,
   type CoinglassHeatmapScope,
+  type HeatmapAlertConfig,
   type LiquidationHeatmapResponse,
   type NotificationSettings,
   type TrendlineAlertGeometry,
@@ -566,6 +567,43 @@ export async function fetchLiquidationHeatmap(params: {
   );
 }
 
+export interface HeatmapAlertConfigResponse {
+  heatmapAlertConfig: HeatmapAlertConfig;
+  telegramHeatmapTopic: { threadId: number; topicName: string } | null;
+  telegramServerConfigured: boolean;
+}
+
+export async function fetchHeatmapAlertConfig(
+  token: string
+): Promise<HeatmapAlertConfigResponse> {
+  return apiFetch<HeatmapAlertConfigResponse>('/api/user/heatmap-alerts', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+export async function saveHeatmapAlertConfig(
+  token: string,
+  config: HeatmapAlertConfig
+): Promise<HeatmapAlertConfigResponse> {
+  return apiFetch<HeatmapAlertConfigResponse>('/api/user/heatmap-alerts', {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ config }),
+  });
+}
+
+export async function testHeatmapAlert(
+  token: string,
+  symbol: string,
+  side: 'long' | 'short' | 'both' = 'both'
+): Promise<{ ok: boolean; logs: AlertLogRecord[] }> {
+  return apiFetch<{ ok: boolean; logs: AlertLogRecord[] }>('/api/user/heatmap-alerts/test', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ symbol, side }),
+  });
+}
+
 export async function registerUser(input: {
   email: string;
   password: string;
@@ -940,8 +978,8 @@ export async function fetchNotificationSettings(): Promise<NotificationSettings>
 }
 
 export async function saveNotificationSettings(input: {
-  telegramChatId: string;
-  fcmToken: string;
+  telegramChatId?: string;
+  fcmToken?: string;
   telegramAutoTopics?: boolean;
   platform?: 'web' | 'android';
 }): Promise<NotificationSettings> {

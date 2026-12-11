@@ -1113,6 +1113,22 @@ export interface BybitExecutionFill {
   execPnl: number;
   orderType?: 'Market' | 'Limit';
   execType?: string;
+  stopOrderType?: string;
+  createType?: string;
+}
+
+export type OrderFillAccountSlot = 'paper' | BybitAccountSlot;
+
+export interface OrderFillNotificationInput {
+  accountSlot: OrderFillAccountSlot;
+  accountName: string;
+  orderId: string;
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  orderType: 'Limit' | 'Stop';
+  fillPrice: number;
+  qty: number;
+  execTimeMs?: number;
 }
 
 export interface BybitClosedPnlRecord {
@@ -1792,6 +1808,39 @@ export interface LiquidationHeatmapResponse {
   belowLevels: LiquidationHeatmapLevel[];
   overview: LiquidationHeatmapOverview;
 }
+
+export type HeatmapAlertTriggerMode = 'both' | 'approach' | 'shift';
+
+export interface HeatmapAlertConfig {
+  enabled: boolean;
+  range: '24h';
+  model: CoinglassHeatmapModel;
+  scope: CoinglassHeatmapScope;
+  symbols: string[];
+  alertMaxLong: boolean;
+  alertMaxShort: boolean;
+  proximityPct: number;
+  shiftThresholdPct: number;
+  triggerMode: HeatmapAlertTriggerMode;
+  cooldownMinutes: number;
+  channels: string[];
+  updatedAt?: string;
+}
+
+export const DEFAULT_HEATMAP_ALERT_CONFIG: HeatmapAlertConfig = {
+  enabled: false,
+  range: '24h',
+  model: 'model1',
+  scope: 'coin',
+  symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'],
+  alertMaxLong: true,
+  alertMaxShort: true,
+  proximityPct: 0.5,
+  shiftThresholdPct: 0.35,
+  triggerMode: 'both',
+  cooldownMinutes: 15,
+  channels: ['in_app', 'telegram', 'fcm'],
+};
 
 
 

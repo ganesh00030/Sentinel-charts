@@ -17,6 +17,7 @@ import { createAiRouter } from './server/routes/aiRoutes.ts';
 import { AlertWorker } from './server/alerts/alertWorker.ts';
 import { TelegramService } from './server/alerts/telegramService.ts';
 import { PaperTradingWorker } from './server/trading/paperTradingWorker.ts';
+import { BybitOrderFillMonitor } from './server/trading/bybitOrderFillMonitor.ts';
 import { CryptocapUsdtDFeed } from './server/market/cryptocapFeed.ts';
 import {
   renderRuntimeFirebaseConfigScript,
@@ -110,7 +111,16 @@ async function startServer(): Promise<void> {
   wsHub.setCryptocapFeed(cryptocapFeed);
   const telegramService = new TelegramService(db);
   const alertWorker = new AlertWorker(db, bybitRest, wsHub, telegramService);
-  const paperTradingWorker = new PaperTradingWorker(db, bybitRest, wsHub);
+  const paperTradingWorker = new PaperTradingWorker(db, bybitRest, wsHub, {
+    onOrderFilled: async (userId, payload) => {
+      await alertWorker.dispatchOrderFillNotification(userId, payload);
+    },
+  });
+  const bybitOrderFillMonitor = new BybitOrderFillMonitor(db, {
+    onOrderFilled: async (userId, payload) => {
+      await alertWorker.dispatchOrderFillNotification(userId, payload);
+    },
+  });
 
   app.get('/healthz', (_req, res) => {
     res.status(200).json({ ok: true, service: 'sentinel-chart-bybit-backend' });
@@ -142,7 +152,7 @@ async function startServer(): Promise<void> {
     '/api/user',
     createUserRouter(db, bybitRest, alertWorker, telegramService, wsHub, paperTradingWorker)
   );
-  app.use('/api/trade', createTradeRouter(db, bybitRest));
+  app.use('/api/trade', createTradeRouter(db, bybitRest, bybitOrderFillMonitor));
   app.use('/api/ai', createAiRouter());
 
   // Expose strictly public Firebase Web SDK identifiers at runtime so Render deployments
@@ -377,12 +387,14 @@ async function startServer(): Promise<void> {
       wsHub.attach(httpServer);
       alertWorker.start();
       paperTradingWorker.start();
+      bybitOrderFillMonitor.start();
     });
   });
 
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    bybitOrderFillMonitor.stop();
     paperTradingWorker.stop();
     alertWorker.stop();
     cryptocapFeed.dispose();

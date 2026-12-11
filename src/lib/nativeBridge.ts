@@ -583,20 +583,22 @@ export async function registerWebPushSubscription(options: {
 
 export async function dispatchDeviceAlertNotification(input: {
   id: string;
+  tag?: string;
   symbol: string;
   title: string;
   body: string;
   triggeredAt?: string;
   allowForegroundWebNotification?: boolean;
 }): Promise<boolean> {
-  if (!markDeviceNotificationDispatched(input.id)) {
+  const dedupeKey = input.tag || input.id;
+  if (!markDeviceNotificationDispatched(dedupeKey)) {
     return false;
   }
 
   if (isNativeAndroid()) {
     try {
       const res = await SentinelDevice.showAlertNotification({
-        id: input.id,
+        id: dedupeKey,
         title: input.title,
         body: input.body,
         symbol: input.symbol,
@@ -624,7 +626,7 @@ export async function dispatchDeviceAlertNotification(input: {
           body: input.body,
           icon: '/icons/icon-192x192.png',
           badge: '/icons/icon-72x72.png',
-          tag: input.id,
+          tag: dedupeKey,
           data: {
             id: input.id,
             symbol: input.symbol,

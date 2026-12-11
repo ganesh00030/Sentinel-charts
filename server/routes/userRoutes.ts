@@ -6,23 +6,27 @@ import type { AlertWorker } from '../alerts/alertWorker.ts';
 import type { PaperTradingWorker } from '../trading/paperTradingWorker.ts';
 import {
   TelegramService,
+  TELEGRAM_HEATMAP_TOPIC_KEY,
   TELEGRAM_PRICE_TOPIC_COLOR,
   escapeTelegramHtml,
   formatDisplayTime,
   isSupergroupChatId,
   isValidTelegramChatId,
 } from '../alerts/telegramService.ts';
+import { sanitizeHeatmapAlertConfig } from '../alerts/heatmapEvaluator.ts';
 import { WebPushService, sanitizeWebPushSubscription } from '../alerts/webPushService.ts';
 import { createAuthMiddleware, type AuthenticatedRequest } from '../auth/authService.ts';
 import { isValidInterval, normalizeSymbol } from '../bybit/parser.ts';
 import {
   CRYPTOCAP_USDTD_SYMBOL,
   DEFAULT_ALERT_CHANNELS,
+  DEFAULT_HEATMAP_ALERT_CONFIG,
   evaluateTrendlinePriceAt,
   isCryptocapUsdtD,
   isTrendlineAlertCondition,
   normalizeTrendlineGeometry,
 } from '../../shared/types.ts';
+import { extractFilledPaperOrders } from '../../shared/orderFillAlerts.ts';
 import type {
   AlertChannel,
   AlertConditionType,
@@ -821,7 +825,14 @@ export function createUserRouter(
       channels,
       frequency,
     });
-    alertWorker?.refresh();
+    const pushCfg = db.getUserPushConfig(req.user!.id);
+    const effectiveChatId = pushCfg.telegramChatId || tg.getDefaultChatId();
+    const shouldSyncTopic = Boolean(
+      channels.includes('telegram') &&
+        isSupergroupChatId(effectiveChatId) &&
+        (pushCfg.telegramChatId ? pushCfg.telegramAutoTopics : tg.isEnvAutoTopicsEnabled())
+    );
+    alertWorker?.refresh(shouldSyncTopic);
     res.status(201).json({ alert });
   });
 
@@ -895,6 +906,71 @@ export function createUserRouter(
     const symbol = normalizeSymbol(req.body?.symbol) ?? undefined;
     const log = await alertWorker.triggerTestSmcRule(req.user!.id, rule, symbol);
     res.json({ log });
+  });
+
+  // --- 24/7 Server-Side 24h Liquidation Heatmap Automatic Alerts (Max Long / Max Short) ---
+  router.get('/heatmap-alerts', (req: AuthenticatedRequest, res) => {
+    const saved = db.getHeatmapAlertConfig(req.user!.id);
+    const pushCfg = db.getUserPushConfig(req.user!.id);
+    const effectiveChatId = pushCfg.telegramChatId || tg.getDefaultChatId();
+    const topics = effectiveChatId ? tg.getMergedTopics(effectiveChatId) : {};
+    res.json({
+      heatmapAlertConfig: saved ?? { ...DEFAULT_HEATMAP_ALERT_CONFIG },
+      telegramHeatmapTopic: topics[TELEGRAM_HEATMAP_TOPIC_KEY] ?? null,
+      telegramServerConfigured: tg.isServerConfigured(),
+    });
+  });
+
+  router.put('/heatmap-alerts', (req: AuthenticatedRequest, res) => {
+    const clean = sanitizeHeatmapAlertConfig(req.body?.config ?? req.body);
+    const normalizedSymbols = Array.from(
+      new Set(
+        clean.symbols
+          .map((s) => normalizeSymbol(s))
+          .filter((s): s is string => s !== null && !isCryptocapUsdtD(s))
+      )
+    ).slice(0, 20);
+    const nextConfig = {
+      ...clean,
+      symbols: normalizedSymbols.length > 0 ? normalizedSymbols : [...DEFAULT_HEATMAP_ALERT_CONFIG.symbols],
+    };
+
+    const saved = db.upsertHeatmapAlertConfig(req.user!.id, nextConfig);
+    const pushCfg = db.getUserPushConfig(req.user!.id);
+    const effectiveChatId = pushCfg.telegramChatId || tg.getDefaultChatId();
+    const shouldSyncTopic = Boolean(
+      saved.enabled &&
+        saved.channels.includes('telegram') &&
+        isSupergroupChatId(effectiveChatId) &&
+        (pushCfg.telegramChatId ? pushCfg.telegramAutoTopics : tg.isEnvAutoTopicsEnabled())
+    );
+    alertWorker?.refresh(shouldSyncTopic);
+
+    const topics = effectiveChatId ? tg.getMergedTopics(effectiveChatId) : {};
+    res.json({
+      heatmapAlertConfig: saved,
+      telegramHeatmapTopic: topics[TELEGRAM_HEATMAP_TOPIC_KEY] ?? null,
+      telegramServerConfigured: tg.isServerConfigured(),
+    });
+  });
+
+  router.post('/heatmap-alerts/test', async (req: AuthenticatedRequest, res) => {
+    if (!alertWorker) {
+      res.status(503).json({ error: 'Alert worker unavailable' });
+      return;
+    }
+    const rawSym = normalizeSymbol(req.body?.symbol) ?? 'BTCUSDT';
+    const symbol = isCryptocapUsdtD(rawSym) ? 'BTCUSDT' : rawSym;
+    const rawSide = req.body?.side;
+    const side: 'long' | 'short' | 'both' =
+      rawSide === 'long' || rawSide === 'short' ? rawSide : 'both';
+    try {
+      const logs = await alertWorker.triggerTestHeatmapAlert(req.user!.id, symbol, side);
+      res.json({ ok: logs.length > 0, logs });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to dispatch test heatmap alert';
+      res.status(502).json({ error: msg });
+    }
   });
 
   // --- Notification Delivery Settings (Telegram Chat ID, Forum Topics, Web Push & Android FCM Token) ---
@@ -989,12 +1065,23 @@ export function createUserRouter(
   });
 
   router.put('/notifications', (req: AuthenticatedRequest, res) => {
+    const existing = db.getUserPushConfig(req.user!.id);
     const telegramChatId =
-      typeof req.body?.telegramChatId === 'string' ? req.body.telegramChatId.trim().slice(0, 64) : '';
+      req.body?.telegramChatId === undefined
+        ? existing.telegramChatId
+        : typeof req.body.telegramChatId === 'string'
+          ? req.body.telegramChatId.trim().slice(0, 64)
+          : '';
     const telegramAutoTopics =
-      typeof req.body?.telegramAutoTopics === 'boolean' ? req.body.telegramAutoTopics : true;
+      typeof req.body?.telegramAutoTopics === 'boolean'
+        ? req.body.telegramAutoTopics
+        : existing.telegramAutoTopics;
     const fcmToken =
-      typeof req.body?.fcmToken === 'string' ? req.body.fcmToken.trim().slice(0, 512) : '';
+      req.body?.fcmToken === undefined
+        ? existing.fcmToken
+        : typeof req.body.fcmToken === 'string'
+          ? req.body.fcmToken.trim().slice(0, 512)
+          : '';
     const platform = req.body?.platform === 'android' ? 'android' : 'web';
 
     if (telegramChatId && !isValidTelegramChatId(telegramChatId)) {
@@ -1168,9 +1255,10 @@ export function createUserRouter(
       ? req.body.timeframes.filter((t: unknown): t is string => typeof t === 'string').slice(0, 14)
       : undefined;
     const includePrice = req.body?.includePrice !== false;
+    const includeHeatmap = req.body?.includeHeatmap !== false;
     const sendWelcomePings = req.body?.sendTestPings === true;
 
-    const specs = tg.buildSetupTopicSpecs(rawTfs, includePrice);
+    const specs = tg.buildSetupTopicSpecs(rawTfs, includePrice, includeHeatmap);
     const result = await tg.ensureTopics(chatId, specs, { allowAuto: true, forceRetry: true });
     if (result.created.length === 0 && Object.keys(result.topics).length > 0) {
       void tg.persistTopicsToTelegram(chatId).catch(() => {});
@@ -1192,7 +1280,9 @@ export function createUserRouter(
         const msg =
           spec.key === 'price'
             ? '✅ <b>Sentinel Chart Bot Connected</b>: Price alerts arrive here.'
-            : `✅ <b>Sentinel Chart Bot Connected</b>: ${escapeTelegramHtml(spec.name)} alerts arrive here.`;
+            : spec.key === TELEGRAM_HEATMAP_TOPIC_KEY
+              ? '✅ <b>Sentinel Chart Bot Connected</b>: 24h Liquidation Heatmap (Max Long / Max Short) alerts arrive here.'
+              : `✅ <b>Sentinel Chart Bot Connected</b>: ${escapeTelegramHtml(spec.name)} alerts arrive here.`;
         await tg.sendMessage(chatId, msg, { topicId: rec.threadId, topicKey: spec.key });
       }
     }
@@ -1245,6 +1335,13 @@ export function createUserRouter(
     const saved = db.savePaperAccount(userId, sanitized, nextTs);
 
     paperTradingWorker?.refreshUser(userId);
+
+    if (alertWorker) {
+      const filledOrders = extractFilledPaperOrders(existing?.state ?? null, saved.state, []);
+      for (const fill of filledOrders) {
+        void alertWorker.dispatchOrderFillNotification(userId, fill).catch(() => {});
+      }
+    }
 
     wsHub?.sendToUser(userId, {
       type: 'paper_account_updated',

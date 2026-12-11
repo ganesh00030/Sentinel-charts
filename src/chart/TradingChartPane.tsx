@@ -227,6 +227,13 @@ import {
   pruneExpiredSmcPulses,
   type SmcStructurePulseEntry,
 } from './smcPulse';
+import {
+  detectFilledOrderAndMarkerEvents,
+  pruneExpiredFillFlashes,
+  renderOrderFillFlashes,
+  type MarkerFillFlashEntry,
+  type OrderFillFlashEntry,
+} from './fillFlash';
 import { TradingSessionsWidget } from '../components/TradingSessionsWidget';
 import { PositionActionConfirmSubBar } from '../components/PositionActionConfirm';
 import {
@@ -560,6 +567,32 @@ export const TradingChartPane = memo(function TradingChartPane({
     y: number;
     rightOffset: number;
   } | null>(null);
+  const [quickAlertChannels, setQuickAlertChannels] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('sentinel_quick_alert_channels_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter(
+            (c): c is string => c === 'in_app' || c === 'telegram' || c === 'fcm'
+          );
+          if (valid.length > 0) return valid;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return ['in_app', 'telegram', 'fcm'];
+  });
+  const updateQuickAlertChannels = useCallback((next: string[]) => {
+    const clean = next.length > 0 ? next : ['in_app'];
+    setQuickAlertChannels(clean);
+    try {
+      localStorage.setItem('sentinel_quick_alert_channels_v1', JSON.stringify(clean));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [mobileCrosshair, setMobileCrosshair] = useState<{
     x: number;
     y: number;
@@ -708,6 +741,24 @@ export const TradingChartPane = memo(function TradingChartPane({
   const overlayRafRef = useRef<number | null>(null);
   const smcPulseMapRef = useRef<Map<string, SmcStructurePulseEntry>>(new Map());
   const smcPulseRafRef = useRef<number | null>(null);
+  const orderFillFlashMapRef = useRef<Map<string, OrderFillFlashEntry>>(new Map());
+  const markerFillFlashMapRef = useRef<Map<string, MarkerFillFlashEntry>>(new Map());
+  const fillFlashRafRef = useRef<number | null>(null);
+  const prevFillTrackerRef = useRef<{
+    symbol: string;
+    broker: 'paper' | 'bybit' | null;
+    orders: PaperOrder[];
+    positions: PaperPosition[];
+    executionIds: Set<string>;
+    seeded: boolean;
+  }>({
+    symbol: '',
+    broker: null,
+    orders: [],
+    positions: [],
+    executionIds: new Set(),
+    seeded: false,
+  });
   const prevSmcBreakStateRef = useRef<{
     scopeKey: string;
     ids: Set<string>;
@@ -1727,6 +1778,37 @@ export const TradingChartPane = memo(function TradingChartPane({
         );
       }
 
+      // Subtle spring-physics fill flash beams on recently filled open orders & TP/SL levels
+      const hasOrderFlashes = !hideAll && orderFillFlashMapRef.current.size > 0;
+      const hasMarkerFlashes = !hideAll && markerFillFlashMapRef.current.size > 0;
+      const flashNowMs =
+        hasOrderFlashes || hasMarkerFlashes
+          ? typeof performance !== 'undefined'
+            ? performance.now()
+            : Date.now()
+          : 0;
+      const reducedMotion =
+        (hasOrderFlashes || hasMarkerFlashes) &&
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      if (hasOrderFlashes) {
+        renderOrderFillFlashes(
+          ctx,
+          {
+            width: w,
+            height: h,
+            timeToX: mapTimeToX,
+            priceToY,
+          },
+          orderFillFlashMapRef.current,
+          flashNowMs,
+          (p) => formatPrice(p, priceScaleRef.current),
+          reducedMotion
+        );
+      }
+
       // Executed Paper / Bybit Buy & Sell arrows (strictly separated by active broker mode)
       const arrowClusters = hideAll
         ? []
@@ -1744,7 +1826,19 @@ export const TradingChartPane = memo(function TradingChartPane({
           );
       renderedExecutionArrowsRef.current = arrowClusters;
       if (arrowClusters.length > 0) {
-        renderExecutionArrows(ctx, arrowClusters, selectedExecutionClusterIdRef.current);
+        renderExecutionArrows(
+          ctx,
+          arrowClusters,
+          selectedExecutionClusterIdRef.current,
+          undefined,
+          hasMarkerFlashes
+            ? {
+                flashesByMarkerId: markerFillFlashMapRef.current,
+                nowMs: flashNowMs,
+                reducedMotion,
+              }
+            : null
+        );
       }
     },
     []
@@ -2290,6 +2384,46 @@ export const TradingChartPane = memo(function TradingChartPane({
     },
     []
   );
+
+  // Drives 60fps spring-physics fill flash animations on canvas without React re-renders
+  const startFillFlashLoop = useCallback(() => {
+    if (
+      magicHiddenRef.current ||
+      replayActiveRef.current ||
+      (orderFillFlashMapRef.current.size === 0 && markerFillFlashMapRef.current.size === 0)
+    ) {
+      return;
+    }
+    if (fillFlashRafRef.current !== null) return;
+
+    const step = () => {
+      const tickNow = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const remaining = pruneExpiredFillFlashes(
+        orderFillFlashMapRef.current,
+        markerFillFlashMapRef.current,
+        tickNow
+      );
+      if (!invalidateVelaScene(chartRef.current, 3)) {
+        const overlayHandle = handlesRef.current.overlay;
+        if (overlayHandle) {
+          overlayVersionRef.current += 1;
+          overlayHandle.setInputs({
+            bridgeId: bridgeIdRef.current,
+            version: overlayVersionRef.current,
+          });
+        }
+      }
+      if (remaining > 0 && !magicHiddenRef.current && !replayActiveRef.current) {
+        fillFlashRafRef.current = requestAnimationFrame(step);
+      } else {
+        orderFillFlashMapRef.current.clear();
+        markerFillFlashMapRef.current.clear();
+        fillFlashRafRef.current = null;
+      }
+    };
+
+    fillFlashRafRef.current = requestAnimationFrame(step);
+  }, []);
 
   // Clear pending price alert draft when Price Alert tool is deactivated
   useEffect(() => {
@@ -3689,6 +3823,12 @@ export const TradingChartPane = memo(function TradingChartPane({
         smcPulseRafRef.current = null;
       }
       smcPulseMapRef.current.clear();
+      if (fillFlashRafRef.current !== null) {
+        cancelAnimationFrame(fillFlashRafRef.current);
+        fillFlashRafRef.current = null;
+      }
+      orderFillFlashMapRef.current.clear();
+      markerFillFlashMapRef.current.clear();
       resizeObserver.disconnect();
       applyDefaultPaneWeightsRef.current = () => {};
       unsubPaneChanged();
@@ -5378,6 +5518,75 @@ export const TradingChartPane = memo(function TradingChartPane({
     scheduleOverlayDraw();
   }, [selectedExecutionCluster, scheduleOverlayDraw]);
 
+  // 5C-iii. Trigger subtle spring-physics fill flashes when open orders fill or new execution markers land
+  useEffect(() => {
+    const tracker = prevFillTrackerRef.current;
+    const symbolExecutions = executionMarkers.filter((m) => m.symbol === symbol);
+    const currentBroker: 'paper' | 'bybit' | null = symbolExecutions[0]?.broker ?? null;
+    const brokerChanged =
+      tracker.broker !== null && currentBroker !== null && tracker.broker !== currentBroker;
+    const symbolChanged = tracker.symbol !== symbol;
+
+    if (!tracker.seeded || symbolChanged || brokerChanged) {
+      if (symbolChanged || brokerChanged) {
+        orderFillFlashMapRef.current.clear();
+        markerFillFlashMapRef.current.clear();
+        if (fillFlashRafRef.current !== null) {
+          cancelAnimationFrame(fillFlashRafRef.current);
+          fillFlashRafRef.current = null;
+        }
+      }
+      prevFillTrackerRef.current = {
+        symbol,
+        broker: currentBroker,
+        orders: symbolPaperOrders,
+        positions: symbolPaperPositions,
+        executionIds: new Set(symbolExecutions.map((m) => m.id)),
+        seeded: true,
+      };
+      return;
+    }
+
+    const nowWallMs = Date.now();
+    const nowPerfMs = typeof performance !== 'undefined' ? performance.now() : nowWallMs;
+    const { orderFlashes, markerFlashes } = detectFilledOrderAndMarkerEvents({
+      symbol,
+      prevOrders: tracker.orders,
+      currentOrders: symbolPaperOrders,
+      prevPositions: tracker.positions,
+      currentPositions: symbolPaperPositions,
+      prevExecutionIds: tracker.executionIds,
+      currentExecutions: symbolExecutions,
+      nowWallMs,
+      nowPerfMs,
+    });
+
+    prevFillTrackerRef.current = {
+      symbol,
+      broker: currentBroker ?? tracker.broker,
+      orders: symbolPaperOrders,
+      positions: symbolPaperPositions,
+      executionIds: new Set(symbolExecutions.map((m) => m.id)),
+      seeded: true,
+    };
+
+    if (orderFlashes.length === 0 && markerFlashes.length === 0) return;
+
+    for (const f of orderFlashes) {
+      orderFillFlashMapRef.current.set(f.id, f);
+    }
+    for (const f of markerFlashes) {
+      markerFillFlashMapRef.current.set(f.markerId, f);
+    }
+    startFillFlashLoop();
+  }, [
+    symbol,
+    symbolPaperOrders,
+    symbolPaperPositions,
+    executionMarkers,
+    startFillFlashLoop,
+  ]);
+
   // 5D. Sync active SMC / Price Alert horizontal lines onto Vela overlay
   const symbolPriceAlerts = useMemo(
     () =>
@@ -6408,7 +6617,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       priceStr: targetPrice.toFixed(priceScale),
       conditionType: inferredCondition,
       frequency: 'once',
-      channels: ['in_app', 'telegram', 'fcm'],
+      channels: [...quickAlertChannels],
       note: '',
       saving: false,
       errorMsg: null,
@@ -8666,96 +8875,106 @@ export const TradingChartPane = memo(function TradingChartPane({
           }}
           className="absolute z-40 w-[282px] max-w-[calc(100%-16px)] max-h-[calc(100%-46px)] overflow-y-auto bg-[#1b1f2a]/98 backdrop-blur-md border border-[#303647] rounded-lg shadow-2xl py-1 text-xs text-[#e2e8f0]"
         >
-          <button
-            type="button"
-            role="menuitem"
-            data-testid={`plus-menu-instant-alert-${paneId}`}
-            onClick={() => {
-              const cond: AlertConditionType =
-                plusMenu.price >= liveRefPrice ? 'price_above' : 'price_below';
-              void onCreateAlert?.({
-                symbol,
-                timeframe: interval,
-                conditionType: cond,
-                thresholdValue: Number(plusMenu.price.toFixed(priceScale)),
-                channels: ['in_app', 'telegram', 'fcm'],
-                frequency: 'once',
-              });
-              void triggerHaptic('medium');
-              setPlusMenu(null);
-              updateMobileCrosshair(null);
-            }}
-            className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center justify-between gap-2 cursor-pointer"
-          >
-            <span className="inline-flex items-center gap-2 min-w-0 truncate">
-              <BellPlus className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
-              <span className="truncate">
-                Add alert on {isCryptocapUsdtD(symbol) ? symbol : `${symbol}.P`} at{' '}
-                {formatPrice(plusMenu.price, priceScale)}
-              </span>
-            </span>
-            <span className="text-[10px] font-mono-tabular text-[#787b86] shrink-0">Alt+A</span>
-          </button>
+          {(() => {
+            const isAbove = plusMenu.price >= liveRefPrice;
+            const formattedPx = formatPrice(plusMenu.price, priceScale);
+            const pairLabel = isCryptocapUsdtD(symbol) ? symbol : `${symbol}.P`;
+            const dirText = isAbove ? 'Cross Above ▲' : 'Cross Below ▼';
+            const allSelected =
+              quickAlertChannels.includes('in_app') &&
+              quickAlertChannels.includes('fcm') &&
+              quickAlertChannels.includes('telegram');
+            const channelSummary = allSelected
+              ? 'All platforms'
+              : quickAlertChannels
+                  .map((c) => (c === 'in_app' ? 'In-App' : c === 'fcm' ? 'Push' : 'Telegram'))
+                  .join(' · ');
+            return (
+              <div className="space-y-1.5 pb-1">
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid={`plus-menu-instant-alert-${paneId}`}
+                  onClick={() => {
+                    const cond: AlertConditionType = isAbove ? 'price_above' : 'price_below';
+                    void onCreateAlert?.({
+                      symbol,
+                      timeframe: interval,
+                      conditionType: cond,
+                      thresholdValue: Number(plusMenu.price.toFixed(priceScale)),
+                      channels: [...quickAlertChannels],
+                      frequency: 'once',
+                    });
+                    void triggerHaptic('medium');
+                    setPlusMenu(null);
+                    updateMobileCrosshair(null);
+                  }}
+                  className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <BellPlus className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
+                    <span className="min-w-0">
+                      <span className="block truncate font-medium text-[#f1f5f9]">
+                        Add alert on {pairLabel} @ {formattedPx}
+                      </span>
+                      <span className="block text-[10px] text-[#8b96a8] truncate">
+                        {dirText} · {channelSummary}
+                      </span>
+                    </span>
+                  </span>
+                  <span className="text-[10px] font-mono-tabular text-[#787b86] shrink-0">Alt+A</span>
+                </button>
 
-          <button
-            type="button"
-            role="menuitem"
-            data-testid={`plus-menu-configure-alert-${paneId}`}
-            onClick={() => {
-              const rect = containerRef.current?.getBoundingClientRect();
-              const w = rect?.width ?? 420;
-              const h = rect?.height ?? 320;
-              const cond = plusMenu.price >= liveRefPrice ? 'price_above' : 'price_below';
-              setAlertDraft({
-                x: Math.max(12 + toolbarGutterRef.current, Math.min(w - 272, w - plusMenu.rightOffset - 268)),
-                y: Math.max(44, Math.min(h - 295, plusMenu.y - 40)),
-                priceStr: plusMenu.price.toFixed(priceScale),
-                conditionType: cond,
-                frequency: 'once',
-                channels: ['in_app', 'telegram', 'fcm'],
-                note: '',
-                saving: false,
-              });
-              void triggerHaptic('light');
-              setPlusMenu(null);
-              updateMobileCrosshair(null);
-            }}
-            className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center justify-between gap-2 cursor-pointer"
-          >
-            <span className="inline-flex items-center gap-2 min-w-0 truncate">
-              <SlidersHorizontal className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" aria-hidden="true" />
-              <span className="truncate">
-                Configure alert at {formatPrice(plusMenu.price, priceScale)}...
-              </span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="menuitem"
-            data-testid={`plus-menu-smc-alert-${paneId}`}
-            onClick={() => {
-              const cond: AlertConditionType =
-                plusMenu.price >= liveRefPrice ? 'candle_close_above' : 'candle_close_below';
-              void onCreateAlert?.({
-                symbol,
-                timeframe: interval,
-                conditionType: cond,
-                thresholdValue: Number(plusMenu.price.toFixed(priceScale)),
-                channels: ['in_app', 'telegram', 'fcm'],
-                frequency: 'once',
-              });
-              void triggerHaptic('medium');
-              setPlusMenu(null);
-              updateMobileCrosshair(null);
-            }}
-            className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center gap-2 cursor-pointer"
-          >
-            <Bell className="w-3.5 h-3.5 text-[#10b981] shrink-0" aria-hidden="true" />
-            <span className="truncate">
-              Add alert on SMC Sentinel at {formatPrice(plusMenu.price, priceScale)}
-            </span>
-          </button>
+                <div
+                  data-testid={`plus-menu-alert-platforms-${paneId}`}
+                  className="px-2.5 flex items-center gap-1"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={allSelected}
+                    onClick={() => updateQuickAlertChannels(['in_app', 'telegram', 'fcm'])}
+                    className={`px-2 py-1 rounded text-[10px] font-semibold border transition-colors cursor-pointer ${
+                      allSelected
+                        ? 'bg-[#00e0ff]/18 border-[#00e0ff]/70 text-[#00e0ff]'
+                        : 'bg-[#121621] border-[#293142] text-[#8b96a8] hover:text-[#e2e8f0]'
+                    }`}
+                  >
+                    All
+                  </button>
+                  {(
+                    [
+                      { id: 'in_app', label: 'In-App' },
+                      { id: 'fcm', label: 'Push' },
+                      { id: 'telegram', label: 'Telegram' },
+                    ] as const
+                  ).map((ch) => {
+                    const selected = quickAlertChannels.includes(ch.id);
+                    return (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => {
+                          const next = selected
+                            ? quickAlertChannels.filter((c) => c !== ch.id)
+                            : [...quickAlertChannels, ch.id];
+                          if (next.length === 0) return;
+                          updateQuickAlertChannels(next);
+                        }}
+                        className={`flex-1 py-1 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-[#00e0ff]/14 border-[#00e0ff]/55 text-[#e0f2fe]'
+                            : 'bg-[#121621] border-[#293142] text-[#7c879b] hover:text-[#cbd5e1]'
+                        }`}
+                      >
+                        {ch.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="my-1 border-t border-[#2a3040]" />
 
@@ -10336,8 +10555,6 @@ export const TradingChartPane = memo(function TradingChartPane({
                   >
                     <option value="price_above">Cross Above ▲</option>
                     <option value="price_below">Cross Below ▼</option>
-                    <option value="candle_close_above">Close Above ▲</option>
-                    <option value="candle_close_below">Close Below ▼</option>
                   </select>
                 </div>
               </div>
@@ -10400,11 +10617,35 @@ export const TradingChartPane = memo(function TradingChartPane({
             </div>
 
             <div className="flex items-center gap-1">
+              {(() => {
+                const allSelected =
+                  alertDraft.channels.includes('in_app') &&
+                  alertDraft.channels.includes('telegram') &&
+                  alertDraft.channels.includes('fcm');
+                return (
+                  <button
+                    type="button"
+                    aria-pressed={allSelected}
+                    onClick={() =>
+                      setAlertDraft((prev) =>
+                        prev ? { ...prev, channels: ['in_app', 'telegram', 'fcm'] } : prev
+                      )
+                    }
+                    className={`px-2 py-1 text-[10px] font-semibold rounded border transition-colors cursor-pointer ${
+                      allSelected
+                        ? 'bg-[#00e0ff]/18 border-[#00e0ff]/70 text-[#00e0ff]'
+                        : 'bg-[#07090e] border-[#1e293b] text-[#8b96a8]'
+                    }`}
+                  >
+                    All
+                  </button>
+                );
+              })()}
               {(
                 [
                   { id: 'in_app', label: 'In-App' },
-                  { id: 'telegram', label: 'Telegram' },
                   { id: 'fcm', label: 'Push' },
+                  { id: 'telegram', label: 'Telegram' },
                 ] as const
               ).map((ch) => {
                 const selected = alertDraft.channels.includes(ch.id);

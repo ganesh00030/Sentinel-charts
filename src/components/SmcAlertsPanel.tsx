@@ -185,8 +185,6 @@ const CONDITION_GROUPS: Array<{
     items: [
       { value: 'price_above', label: 'Price Cross Above', needsThreshold: true },
       { value: 'price_below', label: 'Price Cross Below', needsThreshold: true },
-      { value: 'candle_close_above', label: 'Candle Close Above', needsThreshold: true },
-      { value: 'candle_close_below', label: 'Candle Close Below', needsThreshold: true },
     ],
   },
   {
@@ -226,10 +224,16 @@ const TRENDLINE_CONDITION_META: Partial<Record<AlertConditionType, ConditionMeta
   trendline_below: { value: 'trendline_below', label: 'Less Than trendline', needsThreshold: true },
 };
 
+const LEGACY_CONDITION_META: Partial<Record<AlertConditionType, ConditionMetaItem>> = {
+  candle_close_above: { value: 'candle_close_above', label: 'Price Close Above', needsThreshold: true },
+  candle_close_below: { value: 'candle_close_below', label: 'Price Close Below', needsThreshold: true },
+};
+
 export function getConditionMeta(type: AlertConditionType): ConditionMetaItem {
   return (
     FLAT_CONDITIONS.find((c) => c.value === type) ??
-    TRENDLINE_CONDITION_META[type] ?? {
+    TRENDLINE_CONDITION_META[type] ??
+    LEGACY_CONDITION_META[type] ?? {
       value: type,
       label: type,
       needsThreshold: true,
@@ -1865,12 +1869,32 @@ export function SmcAlertsPanel({
             </div>
 
             {/* Delivery Channels */}
-            <div className="grid grid-cols-3 gap-1.5 min-w-0 w-full">
+            <div className="grid grid-cols-4 gap-1.5 min-w-0 w-full">
+              {(() => {
+                const allSelected =
+                  channels.includes('in_app') &&
+                  channels.includes('telegram') &&
+                  channels.includes('fcm');
+                return (
+                  <button
+                    type="button"
+                    aria-pressed={allSelected}
+                    onClick={() => setChannels(['in_app', 'telegram', 'fcm'])}
+                    className={`min-h-[36px] min-w-0 px-1 truncate rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      allSelected
+                        ? 'bg-[#00e0ff]/18 border-[#00e0ff]/70 text-[#00e0ff]'
+                        : 'bg-[#04060d] border-[rgba(110,150,215,0.24)] text-[#93a7c8]'
+                    }`}
+                  >
+                    All
+                  </button>
+                );
+              })()}
               {(
                 [
                   { id: 'in_app', label: 'In-App' },
-                  { id: 'telegram', label: 'Telegram' },
                   { id: 'fcm', label: 'Push' },
+                  { id: 'telegram', label: 'Telegram' },
                 ] as const
               ).map((ch) => {
                 const selected = channels.includes(ch.id);

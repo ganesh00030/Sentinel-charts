@@ -21,6 +21,7 @@ import {
   type BybitTradeStatus,
   type PlaceBybitOrderRequest,
 } from '../../shared/types.ts';
+import type { BybitOrderFillMonitor } from '../trading/bybitOrderFillMonitor.ts';
 
 const SYMBOL_RE = /^[A-Z0-9]{2,20}$/;
 
@@ -122,7 +123,11 @@ function snapPriceToTick(price: number, tickSize: number): number {
   return Number(snapped.toFixed(decimals));
 }
 
-export function createTradeRouter(db: AppDatabase, bybitRest?: BybitRestClient): Router {
+export function createTradeRouter(
+  db: AppDatabase,
+  bybitRest?: BybitRestClient,
+  orderFillMonitor?: BybitOrderFillMonitor
+): Router {
   const router = Router();
   router.use(createAuthMiddleware(db));
 
@@ -185,6 +190,7 @@ export function createTradeRouter(db: AppDatabase, bybitRest?: BybitRestClient):
       });
 
       const labels = db.getTradeAccountLabels(req.user!.id);
+      orderFillMonitor?.resetAccount(req.user!.id, accountSlot);
       const status: BybitTradeStatus = {
         connected: true,
         source: 'user',
@@ -220,6 +226,7 @@ export function createTradeRouter(db: AppDatabase, bybitRest?: BybitRestClient):
   router.delete('/credentials', (req: AuthenticatedRequest, res) => {
     const accountSlot = extractAccountSlot(req);
     db.deleteTradeCredentials(req.user!.id, accountSlot);
+    orderFillMonitor?.resetAccount(req.user!.id, accountSlot);
     const { status } = resolveCredentials(db, req.user!.id, accountSlot);
     res.json(status);
   });
@@ -242,6 +249,7 @@ export function createTradeRouter(db: AppDatabase, bybitRest?: BybitRestClient):
     try {
       const client = new BybitPrivateClient(creds);
       const dashboard = await client.getDashboard(symbol);
+      void orderFillMonitor?.processDashboardSnapshot(req.user!.id, accountSlot, dashboard).catch(() => {});
       res.json({ ...dashboard, accountSlot });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to fetch Bybit trade dashboard';
@@ -356,6 +364,20 @@ export function createTradeRouter(db: AppDatabase, bybitRest?: BybitRestClient):
     try {
       const client = new BybitPrivateClient(creds);
       const placed = await client.placeOrder(orderReq);
+      if (orderFillMonitor && placed.orderId && (orderType === 'Limit' || orderType === 'Stop')) {
+        orderFillMonitor.recordPlacedOrder(req.user!.id, accountSlot, {
+          orderId: placed.orderId,
+          symbol,
+          side,
+          orderType,
+          price: (orderType === 'Stop' ? rawTriggerPrice : price) ?? 0,
+          qty,
+        });
+        const checkTimer = setTimeout(() => {
+          void orderFillMonitor.checkAccountNow(req.user!.id, accountSlot).catch(() => {});
+        }, 2_000);
+        checkTimer.unref?.();
+      }
       res.status(201).json(placed);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Bybit order submission failed';

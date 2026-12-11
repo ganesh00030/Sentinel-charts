@@ -5,6 +5,17 @@ import type {
   TradeExecutionMarker,
 } from '../../shared/types';
 import type { CoordMapper } from './canvasRenderer';
+import {
+  computeMarkerFillFlashFrame,
+  type MarkerFillFlashEntry,
+  type MarkerFillFlashFrame,
+} from './fillFlash';
+
+export interface ExecutionArrowFlashOverlay {
+  flashesByMarkerId: ReadonlyMap<string, MarkerFillFlashEntry>;
+  nowMs: number;
+  reducedMotion?: boolean;
+}
 
 export interface RenderedExecutionArrowCluster {
   id: string;
@@ -371,7 +382,8 @@ export function renderExecutionArrows(
   ctx: CanvasRenderingContext2D,
   clusters: readonly RenderedExecutionArrowCluster[],
   selectedClusterId: string | null = null,
-  theme?: ExecutionArrowThemeColors
+  theme?: ExecutionArrowThemeColors,
+  flashOverlay?: ExecutionArrowFlashOverlay | null
 ): void {
   if (!clusters || clusters.length === 0) return;
 
@@ -386,8 +398,60 @@ export function renderExecutionArrows(
     const isBuy = c.side === 'Buy';
     const isSelected = selectedClusterId === c.id;
     const color = isBuy ? buyColor : sellColor;
+    const rgb = isBuy ? '0, 224, 255' : '244, 63, 94';
     const cx = c.x;
     const cy = c.y;
+
+    // Resolve freshest active spring-physics fill flash for any fill inside this cluster
+    let flashFrame: MarkerFillFlashFrame | null = null;
+    if (flashOverlay && flashOverlay.flashesByMarkerId.size > 0) {
+      let latestEntry: MarkerFillFlashEntry | null = null;
+      for (const fill of c.fills) {
+        const entry = flashOverlay.flashesByMarkerId.get(fill.id);
+        if (entry && (!latestEntry || entry.startedAtMs > latestEntry.startedAtMs)) {
+          latestEntry = entry;
+        }
+      }
+      if (latestEntry) {
+        const computed = computeMarkerFillFlashFrame(
+          latestEntry,
+          flashOverlay.nowMs,
+          Boolean(flashOverlay.reducedMotion)
+        );
+        if (computed.active) {
+          flashFrame = computed;
+        }
+      }
+    }
+
+    // Subtle spring-physics radial glow + expanding shockwave ring when newly filled
+    if (flashFrame) {
+      ctx.save();
+      if (flashFrame.innerGlowAlpha > 0.005 && flashFrame.innerGlowRadiusPx > 1) {
+        const glowGrad = ctx.createRadialGradient(
+          cx,
+          cy,
+          1,
+          cx,
+          cy,
+          flashFrame.innerGlowRadiusPx
+        );
+        glowGrad.addColorStop(0, `rgba(${rgb}, ${flashFrame.innerGlowAlpha.toFixed(4)})`);
+        glowGrad.addColorStop(1, `rgba(${rgb}, 0)`);
+        ctx.fillStyle = glowGrad;
+        ctx.beginPath();
+        ctx.arc(cx, cy, flashFrame.innerGlowRadiusPx, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (flashFrame.ringAlpha > 0.005 && flashFrame.ringRadiusPx > 2) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, flashFrame.ringRadiusPx, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(${rgb}, ${flashFrame.ringAlpha.toFixed(4)})`;
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
 
     // Selection glow ring when the user has clicked this arrow
     if (isSelected) {
@@ -406,19 +470,28 @@ export function renderExecutionArrows(
     const halfLen = 6.5;
     const headSpread = 5;
     const headDepth = 5;
-    const tipY = isBuy ? cy - halfLen : cy + halfLen;
-    const tailY = isBuy ? cy + halfLen : cy - halfLen;
+
+    ctx.save();
+    if (flashFrame) {
+      ctx.translate(cx, cy + flashFrame.arrowOffsetY);
+      ctx.scale(flashFrame.arrowScale, flashFrame.arrowScale);
+    } else {
+      ctx.translate(cx, cy);
+    }
+
+    const tipY = isBuy ? -halfLen : halfLen;
+    const tailY = isBuy ? halfLen : -halfLen;
     const wingY = isBuy ? tipY + headDepth : tipY - headDepth;
 
     const strokeArrowPath = () => {
       ctx.beginPath();
       // Vertical stem
-      ctx.moveTo(cx, tailY);
-      ctx.lineTo(cx, tipY);
+      ctx.moveTo(0, tailY);
+      ctx.lineTo(0, tipY);
       // Chevron wings
-      ctx.moveTo(cx - headSpread, wingY);
-      ctx.lineTo(cx, tipY);
-      ctx.lineTo(cx + headSpread, wingY);
+      ctx.moveTo(-headSpread, wingY);
+      ctx.lineTo(0, tipY);
+      ctx.lineTo(headSpread, wingY);
       ctx.stroke();
     };
 
@@ -427,10 +500,25 @@ export function renderExecutionArrows(
     ctx.lineWidth = 4.6;
     strokeArrowPath();
 
+    // Subtle luminous highlight bloom during peak fill flash
+    if (flashFrame && flashFrame.haloAlpha > 0.02) {
+      ctx.strokeStyle = `rgba(${rgb}, ${(flashFrame.haloAlpha * 0.65).toFixed(4)})`;
+      ctx.lineWidth = 5.4;
+      strokeArrowPath();
+    }
+
     // Primary Sentinel-themed arrow stroke
     ctx.strokeStyle = color;
     ctx.lineWidth = 2.4;
     strokeArrowPath();
+
+    // Crisp inner specular accent flash at impact
+    if (flashFrame && flashFrame.haloAlpha > 0.08) {
+      ctx.strokeStyle = `rgba(255, 255, 255, ${(flashFrame.haloAlpha * 0.55).toFixed(4)})`;
+      ctx.lineWidth = 1.1;
+      strokeArrowPath();
+    }
+    ctx.restore();
 
     // Compact numeric badge if multiple executions occurred on the same candle & side
     if (c.fills.length > 1) {
