@@ -53,6 +53,9 @@ import {
   type WatchlistColumnWeights,
 } from '../lib/watchlistColumns';
 import { triggerHaptic } from '../lib/nativeBridge';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 
 interface WatchlistPanelProps {
   watchlists: WatchlistCollection[];
@@ -175,6 +178,23 @@ export const WatchlistPanel = memo(function WatchlistPanel({
     shouldSuppressClick,
     getRowPressProps,
   } = useLongPressRedListMenu();
+
+  const [isCoarsePointer, setIsCoarsePointer] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return window.matchMedia('(pointer: coarse)').matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(pointer: coarse)');
+    const onChange = () => setIsCoarsePointer(mql.matches);
+    setIsCoarsePointer(mql.matches);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onChange);
+      return () => mql.removeEventListener('change', onChange);
+    }
+    return undefined;
+  }, []);
 
   useEffect(() => {
     const el = listScrollRef.current;
@@ -595,11 +615,11 @@ export const WatchlistPanel = memo(function WatchlistPanel({
   return (
     <div
       aria-label="Bybit Perpetual Watchlist"
-      className="w-full flex-1 flex flex-col min-h-0 bg-[#11161f]"
+      className="w-full flex-1 flex flex-col min-h-0 bg-card text-card-foreground"
     >
-      <div className="p-3.5 sm:p-4 border-b border-[#1f2736] space-y-2.5">
+      <div className="p-3.5 sm:p-4 border-b border-border space-y-2.5 bg-sidebar/60">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="font-sentinel text-sm font-bold tracking-wider uppercase text-[#e6edf3] truncate">
+          <h2 className="font-sentinel text-sm font-bold tracking-wider uppercase text-foreground truncate">
             {activeList?.isRedFlag
               ? 'Red Flagged List'
               : `Watchlist ${activeList?.label ?? '1'}`}
@@ -607,7 +627,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
           <div className="flex items-center gap-1.5 shrink-0">
             {onNudgeSymbol && activeSymbolBounds.inActiveList && (
               <div
-                className="inline-flex items-center rounded-md border border-[#242e40] bg-[#0b0e14] overflow-hidden"
+                className="inline-flex items-center rounded-md border border-border bg-background overflow-hidden"
                 role="group"
                 aria-label={`Reorder ${formatDisplaySymbol(activeSymbol)}`}
               >
@@ -618,11 +638,11 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                   disabled={!activeSymbolBounds.canMoveUp}
                   title={`Move ${formatDisplaySymbol(activeSymbol)} up`}
                   aria-label={`Move ${formatDisplaySymbol(activeSymbol)} up`}
-                  className="h-6 w-6 inline-flex items-center justify-center text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#141d2e] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#93a7c8] transition-colors cursor-pointer disabled:cursor-default"
+                  className="h-6 w-6 inline-flex items-center justify-center text-muted-foreground hover:text-primary hover:bg-accent disabled:opacity-30 transition-colors cursor-pointer disabled:cursor-default"
                 >
                   <ArrowUp className="w-3 h-3" aria-hidden="true" />
                 </button>
-                <span className="w-px h-3.5 bg-[#242e40]" aria-hidden="true" />
+                <span className="w-px h-3.5 bg-border" aria-hidden="true" />
                 <button
                   type="button"
                   data-testid="watchlist-move-selected-down"
@@ -630,33 +650,31 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                   disabled={!activeSymbolBounds.canMoveDown}
                   title={`Move ${formatDisplaySymbol(activeSymbol)} down`}
                   aria-label={`Move ${formatDisplaySymbol(activeSymbol)} down`}
-                  className="h-6 w-6 inline-flex items-center justify-center text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#141d2e] disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-[#93a7c8] transition-colors cursor-pointer disabled:cursor-default"
+                  className="h-6 w-6 inline-flex items-center justify-center text-muted-foreground hover:text-primary hover:bg-accent disabled:opacity-30 transition-colors cursor-pointer disabled:cursor-default"
                 >
                   <ArrowDown className="w-3 h-3" aria-hidden="true" />
                 </button>
               </div>
             )}
             {onCreateSection && (
-              <button
+              <Button
                 type="button"
+                variant={addingSection ? 'secondary' : 'outline'}
+                size="xs"
                 data-testid="watchlist-add-section-btn"
                 onClick={() => setAddingSection((v) => !v)}
                 aria-expanded={addingSection}
                 aria-label="Add section to watchlist"
                 title="Add Section (e.g. PERP, 1K POS, TA)"
-                className={`h-6 px-2 rounded-md border text-[10px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                  addingSection
-                    ? 'border-[#00e0ff]/60 bg-[#00e0ff]/15 text-[#00e0ff]'
-                    : 'border-[#242e40] bg-[#0b0e14] text-[#93a7c8] hover:text-[#e6edf3] hover:border-[#384760]'
-                }`}
+                className="h-6 px-2 text-[10px]"
               >
                 <FolderPlus className="w-3 h-3" aria-hidden="true" />
                 <span>Section</span>
-              </button>
+              </Button>
             )}
-            <span className="text-xs text-[#8b96a8] font-mono-tabular">
+            <Badge variant="outline" className="text-[10.5px] font-mono-tabular">
               {watchlist.length} / {instruments.length > 0 ? instruments.length : '...'}
-            </span>
+            </Badge>
           </div>
         </div>
 
@@ -664,9 +682,9 @@ export const WatchlistPanel = memo(function WatchlistPanel({
         {addingSection && onCreateSection && (
           <div
             data-testid="watchlist-add-section-bar"
-            className="flex items-center gap-1.5 bg-[#0b0e14] border border-[#242e40] rounded-md p-1.5"
+            className="flex items-center gap-1.5 bg-background border border-border rounded-md p-1.5"
           >
-            <input
+            <Input
               ref={sectionInputRef}
               type="text"
               value={newSectionName}
@@ -682,50 +700,52 @@ export const WatchlistPanel = memo(function WatchlistPanel({
               }}
               placeholder="Section name (e.g. PERP, 1K POS, TA)"
               aria-label="New section name"
-              className="flex-1 min-w-0 bg-[#11161f] border border-[#242e40] rounded px-2 py-1 text-xs text-[#e6edf3] placeholder:text-[#647084] focus:outline-none focus:border-[#00e0ff]"
+              className="flex-1 min-w-0 h-7 text-xs"
             />
-            <button
+            <Button
               type="button"
+              size="xs"
               data-testid="watchlist-confirm-section-btn"
               onClick={commitAddSection}
-              className="px-2.5 py-1 rounded bg-[#00e0ff] text-[#04060d] text-[11px] font-bold hover:opacity-90 cursor-pointer shrink-0"
+              className="h-7 px-2.5 text-[11px] font-semibold shrink-0"
             >
               Add
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-xs"
               onClick={() => {
                 setAddingSection(false);
                 setNewSectionName('');
               }}
               aria-label="Cancel add section"
-              className="p-1 text-[#8b96a8] hover:text-[#e6edf3] cursor-pointer shrink-0"
             >
               <X className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
+            </Button>
           </div>
         )}
 
         {/* Search Bybit Linear Perpetuals */}
         <div className="relative">
           <Search
-            className="w-3.5 h-3.5 text-[#8b96a8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+            className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
             aria-hidden="true"
           />
-          <input
+          <Input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search Bybit perps or USDT.D"
             aria-label="Search Bybit linear perpetual contracts and CRYPTOCAP:USDT.D"
-            className="w-full bg-[#0b0e14] border border-[#242e40] rounded-md pl-8 pr-8 py-2 text-xs text-[#e6edf3] placeholder:text-[#647084] focus:outline-none focus:border-[#10b981]"
+            className="w-full pl-8 pr-8 h-8 text-xs"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
               aria-label="Clear contract search"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8b96a8] hover:text-[#e6edf3] cursor-pointer"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
             >
               <X className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
@@ -737,7 +757,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
           role="tablist"
           aria-label="Multiple watchlists"
           data-testid="multi-watchlist-bar"
-          className="flex items-center gap-1.5 px-1.5 py-1 bg-[#07090e] rounded-lg border border-[#1f2736]"
+          className="flex items-center gap-1.5 px-1.5 py-1 bg-background rounded-lg border border-border"
         >
           <button
             type="button"
@@ -919,7 +939,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
       </div>
 
       {isSearching ? (
-        <div className="flex-1 overflow-y-auto divide-y divide-[#1a2230]">
+        <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y divide-y divide-[#1a2230]">
           <div className="px-4 py-2 text-[11px] text-[#8b96a8] bg-[#0e131b] flex items-center justify-between">
             <span>Bybit Linear Perpetual matches</span>
             <button
@@ -1005,11 +1025,11 @@ export const WatchlistPanel = memo(function WatchlistPanel({
           )}
         </div>
       ) : (
-        <div ref={listScrollRef} className="flex-1 overflow-y-auto">
+        <div ref={listScrollRef} className="flex-1 overflow-y-auto overscroll-contain touch-pan-y">
           {/* Sortable TradingView-style Watchlist Header: Symbol | Last | Chg | Chg% */}
           <div
             data-testid="watchlist-sort-header"
-            className="sticky top-0 z-10 bg-[#11161f] flex items-center gap-1 px-2 sm:px-2.5 py-2 text-[11px] font-medium text-[#8b96a8] border-b border-[#1a2230] select-none"
+            className="sticky top-0 z-10 bg-card flex items-center gap-1 px-2 sm:px-2.5 py-2 text-[11px] font-medium text-muted-foreground border-b border-border select-none"
           >
             {canReorder && <span className="w-4 shrink-0" aria-hidden="true" />}
             <span className="w-5 shrink-0" aria-hidden="true" />
@@ -1143,7 +1163,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                       data-testid={`watchlist-row-${symbol}`}
                       data-watchlist-row-symbol={symbol}
                       data-watchlist-row-section={currentSectionId ?? ''}
-                      draggable={Boolean(canReorder || (hasSections && onMoveSymbolToSection))}
+                      draggable={!isCoarsePointer && Boolean(canReorder || (hasSections && onMoveSymbolToSection))}
                       {...getRowPressProps(symbol)}
                       onDragStart={(e) => {
                         setDraggedSymbol(symbol);
@@ -1211,7 +1231,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                             triggerHaptic('light');
                           }}
                           onClick={(e) => e.stopPropagation()}
-                          className={`w-4 h-6 inline-flex items-center justify-center rounded touch-none cursor-grab active:cursor-grabbing shrink-0 transition-colors ${
+                          className={`w-6 h-7 lg:w-4 lg:h-6 inline-flex items-center justify-center rounded touch-none cursor-grab active:cursor-grabbing shrink-0 transition-colors ${
                             isSelected
                               ? 'text-[#00e0ff] hover:bg-[#00e0ff]/15'
                               : 'text-[#475569] opacity-60 group-hover:opacity-100 hover:text-[#93a7c8]'

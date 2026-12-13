@@ -79,8 +79,9 @@ const RECONCILE_AFTER_CLOSE_DELAY_MS = 4_500;
 const RECONCILE_MAX_AGE_MS = 240_000;
 const RECONCILE_FAILURE_COOLDOWN_MS = 45_000;
 const RECONCILE_CONCURRENCY = 10;
-const HEATMAP_POLL_MS = 45_000;
+const HEATMAP_POLL_MS = 120_000;
 const HEATMAP_FETCH_CONCURRENCY = 3;
+const ROLLOVER_RECONCILE_DEBOUNCE_MS = 1_500;
 const ENV_DEFAULT_USER_ID = '__env_default__';
 
 const PRICE_CONDITIONS = new Set([
@@ -251,6 +252,7 @@ export class AlertWorker {
   private readonly reconcilingKeys = new Set<string>();
   private readonly reconcileCooldownUntil = new Map<string, number>();
   private readonly activeReconcilesByBarKey = new Map<string, number>();
+  private readonly rolloverTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private reconciledMissedCloses = 0;
   private readonly cooldowns = new Map<string, number>();
   private readonly firedSmcBarKeys = new Map<string, number>();
@@ -360,6 +362,10 @@ export class AlertWorker {
       this.heatmapPollTimer = null;
     }
     this.heatmapPollInFlight = null;
+    for (const timer of this.rolloverTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.rolloverTimers.clear();
     for (const batch of this.pendingSmcBatches.values()) {
       if (batch.timer) clearTimeout(batch.timer);
     }
@@ -1148,7 +1154,8 @@ export class AlertWorker {
     }
 
     // Live rollover catch-up: if Bybit opened a newer candle while the previous live bar
-    // never delivered `confirm: true`, immediately reconcile and evaluate that closed bar.
+    // never delivered `confirm: true`, wait briefly (1.5s) for an out-of-order WS `confirm: true`
+    // before issuing a REST catch-up call.
     if (
       prevLast &&
       kline.time > prevLast.time &&
@@ -1156,7 +1163,18 @@ export class AlertWorker {
       (rules.length > 0 || smcEntries.length > 0) &&
       (this.evaluatedClosedBarTimeByKey.get(key) ?? 0) < prevLast.time
     ) {
-      void this.reconcileClosedBar(symbol, interval, prevLast.time);
+      const closedTime = prevLast.time;
+      const rolloverKey = `${key}:${closedTime}`;
+      if (!this.rolloverTimers.has(rolloverKey) && !this.reconcilingKeys.has(rolloverKey)) {
+        const timer = setTimeout(() => {
+          this.rolloverTimers.delete(rolloverKey);
+          if (this.startedAtMs === null) return;
+          if ((this.evaluatedClosedBarTimeByKey.get(key) ?? 0) >= closedTime) return;
+          void this.reconcileClosedBar(symbol, interval, closedTime);
+        }, ROLLOVER_RECONCILE_DEBOUNCE_MS);
+        timer.unref?.();
+        this.rolloverTimers.set(rolloverKey, timer);
+      }
     }
   }
 

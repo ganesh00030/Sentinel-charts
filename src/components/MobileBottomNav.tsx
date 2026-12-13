@@ -1,5 +1,6 @@
-import type { ComponentType } from 'react';
+import { memo, type ComponentType } from 'react';
 import { BookOpen, Bookmark, Briefcase, Flame, Layers } from 'lucide-react';
+import { triggerHaptic } from '../lib/nativeBridge';
 import {
   SmcAlertsIcon,
   SmcChartIcon,
@@ -7,6 +8,7 @@ import {
   SmcNotesIcon,
   SmcReplayIcon,
 } from './SentinelLogoIcon';
+import { Badge } from '@/components/ui/badge';
 
 export type MobileViewTab =
   | 'markets'
@@ -30,7 +32,7 @@ interface MobileBottomNavProps {
   onSelectTab: (tab: MobileViewTab) => void;
 }
 
-export function MobileBottomNav({
+export const MobileBottomNav = memo(function MobileBottomNav({
   activeTab,
   positionCount = 0,
   presetCount = 0,
@@ -85,9 +87,9 @@ export function MobileBottomNav({
     <nav
       aria-label="Mobile navigation"
       data-testid="mobile-bottom-nav"
-      className="lg:hidden border-t sentinel-bar pb-safe shrink-0 z-30"
+      className="lg:hidden border-t border-border bg-sidebar pb-safe shrink-0 z-30 select-none"
     >
-      <div className="flex items-center overflow-x-auto h-11 px-1 gap-0.5 snap-x [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex items-center overflow-x-auto overscroll-x-contain touch-pan-x h-[33px] px-1.5 gap-1 no-scrollbar">
         {items.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
@@ -97,33 +99,38 @@ export function MobileBottomNav({
               type="button"
               data-testid={`mobile-nav-${item.id}`}
               onClick={() => {
+                if (!active) {
+                  void triggerHaptic('light');
+                }
                 onSelectTab(item.id);
               }}
               aria-label={item.label}
               title={item.label}
               aria-current={active ? 'page' : undefined}
-              className={`relative min-w-[52px] shrink-0 snap-start px-1 py-0.5 flex flex-col items-center justify-center gap-0.5 rounded-md transition-colors cursor-pointer ${
-                active ? 'text-[#00e0ff]' : 'text-[#93a7c8] hover:text-[#e6eefc]'
+              className={`relative h-full min-w-[60px] shrink-0 px-2 flex flex-col items-center justify-center gap-[1px] rounded-md touch-manipulation transition-colors active:scale-95 active:bg-accent/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring cursor-pointer ${
+                active
+                  ? 'text-primary'
+                  : 'text-muted-foreground hover:text-foreground'
               }`}
             >
               <div
-                className={`relative w-6 h-5 rounded flex items-center justify-center transition-all ${
+                className={`relative w-5 h-[14px] rounded flex items-center justify-center transition-colors ${
                   active
-                    ? 'bg-[#00e0ff]/14 ring-1 ring-[#00e0ff]/55 shadow-[0_0_10px_rgba(0,224,255,0.2)]'
+                    ? 'bg-primary/15 ring-1 ring-primary/50'
                     : ''
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                <Icon className="w-3 h-3" aria-hidden="true" />
                 {typeof item.badge === 'number' && (
-                  <span className="absolute -top-1 -right-1.5 min-w-[12px] h-[12px] px-0.5 rounded-full sentinel-grad-btn text-[8px] font-bold font-mono-tabular flex items-center justify-center">
+                  <Badge className="absolute -top-0.5 -right-2 min-w-[12px] h-[12px] px-0.5 text-[7.5px] leading-none font-bold font-mono-tabular flex items-center justify-center">
                     {item.badge > 9 ? '9+' : item.badge}
-                  </span>
+                  </Badge>
                 )}
                 {item.badge === true && (
-                  <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-[#00e0ff]" />
+                  <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-primary" />
                 )}
               </div>
-              <span className="text-[9px] font-medium leading-none tracking-tight whitespace-nowrap">
+              <span className="text-[8.5px] font-medium leading-none tracking-tight whitespace-nowrap">
                 {item.label}
               </span>
             </button>
@@ -132,5 +139,4 @@ export function MobileBottomNav({
       </div>
     </nav>
   );
-}
-
+});

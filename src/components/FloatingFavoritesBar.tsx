@@ -7,6 +7,8 @@ import {
   type VelaToolbarMode,
 } from '../chart/velaDrawings';
 import { VelaToolIcon } from './VelaToolIcon';
+import { Button } from '@/components/ui/button';
+import { Separator } from '@/components/ui/separator';
 
 interface FloatingFavoritesBarProps {
   favoriteTools: DrawingTypeKey[];
@@ -169,11 +171,10 @@ export function FloatingFavoritesBar({
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
       style={{ left: pos.x, top: pos.y }}
-      className={`sentinel-panel flex items-center gap-0.5 max-w-[calc(100%-8px)] h-6 rounded-md px-1 py-0 select-none !absolute z-30 ${
-        dragging ? 'ring-1 ring-[#00e0ff]/75' : ''
+      className={`bg-popover/95 border border-border shadow-md backdrop-blur-md flex items-center gap-0.5 max-w-[calc(100%-8px)] h-7 rounded-lg px-1 py-0 select-none !absolute z-30 ${
+        dragging ? 'ring-2 ring-primary/70' : ''
       }`}
     >
-      {/* 6-dot Drag Handle (Mouse & Touch) */}
       <button
         type="button"
         data-testid="floating-favorites-drag-handle"
@@ -183,85 +184,82 @@ export function FloatingFavoritesBar({
         onPointerMove={handleGripPointerMove}
         onPointerUp={handleGripPointerEnd}
         onPointerCancel={handleGripPointerEnd}
-        className="touch-none shrink-0 w-4 h-5 flex items-center justify-center rounded text-[#64779a] hover:text-[#00e0ff] cursor-grab active:cursor-grabbing"
+        className="touch-none shrink-0 w-4 h-5 flex items-center justify-center rounded text-muted-foreground hover:text-primary cursor-grab active:cursor-grabbing"
       >
-        <GripVertical className="w-3 h-3" aria-hidden="true" />
+        <GripVertical className="size-3" aria-hidden="true" />
       </button>
 
-      {/* Compact Scrollable Row of Starred Vela Tool Icons */}
       <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar">
         {favoriteTools.map((tool) => {
           const isActive = !priceAlertActive && activeMode === null && activeTool === tool;
           const label = getVelaToolLabel(tool);
           const svg = getVelaToolIcon(tool);
           return (
-            <button
+            <Button
               key={tool}
               type="button"
+              variant={isActive ? 'default' : 'ghost'}
+              size="icon-xs"
               data-testid={`floating-fav-tool-${tool}`}
               aria-label={label}
               aria-pressed={isActive}
               title={label}
               onClick={() => onSelectTool(isActive ? null : tool)}
-              className={`shrink-0 w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer ${
-                isActive
-                  ? 'bg-[#00e0ff]/18 text-[#00e0ff] ring-1 ring-[#00e0ff]/60'
-                  : 'text-[#e6eefc] hover:text-[#00e0ff] hover:bg-[#162442]/70'
-              }`}
+              className="size-5 shrink-0"
             >
-              <VelaToolIcon svg={svg} className="w-[13px] h-[13px]" />
-            </button>
+              <VelaToolIcon svg={svg} className="size-[13px]" />
+            </Button>
           );
         })}
       </div>
 
-      {hasTrailingActions && (
-        <span className="h-3.5 w-px bg-[rgba(110,150,215,0.22)] mx-0.5 shrink-0" aria-hidden="true" />
-      )}
+      {hasTrailingActions && <Separator orientation="vertical" className="h-3.5 mx-0.5 shrink-0" />}
 
       {onUndo && (
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-xs"
           data-testid="floating-fav-undo-btn"
           disabled={!canUndo}
           aria-label="Undo last drawing"
           title="Undo Drawing (Ctrl+Z)"
           onClick={onUndo}
-          className="shrink-0 w-5 h-5 rounded flex items-center justify-center text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/70 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+          className="size-5 shrink-0"
         >
-          <Undo2 className="w-3 h-3" aria-hidden="true" />
-        </button>
+          <Undo2 className="size-3" aria-hidden="true" />
+        </Button>
       )}
 
       {onRedo && (
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-xs"
           data-testid="floating-fav-redo-btn"
           disabled={!canRedo}
           aria-label="Redo last drawing"
           title="Redo Drawing (Ctrl+Y)"
           onClick={onRedo}
-          className="shrink-0 w-5 h-5 rounded flex items-center justify-center text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/70 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+          className="size-5 shrink-0"
         >
-          <Redo2 className="w-3 h-3" aria-hidden="true" />
-        </button>
+          <Redo2 className="size-3" aria-hidden="true" />
+        </Button>
       )}
 
       {onTogglePriceAlert && (
-        <button
+        <Button
           type="button"
+          variant={priceAlertActive ? 'default' : 'ghost'}
+          size="icon-xs"
           aria-label="Price Alert Line"
           aria-pressed={priceAlertActive}
           title="Price Alert Line (Alt+A)"
           onClick={onTogglePriceAlert}
-          className={`shrink-0 w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer ${
-            priceAlertActive
-              ? 'bg-[#00e0ff]/20 text-[#00e0ff] ring-1 ring-[#00e0ff]/60'
-              : 'text-[#00e0ff]/85 hover:text-[#00e0ff] hover:bg-[#162442]/70'
-          }`}
+          className={`size-5 shrink-0 ${priceAlertActive ? '' : 'text-primary'}`}
         >
-          <BellPlus className="w-3 h-3" aria-hidden="true" />
-        </button>
+          <BellPlus className="size-3" aria-hidden="true" />
+        </Button>
       )}
     </div>
   );

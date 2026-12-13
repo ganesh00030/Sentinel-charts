@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Edit3,
@@ -13,6 +13,28 @@ import {
 } from 'lucide-react';
 import type { AnalysisNoteRecord, BybitInterval, UserProfile } from '../../shared/types';
 import { INTERVAL_LABELS } from '../lib/format';
+import { Card, CardContent } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { AspectRatio } from '@/components/ui/aspect-ratio';
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupInput,
+} from '@/components/ui/input-group';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { ScrollArea } from '@/components/ui/scroll-area';
 
 interface AnalysisNotesPanelProps {
   symbol: string;
@@ -107,7 +129,7 @@ function formatNoteDate(ts: string | number): string {
   }
 }
 
-export function AnalysisNotesPanel({
+export const AnalysisNotesPanel = memo(function AnalysisNotesPanel({
   symbol,
   interval,
   user,
@@ -154,7 +176,6 @@ export function AnalysisNotesPanel({
     }
   });
 
-  // Sync active chart symbol into selected pair unless user is actively editing another note
   useEffect(() => {
     if (!editingId) {
       setSelectedPair((prev) => (prev === symbol ? prev : symbol));
@@ -310,452 +331,456 @@ export function AnalysisNotesPanel({
   const baseName = shortPairLabel(selectedPair);
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#04060d] text-[#e6eefc]">
-      {/* SMC Sentinel Notes Header (Image 1 Right Column style) */}
-      <div className="px-3 pt-2.5 pb-2 border-b border-[rgba(110,150,215,0.2)] bg-[#090f1e]/90 shrink-0 space-y-2">
+    <div className="flex-1 flex flex-col min-h-0 bg-card text-card-foreground">
+      <div className="px-3 pt-2.5 pb-2 border-b border-border bg-muted/20 shrink-0 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
-            <FileText className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
-            <h2 className="font-sentinel text-sm font-bold tracking-wider text-[#e6eefc] truncate">
+            <FileText className="size-3.5 text-primary shrink-0" aria-hidden="true" />
+            <h2 className="font-sentinel text-sm font-bold tracking-wider truncate">
               Notes
             </h2>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <span className="text-[11px] font-mono-tabular text-[#93a7c8]">
+            <Badge variant="secondary" className="text-[10px] h-4 px-1.5 font-mono-tabular">
               {filteredNotes.length} {filteredNotes.length === 1 ? 'note' : 'notes'}
-            </span>
+            </Badge>
             {!user && (
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="xs"
                 onClick={onOpenAuth}
-                className="text-[10px] font-medium px-2 py-0.5 rounded bg-[#0c1326] border border-[rgba(0,224,255,0.35)] text-[#00e0ff] hover:bg-[#162442] cursor-pointer"
+                className="text-[10px] h-6"
               >
                 Cloud Sync
-              </button>
+              </Button>
             )}
           </div>
         </div>
 
-        {/* Pair Finder + Notes Search */}
         <div className="space-y-1.5">
-          <div className="relative">
-            <Search
-              className="w-3.5 h-3.5 text-[#64779a] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
+          <InputGroup className="h-7">
+            <InputGroupAddon align="inline-start">
+              <Search className="size-3.5" />
+            </InputGroupAddon>
+            <InputGroupInput
               type="text"
               value={pairSearch}
               onChange={(e) => setPairSearch(e.target.value)}
               onKeyDown={handleAddOrFindPair}
               placeholder="Find or add pair (Enter)..."
               aria-label="Find or add pair"
-              className="w-full h-8 pl-8 pr-2.5 rounded-md bg-[#04060d] border border-[rgba(110,150,215,0.24)] text-[11px] text-[#e6eefc] placeholder:text-[#64779a] focus:outline-none focus:border-[#00e0ff]"
+              className="text-xs"
             />
-          </div>
-          <input
+          </InputGroup>
+          <Input
             type="text"
             value={notesSearch}
             onChange={(e) => setNotesSearch(e.target.value)}
             placeholder="Search notes..."
             aria-label="Search notes"
-            className="w-full h-8 px-2.5 rounded-md bg-[#04060d] border border-[rgba(110,150,215,0.24)] text-[11px] text-[#e6eefc] placeholder:text-[#64779a] focus:outline-none focus:border-[#00e0ff]"
+            className="h-7 text-xs"
           />
         </div>
 
-        {/* THIS PAIR | ALL PAIRS Segmented Toggle */}
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            onClick={() => setScope('pair')}
-            className={`h-8 rounded-md font-sentinel text-[11px] font-bold tracking-wider uppercase transition-all cursor-pointer ${
-              scope === 'pair'
-                ? 'sentinel-grad-btn'
-                : 'bg-[#04060d] border border-[rgba(110,150,215,0.24)] text-[#93a7c8] hover:text-[#e6eefc]'
-            }`}
-          >
-            THIS PAIR
-          </button>
-          <button
-            type="button"
-            onClick={() => setScope('all')}
-            className={`h-8 rounded-md font-sentinel text-[11px] font-bold tracking-wider uppercase transition-all cursor-pointer ${
-              scope === 'all'
-                ? 'sentinel-grad-btn'
-                : 'bg-[#04060d] border border-[rgba(110,150,215,0.24)] text-[#93a7c8] hover:text-[#e6eefc]'
-            }`}
-          >
-            ALL PAIRS
-          </button>
-        </div>
+        <Tabs
+          value={scope}
+          onValueChange={(v) => setScope(v as 'pair' | 'all')}
+        >
+          <TabsList className="grid grid-cols-2 w-full h-7">
+            <TabsTrigger value="pair" className="font-sentinel text-[10px] uppercase tracking-wider">
+              This Pair
+            </TabsTrigger>
+            <TabsTrigger value="all" className="font-sentinel text-[10px] uppercase tracking-wider">
+              All Pairs
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
       </div>
 
-      {/* Main Split Body: Left Pair Rail + Right Quick Analysis Composer & Cards */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Left Vertical Pair Selector Rail (BTC, ETH, SOL, BNB...) */}
-        <div
+        {/* Left Vertical Pair Selector Rail */}
+        <ScrollArea
           aria-label="Note pairs"
-          className="w-[54px] shrink-0 border-r border-[rgba(110,150,215,0.18)] bg-[#060a15] overflow-y-auto p-1.5 space-y-1.5"
+          className="w-[54px] shrink-0 border-r border-border bg-sidebar"
         >
-          {pairRail.map((pair) => {
-            const active = pair === selectedPair;
-            const pairNoteCount = notes.filter((n) => n.symbol === pair).length;
-            return (
-              <button
-                key={pair}
-                type="button"
-                onClick={() => {
-                  setSelectedPair(pair);
-                  setScope('pair');
-                  onSelectSymbol?.(pair);
-                }}
-                title={`${pair} (${pairNoteCount} notes)`}
-                className={`relative w-full min-h-[34px] px-1 py-1.5 rounded-md font-mono-tabular text-[10px] font-bold tracking-tight transition-all cursor-pointer flex flex-col items-center justify-center ${
-                  active
-                    ? 'sentinel-grad-btn'
-                    : 'bg-[#0c1326] border border-[rgba(110,150,215,0.2)] text-[#93a7c8] hover:border-[#00e0ff]/50 hover:text-[#e6eefc]'
-                }`}
-              >
-                <span className="truncate max-w-full">{shortPairLabel(pair).slice(0, 5)}</span>
-                {pairNoteCount > 0 && (
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full mt-0.5 ${
-                      active ? 'bg-[#04060d]' : 'bg-[#00e0ff]'
-                    }`}
-                  />
-                )}
-              </button>
-            );
-          })}
-        </div>
+          <div className="p-1.5 space-y-1.5">
+            {pairRail.map((pair) => {
+              const active = pair === selectedPair;
+              const pairNoteCount = notes.filter((n) => n.symbol === pair).length;
+              return (
+                <Button
+                  key={pair}
+                  type="button"
+                  size="xs"
+                  variant={active ? 'default' : 'outline'}
+                  onClick={() => {
+                    setSelectedPair(pair);
+                    setScope('pair');
+                    onSelectSymbol?.(pair);
+                  }}
+                  title={`${pair} (${pairNoteCount} notes)`}
+                  className="w-full h-8 px-1 font-mono-tabular text-[10px] font-bold flex-col gap-0.5"
+                >
+                  <span className="truncate max-w-full">{shortPairLabel(pair).slice(0, 5)}</span>
+                  {pairNoteCount > 0 && (
+                    <span
+                      className={`size-1 rounded-full ${
+                        active ? 'bg-primary-foreground' : 'bg-primary'
+                      }`}
+                    />
+                  )}
+                </Button>
+              );
+            })}
+          </div>
+        </ScrollArea>
 
         {/* Right Scrollable Composer + Saved Notes Feed */}
-        <div className="flex-1 min-w-0 overflow-y-auto p-2.5 space-y-3">
-          {/* Quick Analysis Composer Card */}
-          <div className="sentinel-card rounded-lg p-2.5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-[#00e0ff] truncate">
-                {editingId ? `Editing · ${baseName}` : `Quick analysis · ${baseName}`}
-              </span>
-              <span className="text-[10px] font-mono-tabular text-[#64779a] shrink-0">
-                Ctrl + Enter
-              </span>
-            </div>
+        <ScrollArea className="flex-1 min-w-0">
+          <div className="p-2.5 space-y-3">
+            <Card size="sm" className="gap-2 py-2.5">
+              <CardContent className="px-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-primary truncate">
+                    {editingId ? `Editing · ${baseName}` : `Quick analysis · ${baseName}`}
+                  </span>
+                  <span className="text-[10px] font-mono-tabular text-muted-foreground shrink-0">
+                    Ctrl + Enter
+                  </span>
+                </div>
 
-            <textarea
-              rows={3}
-              value={bodyText}
-              onChange={(e) => setBodyText(e.target.value)}
-              onPaste={handlePaste}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                  e.preventDefault();
-                  void submitNote();
-                }
-              }}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                const file = e.dataTransfer.files?.[0];
-                if (file) handleImageFile(file);
-              }}
-              placeholder={`Write ${baseName} analysis or paste chart screenshot...`}
-              aria-label={`Quick analysis for ${baseName}`}
-              className="w-full rounded-md bg-[#04060d] border border-[rgba(110,150,215,0.24)] px-2.5 py-2 text-xs text-[#e6eefc] placeholder:text-[#64779a] resize-y focus:outline-none focus:border-[#00e0ff]"
-            />
-
-            {/* Timeframe Chips */}
-            <div className="flex flex-wrap items-center gap-1">
-              {NOTE_TIMEFRAMES.map((tf) => {
-                const active = noteTf === tf;
-                return (
-                  <button
-                    key={tf}
-                    type="button"
-                    onClick={() => setNoteTf(tf)}
-                    className={`min-h-[28px] px-2 rounded text-[10.5px] font-mono-tabular font-semibold border transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#00e0ff]/18 border-[#00e0ff] text-[#00e0ff]'
-                        : 'bg-[#04060d] border-[rgba(110,150,215,0.22)] text-[#93a7c8] hover:text-[#e6eefc]'
-                    }`}
-                  >
-                    {tf}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Bias Chips */}
-            <div className="grid grid-cols-3 gap-1">
-              {(['Bullish', 'Bearish', 'Neutral'] as const).map((b) => {
-                const active = bias === b;
-                const activeCls =
-                  b === 'Bullish'
-                    ? 'bg-[#00ff9d]/15 border-[#00ff9d]/70 text-[#00ff9d]'
-                    : b === 'Bearish'
-                      ? 'bg-[#ff4d6d]/15 border-[#ff4d6d]/70 text-[#ff4d6d]'
-                      : 'bg-[#00e0ff]/15 border-[#00e0ff]/70 text-[#00e0ff]';
-                return (
-                  <button
-                    key={b}
-                    type="button"
-                    onClick={() => setBias(b)}
-                    className={`min-h-[30px] rounded text-[11px] font-medium border transition-colors cursor-pointer ${
-                      active
-                        ? activeCls
-                        : 'bg-[#04060d] border-[rgba(110,150,215,0.22)] text-[#93a7c8] hover:text-[#e6eefc]'
-                    }`}
-                  >
-                    {b}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Snapshot Upload + Live Chart Capture + TradingView /x/ link */}
-            <div className="flex items-center gap-1.5">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => handleImageFile(e.target.files?.[0])}
-              />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                title="Upload chart screenshot"
-                className="min-h-[32px] px-2 rounded-md border border-dashed border-[#00e0ff]/55 bg-[#00e0ff]/5 text-[#00e0ff] hover:bg-[#00e0ff]/12 text-[10.5px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
-              >
-                <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Snapshot</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  const captured = onCaptureSnapshot();
-                  if (captured) setSnapshotUrl(captured);
-                }}
-                title="Capture live chart canvas"
-                aria-label="Capture live chart canvas"
-                className="min-h-[32px] px-2 rounded-md border border-[rgba(110,150,215,0.28)] bg-[#04060d] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff]/60 inline-flex items-center justify-center shrink-0 cursor-pointer"
-              >
-                <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-
-              <input
-                type="url"
-                value={tvLink}
-                onChange={(e) => setTvLink(e.target.value)}
-                placeholder="TradingView /x/"
-                aria-label="TradingView snapshot link"
-                className="flex-1 min-w-0 h-8 px-2 rounded-md bg-[#04060d] border border-[rgba(110,150,215,0.24)] text-[10.5px] text-[#e6eefc] placeholder:text-[#64779a] focus:outline-none focus:border-[#00e0ff]"
-              />
-            </div>
-
-            {/* Attached Snapshot Preview */}
-            {snapshotUrl && (
-              <div className="relative rounded-md overflow-hidden border border-[#00e0ff]/35 bg-[#04060d]">
-                <img
-                  src={snapshotUrl}
-                  alt="Attached chart snapshot"
-                  className="w-full h-24 object-cover"
+                <Textarea
+                  rows={3}
+                  value={bodyText}
+                  onChange={(e) => setBodyText(e.target.value)}
+                  onPaste={handlePaste}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      void submitNote();
+                    }
+                  }}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) handleImageFile(file);
+                  }}
+                  placeholder={`Write ${baseName} analysis or paste chart screenshot...`}
+                  aria-label={`Quick analysis for ${baseName}`}
+                  className="text-xs min-h-[68px]"
                 />
-                <button
-                  type="button"
-                  onClick={() => setSnapshotUrl(null)}
-                  aria-label="Remove attached snapshot"
-                  className="absolute top-1.5 right-1.5 p-1 rounded bg-[#04060d]/85 text-[#e6eefc] hover:text-[#ff4d6d] cursor-pointer"
+
+                <ToggleGroup
+                  value={[noteTf]}
+                  onValueChange={(vals) => {
+                    const next = vals[vals.length - 1] as NoteTf | undefined;
+                    if (next) setNoteTf(next);
+                  }}
+                  variant="outline"
+                  size="sm"
+                  className="w-full"
                 >
-                  <X className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-              </div>
-            )}
+                  {NOTE_TIMEFRAMES.map((tf) => (
+                    <ToggleGroupItem key={tf} value={tf} className="flex-1 text-[10px] font-mono-tabular h-6">
+                      {tf}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
 
-            {/* Clear & SAVE NOTE Footer */}
-            <div className="flex items-center justify-end gap-1.5 pt-0.5">
-              <button
-                type="button"
-                onClick={resetComposer}
-                className="min-h-[32px] px-2.5 rounded-md bg-[#04060d] border border-[rgba(110,150,215,0.24)] text-[11px] text-[#93a7c8] hover:text-[#e6eefc] cursor-pointer"
-              >
-                Clear
-              </button>
-              <button
-                type="button"
-                disabled={saving || (!bodyText.trim() && !snapshotUrl && !tvLink.trim())}
-                onClick={() => void submitNote()}
-                className="min-h-[32px] px-3.5 rounded-md sentinel-grad-btn font-sentinel text-[11px] font-bold tracking-wider uppercase disabled:opacity-40 cursor-pointer"
-              >
-                {saving ? 'Saving...' : editingId ? 'UPDATE NOTE' : 'SAVE NOTE'}
-              </button>
-            </div>
-          </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {(['Bullish', 'Bearish', 'Neutral'] as const).map((b) => {
+                    const active = bias === b;
+                    return (
+                      <Button
+                        key={b}
+                        type="button"
+                        size="xs"
+                        variant={active ? 'default' : 'outline'}
+                        onClick={() => setBias(b)}
+                        className={`h-7 text-[11px] ${
+                          active && b === 'Bullish'
+                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            : active && b === 'Bearish'
+                              ? 'bg-destructive hover:bg-destructive/90 text-white'
+                              : ''
+                        }`}
+                      >
+                        {b}
+                      </Button>
+                    );
+                  })}
+                </div>
 
-          {/* Saved Notes List */}
-          {filteredNotes.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-[rgba(110,150,215,0.24)] bg-[#090f1e]/50 px-3 py-6 text-center text-[11px] text-[#64779a]">
-              No notes for {scope === 'pair' ? baseName : 'any pair'} yet.
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {filteredNotes.map((note) => {
-                const meta = parseNoteMeta(note);
-                const isPinned = pinnedIds.includes(note.id);
-                const tfDisplay =
-                  INTERVAL_LABELS[note.timeframe as BybitInterval] ?? note.timeframe;
-                const biasColor =
-                  meta.bias === 'Bullish'
-                    ? 'text-[#00ff9d]'
-                    : meta.bias === 'Bearish'
-                      ? 'text-[#ff4d6d]'
-                      : 'text-[#00e0ff]';
-
-                return (
-                  <article
-                    key={note.id}
-                    className={`rounded-lg p-2.5 space-y-1.5 transition-colors ${
-                      isPinned
-                        ? 'bg-[#0c1326] border border-[#00e0ff]/55 shadow-[0_0_12px_rgba(0,224,255,0.12)]'
-                        : 'bg-[#090f1e] border border-[rgba(110,150,215,0.22)] hover:border-[rgba(0,224,255,0.35)]'
-                    }`}
+                <div className="flex items-center gap-1.5">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => handleImageFile(e.target.files?.[0])}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Upload chart screenshot"
+                    className="h-7 text-[10.5px] shrink-0 border-dashed"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0 flex-1">
-                        {scope === 'all' && (
+                    <ImagePlus className="size-3.5" aria-hidden="true" />
+                    <span>Snapshot</span>
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon-xs"
+                    onClick={() => {
+                      const captured = onCaptureSnapshot();
+                      if (captured) setSnapshotUrl(captured);
+                    }}
+                    title="Capture live chart canvas"
+                    aria-label="Capture live chart canvas"
+                    className="size-7 shrink-0"
+                  >
+                    <Camera className="size-3.5" aria-hidden="true" />
+                  </Button>
+
+                  <Input
+                    type="url"
+                    value={tvLink}
+                    onChange={(e) => setTvLink(e.target.value)}
+                    placeholder="TradingView /x/"
+                    aria-label="TradingView snapshot link"
+                    className="flex-1 min-w-0 h-7 text-[10.5px]"
+                  />
+                </div>
+
+                {snapshotUrl && (
+                  <div className="relative rounded-md overflow-hidden border border-border bg-muted">
+                    <AspectRatio ratio={16 / 9}>
+                      <img
+                        src={snapshotUrl}
+                        alt="Attached chart snapshot"
+                        className="size-full object-cover"
+                      />
+                    </AspectRatio>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="icon-xs"
+                      onClick={() => setSnapshotUrl(null)}
+                      aria-label="Remove attached snapshot"
+                      className="absolute top-1.5 right-1.5"
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                    </Button>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={resetComposer}
+                    className="h-7"
+                  >
+                    Clear
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    disabled={saving || (!bodyText.trim() && !snapshotUrl && !tvLink.trim())}
+                    onClick={() => void submitNote()}
+                    className="h-7 px-3 font-sentinel text-[10.5px] uppercase tracking-wider"
+                  >
+                    {saving ? 'Saving...' : editingId ? 'Update Note' : 'Save Note'}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+
+            {filteredNotes.length === 0 ? (
+              <Empty className="border border-dashed border-border p-4">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <FileText className="size-4" />
+                  </EmptyMedia>
+                  <EmptyTitle>No notes yet</EmptyTitle>
+                  <EmptyDescription>
+                    No notes for {scope === 'pair' ? baseName : 'any pair'} yet.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <div className="space-y-2">
+                {filteredNotes.map((note) => {
+                  const meta = parseNoteMeta(note);
+                  const isPinned = pinnedIds.includes(note.id);
+                  const tfDisplay =
+                    INTERVAL_LABELS[note.timeframe as BybitInterval] ?? note.timeframe;
+
+                  return (
+                    <Card
+                      key={note.id}
+                      size="sm"
+                      className={`py-2.5 gap-1.5 ${isPinned ? 'ring-primary/50 bg-accent/30' : ''}`}
+                    >
+                      <CardContent className="px-2.5 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            {scope === 'all' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedPair(note.symbol);
+                                  onSelectSymbol?.(note.symbol);
+                                }}
+                                className="inline-block mb-0.5 text-[10px] font-mono-tabular font-bold text-primary hover:underline cursor-pointer"
+                              >
+                                {note.symbol}
+                              </button>
+                            )}
+                            <h3 className="text-xs font-semibold text-foreground leading-snug break-words">
+                              {meta.cleanTitle}
+                            </h3>
+                          </div>
+
+                          <div className="inline-flex items-center gap-0.5 shrink-0">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              onClick={() => startEdit(note)}
+                              title="Edit note"
+                              aria-label="Edit note"
+                            >
+                              <Edit3 className="size-3.5" aria-hidden="true" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant={isPinned ? 'secondary' : 'ghost'}
+                              size="icon-xs"
+                              onClick={() => togglePin(note.id)}
+                              title={isPinned ? 'Unpin note' : 'Pin note'}
+                              aria-label={isPinned ? 'Unpin note' : 'Pin note'}
+                              className={isPinned ? 'text-primary' : ''}
+                            >
+                              <Pin className="size-3.5" aria-hidden="true" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              onClick={() => void onDeleteNote(note.id)}
+                              title="Delete note"
+                              aria-label="Delete note"
+                              className="hover:text-destructive"
+                            >
+                              <Trash2 className="size-3.5" aria-hidden="true" />
+                            </Button>
+                          </div>
+                        </div>
+
+                        {meta.cleanBody && (
+                          <p className="text-[11px] text-muted-foreground whitespace-pre-wrap break-words leading-relaxed">
+                            {meta.cleanBody}
+                          </p>
+                        )}
+
+                        <div className="flex items-center gap-1.5">
+                          <Badge variant="outline" className="text-[10px] h-4 px-1.5 font-mono-tabular">
+                            {tfDisplay}
+                          </Badge>
+                          {meta.bias && (
+                            <Badge
+                              variant={
+                                meta.bias === 'Bullish'
+                                  ? 'secondary'
+                                  : meta.bias === 'Bearish'
+                                    ? 'destructive'
+                                    : 'outline'
+                              }
+                              className={`text-[10px] h-4 px-1.5 ${
+                                meta.bias === 'Bullish' ? 'text-emerald-500' : ''
+                              }`}
+                            >
+                              {meta.bias}
+                            </Badge>
+                          )}
+                        </div>
+
+                        {meta.tvLink && (
+                          <a
+                            href={meta.tvLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[10.5px] text-primary hover:underline break-all"
+                          >
+                            <ExternalLink className="size-3 shrink-0" aria-hidden="true" />
+                            <span className="truncate">{meta.tvLink}</span>
+                          </a>
+                        )}
+
+                        {note.snapshotDataUrl && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setSelectedPair(note.symbol);
-                              onSelectSymbol?.(note.symbol);
-                            }}
-                            className="inline-block mb-0.5 text-[10px] font-mono-tabular font-bold text-[#00e0ff] hover:underline cursor-pointer"
+                            onClick={() => setLightboxUrl(note.snapshotDataUrl)}
+                            className="group relative block w-full rounded-md overflow-hidden border border-border cursor-pointer"
                           >
-                            {note.symbol}
+                            <AspectRatio ratio={16 / 9}>
+                              <img
+                                src={note.snapshotDataUrl}
+                                alt={`Chart snapshot for ${note.symbol}`}
+                                className="size-full object-cover group-hover:brightness-110 transition-all"
+                              />
+                            </AspectRatio>
+                            <Badge
+                              variant="secondary"
+                              className="absolute bottom-1.5 right-1.5 text-[10px] gap-1"
+                            >
+                              <Maximize2 className="size-2.5" aria-hidden="true" />
+                              View
+                            </Badge>
                           </button>
                         )}
-                        <h3 className="text-xs font-semibold text-[#e6eefc] leading-snug break-words">
-                          {meta.cleanTitle}
-                        </h3>
-                      </div>
 
-                      <div className="inline-flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => startEdit(note)}
-                          title="Edit note"
-                          aria-label="Edit note"
-                          className="w-7 h-7 inline-flex items-center justify-center rounded border border-[rgba(110,150,215,0.22)] bg-[#04060d] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff]/60 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => togglePin(note.id)}
-                          title={isPinned ? 'Unpin note' : 'Pin note'}
-                          aria-label={isPinned ? 'Unpin note' : 'Pin note'}
-                          className={`w-7 h-7 inline-flex items-center justify-center rounded border bg-[#04060d] cursor-pointer ${
-                            isPinned
-                              ? 'border-[#00e0ff]/70 text-[#00e0ff]'
-                              : 'border-[rgba(110,150,215,0.22)] text-[#93a7c8] hover:text-[#00e0ff]'
-                          }`}
-                        >
-                          <Pin className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void onDeleteNote(note.id)}
-                          title="Delete note"
-                          aria-label="Delete note"
-                          className="w-7 h-7 inline-flex items-center justify-center rounded border border-[rgba(110,150,215,0.22)] bg-[#04060d] text-[#93a7c8] hover:text-[#ff4d6d] hover:border-[#ff4d6d]/60 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {meta.cleanBody && (
-                      <p className="text-[11px] text-[#93a7c8] whitespace-pre-wrap break-words leading-relaxed">
-                        {meta.cleanBody}
-                      </p>
-                    )}
-
-                    <div className="flex items-center gap-2 text-[10.5px] font-mono-tabular">
-                      <span className="text-[#93a7c8] font-semibold">{tfDisplay}</span>
-                      {meta.bias && <span className={`font-semibold ${biasColor}`}>{meta.bias}</span>}
-                    </div>
-
-                    {meta.tvLink && (
-                      <a
-                        href={meta.tvLink}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[10.5px] text-[#00e0ff] hover:underline break-all"
-                      >
-                        <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        <span className="truncate">{meta.tvLink}</span>
-                      </a>
-                    )}
-
-                    {note.snapshotDataUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setLightboxUrl(note.snapshotDataUrl)}
-                        className="group relative block w-full rounded-md overflow-hidden border border-[rgba(110,150,215,0.26)] cursor-pointer"
-                      >
-                        <img
-                          src={note.snapshotDataUrl}
-                          alt={`Chart snapshot for ${note.symbol}`}
-                          className="w-full h-24 object-cover group-hover:brightness-110 transition-all"
-                        />
-                        <span className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#04060d]/85 text-[10px] text-[#e6eefc]">
-                          <Maximize2 className="w-2.5 h-2.5" aria-hidden="true" />
-                          View
-                        </span>
-                      </button>
-                    )}
-
-                    <div className="text-right font-mono-tabular text-[9.5px] text-[#64779a] pt-0.5">
-                      {formatNoteDate(note.updatedAt)}
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                        <div className="text-right font-mono-tabular text-[9.5px] text-muted-foreground pt-0.5">
+                          {formatNoteDate(note.updatedAt)}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </ScrollArea>
       </div>
 
       {/* Fullscreen Snapshot Lightbox */}
-      {lightboxUrl && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Chart snapshot preview"
-          onClick={() => setLightboxUrl(null)}
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative max-w-4xl max-h-[90vh] rounded-xl overflow-hidden border border-[rgba(0,224,255,0.4)] bg-[#04060d] shadow-2xl"
-          >
-            <button
-              type="button"
-              onClick={() => setLightboxUrl(null)}
-              aria-label="Close snapshot preview"
-              className="absolute top-3 right-3 z-10 w-8 h-8 rounded-full bg-[#04060d]/90 border border-[rgba(110,150,215,0.35)] text-[#e6eefc] hover:text-[#00e0ff] flex items-center justify-center cursor-pointer"
-            >
-              <X className="w-4 h-4" aria-hidden="true" />
-            </button>
+      <Dialog
+        open={Boolean(lightboxUrl)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setLightboxUrl(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-4xl p-2 bg-card border-border">
+          <DialogHeader className="sr-only">
+            <DialogTitle>Chart snapshot preview</DialogTitle>
+          </DialogHeader>
+          {lightboxUrl && (
             <img
               src={lightboxUrl}
               alt="Full size chart snapshot"
-              className="max-w-full max-h-[88vh] object-contain"
+              className="w-full max-h-[82vh] object-contain rounded-lg"
             />
-          </div>
-        </div>
-      )}
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
-}
+});

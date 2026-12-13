@@ -84,6 +84,8 @@ export class BybitRestClient {
 
   private tickersCache: { data: Map<string, BybitTicker>; fetchedAt: number } | null = null;
   private tickersInFlight: Promise<Map<string, BybitTicker>> | null = null;
+  private readonly singleTickerCache = new Map<string, { data: BybitTicker; fetchedAt: number }>();
+  private readonly singleTickerInFlight = new Map<string, Promise<BybitTicker | null>>();
 
   private readonly klinesCache = new Map<
     string,
@@ -448,6 +450,69 @@ export class BybitRestClient {
     }
 
     const now = Date.now();
+    const bybitRequested = normalizedRequested
+      ? normalizedRequested.filter((s) => !isCryptocapUsdtD(s))
+      : null;
+
+    // Fast path for single-symbol lookups (e.g. heatmap/test alerts): ~1 KB instead of ~705 KB for all 906 perps
+    if (bybitRequested && bybitRequested.length === 1) {
+      const targetSym = bybitRequested[0];
+      const allCached =
+        this.tickersCache && now - this.tickersCache.fetchedAt < TICKERS_TTL_MS
+          ? this.tickersCache.data.get(targetSym)
+          : undefined;
+      if (allCached) {
+        return cryptocapTicker ? [allCached, cryptocapTicker] : [allCached];
+      }
+
+      const cachedSingle = this.singleTickerCache.get(targetSym);
+      let resolvedSingle: BybitTicker | null;
+      if (cachedSingle && now - cachedSingle.fetchedAt < TICKERS_TTL_MS) {
+        resolvedSingle = cachedSingle.data;
+      } else {
+        const existingFlight = this.singleTickerInFlight.get(targetSym);
+        if (existingFlight) {
+          resolvedSingle = await existingFlight;
+        } else {
+          const singleFlight = (async (): Promise<BybitTicker | null> => {
+            try {
+              const envelope = await this.fetchJson<{ list?: RawBybitTicker[] }>(
+                `/v5/market/tickers?category=linear&symbol=${encodeURIComponent(targetSym)}`
+              );
+              const fetchedAt = Date.now();
+              const raw = envelope.result?.list?.[0];
+              const parsed = raw ? parseFullTicker(raw, fetchedAt) : null;
+              if (parsed) {
+                this.singleTickerCache.set(targetSym, { data: parsed, fetchedAt });
+                if (this.singleTickerCache.size > 200) {
+                  const oldest = this.singleTickerCache.keys().next().value;
+                  if (oldest !== undefined) this.singleTickerCache.delete(oldest);
+                }
+              }
+              return parsed;
+            } catch (err) {
+              const fallback = this.singleTickerCache.get(targetSym);
+              if (fallback) return fallback.data;
+              throw err;
+            } finally {
+              this.singleTickerInFlight.delete(targetSym);
+            }
+          })();
+          this.singleTickerInFlight.set(targetSym, singleFlight);
+          resolvedSingle = await singleFlight;
+        }
+      }
+
+      const out: BybitTicker[] = [];
+      for (const norm of normalizedRequested!) {
+        if (isCryptocapUsdtD(norm)) {
+          if (cryptocapTicker) out.push(cryptocapTicker);
+        } else if (norm === targetSym && resolvedSingle) {
+          out.push(resolvedSingle);
+        }
+      }
+      return out;
+    }
 
     let tickerMap: Map<string, BybitTicker>;
     if (this.tickersCache && now - this.tickersCache.fetchedAt < TICKERS_TTL_MS) {

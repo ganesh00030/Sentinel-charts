@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Activity,
   ArrowLeftRight,
@@ -70,6 +70,15 @@ import {
   type PositionConfirmActionKind,
 } from './PositionActionConfirm';
 import { BybitLogoIcon } from './SentinelLogoIcon';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from '@/components/ui/resizable';
+import { Textarea } from '@/components/ui/textarea';
 
 export type BottomDrawerTab = 'paper' | 'alerts' | 'replay' | 'alert_logs' | 'scripts';
 
@@ -151,7 +160,7 @@ interface BottomWorkstationDrawerProps {
   onSharePnl?: (payload: PnlSnapshotPayload) => void;
 }
 
-export function BottomWorkstationDrawer({
+export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
   open,
   activeTab,
   scripts,
@@ -509,7 +518,7 @@ export function BottomWorkstationDrawer({
   return (
     <section
       aria-label="Bottom workstation drawer"
-      className="relative border-t sentinel-bar shrink-0 flex flex-col"
+      className="relative border-t border-border bg-card text-card-foreground shrink-0 flex flex-col"
     >
       {/* Vertical Top-Edge Resize Handle when Drawer is Open */}
       {open && (
@@ -525,21 +534,21 @@ export function BottomWorkstationDrawer({
           }}
           onDoubleClick={() => setDrawerHeight(DEFAULT_BOTTOM_DRAWER_HEIGHT)}
           className={`absolute -top-1 left-0 right-0 h-2.5 z-20 cursor-row-resize flex items-center justify-center group ${
-            isResizing ? 'bg-[#00e0ff]/20' : ''
+            isResizing ? 'bg-primary/20' : ''
           }`}
         >
           <span
             className={`h-[2px] w-14 rounded-full transition-colors ${
               isResizing
-                ? 'bg-[#00e0ff]'
-                : 'bg-transparent group-hover:bg-[#00e0ff]/75'
+                ? 'bg-primary'
+                : 'bg-transparent group-hover:bg-primary/75'
             }`}
           />
         </div>
       )}
 
       {/* Tab Bar */}
-      <div className="h-9 px-3 flex items-center justify-between gap-2 shrink-0">
+      <div className="h-9 px-3 flex items-center justify-between gap-2 shrink-0 bg-sidebar/90">
         <div
           role="tablist"
           aria-label="Bottom workstation panels"
@@ -547,12 +556,10 @@ export function BottomWorkstationDrawer({
         >
           <div
             ref={brokerTriggerRef}
-            className={`inline-flex items-center rounded transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center rounded-md transition-colors whitespace-nowrap ${
               open && activeTab === 'paper'
-                ? brokerMode === 'bybit'
-                  ? 'bg-[#00e0ff]/12 text-[#00e0ff] ring-1 ring-[#00e0ff]/40'
-                  : 'bg-[#00e0ff]/12 text-[#00e0ff] ring-1 ring-[#00e0ff]/35'
-                : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/55'
+                ? 'bg-primary/15 text-primary ring-1 ring-primary/35'
+                : 'text-muted-foreground hover:text-foreground hover:bg-accent/60'
             }`}
           >
             <button
@@ -565,16 +572,16 @@ export function BottomWorkstationDrawer({
               {brokerMode === 'bybit' ? (
                 <BybitLogoIcon className="w-3.5 h-3.5 shrink-0" />
               ) : (
-                <Wallet className="w-3.5 h-3.5 text-[#00e0ff]" aria-hidden="true" />
+                <Wallet className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
               )}
               <span>{brokerMode === 'bybit' ? activeBybitName : 'Paper Trading'}</span>
-              <span className="font-mono-tabular text-[11px] text-[#64779a]">
+              <span className="font-mono-tabular text-[11px] text-muted-foreground">
                 ({brokerMode === 'bybit' ? bybitTotalActive : paperTotalActive})
               </span>
               {brokerMode === 'paper' && paperPositionsCount > 0 && (
                 <span
                   className={`font-mono-tabular text-[10.5px] font-semibold ${
-                    paperEquity.unrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                    paperEquity.unrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
                   }`}
                 >
                   {paperEquity.unrealizedPnl >= 0 ? '+' : ''}${paperEquity.unrealizedPnl.toFixed(2)}
@@ -583,7 +590,7 @@ export function BottomWorkstationDrawer({
               {brokerMode === 'bybit' && bybitStatus?.connected && bybitPositions.length > 0 && (
                 <span
                   className={`font-mono-tabular text-[10.5px] font-semibold ${
-                    bybitUnrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                    bybitUnrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
                   }`}
                 >
                   {bybitUnrealizedPnl >= 0 ? '+' : ''}${bybitUnrealizedPnl.toFixed(2)}
@@ -618,7 +625,7 @@ export function BottomWorkstationDrawer({
               role="menu"
               data-testid="desktop-broker-dropdown-menu"
               style={{ left: `${brokerMenuPos.left}px`, bottom: `${brokerMenuPos.bottom}px` }}
-              className="fixed z-[90] w-64 rounded-lg bg-[#0d1424] border border-[rgba(110,150,215,0.35)] shadow-2xl overflow-hidden"
+              className="fixed z-[90] w-64 rounded-lg bg-popover border border-border shadow-2xl overflow-hidden"
             >
               <BrokerAccountDropdownMenu
                 brokerMode={brokerMode}
@@ -640,15 +647,15 @@ export function BottomWorkstationDrawer({
               role="tab"
               aria-selected={open && activeTab === 'alerts'}
               onClick={() => handleTabClick('alerts')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 open && activeTab === 'alerts'
-                  ? 'bg-[#00e0ff]/12 text-[#00e0ff] ring-1 ring-[#00e0ff]/35'
-                  : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/55'
+                  ? 'bg-primary/15 text-primary ring-1 ring-primary/35'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-accent/60'
               }`}
             >
-              <ShieldAlert className="w-3.5 h-3.5 text-[#00e0ff]" aria-hidden="true" />
+              <ShieldAlert className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
               <span>Alerts</span>
-              <span className="font-mono-tabular text-[11px] text-[#64779a]">
+              <span className="font-mono-tabular text-[11px] text-muted-foreground">
                 ({activeAlertCount})
               </span>
             </button>
@@ -659,15 +666,15 @@ export function BottomWorkstationDrawer({
             role="tab"
             aria-selected={open && activeTab === 'replay'}
             onClick={() => handleTabClick('replay')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
               open && activeTab === 'replay'
-                ? 'bg-[#00e0ff]/12 text-[#00e0ff] ring-1 ring-[#00e0ff]/35'
-                : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/55'
+                ? 'bg-primary/15 text-primary ring-1 ring-primary/35'
+                : 'text-muted-foreground hover:text-foreground hover:bg-accent/60'
             }`}
           >
-            <Activity className="w-3.5 h-3.5 text-[#00e0ff]" aria-hidden="true" />
+            <Activity className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
             <span>Replay Positions</span>
-            <span className="font-mono-tabular text-[11px] text-[#64779a]">({positions.length})</span>
+            <span className="font-mono-tabular text-[11px] text-muted-foreground">({positions.length})</span>
           </button>
 
           <button
@@ -675,15 +682,15 @@ export function BottomWorkstationDrawer({
             role="tab"
             aria-selected={open && activeTab === 'alert_logs'}
             onClick={() => handleTabClick('alert_logs')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
               open && activeTab === 'alert_logs'
-                ? 'bg-[#00e0ff]/12 text-[#00e0ff] ring-1 ring-[#00e0ff]/35'
-                : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/55'
+                ? 'bg-primary/15 text-primary ring-1 ring-primary/35'
+                : 'text-muted-foreground hover:text-foreground hover:bg-accent/60'
             }`}
           >
-            <Bell className="w-3.5 h-3.5 text-[#00ff9d]" aria-hidden="true" />
+            <Bell className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
             <span>Alert Log</span>
-            <span className="font-mono-tabular text-[11px] text-[#64779a]">({alertLogs.length})</span>
+            <span className="font-mono-tabular text-[11px] text-muted-foreground">({alertLogs.length})</span>
           </button>
 
           <button
@@ -691,13 +698,13 @@ export function BottomWorkstationDrawer({
             role="tab"
             aria-selected={open && activeTab === 'scripts'}
             onClick={() => handleTabClick('scripts')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
               open && activeTab === 'scripts'
-                ? 'bg-[#00e0ff]/12 text-[#00e0ff] ring-1 ring-[#00e0ff]/35'
-                : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/55'
+                ? 'bg-primary/15 text-primary ring-1 ring-primary/35'
+                : 'text-muted-foreground hover:text-foreground hover:bg-accent/60'
             }`}
           >
-            <Code2 className="w-3.5 h-3.5 text-[#8b5cf6]" aria-hidden="true" />
+            <Code2 className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
             <span>Script Editor</span>
           </button>
         </div>
@@ -707,7 +714,7 @@ export function BottomWorkstationDrawer({
           onClick={onToggleOpen}
           aria-expanded={open}
           aria-label={open ? 'Collapse bottom drawer' : 'Expand bottom drawer'}
-          className="text-[#93a7c8] hover:text-[#00e0ff] p-1 cursor-pointer shrink-0"
+          className="text-muted-foreground hover:text-foreground p-1 cursor-pointer shrink-0 transition-colors"
         >
           {open ? (
             <ChevronDown className="w-4 h-4" aria-hidden="true" />
@@ -721,10 +728,10 @@ export function BottomWorkstationDrawer({
       {open && activeTab === 'paper' && brokerMode === 'paper' && paperAccount && (
         <div
           style={{ height: `${drawerHeight}px` }}
-          className="border-t border-[rgba(110,150,215,0.22)] flex flex-col min-h-0 bg-[#04060d]"
+          className="border-t border-border flex flex-col min-h-0 bg-background"
         >
           {/* Broker Account Summary & Sub-Tabs Strip */}
-          <div className="px-3.5 py-1.5 border-b border-[rgba(110,150,215,0.22)] bg-[#090f1e]/95 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="px-3.5 py-1.5 border-b border-border bg-card/95 flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-1.5">
               {(
                 [
@@ -737,10 +744,10 @@ export function BottomWorkstationDrawer({
                   key={sub.id}
                   type="button"
                   onClick={() => setPaperSubTab(sub.id)}
-                  className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
                     paperSubTab === sub.id
-                      ? 'bg-[#00e0ff]/16 text-[#00e0ff] border border-[#00e0ff]/45'
-                      : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/60 border border-transparent'
+                      ? 'bg-primary text-primary-foreground border border-primary'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-accent border border-transparent'
                   }`}
                 >
                   {sub.label}{' '}
@@ -750,27 +757,27 @@ export function BottomWorkstationDrawer({
             </div>
 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] font-mono-tabular">
-              <span className="text-[#93a7c8]">
-                Balance <strong className="text-[#e6eefc]">${paperAccount.balanceUsd.toFixed(2)}</strong>
+              <span className="text-muted-foreground">
+                Balance <strong className="text-foreground">${paperAccount.balanceUsd.toFixed(2)}</strong>
               </span>
-              <span className="text-[#93a7c8]">
-                Equity <strong className="text-[#e6eefc]">${paperEquity.equity.toFixed(2)}</strong>
+              <span className="text-muted-foreground">
+                Equity <strong className="text-foreground">${paperEquity.equity.toFixed(2)}</strong>
               </span>
-              <span className="text-[#93a7c8]">
+              <span className="text-muted-foreground">
                 Open P&amp;L{' '}
                 <strong
                   className={
-                    paperEquity.unrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                    paperEquity.unrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
                   }
                 >
                   {paperEquity.unrealizedPnl >= 0 ? '+' : ''}$
                   {paperEquity.unrealizedPnl.toFixed(2)}
                 </strong>
               </span>
-              <span className="text-[#93a7c8]">
+              <span className="text-muted-foreground">
                 Realized{' '}
                 <strong
-                  className={paperRealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}
+                  className={paperRealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}
                 >
                   {paperRealizedPnl >= 0 ? '+' : ''}${paperRealizedPnl.toFixed(2)}
                 </strong>
@@ -787,7 +794,7 @@ export function BottomWorkstationDrawer({
                 <button
                   type="button"
                   onClick={onCancelAllPaperOrders}
-                  className="px-2 py-0.5 rounded bg-[#ff4d6d]/12 border border-[#ff4d6d]/40 text-[#ff4d6d] hover:bg-[#ff4d6d]/22 text-[10.5px] font-semibold cursor-pointer"
+                  className="px-2 py-0.5 rounded-md bg-destructive/15 border border-destructive/40 text-rose-400 hover:bg-destructive hover:text-destructive-foreground text-[10.5px] font-semibold transition-colors cursor-pointer"
                 >
                   Cancel All Orders
                 </button>
@@ -802,14 +809,14 @@ export function BottomWorkstationDrawer({
                         onResetPaperAccount();
                         setConfirmResetPaper(false);
                       }}
-                      className="px-2 py-0.5 rounded bg-[#ff4d6d] text-white text-[10.5px] font-bold cursor-pointer"
+                      className="px-2 py-0.5 rounded-md bg-destructive text-destructive-foreground text-[10.5px] font-bold cursor-pointer"
                     >
                       Confirm Reset
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmResetPaper(false)}
-                      className="px-1.5 py-0.5 rounded bg-[#162442] text-[#cbd5e1] text-[10.5px] cursor-pointer"
+                      className="px-1.5 py-0.5 rounded-md bg-secondary border border-border text-foreground text-[10.5px] cursor-pointer"
                     >
                       Cancel
                     </button>
@@ -819,7 +826,7 @@ export function BottomWorkstationDrawer({
                     type="button"
                     onClick={() => setConfirmResetPaper(true)}
                     title="Reset paper account to $10,000"
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#e6eefc] hover:border-[#00e0ff]/45 text-[10.5px] cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-secondary/70 border border-border text-muted-foreground hover:text-foreground hover:bg-accent text-[10.5px] transition-colors cursor-pointer"
                   >
                     <RotateCcw className="w-3 h-3" aria-hidden="true" />
                     <span>Reset $10k</span>
@@ -832,15 +839,15 @@ export function BottomWorkstationDrawer({
           <div className="flex-1 overflow-auto min-h-0">
             {paperSubTab === 'positions' &&
               (paperAccount.positions.length === 0 ? (
-                <div className="p-6 text-center text-xs text-[#64779a]">
+                <div className="p-6 text-center text-xs text-muted-foreground">
                   No open paper positions. Open the Trade panel on the right to place a Market, Limit, or Stop paper trade — lines and draggable TP/SL handles will appear directly on the chart.
                 </div>
               ) : (
                 <div className="flex flex-col">
                   {onCloseAllPaperPositions && activeSymbol && (
-                    <div className="px-3.5 py-1.5 border-b border-[rgba(110,150,215,0.16)] bg-[#060a14] flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-mono-tabular text-[#93a7c8]">
-                        Selected Symbol: <strong className="text-[#e6eefc]">{activeSymbol}</strong> ({activeSymbolPositionsCount} open)
+                    <div className="px-3.5 py-1.5 border-b border-border bg-card/60 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono-tabular text-muted-foreground">
+                        Selected Symbol: <strong className="text-foreground">{activeSymbol}</strong> ({activeSymbolPositionsCount} open)
                       </span>
                       <button
                         type="button"
@@ -848,7 +855,7 @@ export function BottomWorkstationDrawer({
                         disabled={activeSymbolPositionsCount === 0}
                         onClick={() => onCloseAllPaperPositions(activeSymbol)}
                         aria-label={`Close all open ${activeSymbol} positions`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#ff4d6d]/15 border border-[#ff4d6d]/40 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-destructive/15 border border-destructive/40 text-rose-400 hover:bg-destructive hover:text-destructive-foreground disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
                       >
                         <X className="w-3 h-3" aria-hidden="true" />
                         <span>Close All Positions</span>
@@ -856,7 +863,7 @@ export function BottomWorkstationDrawer({
                     </div>
                   )}
                   <table className="w-full text-left border-collapse text-xs font-mono-tabular">
-                  <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                  <thead className="sticky top-0 bg-card text-[10.5px] uppercase tracking-wider text-muted-foreground border-b border-border">
                     <tr>
                       <th className="py-2 px-3.5">Symbol</th>
                       <th className="py-2 px-2">Side</th>
@@ -879,7 +886,7 @@ export function BottomWorkstationDrawer({
                       <th className="py-2 px-3.5 text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                  <tbody className="divide-y divide-border/70">
                     {paperAccount.positions.map((pos) => {
                       const mark = currentPricesBySymbol[pos.symbol] ?? pos.entryPrice;
                       const pnl = computePaperPositionPnl(pos, mark);
@@ -915,52 +922,52 @@ export function BottomWorkstationDrawer({
                       const isEditingPos =
                         editingPaperTarget?.kind === 'position' && editingPaperTarget.id === pos.id;
                       return (
-                        <tr key={pos.id} className="hover:bg-[#090f1e]/80">
+                        <tr key={pos.id} className="hover:bg-muted/40 transition-colors">
                           <td className="py-2 px-3.5">
                             <button
                               type="button"
                               onClick={() => onSelectSymbol?.(pos.symbol)}
-                              className="font-bold text-[#e6eefc] hover:text-[#00e0ff] cursor-pointer"
+                              className="font-bold text-foreground hover:text-primary cursor-pointer"
                             >
                               {pos.symbol}
                             </button>
-                            <span className="ml-1.5 text-[10px] text-[#64779a]">{pos.leverage}x</span>
+                            <span className="ml-1.5 text-[10px] text-muted-foreground">{pos.leverage}x</span>
                           </td>
                           <td className="py-2 px-2">
                             <span
                               className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
                                 pos.side === 'Buy'
-                                  ? 'bg-[#00ff9d]/12 text-[#00ff9d]'
-                                  : 'bg-[#ff4d6d]/12 text-[#ff4d6d]'
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : 'bg-rose-500/15 text-rose-400'
                               }`}
                             >
                               {pos.side === 'Buy' ? 'LONG' : 'SHORT'}
                             </span>
                           </td>
-                          <td className="py-2 px-2 text-right text-[#e6eefc]">
+                          <td className="py-2 px-2 text-right text-foreground">
                             {pos.qty.toFixed(pos.qty >= 100 ? 1 : 4)}
                           </td>
-                          <td className="py-2 px-2 text-right text-[#cbd5e1]">
+                          <td className="py-2 px-2 text-right text-foreground/85">
                             {formatPrice(pos.entryPrice, precision)}
                           </td>
-                          <td className="py-2 px-2 text-right text-[#e6eefc]">
+                          <td className="py-2 px-2 text-right text-foreground">
                             {formatPrice(mark, precision)}
                           </td>
                           <td
                             data-testid={`desktop-paper-be-${pos.id}`}
                             title={`Breakeven price covering entry + exit fees (${formatCommissionRatePct(commissionRatePct)}/side)`}
-                            className="py-2 px-2 text-right text-[#00e0ff] font-semibold"
+                            className="py-2 px-2 text-right text-primary font-semibold"
                           >
                             {formatPrice(feeMetrics.breakevenPrice, precision)}
                           </td>
                           <td
                             data-testid={`desktop-paper-comm-${pos.id}`}
                             title={`Entry ${formatCommissionUsd(feeMetrics.entryCommissionUsd)} + Est. Exit ${formatCommissionUsd(feeMetrics.exitCommissionUsd)} @ ${formatCommissionRatePct(commissionRatePct)}/side`}
-                            className="py-2 px-2 text-right text-[#93a7c8]"
+                            className="py-2 px-2 text-right text-muted-foreground"
                           >
                             -{formatCommissionUsd(feeMetrics.totalCommissionUsd)}
                           </td>
-                          <td className="py-2 px-2 text-right text-[#00ff9d]">
+                          <td className="py-2 px-2 text-right text-emerald-400">
                             {isEditingPos ? (
                               <input
                                 type="number"
@@ -972,7 +979,7 @@ export function BottomWorkstationDrawer({
                                 }}
                                 placeholder="TP"
                                 aria-label={`Take profit for ${pos.symbol} position`}
-                                className="w-24 bg-[#04060d] border border-[#00ff9d]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#00ff9d] focus:outline-none"
+                                className="w-24 bg-background border border-emerald-500/60 rounded px-1.5 py-0.5 text-right text-[11px] text-emerald-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
                               />
                             ) : pos.takeProfit ? (
                               formatPrice(pos.takeProfit, precision)
@@ -980,7 +987,7 @@ export function BottomWorkstationDrawer({
                               '—'
                             )}
                           </td>
-                          <td className="py-2 px-2 text-right text-[#ff4d6d]">
+                          <td className="py-2 px-2 text-right text-rose-400">
                             {isEditingPos ? (
                               <input
                                 type="number"
@@ -992,7 +999,7 @@ export function BottomWorkstationDrawer({
                                 }}
                                 placeholder="SL"
                                 aria-label={`Stop loss for ${pos.symbol} position`}
-                                className="w-24 bg-[#04060d] border border-[#ff4d6d]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#ff4d6d] focus:outline-none"
+                                className="w-24 bg-background border border-rose-500/60 rounded px-1.5 py-0.5 text-right text-[11px] text-rose-400 focus:outline-none focus:ring-1 focus:ring-rose-500"
                               />
                             ) : pos.stopLoss ? (
                               formatPrice(pos.stopLoss, precision)
@@ -1000,16 +1007,16 @@ export function BottomWorkstationDrawer({
                               '—'
                             )}
                           </td>
-                          <td className="py-2 px-2 text-[10.5px] leading-tight whitespace-nowrap text-[#93a7c8]">
+                          <td className="py-2 px-2 text-[10.5px] leading-tight whitespace-nowrap text-muted-foreground">
                             {pos.orderCreatedAt && pos.orderCreatedAt !== pos.openedAt && (
                               <div>
-                                <span className="text-[#64779a]">Created:</span>{' '}
+                                <span className="text-muted-foreground/75">Created:</span>{' '}
                                 {formatPaperTradeTimestamp(pos.orderCreatedAt, timezone)}
                               </div>
                             )}
                             <div>
-                              <span className="text-[#64779a]">Entered:</span>{' '}
-                              <span className="text-[#cbd5e1]">
+                              <span className="text-muted-foreground/75">Entered:</span>{' '}
+                              <span className="text-foreground/85">
                                 {formatPaperTradeTimestamp(pos.openedAt, timezone)}
                               </span>
                             </div>
@@ -1017,7 +1024,7 @@ export function BottomWorkstationDrawer({
                           <td className="py-2 px-2 text-right">
                             <LivePnlPulseBadge pnlUsd={pnl} roiPct={pnlPct} />
                             {isEditingPos && paperTpSlError && (
-                              <div className="text-[10px] text-[#ff4d6d] mt-0.5">{paperTpSlError}</div>
+                              <div className="text-[10px] text-rose-400 mt-0.5">{paperTpSlError}</div>
                             )}
                           </td>
                           <td className="py-2 px-3.5 text-right">
@@ -1073,7 +1080,7 @@ export function BottomWorkstationDrawer({
                                         setEditingPaperTarget(null);
                                         setPaperTpSlError(null);
                                       }}
-                                      className="px-2 py-0.5 rounded bg-[#00e0ff] text-[#04060d] text-[11px] font-bold cursor-pointer"
+                                      className="px-2 py-0.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-[11px] font-bold cursor-pointer"
                                     >
                                       Save
                                     </button>
@@ -1083,7 +1090,7 @@ export function BottomWorkstationDrawer({
                                         setEditingPaperTarget(null);
                                         setPaperTpSlError(null);
                                       }}
-                                      className="px-1.5 py-0.5 rounded border border-[rgba(110,150,215,0.28)] text-[#93a7c8] text-[11px] cursor-pointer"
+                                      className="px-1.5 py-0.5 rounded-md border border-border text-muted-foreground hover:text-foreground hover:bg-accent text-[11px] cursor-pointer"
                                     >
                                       Cancel
                                     </button>
@@ -1102,7 +1109,7 @@ export function BottomWorkstationDrawer({
                                         );
                                         setPaperTpSlError(null);
                                       }}
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/12 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer"
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary/15 border border-primary/35 text-primary hover:bg-primary hover:text-primary-foreground text-[11px] font-semibold transition-colors cursor-pointer"
                                     >
                                       <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
                                       <span>
@@ -1122,11 +1129,11 @@ export function BottomWorkstationDrawer({
                                           : `Price must move past BE (${formatPrice(bePriceRounded, precision)}) to set Breakeven SL`
                                       }
                                       onClick={() => toggleActionConfirm(`paper:${pos.id}`, 'be')}
-                                      className={`px-2 py-0.5 rounded border disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-bold transition-colors cursor-pointer ${
+                                      className={`px-2 py-0.5 rounded-md border disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-bold transition-colors cursor-pointer ${
                                         pendingActionConfirm?.key === `paper:${pos.id}` &&
                                         pendingActionConfirm.action === 'be'
-                                          ? 'bg-[#00e0ff] border-[#00e0ff] text-[#04060d]'
-                                          : 'bg-[#00e0ff]/12 border-[#00e0ff]/35 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d]'
+                                          ? 'bg-primary border-primary text-primary-foreground'
+                                          : 'bg-primary/15 border-primary/35 text-primary hover:bg-primary hover:text-primary-foreground'
                                       }`}
                                     >
                                       BE
@@ -1142,11 +1149,11 @@ export function BottomWorkstationDrawer({
                                   }
                                   onClick={() => toggleActionConfirm(`paper:${pos.id}`, 'reverse')}
                                   title="Reverse position at live price"
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer ${
                                     pendingActionConfirm?.key === `paper:${pos.id}` &&
                                     pendingActionConfirm.action === 'reverse'
-                                      ? 'bg-[#00e0ff] text-[#04060d]'
-                                      : 'bg-[#162442] text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d]'
+                                      ? 'bg-primary border-primary text-primary-foreground'
+                                      : 'bg-secondary border-border text-foreground hover:bg-accent'
                                   }`}
                                 >
                                   <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
@@ -1161,11 +1168,11 @@ export function BottomWorkstationDrawer({
                                     pendingActionConfirm.action === 'close'
                                   }
                                   onClick={() => toggleActionConfirm(`paper:${pos.id}`, 'close')}
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer ${
                                     pendingActionConfirm?.key === `paper:${pos.id}` &&
                                     pendingActionConfirm.action === 'close'
-                                      ? 'bg-[#ff4d6d] text-white'
-                                      : 'bg-[#ff4d6d]/18 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white'
+                                      ? 'bg-destructive border-destructive text-destructive-foreground'
+                                      : 'bg-destructive/15 border-destructive/35 text-rose-400 hover:bg-destructive hover:text-destructive-foreground'
                                   }`}
                                 >
                                   <X className="w-3 h-3" aria-hidden="true" />
@@ -1192,7 +1199,7 @@ export function BottomWorkstationDrawer({
                                       openedAtMs: pos.openedAt,
                                     })
                                   }
-                                  className="inline-flex items-center justify-center p-1 rounded bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                                  className="inline-flex items-center justify-center p-1 rounded-md bg-secondary/70 border border-border text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
                                 >
                                   <Share2 className="w-3 h-3" aria-hidden="true" />
                                 </button>
@@ -1237,12 +1244,12 @@ export function BottomWorkstationDrawer({
 
             {paperSubTab === 'orders' &&
               (paperAccount.orders.length === 0 ? (
-                <div className="p-6 text-center text-xs text-[#64779a]">
+                <div className="p-6 text-center text-xs text-muted-foreground">
                   No pending paper orders. Place a Limit or Stop order in the Trade panel to see draggable order lines on the chart.
                 </div>
               ) : (
                 <table className="w-full text-left border-collapse text-xs font-mono-tabular">
-                  <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                  <thead className="sticky top-0 bg-card text-[10.5px] uppercase tracking-wider text-muted-foreground border-b border-border">
                     <tr>
                       <th className="py-2 px-3.5">Symbol</th>
                       <th className="py-2 px-2">Type</th>
@@ -1255,19 +1262,19 @@ export function BottomWorkstationDrawer({
                       <th className="py-2 px-3.5 text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                  <tbody className="divide-y divide-border/70">
                     {paperAccount.orders.map((ord) => {
                       const mark = currentPricesBySymbol[ord.symbol];
                       const precision = ord.price < 1 ? 5 : ord.price < 100 ? 3 : 2;
                       const isEditingOrd =
                         editingPaperTarget?.kind === 'order' && editingPaperTarget.id === ord.id;
                       return (
-                        <tr key={ord.id} className="hover:bg-[#090f1e]/80">
+                        <tr key={ord.id} className="hover:bg-muted/40 transition-colors">
                           <td className="py-2 px-3.5">
                             <button
                               type="button"
                               onClick={() => onSelectSymbol?.(ord.symbol)}
-                              className="font-bold text-[#e6eefc] hover:text-[#00e0ff] cursor-pointer"
+                              className="font-bold text-foreground hover:text-primary cursor-pointer"
                             >
                               {ord.symbol}
                             </button>
@@ -1276,14 +1283,14 @@ export function BottomWorkstationDrawer({
                             <span
                               className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
                                 ord.side === 'Buy'
-                                  ? 'bg-[#00ff9d]/12 text-[#00ff9d]'
-                                  : 'bg-[#ff4d6d]/12 text-[#ff4d6d]'
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : 'bg-rose-500/15 text-rose-400'
                               }`}
                             >
                               {ord.side} {ord.orderType}
                             </span>
                           </td>
-                          <td className="py-2 px-2 text-right text-[#e6eefc]">
+                          <td className="py-2 px-2 text-right text-foreground">
                             {isEditingOrd ? (
                               <input
                                 type="number"
@@ -1296,19 +1303,19 @@ export function BottomWorkstationDrawer({
                                 }}
                                 placeholder="Qty"
                                 aria-label={`Order quantity for ${ord.symbol} order`}
-                                className="w-24 bg-[#04060d] border border-[#00e0ff]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#e6eefc] focus:outline-none"
+                                className="w-24 bg-background border border-input rounded px-1.5 py-0.5 text-right text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                               />
                             ) : (
                               <span>{ord.qty.toFixed(ord.qty >= 100 ? 1 : 4)}</span>
                             )}
                           </td>
-                          <td className="py-2 px-2 text-right text-[#e6eefc]">
+                          <td className="py-2 px-2 text-right text-foreground">
                             {formatPrice(ord.price, precision)}
                           </td>
-                          <td className="py-2 px-2 text-right text-[#93a7c8]">
+                          <td className="py-2 px-2 text-right text-muted-foreground">
                             {mark ? formatPrice(mark, precision) : '—'}
                           </td>
-                          <td className="py-2 px-2 text-right text-[#00ff9d]">
+                          <td className="py-2 px-2 text-right text-emerald-400">
                             {isEditingOrd ? (
                               <input
                                 type="number"
@@ -1320,7 +1327,7 @@ export function BottomWorkstationDrawer({
                                 }}
                                 placeholder="TP"
                                 aria-label={`Take profit for ${ord.symbol} order`}
-                                className="w-24 bg-[#04060d] border border-[#00ff9d]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#00ff9d] focus:outline-none"
+                                className="w-24 bg-background border border-emerald-500/60 rounded px-1.5 py-0.5 text-right text-[11px] text-emerald-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
                               />
                             ) : ord.takeProfit ? (
                               formatPrice(ord.takeProfit, precision)
@@ -1328,7 +1335,7 @@ export function BottomWorkstationDrawer({
                               '—'
                             )}
                           </td>
-                          <td className="py-2 px-2 text-right text-[#ff4d6d]">
+                          <td className="py-2 px-2 text-right text-rose-400">
                             {isEditingOrd ? (
                               <input
                                 type="number"
@@ -1340,7 +1347,7 @@ export function BottomWorkstationDrawer({
                                 }}
                                 placeholder="SL"
                                 aria-label={`Stop loss for ${ord.symbol} order`}
-                                className="w-24 bg-[#04060d] border border-[#ff4d6d]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#ff4d6d] focus:outline-none"
+                                className="w-24 bg-background border border-rose-500/60 rounded px-1.5 py-0.5 text-right text-[11px] text-rose-400 focus:outline-none focus:ring-1 focus:ring-rose-500"
                               />
                             ) : ord.stopLoss ? (
                               formatPrice(ord.stopLoss, precision)
@@ -1348,10 +1355,10 @@ export function BottomWorkstationDrawer({
                               '—'
                             )}
                             {isEditingOrd && paperTpSlError && (
-                              <div className="text-[10px] text-[#ff4d6d] mt-0.5">{paperTpSlError}</div>
+                              <div className="text-[10px] text-rose-400 mt-0.5">{paperTpSlError}</div>
                             )}
                           </td>
-                          <td className="py-2 px-2 text-[10.5px] whitespace-nowrap text-[#93a7c8]">
+                          <td className="py-2 px-2 text-[10.5px] whitespace-nowrap text-muted-foreground">
                             {formatPaperTradeTimestamp(ord.createdAt, timezone)}
                           </td>
                           <td className="py-2 px-3.5 text-right">
@@ -1410,7 +1417,7 @@ export function BottomWorkstationDrawer({
                                         setEditingPaperTarget(null);
                                         setPaperTpSlError(null);
                                       }}
-                                      className="px-2 py-0.5 rounded bg-[#00e0ff] text-[#04060d] text-[11px] font-bold cursor-pointer"
+                                      className="px-2 py-0.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-[11px] font-bold cursor-pointer"
                                     >
                                       Save
                                     </button>
@@ -1420,7 +1427,7 @@ export function BottomWorkstationDrawer({
                                         setEditingPaperTarget(null);
                                         setPaperTpSlError(null);
                                       }}
-                                      className="px-1.5 py-0.5 rounded border border-[rgba(110,150,215,0.28)] text-[#93a7c8] text-[11px] cursor-pointer"
+                                      className="px-1.5 py-0.5 rounded-md border border-border text-muted-foreground hover:text-foreground hover:bg-accent text-[11px] cursor-pointer"
                                     >
                                       Cancel
                                     </button>
@@ -1439,7 +1446,7 @@ export function BottomWorkstationDrawer({
                                       );
                                       setPaperTpSlError(null);
                                     }}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/12 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary/15 border border-primary/35 text-primary hover:bg-primary hover:text-primary-foreground text-[11px] font-semibold transition-colors cursor-pointer"
                                   >
                                     <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
                                     <span>Edit Qty / TP/SL</span>
@@ -1449,7 +1456,7 @@ export function BottomWorkstationDrawer({
                                 <button
                                   type="button"
                                   onClick={() => onCancelPaperOrder(ord.id)}
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/15 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white text-[11px] font-semibold cursor-pointer"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-destructive/15 border border-destructive/35 text-rose-400 hover:bg-destructive hover:text-destructive-foreground text-[11px] font-semibold transition-colors cursor-pointer"
                                 >
                                   <X className="w-3 h-3" aria-hidden="true" />
                                   <span>Cancel</span>
@@ -1466,12 +1473,12 @@ export function BottomWorkstationDrawer({
 
             {paperSubTab === 'history' &&
               (paperAccount.history.length === 0 ? (
-                <div className="p-6 text-center text-xs text-[#64779a]">
+                <div className="p-6 text-center text-xs text-muted-foreground">
                   Closed paper trades and TP/SL executions will be logged here.
                 </div>
               ) : (
                 <table className="w-full text-left border-collapse text-xs font-mono-tabular">
-                  <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                  <thead className="sticky top-0 bg-card text-[10.5px] uppercase tracking-wider text-muted-foreground border-b border-border">
                     <tr>
                       <th className="py-2 px-3.5">Symbol</th>
                       <th className="py-2 px-2">Side</th>
@@ -1483,7 +1490,7 @@ export function BottomWorkstationDrawer({
                       <th className="py-2 px-3.5 text-right">Realized P&amp;L</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                  <tbody className="divide-y divide-border/70">
                     {paperAccount.history.map((item) => {
                       const precision = item.entryPrice < 1 ? 5 : item.entryPrice < 100 ? 3 : 2;
                       const lev = item.leverage && item.leverage > 0 ? item.leverage : 1;
@@ -1494,16 +1501,16 @@ export function BottomWorkstationDrawer({
                       const exitLabel = getPaperExitTimingLabel(item.reason);
                       const exitColorClass =
                         item.reason === 'take_profit'
-                          ? 'text-[#00ff9d]'
+                          ? 'text-emerald-400'
                           : item.reason === 'stop_loss'
-                            ? 'text-[#ff4d6d]'
-                            : 'text-[#cbd5e1]';
+                            ? 'text-rose-400'
+                            : 'text-foreground/85';
                       return (
-                        <tr key={item.id} className="hover:bg-[#090f1e]/80">
-                          <td className="py-2 px-3.5 font-bold text-[#e6eefc]">
+                        <tr key={item.id} className="hover:bg-muted/40 transition-colors">
+                          <td className="py-2 px-3.5 font-bold text-foreground">
                             {item.symbol}
                             {item.leverage ? (
-                              <span className="ml-1.5 text-[10px] font-normal text-[#64779a]">
+                              <span className="ml-1.5 text-[10px] font-normal text-muted-foreground">
                                 {item.leverage}x
                               </span>
                             ) : null}
@@ -1511,32 +1518,32 @@ export function BottomWorkstationDrawer({
                           <td className="py-2 px-2">
                             <span
                               className={`text-[10px] font-bold uppercase ${
-                                item.side === 'Buy' ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                item.side === 'Buy' ? 'text-emerald-400' : 'text-rose-400'
                               }`}
                             >
                               {item.side === 'Buy' ? 'LONG' : 'SHORT'}
                             </span>
                           </td>
-                          <td className="py-2 px-2 text-right text-[#cbd5e1]">
+                          <td className="py-2 px-2 text-right text-foreground/85">
                             {item.qty.toFixed(item.qty >= 100 ? 1 : 4)}
                           </td>
-                          <td className="py-2 px-2 text-right text-[#93a7c8]">
+                          <td className="py-2 px-2 text-right text-muted-foreground">
                             {formatPrice(item.entryPrice, precision)}
                           </td>
-                          <td className="py-2 px-2 text-right text-[#e6eefc]">
+                          <td className="py-2 px-2 text-right text-foreground">
                             {formatPrice(item.exitPrice, precision)}
                           </td>
-                          <td className="py-2 px-2 text-[10.5px] uppercase text-[#7c90b0]">
+                          <td className="py-2 px-2 text-[10.5px] uppercase text-muted-foreground">
                             {item.reason.replace('_', ' ')}
                           </td>
-                          <td className="py-2 px-2 text-[10.5px] leading-snug whitespace-nowrap text-[#93a7c8]">
+                          <td className="py-2 px-2 text-[10.5px] leading-snug whitespace-nowrap text-muted-foreground">
                             <div>
-                              <span className="text-[#64779a]">Created:</span>{' '}
+                              <span className="text-muted-foreground/75">Created:</span>{' '}
                               {formatPaperTradeTimestamp(createdTs, timezone)}
                             </div>
                             <div>
-                              <span className="text-[#64779a]">Entered:</span>{' '}
-                              <span className="text-[#cbd5e1]">
+                              <span className="text-muted-foreground/75">Entered:</span>{' '}
+                              <span className="text-foreground/85">
                                 {formatPaperTradeTimestamp(item.openedAt, timezone)}
                               </span>
                             </div>
@@ -1549,7 +1556,7 @@ export function BottomWorkstationDrawer({
                           </td>
                           <td
                             className={`py-2 px-3.5 text-right font-semibold ${
-                              item.pnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                              item.pnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'
                             }`}
                           >
                             <div className="inline-flex items-center justify-end gap-2">
@@ -1580,7 +1587,7 @@ export function BottomWorkstationDrawer({
                                       closeReason: item.reason,
                                     })
                                   }
-                                  className="inline-flex items-center justify-center p-1 rounded bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                                  className="inline-flex items-center justify-center p-1 rounded-md bg-secondary/70 border border-border text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
                                 >
                                   <Share2 className="w-3 h-3" aria-hidden="true" />
                                 </button>
@@ -1601,10 +1608,10 @@ export function BottomWorkstationDrawer({
       {open && activeTab === 'paper' && brokerMode === 'bybit' && (
         <div
           style={{ height: `${drawerHeight}px` }}
-          className="border-t border-[rgba(110,150,215,0.22)] flex flex-col min-h-0 bg-[#04060d]"
+          className="border-t border-border flex flex-col min-h-0 bg-background"
         >
           {/* Bybit Read-Only Account Summary & Sub-Tabs Strip (strictly zero fund editing / reset controls) */}
-          <div className="px-3.5 py-1.5 border-b border-[rgba(110,150,215,0.22)] bg-[#090f1e]/95 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="px-3.5 py-1.5 border-b border-border bg-card/95 flex flex-wrap items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-1.5 flex-wrap">
               {(
                 [
@@ -1620,10 +1627,10 @@ export function BottomWorkstationDrawer({
                   type="button"
                   data-testid={`desktop-bybit-subtab-${sub.id}`}
                   onClick={() => setPaperSubTab(sub.id)}
-                  className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
                     paperSubTab === sub.id
-                      ? 'bg-[#00e0ff]/16 text-[#00e0ff] border border-[#00e0ff]/45'
-                      : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/60 border border-transparent'
+                      ? 'bg-primary text-primary-foreground border border-primary'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-accent border border-transparent'
                   }`}
                 >
                   {sub.label}
@@ -1636,7 +1643,7 @@ export function BottomWorkstationDrawer({
                 </button>
               ))}
               {bybitStatus?.connected && (
-                <span className="ml-1 px-1.5 py-0.5 rounded bg-[#162442] text-[9.5px] font-semibold uppercase tracking-wide text-[#cbd5e1]">
+                <span className="ml-1 px-1.5 py-0.5 rounded bg-secondary border border-border text-[9.5px] font-semibold uppercase tracking-wide text-foreground">
                   {activeBybitName} · {bybitEnvBadge}
                 </span>
               )}
@@ -1645,38 +1652,38 @@ export function BottomWorkstationDrawer({
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] font-mono-tabular">
               {bybitStatus?.connected && bybitDashboard && (
                 <>
-                  <span className="text-[#93a7c8]">
+                  <span className="text-muted-foreground">
                     Wallet{' '}
-                    <strong className="text-[#e6eefc]">
+                    <strong className="text-foreground">
                       ${bybitDashboard.wallet.totalWalletBalance.toFixed(2)}
                     </strong>
                   </span>
-                  <span className="text-[#93a7c8]">
+                  <span className="text-muted-foreground">
                     Equity{' '}
-                    <strong className="text-[#e6eefc]">
+                    <strong className="text-foreground">
                       ${bybitLiveEquity.toFixed(2)}
                     </strong>
                   </span>
-                  <span className="text-[#93a7c8]">
+                  <span className="text-muted-foreground">
                     Available{' '}
-                    <strong className="text-[#cbd5e1]">
+                    <strong className="text-foreground/85">
                       ${bybitDashboard.wallet.totalAvailableBalance.toFixed(2)}
                     </strong>
                   </span>
-                  <span className="text-[#93a7c8]">
+                  <span className="text-muted-foreground">
                     Open P&amp;L{' '}
                     <strong
-                      className={bybitUnrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}
+                      className={bybitUnrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}
                     >
                       {bybitUnrealizedPnl >= 0 ? '+' : ''}${bybitUnrealizedPnl.toFixed(2)}
                     </strong>
                   </span>
                   {bybitClosedStats.totalTrades > 0 && (
-                    <span className="text-[#93a7c8]">
+                    <span className="text-muted-foreground">
                       Closed P&amp;L{' '}
                       <strong
                         className={
-                          bybitClosedStats.netPnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                          bybitClosedStats.netPnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'
                         }
                       >
                         {bybitClosedStats.netPnlUsd >= 0 ? '+' : '-'}$
@@ -1699,7 +1706,7 @@ export function BottomWorkstationDrawer({
                   disabled={bybitLoading}
                   title="Refresh Bybit positions & wallet"
                   aria-label="Refresh Bybit account"
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff]/45 text-[10.5px] cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-secondary/70 border border-border text-muted-foreground hover:text-foreground hover:bg-accent text-[10.5px] transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`w-3 h-3 ${bybitLoading ? 'animate-spin' : ''}`}
@@ -1715,15 +1722,15 @@ export function BottomWorkstationDrawer({
           <div className="flex-1 overflow-auto min-h-0">
             {!user ? (
               <div className="p-6 text-center space-y-2.5">
-                <Lock className="w-5 h-5 text-[#00e0ff] mx-auto" aria-hidden="true" />
-                <div className="text-xs text-[#93a7c8]">
+                <Lock className="w-5 h-5 text-primary mx-auto" aria-hidden="true" />
+                <div className="text-xs text-muted-foreground">
                   Sign in to view and manage your live Bybit V5 positions and orders.
                 </div>
                 {onOpenAuth && (
                   <button
                     type="button"
                     onClick={onOpenAuth}
-                    className="px-3.5 py-1.5 rounded bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-xs font-semibold cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer"
                   >
                     Sign In / Create Account
                   </button>
@@ -1731,16 +1738,16 @@ export function BottomWorkstationDrawer({
               </div>
             ) : !bybitStatus?.connected ? (
               <div className="p-6 text-center space-y-2.5">
-                <KeyRound className="w-5 h-5 text-[#00e0ff] mx-auto" aria-hidden="true" />
-                <div className="text-xs text-[#93a7c8]">
+                <KeyRound className="w-5 h-5 text-primary mx-auto" aria-hidden="true" />
+                <div className="text-xs text-muted-foreground">
                   Connect your Bybit V5 API Key &amp; Secret (Mainnet, Demo, or Testnet) in the Trade panel to see live positions here.
                 </div>
-                {bybitError && <div className="text-[11px] text-[#ff4d6d]">{bybitError}</div>}
+                {bybitError && <div className="text-[11px] text-rose-400">{bybitError}</div>}
                 {onOpenTradePanel && (
                   <button
                     type="button"
                     onClick={onOpenTradePanel}
-                    className="px-3.5 py-1.5 rounded bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-xs font-semibold cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer"
                   >
                     Open Bybit API Setup
                   </button>
@@ -1749,20 +1756,20 @@ export function BottomWorkstationDrawer({
             ) : (
               <>
                 {bybitError && (
-                  <div className="px-3.5 py-1.5 bg-[#ff4d6d]/10 border-b border-[#ff4d6d]/35 text-[11px] text-[#ff4d6d]">
+                  <div className="px-3.5 py-1.5 bg-destructive/15 border-b border-destructive/35 text-[11px] text-rose-400">
                     {bybitError}
                   </div>
                 )}
 
                 {paperSubTab === 'positions' &&
                   (bybitPositions.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-[#64779a]">
+                    <div className="p-6 text-center text-xs text-muted-foreground">
                       No open Bybit positions on {activeBybitName} ({bybitEnvBadge}).
                     </div>
                   ) : (
                     <div>
                       <table className="w-full text-left border-collapse text-xs font-mono-tabular">
-                        <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                        <thead className="sticky top-0 bg-card text-[10.5px] uppercase tracking-wider text-muted-foreground border-b border-border">
                           <tr>
                             <th className="py-2 px-3.5">Symbol</th>
                             <th className="py-2 px-2">Side</th>
@@ -1785,7 +1792,7 @@ export function BottomWorkstationDrawer({
                             <th className="py-2 px-3.5 text-right">Actions</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                        <tbody className="divide-y divide-border/70">
                           {bybitPositions.map((pos) => {
                             const posKey = `${pos.symbol}-${pos.side}`;
                             const livePos = computeLiveBybitPositionPnl(
@@ -1826,16 +1833,16 @@ export function BottomWorkstationDrawer({
                               editingPaperTarget.id === posKey;
                             const isBusy = savingBybitActionKey === posKey;
                           return (
-                            <tr key={posKey} className="hover:bg-[#090f1e]/80">
+                            <tr key={posKey} className="hover:bg-muted/40 transition-colors">
                               <td className="py-2 px-3.5">
                                 <button
                                   type="button"
                                   onClick={() => onSelectSymbol?.(pos.symbol)}
-                                  className="font-bold text-[#e6eefc] hover:text-[#00e0ff] cursor-pointer"
+                                  className="font-bold text-foreground hover:text-primary cursor-pointer"
                                 >
                                   {pos.symbol}
                                 </button>
-                                <span className="ml-1.5 text-[10px] text-[#64779a]">
+                                <span className="ml-1.5 text-[10px] text-muted-foreground">
                                   {pos.leverage}x
                                 </span>
                               </td>
@@ -1843,40 +1850,40 @@ export function BottomWorkstationDrawer({
                                 <span
                                   className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
                                     pos.side === 'Buy'
-                                      ? 'bg-[#00ff9d]/12 text-[#00ff9d]'
-                                      : 'bg-[#ff4d6d]/12 text-[#ff4d6d]'
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : 'bg-rose-500/15 text-rose-400'
                                   }`}
                                 >
                                   {pos.side === 'Buy' ? 'LONG' : 'SHORT'}
                                 </span>
                               </td>
-                              <td className="py-2 px-2 text-right text-[#e6eefc]">
+                              <td className="py-2 px-2 text-right text-foreground">
                                 {pos.size.toFixed(pos.size >= 100 ? 1 : 4)}
                               </td>
-                              <td className="py-2 px-2 text-right text-[#cbd5e1]">
+                              <td className="py-2 px-2 text-right text-foreground/85">
                                 {formatPrice(pos.avgPrice, precision)}
                               </td>
-                              <td className="py-2 px-2 text-right text-[#e6eefc]">
+                              <td className="py-2 px-2 text-right text-foreground">
                                 {formatPrice(mark, precision)}
                               </td>
                               <td
                                 data-testid={`desktop-bybit-be-${posKey}`}
                                 title={`Breakeven price covering entry + exit fees (${formatCommissionRatePct(commissionRatePct)}/side)`}
-                                className="py-2 px-2 text-right text-[#00e0ff] font-semibold"
+                                className="py-2 px-2 text-right text-primary font-semibold"
                               >
                                 {formatPrice(feeMetrics.breakevenPrice, precision)}
                               </td>
                               <td
                                 data-testid={`desktop-bybit-comm-${posKey}`}
                                 title={`Entry ${formatCommissionUsd(feeMetrics.entryCommissionUsd)} + Est. Exit ${formatCommissionUsd(feeMetrics.exitCommissionUsd)} @ ${formatCommissionRatePct(commissionRatePct)}/side`}
-                                className="py-2 px-2 text-right text-[#93a7c8]"
+                                className="py-2 px-2 text-right text-muted-foreground"
                               >
                                 -{formatCommissionUsd(feeMetrics.totalCommissionUsd)}
                               </td>
-                              <td className="py-2 px-2 text-right text-[#93a7c8]">
+                              <td className="py-2 px-2 text-right text-muted-foreground">
                                 {pos.liqPrice ? formatPrice(pos.liqPrice, precision) : '—'}
                               </td>
-                              <td className="py-2 px-2 text-right text-[#00ff9d]">
+                              <td className="py-2 px-2 text-right text-emerald-400">
                                 {isEditingPos ? (
                                   <input
                                     type="number"
@@ -1888,7 +1895,7 @@ export function BottomWorkstationDrawer({
                                     }}
                                     placeholder="TP"
                                     aria-label={`Bybit take profit for ${pos.symbol}`}
-                                    className="w-24 bg-[#04060d] border border-[#00ff9d]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#00ff9d] focus:outline-none"
+                                    className="w-24 bg-background border border-emerald-500/60 rounded px-1.5 py-0.5 text-right text-[11px] text-emerald-400 focus:outline-none focus:ring-1 focus:ring-emerald-500"
                                   />
                                 ) : pos.takeProfit ? (
                                   formatPrice(pos.takeProfit, precision)
@@ -1896,7 +1903,7 @@ export function BottomWorkstationDrawer({
                                   '—'
                                 )}
                               </td>
-                              <td className="py-2 px-2 text-right text-[#ff4d6d]">
+                              <td className="py-2 px-2 text-right text-rose-400">
                                 {isEditingPos ? (
                                   <input
                                     type="number"
@@ -1908,7 +1915,7 @@ export function BottomWorkstationDrawer({
                                     }}
                                     placeholder="SL"
                                     aria-label={`Bybit stop loss for ${pos.symbol}`}
-                                    className="w-24 bg-[#04060d] border border-[#ff4d6d]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#ff4d6d] focus:outline-none"
+                                    className="w-24 bg-background border border-rose-500/60 rounded px-1.5 py-0.5 text-right text-[11px] text-rose-400 focus:outline-none focus:ring-1 focus:ring-rose-500"
                                   />
                                 ) : pos.stopLoss ? (
                                   formatPrice(pos.stopLoss, precision)
@@ -1919,7 +1926,7 @@ export function BottomWorkstationDrawer({
                               <td className="py-2 px-2 text-right">
                                 <LivePnlPulseBadge pnlUsd={livePos.pnlUsd} roiPct={livePos.roiPct} />
                                 {isEditingPos && paperTpSlError && (
-                                  <div className="text-[10px] text-[#ff4d6d] mt-0.5">
+                                  <div className="text-[10px] text-rose-400 mt-0.5">
                                     {paperTpSlError}
                                   </div>
                                 )}
@@ -1972,7 +1979,7 @@ export function BottomWorkstationDrawer({
                                               setSavingBybitActionKey(null);
                                             }
                                           }}
-                                          className="px-2 py-0.5 rounded bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                          className="px-2 py-0.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-[11px] font-bold cursor-pointer disabled:opacity-50"
                                         >
                                           Save
                                         </button>
@@ -1982,7 +1989,7 @@ export function BottomWorkstationDrawer({
                                             setEditingPaperTarget(null);
                                             setPaperTpSlError(null);
                                           }}
-                                          className="px-1.5 py-0.5 rounded border border-[rgba(110,150,215,0.28)] text-[#93a7c8] text-[11px] cursor-pointer"
+                                          className="px-1.5 py-0.5 rounded-md border border-border text-muted-foreground hover:text-foreground hover:bg-accent text-[11px] cursor-pointer"
                                         >
                                           Cancel
                                         </button>
@@ -2008,7 +2015,7 @@ export function BottomWorkstationDrawer({
                                             );
                                             setPaperTpSlError(null);
                                           }}
-                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/12 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer"
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary/15 border border-primary/35 text-primary hover:bg-primary hover:text-primary-foreground text-[11px] font-semibold transition-colors cursor-pointer"
                                         >
                                           <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
                                           <span>
@@ -2032,11 +2039,11 @@ export function BottomWorkstationDrawer({
                                           onClick={() =>
                                             toggleActionConfirm(`bybit:${posKey}`, 'be')
                                           }
-                                          className={`px-2 py-0.5 rounded border disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-bold transition-colors cursor-pointer ${
+                                          className={`px-2 py-0.5 rounded-md border disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-bold transition-colors cursor-pointer ${
                                             pendingActionConfirm?.key === `bybit:${posKey}` &&
                                             pendingActionConfirm.action === 'be'
-                                              ? 'bg-[#00e0ff] border-[#00e0ff] text-[#04060d]'
-                                              : 'bg-[#00e0ff]/12 border-[#00e0ff]/35 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d]'
+                                              ? 'bg-primary border-primary text-primary-foreground'
+                                              : 'bg-primary/15 border-primary/35 text-primary hover:bg-primary hover:text-primary-foreground'
                                           }`}
                                         >
                                           BE
@@ -2054,11 +2061,11 @@ export function BottomWorkstationDrawer({
                                       onClick={() =>
                                         toggleActionConfirm(`bybit:${posKey}`, 'close')
                                       }
-                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
                                         pendingActionConfirm?.key === `bybit:${posKey}` &&
                                         pendingActionConfirm.action === 'close'
-                                          ? 'bg-[#ff4d6d] text-white'
-                                          : 'bg-[#ff4d6d]/18 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white'
+                                          ? 'bg-destructive border-destructive text-destructive-foreground'
+                                          : 'bg-destructive/15 border-destructive/35 text-rose-400 hover:bg-destructive hover:text-destructive-foreground'
                                       }`}
                                     >
                                       <X className="w-3 h-3" aria-hidden="true" />
@@ -2092,7 +2099,7 @@ export function BottomWorkstationDrawer({
                                           openedAtMs,
                                         });
                                       }}
-                                      className="inline-flex items-center justify-center p-1 rounded bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                                      className="inline-flex items-center justify-center p-1 rounded-md bg-secondary/70 border border-border text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
                                     >
                                       <Share2 className="w-3 h-3" aria-hidden="true" />
                                     </button>
@@ -2158,45 +2165,45 @@ export function BottomWorkstationDrawer({
                   ))}
 
                 {paperSubTab === 'overall_pnl' && (
-                  <div data-testid="desktop-bybit-overall-pnl-panel" className="divide-y divide-[rgba(110,150,215,0.16)]">
+                  <div data-testid="desktop-bybit-overall-pnl-panel" className="divide-y divide-border/70">
                     {/* Overall P&L Summary Strip */}
-                    <div className="px-3.5 py-2.5 bg-[#060b17] space-y-2">
+                    <div className="px-3.5 py-2.5 bg-background space-y-2">
                       <div className="grid grid-cols-3 gap-2 font-mono-tabular">
-                        <div className="rounded-lg border border-[rgba(110,150,215,0.18)] bg-[#040812] px-3 py-2">
-                          <div className="text-[10px] uppercase tracking-wider text-[#7c90b0]">
+                        <div className="rounded-lg border border-border bg-card px-3 py-2">
+                          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
                             {activeBybitName} Open P&amp;L
                           </div>
                           <div
                             className={`text-sm font-bold ${
-                              bybitUnrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                              bybitUnrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
                             }`}
                           >
                             {bybitUnrealizedPnl >= 0 ? '+' : '-'}$
                             {Math.abs(bybitUnrealizedPnl).toFixed(2)}
                           </div>
                         </div>
-                        <div className="rounded-lg border border-[rgba(110,150,215,0.18)] bg-[#040812] px-3 py-2">
-                          <div className="text-[10px] uppercase tracking-wider text-[#7c90b0]">
+                        <div className="rounded-lg border border-border bg-card px-3 py-2">
+                          <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
                             {activeBybitName} Closed P&amp;L
                           </div>
                           <div
                             className={`text-sm font-bold ${
-                              bybitClosedStats.netPnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                              bybitClosedStats.netPnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'
                             }`}
                           >
                             {bybitClosedStats.netPnlUsd >= 0 ? '+' : '-'}$
                             {Math.abs(bybitClosedStats.netPnlUsd).toFixed(2)}
                           </div>
                         </div>
-                        <div className="rounded-lg border border-[#00e0ff]/30 bg-[#040812] px-3 py-2">
-                          <div className="text-[10px] uppercase tracking-wider text-[#00e0ff]">
+                        <div className="rounded-lg border border-primary/40 bg-card px-3 py-2">
+                          <div className="text-[10px] uppercase tracking-wider text-primary">
                             {activeBybitName} Overall P&amp;L
                           </div>
                           <div
                             className={`text-sm font-bold ${
                               bybitUnrealizedPnl + bybitClosedStats.netPnlUsd >= 0
-                                ? 'text-[#00ff9d]'
-                                : 'text-[#ff4d6d]'
+                                ? 'text-emerald-400'
+                                : 'text-rose-400'
                             }`}
                           >
                             {bybitUnrealizedPnl + bybitClosedStats.netPnlUsd >= 0 ? '+' : '-'}$
@@ -2214,39 +2221,39 @@ export function BottomWorkstationDrawer({
                               onClick={() => onSelectBybitSlot?.(acc.slot)}
                               className={`text-left rounded-lg border px-2.5 py-1.5 transition-colors cursor-pointer ${
                                 acc.slot === activeBybitSlot
-                                  ? 'border-[#00e0ff]/45 bg-[#00e0ff]/10'
-                                  : 'border-[rgba(110,150,215,0.16)] bg-[#040812] hover:border-[#00e0ff]/30'
+                                  ? 'border-primary/60 bg-primary/10'
+                                  : 'border-border bg-card hover:border-primary/40'
                               }`}
                             >
-                              <div className="flex items-center justify-between gap-1 text-[10px] text-[#93a7c8]">
-                                <span className="font-semibold text-[#e6eefc] truncate">
+                              <div className="flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
+                                <span className="font-semibold text-foreground truncate">
                                   {acc.name}
                                 </span>
-                                <span className="text-[9px] text-[#7c90b0]">
+                                <span className="text-[9px] text-muted-foreground">
                                   {acc.openPositionsCount} pos
                                 </span>
                               </div>
                               <div
                                 className={`text-xs font-bold ${
-                                  acc.openPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                  acc.openPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
                                 }`}
                               >
                                 {acc.openPnl >= 0 ? '+' : '-'}${Math.abs(acc.openPnl).toFixed(2)}
                               </div>
                             </button>
                           ))}
-                          <div className="rounded-lg border border-[#00e0ff]/35 bg-[#081226] px-2.5 py-1.5">
-                            <div className="flex items-center justify-between text-[10px] text-[#00e0ff]">
+                          <div className="rounded-lg border border-primary/40 bg-primary/10 px-2.5 py-1.5">
+                            <div className="flex items-center justify-between text-[10px] text-primary">
                               <span className="font-semibold">Combined Both</span>
-                              <span className="text-[9px] text-[#93a7c8]">
+                              <span className="text-[9px] text-muted-foreground">
                                 ${multiAccountOverallSummary.combinedEquity.toFixed(0)} eq
                               </span>
                             </div>
                             <div
                               className={`text-xs font-bold ${
                                 multiAccountOverallSummary.combinedOpenPnl >= 0
-                                  ? 'text-[#00ff9d]'
-                                  : 'text-[#ff4d6d]'
+                                  ? 'text-emerald-400'
+                                  : 'text-rose-400'
                               }`}
                             >
                               {multiAccountOverallSummary.combinedOpenPnl >= 0 ? '+' : '-'}$
@@ -2281,12 +2288,12 @@ export function BottomWorkstationDrawer({
                       onSelectSymbol={onSelectSymbol}
                     />
                     {bybitClosedPnl.length === 0 ? (
-                      <div className="p-6 text-center text-xs text-[#64779a]">
+                      <div className="p-6 text-center text-xs text-muted-foreground">
                         No closed Bybit positions recorded on {bybitEnvBadge} yet.
                       </div>
                     ) : (
                       <table className="w-full text-left border-collapse text-xs font-mono-tabular">
-                        <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                        <thead className="sticky top-0 bg-card text-[10.5px] uppercase tracking-wider text-muted-foreground border-b border-border">
                           <tr>
                             <th className="py-2 px-3.5">Symbol</th>
                             <th className="py-2 px-2">Side</th>
@@ -2297,22 +2304,22 @@ export function BottomWorkstationDrawer({
                             <th className="py-2 px-3.5 text-right">Closed P&amp;L</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                        <tbody className="divide-y divide-border/70">
                           {bybitClosedPnl.map((rec) => {
                             const precision =
                               rec.avgEntryPrice < 1 ? 5 : rec.avgEntryPrice < 100 ? 3 : 2;
                             const roiPct = computeClosedRecordRoiPct(rec);
                             return (
-                              <tr key={rec.id} className="hover:bg-[#090f1e]/80">
+                              <tr key={rec.id} className="hover:bg-muted/40 transition-colors">
                                 <td className="py-2 px-3.5">
                                   <button
                                     type="button"
                                     onClick={() => onSelectSymbol?.(rec.symbol)}
-                                    className="font-bold text-[#e6eefc] hover:text-[#00e0ff] cursor-pointer"
+                                    className="font-bold text-foreground hover:text-primary cursor-pointer"
                                   >
                                     {rec.symbol}
                                   </button>
-                                  <span className="ml-1.5 text-[10px] text-[#64779a]">
+                                  <span className="ml-1.5 text-[10px] text-muted-foreground">
                                     {rec.leverage}x
                                   </span>
                                 </td>
@@ -2320,23 +2327,23 @@ export function BottomWorkstationDrawer({
                                   <span
                                     className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
                                       rec.side === 'Buy'
-                                        ? 'bg-[#00ff9d]/12 text-[#00ff9d]'
-                                        : 'bg-[#ff4d6d]/12 text-[#ff4d6d]'
+                                        ? 'bg-emerald-500/15 text-emerald-400'
+                                        : 'bg-rose-500/15 text-rose-400'
                                     }`}
                                   >
                                     {rec.side === 'Buy' ? 'LONG' : 'SHORT'}
                                   </span>
                                 </td>
-                                <td className="py-2 px-2 text-right text-[#cbd5e1]">
+                                <td className="py-2 px-2 text-right text-foreground/85">
                                   {rec.qty.toFixed(rec.qty >= 100 ? 1 : 4)}
                                 </td>
-                                <td className="py-2 px-2 text-right text-[#93a7c8]">
+                                <td className="py-2 px-2 text-right text-muted-foreground">
                                   {formatPrice(rec.avgEntryPrice, precision)}
                                 </td>
-                                <td className="py-2 px-2 text-right text-[#e6eefc]">
+                                <td className="py-2 px-2 text-right text-foreground">
                                   {formatPrice(rec.avgExitPrice, precision)}
                                 </td>
-                                <td className="py-2 px-2 text-right text-[10.5px] text-[#7c90b0]">
+                                <td className="py-2 px-2 text-right text-[10.5px] text-muted-foreground">
                                   {rec.updatedTime
                                     ? new Date(rec.updatedTime).toLocaleString([], {
                                         month: 'short',
@@ -2348,7 +2355,7 @@ export function BottomWorkstationDrawer({
                                 </td>
                                 <td
                                   className={`py-2 px-3.5 text-right font-semibold ${
-                                    rec.closedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                    rec.closedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
                                   }`}
                                 >
                                   <div className="inline-flex items-center justify-end gap-2">
@@ -2395,7 +2402,7 @@ export function BottomWorkstationDrawer({
                                             closedAtMs: closedMs,
                                           });
                                         }}
-                                        className="inline-flex items-center justify-center p-1 rounded bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                                        className="inline-flex items-center justify-center p-1 rounded-md bg-secondary/70 border border-border text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
                                       >
                                         <Share2 className="w-3 h-3" aria-hidden="true" />
                                       </button>
@@ -2413,12 +2420,12 @@ export function BottomWorkstationDrawer({
 
                 {paperSubTab === 'orders' &&
                   (bybitOpenOrders.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-[#64779a]">
+                    <div className="p-6 text-center text-xs text-muted-foreground">
                       No open Bybit orders on {bybitEnvBadge}.
                     </div>
                   ) : (
                     <table className="w-full text-left border-collapse text-xs font-mono-tabular">
-                      <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                      <thead className="sticky top-0 bg-card text-[10.5px] uppercase tracking-wider text-muted-foreground border-b border-border">
                         <tr>
                           <th className="py-2 px-3.5">Symbol</th>
                           <th className="py-2 px-2">Type</th>
@@ -2431,7 +2438,7 @@ export function BottomWorkstationDrawer({
                           <th className="py-2 px-3.5 text-right">Action</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                      <tbody className="divide-y divide-border/70">
                         {bybitOpenOrders.map((ord) => {
                           const mark = currentPricesBySymbol[ord.symbol];
                           const precision = ord.price < 0.01 ? 6 : ord.price < 1 ? 5 : ord.price < 100 ? 3 : 2;
@@ -2440,12 +2447,12 @@ export function BottomWorkstationDrawer({
                             editingPaperTarget?.kind === 'bybit_order' &&
                             editingPaperTarget.id === ord.orderId;
                           return (
-                            <tr key={ord.orderId} className="hover:bg-[#090f1e]/80">
+                            <tr key={ord.orderId} className="hover:bg-muted/40 transition-colors">
                               <td className="py-2 px-3.5">
                                 <button
                                   type="button"
                                   onClick={() => onSelectSymbol?.(ord.symbol)}
-                                  className="font-bold text-[#e6eefc] hover:text-[#00e0ff] cursor-pointer"
+                                  className="font-bold text-foreground hover:text-primary cursor-pointer"
                                 >
                                   {ord.symbol}
                                 </button>
@@ -2454,14 +2461,14 @@ export function BottomWorkstationDrawer({
                                 <span
                                   className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
                                     ord.side === 'Buy'
-                                      ? 'bg-[#00ff9d]/12 text-[#00ff9d]'
-                                      : 'bg-[#ff4d6d]/12 text-[#ff4d6d]'
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : 'bg-rose-500/15 text-rose-400'
                                   }`}
                                 >
                                   {ord.side} {ord.orderType}
                                 </span>
                               </td>
-                              <td className="py-2 px-2 text-right text-[#e6eefc]">
+                              <td className="py-2 px-2 text-right text-foreground">
                                 {isEditingBybitOrd ? (
                                   <input
                                     type="number"
@@ -2474,30 +2481,30 @@ export function BottomWorkstationDrawer({
                                     }}
                                     placeholder="Qty"
                                     aria-label={`Bybit order quantity for ${ord.symbol}`}
-                                    className="w-24 bg-[#04060d] border border-[#00e0ff]/60 rounded px-1.5 py-0.5 text-right text-[11px] text-[#e6eefc] focus:outline-none"
+                                    className="w-24 bg-background border border-input rounded px-1.5 py-0.5 text-right text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                                   />
                                 ) : (
                                   <span>{ord.qty.toFixed(ord.qty >= 100 ? 1 : 4)}</span>
                                 )}
                                 {isEditingBybitOrd && paperTpSlError && (
-                                  <div className="text-[10px] text-[#ff4d6d] mt-0.5">
+                                  <div className="text-[10px] text-rose-400 mt-0.5">
                                     {paperTpSlError}
                                   </div>
                                 )}
                               </td>
-                              <td className="py-2 px-2 text-right text-[#e6eefc]">
+                              <td className="py-2 px-2 text-right text-foreground">
                                 {formatPrice(ord.price, precision)}
                               </td>
-                              <td className="py-2 px-2 text-right text-[#93a7c8]">
+                              <td className="py-2 px-2 text-right text-muted-foreground">
                                 {mark ? formatPrice(mark, precision) : '—'}
                               </td>
-                              <td className="py-2 px-2 text-right text-[#00ff9d]">
+                              <td className="py-2 px-2 text-right text-emerald-400">
                                 {ord.takeProfit ? formatPrice(ord.takeProfit, precision) : '—'}
                               </td>
-                              <td className="py-2 px-2 text-right text-[#00e0ff]">
+                              <td className="py-2 px-2 text-right text-rose-400">
                                 {ord.stopLoss ? formatPrice(ord.stopLoss, precision) : '—'}
                               </td>
-                              <td className="py-2 px-2 text-[10.5px] text-[#93a7c8]">
+                              <td className="py-2 px-2 text-[10.5px] text-muted-foreground">
                                 {ord.orderStatus}
                               </td>
                               <td className="py-2 px-3.5 text-right">
@@ -2532,7 +2539,7 @@ export function BottomWorkstationDrawer({
                                               setSavingBybitActionKey(null);
                                             }
                                           }}
-                                          className="px-2 py-0.5 rounded bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                          className="px-2 py-0.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-[11px] font-bold cursor-pointer disabled:opacity-50"
                                         >
                                           Save
                                         </button>
@@ -2542,7 +2549,7 @@ export function BottomWorkstationDrawer({
                                             setEditingPaperTarget(null);
                                             setPaperTpSlError(null);
                                           }}
-                                          className="px-1.5 py-0.5 rounded border border-[rgba(110,150,215,0.28)] text-[#93a7c8] text-[11px] cursor-pointer"
+                                          className="px-1.5 py-0.5 rounded-md border border-border text-muted-foreground hover:text-foreground hover:bg-accent text-[11px] cursor-pointer"
                                         >
                                           Cancel
                                         </button>
@@ -2559,7 +2566,7 @@ export function BottomWorkstationDrawer({
                                           setPaperQtyInput(String(ord.qty));
                                           setPaperTpSlError(null);
                                         }}
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/12 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary/15 border border-primary/35 text-primary hover:bg-primary hover:text-primary-foreground text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
                                       >
                                         <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
                                         <span>Edit Qty</span>
@@ -2577,7 +2584,7 @@ export function BottomWorkstationDrawer({
                                           setSavingBybitActionKey(null);
                                         }
                                       }}
-                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/15 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-destructive/15 border border-destructive/35 text-rose-400 hover:bg-destructive hover:text-destructive-foreground text-[11px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
                                     >
                                       <X className="w-3 h-3" aria-hidden="true" />
                                       <span>Cancel</span>
@@ -2594,12 +2601,12 @@ export function BottomWorkstationDrawer({
 
                 {paperSubTab === 'history' &&
                   (bybitExecutions.length === 0 ? (
-                    <div className="p-6 text-center text-xs text-[#64779a]">
+                    <div className="p-6 text-center text-xs text-muted-foreground">
                       Recent Bybit executions on {bybitEnvBadge} will appear here.
                     </div>
                   ) : (
                     <table className="w-full text-left border-collapse text-xs font-mono-tabular">
-                      <thead className="sticky top-0 bg-[#090f1e] text-[10.5px] uppercase tracking-wider text-[#7c90b0] border-b border-[rgba(110,150,215,0.18)]">
+                      <thead className="sticky top-0 bg-card text-[10.5px] uppercase tracking-wider text-muted-foreground border-b border-border">
                         <tr>
                           <th className="py-2 px-3.5">Symbol</th>
                           <th className="py-2 px-2">Side</th>
@@ -2610,47 +2617,47 @@ export function BottomWorkstationDrawer({
                           <th className="py-2 px-3.5 text-right">Time</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[rgba(110,150,215,0.12)]">
+                      <tbody className="divide-y divide-border/70">
                         {bybitExecutions.map((fill) => {
                           const precision =
                             fill.execPrice < 1 ? 5 : fill.execPrice < 100 ? 3 : 2;
                           return (
-                            <tr key={fill.execId} className="hover:bg-[#090f1e]/80">
-                              <td className="py-2 px-3.5 font-bold text-[#e6eefc]">
+                            <tr key={fill.execId} className="hover:bg-muted/40 transition-colors">
+                              <td className="py-2 px-3.5 font-bold text-foreground">
                                 {fill.symbol}
                               </td>
                               <td className="py-2 px-2">
                                 <span
                                   className={`text-[10px] font-bold uppercase ${
-                                    fill.side === 'Buy' ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                    fill.side === 'Buy' ? 'text-emerald-400' : 'text-rose-400'
                                   }`}
                                 >
                                   {fill.side === 'Buy' ? 'BUY' : 'SELL'}
                                 </span>
                               </td>
-                              <td className="py-2 px-2 text-[10.5px] text-[#93a7c8]">
+                              <td className="py-2 px-2 text-[10.5px] text-muted-foreground">
                                 {fill.orderType ?? fill.execType ?? 'Trade'}
                               </td>
-                              <td className="py-2 px-2 text-right text-[#cbd5e1]">
+                              <td className="py-2 px-2 text-right text-foreground/85">
                                 {fill.execQty.toFixed(fill.execQty >= 100 ? 1 : 4)}
                               </td>
-                              <td className="py-2 px-2 text-right text-[#e6eefc]">
+                              <td className="py-2 px-2 text-right text-foreground">
                                 {formatPrice(fill.execPrice, precision)}
                               </td>
                               <td
                                 className={`py-2 px-2 text-right font-semibold ${
                                   fill.execPnl > 0
-                                    ? 'text-[#00ff9d]'
+                                    ? 'text-emerald-400'
                                     : fill.execPnl < 0
-                                      ? 'text-[#ff4d6d]'
-                                      : 'text-[#64779a]'
+                                      ? 'text-rose-400'
+                                      : 'text-muted-foreground'
                                 }`}
                               >
                                 {fill.execPnl === 0
                                   ? '—'
                                   : `${fill.execPnl > 0 ? '+' : ''}$${fill.execPnl.toFixed(2)}`}
                               </td>
-                              <td className="py-2 px-3.5 text-right text-[#7c90b0]">
+                              <td className="py-2 px-3.5 text-right text-muted-foreground">
                                 {new Date(fill.execTime).toLocaleTimeString([], {
                                   hour: '2-digit',
                                   minute: '2-digit',
@@ -2673,7 +2680,7 @@ export function BottomWorkstationDrawer({
       {open && activeTab === 'alerts' && alertsPanelNode && (
         <div
           style={{ height: `${drawerHeight}px` }}
-          className="border-t border-[rgba(110,150,215,0.22)] flex flex-col min-h-0 overflow-hidden bg-[#04060d]"
+          className="border-t border-border flex flex-col min-h-0 overflow-hidden bg-background"
         >
           {alertsPanelNode}
         </div>
@@ -2683,38 +2690,38 @@ export function BottomWorkstationDrawer({
       {open && activeTab === 'replay' && (
         <div
           style={{ height: `${drawerHeight}px` }}
-          className="border-t border-[rgba(110,150,215,0.22)] flex flex-col min-h-0 bg-[#04060d]"
+          className="border-t border-border flex flex-col min-h-0 bg-background"
         >
           {/* Paper Account Summary Strip */}
-          <div className="px-3 py-1.5 border-b border-[rgba(110,150,215,0.22)] bg-[#090f1e]/90 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-mono-tabular">
-            <span className="text-[#93a7c8]">
-              Equity <strong className="text-[#e6eefc]">${replayStats.equity.toFixed(2)}</strong>
+          <div className="px-3 py-1.5 border-b border-border bg-card/90 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs font-mono-tabular">
+            <span className="text-muted-foreground">
+              Equity <strong className="text-foreground">${replayStats.equity.toFixed(2)}</strong>
             </span>
-            <span className="text-[#93a7c8]">
+            <span className="text-muted-foreground">
               Unrealized{' '}
-              <strong className={replayStats.unrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}>
+              <strong className={replayStats.unrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                 {replayStats.unrealizedPnl >= 0 ? '+' : ''}${replayStats.unrealizedPnl.toFixed(2)}
               </strong>
             </span>
-            <span className="text-[#93a7c8]">
+            <span className="text-muted-foreground">
               Realized{' '}
-              <strong className={replayStats.realizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}>
+              <strong className={replayStats.realizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                 {replayStats.realizedPnl >= 0 ? '+' : ''}${replayStats.realizedPnl.toFixed(2)}
               </strong>
             </span>
-            <span className="text-[#93a7c8]">
-              Win Rate <strong className="text-[#e6eefc]">{replayStats.winRatePct.toFixed(0)}%</strong> ({replayStats.totalTrades})
+            <span className="text-muted-foreground">
+              Win Rate <strong className="text-foreground">{replayStats.winRatePct.toFixed(0)}%</strong> ({replayStats.totalTrades})
             </span>
           </div>
 
-          <div className="flex-1 grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-[rgba(110,150,215,0.22)] min-h-0 overflow-hidden">
+          <ResizablePanelGroup orientation="horizontal" className="flex-1 min-h-0">
             {/* Open Positions */}
-            <div className="overflow-y-auto p-2.5">
-              <div className="font-sentinel text-[11px] font-bold uppercase tracking-wider text-[#93a7c8] mb-1.5">
+            <ResizablePanel defaultSize={50} minSize={25} className="overflow-y-auto p-2.5">
+              <div className="font-sentinel text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-1.5">
                 Open Replay Positions ({positions.length})
               </div>
               {positions.length === 0 ? (
-                <div className="text-xs text-[#64779a] py-4">
+                <div className="text-xs text-muted-foreground py-4">
                   No open replay positions. Activate Replay mode to simulate Long/Short perpetual entries.
                 </div>
               ) : (
@@ -2725,26 +2732,28 @@ export function BottomWorkstationDrawer({
                     return (
                       <div
                         key={pos.id}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded sentinel-card text-xs font-mono-tabular"
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-card border border-border text-xs font-mono-tabular"
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           <span
                             className={`font-sentinel font-bold uppercase ${
-                              pos.side === 'long' ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                              pos.side === 'long' ? 'text-emerald-400' : 'text-rose-400'
                             }`}
                           >
                             {pos.side}
                           </span>
-                          <span className="text-[#e6eefc] font-semibold">{pos.symbol}</span>
-                          <span className="text-[#93a7c8]">${pos.sizeUsdt}</span>
-                          <span className="text-[#64779a]">@{formatPrice(pos.entryPrice, 2)}</span>
+                          <span className="text-foreground font-semibold">{pos.symbol}</span>
+                          <span className="text-muted-foreground">${pos.sizeUsdt}</span>
+                          <span className="text-muted-foreground">@{formatPrice(pos.entryPrice, 2)}</span>
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
                           <LivePnlPulseBadge pnlUsd={pnlUsdt} roiPct={pnlPct} />
                           {onSharePnl && (
-                            <button
+                            <Button
                               type="button"
+                              variant="outline"
+                              size="icon-xs"
                               title="Share PnL Snapshot"
                               aria-label={`Share PnL snapshot for replay ${pos.symbol} position`}
                               onClick={() => {
@@ -2768,34 +2777,36 @@ export function BottomWorkstationDrawer({
                                   openedAtMs: pos.openedAtTime * 1000,
                                 });
                               }}
-                              className="inline-flex items-center justify-center p-1 rounded bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
                             >
                               <Share2 className="w-3 h-3" aria-hidden="true" />
-                            </button>
+                            </Button>
                           )}
-                          <button
+                          <Button
                             type="button"
+                            variant="destructive"
+                            size="xs"
                             onClick={() => onClosePosition(pos.id)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] rounded bg-[#162442] text-[#e6eefc] hover:bg-[#ff4d6d] hover:text-white cursor-pointer"
                           >
                             <X className="w-3 h-3" aria-hidden="true" />
                             <span>Close</span>
-                          </button>
+                          </Button>
                         </div>
                       </div>
                     );
                   })}
                 </div>
               )}
-            </div>
+            </ResizablePanel>
+
+            <ResizableHandle withHandle />
 
             {/* Closed Trade Ledger */}
-            <div className="overflow-y-auto p-2.5">
-              <div className="font-sentinel text-[11px] font-bold uppercase tracking-wider text-[#93a7c8] mb-1.5">
+            <ResizablePanel defaultSize={50} minSize={25} className="overflow-y-auto p-2.5">
+              <div className="font-sentinel text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-1.5">
                 Closed Trade Ledger ({closedTrades.length})
               </div>
               {closedTrades.length === 0 ? (
-                <div className="text-xs text-[#64779a] py-4">
+                <div className="text-xs text-muted-foreground py-4">
                   Closed replay trades and SL/TP executions will appear here.
                 </div>
               ) : (
@@ -2803,27 +2814,29 @@ export function BottomWorkstationDrawer({
                   {closedTrades.map((trade) => (
                     <div
                       key={`${trade.id}-${trade.closedAtTime}`}
-                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded sentinel-card text-xs font-mono-tabular"
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-card border border-border text-xs font-mono-tabular"
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <span
                           className={`font-sentinel font-bold uppercase ${
-                            trade.side === 'long' ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                            trade.side === 'long' ? 'text-emerald-400' : 'text-rose-400'
                           }`}
                         >
                           {trade.side}
                         </span>
-                        <span className="text-[#e6eefc]">{trade.symbol}</span>
-                        <span className="text-[#64779a] uppercase text-[10px]">{trade.reason.replace('_', ' ')}</span>
+                        <span className="text-foreground">{trade.symbol}</span>
+                        <span className="text-muted-foreground uppercase text-[10px]">{trade.reason.replace('_', ' ')}</span>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className={trade.pnlUsdt >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}>
+                        <span className={trade.pnlUsdt >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                           {trade.pnlUsdt >= 0 ? '+' : ''}${trade.pnlUsdt.toFixed(2)} ({trade.pnlPct >= 0 ? '+' : ''}
                           {trade.pnlPct.toFixed(2)}%)
                         </span>
                         {onSharePnl && (
-                          <button
+                          <Button
                             type="button"
+                            variant="outline"
+                            size="icon-xs"
                             title="Share PnL Snapshot"
                             aria-label={`Share PnL snapshot for closed replay ${trade.symbol} trade`}
                             onClick={() =>
@@ -2843,18 +2856,17 @@ export function BottomWorkstationDrawer({
                                 closeReason: trade.reason,
                               })
                             }
-                            className="inline-flex items-center justify-center p-1 rounded bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
                           >
                             <Share2 className="w-3 h-3" aria-hidden="true" />
-                          </button>
+                          </Button>
                         )}
                       </div>
                     </div>
                   ))}
                 </div>
               )}
-            </div>
-          </div>
+            </ResizablePanel>
+          </ResizablePanelGroup>
         </div>
       )}
 
@@ -2862,27 +2874,27 @@ export function BottomWorkstationDrawer({
       {open && activeTab === 'alert_logs' && (
         <div
           style={{ height: `${drawerHeight}px` }}
-          className="border-t border-[rgba(110,150,215,0.22)] overflow-y-auto bg-[#04060d] divide-y divide-[rgba(110,150,215,0.14)]"
+          className="border-t border-border overflow-y-auto bg-background divide-y divide-border/70"
         >
           {alertLogs.length === 0 ? (
-            <div className="p-6 text-center text-xs text-[#64779a]">
+            <div className="p-6 text-center text-xs text-muted-foreground">
               No triggered alerts yet. Create an SMC Sentinel or Price alert and click Play to test live delivery.
             </div>
           ) : (
             alertLogs.map((log) => (
               <div
                 key={log.id}
-                className="px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs hover:bg-[#090f1e]/80"
+                className="px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs hover:bg-card/80"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="font-sentinel font-bold tracking-wide text-[#00e0ff] shrink-0">
+                  <span className="font-sentinel font-bold tracking-wide text-primary shrink-0">
                     {log.symbol}
                   </span>
-                  <span className="text-[#e6eefc] truncate">{log.message}</span>
+                  <span className="text-foreground truncate">{log.message}</span>
                 </div>
-                <div className="flex items-center gap-3 text-[11px] font-mono-tabular text-[#93a7c8] shrink-0">
+                <div className="flex items-center gap-3 text-[11px] font-mono-tabular text-muted-foreground shrink-0">
                   <span>@{formatPrice(log.triggerPrice, 2)}</span>
-                  <span className="text-[#64779a]">{log.deliveredChannels.join(', ')}</span>
+                  <span>{log.deliveredChannels.join(', ')}</span>
                   <span>
                     {new Date(log.triggeredAt).toLocaleTimeString([], {
                       hour: '2-digit',
@@ -2901,99 +2913,106 @@ export function BottomWorkstationDrawer({
       {open && activeTab === 'scripts' && (
         <div
           style={{ height: `${drawerHeight}px` }}
-          className="border-t border-[rgba(110,150,215,0.22)] grid grid-cols-1 md:grid-cols-[220px_1fr] min-h-0"
+          className="border-t border-border min-h-0 bg-background"
         >
-          <div className="border-b md:border-b-0 md:border-r border-[rgba(110,150,215,0.22)] flex flex-col min-h-0 bg-[#090f1e]/90">
-            <div className="px-3 py-2 border-b border-[rgba(110,150,215,0.22)] flex items-center justify-between">
-              <span className="text-[11px] font-medium text-[#93a7c8]">Saved Scripts</span>
-              <button
-                type="button"
-                onClick={handleNew}
-                aria-label="Create new indicator script"
-                className="inline-flex items-center gap-1 text-[11px] text-[#00e0ff] hover:underline cursor-pointer"
-              >
-                <Plus className="w-3 h-3" aria-hidden="true" />
-                <span>New</span>
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto divide-y divide-[rgba(110,150,215,0.14)]">
-              {scripts.map((s) => (
-                <div
-                  key={s.id}
-                  className={`px-3 py-2 flex items-center justify-between gap-2 text-xs ${
-                    selectedId === s.id ? 'bg-[#00e0ff]/12' : 'hover:bg-[#162442]/45'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => selectScript(s)}
-                    className="flex-1 text-left truncate text-[#e6eefc] cursor-pointer"
-                  >
-                    {s.name}
-                  </button>
-                  <input
-                    type="checkbox"
-                    checked={s.enabled}
-                    onChange={() => onToggleScript(s.id)}
-                    aria-label={`Toggle ${s.name} on chart`}
-                    className="accent-[#00e0ff] cursor-pointer"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => onDeleteScript(s.id)}
-                    aria-label={`Delete ${s.name}`}
-                    className="text-[#93a7c8] hover:text-[#ff4d6d] cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex flex-col min-h-0 bg-[#04060d]">
-            <div className="px-3 py-1.5 border-b border-[rgba(110,150,215,0.22)] flex flex-wrap items-center justify-between gap-2">
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                aria-label="Indicator script name"
-                className="bg-[#040914] border border-[rgba(110,150,215,0.26)] rounded px-2.5 py-1 text-xs text-[#e6eefc] w-52 focus:outline-none focus:border-[#00e0ff]"
-              />
-
-              <div className="flex items-center gap-2">
-                {runError && (
-                  <span className="text-[11px] text-[#ff4d6d]" role="alert">
-                    {runError}
-                  </span>
-                )}
-                {runFeedback && (
-                  <span className="text-[11px] text-[#00ff9d]" role="status">
-                    {runFeedback}
-                  </span>
-                )}
-                <button
+          <ResizablePanelGroup orientation="horizontal" className="h-full min-h-0">
+            <ResizablePanel defaultSize={24} minSize={16} maxSize={45} className="flex flex-col min-h-0 bg-card/90">
+              <div className="px-3 py-2 border-b border-border flex items-center justify-between">
+                <span className="text-[11px] font-medium text-muted-foreground">Saved Scripts</span>
+                <Button
                   type="button"
-                  onClick={handleValidateAndApply}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded sentinel-grad-btn cursor-pointer"
+                  variant="ghost"
+                  size="xs"
+                  onClick={handleNew}
+                  aria-label="Create new indicator script"
+                  className="text-primary h-6 px-1.5"
                 >
-                  <Play className="w-3 h-3" aria-hidden="true" />
-                  <span>Save & Plot</span>
-                </button>
+                  <Plus className="w-3 h-3" aria-hidden="true" />
+                  <span>New</span>
+                </Button>
               </div>
-            </div>
 
-            <textarea
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              spellCheck={false}
-              aria-label="Custom JavaScript indicator source code"
-              className="flex-1 w-full bg-[#04060d] text-[#e6eefc] font-mono-tabular text-xs p-3 resize-none focus:outline-none"
-            />
-          </div>
+              <div className="flex-1 overflow-y-auto divide-y divide-border/60">
+                {scripts.map((s) => (
+                  <div
+                    key={s.id}
+                    className={`px-3 py-2 flex items-center justify-between gap-2 text-xs ${
+                      selectedId === s.id ? 'bg-primary/15' : 'hover:bg-accent/50'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => selectScript(s)}
+                      className="flex-1 text-left truncate text-foreground cursor-pointer"
+                    >
+                      {s.name}
+                    </button>
+                    <Checkbox
+                      checked={s.enabled}
+                      onCheckedChange={() => onToggleScript(s.id)}
+                      aria-label={`Toggle ${s.name} on chart`}
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => onDeleteScript(s.id)}
+                      aria-label={`Delete ${s.name}`}
+                      className="text-muted-foreground hover:text-destructive"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </ResizablePanel>
+
+            <ResizableHandle withHandle />
+
+            <ResizablePanel defaultSize={76} minSize={40} className="flex flex-col min-h-0 bg-background">
+              <div className="px-3 py-1.5 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-card/60">
+                <Input
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  aria-label="Indicator script name"
+                  className="h-7 text-xs w-52"
+                />
+
+                <div className="flex items-center gap-2">
+                  {runError && (
+                    <span className="text-[11px] text-destructive" role="alert">
+                      {runError}
+                    </span>
+                  )}
+                  {runFeedback && (
+                    <span className="text-[11px] text-emerald-400" role="status">
+                      {runFeedback}
+                    </span>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleValidateAndApply}
+                    className="h-7 text-xs font-semibold"
+                  >
+                    <Play className="w-3 h-3" aria-hidden="true" />
+                    <span>Save &amp; Plot</span>
+                  </Button>
+                </div>
+              </div>
+
+              <Textarea
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                spellCheck={false}
+                aria-label="Custom JavaScript indicator source code"
+                className="flex-1 w-full rounded-none border-0 bg-background text-foreground font-mono-tabular text-xs p-3 resize-none focus-visible:ring-0"
+              />
+            </ResizablePanel>
+          </ResizablePanelGroup>
         </div>
       )}
     </section>
   );
-}
+});

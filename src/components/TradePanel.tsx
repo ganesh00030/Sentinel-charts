@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   Eye,
@@ -78,6 +78,28 @@ import {
 } from '../lib/paperTrading';
 import { BrokerAccountDropdownMenu } from './BrokerAccountDropdownMenu';
 import { LivePnlPulseBadge } from './LivePnlPulseBadge';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible';
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Slider } from '@/components/ui/slider';
+import { Switch } from '@/components/ui/switch';
 import { BybitLogoIcon, SentinelBotLogo } from './SentinelLogoIcon';
 
 export interface TradeLevelDragPatch {
@@ -148,7 +170,7 @@ const SIZING_MODES: ReadonlyArray<{
 const QUICK_RR_PRESETS = [1, 1.5, 2, 3, 5] as const;
 const BROKER_MODE_STORAGE_KEY = 'sentinel_trade_broker_mode_v1';
 
-export function TradePanel({
+export const TradePanel = memo(function TradePanel({
   symbol,
   currentPrice,
   currentPricesBySymbol,
@@ -276,6 +298,7 @@ export function TradePanel({
   );
   const [sizingMode, setSizingMode] = useState<TradeSizingMode>('risk_usd');
   const [sizingMenuOpen, setSizingMenuOpen] = useState(false);
+  const [riskSummaryOpen, setRiskSummaryOpen] = useState(true);
   const [sizingValueStr, setSizingValueStr] = useState('100');
   const [balanceStr, setBalanceStr] = useState(() => {
     const bal = (externalPaperAccount ?? loadPaperAccount()).balanceUsd;
@@ -1062,17 +1085,17 @@ export function TradePanel({
   return (
     <div
       data-testid="trade-panel"
-      className="flex flex-col h-full min-h-0 bg-[#131722] text-[#f1f5f9]"
+      className="flex flex-col h-full min-h-0 bg-card text-card-foreground"
     >
       {/* Top Broker Switcher Dropdown (Sentinel Paper vs Bybit API) + Symbol */}
-      <div className="px-3 py-2 border-b border-[#242a38] flex items-center justify-between gap-2 shrink-0">
+      <div className="px-3 py-2 border-b border-border flex items-center justify-between gap-2 shrink-0 bg-sidebar/70">
         <div className="relative min-w-0" ref={brokerMenuRef}>
           <button
             type="button"
             data-testid="broker-mode-trigger"
             onClick={() => setBrokerMenuOpen((v) => !v)}
             aria-expanded={brokerMenuOpen}
-            className="inline-flex items-center gap-2 px-2 py-1 rounded-md bg-[#0d1118] border border-[#2a2e39] hover:border-[#10b981] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-2 px-2 py-1 rounded-md bg-background border border-border hover:border-primary transition-colors cursor-pointer"
           >
             {brokerMode === 'paper' ? (
               <SentinelBotLogo className="w-5 h-5 shrink-0" />
@@ -1202,8 +1225,8 @@ export function TradePanel({
             onClick={() => setSide('Sell')}
             className={`px-3 py-2 rounded-lg text-left transition-all cursor-pointer border ${
               side === 'Sell'
-                ? 'bg-[#ef4444] border-[#f87171] text-white shadow-md'
-                : 'bg-[#1c202c] border-[#2a2e39] text-[#cbd5e1] hover:border-[#ef4444]/60'
+                ? 'bg-rose-600 border-rose-500 text-white shadow-sm'
+                : 'bg-card border-border text-muted-foreground hover:text-foreground hover:border-rose-500/50'
             }`}
           >
             <div className="text-[11px] opacity-90">Sell</div>
@@ -1217,8 +1240,8 @@ export function TradePanel({
             onClick={() => setSide('Buy')}
             className={`px-3 py-2 rounded-lg text-right transition-all cursor-pointer border ${
               side === 'Buy'
-                ? 'bg-[#2962ff] border-[#5b8cff] text-white shadow-md'
-                : 'bg-[#1c202c] border-[#2a2e39] text-[#cbd5e1] hover:border-[#2962ff]/60'
+                ? 'bg-emerald-600 border-emerald-500 text-white shadow-sm'
+                : 'bg-card border-border text-muted-foreground hover:text-foreground hover:border-emerald-500/50'
             }`}
           >
             <div className="text-[11px] opacity-90">Buy</div>
@@ -1229,14 +1252,14 @@ export function TradePanel({
 
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-[#0d1118] border border-[#2a2e39] font-mono-tabular text-[10px] text-[#cbd5e1]"
+            className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-background border border-border font-mono-tabular text-[10px] text-muted-foreground"
           >
             {spread.toFixed(Math.min(2, priceScale))}
           </span>
         </div>
 
         {/* Order Type Tabs: Market | Limit | Stop */}
-        <div className="grid grid-cols-3 border-b border-[#242a38]">
+        <div className="grid grid-cols-3 border-b border-border">
           {(['Market', 'Limit', 'Stop'] as const).map((t) => (
             <button
               key={t}
@@ -1274,8 +1297,8 @@ export function TradePanel({
               }}
               className={`py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
                 orderType === t
-                  ? 'border-[#f1f5f9] text-[#f1f5f9]'
-                  : 'border-transparent text-[#787b86] hover:text-[#d1d4dc]'
+                  ? 'border-primary text-foreground'
+                  : 'border-transparent text-muted-foreground hover:text-foreground'
               }`}
             >
               {t}
@@ -1284,11 +1307,11 @@ export function TradePanel({
         </div>
 
         {/* Entry Price Input */}
-        <div className="space-y-1">
-          <label htmlFor="tv-trade-price" className="block text-[11px] text-[#9598a1]">
+        <Field className="gap-1">
+          <FieldLabel htmlFor="tv-trade-price" className="text-[11px] text-muted-foreground">
             {orderType === 'Stop' ? 'Stop trigger price' : 'Price'}
-          </label>
-          <div className="flex items-center bg-[#0d1118] border border-[#2a2e39] rounded-md px-2.5 py-1.5 focus-within:border-[#2962ff]">
+          </FieldLabel>
+          <div className="flex items-center bg-background border border-input rounded-md px-2.5 py-1.5 focus-within:border-ring">
             <input
               id="tv-trade-price"
               type="number"
@@ -1302,61 +1325,54 @@ export function TradePanel({
                   : entryPriceStr
               }
               onChange={(e) => setEntryPriceStr(e.target.value)}
-              className="w-full bg-transparent text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none disabled:opacity-65"
+              className="w-full bg-transparent text-xs font-mono-tabular text-foreground focus:outline-none disabled:opacity-65"
             />
-            <span className="text-[10px] font-mono-tabular text-[#787b86] whitespace-nowrap pl-2">
+            <span className="text-[10px] font-mono-tabular text-muted-foreground whitespace-nowrap pl-2">
               {orderType === 'Market'
                 ? 'Market'
                 : `${side === 'Buy' ? 'Ask' : 'Bid'} ${entryDeltaTicks >= 0 ? '+' : ''}${entryDeltaTicks}`}
             </span>
           </div>
-        </div>
+        </Field>
 
-        {/* Risk Calculator Sizing Mode Dropdown */}
+        {/* Risk Calculator Sizing Mode Select */}
         <div className="space-y-1.5" ref={sizingMenuRef}>
-          <div className="relative flex items-center justify-between">
-            <button
-              type="button"
-              data-testid="sizing-mode-trigger"
-              onClick={() => setSizingMenuOpen((v) => !v)}
-              aria-expanded={sizingMenuOpen}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-[#f1f5f9] hover:text-[#38bdf8] cursor-pointer"
+          <div className="flex items-center justify-between gap-2">
+            <Select
+              value={sizingMode}
+              onValueChange={(val) => {
+                if (val) {
+                  handleSelectSizingMode(val as TradeSizingMode);
+                  setSizingMenuOpen(false);
+                }
+              }}
             >
-              <span>{activeSizingMeta.label}</span>
-              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-
-            <span className="text-[10px] font-mono-tabular text-[#787b86]">
-              Lev {leverage}x
-            </span>
-
-            {sizingMenuOpen && (
-              <div
-                role="menu"
-                data-testid="sizing-mode-menu"
-                className="absolute left-0 top-6 z-40 w-48 bg-[#1e222d] border border-[#363a45] rounded-lg shadow-2xl py-1 overflow-hidden"
+              <SelectTrigger
+                size="sm"
+                data-testid="sizing-mode-trigger"
+                aria-label="Position sizing mode"
+                className="h-7 text-xs font-semibold min-w-[138px]"
               >
+                <SelectValue>{activeSizingMeta.label}</SelectValue>
+              </SelectTrigger>
+              <SelectContent data-testid="sizing-mode-menu">
                 {SIZING_MODES.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => handleSelectSizingMode(m.id)}
-                    className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between transition-colors cursor-pointer ${
-                      sizingMode === m.id
-                        ? 'bg-[#f1f5f9] text-[#07090e] font-semibold'
-                        : 'text-[#d1d4dc] hover:bg-[#2a2e39]'
-                    }`}
-                  >
-                    <span>{m.label}</span>
-                    <span className="text-[10px] opacity-70">{m.unitTag}</span>
-                  </button>
+                  <SelectItem key={m.id} value={m.id} className="text-xs">
+                    <span className="flex items-center justify-between gap-3 w-full">
+                      <span>{m.label}</span>
+                      <span className="text-[10px] text-muted-foreground">{m.unitTag}</span>
+                    </span>
+                  </SelectItem>
                 ))}
-              </div>
-            )}
+              </SelectContent>
+            </Select>
+
+            <Badge variant="outline" className="text-[10px] font-mono-tabular">
+              Lev {leverage}x
+            </Badge>
           </div>
 
-          <div className="flex items-center bg-[#0d1118] border border-[#2a2e39] rounded-md px-2.5 py-1.5 focus-within:border-[#2962ff]">
+          <div className="flex items-center bg-background border border-input rounded-md px-2.5 py-1.5 focus-within:border-ring">
             <input
               type="number"
               step="any"
@@ -1364,9 +1380,9 @@ export function TradePanel({
               data-testid="sizing-value-input"
               value={sizingValueStr}
               onChange={(e) => setSizingValueStr(e.target.value)}
-              className="w-full bg-transparent text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none"
+              className="w-full bg-transparent text-xs font-mono-tabular text-foreground focus:outline-none"
             />
-            <span className="text-[11px] font-mono-tabular text-[#9598a1] whitespace-nowrap pl-2">
+            <span className="text-[11px] font-mono-tabular text-muted-foreground whitespace-nowrap pl-2">
               {sizingMode === 'units'
                 ? `${riskCalc.marginUsd.toFixed(2)} USD`
                 : `${riskCalc.units} ${instrument?.baseCoin ?? 'QTY'}`}
@@ -1374,14 +1390,14 @@ export function TradePanel({
           </div>
           {(sizingMode === 'risk_usd' || sizingMode === 'risk_pct_balance') &&
             (!slEnabled || parsedSl === null) && (
-              <div className="text-[10px] text-[#f59e0b]">
+              <div className="text-[10px] text-amber-400">
                 Enable Stop Loss below to calculate position size from your{' '}
                 {sizingMode === 'risk_usd' ? 'USD risk' : '% balance risk'}.
               </div>
             )}
 
           {/* TradingView-style Quick Risk / Balance Slider */}
-          <div className="space-y-1 pt-0.5">
+          <div className="space-y-1.5 pt-0.5">
             {(() => {
               const isRiskMode = sizingMode === 'risk_pct_balance' || sizingMode === 'risk_usd';
               const sliderMax = isRiskMode ? 10 : 100;
@@ -1413,34 +1429,38 @@ export function TradePanel({
               return (
                 <>
                   <div className="flex items-center gap-2">
-                    <input
-                      type="range"
+                    <Slider
                       min={0}
                       max={sliderMax}
                       step={sliderStep}
-                      value={Number(sliderVal.toFixed(2))}
+                      value={[Number(sliderVal.toFixed(2))]}
                       aria-label={isRiskMode ? 'Risk % of balance slider' : 'Margin % of balance slider'}
-                      onChange={(e) => applySliderPct(Number(e.target.value))}
-                      className="flex-1 h-1 accent-[#2962ff] cursor-pointer"
+                      onValueChange={(val) => {
+                        const next = Array.isArray(val) ? val[0] : val;
+                        if (typeof next === 'number') applySliderPct(next);
+                      }}
+                      className="flex-1"
                     />
-                    <span className="min-w-[44px] text-right font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-[#0d1118] border border-[#242a38] text-[#cbd5e1]">
+                    <span className="min-w-[44px] text-right font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-background border border-border text-foreground">
                       {sliderVal.toFixed(isRiskMode ? 2 : 0)}%
                     </span>
                   </div>
                   <div className="grid grid-cols-5 gap-1">
                     {quickStops.map((stop) => (
-                      <button
+                      <Button
                         key={stop}
                         type="button"
-                        onClick={() => applySliderPct(stop)}
-                        className={`py-0.5 rounded text-[10px] font-mono-tabular border transition-colors cursor-pointer ${
+                        variant={
                           Math.abs(sliderVal - stop) < (isRiskMode ? 0.12 : 1.5)
-                            ? 'bg-[#2962ff]/20 border-[#2962ff] text-[#60a5fa] font-semibold'
-                            : 'bg-[#0d1118] border-[#1f2634] text-[#787b86] hover:text-[#e2e8f0]'
-                        }`}
+                            ? 'secondary'
+                            : 'outline'
+                        }
+                        size="xs"
+                        onClick={() => applySliderPct(stop)}
+                        className="h-6 px-1 font-mono-tabular text-[10px]"
                       >
                         {stop}%
-                      </button>
+                      </Button>
                     ))}
                   </div>
                 </>
@@ -1450,8 +1470,8 @@ export function TradePanel({
 
           {/* Account Balance & Leverage Controls (Bybit balance is strictly read-only) */}
           <div className="grid grid-cols-[1fr_92px] gap-2 pt-0.5">
-            <div className="flex items-center justify-between bg-[#0d1118] border border-[#1f2634] rounded px-2 py-1">
-              <span className="text-[10px] text-[#787b86]">
+            <div className="flex items-center justify-between bg-background border border-border rounded-md px-2 py-1">
+              <span className="text-[10px] text-muted-foreground">
                 {brokerMode === 'bybit' ? 'Bybit Bal' : 'Balance'}
               </span>
               {brokerMode === 'paper' ? (
@@ -1467,12 +1487,12 @@ export function TradePanel({
                       setPaperAccount((prev) => ({ ...prev, balanceUsd: num }));
                     }
                   }}
-                  className="w-20 bg-transparent text-right text-[11px] font-mono-tabular text-[#f1f5f9] focus:outline-none"
+                  className="w-20 bg-transparent text-right text-[11px] font-mono-tabular text-foreground focus:outline-none"
                 />
               ) : (
                 <span
                   data-testid="bybit-readonly-balance"
-                  className="text-right text-[11px] font-mono-tabular font-semibold text-[#f1f5f9] select-text"
+                  className="text-right text-[11px] font-mono-tabular font-semibold text-foreground select-text"
                 >
                   {status?.connected && dashboard
                     ? `$${liveBybitBalanceUsd.toFixed(2)}`
@@ -1482,8 +1502,8 @@ export function TradePanel({
                 </span>
               )}
             </div>
-            <div className="flex items-center justify-between bg-[#0d1118] border border-[#1f2634] rounded px-2 py-1">
-              <span className="text-[10px] text-[#787b86]">Lev</span>
+            <div className="flex items-center justify-between bg-background border border-border rounded-md px-2 py-1">
+              <span className="text-[10px] text-muted-foreground">Lev</span>
               <input
                 type="number"
                 min={1}
@@ -1493,40 +1513,40 @@ export function TradePanel({
                 onChange={(e) =>
                   setLeverage(Math.max(1, Math.min(maxLev, Number(e.target.value) || 1)))
                 }
-                className="w-10 bg-transparent text-right text-[11px] font-mono-tabular text-[#f1f5f9] focus:outline-none"
+                className="w-10 bg-transparent text-right text-[11px] font-mono-tabular text-foreground focus:outline-none"
               />
-              <span className="text-[10px] text-[#787b86]">x</span>
+              <span className="text-[10px] text-muted-foreground">x</span>
             </div>
           </div>
 
           {brokerMode === 'bybit' && status?.connected && dashboard && (
             <div
               data-testid="bybit-trade-wallet-summary"
-              className="grid grid-cols-2 gap-1.5 bg-[#0d1118] border border-[#00e0ff]/25 rounded-lg p-2 font-mono-tabular text-[10.5px]"
+              className="grid grid-cols-2 gap-1.5 bg-background border border-primary/25 rounded-lg p-2 font-mono-tabular text-[10.5px]"
             >
               <div className="flex items-center justify-between">
-                <span className="text-[#787b86]">Wallet</span>
-                <span className="text-[#cbd5e1] font-semibold">
+                <span className="text-muted-foreground">Wallet</span>
+                <span className="text-foreground font-semibold">
                   ${liveBybitSummary.walletBalance.toFixed(2)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#787b86]">Equity</span>
-                <span className="text-[#f1f5f9] font-bold">
+                <span className="text-muted-foreground">Equity</span>
+                <span className="text-foreground font-bold">
                   ${liveBybitSummary.liveEquity.toFixed(2)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#787b86]">Avail</span>
-                <span className="text-[#cbd5e1]">
+                <span className="text-muted-foreground">Avail</span>
+                <span className="text-foreground">
                   ${liveBybitSummary.availableBalance.toFixed(2)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#787b86]">Open P&amp;L</span>
+                <span className="text-muted-foreground">Open P&amp;L</span>
                 <span
                   className={`font-bold ${
-                    liveBybitSummary.liveOpenPnl >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'
+                    liveBybitSummary.liveOpenPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
                   }`}
                 >
                   {liveBybitSummary.liveOpenPnl >= 0 ? '+' : ''}$
@@ -1536,73 +1556,79 @@ export function TradePanel({
             </div>
           )}
 
-          {/* Live Auto-Calculated Position & Risk Summary */}
-          <div
+          {/* Live Auto-Calculated Position & Risk Summary (Collapsible) */}
+          <Collapsible
+            open={riskSummaryOpen}
+            onOpenChange={setRiskSummaryOpen}
             data-testid="risk-calculator-summary"
-            className="bg-[#0d1118] border border-[#242a38] rounded-lg p-2.5 space-y-1 font-mono-tabular text-[11px]"
+            className="bg-background border border-border rounded-lg p-2.5 font-mono-tabular text-[11px]"
           >
-            {linkedDrawingSymbol === symbol && (
-              <div className="flex items-center justify-between text-[10px] text-[#38bdf8] pb-1 mb-0.5 border-b border-[#1e2636]">
-                <span>Synced from Chart {side === 'Buy' ? 'Long' : 'Short'}</span>
-                <span>Auto-calc</span>
-              </div>
-            )}
-            <div className="flex justify-between">
-              <span className="text-[#787b86]">Units</span>
-              <span className="text-[#f1f5f9] font-semibold">
-                {riskCalc.units} {instrument?.baseCoin ?? ''}
+            <CollapsibleTrigger className="w-full flex items-center justify-between text-[10.5px] font-sans font-semibold text-muted-foreground hover:text-foreground cursor-pointer">
+              <span>
+                Position &amp; Risk Breakdown{' '}
+                {linkedDrawingSymbol === symbol ? '· Chart Synced' : ''}
               </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-[#787b86]">Order Value</span>
-              <span className="text-[#cbd5e1]">${riskCalc.orderValueUsd.toFixed(2)} USD</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-[#787b86]">USD Margin ({riskCalc.pctBalance.toFixed(2)}%)</span>
-              <span className="text-[#cbd5e1]">${riskCalc.marginUsd.toFixed(2)} USD</span>
-            </div>
-            {riskCalc.estLiquidationPrice !== null && (
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform ${riskSummaryOpen ? 'rotate-180' : ''}`}
+                aria-hidden="true"
+              />
+            </CollapsibleTrigger>
+            <CollapsibleContent className="space-y-1 pt-2">
               <div className="flex justify-between">
-                <span className="text-[#787b86]">Est. Liq. Price</span>
-                <span className="text-[#00e0ff]">
-                  {formatPrice(riskCalc.estLiquidationPrice, priceScale)}
+                <span className="text-muted-foreground">Units</span>
+                <span className="text-foreground font-semibold">
+                  {riskCalc.units} {instrument?.baseCoin ?? ''}
                 </span>
               </div>
-            )}
-            <div className="flex justify-between border-t border-[#1e2636] pt-1">
-              <span className="text-[#f43f5e]">Risk (Entry → SL)</span>
-              <span className="text-[#f43f5e] font-bold">
-                {riskCalc.riskUsd !== null
-                  ? `-$${riskCalc.riskUsd.toFixed(2)} (${(riskCalc.riskPctBalance ?? 0).toFixed(2)}%)`
-                  : 'Set SL'}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-[#10b981]">Reward (Entry → TP)</span>
-              <span className="text-[#10b981] font-bold">
-                {riskCalc.rewardUsd !== null
-                  ? `+$${riskCalc.rewardUsd.toFixed(2)} (${(riskCalc.rewardPctBalance ?? 0).toFixed(2)}%)`
-                  : 'Set TP'}
-              </span>
-            </div>
-          </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Order Value</span>
+                <span className="text-foreground">${riskCalc.orderValueUsd.toFixed(2)} USD</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">USD Margin ({riskCalc.pctBalance.toFixed(2)}%)</span>
+                <span className="text-foreground">${riskCalc.marginUsd.toFixed(2)} USD</span>
+              </div>
+              {riskCalc.estLiquidationPrice !== null && (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Est. Liq. Price</span>
+                  <span className="text-primary">
+                    {formatPrice(riskCalc.estLiquidationPrice, priceScale)}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between border-t border-border pt-1">
+                <span className="text-rose-400">Risk (Entry → SL)</span>
+                <span className="text-rose-400 font-bold">
+                  {riskCalc.riskUsd !== null
+                    ? `-$${riskCalc.riskUsd.toFixed(2)} (${(riskCalc.riskPctBalance ?? 0).toFixed(2)}%)`
+                    : 'Set SL'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-emerald-400">Reward (Entry → TP)</span>
+                <span className="text-emerald-400 font-bold">
+                  {riskCalc.rewardUsd !== null
+                    ? `+$${riskCalc.rewardUsd.toFixed(2)} (${(riskCalc.rewardPctBalance ?? 0).toFixed(2)}%)`
+                    : 'Set TP'}
+                </span>
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
         </div>
 
         {/* Take Profit, Stop Loss & Freely Changeable Risk/Reward Ratio */}
-        <div className="space-y-2.5 pt-1 border-t border-[#242a38]">
+        <div className="space-y-2.5 pt-1 border-t border-border">
           {/* Take Profit */}
           <div className="space-y-1">
             <div className="flex items-center justify-between">
-              <label htmlFor="tv-trade-tp" className="text-[11px] font-medium text-[#d1d4dc]">
+              <Label htmlFor="tv-trade-tp" className="text-[11px] font-medium text-foreground">
                 Take profit price
-              </label>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={tpEnabled}
+              </Label>
+              <Switch
+                size="sm"
+                checked={tpEnabled}
                 aria-label="Enable take profit"
-                onClick={() => {
-                  const next = !tpEnabled;
+                onCheckedChange={(next) => {
                   setTpEnabled(next);
                   if (next && !tpStr.trim() && effectiveEntry > 0) {
                     const parsedSlNum = slEnabled && slStr.trim() ? Number(slStr) : NaN;
@@ -1617,24 +1643,15 @@ export function TradePanel({
                     setTpStr(defaultTp.toFixed(priceScale));
                   }
                 }}
-                className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors cursor-pointer ${
-                  tpEnabled ? 'bg-[#f1f5f9]' : 'bg-[#2a2e39]'
-                }`}
-              >
-                <span
-                  className={`inline-block h-3 w-3 transform rounded-full transition-transform ${
-                    tpEnabled ? 'translate-x-3.5 bg-[#07090e]' : 'translate-x-0.5 bg-[#9598a1]'
-                  }`}
-                />
-              </button>
+              />
             </div>
             {tpEnabled && (
               <>
                 <div
-                  className={`flex items-center bg-[#0d1118] border rounded-md px-2.5 py-1.5 ${
+                  className={`flex items-center bg-background border rounded-md px-2.5 py-1.5 ${
                     riskCalc.tpValid
-                      ? 'border-[#2a2e39] focus-within:border-[#10b981]'
-                      : 'border-[#f43f5e]'
+                      ? 'border-input focus-within:border-emerald-500'
+                      : 'border-destructive'
                   }`}
                 >
                   <input
@@ -1644,9 +1661,9 @@ export function TradePanel({
                     value={tpStr}
                     onChange={(e) => setTpStr(e.target.value)}
                     placeholder="TP price"
-                    className="w-full bg-transparent text-xs font-mono-tabular text-[#10b981] focus:outline-none"
+                    className="w-full bg-transparent text-xs font-mono-tabular text-emerald-400 focus:outline-none"
                   />
-                  <span className="text-[10px] font-mono-tabular text-[#787b86] whitespace-nowrap pl-2">
+                  <span className="text-[10px] font-mono-tabular text-muted-foreground whitespace-nowrap pl-2">
                     {riskCalc.tpTicks !== null
                       ? `${riskCalc.tpTicks} ticks (${(riskCalc.tpPct ?? 0).toFixed(2)}%)`
                       : '—'}
@@ -1654,12 +1671,12 @@ export function TradePanel({
                 </div>
                 {riskCalc.rewardUsd !== null && (
                   <div className="flex items-center justify-between text-[10px] font-mono-tabular px-0.5">
-                    <span className={riskCalc.tpValid ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+                    <span className={riskCalc.tpValid ? 'text-emerald-400' : 'text-destructive'}>
                       {riskCalc.tpValid
                         ? `Est. Profit +$${riskCalc.rewardUsd.toFixed(2)}`
                         : `TP must be ${side === 'Buy' ? 'above' : 'below'} Entry`}
                     </span>
-                    <span className="text-[#10b981]/80">
+                    <span className="text-emerald-400/80">
                       +{(riskCalc.rewardPctBalance ?? 0).toFixed(2)}% bal
                     </span>
                   </div>
@@ -1671,16 +1688,14 @@ export function TradePanel({
           {/* Stop Loss */}
           <div className="space-y-1">
             <div className="flex items-center justify-between">
-              <label htmlFor="tv-trade-sl" className="text-[11px] font-medium text-[#d1d4dc]">
+              <Label htmlFor="tv-trade-sl" className="text-[11px] font-medium text-foreground">
                 Stop loss price
-              </label>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={slEnabled}
+              </Label>
+              <Switch
+                size="sm"
+                checked={slEnabled}
                 aria-label="Enable stop loss"
-                onClick={() => {
-                  const next = !slEnabled;
+                onCheckedChange={(next) => {
                   setSlEnabled(next);
                   if (!next && (sizingMode === 'risk_usd' || sizingMode === 'risk_pct_balance')) {
                     setSizingMode('pct_balance');
@@ -1693,24 +1708,15 @@ export function TradePanel({
                     setSlStr(defaultSl.toFixed(priceScale));
                   }
                 }}
-                className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors cursor-pointer ${
-                  slEnabled ? 'bg-[#f1f5f9]' : 'bg-[#2a2e39]'
-                }`}
-              >
-                <span
-                  className={`inline-block h-3 w-3 transform rounded-full transition-transform ${
-                    slEnabled ? 'translate-x-3.5 bg-[#07090e]' : 'translate-x-0.5 bg-[#9598a1]'
-                  }`}
-                />
-              </button>
+              />
             </div>
             {slEnabled && (
               <>
                 <div
-                  className={`flex items-center bg-[#0d1118] border rounded-md px-2.5 py-1.5 ${
+                  className={`flex items-center bg-background border rounded-md px-2.5 py-1.5 ${
                     riskCalc.slValid
-                      ? 'border-[#2a2e39] focus-within:border-[#f43f5e]'
-                      : 'border-[#f43f5e]'
+                      ? 'border-input focus-within:border-destructive'
+                      : 'border-destructive'
                   }`}
                 >
                   <input
@@ -1720,9 +1726,9 @@ export function TradePanel({
                     value={slStr}
                     onChange={(e) => setSlStr(e.target.value)}
                     placeholder="SL price"
-                    className="w-full bg-transparent text-xs font-mono-tabular text-[#00e0ff] focus:outline-none"
+                    className="w-full bg-transparent text-xs font-mono-tabular text-primary focus:outline-none"
                   />
-                  <span className="text-[10px] font-mono-tabular text-[#787b86] whitespace-nowrap pl-2">
+                  <span className="text-[10px] font-mono-tabular text-muted-foreground whitespace-nowrap pl-2">
                     {riskCalc.slTicks !== null
                       ? `${riskCalc.slTicks} ticks (${(riskCalc.slPct ?? 0).toFixed(2)}%)`
                       : '—'}
@@ -1730,12 +1736,12 @@ export function TradePanel({
                 </div>
                 {riskCalc.riskUsd !== null && (
                   <div className="flex items-center justify-between text-[10px] font-mono-tabular px-0.5">
-                    <span className="text-[#f43f5e]">
+                    <span className="text-rose-400">
                       {riskCalc.slValid
                         ? `Est. Loss -$${riskCalc.riskUsd.toFixed(2)}`
                         : `SL must be ${side === 'Buy' ? 'below' : 'above'} Entry`}
                     </span>
-                    <span className="text-[#f43f5e]/80">
+                    <span className="text-rose-400/80">
                       -{(riskCalc.riskPctBalance ?? 0).toFixed(2)}% bal
                     </span>
                   </div>
@@ -1745,13 +1751,13 @@ export function TradePanel({
           </div>
 
           {/* Freely Changeable Risk / Reward Ratio (Custom Input + Quick Ratio Presets) */}
-          <div className="bg-[#1c202c] border border-[#2a2e39] rounded-md p-2 space-y-1.5">
+          <div className="bg-muted/40 border border-border rounded-md p-2 space-y-1.5">
             <div className="flex items-center justify-between gap-2 text-xs">
-              <label htmlFor="tv-trade-rr" className="text-[#9598a1] whitespace-nowrap">
+              <Label htmlFor="tv-trade-rr" className="text-xs text-muted-foreground whitespace-nowrap">
                 Risk / Reward
-              </label>
-              <div className="flex items-center gap-1 bg-[#0d1118] border border-[#2a2e39] focus-within:border-[#10b981] rounded px-2 py-0.5">
-                <span className="text-[10px] font-mono-tabular text-[#787b86]">1 :</span>
+              </Label>
+              <div className="flex items-center gap-1 bg-background border border-input focus-within:border-emerald-500 rounded px-2 py-0.5">
+                <span className="text-[10px] font-mono-tabular text-muted-foreground">1 :</span>
                 <input
                   id="tv-trade-rr"
                   data-testid="trade-panel-rr"
@@ -1770,7 +1776,7 @@ export function TradePanel({
                     }
                   }}
                   placeholder="Any"
-                  className="w-14 bg-transparent text-right font-mono-tabular text-xs font-bold text-[#f1f5f9] focus:outline-none"
+                  className="w-14 bg-transparent text-right font-mono-tabular text-xs font-bold text-foreground focus:outline-none"
                 />
               </div>
             </div>
@@ -1779,46 +1785,47 @@ export function TradePanel({
                 const isNear =
                   riskCalc.riskReward !== null && Math.abs(riskCalc.riskReward - r) < 0.05;
                 return (
-                  <button
+                  <Button
                     key={r}
                     type="button"
+                    variant={isNear ? 'secondary' : 'outline'}
+                    size="xs"
                     onClick={() => applyFreeRiskRewardRatio(r)}
-                    className={`py-0.5 rounded text-[10px] font-mono-tabular border transition-colors cursor-pointer ${
-                      isNear
-                        ? 'bg-[#10b981]/20 border-[#10b981] text-[#10b981] font-semibold'
-                        : 'bg-[#0d1118] border-[#242a38] text-[#94a3b8] hover:text-[#f1f5f9]'
+                    className={`h-6 px-1 font-mono-tabular text-[10px] ${
+                      isNear ? 'border-emerald-500 text-emerald-400' : ''
                     }`}
                   >
                     1:{r}
-                  </button>
+                  </Button>
                 );
               })}
             </div>
           </div>
 
           {brokerMode === 'bybit' && (
-            <label className="flex items-center justify-between text-[11px] text-[#8b96a8] cursor-pointer">
-              <span>Reduce Only</span>
-              <input
-                type="checkbox"
+            <div className="flex items-center justify-between py-0.5">
+              <Label htmlFor="tv-trade-reduce-only" className="text-[11px] text-muted-foreground cursor-pointer">
+                Reduce Only
+              </Label>
+              <Checkbox
+                id="tv-trade-reduce-only"
                 checked={reduceOnly}
-                onChange={(e) => setReduceOnly(e.target.checked)}
-                className="accent-[#2962ff] cursor-pointer"
+                onCheckedChange={(checked) => setReduceOnly(Boolean(checked))}
               />
-            </label>
+            </div>
           )}
         </div>
 
         {/* Sentinel Paper Trading Positions, Pending Orders & History */}
         {brokerMode === 'paper' && (
-          <div className="pt-2 border-t border-[#242a38] space-y-2">
-            <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded bg-[#0d1118] border border-[#242a38] font-mono-tabular">
-              <span className="text-[#8b96a8]">Paper Equity</span>
-              <span className="font-bold text-[#f1f5f9]">
+          <div className="pt-2 border-t border-border space-y-2">
+            <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-card border border-border font-mono-tabular">
+              <span className="text-muted-foreground">Paper Equity</span>
+              <span className="font-bold text-foreground">
                 ${(paperAccount.balanceUsd + paperUnrealizedPnl).toFixed(2)}{' '}
                 <span
                   className={
-                    paperUnrealizedPnl >= 0 ? 'text-[#10b981] text-[10px]' : 'text-[#f43f5e] text-[10px]'
+                    paperUnrealizedPnl >= 0 ? 'text-emerald-400 text-[10px]' : 'text-rose-400 text-[10px]'
                   }
                 >
                   ({paperUnrealizedPnl >= 0 ? '+' : ''}${paperUnrealizedPnl.toFixed(2)})
@@ -1827,8 +1834,8 @@ export function TradePanel({
             </div>
 
             {paperAccount.positions.length > 0 && (
-              <div className="space-y-1">
-                <div className="text-[10px] font-semibold uppercase text-[#787b86]">
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   Paper Positions ({paperAccount.positions.length})
                 </div>
                 {paperAccount.positions.map((pos) => {
@@ -1852,10 +1859,10 @@ export function TradePanel({
                   return (
                     <div
                       key={pos.id}
-                      className="bg-[#0d1118] border border-[#242a38] rounded p-2 text-[11px] font-mono-tabular space-y-1.5"
+                      className="bg-card border border-border rounded-lg p-2.5 text-[11px] font-mono-tabular space-y-1.5"
                     >
                       <div className="flex justify-between items-center gap-1.5">
-                        <span className="font-bold">
+                        <span className="font-bold text-foreground">
                           {pos.symbol} {pos.side === 'Buy' ? 'LONG' : 'SHORT'} {pos.leverage}x
                         </span>
                         <div className="flex items-center gap-1.5">
@@ -1882,14 +1889,14 @@ export function TradePanel({
                                   openedAtMs: pos.openedAt,
                                 });
                               }}
-                              className="p-1 rounded text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#162033] transition-colors cursor-pointer"
+                              className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
                             >
                               <Share2 className="w-3 h-3" aria-hidden="true" />
                             </button>
                           )}
                         </div>
                       </div>
-                      <div className="flex justify-between items-center text-[10px] text-[#787b86]">
+                      <div className="flex justify-between items-center text-[10px] text-muted-foreground">
                         <span>
                           {pos.qty} @ {formatPrice(pos.entryPrice, posScale)}
                         </span>
@@ -1911,7 +1918,7 @@ export function TradePanel({
                                 setEditTpSlError(null);
                               }
                             }}
-                            className="inline-flex items-center gap-1 text-[#00e0ff] hover:underline cursor-pointer"
+                            className="inline-flex items-center gap-1 text-primary hover:underline cursor-pointer"
                           >
                             <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
                             <span>
@@ -1929,37 +1936,37 @@ export function TradePanel({
                               );
                               setNotice(`Closed paper ${pos.symbol} position.`);
                             }}
-                            className="text-[#f43f5e] hover:underline cursor-pointer"
+                            className="text-rose-400 hover:underline cursor-pointer"
                           >
                             Close Mkt
                           </button>
                         </div>
                       </div>
-                      <div className="flex items-center justify-between text-[10px] text-[#94a3b8]">
+                      <div className="flex items-center justify-between text-[10px] text-muted-foreground">
                         <span>
                           TP:{' '}
-                          <strong className={pos.takeProfit !== null ? 'text-[#10b981]' : 'text-[#64748b]'}>
+                          <strong className={pos.takeProfit !== null ? 'text-emerald-400' : 'text-muted-foreground/70'}>
                             {pos.takeProfit !== null ? formatPrice(pos.takeProfit, posScale) : 'Not set'}
                           </strong>
                         </span>
                         <span>
                           SL:{' '}
-                          <strong className={pos.stopLoss !== null ? 'text-[#00e0ff]' : 'text-[#64748b]'}>
+                          <strong className={pos.stopLoss !== null ? 'text-rose-400' : 'text-muted-foreground/70'}>
                             {pos.stopLoss !== null ? formatPrice(pos.stopLoss, posScale) : 'Not set'}
                           </strong>
                         </span>
                       </div>
-                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9.5px] text-[#787b86]">
+                      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9.5px] text-muted-foreground">
                         {pos.orderCreatedAt && pos.orderCreatedAt !== pos.openedAt && (
                           <span>Created: {formatPaperTradeTimestamp(pos.orderCreatedAt, timezone)}</span>
                         )}
                         <span>Entered: {formatPaperTradeTimestamp(pos.openedAt, timezone)}</span>
                       </div>
                       {isEditingThis && (
-                        <div className="pt-1.5 border-t border-[#1e2636] space-y-1.5">
+                        <div className="pt-1.5 border-t border-border space-y-1.5">
                           <div className="grid grid-cols-2 gap-1.5">
                             <label className="space-y-0.5">
-                              <span className="block text-[9.5px] text-[#10b981]">
+                              <span className="block text-[9.5px] text-emerald-400">
                                 Take Profit ({pos.side === 'Buy' ? '>' : '<'} {formatPrice(pos.entryPrice, posScale)})
                               </span>
                               <input
@@ -1971,11 +1978,11 @@ export function TradePanel({
                                   setEditTpSlError(null);
                                 }}
                                 placeholder="None"
-                                className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#10b981] rounded px-1.5 py-1 text-[11px] text-[#10b981] focus:outline-none"
+                                className="w-full bg-background border border-input focus:border-emerald-500 rounded-md px-1.5 py-1 text-[11px] text-emerald-400 focus:outline-none"
                               />
                             </label>
                             <label className="space-y-0.5">
-                              <span className="block text-[9.5px] text-[#00e0ff]">
+                              <span className="block text-[9.5px] text-rose-400">
                                 Stop Loss ({pos.side === 'Buy' ? '<' : '>'} {formatPrice(pos.entryPrice, posScale)})
                               </span>
                               <input
@@ -1987,12 +1994,12 @@ export function TradePanel({
                                   setEditTpSlError(null);
                                 }}
                                 placeholder="None"
-                                className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#00e0ff] rounded px-1.5 py-1 text-[11px] text-[#00e0ff] focus:outline-none"
+                                className="w-full bg-background border border-input focus:border-rose-500 rounded-md px-1.5 py-1 text-[11px] text-rose-400 focus:outline-none"
                               />
                             </label>
                           </div>
                           {editTpSlError && (
-                            <div className="text-[10px] text-[#f43f5e]">{editTpSlError}</div>
+                            <div className="text-[10px] text-rose-400">{editTpSlError}</div>
                           )}
                           <div className="flex items-center justify-end gap-1.5">
                             <button
@@ -2001,7 +2008,7 @@ export function TradePanel({
                                 setEditingTpSlTarget(null);
                                 setEditTpSlError(null);
                               }}
-                              className="px-2 py-0.5 rounded text-[10px] text-[#94a3b8] hover:text-white border border-[#2a2e39] cursor-pointer"
+                              className="px-2 py-0.5 rounded-md text-[10px] text-muted-foreground hover:text-foreground hover:bg-accent border border-border cursor-pointer"
                             >
                               Cancel
                             </button>
@@ -2068,7 +2075,7 @@ export function TradePanel({
                                 setEditTpSlError(null);
                                 setNotice(`Updated TP/SL for ${pos.symbol} position.`);
                               }}
-                              className="px-2.5 py-0.5 rounded text-[10px] font-semibold bg-[#00c8ff] text-[#04060d] hover:bg-[#38bdf8] cursor-pointer"
+                              className="px-2.5 py-0.5 rounded-md text-[10px] font-semibold bg-primary text-primary-foreground hover:bg-primary/90 cursor-pointer"
                             >
                               Save TP/SL
                             </button>
@@ -2082,8 +2089,8 @@ export function TradePanel({
             )}
 
             {paperAccount.orders.length > 0 && (
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] font-semibold uppercase text-[#787b86]">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   <span>Paper Open Orders ({paperAccount.orders.length})</span>
                   {paperAccount.orders.length > 1 && (
                     <button
@@ -2092,7 +2099,7 @@ export function TradePanel({
                         setPaperAccount((prev) => ({ ...prev, orders: [] }));
                         setNotice('Canceled all open paper orders.');
                       }}
-                      className="text-[#f43f5e] hover:underline cursor-pointer normal-case"
+                      className="text-rose-400 hover:underline cursor-pointer normal-case"
                     >
                       Cancel all
                     </button>
@@ -2104,10 +2111,10 @@ export function TradePanel({
                   return (
                     <div
                       key={ord.id}
-                      className="bg-[#0d1118] border border-[#242a38] rounded p-2 text-[11px] font-mono-tabular space-y-1"
+                      className="bg-card border border-border rounded-lg p-2.5 text-[11px] font-mono-tabular space-y-1"
                     >
                       <div className="flex items-center justify-between gap-1.5">
-                        <span className="truncate">
+                        <span className="truncate text-foreground">
                           {ord.symbol} {ord.side} {ord.orderType} {ord.qty} @{' '}
                           {formatPrice(ord.price, priceScale)}
                         </span>
@@ -2130,7 +2137,7 @@ export function TradePanel({
                                 setEditTpSlError(null);
                               }
                             }}
-                            className="inline-flex items-center gap-0.5 text-[10px] text-[#00e0ff] hover:underline cursor-pointer"
+                            className="inline-flex items-center gap-0.5 text-[10px] text-primary hover:underline cursor-pointer"
                           >
                             <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
                             <span>Edit Qty / TP/SL</span>
@@ -2142,33 +2149,33 @@ export function TradePanel({
                               setPaperAccount((prev) => cancelPaperOrder(prev, ord.id));
                             }}
                             aria-label={`Cancel paper order ${ord.id}`}
-                            className="text-[#8b96a8] hover:text-[#f43f5e] cursor-pointer"
+                            className="text-muted-foreground hover:text-rose-400 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         </div>
                       </div>
-                      <div className="flex items-center justify-between text-[10px] text-[#94a3b8]">
+                      <div className="flex items-center justify-between text-[10px] text-muted-foreground">
                         <span>
                           TP:{' '}
-                          <strong className={ord.takeProfit !== null ? 'text-[#10b981]' : 'text-[#64748b]'}>
+                          <strong className={ord.takeProfit !== null ? 'text-emerald-400' : 'text-muted-foreground/70'}>
                             {ord.takeProfit !== null ? formatPrice(ord.takeProfit, priceScale) : 'Not set'}
                           </strong>
                         </span>
                         <span>
                           SL:{' '}
-                          <strong className={ord.stopLoss !== null ? 'text-[#00e0ff]' : 'text-[#64748b]'}>
+                          <strong className={ord.stopLoss !== null ? 'text-rose-400' : 'text-muted-foreground/70'}>
                             {ord.stopLoss !== null ? formatPrice(ord.stopLoss, priceScale) : 'Not set'}
                           </strong>
                         </span>
                       </div>
-                      <div className="text-[9.5px] text-[#787b86]">
+                      <div className="text-[9.5px] text-muted-foreground">
                         Created: {formatPaperTradeTimestamp(ord.createdAt, timezone)}
                       </div>
                       {isEditingOrd && (
-                        <div className="pt-1.5 border-t border-[#1e2636] space-y-1.5">
+                        <div className="pt-1.5 border-t border-border space-y-1.5">
                           <label className="block space-y-0.5">
-                            <span className="block text-[9.5px] text-[#00e0ff]">
+                            <span className="block text-[9.5px] text-primary">
                               Order Quantity (Qty)
                             </span>
                             <input
@@ -2181,12 +2188,12 @@ export function TradePanel({
                                 setEditTpSlError(null);
                               }}
                               placeholder="Order quantity"
-                              className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#00e0ff] rounded px-1.5 py-1 text-[11px] text-[#e6eefc] focus:outline-none"
+                              className="w-full bg-background border border-input focus:border-primary rounded-md px-1.5 py-1 text-[11px] text-foreground focus:outline-none"
                             />
                           </label>
                           <div className="grid grid-cols-2 gap-1.5">
                             <label className="space-y-0.5">
-                              <span className="block text-[9.5px] text-[#10b981]">
+                              <span className="block text-[9.5px] text-emerald-400">
                                 Take Profit ({ord.side === 'Buy' ? '>' : '<'} {formatPrice(ord.price, priceScale)})
                               </span>
                               <input
@@ -2198,11 +2205,11 @@ export function TradePanel({
                                   setEditTpSlError(null);
                                 }}
                                 placeholder="None"
-                                className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#10b981] rounded px-1.5 py-1 text-[11px] text-[#10b981] focus:outline-none"
+                                className="w-full bg-background border border-input focus:border-emerald-500 rounded-md px-1.5 py-1 text-[11px] text-emerald-400 focus:outline-none"
                               />
                             </label>
                             <label className="space-y-0.5">
-                              <span className="block text-[9.5px] text-[#00e0ff]">
+                              <span className="block text-[9.5px] text-rose-400">
                                 Stop Loss ({ord.side === 'Buy' ? '<' : '>'} {formatPrice(ord.price, priceScale)})
                               </span>
                               <input
@@ -2214,12 +2221,12 @@ export function TradePanel({
                                   setEditTpSlError(null);
                                 }}
                                 placeholder="None"
-                                className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#00e0ff] rounded px-1.5 py-1 text-[11px] text-[#00e0ff] focus:outline-none"
+                                className="w-full bg-background border border-input focus:border-rose-500 rounded-md px-1.5 py-1 text-[11px] text-rose-400 focus:outline-none"
                               />
                             </label>
                           </div>
                           {editTpSlError && (
-                            <div className="text-[10px] text-[#f43f5e]">{editTpSlError}</div>
+                            <div className="text-[10px] text-rose-400">{editTpSlError}</div>
                           )}
                           <div className="flex items-center justify-end gap-1.5">
                             <button
@@ -2228,7 +2235,7 @@ export function TradePanel({
                                 setEditingTpSlTarget(null);
                                 setEditTpSlError(null);
                               }}
-                              className="px-2 py-0.5 rounded text-[10px] text-[#94a3b8] hover:text-white border border-[#2a2e39] cursor-pointer"
+                              className="px-2 py-0.5 rounded-md text-[10px] text-muted-foreground hover:text-foreground hover:bg-accent border border-border cursor-pointer"
                             >
                               Cancel
                             </button>
@@ -2286,7 +2293,7 @@ export function TradePanel({
                                 setEditTpSlError(null);
                                 setNotice(`Updated ${ord.symbol} order quantity & levels.`);
                               }}
-                              className="px-2.5 py-0.5 rounded text-[10px] font-semibold bg-[#00c8ff] text-[#04060d] hover:bg-[#38bdf8] cursor-pointer"
+                              className="px-2.5 py-0.5 rounded-md text-[10px] font-semibold bg-primary text-primary-foreground hover:bg-primary/90 cursor-pointer"
                             >
                               Save Order
                             </button>
@@ -2300,8 +2307,8 @@ export function TradePanel({
             )}
 
             {paperAccount.history.length > 0 && (
-              <div className="space-y-1">
-                <div className="text-[10px] font-semibold uppercase text-[#787b86]">
+              <div className="space-y-1.5">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   Recent Paper Fills ({paperAccount.history.length})
                 </div>
                 {paperAccount.history.slice(0, 4).map((tr) => {
@@ -2309,22 +2316,22 @@ export function TradePanel({
                   const exitLabel = getPaperExitTimingLabel(tr.reason);
                   const exitColorClass =
                     tr.reason === 'take_profit'
-                      ? 'text-[#10b981]'
+                      ? 'text-emerald-400'
                       : tr.reason === 'stop_loss'
-                        ? 'text-[#f43f5e]'
-                        : 'text-[#cbd5e1]';
+                        ? 'text-rose-400'
+                        : 'text-foreground/85';
                   return (
                     <div
                       key={tr.id}
-                      className="bg-[#0d1118]/70 border border-[#1f2634] rounded px-2 py-1.5 space-y-0.5 text-[10px] font-mono-tabular"
+                      className="bg-card/80 border border-border rounded-lg px-2.5 py-1.5 space-y-0.5 text-[10px] font-mono-tabular"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[#94a3b8]">
+                        <span className="text-foreground/85">
                           {tr.symbol} {tr.side === 'Buy' ? 'LONG' : 'SHORT'} (
                           {tr.reason.replace('_', ' ').toUpperCase()})
                         </span>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <span className={tr.pnlUsd >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'}>
+                          <span className={tr.pnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                             {tr.pnlUsd >= 0 ? '+' : ''}${tr.pnlUsd.toFixed(2)}
                           </span>
                           {onSharePnl && (
@@ -2352,14 +2359,14 @@ export function TradePanel({
                                   closeReason: tr.reason,
                                 });
                               }}
-                              className="p-0.5 rounded text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#162033] transition-colors cursor-pointer"
+                              className="p-0.5 rounded text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
                             >
                               <Share2 className="w-3 h-3" aria-hidden="true" />
                             </button>
                           )}
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[9.5px] text-[#787b86]">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[9.5px] text-muted-foreground">
                         <span>Created: {formatPaperTradeTimestamp(createdTs, timezone)}</span>
                         <span>Entered: {formatPaperTradeTimestamp(tr.openedAt, timezone)}</span>
                         <span className={exitColorClass}>
@@ -2376,17 +2383,17 @@ export function TradePanel({
 
         {/* Bybit V5 API Key Connection & Live Positions (only when Bybit mode selected) */}
         {brokerMode === 'bybit' && (showApiSection || status?.connected || !status?.connected) && (
-          <div className="pt-2 border-t border-[#242a38] space-y-2.5">
+          <div className="pt-2 border-t border-border space-y-2.5">
             {!user ? (
-              <div className="bg-[#0d1118] border border-[#1e293b] rounded-lg p-3 text-center space-y-2">
-                <Lock className="w-4 h-4 text-[#00e0ff] mx-auto" aria-hidden="true" />
-                <div className="text-[11px] text-[#9598a1]">
+              <div className="bg-card border border-border rounded-lg p-3 text-center space-y-2">
+                <Lock className="w-4 h-4 text-primary mx-auto" aria-hidden="true" />
+                <div className="text-[11px] text-muted-foreground">
                   Sign in to encrypt & connect your Bybit V5 API keys for live execution.
                 </div>
                 <button
                   type="button"
                   onClick={onOpenAuth}
-                  className="w-full py-1.5 rounded bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-xs font-semibold cursor-pointer"
+                  className="w-full py-1.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer"
                 >
                   Sign In / Create Account
                 </button>
@@ -2394,20 +2401,27 @@ export function TradePanel({
             ) : !status?.connected ? (
               <form
                 onSubmit={(e) => void handleConnect(e)}
-                className="bg-[#0d1118] border border-[#1e293b] rounded-lg p-3 space-y-2.5"
+                className="bg-card border border-border rounded-lg p-3 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#f1f5f9] min-w-0">
-                    <ShieldCheck className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground min-w-0">
+                    <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />
                     <span className="truncate">Connect {activeBybitName}</span>
                   </div>
-                  <span className="text-[9.5px] font-mono-tabular uppercase text-[#787b86] shrink-0">
+                  <span className="text-[9.5px] font-mono-tabular uppercase text-muted-foreground shrink-0">
                     {activeBybitSlot === 'bybit_2' ? 'Account 2' : 'Account 1'}
                   </span>
                 </div>
 
                 {/* Network Selector: Mainnet / Demo Trading / Testnet */}
-                <div className="grid grid-cols-3 gap-1 p-0.5 rounded bg-[#131722] border border-[#2a2e39]">
+                <RadioGroup
+                  value={bybitEnv}
+                  onValueChange={(val) => {
+                    setBybitEnv(val as BybitAccountEnvironment);
+                    setConnectError(null);
+                  }}
+                  className="grid grid-cols-3 gap-1.5"
+                >
                   {(
                     [
                       { id: 'mainnet', label: 'Mainnet' },
@@ -2415,125 +2429,130 @@ export function TradePanel({
                       { id: 'testnet', label: 'Testnet' },
                     ] as const
                   ).map((opt) => (
-                    <button
+                    <Label
                       key={opt.id}
-                      type="button"
-                      onClick={() => {
-                        setBybitEnv(opt.id);
-                        setConnectError(null);
-                      }}
-                      className={`py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
+                      htmlFor={`bybit-env-${opt.id}`}
+                      className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer ${
                         bybitEnv === opt.id
-                          ? opt.id === 'mainnet'
-                            ? 'bg-[#00e0ff] text-[#04060d]'
-                            : 'bg-[#10b981] text-[#07090e]'
-                          : 'text-[#9598a1] hover:text-[#f1f5f9]'
+                          ? 'bg-primary/15 border-primary text-primary'
+                          : 'bg-background border-border text-muted-foreground hover:text-foreground'
                       }`}
                     >
-                      {opt.label}
-                    </button>
+                      <RadioGroupItem id={`bybit-env-${opt.id}`} value={opt.id} className="size-3" />
+                      <span>{opt.label}</span>
+                    </Label>
                   ))}
-                </div>
+                </RadioGroup>
 
-                <input
-                  type="text"
-                  required
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={apiKey}
-                  onChange={(e) => {
-                    setApiKey(e.target.value);
-                    if (connectError) setConnectError(null);
-                  }}
-                  placeholder="Bybit API Key"
-                  className="w-full bg-[#131722] border border-[#2a2e39] rounded px-2 py-1.5 text-xs font-mono-tabular text-[#f1f5f9]"
-                />
-                <div className="relative">
-                  <input
-                    type={showApiSecret ? 'text' : 'password'}
+                <Field className="gap-1">
+                  <FieldLabel htmlFor="bybit-api-key-input" className="text-[11px]">
+                    Bybit API Key
+                  </FieldLabel>
+                  <Input
+                    id="bybit-api-key-input"
+                    type="text"
                     required
-                    autoComplete="new-password"
+                    autoComplete="off"
                     spellCheck={false}
-                    value={apiSecret}
+                    value={apiKey}
                     onChange={(e) => {
-                      setApiSecret(e.target.value);
+                      setApiKey(e.target.value);
                       if (connectError) setConnectError(null);
                     }}
-                    placeholder="Bybit API Secret"
-                    className="w-full bg-[#131722] border border-[#2a2e39] rounded pl-2 pr-8 py-1.5 text-xs font-mono-tabular text-[#f1f5f9]"
+                    placeholder="Bybit API Key"
+                    className="h-8 text-xs font-mono-tabular"
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowApiSecret((v) => !v)}
-                    aria-label={showApiSecret ? 'Hide API Secret' : 'Show API Secret'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#787b86] hover:text-[#f1f5f9] cursor-pointer"
-                  >
-                    {showApiSecret ? (
-                      <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
-                    ) : (
-                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
-
-                <div className="text-[10px] leading-snug text-[#787b86]">
-                  Enable Read-Write + Contract Orders &amp; Positions + Wallet Read on Bybit{' '}
-                  {bybitEnv === 'demo' ? 'Demo Trading' : bybitEnv === 'testnet' ? 'Testnet' : 'Mainnet'}.
-                </div>
+                </Field>
+                <Field className="gap-1">
+                  <FieldLabel htmlFor="bybit-api-secret-input" className="text-[11px]">
+                    Bybit API Secret
+                  </FieldLabel>
+                  <div className="relative">
+                    <Input
+                      id="bybit-api-secret-input"
+                      type={showApiSecret ? 'text' : 'password'}
+                      required
+                      autoComplete="new-password"
+                      spellCheck={false}
+                      value={apiSecret}
+                      onChange={(e) => {
+                        setApiSecret(e.target.value);
+                        if (connectError) setConnectError(null);
+                      }}
+                      placeholder="Bybit API Secret"
+                      className="h-8 pr-8 text-xs font-mono-tabular"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowApiSecret((v) => !v)}
+                      aria-label={showApiSecret ? 'Hide API Secret' : 'Show API Secret'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      {showApiSecret ? (
+                        <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                  <FieldDescription className="text-[10px] leading-snug">
+                    Enable Read-Write + Contract Orders &amp; Positions + Wallet Read on Bybit{' '}
+                    {bybitEnv === 'demo' ? 'Demo Trading' : bybitEnv === 'testnet' ? 'Testnet' : 'Mainnet'}.
+                  </FieldDescription>
+                </Field>
 
                 {connectError && (
-                  <div
-                    role="alert"
-                    className="text-[11px] leading-snug text-[#f43f5e] bg-[#f43f5e]/10 border border-[#f43f5e]/40 rounded px-2 py-1.5 space-y-1.5"
-                  >
-                    <div>{connectError.message}</div>
-                    {connectError.suggestedEnvironment && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setBybitEnv(connectError.suggestedEnvironment!);
-                          setConnectError(null);
-                          setError(null);
-                        }}
-                        className="px-2 py-1 rounded bg-[#10b981] text-[#07090e] text-[10px] font-semibold cursor-pointer"
-                      >
-                        Switch to{' '}
-                        {connectError.suggestedEnvironment === 'demo'
-                          ? 'Demo Trading'
-                          : connectError.suggestedEnvironment === 'testnet'
-                            ? 'Testnet'
-                            : 'Mainnet'}
-                      </button>
-                    )}
-                    {connectError.needsReauth && (
-                      <button
-                        type="button"
-                        onClick={onOpenAuth}
-                        className="px-2 py-1 rounded bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-[10px] font-semibold cursor-pointer"
-                      >
-                        Sign In Again
-                      </button>
-                    )}
-                  </div>
+                  <Alert variant="destructive" className="py-2 px-2.5 text-[11px]">
+                    <AlertDescription className="space-y-1.5 text-[11px]">
+                      <div>{connectError.message}</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {connectError.suggestedEnvironment && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="secondary"
+                            onClick={() => {
+                              setBybitEnv(connectError.suggestedEnvironment!);
+                              setConnectError(null);
+                              setError(null);
+                            }}
+                          >
+                            Switch to{' '}
+                            {connectError.suggestedEnvironment === 'demo'
+                              ? 'Demo Trading'
+                              : connectError.suggestedEnvironment === 'testnet'
+                                ? 'Testnet'
+                                : 'Mainnet'}
+                          </Button>
+                        )}
+                        {connectError.needsReauth && (
+                          <Button type="button" size="xs" onClick={onOpenAuth}>
+                            Sign In Again
+                          </Button>
+                        )}
+                      </div>
+                    </AlertDescription>
+                  </Alert>
                 )}
 
-                <button
+                <Button
                   type="submit"
+                  size="sm"
                   disabled={connecting}
-                  className="w-full py-1.5 rounded bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                  className="w-full text-xs font-semibold"
                 >
                   {connecting ? 'Verifying...' : 'Verify & Connect'}
-                </button>
+                </Button>
               </form>
             ) : (
               <div className="space-y-2">
-                <div className="flex items-center justify-between text-[11px] px-2 py-1.5 rounded bg-[#0d1118] border border-[#242a38]">
+                <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-card border border-border">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[#00e0ff] font-semibold truncate">{activeBybitName}</span>
-                    <span className="text-[#10b981] font-mono-tabular truncate text-[10px]">
+                    <span className="text-primary font-semibold truncate">{activeBybitName}</span>
+                    <span className="text-emerald-400 font-mono-tabular truncate text-[10px]">
                       {status.apiKeyMask}
                     </span>
-                    <span className="px-1.5 py-0.5 rounded bg-[#1b202c] text-[9px] font-semibold uppercase tracking-wide text-[#cbd5e1] shrink-0">
+                    <span className="px-1.5 py-0.5 rounded bg-secondary text-[9px] font-semibold uppercase tracking-wide text-foreground shrink-0">
                       {status.environment === 'demo'
                         ? 'DEMO'
                         : status.environment === 'testnet' || status.testnet
@@ -2545,7 +2564,7 @@ export function TradePanel({
                     <button
                       type="button"
                       onClick={() => void handleDisconnect()}
-                      className="inline-flex items-center gap-1 text-[#f43f5e] hover:underline cursor-pointer shrink-0"
+                      className="inline-flex items-center gap-1 text-rose-400 hover:underline cursor-pointer shrink-0"
                     >
                       <Unplug className="w-3 h-3" aria-hidden="true" />
                       <span>Disconnect</span>
@@ -2554,8 +2573,8 @@ export function TradePanel({
                 </div>
 
                 {dashboard && dashboard.positions.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="text-[10px] font-semibold uppercase text-[#787b86]">
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                       Open Positions ({dashboard.positions.length})
                     </div>
                     {dashboard.positions.map((pos) => {
@@ -2571,10 +2590,10 @@ export function TradePanel({
                       return (
                         <div
                           key={posKey}
-                          className="bg-[#0d1118] border border-[#242a38] rounded p-2 text-[11px] font-mono-tabular space-y-1"
+                          className="bg-card border border-border rounded-lg p-2.5 text-[11px] font-mono-tabular space-y-1"
                         >
                           <div className="flex justify-between items-center gap-1.5">
-                            <span className="font-bold">
+                            <span className="font-bold text-foreground">
                               {pos.symbol} {pos.side === 'Buy' ? 'LONG' : 'SHORT'} {pos.leverage}x
                             </span>
                             <div className="flex items-center gap-1.5">
@@ -2612,14 +2631,14 @@ export function TradePanel({
                                       openedAtMs,
                                     });
                                   }}
-                                  className="p-1 rounded text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#162033] transition-colors cursor-pointer"
+                                  className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
                                 >
                                   <Share2 className="w-3 h-3" aria-hidden="true" />
                                 </button>
                               )}
                             </div>
                           </div>
-                          <div className="flex items-center justify-between text-[10px] text-[#787b86]">
+                          <div className="flex items-center justify-between text-[10px] text-muted-foreground">
                             <span>
                               {pos.size} @ {pos.avgPrice}
                             </span>
@@ -2641,7 +2660,7 @@ export function TradePanel({
                                     setEditTpSlError(null);
                                   }
                                 }}
-                                className="inline-flex items-center gap-0.5 text-[#00e0ff] hover:underline cursor-pointer"
+                                className="inline-flex items-center gap-0.5 text-primary hover:underline cursor-pointer"
                               >
                                 <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
                                 <span>
@@ -2655,31 +2674,31 @@ export function TradePanel({
                                 onClick={() =>
                                   void handleClosePositionMarket(pos.symbol, pos.side, pos.size)
                                 }
-                                className="text-[#f43f5e] hover:underline cursor-pointer"
+                                className="text-rose-400 hover:underline cursor-pointer"
                               >
                                 Close Mkt
                               </button>
                             </div>
                           </div>
-                          <div className="flex items-center justify-between text-[10px] text-[#94a3b8]">
+                          <div className="flex items-center justify-between text-[10px] text-muted-foreground">
                             <span>
                               TP:{' '}
-                              <strong className={pos.takeProfit !== null ? 'text-[#10b981]' : 'text-[#64748b]'}>
+                              <strong className={pos.takeProfit !== null ? 'text-emerald-400' : 'text-muted-foreground/70'}>
                                 {pos.takeProfit !== null ? formatPrice(pos.takeProfit, posScale) : 'Not set'}
                               </strong>
                             </span>
                             <span>
                               SL:{' '}
-                              <strong className={pos.stopLoss !== null ? 'text-[#00e0ff]' : 'text-[#64748b]'}>
+                              <strong className={pos.stopLoss !== null ? 'text-rose-400' : 'text-muted-foreground/70'}>
                                 {pos.stopLoss !== null ? formatPrice(pos.stopLoss, posScale) : 'Not set'}
                               </strong>
                             </span>
                           </div>
                           {isEditingBybit && (
-                            <div className="pt-1.5 border-t border-[#1e2636] space-y-1.5">
+                            <div className="pt-1.5 border-t border-border space-y-1.5">
                               <div className="grid grid-cols-2 gap-1.5">
                                 <label className="space-y-0.5">
-                                  <span className="block text-[9.5px] text-[#10b981]">
+                                  <span className="block text-[9.5px] text-emerald-400">
                                     Take Profit ({pos.side === 'Buy' ? '>' : '<'} {formatPrice(pos.avgPrice, posScale)})
                                   </span>
                                   <input
@@ -2691,11 +2710,11 @@ export function TradePanel({
                                       setEditTpSlError(null);
                                     }}
                                     placeholder="None"
-                                    className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#10b981] rounded px-1.5 py-1 text-[11px] text-[#10b981] focus:outline-none"
+                                    className="w-full bg-background border border-input focus:border-emerald-500 rounded-md px-1.5 py-1 text-[11px] text-emerald-400 focus:outline-none"
                                   />
                                 </label>
                                 <label className="space-y-0.5">
-                                  <span className="block text-[9.5px] text-[#00e0ff]">
+                                  <span className="block text-[9.5px] text-rose-400">
                                     Stop Loss ({pos.side === 'Buy' ? '<' : '>'} {formatPrice(pos.avgPrice, posScale)})
                                   </span>
                                   <input
@@ -2707,12 +2726,12 @@ export function TradePanel({
                                       setEditTpSlError(null);
                                     }}
                                     placeholder="None"
-                                    className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#00e0ff] rounded px-1.5 py-1 text-[11px] text-[#00e0ff] focus:outline-none"
+                                    className="w-full bg-background border border-input focus:border-rose-500 rounded-md px-1.5 py-1 text-[11px] text-rose-400 focus:outline-none"
                                   />
                                 </label>
                               </div>
                               {editTpSlError && (
-                                <div className="text-[10px] text-[#f43f5e]">{editTpSlError}</div>
+                                <div className="text-[10px] text-rose-400">{editTpSlError}</div>
                               )}
                               <div className="flex items-center justify-end gap-1.5">
                                 <button
@@ -2722,7 +2741,7 @@ export function TradePanel({
                                     setEditingTpSlTarget(null);
                                     setEditTpSlError(null);
                                   }}
-                                  className="px-2 py-0.5 rounded text-[10px] text-[#94a3b8] hover:text-white border border-[#2a2e39] cursor-pointer"
+                                  className="px-2 py-0.5 rounded-md text-[10px] text-muted-foreground hover:text-foreground hover:bg-accent border border-border cursor-pointer"
                                 >
                                   Cancel
                                 </button>
@@ -2786,7 +2805,7 @@ export function TradePanel({
                                       }
                                     })();
                                   }}
-                                  className="px-2.5 py-0.5 rounded text-[10px] font-semibold bg-[#00c8ff] text-[#04060d] hover:bg-[#38bdf8] disabled:opacity-50 cursor-pointer"
+                                  className="px-2.5 py-0.5 rounded-md text-[10px] font-semibold bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
                                 >
                                   {savingBybitTpSl ? 'Saving...' : 'Save TP/SL'}
                                 </button>
@@ -2800,8 +2819,8 @@ export function TradePanel({
                 )}
 
                 {dashboard && dashboard.openOrders.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="text-[10px] font-semibold uppercase text-[#787b86]">
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                       Open Orders ({dashboard.openOrders.length})
                     </div>
                     {dashboard.openOrders.map((ord) => {
@@ -2812,10 +2831,10 @@ export function TradePanel({
                       return (
                         <div
                           key={ord.orderId}
-                          className="bg-[#0d1118] border border-[#242a38] rounded p-2 space-y-1 text-[11px] font-mono-tabular"
+                          className="bg-card border border-border rounded-lg p-2.5 space-y-1 text-[11px] font-mono-tabular"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span>
+                            <span className="text-foreground">
                               {ord.symbol} {ord.side} {ord.orderType} {ord.qty} @ {formatPrice(ord.price, ordScale)}
                             </span>
                             <div className="flex items-center gap-2 shrink-0">
@@ -2831,7 +2850,7 @@ export function TradePanel({
                                     setEditTpSlError(null);
                                   }
                                 }}
-                                className="inline-flex items-center gap-0.5 text-[10px] text-[#00e0ff] hover:underline cursor-pointer"
+                                className="inline-flex items-center gap-0.5 text-[10px] text-primary hover:underline cursor-pointer"
                               >
                                 <Pencil className="w-2.5 h-2.5" aria-hidden="true" />
                                 <span>Edit Qty</span>
@@ -2840,32 +2859,32 @@ export function TradePanel({
                                 type="button"
                                 onClick={() => void handleCancelOrder(ord.symbol, ord.orderId)}
                                 aria-label={`Cancel order ${ord.orderId}`}
-                                className="text-[#8b96a8] hover:text-[#f43f5e] cursor-pointer"
+                                className="text-muted-foreground hover:text-rose-400 cursor-pointer"
                               >
                                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                             </div>
                           </div>
                           {(ord.takeProfit != null || ord.stopLoss != null) && (
-                            <div className="flex items-center justify-between text-[10px] text-[#94a3b8]">
+                            <div className="flex items-center justify-between text-[10px] text-muted-foreground">
                               <span>
                                 TP:{' '}
-                                <strong className={ord.takeProfit ? 'text-[#10b981]' : 'text-[#64748b]'}>
+                                <strong className={ord.takeProfit ? 'text-emerald-400' : 'text-muted-foreground/70'}>
                                   {ord.takeProfit ? formatPrice(ord.takeProfit, ordScale) : 'Not set'}
                                 </strong>
                               </span>
                               <span>
                                 SL:{' '}
-                                <strong className={ord.stopLoss ? 'text-[#00e0ff]' : 'text-[#64748b]'}>
+                                <strong className={ord.stopLoss ? 'text-rose-400' : 'text-muted-foreground/70'}>
                                   {ord.stopLoss ? formatPrice(ord.stopLoss, ordScale) : 'Not set'}
                                 </strong>
                               </span>
                             </div>
                           )}
                           {isEditingBybitOrder && (
-                            <div className="pt-1.5 border-t border-[#1e2636] space-y-1.5">
+                            <div className="pt-1.5 border-t border-border space-y-1.5">
                               <label className="block space-y-0.5">
-                                <span className="block text-[9.5px] text-[#00e0ff]">
+                                <span className="block text-[9.5px] text-primary">
                                   Order Quantity (Qty)
                                 </span>
                                 <input
@@ -2878,11 +2897,11 @@ export function TradePanel({
                                     setEditTpSlError(null);
                                   }}
                                   placeholder="Order quantity"
-                                  className="w-full bg-[#131722] border border-[#2a2e39] focus:border-[#00e0ff] rounded px-1.5 py-1 text-[11px] text-[#e6eefc] focus:outline-none"
+                                  className="w-full bg-background border border-input focus:border-primary rounded-md px-1.5 py-1 text-[11px] text-foreground focus:outline-none"
                                 />
                               </label>
                               {editTpSlError && (
-                                <div className="text-[10px] text-[#f43f5e]">{editTpSlError}</div>
+                                <div className="text-[10px] text-rose-400">{editTpSlError}</div>
                               )}
                               <div className="flex items-center justify-end gap-1.5">
                                 <button
@@ -2892,7 +2911,7 @@ export function TradePanel({
                                     setEditingTpSlTarget(null);
                                     setEditTpSlError(null);
                                   }}
-                                  className="px-2 py-0.5 rounded text-[10px] text-[#94a3b8] hover:text-white border border-[#2a2e39] cursor-pointer"
+                                  className="px-2 py-0.5 rounded-md text-[10px] text-muted-foreground hover:text-foreground hover:bg-accent border border-border cursor-pointer"
                                 >
                                   Cancel
                                 </button>
@@ -2929,7 +2948,7 @@ export function TradePanel({
                                       }
                                     })();
                                   }}
-                                  className="px-2.5 py-0.5 rounded text-[10px] font-semibold bg-[#00c8ff] text-[#04060d] hover:bg-[#38bdf8] disabled:opacity-50 cursor-pointer"
+                                  className="px-2.5 py-0.5 rounded-md text-[10px] font-semibold bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50 cursor-pointer"
                                 >
                                   {savingBybitTpSl ? 'Saving...' : 'Save Qty'}
                                 </button>
@@ -2949,19 +2968,16 @@ export function TradePanel({
       </div>
 
       {/* Bottom Sticky Feedback + Submit Action Button (errors & confirmations always visible) */}
-      <div className="p-3 border-t border-[#242a38] bg-[#131722] shrink-0 space-y-2">
+      <div className="p-3 border-t border-border bg-card shrink-0 space-y-2">
         {error && (
-          <div
-            role="alert"
-            className="text-[11px] text-[#f43f5e] bg-[#f43f5e]/10 border border-[#f43f5e]/40 rounded-md px-2.5 py-1.5"
-          >
-            {error}
-          </div>
+          <Alert variant="destructive" className="py-1.5 px-2.5 text-[11px]">
+            <AlertDescription className="text-[11px]">{error}</AlertDescription>
+          </Alert>
         )}
         {notice && !error && (
-          <div className="text-[11px] text-[#10b981] bg-[#10b981]/10 border border-[#10b981]/40 rounded-md px-2.5 py-1.5">
-            {notice}
-          </div>
+          <Alert className="py-1.5 px-2.5 border-emerald-500/40 bg-emerald-500/10 text-emerald-400">
+            <AlertDescription className="text-[11px] text-emerald-400">{notice}</AlertDescription>
+          </Alert>
         )}
         <button
           type="button"
@@ -2970,8 +2986,8 @@ export function TradePanel({
           onClick={() => void handleSubmitOrder()}
           className={`w-full py-2.5 px-3 rounded-lg text-white font-semibold transition-colors disabled:opacity-50 cursor-pointer flex flex-col items-center justify-center leading-tight ${
             side === 'Buy'
-              ? 'bg-[#2962ff] hover:bg-[#1e53e5]'
-              : 'bg-[#ef4444] hover:bg-[#dc2626]'
+              ? 'bg-emerald-600 hover:bg-emerald-500'
+              : 'bg-rose-600 hover:bg-rose-500'
           }`}
         >
           <span className="text-xs font-bold">
@@ -2988,4 +3004,4 @@ export function TradePanel({
       </div>
     </div>
   );
-}
+});

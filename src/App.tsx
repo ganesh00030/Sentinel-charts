@@ -272,6 +272,27 @@ import { DesktopShortcutsModal } from './components/DesktopShortcutsModal';
 import { MobileAllSettingsSheet } from './components/MobileAllSettingsSheet';
 import { FloatingFavoritesBar } from './components/FloatingFavoritesBar';
 import { LiquidationHeatmapPanel } from './components/LiquidationHeatmapPanel';
+import { Button } from '@/components/ui/button';
+import {
+  ContextMenu,
+  ContextMenuCheckboxItem,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
+import {
+  SidebarProvider,
+  SidebarMenu,
+  SidebarMenuItem,
+  SidebarMenuButton,
+  SidebarMenuBadge,
+} from '@/components/ui/sidebar';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useFirebase } from './contexts/FirebaseContext';
 import {
   buildBoundedUiStateJson,
@@ -531,6 +552,23 @@ export default function App() {
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
+  const isMobileLandscapeViewport = useCallback((): boolean => {
+    if (typeof window === 'undefined') return false;
+    const orientationType = window.screen?.orientation?.type;
+    if (typeof orientationType === 'string' && orientationType.startsWith('portrait')) {
+      return false;
+    }
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    if (w <= h) return false;
+    const isCoarse =
+      typeof window.matchMedia === 'function' &&
+      (window.matchMedia('(pointer: coarse)').matches ||
+        window.matchMedia('(any-pointer: coarse)').matches);
+    if (isCoarse && h <= 600) return true;
+    return w < 1024 && h <= 560;
+  }, []);
+  const wasMobileLandscapeRef = useRef<boolean>(isMobileLandscapeViewport());
 
   // Multi-Chart Workstation State (Desktop supports up to 4 parallel chart tabs)
   const initialDesktopTabsState = useMemo(() => {
@@ -1261,7 +1299,9 @@ export default function App() {
     }
     return [...DEFAULT_FAVORITE_TIMEFRAMES];
   });
-  const [chartFullscreen, setChartFullscreen] = useState(false);
+  const [chartFullscreen, setChartFullscreen] = useState<boolean>(() =>
+    isMobileLandscapeViewport()
+  );
   const [snapshotModalOpen, setSnapshotModalOpen] = useState(false);
   const [snapshotDataUrl, setSnapshotDataUrl] = useState<string | null>(null);
   const [pnlSnapshotPayload, setPnlSnapshotPayload] = useState<PnlSnapshotPayload | null>(null);
@@ -1556,21 +1596,30 @@ export default function App() {
     [scheduleToastAutoDismiss, updateLastSeenAlertWatermark]
   );
 
-  // 0. Initialize Android native shell (OLED StatusBar + viewport listener)
+  // 0. Initialize Android native shell (OLED StatusBar + viewport / mobile-landscape fullscreen listener)
   useEffect(() => {
     void initNativeAndroidShell();
     const updateOrientation = () => {
       const nextDesktop = window.innerWidth >= 1024;
       setIsDesktopViewport((prev) => (prev === nextDesktop ? prev : nextDesktop));
+
+      const nextMobileLandscape = isMobileLandscapeViewport();
+      if (nextMobileLandscape !== wasMobileLandscapeRef.current) {
+        wasMobileLandscapeRef.current = nextMobileLandscape;
+        setChartFullscreen(nextMobileLandscape);
+      }
     };
     updateOrientation();
     window.addEventListener('resize', updateOrientation);
     window.addEventListener('orientationchange', updateOrientation);
+    const screenOrientation = window.screen?.orientation;
+    screenOrientation?.addEventListener?.('change', updateOrientation);
     return () => {
       window.removeEventListener('resize', updateOrientation);
       window.removeEventListener('orientationchange', updateOrientation);
+      screenOrientation?.removeEventListener?.('change', updateOrientation);
     };
-  }, []);
+  }, [isMobileLandscapeViewport]);
 
   // 0b. Persist local preferences (watchlists, indicator presets, session settings)
   useEffect(() => {
@@ -6532,8 +6581,7 @@ export default function App() {
       : rightSidebarWidth;
 
   return (
-    <div className="relative h-[100dvh] w-screen overflow-hidden flex flex-col sentinel-bg text-[#e6eefc]">
-      <div className="pointer-events-none absolute inset-0 sentinel-grid opacity-75" aria-hidden="true" />
+    <div className="relative h-[100dvh] w-screen overflow-hidden flex flex-col bg-background text-foreground">
       {/* Top Workstation Toolbar (always visible unless user toggles Chart Fullscreen) */}
       {!chartFullscreen && (
         <WorkstationTopToolbar
@@ -6603,10 +6651,12 @@ export default function App() {
 
       {/* Main Middle Row: Desktop Pro Layout + Seamless Mobile Tab Views */}
       <div className="flex-1 flex min-h-0 min-w-0 relative">
-        {/* Center Chart Workspace (Always visible on Desktop; visible on Mobile when tab is 'chart' or 'replay') */}
+        {/* Center Chart Workspace (Always visible on Desktop or Fullscreen; visible on Mobile when tab is 'chart' or 'replay') */}
         <div
           className={`flex-1 flex-col min-w-0 min-h-0 ${
-            mobileTab === 'chart' || mobileTab === 'replay' ? 'flex' : 'hidden lg:flex'
+            chartFullscreen || mobileTab === 'chart' || mobileTab === 'replay'
+              ? 'flex'
+              : 'hidden lg:flex'
           }`}
         >
           {replayActive && (
@@ -6662,7 +6712,7 @@ export default function App() {
                   data-tab-active={isTabActive ? 'true' : 'false'}
                   aria-label="TradingView Bybit Perpetual Chart Canvas"
                   aria-hidden={!isTabActive}
-                  className={`absolute inset-0 grid ${tabGridClass} gap-px bg-[#1b2b4a]/75 min-h-0 min-w-0 ${
+                  className={`absolute inset-0 grid ${tabGridClass} gap-px bg-border min-h-0 min-w-0 ${
                     isTabActive
                       ? 'z-10 opacity-100 pointer-events-auto visible'
                       : 'z-0 opacity-0 pointer-events-none invisible'
@@ -6912,8 +6962,8 @@ export default function App() {
         </div>
 
         {/* Mobile Full-Height Dedicated Views (Watchlist, Trade, Positions, Alerts, Notes) */}
-        {!isDesktopViewport && mobileTab === 'markets' && (
-          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
+        {!isDesktopViewport && !chartFullscreen && mobileTab === 'markets' && (
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-background">
             <WatchlistPanel
               watchlists={watchlists}
               activeWatchlistId={activeWatchlistId}
@@ -6945,8 +6995,8 @@ export default function App() {
           </div>
         )}
 
-        {!isDesktopViewport && mobileTab === 'trade' && (
-          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
+        {!isDesktopViewport && !chartFullscreen && mobileTab === 'trade' && (
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-background">
             <TradePanel
               symbol={activeSymbol}
               currentPrice={tickers[activeSymbol]?.lastPrice}
@@ -6980,8 +7030,8 @@ export default function App() {
           </div>
         )}
 
-        {!isDesktopViewport && mobileTab === 'positions' && (
-          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
+        {!isDesktopViewport && !chartFullscreen && mobileTab === 'positions' && (
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-background">
             <MobilePositionsPanel
               activeSymbol={activeSymbol}
               paperAccount={paperAccount}
@@ -7026,8 +7076,8 @@ export default function App() {
           </div>
         )}
 
-        {!isDesktopViewport && mobileTab === 'presets' && (
-          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
+        {!isDesktopViewport && !chartFullscreen && mobileTab === 'presets' && (
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-background">
             <IndicatorPresetsSidebar
               presets={indicatorPresets}
               indicators={indicators}
@@ -7040,8 +7090,8 @@ export default function App() {
           </div>
         )}
 
-        {!isDesktopViewport && mobileTab === 'alerts' && (
-          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
+        {!isDesktopViewport && !chartFullscreen && mobileTab === 'alerts' && (
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-background">
             <SmcAlertsPanel
               symbol={activeSymbol}
               interval={activePane.interval}
@@ -7075,8 +7125,8 @@ export default function App() {
           </div>
         )}
 
-        {!isDesktopViewport && mobileTab === 'heatmap' && (
-          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
+        {!isDesktopViewport && !chartFullscreen && mobileTab === 'heatmap' && (
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-background">
             <LiquidationHeatmapPanel
               activeSymbol={activeSymbol}
               instruments={instruments}
@@ -7088,8 +7138,8 @@ export default function App() {
           </div>
         )}
 
-        {!isDesktopViewport && mobileTab === 'notes' && (
-          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-[#04060d]">
+        {!isDesktopViewport && !chartFullscreen && mobileTab === 'notes' && (
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-background">
             <AnalysisNotesPanel
               symbol={activeSymbol}
               interval={activePane.interval}
@@ -7104,17 +7154,19 @@ export default function App() {
           </div>
         )}
 
-        {!isDesktopViewport && mobileTab === 'depth' && (
-          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden overflow-y-auto p-3 lg:hidden bg-[#04060d]">
-            <OrderbookAndLiqPanel
-              symbol={activeSymbol}
-              priceScale={activePriceScale}
-              tickSize={activeInstrument?.tickSize}
-              ticker={tickers[activeSymbol]}
-              bids={bids}
-              asks={asks}
-            />
-          </div>
+        {!isDesktopViewport && !chartFullscreen && mobileTab === 'depth' && (
+          <ScrollArea className="flex-1 w-full lg:hidden bg-background">
+            <div className="p-3">
+              <OrderbookAndLiqPanel
+                symbol={activeSymbol}
+                priceScale={activePriceScale}
+                tickSize={activeInstrument?.tickSize}
+                ticker={tickers[activeSymbol]}
+                bids={bids}
+                asks={asks}
+              />
+            </div>
+          </ScrollArea>
         )}
 
         {/* Desktop Drag-Resizable Chart / Right Sidebar Splitter + Spring-Animated Collapsible Panel Drawer */}
@@ -7141,15 +7193,15 @@ export default function App() {
               onDoubleClick={() => setRightSidebarWidth(DEFAULT_RIGHT_SIDEBAR_WIDTH)}
               className={`hidden lg:flex w-1.5 -ml-[3px] z-30 cursor-col-resize items-center justify-center shrink-0 select-none group transition-colors ${
                 isResizingRightSidebar
-                  ? 'bg-[#00e0ff]/35'
-                  : 'bg-transparent hover:bg-[#00e0ff]/20'
+                  ? 'bg-primary/35'
+                  : 'bg-transparent hover:bg-primary/20'
               }`}
             >
               <span
                 className={`w-[2px] h-14 rounded-full transition-colors ${
                   isResizingRightSidebar
-                    ? 'bg-[#00e0ff]'
-                    : 'bg-[rgba(110,150,215,0.28)] group-hover:bg-[#00e0ff]'
+                    ? 'bg-primary'
+                    : 'bg-border group-hover:bg-primary'
                 }`}
               />
             </motion.div>
@@ -7168,36 +7220,73 @@ export default function App() {
                   ? { duration: 0 }
                   : { type: 'spring', stiffness: 360, damping: 34, mass: 0.85 }
               }
-              className="hidden lg:flex border-l border-[rgba(110,150,215,0.22)] bg-[#04060d] flex-col min-h-0 min-w-0 shrink-0 overflow-hidden"
+              className="hidden lg:flex border-l border-border bg-card text-card-foreground flex-col min-h-0 min-w-0 shrink-0 overflow-hidden"
             >
-              <div className="px-3.5 py-2 border-b border-[rgba(110,150,215,0.22)] bg-[#090f1e] flex items-center justify-between shrink-0">
-                <span className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#e6eefc] truncate">
-                  {rightTab === 'watchlist'
-                    ? 'Charts Watchlist'
-                    : rightTab === 'trade'
-                      ? 'Bybit Trade'
-                      : rightTab === 'alerts'
-                        ? 'SMC Sentinel Alerts'
-                        : rightTab === 'heatmap'
-                          ? 'Liquidation Heatmap'
-                          : rightTab === 'notes'
-                            ? 'Sentinel Notes'
-                            : rightTab === 'objects'
-                              ? 'Object Tree'
-                              : rightTab === 'presets'
-                                ? 'Indicator Presets'
-                                : 'Orderbook & DOM'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setRightSidebarOpen(false)}
-                  aria-label="Collapse right sidebar"
-                  title="Hide panel"
-                  className="p-1 rounded text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442] cursor-pointer shrink-0"
-                >
-                  <X className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-              </div>
+              <ContextMenu>
+                <ContextMenuTrigger className="px-3.5 py-2 border-b border-border bg-sidebar flex items-center justify-between shrink-0">
+                  <span className="text-xs font-semibold tracking-wide text-foreground truncate">
+                    {rightTab === 'watchlist'
+                      ? 'Charts Watchlist'
+                      : rightTab === 'trade'
+                        ? 'Bybit Trade'
+                        : rightTab === 'alerts'
+                          ? 'SMC Sentinel Alerts'
+                          : rightTab === 'heatmap'
+                            ? 'Liquidation Heatmap'
+                            : rightTab === 'notes'
+                              ? 'Sentinel Notes'
+                              : rightTab === 'objects'
+                                ? 'Object Tree'
+                                : rightTab === 'presets'
+                                  ? 'Indicator Presets'
+                                  : 'Orderbook & DOM'}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => setRightSidebarOpen(false)}
+                    aria-label="Collapse right sidebar"
+                    title="Hide panel"
+                    className="shrink-0"
+                  >
+                    <X className="size-3.5" aria-hidden="true" />
+                  </Button>
+                </ContextMenuTrigger>
+                <ContextMenuContent className="w-52">
+                  <ContextMenuLabel>Workspace Actions</ContextMenuLabel>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem onClick={() => setSymbolSearchOpen(true)}>
+                    Switch Symbol
+                    <ContextMenuShortcut>/</ContextMenuShortcut>
+                  </ContextMenuItem>
+                  <ContextMenuItem onClick={() => setIndicatorsModalOpen(true)}>
+                    Indicators & SMC
+                  </ContextMenuItem>
+                  <ContextMenuItem onClick={handleOpenSnapshotModal}>
+                    Capture Snapshot
+                  </ContextMenuItem>
+                  <ContextMenuSeparator />
+                  <ContextMenuCheckboxItem
+                    checked={syncConfig.crosshair}
+                    onCheckedChange={() => handleToggleSync('crosshair')}
+                  >
+                    Sync Crosshair
+                  </ContextMenuCheckboxItem>
+                  <ContextMenuCheckboxItem
+                    checked={replayActive}
+                    onCheckedChange={toggleReplayMode}
+                  >
+                    Bar Replay Mode
+                  </ContextMenuCheckboxItem>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem onClick={() => setRightSidebarWidth(DEFAULT_RIGHT_SIDEBAR_WIDTH)}>
+                    Reset Sidebar Width
+                  </ContextMenuItem>
+                  <ContextMenuItem onClick={() => setRightSidebarOpen(false)}>
+                    Collapse Sidebar
+                  </ContextMenuItem>
+                </ContextMenuContent>
+              </ContextMenu>
 
               {rightTab === 'watchlist' && (
                 <WatchlistPanel
@@ -7367,158 +7456,165 @@ export default function App() {
           )}
         </AnimatePresence>
 
-        {/* Desktop Vertical Right-Side Dock Rail (Watch, Trade, Alerts, Notes, Obj, DOM, Presets) */}
+        {/* Desktop Vertical Right-Side Dock Rail using shadcn SidebarMenu */}
         {!chartFullscreen && (
-          <nav
-            role="tablist"
-            aria-label="Desktop right side panels"
-            aria-orientation="vertical"
-            data-testid="desktop-right-rail"
-            className="hidden lg:flex w-12 flex-col items-center py-2 gap-1.5 border-l sentinel-bar shrink-0 z-20 overflow-y-auto overflow-x-hidden"
-          >
-            {(
-              [
-                { id: 'watchlist', label: 'Watch', icon: List },
-                { id: 'trade', label: 'Trade', icon: Briefcase },
-                { id: 'alerts', label: 'Alerts', icon: Bell, badge: activeAlertCount },
-                { id: 'heatmap', label: 'LiqMap', icon: Flame },
-                { id: 'notes', label: 'Notes', icon: FileText },
-                { id: 'objects', label: 'Obj', icon: Layers },
-                { id: 'depth', label: 'DOM', icon: BookOpen },
-                { id: 'presets', label: 'Presets', icon: Bookmark, badge: indicatorPresets.length },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const isSelected =
-                tab.id === 'alerts'
-                  ? bottomDrawerOpen && bottomTab === 'alerts'
-                  : rightSidebarOpen && rightTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  data-testid={`desktop-rail-${tab.id}`}
-                  aria-selected={isSelected}
-                  title={isSelected ? `Hide ${tab.label}` : `Open ${tab.label}`}
-                  onClick={() => {
-                    if (tab.id === 'alerts') {
-                      if (bottomDrawerOpen && bottomTab === 'alerts') {
-                        setBottomDrawerOpen(false);
-                      } else {
-                        setBottomTab('alerts');
-                        setBottomDrawerOpen(true);
-                      }
-                      return;
-                    }
-                    if (isSelected) {
-                      setRightSidebarOpen(false);
-                    } else {
-                      setRightTab(tab.id);
-                      setRightSidebarOpen(true);
-                    }
-                  }}
-                  className={`relative w-10 py-2 rounded-md flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
-                    isSelected
-                      ? 'bg-[#00e0ff]/12 text-[#00e0ff] border-r-2 border-[#00e0ff] shadow-[inset_0_0_12px_rgba(0,224,255,0.08)]'
-                      : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/60'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span className="font-sentinel text-[9px] font-semibold tracking-wider uppercase leading-none">
-                    {tab.label}
-                  </span>
-                  {'badge' in tab && tab.badge > 0 && (
-                    <span
-                      className="absolute top-1 right-1 min-w-[14px] h-[14px] px-1 rounded-full sentinel-grad-btn text-[9px] font-mono-tabular font-bold flex items-center justify-center"
-                      aria-hidden="true"
-                    >
-                      {tab.badge > 9 ? '9+' : tab.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-
-            {/* Desktop Parallel Chart Tabs (max 4, anchored bottom-to-top below Presets) */}
-            <div
-              data-testid="desktop-chart-tabs"
-              aria-label="Parallel chart tabs"
-              className="mt-auto w-full flex flex-col items-center gap-1.5 pt-2 border-t border-[rgba(110,150,215,0.18)]"
+          <SidebarProvider className="hidden lg:flex w-12 min-h-0 shrink-0 z-20">
+            <nav
+              role="tablist"
+              aria-label="Desktop right side panels"
+              aria-orientation="vertical"
+              data-testid="desktop-right-rail"
+              className="flex w-12 flex-col items-center py-2 gap-1.5 border-l border-border bg-sidebar text-sidebar-foreground shrink-0 overflow-y-auto overflow-x-hidden"
             >
-              {desktopTabs.length < MAX_DESKTOP_TABS && (
-                <button
-                  type="button"
-                  data-testid="add-desktop-tab-btn"
-                  aria-label="Add chart tab"
-                  title={`Add chart tab (${desktopTabs.length}/${MAX_DESKTOP_TABS})`}
-                  onClick={handleAddDesktopTab}
-                  className="w-10 h-8 rounded-md flex items-center justify-center border border-dashed border-[#00e0ff]/35 text-[#00e0ff]/80 hover:text-[#00e0ff] hover:bg-[#00e0ff]/12 hover:border-[#00e0ff]/70 transition-all cursor-pointer"
-                >
-                  <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                </button>
-              )}
-
-              <div
-                data-testid="desktop-chart-tabs-stack"
-                className="w-full flex flex-col-reverse items-center gap-1.5"
-              >
-                {desktopTabs.map((tab, index) => {
-                  const primaryPane = getTabPrimaryPane(tab);
-                  const tabLabel = formatTabSymbolLabel(primaryPane.symbol);
-                  const tabInterval = formatTabIntervalLabel(primaryPane.interval);
-                  const isTabActive = tab.id === activeDesktopTab.id;
+              <SidebarMenu className="items-center gap-1 px-1">
+                {(
+                  [
+                    { id: 'watchlist', label: 'Watch', icon: List },
+                    { id: 'trade', label: 'Trade', icon: Briefcase },
+                    { id: 'alerts', label: 'Alerts', icon: Bell, badge: activeAlertCount },
+                    { id: 'heatmap', label: 'LiqMap', icon: Flame },
+                    { id: 'notes', label: 'Notes', icon: FileText },
+                    { id: 'objects', label: 'Obj', icon: Layers },
+                    { id: 'depth', label: 'DOM', icon: BookOpen },
+                    { id: 'presets', label: 'Presets', icon: Bookmark, badge: indicatorPresets.length },
+                  ] as const
+                ).map((tab) => {
+                  const Icon = tab.icon;
+                  const isSelected =
+                    tab.id === 'alerts'
+                      ? bottomDrawerOpen && bottomTab === 'alerts'
+                      : rightSidebarOpen && rightTab === tab.id;
                   return (
-                    <div
-                      key={tab.id}
-                      data-testid={`desktop-tab-item-${tab.id}`}
-                      className="relative group w-10"
-                    >
-                      <button
-                        type="button"
+                    <SidebarMenuItem key={tab.id} className="w-10">
+                      <SidebarMenuButton
                         role="tab"
-                        aria-selected={isTabActive}
-                        data-testid={`desktop-tab-btn-${tab.id}`}
-                        data-tab-index={index + 1}
-                        data-tab-symbol={primaryPane.symbol}
-                        data-tab-interval={primaryPane.interval}
-                        title={`Tab ${index + 1}: ${primaryPane.symbol} (${tabInterval})`}
-                        onClick={() => handleSelectDesktopTab(tab.id)}
-                        className={`w-10 py-1.5 px-0.5 rounded-md flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer border ${
-                          isTabActive
-                            ? 'bg-[#00e0ff]/14 text-[#00e0ff] border-[#00e0ff]/55 border-r-2 border-r-[#00e0ff] shadow-[inset_0_0_12px_rgba(0,224,255,0.12)]'
-                            : 'bg-[#0d172c]/70 border-[rgba(110,150,215,0.18)] text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/80 hover:border-[rgba(110,150,215,0.38)]'
+                        isActive={isSelected}
+                        data-testid={`desktop-rail-${tab.id}`}
+                        aria-selected={isSelected}
+                        tooltip={isSelected ? `Hide ${tab.label}` : `Open ${tab.label}`}
+                        onClick={() => {
+                          if (tab.id === 'alerts') {
+                            if (bottomDrawerOpen && bottomTab === 'alerts') {
+                              setBottomDrawerOpen(false);
+                            } else {
+                              setBottomTab('alerts');
+                              setBottomDrawerOpen(true);
+                            }
+                            return;
+                          }
+                          if (isSelected) {
+                            setRightSidebarOpen(false);
+                          } else {
+                            setRightTab(tab.id);
+                            setRightSidebarOpen(true);
+                          }
+                        }}
+                        className={`relative h-auto w-10 py-2 px-0.5 flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                          isSelected
+                            ? 'bg-primary/15 text-primary font-semibold'
+                            : 'text-muted-foreground hover:text-foreground hover:bg-accent'
                         }`}
                       >
-                        <span className="font-sentinel text-[9px] font-bold tracking-tight uppercase leading-tight max-w-full truncate px-0.5">
-                          {tabLabel}
+                        <Icon className="size-4 shrink-0" aria-hidden="true" />
+                        <span className="text-[9px] font-medium tracking-wide leading-none">
+                          {tab.label}
                         </span>
-                        <span
-                          className={`font-mono-tabular text-[8px] leading-none ${
-                            isTabActive ? 'text-[#7befff]' : 'text-[#6c82a8]'
-                          }`}
-                        >
-                          {tabInterval}
-                        </span>
-                      </button>
-                      {desktopTabs.length > 1 && (
-                        <button
-                          type="button"
-                          data-testid={`delete-desktop-tab-${tab.id}`}
-                          aria-label={`Close ${tabLabel} tab`}
-                          title={`Close ${tabLabel} tab`}
-                          onClick={() => handleRemoveDesktopTab(tab.id)}
-                          className="absolute -top-1.5 -right-1 w-4 h-4 rounded-full bg-[#0b1326] border border-[rgba(110,150,215,0.45)] text-[#93a7c8] hover:text-[#f43f5e] hover:border-[#f43f5e]/70 hover:bg-[#1a1020] flex items-center justify-center transition-all cursor-pointer shadow-sm z-10"
-                        >
-                          <X className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                        </button>
+                      </SidebarMenuButton>
+                      {'badge' in tab && tab.badge > 0 && (
+                        <SidebarMenuBadge className="top-0.5 right-0.5 min-w-[14px] h-[14px] px-1 rounded-full bg-primary text-primary-foreground text-[9px] font-mono-tabular font-bold">
+                          {tab.badge > 9 ? '9+' : tab.badge}
+                        </SidebarMenuBadge>
                       )}
-                    </div>
+                    </SidebarMenuItem>
                   );
                 })}
+              </SidebarMenu>
+
+              {/* Desktop Parallel Chart Tabs (max 4, anchored bottom-to-top below Presets) */}
+              <div
+                data-testid="desktop-chart-tabs"
+                aria-label="Parallel chart tabs"
+                className="mt-auto w-full flex flex-col items-center gap-1.5 pt-2 border-t border-border"
+              >
+                {desktopTabs.length < MAX_DESKTOP_TABS && (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          variant="outline"
+                          size="icon-sm"
+                          data-testid="add-desktop-tab-btn"
+                          aria-label="Add chart tab"
+                          onClick={handleAddDesktopTab}
+                          className="w-10 h-8 border-dashed text-primary hover:text-primary"
+                        />
+                      }
+                    >
+                      <Plus className="size-4 shrink-0" aria-hidden="true" />
+                    </TooltipTrigger>
+                    <TooltipContent side="left">
+                      Add chart tab ({desktopTabs.length}/{MAX_DESKTOP_TABS})
+                    </TooltipContent>
+                  </Tooltip>
+                )}
+
+                <div
+                  data-testid="desktop-chart-tabs-stack"
+                  className="w-full flex flex-col-reverse items-center gap-1.5"
+                >
+                  {desktopTabs.map((tab, index) => {
+                    const primaryPane = getTabPrimaryPane(tab);
+                    const tabLabel = formatTabSymbolLabel(primaryPane.symbol);
+                    const tabInterval = formatTabIntervalLabel(primaryPane.interval);
+                    const isTabActive = tab.id === activeDesktopTab.id;
+                    return (
+                      <div
+                        key={tab.id}
+                        data-testid={`desktop-tab-item-${tab.id}`}
+                        className="relative group w-10"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={isTabActive}
+                          data-testid={`desktop-tab-btn-${tab.id}`}
+                          data-tab-index={index + 1}
+                          data-tab-symbol={primaryPane.symbol}
+                          data-tab-interval={primaryPane.interval}
+                          title={`Tab ${index + 1}: ${primaryPane.symbol} (${tabInterval})`}
+                          onClick={() => handleSelectDesktopTab(tab.id)}
+                          className={`w-10 py-1.5 px-0.5 rounded-md flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer border ${
+                            isTabActive
+                              ? 'bg-primary/15 text-primary border-primary/50 font-semibold'
+                              : 'bg-card border-border text-muted-foreground hover:text-foreground hover:bg-accent'
+                          }`}
+                        >
+                          <span className="text-[9px] font-bold tracking-tight uppercase leading-tight max-w-full truncate px-0.5">
+                            {tabLabel}
+                          </span>
+                          <span className="font-mono-tabular text-[8px] leading-none opacity-80">
+                            {tabInterval}
+                          </span>
+                        </button>
+                        {desktopTabs.length > 1 && (
+                          <button
+                            type="button"
+                            data-testid={`delete-desktop-tab-${tab.id}`}
+                            aria-label={`Close ${tabLabel} tab`}
+                            title={`Close ${tabLabel} tab`}
+                            onClick={() => handleRemoveDesktopTab(tab.id)}
+                            className="absolute -top-1.5 -right-1 w-4 h-4 rounded-full bg-popover border border-border text-muted-foreground hover:text-destructive hover:border-destructive/60 flex items-center justify-center transition-all cursor-pointer shadow-sm z-10"
+                          >
+                            <X className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          </nav>
+            </nav>
+          </SidebarProvider>
         )}
       </div>
 
@@ -7619,40 +7715,29 @@ export default function App() {
               }}
               className="flex justify-end"
             >
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="xs"
                 data-testid="toast-clear-all"
                 onClick={handleClearAllToasts}
                 aria-label="Clear all alert notifications"
-                className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#080e1c]/95 hover:bg-[#13203b] backdrop-blur-md border border-[#00e0ff]/40 hover:border-[#00e0ff]/75 text-[11px] font-sentinel font-semibold text-[#00e0ff] hover:text-[#cffafe] shadow-[0_8px_22px_rgba(0,0,0,0.55)] transition-colors cursor-pointer"
+                className="pointer-events-auto shadow-md border border-border"
               >
-                <X className="w-3 h-3" aria-hidden="true" />
+                <X className="size-3" aria-hidden="true" />
                 <span>{toasts.length > 1 ? `Clear all (${toasts.length})` : 'Clear all'}</span>
-              </button>
+              </Button>
             </motion.div>
           )}
 
           {toasts.map((t) => {
             const view = formatAlertToastDisplay(t);
             const filterOpen = expandedToastFilterId === t.id;
-            const accentBorder =
-              view.kind === 'bullish'
-                ? 'border-[#00ff9d]/45 border-l-[#00ff9d]'
-                : view.kind === 'bearish'
-                  ? 'border-[#ff4d6d]/45 border-l-[#ff4d6d]'
-                  : 'border-[#00e0ff]/45 border-l-[#00e0ff]';
             const headerColor =
               view.kind === 'bullish'
-                ? 'text-[#00ff9d]'
+                ? 'text-emerald-500'
                 : view.kind === 'bearish'
-                  ? 'text-[#ff4d6d]'
-                  : 'text-[#00e0ff]';
-            const dotClass =
-              view.kind === 'bullish'
-                ? 'bg-[#00ff9d]'
-                : view.kind === 'bearish'
-                  ? 'bg-[#ff4d6d]'
-                  : 'bg-[#00e0ff]';
+                  ? 'text-destructive'
+                  : 'text-primary';
 
             return (
               <motion.div
@@ -7676,45 +7761,35 @@ export default function App() {
                 }}
                 role="status"
                 data-testid={`alert-toast-${t.id}`}
-                className={`pointer-events-auto bg-[#080e1c]/95 backdrop-blur-md border border-l-[3px] ${accentBorder} text-[#e6eefc] shadow-[0_14px_34px_rgba(0,0,0,0.65)] rounded-lg px-3 py-2.5 space-y-2`}
+                className="pointer-events-auto bg-popover/95 backdrop-blur-md border border-border text-popover-foreground shadow-xl rounded-xl px-3.5 py-3 space-y-2"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2 min-w-0">
-                    {view.kind === 'price' ? (
-                      <Bell className="w-3.5 h-3.5 text-[#00e0ff] shrink-0 mt-0.5" aria-hidden="true" />
-                    ) : (
-                      <span
-                        className={`w-2.5 h-2.5 rounded-full ${dotClass} shrink-0 mt-1 shadow-[0_0_8px_currentColor]`}
-                        aria-hidden="true"
-                      />
-                    )}
+                    <Bell className={`size-4 shrink-0 mt-0.5 ${headerColor}`} aria-hidden="true" />
                     <div className="min-w-0">
-                      <div className={`font-sentinel text-xs font-bold underline underline-offset-2 leading-snug ${headerColor}`}>
+                      <div className={`text-xs font-semibold leading-snug ${headerColor}`}>
                         {view.headerTitle}
                       </div>
 
                       {view.pairs.length > 0 && view.kind !== 'price' && (
-                        <div className="mt-1.5 space-y-0.5 font-mono-tabular text-[11.5px] text-[#e2ecff]">
+                        <div className="mt-1.5 space-y-0.5 font-mono-tabular text-[11.5px] text-foreground">
                           {view.pairs.slice(0, 6).map((sym) => (
                             <button
                               key={sym}
                               type="button"
                               onClick={() => handleSelectSymbol(sym)}
-                              className="flex items-center gap-1.5 w-full text-left hover:text-[#00e0ff] transition-colors cursor-pointer"
+                              className="flex items-center gap-1.5 w-full text-left hover:text-primary transition-colors cursor-pointer"
                             >
-                              <span className="text-[#38bdf8] text-[10px]" aria-hidden="true">
-                                ▶
-                              </span>
                               <span className="font-semibold">
                                 {isCryptocapUsdtD(sym) ? sym : `${sym}.P`}
                               </span>
                               {view.tfShort && (
-                                <span className="text-[#93a7c8]">- {view.tfShort}</span>
+                                <span className="text-muted-foreground">· {view.tfShort}</span>
                               )}
                             </button>
                           ))}
                           {view.pairs.length > 6 && (
-                            <div className="text-[10.5px] text-[#7c90b0] pl-4">
+                            <div className="text-[10.5px] text-muted-foreground">
                               +{view.pairs.length - 6} more pairs
                             </div>
                           )}
@@ -7722,87 +7797,80 @@ export default function App() {
                       )}
 
                       {view.detailLine && (
-                        <div className="text-[11.5px] text-[#cbd5e1] mt-1 leading-snug break-words">
+                        <div className="text-[11.5px] text-muted-foreground mt-1 leading-snug break-words">
                           {view.detailLine}
                         </div>
                       )}
 
                       {view.note && (
-                        <div className="mt-1 rounded bg-[#070c17]/90 border border-[rgba(110,150,215,0.22)] px-2 py-1 text-[11px] text-[#e2e8f0] leading-snug break-words">
+                        <div className="mt-1.5 rounded-md bg-muted border border-border px-2 py-1 text-[11px] text-foreground leading-snug break-words">
                           Note: {view.note}
                         </div>
                       )}
 
-                      <div className="text-[10px] font-mono-tabular text-[#7c90b0] mt-1.5 flex items-center gap-1.5 flex-wrap">
+                      <div className="text-[10px] font-mono-tabular text-muted-foreground mt-1.5 flex items-center gap-1.5 flex-wrap">
                         <span>{view.timeFooter}</span>
                         {t.deliveredChannels.length > 0 && (
-                          <span className="text-[#4f6484]">
-                            · {t.deliveredChannels.join(', ')}
-                          </span>
+                          <span>· {t.deliveredChannels.join(', ')}</span>
                         )}
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <Button
+                      variant={filterOpen ? 'secondary' : 'ghost'}
+                      size="icon-xs"
                       data-testid={`toast-filter-toggle-${t.id}`}
                       aria-expanded={filterOpen}
                       aria-label="Filter or mute alert"
-                      title="Mute rule or event type"
                       onClick={() =>
                         setExpandedToastFilterId((cur) => (cur === t.id ? null : t.id))
                       }
-                      className={`p-1 rounded transition-colors cursor-pointer ${
-                        filterOpen
-                          ? 'bg-[#00e0ff]/20 text-[#00e0ff]'
-                          : 'text-[#7c90b0] hover:text-[#e6eefc] hover:bg-[#13203b]'
-                      }`}
                     >
-                      <Filter className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
+                      <Filter className="size-3.5" aria-hidden="true" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
                       onClick={() => handleDismissToast(t.id)}
                       aria-label="Dismiss alert toast"
-                      className="p-1 rounded text-[#7c90b0] hover:text-[#e6eefc] hover:bg-[#13203b] cursor-pointer"
                     >
-                      <X className="w-3.5 h-3.5" aria-hidden="true" />
-                    </button>
+                      <X className="size-3.5" aria-hidden="true" />
+                    </Button>
                   </div>
                 </div>
 
                 {filterOpen && (
                   <div
                     data-testid={`toast-filter-menu-${t.id}`}
-                    className="pt-2 border-t border-[rgba(110,150,215,0.2)] space-y-1.5"
+                    className="pt-2 border-t border-border space-y-1.5"
                   >
-                    <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-[#7c90b0] flex items-center gap-1">
-                      <BellOff className="w-3 h-3 text-[#00e0ff]" aria-hidden="true" />
+                    <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-muted-foreground flex items-center gap-1">
+                      <BellOff className="size-3 text-primary" aria-hidden="true" />
                       <span>Mute Future Toasts</span>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {view.ruleIds.length > 0 && (
-                        <button
-                          type="button"
+                        <Button
+                          variant="outline"
+                          size="xs"
                           data-testid={`toast-mute-rule-${t.id}`}
                           onClick={() => handleMuteAlertRule(view.ruleIds, view.ruleDisplayName)}
-                          className="px-2 py-1 rounded bg-[#13203b] hover:bg-[#ff4d6d]/20 border border-[rgba(110,150,215,0.28)] hover:border-[#ff4d6d]/55 text-[10.5px] font-medium text-[#e6eefc] transition-colors cursor-pointer"
                         >
                           Mute rule: {view.ruleDisplayName}
-                        </button>
+                        </Button>
                       )}
                       {view.eventIds.map((evId) => (
-                        <button
+                        <Button
                           key={evId}
-                          type="button"
+                          variant="secondary"
+                          size="xs"
                           data-testid={`toast-mute-event-${evId}`}
                           onClick={() => handleMuteAlertEvent(evId)}
-                          className="px-2 py-1 rounded bg-[#13203b] hover:bg-[#00e0ff]/20 border border-[rgba(110,150,215,0.28)] hover:border-[#00e0ff]/55 text-[10.5px] font-medium text-[#cbd5e1] hover:text-[#cffafe] transition-colors cursor-pointer"
                         >
                           Mute {formatAlertEventLabel(evId)}
-                        </button>
+                        </Button>
                       ))}
                     </div>
                   </div>
@@ -7989,55 +8057,45 @@ export default function App() {
         onClose={() => setPnlSnapshotPayload(null)}
       />
 
-      {tradeModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Bybit Trade Panel"
-          onClick={() => setTradeModalOpen(false)}
-          className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center sm:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md h-[84dvh] sm:h-[78dvh] bg-[#0d1118] border-t sm:border border-[#1e293b] rounded-t-2xl sm:rounded-xl overflow-hidden shadow-2xl"
-          >
-            <TradePanel
-              symbol={activeSymbol}
-              currentPrice={tickers[activeSymbol]?.lastPrice}
-              currentPricesBySymbol={currentPricesBySymbol}
-              ticker={tickers[activeSymbol]}
-              instrument={activeInstrument}
-              timezone={chartSettings.symbol.timezone}
-              user={user}
-              brokerMode={tradeBrokerMode}
-              onBrokerModeChange={setTradeBrokerMode}
-              activeBybitSlot={activeBybitSlot}
-              bybitAccountNames={bybitAccountNames}
-              bybitStatuses={bybitStatuses}
-              bybitDashboards={bybitDashboards}
-              onSelectBybitSlot={setActiveBybitSlot}
-              onRenameBybitAccount={handleRenameBybitAccount}
-              tradeDraft={tradeDraft}
-              tradeLevelPatch={tradeLevelPatch}
-              paperAccount={paperAccount}
-              onPaperAccountChange={setPaperAccount}
-              onBybitExecutionsSync={handleSyncBybitExecutions}
-              onBybitExecutionRecord={handleRecordBybitExecution}
-              onResetBybitExecutions={handleResetBybitExecutions}
-              onBybitAccountSync={handleSyncBybitAccountState}
-              externalBybitStatus={bybitStatus}
-              externalBybitDashboard={bybitDashboard}
-              onPreviewChange={handleTradePreviewChange}
-              onOpenAuth={() => {
-                setTradeModalOpen(false);
-                setAuthModalOpen(true);
-              }}
-              onSharePnl={setPnlSnapshotPayload}
-              onClose={() => setTradeModalOpen(false)}
-            />
-          </div>
-        </div>
-      )}
+      <Sheet open={tradeModalOpen} onOpenChange={(next) => !next && setTradeModalOpen(false)}>
+        <SheetContent side="right" showCloseButton={false} className="w-full sm:max-w-md p-0 gap-0">
+          <SheetTitle className="sr-only">Bybit Trade Panel</SheetTitle>
+          <TradePanel
+            symbol={activeSymbol}
+            currentPrice={tickers[activeSymbol]?.lastPrice}
+            currentPricesBySymbol={currentPricesBySymbol}
+            ticker={tickers[activeSymbol]}
+            instrument={activeInstrument}
+            timezone={chartSettings.symbol.timezone}
+            user={user}
+            brokerMode={tradeBrokerMode}
+            onBrokerModeChange={setTradeBrokerMode}
+            activeBybitSlot={activeBybitSlot}
+            bybitAccountNames={bybitAccountNames}
+            bybitStatuses={bybitStatuses}
+            bybitDashboards={bybitDashboards}
+            onSelectBybitSlot={setActiveBybitSlot}
+            onRenameBybitAccount={handleRenameBybitAccount}
+            tradeDraft={tradeDraft}
+            tradeLevelPatch={tradeLevelPatch}
+            paperAccount={paperAccount}
+            onPaperAccountChange={setPaperAccount}
+            onBybitExecutionsSync={handleSyncBybitExecutions}
+            onBybitExecutionRecord={handleRecordBybitExecution}
+            onResetBybitExecutions={handleResetBybitExecutions}
+            onBybitAccountSync={handleSyncBybitAccountState}
+            externalBybitStatus={bybitStatus}
+            externalBybitDashboard={bybitDashboard}
+            onPreviewChange={handleTradePreviewChange}
+            onOpenAuth={() => {
+              setTradeModalOpen(false);
+              setAuthModalOpen(true);
+            }}
+            onSharePnl={setPnlSnapshotPayload}
+            onClose={() => setTradeModalOpen(false)}
+          />
+        </SheetContent>
+      </Sheet>
 
       <AiChartBotPanel
         open={aiBotOpen}

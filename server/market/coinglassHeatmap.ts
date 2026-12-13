@@ -13,7 +13,7 @@ import type {
 import type { BybitRestClient } from '../bybit/restClient.ts';
 
 const COINGLASS_API_BASE = 'https://open-api-v4.coinglass.com';
-const CACHE_TTL_MS = 15_000;
+const CACHE_TTL_MS = 45_000;
 
 interface CacheEntry {
   expiresAt: number;

@@ -248,3 +248,189 @@ test('PerpWsClient uses direct-bybit by default and isolates CRYPTOCAP:USDT.D + 
     (globalThis as unknown as { window?: unknown }).window = originalWindow;
   }
 });
+
+test('BybitRestClient.getTickers queries ?symbol= for single linear symbol instead of fetching full exchange list', async () => {
+  const { BybitRestClient } = await import('../bybit/restClient.ts');
+  const originalFetch = globalThis.fetch;
+  const seenUrls: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    seenUrls.push(url);
+    return new Response(
+      JSON.stringify({
+        retCode: 0,
+        retMsg: 'OK',
+        time: Date.now(),
+        result: {
+          list: [
+            {
+              symbol: 'BTCUSDT',
+              lastPrice: '100000',
+              markPrice: '100000',
+              indexPrice: '100000',
+              price24hPcnt: '0.02',
+              highPrice24h: '101000',
+              lowPrice24h: '98000',
+              turnover24h: '5000000000',
+              volume24h: '50000',
+              openInterest: '10000',
+              openInterestValue: '1000000000',
+              fundingRate: '0.0001',
+              nextFundingTime: String(Date.now() + 3600_000),
+              bid1Price: '99999',
+              ask1Price: '100001',
+            },
+          ],
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const client = new BybitRestClient();
+    const tickers = await client.getTickers(['BTCUSDT']);
+    assert.equal(tickers.length, 1);
+    assert.equal(tickers[0].symbol, 'BTCUSDT');
+    assert.equal(seenUrls.length, 1);
+    assert.ok(
+      seenUrls[0].includes('/v5/market/tickers?category=linear&symbol=BTCUSDT'),
+      `Expected single-symbol ticker query, got ${seenUrls[0]}`
+    );
+    assert.ok(
+      !seenUrls.some((u) => u.includes('/v5/market/instruments-info')),
+      'Single-symbol lookup must not fetch full instruments-info list'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('PaperTradingWorker skips background REST kline polling while WS is connected and symbol ticks are fresh', async () => {
+  const { PaperTradingWorker } = await import('../trading/paperTradingWorker.ts');
+  const { createDefaultPaperAccount, placePaperOrder } = await import('../../src/lib/paperTrading.ts');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-paper-ws-skip-'));
+  const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
+  try {
+    const user = db.createUser('paperws@test.local', 'hash', 'PaperWS');
+    const now = Date.now();
+    const state = placePaperOrder(createDefaultPaperAccount(10_000), {
+      id: 'limit-1',
+      symbol: 'BTCUSDT',
+      side: 'Buy',
+      orderType: 'Limit',
+      qty: 0.1,
+      entryPrice: 80_000,
+      leverage: 10,
+      livePrice: 100_000,
+      takeProfit: null,
+      stopLoss: null,
+      nowMs: now - 10_000,
+    });
+    db.savePaperAccount(user.id, state, now - 10_000);
+
+    let klineRestCalls = 0;
+    const mockRest = {
+      getKlines: async (params: { symbol: string; interval: BybitInterval }) => {
+        klineRestCalls += 1;
+        return {
+          symbol: params.symbol,
+          interval: params.interval,
+          klines: [
+            {
+              time: Math.floor(now / 1000) - 60,
+              startTimeMs: now - 60_000,
+              open: 100_000,
+              high: 100_100,
+              low: 99_900,
+              close: 100_050,
+              volume: 10,
+              turnover: 1_000_000,
+              confirm: true,
+            },
+          ],
+          nextEndMs: null,
+          hasMore: false,
+        };
+      },
+    } as unknown as BybitRestClient;
+
+    let tickerCb: ((sym: string, delta: { lastPrice?: number }) => void) | null = null;
+    const mockWsHub = {
+      onTicker: (cb: (sym: string, delta: { lastPrice?: number }) => void) => {
+        tickerCb = cb;
+        return () => {};
+      },
+      onKline: () => () => {},
+      onUpstreamReconnect: () => () => {},
+      pinServerTopics: () => {},
+      sendToUser: () => {},
+      getStatus: () => ({ upstreamConnected: true, activeClients: 0, subscribedTopics: [] }),
+    } as unknown as BybitWsHub;
+
+    const worker = new PaperTradingWorker(db, mockRest, mockWsHub);
+    worker.start();
+    await new Promise((r) => setTimeout(r, 25));
+    const afterStartupCalls = klineRestCalls;
+    assert.ok(afterStartupCalls >= 1, 'Startup reconciliation should fetch initial klines once');
+
+    // Feed a fresh live WS tick for BTCUSDT -> background interval reconcile should skip REST
+    tickerCb!('BTCUSDT', { lastPrice: 100_020 });
+    await worker.reconcileAllActiveSymbols(true);
+    assert.equal(
+      klineRestCalls,
+      afterStartupCalls,
+      'Must skip redundant REST kline call when WS is connected and symbol tick is fresh'
+    );
+    worker.stop();
+  } finally {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('BybitOrderFillMonitor skips getPositions when no open orders exist', async () => {
+  const { BybitOrderFillMonitor } = await import('../trading/bybitOrderFillMonitor.ts');
+  const { encryptVaultSecret } = await import('../bybit/privateClient.ts');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-fill-idle-'));
+  const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
+  try {
+    const user = db.createUser('fillidle@test.local', 'hash', 'FillIdle');
+    db.upsertTradeCredentials(user.id, {
+      apiKeyEnc: encryptVaultSecret('KEY_TEST_123456'),
+      apiSecretEnc: encryptVaultSecret('SECRET_TEST_123456'),
+      apiKeyMask: 'KEY_...3456',
+      testnet: false,
+      environment: 'mainnet',
+      accountSlot: 'bybit_1',
+    });
+
+    let positionsCalls = 0;
+    let openOrderCalls = 0;
+    const monitor = new BybitOrderFillMonitor(db, {
+      clientFactory: () => ({
+        getOpenOrders: async () => {
+          openOrderCalls += 1;
+          return [];
+        },
+        getPositions: async () => {
+          positionsCalls += 1;
+          return [];
+        },
+        getExecutions: async () => [],
+      }),
+    });
+
+    await monitor.pollAllAccounts();
+    assert.equal(openOrderCalls, 1);
+    assert.equal(positionsCalls, 0, 'Must skip getPositions when openOrders is empty');
+    monitor.stop();
+  } finally {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

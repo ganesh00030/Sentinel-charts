@@ -1,40 +1,43 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/roboto";
+
+@custom-variant dark (&:is(.dark *));
 
 @layer base {
-  :root {
-    color-scheme: dark;
-    /* SMC SENTINEL Obsidian-Cyan-Violet Design Tokens */
-    --bg: #04060d;
-    --bg2: #070d1c;
-    --panel: #0c1326;
-    --panel-2: #090f1e;
-    --panel-hi: #162442;
-    --border: rgba(110, 150, 215, 0.22);
-    --border-2: rgba(122, 163, 226, 0.34);
-    --text: #e6eefc;
-    --muted: #93a7c8;
-    --dim: #64779a;
-    --cyan: #00e0ff;
-    --violet: #8b5cf6;
-    --green: #00ff9d;
-    --red: #ff4d6d;
-    --amber: #00e0ff;
-    --accent-grad: linear-gradient(120deg, #00c8ff, #7a5cff);
+  :root,
+  .dark {
+    /* Map legacy Sentinel aliases directly to shadcn/ui a2r6bw theme tokens */
+    --bg: var(--background);
+    --bg2: var(--sidebar);
+    --panel: var(--card);
+    --panel-2: var(--popover);
+    --panel-hi: var(--accent);
+    --border-2: var(--input);
+    --text: var(--foreground);
+    --dim: var(--muted-foreground);
+    --cyan: var(--primary);
+    --violet: var(--chart-3);
+    --green: #10b981;
+    --red: #ef4444;
+    --amber: var(--chart-1);
+    --accent-grad: linear-gradient(120deg, var(--primary), var(--chart-2));
 
-    /* Legacy terminal token aliases mapped to SMC Sentinel palette */
-    --bg-canvas: #04060d;
-    --bg-surface: #090f1e;
-    --bg-elevated: #0c1326;
-    --border-hairline: rgba(110, 150, 215, 0.22);
-    --text-primary: #e6eefc;
-    --text-secondary: #93a7c8;
-    --accent-primary: #00e0ff;
-    --sentinel-bull: #00ff9d;
-    --sentinel-bear: #ff4d6d;
-    --sentinel-gold: #00e0ff;
-    --font-sentinel-brand: 'Orbitron', 'Chakra Petch', sans-serif;
-    --font-sentinel-hud: 'Chakra Petch', 'Space Grotesk', 'Plus Jakarta Sans', sans-serif;
-    --font-sentinel-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    --bg-canvas: var(--background);
+    --bg-surface: var(--card);
+    --bg-elevated: var(--popover);
+    --border-hairline: var(--border);
+    --text-primary: var(--foreground);
+    --text-secondary: var(--muted-foreground);
+    --accent-primary: var(--primary);
+    --sentinel-bull: #10b981;
+    --sentinel-bear: #ef4444;
+    --sentinel-gold: var(--primary);
+    --font-sentinel-brand: var(--font-sans);
+    --font-sentinel-hud: var(--font-sans);
+    --font-sentinel-mono: var(--font-sans);
   }
 
   html,
@@ -42,53 +45,65 @@
   #root {
     height: 100%;
     margin: 0;
-    background-color: var(--bg);
-    color: var(--text);
-    font-family: 'Chakra Petch', 'Space Grotesk', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -webkit-tap-highlight-color: transparent;
+  }
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
   }
 }
 
 .font-sentinel-brand {
-  font-family: 'Orbitron', 'Chakra Petch', sans-serif;
-  letter-spacing: 0.08em;
+  font-family: var(--font-heading);
+  letter-spacing: 0.01em;
 }
 
 .font-sentinel {
-  font-family: 'Chakra Petch', 'Space Grotesk', 'Plus Jakarta Sans', sans-serif;
-  letter-spacing: 0.04em;
+  font-family: var(--font-sans);
 }
 
 .font-mono-tabular {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
 
-/* SMC Sentinel Gradient CTA & Active Pill */
+/* Shadcn-aligned primary CTA & elevated terminal card helpers */
 .sentinel-grad-btn {
-  background: linear-gradient(120deg, #00c8ff, #7a5cff);
-  color: #04060d;
-  box-shadow: 0 0 18px rgba(0, 200, 255, 0.24);
+  background-color: var(--primary);
+  color: var(--primary-foreground);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
 }
 
 .sentinel-grad-btn:hover {
   filter: brightness(1.08);
-  box-shadow: 0 0 22px rgba(0, 224, 255, 0.36);
 }
 
-/* SMC Sentinel Elevated Panel Card with Subtle Cyan Top Edge */
 .sentinel-card {
-  background: linear-gradient(180deg, rgba(12, 19, 38, 0.96), rgba(9, 15, 30, 0.96));
-  border: 1px solid rgba(110, 150, 215, 0.22);
-  box-shadow: inset 0 1px 0 rgba(0, 224, 255, 0.08);
+  background-color: var(--card);
+  color: var(--card-foreground);
+  border: 1px solid var(--border);
 }
 
-/* Opaque dark panel surface for floating toolbars and popovers */
 .sentinel-panel {
-  background-color: rgba(12, 19, 38, 0.96);
-  border: 1px solid rgba(110, 150, 215, 0.28);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  background-color: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.sentinel-bar {
+  background-color: var(--sidebar);
+  color: var(--sidebar-foreground);
+  border-color: var(--sidebar-border);
 }
 
 /* Safe-area bottom padding helper for mobile / Android Capacitor */
@@ -96,23 +111,23 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Slim SMC Sentinel terminal scrollbars */
+/* Slim shadcn-themed scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #04060d;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(110, 150, 215, 0.28);
-  border-radius: 3px;
+  background: var(--border);
+  border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 224, 255, 0.45);
+  background: var(--muted-foreground);
 }
 
 @theme {
@@ -241,6 +256,7 @@ textarea.sentinel-vela-text-editor {
   min-width: 132px !important;
   min-height: 36px !important;
   caret-color: #00e0ff !important;
+  font-family: var(--font-sans) !important;
 }
 
 .sentinel-vela-text-done {
@@ -252,6 +268,7 @@ textarea.sentinel-vela-text-editor {
   border: 1px solid rgba(0, 224, 255, 0.55);
   background: rgba(6, 12, 24, 0.96);
   color: #00e0ff;
+  font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.03em;
@@ -274,80 +291,83 @@ textarea.sentinel-vela-text-editor {
   background-color: rgba(244, 63, 94, 0.14) !important;
 }
 
-/* Guarantee opaque Sentinel dark surfaces & high-contrast controls on all Vela drawing dialogs,
-   floating toolbars, style/template menus, and popovers (prevents transparent overlay bleed-through) */
+/* Bind Vela chart dialogs, floating toolbars, and popovers strictly to shadcn/ui a2r6bw tokens */
 [data-vela-ui],
 .vela-ui-layer,
 .vela-dialog,
 .vela-dpop {
-  --vela-surface: #0c1326;
-  --vela-surface-elev: #0f172d;
-  --vela-surface-overlay: #101930;
-  --vela-surface-sunken: #060a14;
-  --vela-bg: #0c1326;
-  --vela-fg: #e6eefc;
-  --vela-fg-bright: #f8fafc;
-  --vela-fg-muted: #93a7c8;
-  --vela-border: rgba(110, 150, 215, 0.24);
-  --vela-border-strong: rgba(122, 163, 226, 0.4);
-  --vela-hover: rgba(148, 163, 184, 0.14);
-  --vela-hover-strong: rgba(148, 163, 184, 0.22);
-  --vela-active: rgba(0, 224, 255, 0.18);
-  --vela-accent: #00c8ff;
-  --vela-accent-fg: #04060d;
+  --vela-surface: var(--popover);
+  --vela-surface-elev: var(--card);
+  --vela-surface-overlay: var(--popover);
+  --vela-surface-sunken: var(--background);
+  --vela-bg: var(--popover);
+  --vela-fg: var(--foreground);
+  --vela-fg-bright: var(--foreground);
+  --vela-fg-muted: var(--muted-foreground);
+  --vela-border: var(--border);
+  --vela-border-strong: var(--input);
+  --vela-hover: var(--accent);
+  --vela-hover-strong: var(--secondary);
+  --vela-active: color-mix(in oklch, var(--primary) 20%, transparent);
+  --vela-accent: var(--primary);
+  --vela-accent-fg: var(--primary-foreground);
+  --vela-font: var(--font-sans);
+  --vela-font-mono: var(--font-sans);
+  font-family: var(--font-sans);
 }
 
 .vela-dialog,
 .vela-dialog.vela-dsp,
-[data-slot='dialog-content'] {
-  background-color: #0c1326 !important;
-  color: #e6eefc !important;
-  border: 1px solid rgba(122, 163, 226, 0.36) !important;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(0, 224, 255, 0.08) !important;
+[data-vela-ui] [data-slot='dialog-content'],
+.vela-ui-layer [data-slot='dialog-content'] {
+  background-color: var(--popover) !important;
+  color: var(--popover-foreground) !important;
+  border: 1px solid var(--border) !important;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55) !important;
 }
 
 .vela-dsp-menu,
 .vela-dpop,
-[data-slot='popover'],
-[data-slot='popover-content'],
-[data-slot='menu'],
-[data-slot='menu-content'],
-[data-slot='select-content'],
-[data-slot='color-popover'] {
-  background-color: #0c1326 !important;
-  color: #e6eefc !important;
-  border-color: rgba(122, 163, 226, 0.34) !important;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.68) !important;
+[data-vela-ui] [data-slot='popover'],
+[data-vela-ui] [data-slot='popover-content'],
+[data-vela-ui] [data-slot='menu'],
+[data-vela-ui] [data-slot='menu-content'],
+[data-vela-ui] [data-slot='select-content'],
+[data-vela-ui] [data-slot='color-popover'] {
+  background-color: var(--popover) !important;
+  color: var(--popover-foreground) !important;
+  border-color: var(--border) !important;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45) !important;
 }
 
 .vela-dialog input[type='text'],
 .vela-dialog input[type='number'],
 .vela-dialog select,
 .vela-dialog textarea {
-  background-color: #050912 !important;
-  color: #e6eefc !important;
-  border-color: rgba(110, 150, 215, 0.34) !important;
+  background-color: var(--background) !important;
+  color: var(--foreground) !important;
+  border-color: var(--input) !important;
 }
 
 .vela-dialog [data-slot='checkbox'][data-state='checked'],
 .vela-dialog [role='checkbox'][aria-checked='true'] {
-  background-color: #00c8ff !important;
-  border-color: #00c8ff !important;
-  color: #04060d !important;
+  background-color: var(--primary) !important;
+  border-color: var(--primary) !important;
+  color: var(--primary-foreground) !important;
 }
 
 .vela-dialog [data-slot='button'][data-variant='primary'],
 .vela-dialog [data-slot='dialog-footer'] button[data-variant='primary'],
 .vela-dialog.vela-dsp .vela-dialog-footer button:last-child {
-  background-color: #00c8ff !important;
-  border-color: #00c8ff !important;
-  color: #04060d !important;
-  font-weight: 700 !important;
+  background-color: var(--primary) !important;
+  border-color: var(--primary) !important;
+  color: var(--primary-foreground) !important;
+  font-weight: 600 !important;
 }
 
 .vela-dialog [data-slot='button'][data-variant='primary']:hover,
 .vela-dialog.vela-dsp .vela-dialog-footer button:last-child:hover {
-  background-color: #38bdf8 !important;
+  filter: brightness(1.1);
 }
 
 /* TradingView-style Drawing Templates (⊞+) button & dropdown menu anchored to .vela-dpop */
@@ -367,7 +387,7 @@ textarea.sentinel-vela-text-editor {
   border: 1px solid rgba(122, 163, 226, 0.38) !important;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.76), 0 0 0 1px rgba(0, 224, 255, 0.08) !important;
   color: #e6eefc !important;
-  font-family: 'Chakra Petch', 'Space Grotesk', 'Plus Jakarta Sans', system-ui, sans-serif;
+  font-family: var(--font-sans);
   user-select: none;
   pointer-events: auto;
 }
@@ -681,4 +701,83 @@ div:has(> div > .vela-pc-btn) {
   }
 }
 
+@theme inline {
+  --font-heading: var(--font-sans);
+  --font-sans: 'Roboto Variable', sans-serif;
+  --font-mono: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
 
+:root,
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.398 0.195 277.366);
+  --primary-foreground: oklch(0.962 0.018 272.314);
+  --secondary: oklch(0.274 0.006 286.033);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.785 0.115 274.713);
+  --chart-2: oklch(0.585 0.233 277.117);
+  --chart-3: oklch(0.511 0.262 276.966);
+  --chart-4: oklch(0.457 0.24 277.023);
+  --chart-5: oklch(0.398 0.195 277.366);
+  --radius: 0.625rem;
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.585 0.233 277.117);
+  --sidebar-primary-foreground: oklch(0.962 0.018 272.314);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+}

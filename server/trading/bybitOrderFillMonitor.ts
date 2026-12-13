@@ -19,8 +19,8 @@ import { isBybitPositionTpSlOrder } from '../../src/lib/bybitPnl.ts';
 
 const POLL_TICK_MS = 10_000;
 const ACTIVE_POLL_INTERVAL_MS = 12_000;
-const IDLE_POLL_INTERVAL_MS = 45_000;
-const IDLE_EXEC_SWEEP_MS = 45_000;
+const IDLE_POLL_INTERVAL_MS = 90_000;
+const IDLE_EXEC_SWEEP_MS = 90_000;
 const PENDING_DISAPPEARED_GRACE_MS = 25_000;
 const PLACED_ORDER_TTL_MS = 60 * 60_000;
 const MAX_CONCURRENT_POLLS = 3;
@@ -526,7 +526,11 @@ export class BybitOrderFillMonitor {
     try {
       const client = this.clientFactory(target.creds);
       const openOrders = await client.getOpenOrders();
-      const positions = await client.getPositions().catch(() => state.positions);
+      // Positions are only needed to filter out position-attached TP/SL orders when open orders exist
+      const positions =
+        openOrders.length > 0
+          ? await client.getPositions().catch(() => state.positions)
+          : state.positions;
 
       const currentOpenIds = new Set(openOrders.map((o) => o.orderId));
       let hasDisappeared = state.pendingDisappeared.size > 0;

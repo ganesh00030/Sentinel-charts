@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { Layers } from 'lucide-react';
 import {
   CRYPTOCAP_USDTD_INSTRUMENT,
@@ -13,6 +13,29 @@ import {
   getSelectableTickSizes,
   groupOrderbookLevels,
 } from '../lib/orderbookGrouping';
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Progress } from '@/components/ui/progress';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Toggle } from '@/components/ui/toggle';
 
 interface OrderbookAndLiqPanelProps {
   symbol: string;
@@ -23,7 +46,7 @@ interface OrderbookAndLiqPanelProps {
   asks: OrderbookLevel[];
 }
 
-export function OrderbookAndLiqPanel({
+export const OrderbookAndLiqPanel = memo(function OrderbookAndLiqPanel({
   symbol,
   priceScale,
   tickSize,
@@ -56,7 +79,6 @@ export function OrderbookAndLiqPanel({
     return initial[Math.min(1, initial.length - 1)] ?? initial[0] ?? 0.1;
   });
 
-  // Reset selected tick size cleanly when switching instruments if current choice is out of range
   useEffect(() => {
     setSelectedTickSize((prev) => {
       if (tickSizeOptions.some((opt) => Math.abs(opt - prev) < 1e-12)) {
@@ -90,6 +112,13 @@ export function OrderbookAndLiqPanel({
     ...displayBids.map((l) => l.size)
   );
 
+  const totalBidVol = displayBids.reduce((acc, l) => acc + l.size, 0);
+  const totalAskVol = displayAsks.reduce((acc, l) => acc + l.size, 0);
+  const bidRatioPct =
+    totalBidVol + totalAskVol > 0
+      ? Math.round((totalBidVol / (totalBidVol + totalAskVol)) * 100)
+      : 50;
+
   const bestAsk = asks[0]?.price;
   const bestBid = bids[0]?.price;
   const spread =
@@ -100,130 +129,117 @@ export function OrderbookAndLiqPanel({
   if (isCryptocapUsdtD(symbol)) {
     return (
       <div className="space-y-4">
-        <section
-          aria-label="Symbol info"
-          className="bg-[#11161f] border border-[#1f2736] rounded-lg overflow-hidden"
-        >
-          <div className="px-4 py-3 border-b border-[#1f2736] flex items-center justify-between gap-2">
-            <div>
-              <h2 className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#e6edf3]">
-                Symbol Info
-              </h2>
-              <p className="text-[11px] text-[#8b96a8] mt-0.5">
-                {CRYPTOCAP_USDTD_INSTRUMENT.fullName}
-              </p>
-            </div>
-            <span className="px-2 py-0.5 rounded bg-[#0ea5e9]/15 border border-[#0ea5e9]/35 text-[#38bdf8] text-[10px] font-semibold">
-              CRYPTOCAP
-            </span>
-          </div>
+        <Card size="sm" aria-label="Symbol info">
+          <CardHeader className="border-b border-border pb-3">
+            <CardTitle className="font-sentinel text-xs font-bold tracking-wider uppercase">
+              Symbol Info
+            </CardTitle>
+            <CardDescription className="text-[11px]">
+              {CRYPTOCAP_USDTD_INSTRUMENT.fullName}
+            </CardDescription>
+            <CardAction>
+              <Badge variant="secondary" className="text-[10px]">
+                CRYPTOCAP
+              </Badge>
+            </CardAction>
+          </CardHeader>
 
-          <div className="p-4 grid grid-cols-2 gap-3 text-xs">
+          <CardContent className="p-4 grid grid-cols-2 gap-3 text-xs">
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-[#64748b]">Symbol</div>
-              <div className="font-semibold text-[#e6edf3] mt-0.5">
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Symbol</div>
+              <div className="font-semibold text-foreground mt-0.5">
                 {CRYPTOCAP_USDTD_INSTRUMENT.symbol}
               </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-[#64748b]">Last</div>
-              <div className="font-mono-tabular font-semibold text-[#e6edf3] mt-0.5">
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Last</div>
+              <div className="font-mono-tabular font-semibold text-foreground mt-0.5">
                 {ticker?.lastPrice !== undefined
                   ? `${formatPrice(ticker.lastPrice, 3)}% (${formatPercent(ticker.price24hPcnt)})`
                   : '—'}
               </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-[#64748b]">Type</div>
-              <div className="text-[#cbd5e1] mt-0.5">{CRYPTOCAP_USDTD_INSTRUMENT.instrumentType}</div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Type</div>
+              <div className="text-foreground/90 mt-0.5">{CRYPTOCAP_USDTD_INSTRUMENT.instrumentType}</div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-[#64748b]">Point value</div>
-              <div className="font-mono-tabular text-[#cbd5e1] mt-0.5">1</div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Point value</div>
+              <div className="font-mono-tabular text-foreground/90 mt-0.5">1</div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-[#64748b]">Listed exchange</div>
-              <div className="text-[#cbd5e1] mt-0.5">CRYPTOCAP</div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Listed exchange</div>
+              <div className="text-foreground/90 mt-0.5">CRYPTOCAP</div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-[#64748b]">Exchange</div>
-              <div className="text-[#cbd5e1] mt-0.5">CRYPTOCAP</div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Exchange</div>
+              <div className="text-foreground/90 mt-0.5">CRYPTOCAP</div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-[#64748b]">Measure</div>
-              <div className="text-[#cbd5e1] mt-0.5">Percent</div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Measure</div>
+              <div className="text-foreground/90 mt-0.5">Percent</div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-[#64748b]">Pip size</div>
-              <div className="font-mono-tabular text-[#cbd5e1] mt-0.5">0.001</div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Pip size</div>
+              <div className="font-mono-tabular text-foreground/90 mt-0.5">0.001</div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-[#64748b]">Tick size</div>
-              <div className="font-mono-tabular text-[#cbd5e1] mt-0.5">0.001%</div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Tick size</div>
+              <div className="font-mono-tabular text-foreground/90 mt-0.5">0.001%</div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-[#64748b]">Timezone</div>
-              <div className="text-[#cbd5e1] mt-0.5">UTC · All sessions</div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Timezone</div>
+              <div className="text-foreground/90 mt-0.5">UTC · All sessions</div>
             </div>
-          </div>
-          <div className="px-4 py-2.5 bg-[#0b0e14] border-t border-[#1a2230] text-[11px] text-[#64748b]">
+          </CardContent>
+          <CardFooter className="text-[11px] text-muted-foreground">
             Index feeds do not carry an exchange orderbook; dominance price &amp; candles stream live in UTC.
-          </div>
-        </section>
+          </CardFooter>
+        </Card>
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
-      <section
-        aria-label="Live Orderbook Depth"
-        className="bg-[#11161f] border border-[#1f2736] rounded-lg overflow-hidden"
-      >
-        <div className="px-3.5 py-2.5 border-b border-[#1f2736] space-y-2">
+      <Card size="sm" aria-label="Live Orderbook Depth" className="gap-0 py-0 overflow-hidden">
+        <CardHeader className="px-3.5 py-2.5 border-b border-border space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <h2 className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#e6edf3] whitespace-nowrap">
+              <CardTitle className="font-sentinel text-xs font-bold tracking-wider uppercase whitespace-nowrap">
                 {groupingEnabled ? 'Orderbook' : 'Orderbook (50)'}
-              </h2>
+              </CardTitle>
               {groupingEnabled && (
-                <span
+                <Badge
                   data-testid="orderbook-grouped-badge"
-                  className="px-1.5 py-0.5 rounded bg-[#10b981]/15 text-[#10b981] text-[10px] font-mono-tabular font-semibold whitespace-nowrap"
+                  variant="secondary"
+                  className="text-[10px] h-4 px-1.5 font-mono-tabular text-emerald-500"
                 >
                   {formatTickSizeLabel(selectedTickSize)}
-                </span>
+                </Badge>
               )}
             </div>
 
-            {/* Grouping Toggle + Selectable Tick Size */}
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
+              <Toggle
+                size="sm"
+                variant="outline"
                 data-testid="orderbook-group-toggle"
-                onClick={() => setGroupingEnabled((v) => !v)}
-                aria-pressed={groupingEnabled}
+                pressed={groupingEnabled}
+                onPressedChange={setGroupingEnabled}
                 aria-label={
                   groupingEnabled
                     ? 'Disable orderbook tick size grouping'
                     : 'Enable orderbook tick size grouping'
                 }
-                title={
-                  groupingEnabled
-                    ? `Grouping ON (${formatTickSizeLabel(selectedTickSize)} tick buckets) — Click to view raw levels`
-                    : 'Group orderbook levels by tick size for cleaner depth analysis'
-                }
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[10px] font-semibold tracking-wide transition-colors cursor-pointer whitespace-nowrap ${
-                  groupingEnabled
-                    ? 'bg-[#10b981]/15 border-[#10b981]/50 text-[#10b981] hover:bg-[#10b981]/25'
-                    : 'bg-[#0b0e14] border-[#1f2736] text-[#8b96a8] hover:text-[#e6edf3] hover:border-[#334155]'
-                }`}
+                className="h-7 px-2 text-[10px] font-semibold gap-1"
               >
-                <Layers className="w-3 h-3" aria-hidden="true" />
+                <Layers className="size-3" aria-hidden="true" />
                 <span>Group</span>
-              </button>
+              </Toggle>
 
-              <select
+              <NativeSelect
+                size="sm"
                 data-testid="orderbook-tick-select"
                 aria-label="Orderbook grouping tick size"
                 value={String(selectedTickSize)}
@@ -234,18 +250,14 @@ export function OrderbookAndLiqPanel({
                     if (!groupingEnabled) setGroupingEnabled(true);
                   }
                 }}
-                className={`h-[26px] px-1.5 rounded border text-[11px] font-mono-tabular transition-colors cursor-pointer focus:outline-none focus:border-[#10b981] ${
-                  groupingEnabled
-                    ? 'bg-[#0b0e14] border-[#10b981]/45 text-[#e6edf3]'
-                    : 'bg-[#0b0e14] border-[#1f2736] text-[#8b96a8] hover:text-[#e6edf3]'
-                }`}
+                className="w-20 font-mono-tabular text-[11px]"
               >
                 {tickSizeOptions.map((step) => (
-                  <option key={step} value={String(step)} className="bg-[#0b0e14] text-[#e6edf3]">
+                  <NativeSelectOption key={step} value={String(step)}>
                     {formatTickSizeLabel(step)}
-                  </option>
+                  </NativeSelectOption>
                 ))}
-              </select>
+              </NativeSelect>
             </div>
           </div>
 
@@ -255,98 +267,124 @@ export function OrderbookAndLiqPanel({
               aria-label="Quick tick size presets"
               className="flex items-center gap-1 flex-wrap"
             >
-              <span className="text-[10px] text-[#64748b] mr-1">Tick:</span>
+              <span className="text-[10px] text-muted-foreground mr-1">Tick:</span>
               {tickSizeOptions.map((step) => {
                 const isActive = Math.abs(step - selectedTickSize) < 1e-12;
                 return (
-                  <button
+                  <Button
                     key={step}
                     type="button"
+                    size="xs"
+                    variant={isActive ? 'default' : 'outline'}
                     data-testid={`orderbook-tick-option-${formatTickSizeLabel(step)}`}
                     onClick={() => setSelectedTickSize(step)}
-                    className={`px-1.5 py-0.5 rounded text-[10px] font-mono-tabular transition-colors cursor-pointer ${
-                      isActive
-                        ? 'bg-[#10b981] text-[#07090e] font-bold'
-                        : 'bg-[#0b0e14] text-[#8b96a8] hover:text-[#f1f5f9] border border-[#1a2230]'
-                    }`}
+                    className="h-5 px-1.5 text-[10px] font-mono-tabular"
                   >
                     {formatTickSizeLabel(step)}
-                  </button>
+                  </Button>
                 );
               })}
             </div>
           )}
-        </div>
+        </CardHeader>
 
-        <div className="grid grid-cols-2 px-4 py-2 text-[11px] text-[#8b96a8] border-b border-[#1a2230]">
-          <span>Price</span>
-          <span className="text-right">Size</span>
-        </div>
+        <CardContent className="p-0">
+          <Table className="text-xs font-mono-tabular">
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="h-7 px-3.5 text-[11px]">Price</TableHead>
+                <TableHead className="h-7 px-3.5 text-right text-[11px]">Size</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {displayAsks.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={2} className="p-3 space-y-1.5">
+                    {Array.from({ length: 5 }).map((_, i) => (
+                      <Skeleton key={i} className="h-4 w-full" />
+                    ))}
+                  </TableCell>
+                </TableRow>
+              ) : (
+                displayAsks.map((level) => {
+                  const widthPct = Math.min(100, (level.size / maxDepth) * 100);
+                  return (
+                    <TableRow
+                      key={`ask-${level.price}`}
+                      className="border-0 hover:bg-muted/40 relative"
+                      style={{
+                        backgroundImage: `linear-gradient(to left, rgba(244, 63, 94, 0.14) ${widthPct}%, transparent ${widthPct}%)`,
+                      }}
+                    >
+                      <TableCell className="py-1 px-3.5 text-rose-500">
+                        {formatPrice(level.price, effectivePriceScale)}
+                      </TableCell>
+                      <TableCell className="py-1 px-3.5 text-right text-foreground">
+                        {formatQty(level.size)}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
+              )}
+            </TableBody>
+          </Table>
 
-        <div className="px-4 py-2 space-y-0.5 font-mono-tabular text-xs">
-          {displayAsks.length === 0 ? (
-            <div className="py-6 text-center text-[#8b96a8]">Loading orderbook asks...</div>
-          ) : (
-            displayAsks.map((level) => {
-              const widthPct = Math.min(100, (level.size / maxDepth) * 100);
-              return (
-                <div
-                  key={`ask-${level.price}`}
-                  className="relative grid grid-cols-2 py-1 px-1.5 rounded overflow-hidden"
-                >
-                  <div
-                    className="absolute inset-y-0 right-0 bg-[#ef4444]/12 pointer-events-none"
-                    style={{ width: `${widthPct}%` }}
-                  />
-                  <span className="relative text-[#ef4444]">
-                    {formatPrice(level.price, effectivePriceScale)}
-                  </span>
-                  <span className="relative text-right text-[#c9d1d9]">
-                    {formatQty(level.size)}
-                  </span>
-                </div>
-              );
-            })
-          )}
-        </div>
+          <div className="px-3.5 py-2 bg-muted/40 border-y border-border space-y-1.5">
+            <div className="flex items-center justify-between text-xs font-mono-tabular">
+              <span className="text-muted-foreground">Spread</span>
+              <span className="text-foreground font-medium">
+                {spread !== undefined
+                  ? `${formatPrice(spread, priceScale)} (${spreadBps?.toFixed(2)} bps)`
+                  : '—'}
+              </span>
+            </div>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10px] font-mono-tabular">
+                <span className="text-emerald-500">Bid {bidRatioPct}%</span>
+                <span className="text-rose-500">Ask {100 - bidRatioPct}%</span>
+              </div>
+              <Progress
+                value={bidRatioPct}
+                className="[&_[data-slot=progress-track]]:bg-rose-500/35 [&_[data-slot=progress-indicator]]:bg-emerald-500"
+              />
+            </div>
+          </div>
 
-        <div className="px-4 py-2 bg-[#0e131b] border-y border-[#1a2230] flex items-center justify-between text-xs font-mono-tabular">
-          <span className="text-[#8b96a8]">Spread</span>
-          <span className="text-[#e6edf3]">
-            {spread !== undefined
-              ? `${formatPrice(spread, priceScale)} (${spreadBps?.toFixed(2)} bps)`
-              : '—'}
-          </span>
-        </div>
-
-        <div className="px-4 py-2 space-y-0.5 font-mono-tabular text-xs">
-          {displayBids.length === 0 ? (
-            <div className="py-6 text-center text-[#8b96a8]">Loading orderbook bids...</div>
-          ) : (
-            displayBids.map((level) => {
-              const widthPct = Math.min(100, (level.size / maxDepth) * 100);
-              return (
-                <div
-                  key={`bid-${level.price}`}
-                  className="relative grid grid-cols-2 py-1 px-1.5 rounded overflow-hidden"
-                >
-                  <div
-                    className="absolute inset-y-0 right-0 bg-[#22c55e]/12 pointer-events-none"
-                    style={{ width: `${widthPct}%` }}
-                  />
-                  <span className="relative text-[#22c55e]">
-                    {formatPrice(level.price, effectivePriceScale)}
-                  </span>
-                  <span className="relative text-right text-[#c9d1d9]">
-                    {formatQty(level.size)}
-                  </span>
-                </div>
-              );
-            })
-          )}
-        </div>
-      </section>
+          <Table className="text-xs font-mono-tabular">
+            <TableBody>
+              {displayBids.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={2} className="p-3 space-y-1.5">
+                    {Array.from({ length: 5 }).map((_, i) => (
+                      <Skeleton key={i} className="h-4 w-full" />
+                    ))}
+                  </TableCell>
+                </TableRow>
+              ) : (
+                displayBids.map((level) => {
+                  const widthPct = Math.min(100, (level.size / maxDepth) * 100);
+                  return (
+                    <TableRow
+                      key={`bid-${level.price}`}
+                      className="border-0 hover:bg-muted/40 relative"
+                      style={{
+                        backgroundImage: `linear-gradient(to left, rgba(16, 185, 129, 0.14) ${widthPct}%, transparent ${widthPct}%)`,
+                      }}
+                    >
+                      <TableCell className="py-1 px-3.5 text-emerald-500">
+                        {formatPrice(level.price, effectivePriceScale)}
+                      </TableCell>
+                      <TableCell className="py-1 px-3.5 text-right text-foreground">
+                        {formatQty(level.size)}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
+              )}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
     </div>
   );
-}
-
+});

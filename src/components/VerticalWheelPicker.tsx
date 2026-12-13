@@ -451,21 +451,21 @@ export function VerticalWheelPicker<T extends string>({
         onClick={handleClick}
         onContextMenu={(e) => e.preventDefault()}
         onKeyDown={handleKeyDown}
-        className={`relative h-[38px] ${widthClass ?? defaultWidth} shrink-0 rounded-lg touch-none select-none cursor-ns-resize flex items-center justify-center transition-colors ${
+        className={`relative h-[28px] ${widthClass ?? defaultWidth} shrink-0 rounded-md touch-none select-none cursor-ns-resize flex items-center justify-center transition-colors ${
           isPair
             ? overlayOpen
-              ? 'bg-[#00e0ff]/14 ring-1 ring-[#00e0ff]/40 px-2 text-[#00e0ff]'
-              : 'bg-transparent hover:bg-[#162442]/60 px-1.5 text-[#00e0ff]'
+              ? 'bg-[#00e0ff]/14 ring-1 ring-[#00e0ff]/40 px-1.5 text-[#00e0ff]'
+              : 'bg-transparent hover:bg-[#162442]/60 px-1 text-[#00e0ff]'
             : overlayOpen
-              ? 'bg-[#00e0ff]/16 ring-1 ring-[#00e0ff]/45 px-2 text-[#00e0ff]'
-              : 'bg-[#162442]/55 hover:bg-[#162442]/80 px-2 text-[#00e0ff]'
+              ? 'bg-[#00e0ff]/16 ring-1 ring-[#00e0ff]/45 px-1.5 text-[#00e0ff]'
+              : 'bg-[#162442]/55 hover:bg-[#162442]/80 px-1.5 text-[#00e0ff]'
         }`}
       >
         <span
           className={`truncate leading-none font-sentinel ${
             isPair
-              ? 'text-[13px] font-bold tracking-wide'
-              : 'text-[13px] font-bold font-mono-tabular tracking-tight'
+              ? 'text-[12px] font-bold tracking-wide'
+              : 'text-[12px] font-bold font-mono-tabular tracking-tight'
           }`}
         >
           {displayedLabel}
@@ -475,10 +475,10 @@ export function VerticalWheelPicker<T extends string>({
         {(!isPair || overlayOpen) && (
           <span
             aria-hidden="true"
-            className={`absolute bottom-[3px] left-1/2 -translate-x-1/2 h-[2px] rounded-full transition-all ${
+            className={`absolute bottom-[2px] left-1/2 -translate-x-1/2 h-[2px] rounded-full transition-all ${
               overlayOpen
-                ? 'w-5 bg-[#00e0ff] shadow-[0_0_8px_rgba(0,224,255,0.65)]'
-                : 'w-3.5 bg-[#00e0ff]/65'
+                ? 'w-4 bg-[#00e0ff] shadow-[0_0_8px_rgba(0,224,255,0.65)]'
+                : 'w-3 bg-[#00e0ff]/65'
             }`}
           />
         )}

@@ -1296,9 +1296,9 @@ export const TradingChartPane = memo(function TradingChartPane({
       sentinelIconImgRef.current = img;
     }
     if (typeof document !== 'undefined' && 'fonts' in document) {
-      void document.fonts.load('700 12px "Orbitron"').catch(() => {});
-      void document.fonts.load('600 12px "Chakra Petch"').catch(() => {});
-      void document.fonts.load('600 12px "JetBrains Mono"').catch(() => {});
+      void document.fonts.load('400 12px "Roboto Variable"').catch(() => {});
+      void document.fonts.load('600 12px "Roboto Variable"').catch(() => {});
+      void document.fonts.load('700 12px "Roboto Variable"').catch(() => {});
     }
   }, []);
 
@@ -1579,7 +1579,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     }
     const ctx = measureTextCtxRef.current;
     if (!ctx) return text.length * fontSize * 0.6;
-    ctx.font = `${bold ? '600 ' : ''}${fontSize}px 'Chakra Petch', 'JetBrains Mono', monospace`;
+    ctx.font = `${bold ? '600 ' : ''}${fontSize}px 'Roboto Variable', sans-serif`;
     return ctx.measureText(text).width;
   }, []);
 
@@ -2630,10 +2630,10 @@ export const TradingChartPane = memo(function TradingChartPane({
           background: initCfg.canvas.bgColor || '#000000',
           textColor: initCfg.canvas.scaleTextColor || '#8b96a8',
           gridColor: initCfg.canvas.vertGridColor || '#111724',
-          borderColor: initCfg.canvas.scaleLineColor || '#1a2232',
+          borderColor: 'rgba(255, 255, 255, 0.08)',
           upColor: initCfg.symbol.bodyUpColor || '#ffffff',
           downColor: initCfg.symbol.bodyDownColor || '#5a96ff',
-          fontFamily: "'Chakra Petch', 'JetBrains Mono', monospace",
+          fontFamily: "'Roboto Variable', sans-serif",
         },
       },
       { dataFeed: feed }
@@ -2647,6 +2647,11 @@ export const TradingChartPane = memo(function TradingChartPane({
       indicatorValueLabels: false,
       countdown: false,
       attribution: false,
+    });
+    chart.renderer.applyConfig({
+      priceScale: {
+        borderColor: 'rgba(0, 0, 0, 0)',
+      },
     });
 
     getVelaNativeRenderer(chart)?.setPricePrecision?.(tickSizeRef.current);
@@ -3917,7 +3922,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         background: canvas.bgColor || '#000000',
         textColor: canvas.scaleTextColor,
         fontSize: canvas.scaleFontSize,
-        fontFamily: "'Chakra Petch', 'JetBrains Mono', monospace",
+        fontFamily: "'Roboto Variable', sans-serif",
       },
       grid: {
         vertLines: {
@@ -3942,7 +3947,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         labelBackground: '#161e2e',
       },
       priceScale: {
-        borderColor: canvas.scaleLineColor,
+        borderColor: 'rgba(0, 0, 0, 0)',
         currentPriceLine: scales.showSymbolLastLine,
         priceLabel: !useUnifiedCountdownBadge,
         countdown: false,
@@ -6980,15 +6985,18 @@ export const TradingChartPane = memo(function TradingChartPane({
       onTouchMove={handleTouchMoveChart}
       onTouchEnd={handleTouchEndChart}
       onTouchCancel={handleTouchEndChart}
+      style={{
+        backgroundColor: chartSettings.canvas.bgColor || '#000000',
+      }}
       className={`${
         isMaximized ? '!absolute inset-0 z-20' : 'relative'
-      } flex flex-col bg-[#07090e] overflow-hidden min-h-0 min-w-0 ${
+      } flex flex-col overflow-hidden min-h-0 min-w-0 ${
         isHiddenBehindMaximized ? 'opacity-0 pointer-events-none invisible' : ''
       } ${
         isMultiPane
           ? isActive
-            ? 'ring-1 ring-inset ring-[#00e0ff]/75'
-            : 'ring-1 ring-inset ring-[#1a2232]'
+            ? 'ring-1 ring-inset ring-primary/75'
+            : 'ring-1 ring-inset ring-border'
           : ''
       }`}
     >
@@ -8561,7 +8569,7 @@ export const TradingChartPane = memo(function TradingChartPane({
           top: 0,
           left: 0,
           willChange: 'transform',
-          fontFamily: "'Chakra Petch', 'JetBrains Mono', monospace",
+          fontFamily: "'Roboto Variable', sans-serif",
         }}
         className="pointer-events-none absolute z-30 h-[16px] px-1 pt-[2px] bg-[#161e2e] text-[#ffffff] text-[11px] font-normal leading-none whitespace-nowrap items-center justify-center"
       />
@@ -8732,7 +8740,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                     toolbarGutterPx + mobileCrosshair.x - 68
                   )
                 ),
-                fontFamily: "'Chakra Petch', 'JetBrains Mono', monospace",
+                fontFamily: "'Roboto Variable', sans-serif",
               }}
               className="pointer-events-none absolute bottom-[5px] z-30 h-[16px] px-1 pt-[2px] bg-[#161e2e] text-[#ffffff] text-[11px] font-normal leading-none inline-flex items-center justify-center whitespace-nowrap"
             >
@@ -10023,7 +10031,13 @@ export const TradingChartPane = memo(function TradingChartPane({
         <div
           onClick={(e) => e.stopPropagation()}
           data-testid="desktop-chart-footer"
-          className="hidden lg:flex items-center justify-between h-8 shrink-0 px-2.5 bg-[#04060d] border-t border-[#18243c] select-none z-25"
+          style={{
+            backgroundColor:
+              chartSettings.canvas.bgType === 'gradient'
+                ? chartSettings.canvas.bgColorBottom || '#000000'
+                : chartSettings.canvas.bgColor || '#000000',
+          }}
+          className="hidden lg:flex items-center justify-between h-8 shrink-0 px-2.5 select-none z-25"
         >
           <div className="flex items-center gap-2 min-w-0">
             {onOpenGoToDate && (
@@ -10033,13 +10047,13 @@ export const TradingChartPane = memo(function TradingChartPane({
                 onClick={() => onOpenGoToDate()}
                 title="Go to specific date or custom range (Alt+G)"
                 aria-label="Go to specific date"
-                className="inline-flex items-center gap-1.5 px-2 h-6 rounded text-[11px] font-mono-tabular text-[#8b96a8] hover:text-[#00e0ff] hover:bg-[#0c1326] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2 h-6 rounded-md text-[11px] font-mono-tabular text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors cursor-pointer"
               >
                 <Calendar className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Go to</span>
               </button>
             )}
-            <span className="text-[11px] font-medium text-[#475569] tracking-wide">
+            <span className="text-[11px] font-medium text-muted-foreground/60 tracking-wide">
               Sentinel Chart Terminal
             </span>
           </div>
@@ -10060,9 +10074,9 @@ export const TradingChartPane = memo(function TradingChartPane({
                 data-testid="timezone-picker-btn"
                 onClick={() => setTzPopoverOpen((v) => !v)}
                 title="Change chart timezone"
-                className="inline-flex items-center gap-1 px-1.5 h-6 rounded text-[11.5px] font-mono-tabular font-semibold text-[#e2e8f0] hover:text-[#00e0ff] hover:bg-[#0c1326] transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-1.5 h-6 rounded-md text-[11.5px] font-mono-tabular font-semibold text-foreground hover:text-primary hover:bg-accent/60 transition-colors cursor-pointer whitespace-nowrap"
               >
-                <Clock className="w-3 h-3 text-[#64748b]" aria-hidden="true" />
+                <Clock className="w-3 h-3 text-muted-foreground" aria-hidden="true" />
                 <span ref={liveClockTextRef}>
                   {formatLiveClockInTimezone(
                     Date.now(),
@@ -10070,16 +10084,16 @@ export const TradingChartPane = memo(function TradingChartPane({
                     chartSettings.scales.timeHoursFormat
                   )}
                 </span>
-                <ChevronDown className="w-3 h-3 text-[#64748b]" aria-hidden="true" />
+                <ChevronDown className="w-3 h-3 text-muted-foreground" aria-hidden="true" />
               </button>
 
               {tzPopoverOpen && (
                 <div
                   role="listbox"
                   aria-label="Select chart timezone"
-                  className="absolute bottom-8 right-0 z-50 w-60 max-h-64 overflow-y-auto bg-[#090f1e] border border-[#1d2d4a] rounded-lg shadow-2xl py-1"
+                  className="absolute bottom-8 right-0 z-50 w-60 max-h-64 overflow-y-auto bg-popover text-popover-foreground border border-border rounded-lg shadow-2xl py-1"
                 >
-                  <div className="px-2.5 py-1 text-[10px] font-sentinel font-bold uppercase tracking-wider text-[#64748b] border-b border-[#18243c]">
+                  <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground border-b border-border">
                     Chart Timezone
                   </div>
                   {TIMEZONE_OPTIONS.map((tz) => {
@@ -10096,12 +10110,12 @@ export const TradingChartPane = memo(function TradingChartPane({
                         }}
                         className={`w-full px-2.5 py-1.5 text-left text-[11px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                           selected
-                            ? 'bg-[#00e0ff]/15 text-[#00e0ff] font-semibold'
-                            : 'text-[#cbd5e1] hover:bg-[#10182b]'
+                            ? 'bg-primary/15 text-primary font-semibold'
+                            : 'text-foreground hover:bg-accent'
                         }`}
                       >
                         <span className="truncate">{tz.label}</span>
-                        <span className="text-[10px] text-[#64748b] shrink-0">{tz.utcTag}</span>
+                        <span className="text-[10px] text-muted-foreground shrink-0">{tz.utcTag}</span>
                       </button>
                     );
                   })}
@@ -10110,17 +10124,17 @@ export const TradingChartPane = memo(function TradingChartPane({
             </div>
 
             {chartSettings.scales.scaleModesVisibility !== 'hidden' && (
-              <div className="inline-flex items-center gap-1 pl-1.5 border-l border-[#18243c] text-[11px] font-mono-tabular">
+              <div className="inline-flex items-center gap-1 pl-1.5 text-[11px] font-mono-tabular">
                 <button
                   type="button"
                   onClick={handleTogglePercentScale}
                   aria-pressed={percentScale}
                   aria-label="Toggle percentage price scale"
                   title="Percentage scale"
-                  className={`px-1.5 h-6 rounded font-semibold transition-colors cursor-pointer ${
+                  className={`px-1.5 h-6 rounded-md font-semibold transition-colors cursor-pointer ${
                     percentScale
-                      ? 'text-[#00e0ff] bg-[#00e0ff]/10'
-                      : 'text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-[#0c1326]'
+                      ? 'text-primary bg-primary/15'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-accent/60'
                   }`}
                 >
                   %
@@ -10131,10 +10145,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                   aria-pressed={logScale}
                   aria-label="Toggle logarithmic price scale"
                   title="Logarithmic scale"
-                  className={`px-1.5 h-6 rounded font-semibold transition-colors cursor-pointer ${
+                  className={`px-1.5 h-6 rounded-md font-semibold transition-colors cursor-pointer ${
                     logScale
-                      ? 'text-[#00e0ff] bg-[#00e0ff]/10'
-                      : 'text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-[#0c1326]'
+                      ? 'text-primary bg-primary/15'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-accent/60'
                   }`}
                 >
                   log
@@ -10149,10 +10163,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                       ? 'Auto-scale ON (click to turn OFF for free vertical pan)'
                       : 'Auto-scale OFF (click to fit Y-axis automatically)'
                   }
-                  className={`px-1.5 h-6 rounded font-semibold transition-colors cursor-pointer ${
+                  className={`px-1.5 h-6 rounded-md font-semibold transition-colors cursor-pointer ${
                     autoScale
-                      ? 'text-[#00e0ff] bg-[#00e0ff]/10'
-                      : 'text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-[#0c1326]'
+                      ? 'text-primary bg-primary/15'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-accent/60'
                   }`}
                 >
                   auto
@@ -10167,7 +10181,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                 onClick={() => onOpenChartSettings()}
                 aria-label="Open Chart Settings"
                 title="Chart Settings (Symbol, Status line, Scales, Canvas, Trading, Alerts, Events)"
-                className="w-6 h-6 inline-flex items-center justify-center rounded border border-[#18243c] bg-[#090f1e] text-[#cbd5e1] hover:text-[#00e0ff] hover:border-[#00e0ff]/70 transition-all cursor-pointer"
+                className="w-6 h-6 inline-flex items-center justify-center rounded-md border border-border bg-card/80 text-muted-foreground hover:text-foreground hover:bg-accent transition-all cursor-pointer"
               >
                 <FuturisticSettingsIcon className="w-3.5 h-3.5" />
               </button>
@@ -10189,7 +10203,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       )}
 
       {priceAlertToolActive && !alertDraft && (
-        <div className="pointer-events-none absolute top-9 left-1/2 -translate-x-1/2 z-[31] inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#0d1118]/95 border border-[#00e0ff]/60 text-[11px] font-sentinel tracking-wide text-[#00e0ff] shadow-lg whitespace-nowrap">
+        <div className="pointer-events-none absolute top-9 left-1/2 -translate-x-1/2 z-[31] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-popover/95 border border-primary/40 text-[11px] font-medium tracking-wide text-primary shadow-lg backdrop-blur-md whitespace-nowrap">
           <BellPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>Click or tap chart to set Price Alert</span>
         </div>
@@ -10200,8 +10214,8 @@ export const TradingChartPane = memo(function TradingChartPane({
           style={{ top: alertHoverGuide.y }}
           className="pointer-events-none absolute inset-x-0 z-[29] flex items-center"
         >
-          <div className="w-full border-t border-dashed border-[#00e0ff]" />
-          <span className="absolute right-16 -top-5 bg-[#00e0ff] text-[#04060d] font-mono-tabular text-[10px] font-bold px-1.5 py-0.5 rounded shadow whitespace-nowrap">
+          <div className="w-full border-t border-dashed border-primary" />
+          <span className="absolute right-16 -top-5 bg-primary text-primary-foreground font-mono-tabular text-[10px] font-bold px-1.5 py-0.5 rounded shadow whitespace-nowrap">
             + ALERT {alertHoverGuide.above ? '▲' : '▼'} {formatPrice(alertHoverGuide.price, priceScale)}
           </span>
         </div>
@@ -10248,11 +10262,11 @@ export const TradingChartPane = memo(function TradingChartPane({
             style={{ left: alertDraft.x, top: alertDraft.y }}
             className={`absolute z-[35] ${
               isFromDrawing ? 'w-[296px]' : 'w-[260px]'
-            } max-w-[calc(100%-16px)] bg-[#0d1118] border border-[#00e0ff] rounded-md p-2.5 shadow-2xl space-y-2`}
+            } max-w-[calc(100%-16px)] bg-popover text-popover-foreground border border-border rounded-lg p-3 shadow-2xl space-y-2.5`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 font-sentinel text-xs font-bold tracking-wider text-[#00e0ff] truncate">
-                <Bell className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold tracking-tight text-foreground truncate">
+                <Bell className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />
                 <span className="truncate">
                   {isFromDrawing
                     ? `Create alert on ${pairTitle}, ${tfTitle}`
@@ -10266,7 +10280,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                   onClosePriceAlertTool?.();
                 }}
                 aria-label="Cancel price alert"
-                className="text-[#8b96a8] hover:text-[#f1f5f9] p-0.5 cursor-pointer shrink-0"
+                className="text-muted-foreground hover:text-foreground hover:bg-accent rounded p-0.5 transition-colors cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
@@ -10275,9 +10289,9 @@ export const TradingChartPane = memo(function TradingChartPane({
             {isFromTrendline ? (
               <div className="space-y-1.5">
                 <div className="space-y-0.5">
-                  <div className="flex items-center justify-between text-[10px] text-[#8b96a8]">
+                  <div className="flex items-center justify-between text-[10px] text-muted-foreground">
                     <label htmlFor={`chart-alert-cond-${paneId}`}>Condition</label>
-                    <span className="text-[#00e0ff] font-medium">
+                    <span className="text-primary font-medium">
                       {alertDraft.sourceLabel ?? 'Trendline'}
                     </span>
                   </div>
@@ -10295,7 +10309,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                           : prev
                       )
                     }
-                    className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1.5 text-xs text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                    className="w-full bg-background border border-input rounded-md px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                   >
                     <option value="trendline_cross">Crossing</option>
                     <option value="trendline_cross_up">Crossing Up</option>
@@ -10309,7 +10323,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                   <div className="space-y-0.5">
                     <label
                       htmlFor={`chart-alert-price-${paneId}`}
-                      className="block text-[10px] text-[#8b96a8]"
+                      className="block text-[10px] text-muted-foreground"
                     >
                       Anchor 1 Price
                     </label>
@@ -10330,13 +10344,13 @@ export const TradingChartPane = memo(function TradingChartPane({
                           onClosePriceAlertTool?.();
                         }
                       }}
-                      className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                      className="w-full bg-background border border-input rounded-md px-2 py-1 text-xs font-mono-tabular text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                     />
                   </div>
                   <div className="space-y-0.5">
                     <label
                       htmlFor={`chart-alert-upper-${paneId}`}
-                      className="block text-[10px] text-[#8b96a8]"
+                      className="block text-[10px] text-muted-foreground"
                     >
                       Anchor 2 Price
                     </label>
@@ -10357,15 +10371,15 @@ export const TradingChartPane = memo(function TradingChartPane({
                           onClosePriceAlertTool?.();
                         }
                       }}
-                      className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                      className="w-full bg-background border border-input rounded-md px-2 py-1 text-xs font-mono-tabular text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                     />
                   </div>
                 </div>
 
                 {liveTrendlinePrice !== null && (
-                  <div className="flex items-center justify-between text-[10px] px-2 py-1 rounded bg-[#07090e] border border-[#1e293b]/80">
-                    <span className="text-[#8b96a8]">Line Level (Now)</span>
-                    <span className="font-mono-tabular font-semibold text-[#00e0ff]">
+                  <div className="flex items-center justify-between text-[10px] px-2 py-1 rounded-md bg-muted/40 border border-border">
+                    <span className="text-muted-foreground">Line Level (Now)</span>
+                    <span className="font-mono-tabular font-semibold text-primary">
                       {formatPrice(liveTrendlinePrice, priceScale)}
                     </span>
                   </div>
@@ -10374,9 +10388,9 @@ export const TradingChartPane = memo(function TradingChartPane({
             ) : isFromRectangle ? (
               <div className="space-y-1.5">
                 <div className="space-y-0.5">
-                  <div className="flex items-center justify-between text-[10px] text-[#8b96a8]">
+                  <div className="flex items-center justify-between text-[10px] text-muted-foreground">
                     <label htmlFor={`chart-alert-cond-${paneId}`}>Condition</label>
-                    <span className="text-[#00e0ff] font-medium">
+                    <span className="text-primary font-medium">
                       {alertDraft.sourceLabel ?? 'Rectangle'}
                     </span>
                   </div>
@@ -10394,7 +10408,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                           : prev
                       )
                     }
-                    className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1.5 text-xs text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                    className="w-full bg-background border border-input rounded-md px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                   >
                     <option value="rect_enter">Entering rectangle</option>
                     <option value="rect_exit">Exiting rectangle</option>
@@ -10410,7 +10424,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                     <div className="space-y-0.5">
                       <label
                         htmlFor={`chart-alert-price-${paneId}`}
-                        className="block text-[10px] text-[#8b96a8]"
+                        className="block text-[10px] text-muted-foreground"
                       >
                         Bottom
                       </label>
@@ -10431,13 +10445,13 @@ export const TradingChartPane = memo(function TradingChartPane({
                             onClosePriceAlertTool?.();
                           }
                         }}
-                        className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                        className="w-full bg-background border border-input rounded-md px-2 py-1 text-xs font-mono-tabular text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                       />
                     </div>
                     <div className="space-y-0.5">
                       <label
                         htmlFor={`chart-alert-upper-${paneId}`}
-                        className="block text-[10px] text-[#8b96a8]"
+                        className="block text-[10px] text-muted-foreground"
                       >
                         Top
                       </label>
@@ -10458,7 +10472,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                             onClosePriceAlertTool?.();
                           }
                         }}
-                        className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                        className="w-full bg-background border border-input rounded-md px-2 py-1 text-xs font-mono-tabular text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                       />
                     </div>
                   </div>
@@ -10466,7 +10480,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                   <div className="space-y-0.5">
                     <label
                       htmlFor={`chart-alert-price-${paneId}`}
-                      className="block text-[10px] text-[#8b96a8]"
+                      className="block text-[10px] text-muted-foreground"
                     >
                       {alertDraft.conditionType === 'price_above'
                         ? 'Target Price (Rectangle Top)'
@@ -10497,7 +10511,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                           onClosePriceAlertTool?.();
                         }
                       }}
-                      className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                      className="w-full bg-background border border-input rounded-md px-2 py-1 text-xs font-mono-tabular text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                     />
                   </div>
                 )}
@@ -10507,7 +10521,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                 <div className="space-y-0.5">
                   <label
                     htmlFor={`chart-alert-price-${paneId}`}
-                    className="block text-[10px] text-[#8b96a8]"
+                    className="block text-[10px] text-muted-foreground"
                   >
                     Target Price
                   </label>
@@ -10527,14 +10541,14 @@ export const TradingChartPane = memo(function TradingChartPane({
                         onClosePriceAlertTool?.();
                       }
                     }}
-                    className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                    className="w-full bg-background border border-input rounded-md px-2 py-1 text-xs font-mono-tabular text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                   />
                 </div>
 
                 <div className="space-y-0.5">
                   <label
                     htmlFor={`chart-alert-cond-${paneId}`}
-                    className="block text-[10px] text-[#8b96a8]"
+                    className="block text-[10px] text-muted-foreground"
                   >
                     Trigger
                   </label>
@@ -10551,7 +10565,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                           : prev
                       )
                     }
-                    className="w-full bg-[#07090e] border border-[#1e293b] rounded px-1.5 py-1 text-[11px] text-[#f1f5f9] focus:outline-none focus:border-[#00e0ff]"
+                    className="w-full bg-background border border-input rounded-md px-1.5 py-1 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                   >
                     <option value="price_above">Cross Above ▲</option>
                     <option value="price_below">Cross Below ▼</option>
@@ -10563,7 +10577,7 @@ export const TradingChartPane = memo(function TradingChartPane({
             <div className="space-y-0.5">
               <label
                 htmlFor={`chart-alert-note-${paneId}`}
-                className="block text-[10px] text-[#8b96a8]"
+                className="block text-[10px] text-muted-foreground"
               >
                 Note (optional)
               </label>
@@ -10583,7 +10597,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                     onClosePriceAlertTool?.();
                   }
                 }}
-                className="w-full bg-[#07090e] border border-[#1e293b] rounded px-2 py-1 text-[11px] text-[#f1f5f9] placeholder:text-[#475569] focus:outline-none focus:border-[#00e0ff]"
+                className="w-full bg-background border border-input rounded-md px-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-1 focus:ring-ring"
               />
             </div>
 
@@ -10604,10 +10618,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                     onClick={() =>
                       setAlertDraft((prev) => (prev ? { ...prev, frequency: opt.id } : prev))
                     }
-                    className={`py-1 text-[10px] font-semibold rounded border transition-colors cursor-pointer ${
+                    className={`py-1 text-[10px] font-semibold rounded-md border transition-colors cursor-pointer ${
                       selected
-                        ? 'bg-[#00e0ff]/18 border-[#00e0ff]/70 text-[#00e0ff]'
-                        : 'bg-[#07090e] border-[#1e293b] text-[#8b96a8]'
+                        ? 'bg-primary/15 border-primary/50 text-primary'
+                        : 'bg-background border-border text-muted-foreground hover:text-foreground'
                     }`}
                   >
                     {opt.label}
@@ -10631,10 +10645,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                         prev ? { ...prev, channels: ['in_app', 'telegram', 'fcm'] } : prev
                       )
                     }
-                    className={`px-2 py-1 text-[10px] font-semibold rounded border transition-colors cursor-pointer ${
+                    className={`px-2 py-1 text-[10px] font-semibold rounded-md border transition-colors cursor-pointer ${
                       allSelected
-                        ? 'bg-[#00e0ff]/18 border-[#00e0ff]/70 text-[#00e0ff]'
-                        : 'bg-[#07090e] border-[#1e293b] text-[#8b96a8]'
+                        ? 'bg-primary/15 border-primary/50 text-primary'
+                        : 'bg-background border-border text-muted-foreground hover:text-foreground'
                     }`}
                   >
                     All
@@ -10662,10 +10676,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                         return { ...prev, channels: next.length > 0 ? next : ['in_app'] };
                       })
                     }
-                    className={`flex-1 py-1 text-[10px] font-medium rounded border transition-colors cursor-pointer ${
+                    className={`flex-1 py-1 text-[10px] font-medium rounded-md border transition-colors cursor-pointer ${
                       selected
-                        ? 'bg-[#00e0ff]/15 border-[#00e0ff]/60 text-[#00e0ff]'
-                        : 'bg-[#07090e] border-[#1e293b] text-[#8b96a8]'
+                        ? 'bg-primary/15 border-primary/50 text-primary'
+                        : 'bg-background border-border text-muted-foreground hover:text-foreground'
                     }`}
                   >
                     {ch.label}
@@ -10677,7 +10691,7 @@ export const TradingChartPane = memo(function TradingChartPane({
             {alertDraft.errorMsg && (
               <div
                 role="alert"
-                className="text-[10.5px] text-[#f43f5e] bg-[#2a121b] border border-[#f43f5e]/40 rounded px-2 py-1"
+                className="text-[10.5px] text-destructive bg-destructive/10 border border-destructive/30 rounded-md px-2 py-1"
               >
                 {alertDraft.errorMsg}
               </div>
@@ -10687,7 +10701,7 @@ export const TradingChartPane = memo(function TradingChartPane({
               type="button"
               disabled={alertDraft.saving}
               onClick={() => void commitPriceAlert()}
-              className="w-full py-1.5 text-xs font-semibold bg-[#00e0ff] text-[#04060d] rounded hover:bg-[#38bdf8] disabled:opacity-50 transition-colors cursor-pointer"
+              className="w-full py-1.5 text-xs font-semibold bg-primary text-primary-foreground rounded-md hover:bg-primary/90 disabled:opacity-50 transition-colors cursor-pointer"
             >
               {alertDraft.saving ? 'Syncing Alert...' : 'Create Alert'}
             </button>

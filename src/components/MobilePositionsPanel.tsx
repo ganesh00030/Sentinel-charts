@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Briefcase,
@@ -117,7 +117,7 @@ interface MobilePositionsPanelProps {
   onSharePnl?: (payload: PnlSnapshotPayload) => void;
 }
 
-export function MobilePositionsPanel({
+export const MobilePositionsPanel = memo(function MobilePositionsPanel({
   activeSymbol,
   paperAccount,
   currentPricesBySymbol,
@@ -339,9 +339,9 @@ export function MobilePositionsPanel({
         ] as const);
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#04060d] text-[#e6eefc]">
+    <div className="flex-1 flex flex-col min-h-0 bg-background text-foreground">
       {/* Header & Account Equity Summary */}
-      <div className="px-3.5 py-2.5 border-b border-[rgba(110,150,215,0.22)] bg-[#090f1e] shrink-0 space-y-2">
+      <div className="px-3.5 py-2.5 border-b border-border bg-card shrink-0 space-y-2">
         <div className="flex items-center justify-between gap-2">
           {/* Broker Switcher Dropdown on Trade Positions */}
           <div className="relative min-w-0" ref={brokerMenuRef}>
@@ -355,20 +355,20 @@ export function MobilePositionsPanel({
               }}
               className={`inline-flex items-center gap-1.5 px-2 py-1 -ml-1 rounded-md border transition-colors cursor-pointer ${
                 brokerMode === 'bybit'
-                  ? 'border-[#00e0ff]/35 bg-[#00e0ff]/10 text-[#00e0ff]'
-                  : 'border-transparent hover:border-[rgba(110,150,215,0.28)] hover:bg-[#040914] text-[#e6eefc]'
+                  ? 'border-primary/40 bg-primary/10 text-primary'
+                  : 'border-transparent hover:border-border hover:bg-muted text-foreground'
               }`}
             >
               {brokerMode === 'bybit' ? (
                 <BybitLogoIcon className="w-4 h-4 shrink-0" />
               ) : (
-                <Layers className="w-4 h-4 text-[#00e0ff] shrink-0" aria-hidden="true" />
+                <Layers className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
               )}
               <span className="font-sentinel text-xs font-bold tracking-wider uppercase truncate max-w-[140px]">
                 {brokerMode === 'bybit' ? activeBybitName : 'Paper Trading'}
               </span>
               {brokerMode === 'bybit' && bybitStatus?.connected && (
-                <span className="px-1 py-0.5 rounded bg-[#00e0ff]/15 text-[9px] font-mono-tabular font-bold uppercase text-[#00e0ff]">
+                <span className="px-1 py-0.5 rounded bg-primary/15 text-[9px] font-mono-tabular font-bold uppercase text-primary">
                   {bybitEnvBadge}
                 </span>
               )}
@@ -376,7 +376,7 @@ export function MobilePositionsPanel({
                 <ChevronDown
                   className={`w-3.5 h-3.5 shrink-0 transition-transform ${
                     brokerMenuOpen ? 'rotate-180' : ''
-                  } ${brokerMode === 'bybit' ? 'text-[#00e0ff]' : 'text-[#93a7c8]'}`}
+                  } ${brokerMode === 'bybit' ? 'text-primary' : 'text-muted-foreground'}`}
                   aria-hidden="true"
                 />
               )}
@@ -386,7 +386,7 @@ export function MobilePositionsPanel({
               <div
                 role="menu"
                 data-testid="mobile-broker-dropdown-menu"
-                className="absolute left-0 top-full mt-1.5 z-50 w-64 rounded-lg bg-[#0d1528] border border-[rgba(110,150,215,0.34)] shadow-2xl overflow-hidden"
+                className="absolute left-0 top-full mt-1.5 z-50 w-64 rounded-lg bg-popover border border-border shadow-2xl overflow-hidden"
               >
                 <BrokerAccountDropdownMenu
                   brokerMode={brokerMode}
@@ -407,7 +407,7 @@ export function MobilePositionsPanel({
             <button
               type="button"
               onClick={onOpenTradeTab}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md sentinel-grad-btn text-[11px] font-bold cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 text-[11px] font-bold cursor-pointer transition-colors"
             >
               <Briefcase className="w-3 h-3" aria-hidden="true" />
               <span>New Trade</span>
@@ -426,8 +426,8 @@ export function MobilePositionsPanel({
                 }}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[10.5px] font-medium cursor-pointer ${
                   confirmReset
-                    ? 'border-[#ff4d6d] bg-[#ff4d6d]/18 text-[#ff4d6d]'
-                    : 'border-[rgba(110,150,215,0.26)] bg-[#040914] text-[#93a7c8]'
+                    ? 'border-destructive bg-destructive/15 text-destructive'
+                    : 'border-border bg-muted/50 text-muted-foreground hover:text-foreground'
                 }`}
                 title="Reset paper account to $10,000"
               >
@@ -444,7 +444,7 @@ export function MobilePositionsPanel({
                   disabled={bybitLoading}
                   aria-label="Refresh Bybit account"
                   title="Refresh Bybit positions & balance"
-                  className="inline-flex items-center justify-center p-1.5 rounded border border-[rgba(110,150,215,0.26)] bg-[#040914] text-[#93a7c8] hover:text-[#00e0ff] disabled:opacity-50 cursor-pointer"
+                  className="inline-flex items-center justify-center p-1.5 rounded border border-border bg-muted/50 text-muted-foreground hover:text-primary disabled:opacity-50 cursor-pointer"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${bybitLoading ? 'animate-spin' : ''}`}
@@ -458,22 +458,22 @@ export function MobilePositionsPanel({
 
         {/* Account Balance / Equity / Unrealized Strip (strictly read-only in Bybit mode) */}
         {brokerMode === 'paper' ? (
-          <div className="grid grid-cols-3 gap-1.5 bg-[#040914] border border-[rgba(110,150,215,0.18)] rounded-lg px-2.5 py-1.5 font-mono-tabular text-[11px]">
+          <div className="grid grid-cols-3 gap-1.5 bg-muted/40 border border-border rounded-lg px-2.5 py-1.5 font-mono-tabular text-[11px]">
             <div>
-              <div className="text-[9.5px] uppercase text-[#64779a]">Balance</div>
-              <div className="font-semibold text-[#cbd5e1]">
+              <div className="text-[9.5px] uppercase text-muted-foreground">Balance</div>
+              <div className="font-semibold text-foreground">
                 ${paperAccount.balanceUsd.toFixed(2)}
               </div>
             </div>
             <div>
-              <div className="text-[9.5px] uppercase text-[#64779a]">Equity</div>
-              <div className="font-bold text-[#e6eefc]">${paperEquity.equity.toFixed(2)}</div>
+              <div className="text-[9.5px] uppercase text-muted-foreground">Equity</div>
+              <div className="font-bold text-foreground">${paperEquity.equity.toFixed(2)}</div>
             </div>
             <div className="text-right">
-              <div className="text-[9.5px] uppercase text-[#64779a]">Unrealized</div>
+              <div className="text-[9.5px] uppercase text-muted-foreground">Unrealized</div>
               <div
                 className={`font-bold ${
-                  paperEquity.unrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                  paperEquity.unrealizedPnl >= 0 ? 'text-emerald-500' : 'text-destructive'
                 }`}
               >
                 {paperEquity.unrealizedPnl >= 0 ? '+' : ''}${paperEquity.unrealizedPnl.toFixed(2)}
@@ -483,29 +483,29 @@ export function MobilePositionsPanel({
         ) : (
           <div
             data-testid="mobile-bybit-balance-strip"
-            className="grid grid-cols-3 gap-1.5 bg-[#040914] border border-[#00e0ff]/22 rounded-lg px-2.5 py-1.5 font-mono-tabular text-[11px]"
+            className="grid grid-cols-3 gap-1.5 bg-muted/40 border border-primary/25 rounded-lg px-2.5 py-1.5 font-mono-tabular text-[11px]"
           >
             <div>
-              <div className="text-[9.5px] uppercase text-[#64779a]">Wallet</div>
-              <div className="font-semibold text-[#cbd5e1]">
+              <div className="text-[9.5px] uppercase text-muted-foreground">Wallet</div>
+              <div className="font-semibold text-foreground">
                 {bybitStatus?.connected && bybitDashboard ? `$${bybitWalletBalance.toFixed(2)}` : '—'}
               </div>
             </div>
             <div>
-              <div className="text-[9.5px] uppercase text-[#64779a]">Equity</div>
-              <div className="font-bold text-[#e6eefc]">
+              <div className="text-[9.5px] uppercase text-muted-foreground">Equity</div>
+              <div className="font-bold text-foreground">
                 {bybitStatus?.connected && bybitDashboard ? `$${bybitEquity.toFixed(2)}` : '—'}
               </div>
             </div>
             <div className="text-right">
-              <div className="text-[9.5px] uppercase text-[#64779a]">Unrealized</div>
+              <div className="text-[9.5px] uppercase text-muted-foreground">Unrealized</div>
               <div
                 className={`font-bold ${
                   !bybitStatus?.connected || !bybitDashboard
-                    ? 'text-[#64779a]'
+                    ? 'text-muted-foreground'
                     : bybitUnrealizedPnl >= 0
-                      ? 'text-[#00ff9d]'
-                      : 'text-[#ff4d6d]'
+                      ? 'text-emerald-500'
+                      : 'text-destructive'
                 }`}
               >
                 {bybitStatus?.connected && bybitDashboard
@@ -518,7 +518,7 @@ export function MobilePositionsPanel({
 
         {/* Sub-Tabs + Editable Commission Rate */}
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden min-w-0">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0">
             {subTabs.map((t) => (
               <button
                 key={t.id}
@@ -526,8 +526,8 @@ export function MobilePositionsPanel({
                 onClick={() => setSubTab(t.id)}
                 className={`px-2.5 py-1 rounded-md text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
                   subTab === t.id
-                    ? 'bg-[#00e0ff]/16 text-[#00e0ff] ring-1 ring-[#00e0ff]/45'
-                    : 'text-[#93a7c8] bg-[#040914] border border-[rgba(110,150,215,0.16)]'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-muted-foreground bg-muted/50 border border-border hover:text-foreground'
                 }`}
               >
                 {t.label}
@@ -552,38 +552,38 @@ export function MobilePositionsPanel({
             {bybitError && (
               <div
                 role="alert"
-                className="rounded-lg border border-[#ff4d6d]/40 bg-[#ff4d6d]/10 px-3 py-2 text-xs text-[#ff4d6d]"
+                className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
               >
                 {bybitError}
               </div>
             )}
 
             {!user ? (
-              <div className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e]/80 p-5 text-center space-y-2.5">
-                <Lock className="w-6 h-6 text-[#00e0ff] mx-auto" aria-hidden="true" />
-                <div className="text-xs text-[#93a7c8]">
+              <div className="rounded-xl border border-border bg-card p-5 text-center space-y-2.5">
+                <Lock className="w-6 h-6 text-primary mx-auto" aria-hidden="true" />
+                <div className="text-xs text-muted-foreground">
                   Sign in to view and manage your live Bybit V5 positions, orders, and executions.
                 </div>
                 {onOpenAuth && (
                   <button
                     type="button"
                     onClick={onOpenAuth}
-                    className="px-3.5 py-1.5 rounded-lg bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-xs font-bold cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer transition-colors"
                   >
                     Sign In
                   </button>
                 )}
               </div>
             ) : !bybitStatus?.connected ? (
-              <div className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e]/80 p-5 text-center space-y-2.5">
-                <KeyRound className="w-6 h-6 text-[#00e0ff] mx-auto" aria-hidden="true" />
-                <div className="text-xs text-[#93a7c8]">
+              <div className="rounded-xl border border-border bg-card p-5 text-center space-y-2.5">
+                <KeyRound className="w-6 h-6 text-primary mx-auto" aria-hidden="true" />
+                <div className="text-xs text-muted-foreground">
                   Connect your Bybit V5 API keys in the Trade tab to view live balances, open positions, and orders.
                 </div>
                 <button
                   type="button"
                   onClick={onOpenTradeTab}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-xs font-bold cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer transition-colors"
                 >
                   Connect Bybit API
                 </button>
@@ -592,15 +592,15 @@ export function MobilePositionsPanel({
               <>
                 {subTab === 'positions' &&
                   (bybitPositions.length === 0 ? (
-                    <div className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e]/80 p-5 text-center space-y-2.5">
-                      <Wallet className="w-6 h-6 text-[#64779a] mx-auto" aria-hidden="true" />
-                      <div className="text-xs text-[#93a7c8]">
+                    <div className="rounded-xl border border-border bg-card p-5 text-center space-y-2.5">
+                      <Wallet className="w-6 h-6 text-muted-foreground mx-auto" aria-hidden="true" />
+                      <div className="text-xs text-muted-foreground">
                         No open Bybit positions. Open the Trade tab to submit a live order.
                       </div>
                       <button
                         type="button"
                         onClick={onOpenTradeTab}
-                        className="px-3.5 py-1.5 rounded-lg bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-xs font-bold cursor-pointer"
+                        className="px-3.5 py-1.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer transition-colors"
                       >
                         Open Trade Ticket
                       </button>
@@ -647,22 +647,22 @@ export function MobilePositionsPanel({
                         return (
                           <div
                             key={posKey}
-                            className="rounded-xl border border-[#00e0ff]/25 bg-[#090f1e] p-3 font-mono-tabular space-y-2"
+                            className="rounded-xl border border-border bg-card p-3 font-mono-tabular space-y-2"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-2 min-w-0">
                                 <button
                                   type="button"
                                   onClick={() => onSelectSymbol(pos.symbol)}
-                                  className="text-sm font-bold text-[#e6eefc] hover:text-[#00e0ff] cursor-pointer"
+                                  className="text-sm font-bold text-foreground hover:text-primary transition-colors cursor-pointer"
                                 >
                                   {pos.symbol}
                                 </button>
                                 <span
                                   className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
                                     pos.side === 'Buy'
-                                      ? 'bg-[#00ff9d]/14 text-[#00ff9d]'
-                                      : 'bg-[#ff4d6d]/14 text-[#ff4d6d]'
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : 'bg-rose-500/15 text-rose-400'
                                   }`}
                                 >
                                   {pos.side === 'Buy' ? 'LONG' : 'SHORT'} {pos.leverage}x
@@ -673,31 +673,31 @@ export function MobilePositionsPanel({
 
                             <div className="grid grid-cols-3 gap-2 text-[11px]">
                               <div>
-                                <span className="block text-[9.5px] text-[#64779a]">Size</span>
-                                <span className="text-[#e6eefc]">
+                                <span className="block text-[9.5px] text-muted-foreground">Size</span>
+                                <span className="text-foreground">
                                   {pos.size.toFixed(pos.size >= 100 ? 1 : 4)}
                                 </span>
                               </div>
                               <div>
-                                <span className="block text-[9.5px] text-[#64779a]">Entry</span>
-                                <span className="text-[#cbd5e1]">
+                                <span className="block text-[9.5px] text-muted-foreground">Entry</span>
+                                <span className="text-foreground/90">
                                   {formatPrice(pos.avgPrice, precision)}
                                 </span>
                               </div>
                               <div className="text-right">
-                                <span className="block text-[9.5px] text-[#64779a]">Mark</span>
-                                <span className="text-[#e6eefc]">{formatPrice(mark, precision)}</span>
+                                <span className="block text-[9.5px] text-muted-foreground">Mark</span>
+                                <span className="text-foreground">{formatPrice(mark, precision)}</span>
                               </div>
                             </div>
 
-                            <div className="grid grid-cols-3 gap-2 text-[11px] pt-1 border-t border-[rgba(110,150,215,0.12)]">
+                            <div className="grid grid-cols-3 gap-2 text-[11px] pt-1.5 border-t border-border/70">
                               <div
                                 title={`Breakeven price covering entry + exit fees (${formatCommissionRatePct(commissionRatePct)}/side)`}
                               >
-                                <span className="block text-[9.5px] text-[#64779a]">BE</span>
+                                <span className="block text-[9.5px] text-muted-foreground">BE</span>
                                 <span
                                   data-testid={`mobile-bybit-be-${posKey}`}
-                                  className="text-[#00e0ff] font-semibold"
+                                  className="text-primary font-semibold"
                                 >
                                   {formatPrice(feeMetrics.breakevenPrice, precision)}
                                 </span>
@@ -705,30 +705,30 @@ export function MobilePositionsPanel({
                               <div
                                 title={`Entry ${formatCommissionUsd(feeMetrics.entryCommissionUsd)} + Est. Exit ${formatCommissionUsd(feeMetrics.exitCommissionUsd)} @ ${formatCommissionRatePct(commissionRatePct)}/side`}
                               >
-                                <span className="block text-[9.5px] text-[#64779a]">
+                                <span className="block text-[9.5px] text-muted-foreground">
                                   Comm ({formatCommissionRatePct(commissionRatePct)})
                                 </span>
                                 <span
                                   data-testid={`mobile-bybit-comm-${posKey}`}
-                                  className="text-[#cbd5e1]"
+                                  className="text-foreground/90"
                                 >
                                   -{formatCommissionUsd(feeMetrics.totalCommissionUsd)}
                                 </span>
                               </div>
                               <div className="text-right">
-                                <span className="block text-[9.5px] text-[#64779a]">Liq</span>
-                                <span className="text-[#93a7c8]">
+                                <span className="block text-[9.5px] text-muted-foreground">Liq</span>
+                                <span className="text-muted-foreground">
                                   {pos.liqPrice ? formatPrice(pos.liqPrice, precision) : '—'}
                                 </span>
                               </div>
                             </div>
 
-                            <div className="flex items-center justify-between text-[11px] pt-1 border-t border-[rgba(110,150,215,0.14)]">
-                              <span>
+                            <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-border/70">
+                              <span className="text-muted-foreground">
                                 TP:{' '}
                                 <strong
                                   className={
-                                    pos.takeProfit !== null ? 'text-[#00ff9d]' : 'text-[#64779a]'
+                                    pos.takeProfit !== null ? 'text-emerald-400' : 'text-muted-foreground'
                                   }
                                 >
                                   {pos.takeProfit !== null
@@ -736,11 +736,11 @@ export function MobilePositionsPanel({
                                     : 'Not set'}
                                 </strong>
                               </span>
-                              <span>
+                              <span className="text-muted-foreground">
                                 SL:{' '}
                                 <strong
                                   className={
-                                    pos.stopLoss !== null ? 'text-[#ff4d6d]' : 'text-[#64779a]'
+                                    pos.stopLoss !== null ? 'text-rose-400' : 'text-muted-foreground'
                                   }
                                 >
                                   {pos.stopLoss !== null
@@ -751,10 +751,10 @@ export function MobilePositionsPanel({
                             </div>
 
                             {isEditing && onUpdateBybitPositionLevels && (
-                              <div className="pt-2 border-t border-[rgba(110,150,215,0.16)] space-y-2">
+                              <div className="pt-2 border-t border-border space-y-2">
                                 <div className="grid grid-cols-2 gap-2">
                                   <label className="space-y-0.5">
-                                    <span className="block text-[10px] text-[#00ff9d]">
+                                    <span className="block text-[10px] text-emerald-400">
                                       TP ({pos.side === 'Buy' ? '>' : '<'}{' '}
                                       {formatPrice(pos.avgPrice, precision)})
                                     </span>
@@ -767,11 +767,11 @@ export function MobilePositionsPanel({
                                         setEditError(null);
                                       }}
                                       placeholder="None"
-                                      className="w-full bg-[#04060d] border border-[rgba(110,150,215,0.3)] focus:border-[#00ff9d] rounded px-2 py-1.5 text-xs text-[#00ff9d] focus:outline-none"
+                                      className="w-full bg-background border border-input focus:border-emerald-500 rounded-md px-2 py-1.5 text-xs text-emerald-400 placeholder:text-muted-foreground/60 focus:outline-none"
                                     />
                                   </label>
                                   <label className="space-y-0.5">
-                                    <span className="block text-[10px] text-[#ff4d6d]">
+                                    <span className="block text-[10px] text-rose-400">
                                       SL ({pos.side === 'Buy' ? '<' : '>'}{' '}
                                       {formatPrice(pos.avgPrice, precision)})
                                     </span>
@@ -784,12 +784,12 @@ export function MobilePositionsPanel({
                                         setEditError(null);
                                       }}
                                       placeholder="None"
-                                      className="w-full bg-[#04060d] border border-[rgba(110,150,215,0.3)] focus:border-[#ff4d6d] rounded px-2 py-1.5 text-xs text-[#ff4d6d] focus:outline-none"
+                                      className="w-full bg-background border border-input focus:border-rose-500 rounded-md px-2 py-1.5 text-xs text-rose-400 placeholder:text-muted-foreground/60 focus:outline-none"
                                     />
                                   </label>
                                 </div>
                                 {editError && (
-                                  <div className="text-[10.5px] text-[#ff4d6d]">{editError}</div>
+                                  <div className="text-[10.5px] text-destructive">{editError}</div>
                                 )}
                                 <div className="flex items-center justify-end gap-2">
                                   <button
@@ -799,7 +799,7 @@ export function MobilePositionsPanel({
                                       setEditingTarget(null);
                                       setEditError(null);
                                     }}
-                                    className="px-2.5 py-1 rounded border border-[rgba(110,150,215,0.28)] text-xs text-[#93a7c8] cursor-pointer"
+                                    className="px-2.5 py-1 rounded-md border border-border bg-secondary/50 hover:bg-accent text-xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
                                   >
                                     Cancel
                                   </button>
@@ -868,7 +868,7 @@ export function MobilePositionsPanel({
                                         }
                                       })();
                                     }}
-                                    className="px-3 py-1 rounded bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-xs font-bold disabled:opacity-50 cursor-pointer"
+                                    className="px-3 py-1 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold disabled:opacity-50 cursor-pointer transition-colors"
                                   >
                                     {isBusy ? 'Saving...' : 'Save TP/SL'}
                                   </button>
@@ -876,7 +876,7 @@ export function MobilePositionsPanel({
                               </div>
                             )}
 
-                            <div className="flex items-center gap-2 pt-1">
+                            <div className="flex items-center gap-1.5 pt-1">
                               {onUpdateBybitPositionLevels && (
                                 <>
                                   <button
@@ -900,9 +900,9 @@ export function MobilePositionsPanel({
                                         setEditError(null);
                                       }
                                     }}
-                                    className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 rounded-md bg-[#00e0ff]/14 text-[#00e0ff] text-[11px] font-semibold cursor-pointer"
+                                    className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-md border border-border bg-secondary hover:bg-accent text-secondary-foreground text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer"
                                   >
-                                    <Pencil className="w-3 h-3" aria-hidden="true" />
+                                    <Pencil className="w-3 h-3 shrink-0" aria-hidden="true" />
                                     <span>
                                       {pos.takeProfit !== null || pos.stopLoss !== null
                                         ? 'Edit TP/SL'
@@ -925,8 +925,8 @@ export function MobilePositionsPanel({
                                     className={`inline-flex items-center justify-center px-2.5 py-1.5 rounded-md border disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-bold transition-colors cursor-pointer ${
                                       pendingActionConfirm?.key === `bybit:${posKey}` &&
                                       pendingActionConfirm.action === 'be'
-                                        ? 'bg-[#00e0ff] border-[#00e0ff] text-[#04060d]'
-                                        : 'bg-[#00e0ff]/12 border-[#00e0ff]/35 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d]'
+                                        ? 'bg-primary border-primary text-primary-foreground'
+                                        : 'bg-primary/15 border-primary/30 text-primary hover:bg-primary hover:text-primary-foreground'
                                     }`}
                                   >
                                     BE
@@ -942,14 +942,14 @@ export function MobilePositionsPanel({
                                     pendingActionConfirm.action === 'close'
                                   }
                                   onClick={() => toggleActionConfirm(`bybit:${posKey}`, 'close')}
-                                  className={`inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-md text-[11px] font-semibold disabled:opacity-50 transition-colors cursor-pointer ${
+                                  className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold whitespace-nowrap disabled:opacity-50 transition-colors cursor-pointer ${
                                     pendingActionConfirm?.key === `bybit:${posKey}` &&
                                     pendingActionConfirm.action === 'close'
-                                      ? 'bg-[#ff4d6d] text-white'
-                                      : 'bg-[#ff4d6d]/20 text-[#ff4d6d]'
+                                      ? 'bg-destructive border-destructive text-destructive-foreground'
+                                      : 'bg-destructive/15 border-destructive/30 text-destructive hover:bg-destructive hover:text-destructive-foreground'
                                   }`}
                                 >
-                                  <X className="w-3 h-3" aria-hidden="true" />
+                                  <X className="w-3 h-3 shrink-0" aria-hidden="true" />
                                   <span>{isBusy ? 'Closing...' : 'Close Mkt'}</span>
                                 </button>
                               )}
@@ -980,7 +980,7 @@ export function MobilePositionsPanel({
                                       openedAtMs,
                                     });
                                   }}
-                                  className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-md bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                                  className="inline-flex items-center justify-center px-2 py-1.5 rounded-md bg-muted/60 border border-border text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
                                 >
                                   <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
                                 </button>
@@ -1039,7 +1039,7 @@ export function MobilePositionsPanel({
 
                 {subTab === 'orders' &&
                   (bybitOpenOrders.length === 0 ? (
-                    <div className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e]/80 p-5 text-center text-xs text-[#93a7c8]">
+                    <div className="rounded-xl border border-border bg-card p-5 text-center text-xs text-muted-foreground">
                       No open Bybit orders. Place a Limit or Conditional order in the Trade tab.
                     </div>
                   ) : (
@@ -1053,22 +1053,22 @@ export function MobilePositionsPanel({
                         return (
                           <div
                             key={ord.orderId}
-                            className="rounded-xl border border-[#00e0ff]/25 bg-[#090f1e] p-3 font-mono-tabular space-y-2"
+                            className="rounded-xl border border-border bg-card p-3 font-mono-tabular space-y-2"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-2 min-w-0">
                                 <button
                                   type="button"
                                   onClick={() => onSelectSymbol(ord.symbol)}
-                                  className="text-sm font-bold text-[#e6eefc] hover:text-[#00e0ff] cursor-pointer"
+                                  className="text-sm font-bold text-foreground hover:text-primary transition-colors cursor-pointer"
                                 >
                                   {ord.symbol}
                                 </button>
                                 <span
                                   className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
                                     ord.side === 'Buy'
-                                      ? 'bg-[#00ff9d]/14 text-[#00ff9d]'
-                                      : 'bg-[#ff4d6d]/14 text-[#ff4d6d]'
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : 'bg-rose-500/15 text-rose-400'
                                   }`}
                                 >
                                   {ord.side} {ord.orderType}
@@ -1089,7 +1089,7 @@ export function MobilePositionsPanel({
                                         setEditError(null);
                                       }
                                     }}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00e0ff]/14 text-[#00e0ff] text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-border bg-secondary hover:bg-accent text-secondary-foreground text-[11px] font-semibold disabled:opacity-50 transition-colors cursor-pointer"
                                   >
                                     <Pencil className="w-3 h-3" aria-hidden="true" />
                                     <span>Edit Qty</span>
@@ -1109,7 +1109,7 @@ export function MobilePositionsPanel({
                                         }
                                       })();
                                     }}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/18 text-[#ff4d6d] text-[11px] font-semibold disabled:opacity-50 cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-destructive/30 bg-destructive/15 text-destructive hover:bg-destructive hover:text-destructive-foreground text-[11px] font-semibold disabled:opacity-50 transition-colors cursor-pointer"
                                   >
                                     <X className="w-3 h-3" aria-hidden="true" />
                                     <span>{isBusy ? 'Canceling...' : 'Cancel'}</span>
@@ -1120,25 +1120,25 @@ export function MobilePositionsPanel({
 
                             <div className="grid grid-cols-3 gap-2 text-[11px]">
                               <div>
-                                <span className="block text-[9.5px] text-[#64779a]">Qty</span>
-                                <span>{ord.qty.toFixed(ord.qty >= 100 ? 1 : 4)}</span>
+                                <span className="block text-[9.5px] text-muted-foreground">Qty</span>
+                                <span className="text-foreground">{ord.qty.toFixed(ord.qty >= 100 ? 1 : 4)}</span>
                               </div>
                               <div>
-                                <span className="block text-[9.5px] text-[#64779a]">Order Px</span>
-                                <span>{formatPrice(ord.price, precision)}</span>
+                                <span className="block text-[9.5px] text-muted-foreground">Order Px</span>
+                                <span className="text-foreground">{formatPrice(ord.price, precision)}</span>
                               </div>
                               <div className="text-right">
-                                <span className="block text-[9.5px] text-[#64779a]">Mark</span>
-                                <span className="text-[#93a7c8]">
+                                <span className="block text-[9.5px] text-muted-foreground">Mark</span>
+                                <span className="text-muted-foreground">
                                   {mark ? formatPrice(mark, precision) : '—'}
                                 </span>
                               </div>
                             </div>
 
                             {isEditingBybitOrder && onAmendBybitOrder && (
-                              <div className="pt-2 border-t border-[rgba(110,150,215,0.16)] space-y-2">
+                              <div className="pt-2 border-t border-border space-y-2">
                                 <label className="block space-y-0.5">
-                                  <span className="block text-[10px] text-[#00e0ff]">
+                                  <span className="block text-[10px] text-primary">
                                     Order Quantity (Qty)
                                   </span>
                                   <input
@@ -1151,11 +1151,11 @@ export function MobilePositionsPanel({
                                       setEditError(null);
                                     }}
                                     placeholder="Order quantity"
-                                    className="w-full bg-[#04060d] border border-[rgba(110,150,215,0.3)] focus:border-[#00e0ff] rounded px-2 py-1.5 text-xs text-[#e6eefc] focus:outline-none"
+                                    className="w-full bg-background border border-input focus:border-primary rounded-md px-2 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
                                   />
                                 </label>
                                 {editError && (
-                                  <div className="text-[10.5px] text-[#ff4d6d]">{editError}</div>
+                                  <div className="text-[10.5px] text-destructive">{editError}</div>
                                 )}
                                 <div className="flex items-center justify-end gap-2">
                                   <button
@@ -1165,7 +1165,7 @@ export function MobilePositionsPanel({
                                       setEditingTarget(null);
                                       setEditError(null);
                                     }}
-                                    className="px-2.5 py-1 rounded border border-[rgba(110,150,215,0.28)] text-xs text-[#93a7c8] cursor-pointer"
+                                    className="px-2.5 py-1 rounded-md border border-border bg-secondary/50 hover:bg-accent text-xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
                                   >
                                     Cancel
                                   </button>
@@ -1197,7 +1197,7 @@ export function MobilePositionsPanel({
                                         }
                                       })();
                                     }}
-                                    className="px-3 py-1 rounded bg-[#00e0ff] hover:bg-[#38bdf8] text-[#04060d] text-xs font-bold disabled:opacity-50 cursor-pointer"
+                                    className="px-3 py-1 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold disabled:opacity-50 cursor-pointer transition-colors"
                                   >
                                     {isBusy ? 'Saving...' : 'Save Qty'}
                                   </button>
@@ -1205,7 +1205,7 @@ export function MobilePositionsPanel({
                               </div>
                             )}
 
-                            <div className="flex items-center justify-between text-[10.5px] pt-1 border-t border-[rgba(110,150,215,0.14)] text-[#93a7c8]">
+                            <div className="flex items-center justify-between text-[10.5px] pt-1.5 border-t border-border/70 text-muted-foreground">
                               <span>Status: {ord.orderStatus}</span>
                               <span>{ord.reduceOnly ? 'Reduce Only' : 'Standard'}</span>
                             </div>
@@ -1218,35 +1218,35 @@ export function MobilePositionsPanel({
                 {subTab === 'overall_pnl' && (
                   <div data-testid="mobile-bybit-overall-pnl-panel" className="space-y-2.5">
                     <div className="grid grid-cols-3 gap-1.5 font-mono-tabular">
-                      <div className="rounded-lg border border-[rgba(110,150,215,0.18)] bg-[#090f1e] p-2">
-                        <div className="text-[9px] uppercase text-[#7c90b0]">Open P&amp;L</div>
+                      <div className="rounded-lg border border-border bg-card p-2">
+                        <div className="text-[9px] uppercase text-muted-foreground">Open P&amp;L</div>
                         <div
                           className={`text-xs font-bold ${
-                            bybitUnrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                            bybitUnrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
                           }`}
                         >
                           {bybitUnrealizedPnl >= 0 ? '+' : '-'}$
                           {Math.abs(bybitUnrealizedPnl).toFixed(2)}
                         </div>
                       </div>
-                      <div className="rounded-lg border border-[rgba(110,150,215,0.18)] bg-[#090f1e] p-2">
-                        <div className="text-[9px] uppercase text-[#7c90b0]">Closed</div>
+                      <div className="rounded-lg border border-border bg-card p-2">
+                        <div className="text-[9px] uppercase text-muted-foreground">Closed</div>
                         <div
                           className={`text-xs font-bold ${
-                            bybitClosedStats.netPnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                            bybitClosedStats.netPnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'
                           }`}
                         >
                           {bybitClosedStats.netPnlUsd >= 0 ? '+' : '-'}$
                           {Math.abs(bybitClosedStats.netPnlUsd).toFixed(2)}
                         </div>
                       </div>
-                      <div className="rounded-lg border border-[#00e0ff]/35 bg-[#090f1e] p-2">
-                        <div className="text-[9px] uppercase text-[#00e0ff]">Overall</div>
+                      <div className="rounded-lg border border-primary/35 bg-card p-2">
+                        <div className="text-[9px] uppercase text-primary">Overall</div>
                         <div
                           className={`text-xs font-bold ${
                             bybitUnrealizedPnl + bybitClosedStats.netPnlUsd >= 0
-                              ? 'text-[#00ff9d]'
-                              : 'text-[#ff4d6d]'
+                              ? 'text-emerald-400'
+                              : 'text-rose-400'
                           }`}
                         >
                           {bybitUnrealizedPnl + bybitClosedStats.netPnlUsd >= 0 ? '+' : '-'}$
@@ -1256,16 +1256,16 @@ export function MobilePositionsPanel({
                     </div>
 
                     {multiAccountOverallSummary.connectedCount > 1 && (
-                      <div className="rounded-xl border border-[#00e0ff]/25 bg-[#090f1e] p-2.5 space-y-1.5 font-mono-tabular">
+                      <div className="rounded-xl border border-border bg-card p-2.5 space-y-1.5 font-mono-tabular">
                         <div className="flex items-center justify-between text-[10px]">
-                          <span className="font-sentinel font-bold uppercase tracking-wider text-[#00e0ff]">
+                          <span className="font-sentinel font-bold uppercase tracking-wider text-primary">
                             Combined Both Accounts
                           </span>
                           <span
                             className={`font-bold ${
                               multiAccountOverallSummary.combinedOpenPnl >= 0
-                                ? 'text-[#00ff9d]'
-                                : 'text-[#ff4d6d]'
+                                ? 'text-emerald-400'
+                                : 'text-rose-400'
                             }`}
                           >
                             {multiAccountOverallSummary.combinedOpenPnl >= 0 ? '+' : '-'}$
@@ -1278,18 +1278,18 @@ export function MobilePositionsPanel({
                               key={acc.slot}
                               type="button"
                               onClick={() => onSelectBybitSlot?.(acc.slot)}
-                              className={`text-left rounded-lg border px-2 py-1.5 cursor-pointer ${
+                              className={`text-left rounded-lg border px-2 py-1.5 cursor-pointer transition-colors ${
                                 acc.slot === activeBybitSlot
-                                  ? 'border-[#00e0ff]/45 bg-[#00e0ff]/10'
-                                  : 'border-[rgba(110,150,215,0.16)] bg-[#040812]'
+                                  ? 'border-primary/45 bg-primary/10'
+                                  : 'border-border bg-muted/40 hover:bg-accent/50'
                               }`}
                             >
-                              <div className="text-[10px] font-semibold text-[#e6eefc] truncate">
+                              <div className="text-[10px] font-semibold text-foreground truncate">
                                 {acc.name}
                               </div>
                               <div
                                 className={`text-[11px] font-bold ${
-                                  acc.openPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                  acc.openPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
                                 }`}
                               >
                                 {acc.openPnl >= 0 ? '+' : '-'}${Math.abs(acc.openPnl).toFixed(2)}
@@ -1326,7 +1326,7 @@ export function MobilePositionsPanel({
                       onSelectSymbol={onSelectSymbol}
                     />
                     {bybitClosedPnl.length === 0 ? (
-                      <div className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e]/80 p-5 text-center text-xs text-[#93a7c8]">
+                      <div className="rounded-xl border border-border bg-card p-5 text-center text-xs text-muted-foreground">
                         Closed Bybit positions and realized P&amp;L will appear here.
                       </div>
                     ) : (
@@ -1337,34 +1337,34 @@ export function MobilePositionsPanel({
                         return (
                           <div
                             key={rec.id}
-                            className="rounded-xl border border-[#00e0ff]/20 bg-[#090f1e] p-2.5 font-mono-tabular flex items-center justify-between gap-2 text-xs"
+                            className="rounded-xl border border-border bg-card p-2.5 font-mono-tabular flex items-center justify-between gap-2 text-xs"
                           >
                             <div className="min-w-0">
-                              <div className="font-bold text-[#e6eefc] flex items-center gap-1.5">
+                              <div className="font-bold text-foreground flex items-center gap-1.5">
                                 <button
                                   type="button"
                                   onClick={() => onSelectSymbol(rec.symbol)}
-                                  className="hover:text-[#00e0ff] cursor-pointer"
+                                  className="hover:text-primary transition-colors cursor-pointer"
                                 >
                                   {rec.symbol}
                                 </button>
                                 <span
                                   className={`px-1 py-0.5 rounded text-[9.5px] font-bold uppercase ${
                                     rec.side === 'Buy'
-                                      ? 'bg-[#00ff9d]/12 text-[#00ff9d]'
-                                      : 'bg-[#ff4d6d]/12 text-[#ff4d6d]'
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : 'bg-rose-500/15 text-rose-400'
                                   }`}
                                 >
                                   {rec.side === 'Buy' ? 'LONG' : 'SHORT'} {rec.leverage}x
                                 </span>
                               </div>
-                              <div className="text-[10.5px] text-[#93a7c8] mt-0.5">
+                              <div className="text-[10.5px] text-muted-foreground mt-0.5">
                                 {formatPrice(rec.avgEntryPrice, precision)} →{' '}
                                 {formatPrice(rec.avgExitPrice, precision)} · Qty{' '}
                                 {rec.qty.toFixed(rec.qty >= 100 ? 1 : 4)}
                               </div>
                               {rec.updatedTime > 0 && (
-                                <div className="text-[9.5px] text-[#64779a]">
+                                <div className="text-[9.5px] text-muted-foreground/80">
                                   {new Date(rec.updatedTime).toLocaleString([], {
                                     month: 'short',
                                     day: 'numeric',
@@ -1378,7 +1378,7 @@ export function MobilePositionsPanel({
                               <div className="text-right">
                                 <div
                                   className={`font-bold ${
-                                    rec.closedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                    rec.closedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
                                   }`}
                                 >
                                   {rec.closedPnl >= 0 ? '+' : '-'}$
@@ -1386,7 +1386,7 @@ export function MobilePositionsPanel({
                                 </div>
                                 <div
                                   className={`text-[10px] ${
-                                    roiPct >= 0 ? 'text-[#00ff9d]/85' : 'text-[#ff4d6d]/85'
+                                    roiPct >= 0 ? 'text-emerald-400/85' : 'text-rose-400/85'
                                   }`}
                                 >
                                   {roiPct >= 0 ? '+' : ''}
@@ -1428,7 +1428,7 @@ export function MobilePositionsPanel({
                                       closedAtMs: closedMs,
                                     });
                                   }}
-                                  className="w-8 h-8 inline-flex items-center justify-center rounded-lg bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                                  className="w-8 h-8 inline-flex items-center justify-center rounded-md bg-muted/60 border border-border text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
                                 >
                                   <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
                                 </button>
@@ -1443,7 +1443,7 @@ export function MobilePositionsPanel({
 
                 {subTab === 'history' &&
                   (bybitExecutions.length === 0 ? (
-                    <div className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e]/80 p-5 text-center text-xs text-[#93a7c8]">
+                    <div className="rounded-xl border border-border bg-card p-5 text-center text-xs text-muted-foreground">
                       Recent Bybit execution fills will appear here.
                     </div>
                   ) : (
@@ -1452,33 +1452,33 @@ export function MobilePositionsPanel({
                       return (
                         <div
                           key={fill.execId}
-                          className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e] p-2.5 font-mono-tabular flex items-center justify-between gap-2 text-xs"
+                          className="rounded-xl border border-border bg-card p-2.5 font-mono-tabular flex items-center justify-between gap-2 text-xs"
                         >
                           <div>
-                            <div className="font-bold text-[#e6eefc]">
+                            <div className="font-bold text-foreground">
                               {fill.symbol}{' '}
                               <span
                                 className={
-                                  fill.side === 'Buy' ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                  fill.side === 'Buy' ? 'text-emerald-400' : 'text-rose-400'
                                 }
                               >
                                 {fill.side.toUpperCase()}
                               </span>
                             </div>
-                            <div className="text-[10.5px] text-[#93a7c8]">
+                            <div className="text-[10.5px] text-muted-foreground">
                               {fill.execQty.toFixed(fill.execQty >= 100 ? 1 : 4)} @{' '}
                               {formatPrice(fill.execPrice, precision)} · {fill.orderType ?? 'Trade'}
                             </div>
                           </div>
-                          <div className="text-right text-[10.5px] text-[#93a7c8]">
+                          <div className="text-right text-[10.5px] text-muted-foreground">
                             <div>{new Date(fill.execTime).toLocaleTimeString()}</div>
                             <div
                               className={`text-[10px] font-semibold ${
                                 fill.execPnl > 0
-                                  ? 'text-[#00ff9d]'
+                                  ? 'text-emerald-400'
                                   : fill.execPnl < 0
-                                    ? 'text-[#ff4d6d]'
-                                    : 'text-[#64779a]'
+                                    ? 'text-rose-400'
+                                    : 'text-muted-foreground'
                               }`}
                             >
                               {fill.execPnl !== 0
@@ -1497,23 +1497,23 @@ export function MobilePositionsPanel({
           <>
             {subTab === 'positions' &&
               (paperAccount.positions.length === 0 ? (
-                <div className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e]/80 p-5 text-center space-y-2.5">
-                  <Wallet className="w-6 h-6 text-[#64779a] mx-auto" aria-hidden="true" />
-                  <div className="text-xs text-[#93a7c8]">
+                <div className="rounded-xl border border-border bg-card p-5 text-center space-y-2.5">
+                  <Wallet className="w-6 h-6 text-muted-foreground mx-auto" aria-hidden="true" />
+                  <div className="text-xs text-muted-foreground">
                     No open positions yet. Open the Trade tab to place Market, Limit, or Stop orders with live TP/SL lines.
                   </div>
                   <button
                     type="button"
                     onClick={onOpenTradeTab}
-                    className="px-3.5 py-1.5 rounded-lg sentinel-grad-btn text-xs font-bold cursor-pointer"
+                    className="px-3.5 py-1.5 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer transition-colors"
                   >
                     Open Trade Ticket
                   </button>
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  <div className="flex items-center justify-between gap-2 px-1">
-                    <span className="text-[11px] font-mono-tabular text-[#93a7c8]">
+                  <div className="flex items-center justify-between gap-2 px-0.5">
+                    <span className="text-[11px] font-mono-tabular text-muted-foreground">
                       {activeSymbol}: {activeSymbolPositionsCount} open
                     </span>
                     <button
@@ -1522,7 +1522,7 @@ export function MobilePositionsPanel({
                       disabled={activeSymbolPositionsCount === 0}
                       onClick={() => onCloseAllPaperPositions(activeSymbol)}
                       aria-label={`Close all open ${activeSymbol} positions`}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#ff4d6d]/18 border border-[#ff4d6d]/40 text-[#ff4d6d] hover:bg-[#ff4d6d] hover:text-white disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-destructive/15 border border-destructive/35 text-destructive hover:bg-destructive hover:text-destructive-foreground disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <X className="w-3 h-3" aria-hidden="true" />
                       <span>Close All Positions</span>
@@ -1565,22 +1565,22 @@ export function MobilePositionsPanel({
                     return (
                       <div
                         key={pos.id}
-                        className="rounded-xl border border-[rgba(110,150,215,0.22)] bg-[#090f1e] p-3 font-mono-tabular space-y-2"
+                        className="rounded-xl border border-border bg-card p-3 font-mono-tabular space-y-2"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
                             <button
                               type="button"
                               onClick={() => onSelectSymbol(pos.symbol)}
-                              className="text-sm font-bold text-[#e6eefc] hover:text-[#00e0ff] cursor-pointer"
+                              className="text-sm font-bold text-foreground hover:text-primary transition-colors cursor-pointer"
                             >
                               {pos.symbol}
                             </button>
                             <span
                               className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
                                 pos.side === 'Buy'
-                                  ? 'bg-[#00ff9d]/14 text-[#00ff9d]'
-                                  : 'bg-[#ff4d6d]/14 text-[#ff4d6d]'
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : 'bg-rose-500/15 text-rose-400'
                               }`}
                             >
                               {pos.side === 'Buy' ? 'LONG' : 'SHORT'} {pos.leverage}x
@@ -1591,31 +1591,31 @@ export function MobilePositionsPanel({
 
                         <div className="grid grid-cols-3 gap-2 text-[11px]">
                           <div>
-                            <span className="block text-[9.5px] text-[#64779a]">Qty</span>
-                            <span className="text-[#e6eefc]">
+                            <span className="block text-[9.5px] text-muted-foreground">Qty</span>
+                            <span className="text-foreground">
                               {pos.qty.toFixed(pos.qty >= 100 ? 1 : 4)}
                             </span>
                           </div>
                           <div>
-                            <span className="block text-[9.5px] text-[#64779a]">Entry</span>
-                            <span className="text-[#cbd5e1]">
+                            <span className="block text-[9.5px] text-muted-foreground">Entry</span>
+                            <span className="text-foreground/90">
                               {formatPrice(pos.entryPrice, precision)}
                             </span>
                           </div>
                           <div className="text-right">
-                            <span className="block text-[9.5px] text-[#64779a]">Mark</span>
-                            <span className="text-[#e6eefc]">{formatPrice(mark, precision)}</span>
+                            <span className="block text-[9.5px] text-muted-foreground">Mark</span>
+                            <span className="text-foreground">{formatPrice(mark, precision)}</span>
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-2 text-[11px] pt-1 border-t border-[rgba(110,150,215,0.12)]">
+                        <div className="grid grid-cols-2 gap-2 text-[11px] pt-1.5 border-t border-border/70">
                           <div
                             title={`Breakeven price covering entry + exit fees (${formatCommissionRatePct(commissionRatePct)}/side)`}
                           >
-                            <span className="block text-[9.5px] text-[#64779a]">BE</span>
+                            <span className="block text-[9.5px] text-muted-foreground">BE</span>
                             <span
                               data-testid={`mobile-paper-be-${pos.id}`}
-                              className="text-[#00e0ff] font-semibold"
+                              className="text-primary font-semibold"
                             >
                               {formatPrice(feeMetrics.breakevenPrice, precision)}
                             </span>
@@ -1624,24 +1624,24 @@ export function MobilePositionsPanel({
                             className="text-right"
                             title={`Entry ${formatCommissionUsd(feeMetrics.entryCommissionUsd)} + Est. Exit ${formatCommissionUsd(feeMetrics.exitCommissionUsd)} @ ${formatCommissionRatePct(commissionRatePct)}/side`}
                           >
-                            <span className="block text-[9.5px] text-[#64779a]">
+                            <span className="block text-[9.5px] text-muted-foreground">
                               Comm ({formatCommissionRatePct(commissionRatePct)})
                             </span>
                             <span
                               data-testid={`mobile-paper-comm-${pos.id}`}
-                              className="text-[#cbd5e1]"
+                              className="text-foreground/90"
                             >
                               -{formatCommissionUsd(feeMetrics.totalCommissionUsd)}
                             </span>
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between text-[11px] pt-1 border-t border-[rgba(110,150,215,0.14)]">
-                          <span>
+                        <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-border/70">
+                          <span className="text-muted-foreground">
                             TP:{' '}
                             <strong
                               className={
-                                pos.takeProfit !== null ? 'text-[#00ff9d]' : 'text-[#64779a]'
+                                pos.takeProfit !== null ? 'text-emerald-400' : 'text-muted-foreground'
                               }
                             >
                               {pos.takeProfit !== null
@@ -1649,11 +1649,11 @@ export function MobilePositionsPanel({
                                 : 'Not set'}
                             </strong>
                           </span>
-                          <span>
+                          <span className="text-muted-foreground">
                             SL:{' '}
                             <strong
                               className={
-                                pos.stopLoss !== null ? 'text-[#ff4d6d]' : 'text-[#64779a]'
+                                pos.stopLoss !== null ? 'text-rose-400' : 'text-muted-foreground'
                               }
                             >
                               {pos.stopLoss !== null
@@ -1663,28 +1663,28 @@ export function MobilePositionsPanel({
                           </span>
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px] text-[#7c90b0] pt-1 border-t border-[rgba(110,150,215,0.1)]">
+                        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px] text-muted-foreground pt-1.5 border-t border-border/60">
                           {pos.orderCreatedAt && pos.orderCreatedAt !== pos.openedAt && (
                             <span>
                               Created:{' '}
-                              <span className="text-[#93a7c8]">
+                              <span className="text-foreground/80">
                                 {formatPaperTradeTimestamp(pos.orderCreatedAt, timezone)}
                               </span>
                             </span>
                           )}
                           <span>
                             Entered:{' '}
-                            <span className="text-[#cbd5e1]">
+                            <span className="text-foreground/90">
                               {formatPaperTradeTimestamp(pos.openedAt, timezone)}
                             </span>
                           </span>
                         </div>
 
                         {isEditing && (
-                          <div className="pt-2 border-t border-[rgba(110,150,215,0.16)] space-y-2">
+                          <div className="pt-2 border-t border-border space-y-2">
                             <div className="grid grid-cols-2 gap-2">
                               <label className="space-y-0.5">
-                                <span className="block text-[10px] text-[#00ff9d]">
+                                <span className="block text-[10px] text-emerald-400">
                                   TP ({pos.side === 'Buy' ? '>' : '<'}{' '}
                                   {formatPrice(pos.entryPrice, precision)})
                                 </span>
@@ -1697,11 +1697,11 @@ export function MobilePositionsPanel({
                                     setEditError(null);
                                   }}
                                   placeholder="None"
-                                  className="w-full bg-[#04060d] border border-[rgba(110,150,215,0.3)] focus:border-[#00ff9d] rounded px-2 py-1.5 text-xs text-[#00ff9d] focus:outline-none"
+                                  className="w-full bg-background border border-input focus:border-emerald-500 rounded-md px-2 py-1.5 text-xs text-emerald-400 placeholder:text-muted-foreground/60 focus:outline-none"
                                 />
                               </label>
                               <label className="space-y-0.5">
-                                <span className="block text-[10px] text-[#ff4d6d]">
+                                <span className="block text-[10px] text-rose-400">
                                   SL ({pos.side === 'Buy' ? '<' : '>'}{' '}
                                   {formatPrice(pos.entryPrice, precision)})
                                 </span>
@@ -1714,12 +1714,12 @@ export function MobilePositionsPanel({
                                     setEditError(null);
                                   }}
                                   placeholder="None"
-                                  className="w-full bg-[#04060d] border border-[rgba(110,150,215,0.3)] focus:border-[#ff4d6d] rounded px-2 py-1.5 text-xs text-[#ff4d6d] focus:outline-none"
+                                  className="w-full bg-background border border-input focus:border-rose-500 rounded-md px-2 py-1.5 text-xs text-rose-400 placeholder:text-muted-foreground/60 focus:outline-none"
                                 />
                               </label>
                             </div>
                             {editError && (
-                              <div className="text-[10.5px] text-[#ff4d6d]">{editError}</div>
+                              <div className="text-[10.5px] text-destructive">{editError}</div>
                             )}
                             <div className="flex items-center justify-end gap-2">
                               <button
@@ -1728,7 +1728,7 @@ export function MobilePositionsPanel({
                                   setEditingTarget(null);
                                   setEditError(null);
                                 }}
-                                className="px-2.5 py-1 rounded border border-[rgba(110,150,215,0.28)] text-xs text-[#93a7c8] cursor-pointer"
+                                className="px-2.5 py-1 rounded-md border border-border bg-secondary/50 hover:bg-accent text-xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
                               >
                                 Cancel
                               </button>
@@ -1780,7 +1780,7 @@ export function MobilePositionsPanel({
                                   setEditingTarget(null);
                                   setEditError(null);
                                 }}
-                                className="px-3 py-1 rounded bg-[#00e0ff] text-[#04060d] text-xs font-bold cursor-pointer"
+                                className="px-3 py-1 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer transition-colors"
                               >
                                 Save TP/SL
                               </button>
@@ -1788,7 +1788,7 @@ export function MobilePositionsPanel({
                           </div>
                         )}
 
-                        <div className="flex items-center gap-2 pt-1">
+                        <div className="flex items-center gap-1.5 pt-1">
                           <button
                             type="button"
                             onClick={() => {
@@ -1806,9 +1806,9 @@ export function MobilePositionsPanel({
                                 setEditError(null);
                               }
                             }}
-                            className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 rounded-md bg-[#00e0ff]/14 text-[#00e0ff] text-[11px] font-semibold cursor-pointer"
+                            className="flex-1 inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-md border border-border bg-secondary hover:bg-accent text-secondary-foreground text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer"
                           >
-                            <Pencil className="w-3 h-3" aria-hidden="true" />
+                            <Pencil className="w-3 h-3 shrink-0" aria-hidden="true" />
                             <span>
                               {pos.takeProfit !== null || pos.stopLoss !== null
                                 ? 'Edit TP/SL'
@@ -1831,8 +1831,8 @@ export function MobilePositionsPanel({
                             className={`inline-flex items-center justify-center px-2.5 py-1.5 rounded-md border disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-bold transition-colors cursor-pointer ${
                               pendingActionConfirm?.key === `paper:${pos.id}` &&
                               pendingActionConfirm.action === 'be'
-                                ? 'bg-[#00e0ff] border-[#00e0ff] text-[#04060d]'
-                                : 'bg-[#00e0ff]/12 border-[#00e0ff]/35 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d]'
+                                ? 'bg-primary border-primary text-primary-foreground'
+                                : 'bg-primary/15 border-primary/30 text-primary hover:bg-primary hover:text-primary-foreground'
                             }`}
                           >
                             BE
@@ -1844,14 +1844,14 @@ export function MobilePositionsPanel({
                               pendingActionConfirm.action === 'reverse'
                             }
                             onClick={() => toggleActionConfirm(`paper:${pos.id}`, 'reverse')}
-                            className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                            className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                               pendingActionConfirm?.key === `paper:${pos.id}` &&
                               pendingActionConfirm.action === 'reverse'
-                                ? 'bg-[#00e0ff] text-[#04060d]'
-                                : 'bg-[#162442] text-[#e6eefc]'
+                                ? 'bg-primary border-primary text-primary-foreground'
+                                : 'bg-secondary border-border text-secondary-foreground hover:bg-accent'
                             }`}
                           >
-                            <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
+                            <ArrowLeftRight className="w-3 h-3 shrink-0" aria-hidden="true" />
                             <span>Rev</span>
                           </button>
                           <button
@@ -1861,14 +1861,14 @@ export function MobilePositionsPanel({
                               pendingActionConfirm.action === 'close'
                             }
                             onClick={() => toggleActionConfirm(`paper:${pos.id}`, 'close')}
-                            className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                            className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                               pendingActionConfirm?.key === `paper:${pos.id}` &&
                               pendingActionConfirm.action === 'close'
-                                ? 'bg-[#ff4d6d] text-white'
-                                : 'bg-[#ff4d6d]/20 text-[#ff4d6d]'
+                                ? 'bg-destructive border-destructive text-destructive-foreground'
+                                : 'bg-destructive/15 border-destructive/30 text-destructive hover:bg-destructive hover:text-destructive-foreground'
                             }`}
                           >
-                            <X className="w-3 h-3" aria-hidden="true" />
+                            <X className="w-3 h-3 shrink-0" aria-hidden="true" />
                             <span>Close</span>
                           </button>
                           {onSharePnl && (
@@ -1891,7 +1891,7 @@ export function MobilePositionsPanel({
                                   openedAtMs: pos.openedAt,
                                 })
                               }
-                              className="inline-flex items-center justify-center px-2.5 py-1.5 rounded-md bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                              className="inline-flex items-center justify-center px-2 py-1.5 rounded-md bg-muted/60 border border-border text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
                             >
                               <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
@@ -1934,7 +1934,7 @@ export function MobilePositionsPanel({
 
             {subTab === 'orders' &&
               (paperAccount.orders.length === 0 ? (
-                <div className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e]/80 p-5 text-center text-xs text-[#93a7c8]">
+                <div className="rounded-xl border border-border bg-card p-5 text-center text-xs text-muted-foreground">
                   No pending paper orders. Place a Limit or Stop order in the Trade tab.
                 </div>
               ) : (
@@ -1944,7 +1944,7 @@ export function MobilePositionsPanel({
                       <button
                         type="button"
                         onClick={onCancelAllPaperOrders}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#ff4d6d]/18 text-[#ff4d6d] text-[11px] font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-destructive/35 bg-destructive/15 text-destructive hover:bg-destructive hover:text-destructive-foreground text-[11px] font-semibold transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-3 h-3" aria-hidden="true" />
                         <span>Cancel All Orders</span>
@@ -1959,22 +1959,22 @@ export function MobilePositionsPanel({
                     return (
                       <div
                         key={ord.id}
-                        className="rounded-xl border border-[rgba(110,150,215,0.22)] bg-[#090f1e] p-3 font-mono-tabular space-y-2"
+                        className="rounded-xl border border-border bg-card p-3 font-mono-tabular space-y-2"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
                               onClick={() => onSelectSymbol(ord.symbol)}
-                              className="text-sm font-bold text-[#e6eefc] hover:text-[#00e0ff] cursor-pointer"
+                              className="text-sm font-bold text-foreground hover:text-primary transition-colors cursor-pointer"
                             >
                               {ord.symbol}
                             </button>
                             <span
                               className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
                                 ord.side === 'Buy'
-                                  ? 'bg-[#00ff9d]/14 text-[#00ff9d]'
-                                  : 'bg-[#ff4d6d]/14 text-[#ff4d6d]'
+                                  ? 'bg-emerald-500/15 text-emerald-400'
+                                  : 'bg-rose-500/15 text-rose-400'
                               }`}
                             >
                               {ord.side} {ord.orderType}
@@ -1983,7 +1983,7 @@ export function MobilePositionsPanel({
                           <button
                             type="button"
                             onClick={() => onCancelPaperOrder(ord.id)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#ff4d6d]/18 text-[#ff4d6d] text-[11px] font-semibold cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-destructive/30 bg-destructive/15 text-destructive hover:bg-destructive hover:text-destructive-foreground text-[11px] font-semibold transition-colors cursor-pointer"
                           >
                             <X className="w-3 h-3" aria-hidden="true" />
                             <span>Cancel</span>
@@ -1992,27 +1992,27 @@ export function MobilePositionsPanel({
 
                         <div className="grid grid-cols-3 gap-2 text-[11px]">
                           <div>
-                            <span className="block text-[9.5px] text-[#64779a]">Qty</span>
-                            <span>{ord.qty.toFixed(ord.qty >= 100 ? 1 : 4)}</span>
+                            <span className="block text-[9.5px] text-muted-foreground">Qty</span>
+                            <span className="text-foreground">{ord.qty.toFixed(ord.qty >= 100 ? 1 : 4)}</span>
                           </div>
                           <div>
-                            <span className="block text-[9.5px] text-[#64779a]">Order Px</span>
-                            <span>{formatPrice(ord.price, precision)}</span>
+                            <span className="block text-[9.5px] text-muted-foreground">Order Px</span>
+                            <span className="text-foreground">{formatPrice(ord.price, precision)}</span>
                           </div>
                           <div className="text-right">
-                            <span className="block text-[9.5px] text-[#64779a]">Mark</span>
-                            <span className="text-[#93a7c8]">
+                            <span className="block text-[9.5px] text-muted-foreground">Mark</span>
+                            <span className="text-muted-foreground">
                               {mark ? formatPrice(mark, precision) : '—'}
                             </span>
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between text-[11px] pt-1 border-t border-[rgba(110,150,215,0.14)]">
-                          <span>
+                        <div className="flex items-center justify-between text-[11px] pt-1.5 border-t border-border/70">
+                          <span className="text-muted-foreground">
                             TP:{' '}
                             <strong
                               className={
-                                ord.takeProfit !== null ? 'text-[#00ff9d]' : 'text-[#64779a]'
+                                ord.takeProfit !== null ? 'text-emerald-400' : 'text-muted-foreground'
                               }
                             >
                               {ord.takeProfit !== null
@@ -2020,11 +2020,11 @@ export function MobilePositionsPanel({
                                 : 'Not set'}
                             </strong>
                           </span>
-                          <span>
+                          <span className="text-muted-foreground">
                             SL:{' '}
                             <strong
                               className={
-                                ord.stopLoss !== null ? 'text-[#ff4d6d]' : 'text-[#64779a]'
+                                ord.stopLoss !== null ? 'text-rose-400' : 'text-muted-foreground'
                               }
                             >
                               {ord.stopLoss !== null
@@ -2050,24 +2050,24 @@ export function MobilePositionsPanel({
                                 setEditError(null);
                               }
                             }}
-                            className="inline-flex items-center gap-1 text-[#00e0ff] text-[11px] font-semibold cursor-pointer"
+                            className="inline-flex items-center gap-1 text-primary hover:underline text-[11px] font-semibold cursor-pointer"
                           >
                             <Pencil className="w-3 h-3" aria-hidden="true" />
                             <span>Edit Qty / TP/SL</span>
                           </button>
                         </div>
 
-                        <div className="text-[10px] text-[#7c90b0] pt-1 border-t border-[rgba(110,150,215,0.1)]">
+                        <div className="text-[10px] text-muted-foreground pt-1.5 border-t border-border/60">
                           Created:{' '}
-                          <span className="text-[#cbd5e1]">
+                          <span className="text-foreground/90">
                             {formatPaperTradeTimestamp(ord.createdAt, timezone)}
                           </span>
                         </div>
 
                         {isEditing && (
-                          <div className="pt-2 border-t border-[rgba(110,150,215,0.16)] space-y-2">
+                          <div className="pt-2 border-t border-border space-y-2">
                             <label className="block space-y-0.5">
-                              <span className="block text-[10px] text-[#00e0ff]">
+                              <span className="block text-[10px] text-primary">
                                 Order Quantity (Qty)
                               </span>
                               <input
@@ -2080,12 +2080,12 @@ export function MobilePositionsPanel({
                                   setEditError(null);
                                 }}
                                 placeholder="Order quantity"
-                                className="w-full bg-[#04060d] border border-[rgba(110,150,215,0.3)] focus:border-[#00e0ff] rounded px-2 py-1.5 text-xs text-[#e6eefc] focus:outline-none"
+                                className="w-full bg-background border border-input focus:border-primary rounded-md px-2 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
                               />
                             </label>
                             <div className="grid grid-cols-2 gap-2">
                               <label className="space-y-0.5">
-                                <span className="block text-[10px] text-[#00ff9d]">
+                                <span className="block text-[10px] text-emerald-400">
                                   TP ({ord.side === 'Buy' ? '>' : '<'}{' '}
                                   {formatPrice(ord.price, precision)})
                                 </span>
@@ -2098,11 +2098,11 @@ export function MobilePositionsPanel({
                                     setEditError(null);
                                   }}
                                   placeholder="None"
-                                  className="w-full bg-[#04060d] border border-[rgba(110,150,215,0.3)] focus:border-[#00ff9d] rounded px-2 py-1.5 text-xs text-[#00ff9d] focus:outline-none"
+                                  className="w-full bg-background border border-input focus:border-emerald-500 rounded-md px-2 py-1.5 text-xs text-emerald-400 placeholder:text-muted-foreground/60 focus:outline-none"
                                 />
                               </label>
                               <label className="space-y-0.5">
-                                <span className="block text-[10px] text-[#ff4d6d]">
+                                <span className="block text-[10px] text-rose-400">
                                   SL ({ord.side === 'Buy' ? '<' : '>'}{' '}
                                   {formatPrice(ord.price, precision)})
                                 </span>
@@ -2115,12 +2115,12 @@ export function MobilePositionsPanel({
                                     setEditError(null);
                                   }}
                                   placeholder="None"
-                                  className="w-full bg-[#04060d] border border-[rgba(110,150,215,0.3)] focus:border-[#ff4d6d] rounded px-2 py-1.5 text-xs text-[#ff4d6d] focus:outline-none"
+                                  className="w-full bg-background border border-input focus:border-rose-500 rounded-md px-2 py-1.5 text-xs text-rose-400 placeholder:text-muted-foreground/60 focus:outline-none"
                                 />
                               </label>
                             </div>
                             {editError && (
-                              <div className="text-[10.5px] text-[#ff4d6d]">{editError}</div>
+                              <div className="text-[10.5px] text-destructive">{editError}</div>
                             )}
                             <div className="flex items-center justify-end gap-2">
                               <button
@@ -2129,7 +2129,7 @@ export function MobilePositionsPanel({
                                   setEditingTarget(null);
                                   setEditError(null);
                                 }}
-                                className="px-2.5 py-1 rounded border border-[rgba(110,150,215,0.28)] text-xs text-[#93a7c8] cursor-pointer"
+                                className="px-2.5 py-1 rounded-md border border-border bg-secondary/50 hover:bg-accent text-xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
                               >
                                 Cancel
                               </button>
@@ -2184,7 +2184,7 @@ export function MobilePositionsPanel({
                                   setEditingTarget(null);
                                   setEditError(null);
                                 }}
-                                className="px-3 py-1 rounded bg-[#00e0ff] text-[#04060d] text-xs font-bold cursor-pointer"
+                                className="px-3 py-1 rounded-md bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold cursor-pointer transition-colors"
                               >
                                 Save Order
                               </button>
@@ -2199,7 +2199,7 @@ export function MobilePositionsPanel({
 
             {subTab === 'history' &&
               (paperAccount.history.length === 0 ? (
-                <div className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e]/80 p-5 text-center text-xs text-[#93a7c8]">
+                <div className="rounded-xl border border-border bg-card p-5 text-center text-xs text-muted-foreground">
                   Closed paper trades and TP/SL executions will appear here.
                 </div>
               ) : (
@@ -2213,31 +2213,31 @@ export function MobilePositionsPanel({
                   const exitLabel = getPaperExitTimingLabel(item.reason);
                   const exitColorClass =
                     item.reason === 'take_profit'
-                      ? 'text-[#00ff9d]'
+                      ? 'text-emerald-400'
                       : item.reason === 'stop_loss'
-                        ? 'text-[#ff4d6d]'
-                        : 'text-[#cbd5e1]';
+                        ? 'text-rose-400'
+                        : 'text-foreground/90';
                   return (
                     <div
                       key={item.id}
-                      className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e] p-2.5 font-mono-tabular space-y-1.5 text-xs"
+                      className="rounded-xl border border-border bg-card p-2.5 font-mono-tabular space-y-1.5 text-xs"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div>
-                          <div className="font-bold text-[#e6eefc]">
+                          <div className="font-bold text-foreground">
                             {item.symbol}{' '}
                             <span
-                              className={item.side === 'Buy' ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}
+                              className={item.side === 'Buy' ? 'text-emerald-400' : 'text-rose-400'}
                             >
                               {item.side === 'Buy' ? 'LONG' : 'SHORT'}
                             </span>
                             {item.leverage ? (
-                              <span className="ml-1 text-[10px] font-normal text-[#64779a]">
+                              <span className="ml-1 text-[10px] font-normal text-muted-foreground">
                                 {item.leverage}x
                               </span>
                             ) : null}
                           </div>
-                          <div className="text-[10.5px] text-[#93a7c8]">
+                          <div className="text-[10.5px] text-muted-foreground">
                             {formatPrice(item.entryPrice, precision)} →{' '}
                             {formatPrice(item.exitPrice, precision)} ·{' '}
                             <span className="uppercase">{item.reason.replace('_', ' ')}</span>
@@ -2247,14 +2247,14 @@ export function MobilePositionsPanel({
                           <div className="text-right">
                             <div
                               className={`font-bold ${
-                                item.pnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                item.pnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'
                               }`}
                             >
                               {item.pnlUsd >= 0 ? '+' : ''}${item.pnlUsd.toFixed(2)}
                             </div>
                             <div
                               className={`text-[10px] ${
-                                roiPct >= 0 ? 'text-[#00ff9d]/85' : 'text-[#ff4d6d]/85'
+                                roiPct >= 0 ? 'text-emerald-400/85' : 'text-rose-400/85'
                               }`}
                             >
                               {roiPct >= 0 ? '+' : ''}
@@ -2283,23 +2283,23 @@ export function MobilePositionsPanel({
                                   closeReason: item.reason,
                                 })
                               }
-                              className="w-8 h-8 inline-flex items-center justify-center rounded-lg bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                              className="w-8 h-8 inline-flex items-center justify-center rounded-md bg-muted/60 border border-border text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
                             >
                               <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
                             </button>
                           )}
                         </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[#7c90b0] pt-1 border-t border-[rgba(110,150,215,0.12)]">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-muted-foreground pt-1.5 border-t border-border/60">
                         <span>
                           Created:{' '}
-                          <span className="text-[#93a7c8]">
+                          <span className="text-foreground/80">
                             {formatPaperTradeTimestamp(createdTs, timezone)}
                           </span>
                         </span>
                         <span>
                           Entered:{' '}
-                          <span className="text-[#cbd5e1]">
+                          <span className="text-foreground/90">
                             {formatPaperTradeTimestamp(item.openedAt, timezone)}
                           </span>
                         </span>
@@ -2315,7 +2315,7 @@ export function MobilePositionsPanel({
             {subTab === 'replay' && (
               <div className="space-y-2.5">
                 {replayPositions.length === 0 ? (
-                  <div className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e]/80 p-5 text-center text-xs text-[#93a7c8]">
+                  <div className="rounded-xl border border-border bg-card p-5 text-center text-xs text-muted-foreground">
                     No open Bar Replay positions.
                   </div>
                 ) : (
@@ -2326,20 +2326,20 @@ export function MobilePositionsPanel({
                     return (
                       <div
                         key={pos.id}
-                        className="rounded-xl border border-[rgba(110,150,215,0.22)] bg-[#090f1e] p-3 font-mono-tabular space-y-1.5 text-xs"
+                        className="rounded-xl border border-border bg-card p-3 font-mono-tabular space-y-1.5 text-xs"
                       >
                         <div className="flex items-center justify-between">
-                          <span className="font-bold">
+                          <span className="font-bold text-foreground">
                             {pos.symbol}{' '}
                             <span
-                              className={pos.side === 'long' ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}
+                              className={pos.side === 'long' ? 'text-emerald-400' : 'text-rose-400'}
                             >
                               {pos.side.toUpperCase()}
                             </span>
                           </span>
                           <LivePnlPulseBadge pnlUsd={pnlUsdt} roiPct={pnlPct} />
                         </div>
-                        <div className="flex items-center justify-between text-[11px] text-[#93a7c8]">
+                        <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                           <span>Entry {formatPrice(pos.entryPrice, precision)}</span>
                           <div className="flex items-center gap-1.5">
                             {onSharePnl && (
@@ -2362,7 +2362,7 @@ export function MobilePositionsPanel({
                                     openedAtMs: pos.openedAtTime * 1000,
                                   })
                                 }
-                                className="inline-flex items-center justify-center p-1 rounded bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                                className="inline-flex items-center justify-center p-1 rounded-md bg-muted/60 border border-border text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
                               >
                                 <Share2 className="w-3 h-3" aria-hidden="true" />
                               </button>
@@ -2370,7 +2370,7 @@ export function MobilePositionsPanel({
                             <button
                               type="button"
                               onClick={() => onCloseReplayPosition(pos.id)}
-                              className="px-2 py-0.5 rounded bg-[#ff4d6d]/18 text-[#ff4d6d] font-semibold cursor-pointer"
+                              className="px-2 py-0.5 rounded-md border border-destructive/30 bg-destructive/15 text-destructive hover:bg-destructive hover:text-destructive-foreground font-semibold transition-colors cursor-pointer"
                             >
                               Close
                             </button>
@@ -2383,7 +2383,7 @@ export function MobilePositionsPanel({
 
                 {replayClosedTrades.length > 0 && (
                   <div className="space-y-1.5 pt-1">
-                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#7c90b0]">
+                    <div className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
                       Closed Replay Trades ({replayClosedTrades.length})
                     </div>
                     {replayClosedTrades.map((trade) => {
@@ -2391,20 +2391,20 @@ export function MobilePositionsPanel({
                       return (
                         <div
                           key={`${trade.id}-${trade.closedAtTime}`}
-                          className="rounded-xl border border-[rgba(110,150,215,0.18)] bg-[#090f1e] p-2.5 font-mono-tabular flex items-center justify-between gap-2 text-xs"
+                          className="rounded-xl border border-border bg-card p-2.5 font-mono-tabular flex items-center justify-between gap-2 text-xs"
                         >
                           <div className="min-w-0">
-                            <div className="font-bold text-[#e6eefc]">
+                            <div className="font-bold text-foreground">
                               {trade.symbol}{' '}
                               <span
                                 className={
-                                  trade.side === 'long' ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                  trade.side === 'long' ? 'text-emerald-400' : 'text-rose-400'
                                 }
                               >
                                 {trade.side.toUpperCase()}
                               </span>
                             </div>
-                            <div className="text-[10.5px] text-[#93a7c8]">
+                            <div className="text-[10.5px] text-muted-foreground">
                               {formatPrice(trade.entryPrice, precision)} →{' '}
                               {formatPrice(trade.exitPrice, precision)} ·{' '}
                               <span className="uppercase">{trade.reason.replace('_', ' ')}</span>
@@ -2413,7 +2413,7 @@ export function MobilePositionsPanel({
                           <div className="flex items-center gap-2 shrink-0">
                             <span
                               className={`font-bold ${
-                                trade.pnlUsdt >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                                trade.pnlUsdt >= 0 ? 'text-emerald-400' : 'text-rose-400'
                               }`}
                             >
                               {trade.pnlUsdt >= 0 ? '+' : ''}${trade.pnlUsdt.toFixed(2)} (
@@ -2442,7 +2442,7 @@ export function MobilePositionsPanel({
                                     closeReason: trade.reason,
                                   })
                                 }
-                                className="w-8 h-8 inline-flex items-center justify-center rounded-lg bg-[#0c1326] border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-[#00e0ff] hover:border-[#00e0ff] transition-colors cursor-pointer"
+                                className="w-8 h-8 inline-flex items-center justify-center rounded-md bg-muted/60 border border-border text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
                               >
                                 <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
@@ -2460,4 +2460,4 @@ export function MobilePositionsPanel({
       </div>
     </div>
   );
-}
+});

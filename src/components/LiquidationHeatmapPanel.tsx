@@ -1,17 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BellRing,
   Camera,
   Check,
-  ChevronDown,
   Maximize2,
   Minus,
   Move,
   Plus,
   RefreshCw,
   Ruler,
-  Search,
   Send,
   SlidersHorizontal,
   X,
@@ -35,6 +33,17 @@ import {
   saveHeatmapAlertConfig,
   testHeatmapAlert,
 } from '../lib/api';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+} from '@/components/ui/combobox';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 
 type HeatmapPaletteKey = 'viridis' | 'inferno' | 'plasma' | 'cyan';
 type HeatmapLensKey = 'heat' | 'cluster';
@@ -210,7 +219,7 @@ function extractCoinLabel(symbol: string): string {
   return clean.replace(/(USDT|USDC|USD|BUSD|PERP)$/i, '') || clean || 'BTC';
 }
 
-export function LiquidationHeatmapPanel({
+export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
   activeSymbol,
   instruments,
   compact = false,
@@ -232,8 +241,6 @@ export function LiquidationHeatmapPanel({
   const [showGrid, setShowGrid] = useState<boolean>(true);
   const [displayMenuOpen, setDisplayMenuOpen] = useState<boolean>(false);
   const [displayMenuPos, setDisplayMenuPos] = useState<{ top: number; left: number } | null>(null);
-  const [coinPickerOpen, setCoinPickerOpen] = useState<boolean>(false);
-  const [coinPickerPos, setCoinPickerPos] = useState<{ top: number; left: number } | null>(null);
   const [coinSearch, setCoinSearch] = useState<string>('');
 
   const [data, setData] = useState<LiquidationHeatmapResponse | null>(null);
@@ -279,7 +286,6 @@ export function LiquidationHeatmapPanel({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const autoAlertsSectionRef = useRef<HTMLElement | null>(null);
   const coinPickerRef = useRef<HTMLDivElement | null>(null);
-  const coinPickerBtnRef = useRef<HTMLButtonElement | null>(null);
   const displayMenuRef = useRef<HTMLDivElement | null>(null);
   const displayBtnRef = useRef<HTMLButtonElement | null>(null);
   const dragStateRef = useRef<{
@@ -331,28 +337,21 @@ export function LiquidationHeatmapPanel({
 
   // Close popovers on outside click / Escape / viewport resize
   useEffect(() => {
-    if (!coinPickerOpen && !displayMenuOpen) return;
+    if (!displayMenuOpen) return;
     const onDocPointerDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
-      if (coinPickerOpen && coinPickerRef.current && target && !coinPickerRef.current.contains(target)) {
-        setCoinPickerOpen(false);
-      }
       if (displayMenuOpen && displayMenuRef.current && target && !displayMenuRef.current.contains(target)) {
         setDisplayMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setCoinPickerOpen(false);
         setDisplayMenuOpen(false);
       }
     };
     const onViewportChange = () => {
       if (displayMenuOpen && displayBtnRef.current) {
         setDisplayMenuPos(computeClampedPopoverPos(displayBtnRef.current, 184, 176));
-      }
-      if (coinPickerOpen && coinPickerBtnRef.current) {
-        setCoinPickerPos(computeClampedPopoverPos(coinPickerBtnRef.current, 196, 240));
       }
     };
     document.addEventListener('mousedown', onDocPointerDown);
@@ -365,7 +364,7 @@ export function LiquidationHeatmapPanel({
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
     };
-  }, [coinPickerOpen, computeClampedPopoverPos, displayMenuOpen]);
+  }, [computeClampedPopoverPos, displayMenuOpen]);
 
   const loadHeatmap = useCallback(
     async (forceRefresh = false, silent = false) => {
@@ -761,7 +760,7 @@ export function LiquidationHeatmapPanel({
       bgColor: string,
       textColor = '#ffffff'
     ) => {
-      ctx.font = '600 10px Inter, system-ui, sans-serif';
+      ctx.font = '600 10px "Roboto Variable", sans-serif';
       const textW = ctx.measureText(text).width;
       const pillW = Math.min(plotW - 16, textW + 14);
       const pillH = 20;
@@ -838,7 +837,7 @@ export function LiquidationHeatmapPanel({
       const label = `${diff >= 0 ? '+' : '-'}${formatHeatmapPrice(Math.abs(diff), priceDecimals)} (${
         pct >= 0 ? '+' : ''
       }${pct.toFixed(2)}%)`;
-      ctx.font = '600 10px ui-monospace, monospace';
+      ctx.font = '600 10px "Roboto Variable", sans-serif';
       const lw = ctx.measureText(label).width + 12;
       const lx = Math.max(4, Math.min(plotW - lw - 4, rx + rw * 0.5 - lw * 0.5));
       const ly = Math.max(4, ry - 22);
@@ -934,7 +933,7 @@ export function LiquidationHeatmapPanel({
     }
 
     // Draw muted axis tick labels ONLY when clear of every highlighted tag
-    ctx.font = '500 10px ui-monospace, SFMono-Regular, monospace';
+    ctx.font = '500 10px "Roboto Variable", sans-serif';
     ctx.fillStyle = '#94a3b8';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
@@ -954,14 +953,14 @@ export function LiquidationHeatmapPanel({
       ctx.roundRect(plotW + 2, tag.y - 9, rightAxisW - 4, 18, 3);
       ctx.fill();
       ctx.fillStyle = tag.fg;
-      ctx.font = '700 10px ui-monospace, SFMono-Regular, monospace';
+      ctx.font = '700 10px "Roboto Variable", sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       ctx.fillText(formatHeatmapPrice(tag.price, priceDecimals), plotW + 6, tag.y + 0.5, rightAxisW - 10);
     }
 
     const xTicks = compact ? 4 : 7;
-    ctx.font = '500 10px ui-monospace, SFMono-Regular, monospace';
+    ctx.font = '500 10px "Roboto Variable", sans-serif';
     ctx.fillStyle = '#8b96a8';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -1178,24 +1177,24 @@ export function LiquidationHeatmapPanel({
   return (
     <div
       data-testid="coinglass-heatmap-panel"
-      className="flex-1 flex flex-col min-h-0 min-w-0 bg-[#0b0e14] text-[#e6edf3] overflow-y-auto"
+      className="flex-1 flex flex-col min-h-0 min-w-0 bg-background text-foreground overflow-y-auto"
     >
-      {/* Top Header: Title + Model 1/2/3 + Pair/Coin + Coin Selector */}
-      <div className="px-3 py-2.5 border-b border-[#1c2331] bg-[#0e121a] space-y-2 shrink-0">
+      {/* Top Header: Title + Model 1/2/3 + Pair/Coin + Coin Combobox Selector */}
+      <div className="px-3 py-2.5 border-b border-border bg-card space-y-2 shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <h2 className="text-sm sm:text-base font-bold tracking-tight text-[#f8fafc] truncate">
+            <h2 className="text-sm sm:text-base font-bold tracking-tight text-foreground truncate">
               {coinLabel} Liquidation Heatmap
             </h2>
-            <button
+            <Button
               type="button"
+              variant={alertConfig.enabled ? 'secondary' : 'outline'}
+              size="xs"
               onClick={() =>
                 autoAlertsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
               }
-              className={`px-2 py-0.5 rounded-md text-[10px] font-semibold inline-flex items-center gap-1 border transition-colors cursor-pointer shrink-0 ${
-                alertConfig.enabled
-                  ? 'bg-[#10b981]/15 border-[#10b981]/45 text-[#34d399]'
-                  : 'bg-[#151a24] border-[#263044] text-[#94a3b8] hover:text-[#e6edf3]'
+              className={`h-6 px-2 text-[10px] font-semibold shrink-0 ${
+                alertConfig.enabled ? 'border-emerald-500/45 text-emerald-400' : ''
               }`}
               title="Jump to 24h Automatic Liquidation Alerts"
             >
@@ -1205,7 +1204,7 @@ export function LiquidationHeatmapPanel({
                 <Bell className="w-3 h-3" aria-hidden="true" />
               )}
               <span>24h Alerts {alertConfig.enabled ? 'ON' : 'OFF'}</span>
-            </button>
+            </Button>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1213,7 +1212,7 @@ export function LiquidationHeatmapPanel({
             <div
               role="group"
               aria-label="Liquidation heatmap model"
-              className="inline-flex items-center p-0.5 rounded-lg bg-[#151a24] border border-[#242d3e]"
+              className="inline-flex items-center p-0.5 rounded-lg bg-muted border border-border"
             >
               {(['model1', 'model2', 'model3'] as const).map((m, idx) => {
                 const active = model === m;
@@ -1225,8 +1224,8 @@ export function LiquidationHeatmapPanel({
                     onClick={() => setModel(m)}
                     className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[#f1f5f9] text-[#0b0e14] shadow-sm'
-                        : 'text-[#94a3b8] hover:text-[#e6edf3]'
+                        ? 'bg-primary text-primary-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
                     Model {idx + 1}
@@ -1239,7 +1238,7 @@ export function LiquidationHeatmapPanel({
             <div
               role="group"
               aria-label="Pair or Coin aggregation"
-              className="inline-flex items-center p-0.5 rounded-lg bg-[#151a24] border border-[#242d3e]"
+              className="inline-flex items-center p-0.5 rounded-lg bg-muted border border-border"
             >
               {(['pair', 'coin'] as const).map((s) => {
                 const active = scope === s;
@@ -1251,8 +1250,8 @@ export function LiquidationHeatmapPanel({
                     onClick={() => setScope(s)}
                     className={`px-2.5 py-1 rounded-md text-[11px] font-semibold capitalize transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[#f1f5f9] text-[#0b0e14] shadow-sm'
-                        : 'text-[#94a3b8] hover:text-[#e6edf3]'
+                        ? 'bg-primary text-primary-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground'
                     }`}
                   >
                     {s}
@@ -1261,73 +1260,48 @@ export function LiquidationHeatmapPanel({
               })}
             </div>
 
-            {/* Coin / Pair Dropdown */}
-            <div ref={coinPickerRef} className="relative">
-              <button
-                ref={coinPickerBtnRef}
-                type="button"
-                data-testid="heatmap-coin-picker"
-                onClick={() => {
-                  setDisplayMenuOpen(false);
-                  const next = !coinPickerOpen;
-                  if (next) {
-                    setCoinPickerPos(computeClampedPopoverPos(coinPickerBtnRef.current, 196, 240));
+            {/* Coin / Pair Combobox Selector */}
+            <div ref={coinPickerRef} className="relative flex items-center gap-1">
+              <Combobox
+                value={selectedSymbol}
+                onValueChange={(nextSym) => {
+                  if (typeof nextSym === 'string' && nextSym.trim()) {
+                    setSelectedSymbol(nextSym);
+                    setCoinSearch('');
                   }
-                  setCoinPickerOpen(next);
                 }}
-                className="h-7 px-2.5 rounded-lg bg-[#151a24] border border-[#242d3e] hover:border-[#384660] text-xs font-bold text-[#f8fafc] inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <span className="w-4 h-4 rounded-full bg-[#00e0ff]/20 text-[#00e0ff] text-[9px] font-bold inline-flex items-center justify-center">
-                  {coinLabel.slice(0, 1)}
-                </span>
-                <span>{scope === 'pair' ? selectedSymbol : coinLabel}</span>
-                <ChevronDown className="w-3.5 h-3.5 text-[#8b96a8]" aria-hidden="true" />
-              </button>
-
-              {coinPickerOpen && (
-                <div
-                  style={
-                    coinPickerPos
-                      ? { top: coinPickerPos.top, left: coinPickerPos.left }
-                      : undefined
-                  }
-                  className="fixed w-48 max-w-[calc(100vw-16px)] rounded-lg bg-[#111622] border border-[#243046] shadow-2xl z-50 p-2 space-y-1.5"
-                >
-                  <div className="relative">
-                    <Search className="w-3 h-3 text-[#64748b] absolute left-2 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={coinSearch}
-                      onChange={(e) => setCoinSearch(e.target.value)}
-                      placeholder="Filter coin..."
-                      className="w-full bg-[#090d16] border border-[#243046] rounded pl-6 pr-2 py-1 text-[11px] text-[#e6edf3] focus:outline-none focus:border-[#00e0ff]"
-                    />
-                  </div>
-                  <div className="max-h-48 overflow-y-auto divide-y divide-[#1a2232]">
+                <ComboboxInput
+                  data-testid="heatmap-coin-picker"
+                  placeholder={scope === 'pair' ? selectedSymbol : coinLabel}
+                  aria-label="Select heatmap coin or perpetual pair"
+                  value={coinSearch}
+                  onChange={(e) => setCoinSearch(e.target.value)}
+                  className="h-7 w-32 sm:w-36 text-xs font-semibold"
+                />
+                <ComboboxContent className="w-52">
+                  <ComboboxList>
+                    <ComboboxEmpty>No matching pairs.</ComboboxEmpty>
                     {coinOptions.map((item) => (
-                      <button
+                      <ComboboxItem
                         key={item.symbol}
-                        type="button"
-                        onClick={() => {
-                          setSelectedSymbol(item.symbol);
-                          setCoinPickerOpen(false);
-                          setCoinSearch('');
-                        }}
-                        className={`w-full px-2 py-1.5 text-left text-xs flex items-center justify-between hover:bg-[#1a2436] cursor-pointer ${
-                          selectedSymbol === item.symbol
-                            ? 'text-[#00e0ff] font-semibold'
-                            : 'text-[#cbd5e1]'
-                        }`}
+                        value={item.symbol}
+                        className="text-xs justify-between"
                       >
-                        <span>{scope === 'pair' ? item.symbol : item.baseCoin}</span>
-                        <span className="text-[10px] text-[#64748b] font-mono-tabular">
+                        <span className="font-semibold">
+                          {scope === 'pair' ? item.symbol : item.baseCoin}
+                        </span>
+                        <span className="text-[10px] text-muted-foreground font-mono-tabular">
                           {item.symbol}
                         </span>
-                      </button>
+                      </ComboboxItem>
                     ))}
-                  </div>
-                </div>
-              )}
+                  </ComboboxList>
+                </ComboboxContent>
+              </Combobox>
+              <Badge variant="outline" className="hidden sm:inline-flex font-mono-tabular text-[10px] h-7">
+                {scope === 'pair' ? selectedSymbol : coinLabel}
+              </Badge>
             </div>
           </div>
         </div>
@@ -1343,28 +1317,29 @@ export function LiquidationHeatmapPanel({
       >
         {/* Left: Interactive Liquidation Heatmap Card */}
         <div
-          className={`rounded-xl border border-[#1d2433] bg-[#0e121a] flex flex-col overflow-hidden ${
+          className={`rounded-xl border border-border bg-card flex flex-col overflow-hidden ${
             compact ? 'shrink-0' : 'min-h-[420px]'
           }`}
         >
           {/* Toolbar Row 1: Range | Pan/Measure | Updated | Refresh | Screenshot */}
-          <div className="px-2.5 py-2 border-b border-[#1b2230] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="px-2.5 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex items-center gap-1.5 text-[#8b96a8]">
+              <label className="inline-flex items-center gap-1.5 text-muted-foreground">
                 <span>Range</span>
-                <select
+                <NativeSelect
+                  size="sm"
                   aria-label="Heatmap time range"
                   data-testid="heatmap-range-select"
                   value={range}
                   onChange={(e) => setRange(e.target.value as CoinglassHeatmapRange)}
-                  className="bg-[#151b26] border border-[#263044] rounded-md px-2 py-1 text-[11px] font-medium text-[#e6edf3] focus:outline-none focus:border-[#00e0ff] cursor-pointer"
+                  className="text-[11px] font-medium"
                 >
                   {RANGE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
+                    <NativeSelectOption key={opt.value} value={opt.value}>
                       {opt.label}
-                    </option>
+                    </NativeSelectOption>
                   ))}
-                </select>
+                </NativeSelect>
               </label>
             </div>
 
@@ -1524,7 +1499,6 @@ export function LiquidationHeatmapPanel({
                 type="button"
                 data-testid="heatmap-display-btn"
                 onClick={() => {
-                  setCoinPickerOpen(false);
                   const next = !displayMenuOpen;
                   if (next) {
                     setDisplayMenuPos(computeClampedPopoverPos(displayBtnRef.current, 184, 176));
@@ -2191,4 +2165,4 @@ export function LiquidationHeatmapPanel({
       </div>
     </div>
   );
-}
+});

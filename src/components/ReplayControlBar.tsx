@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   Pause,
   Play,
@@ -12,6 +12,14 @@ import {
 import type { BybitKline } from '../../shared/types';
 import { REPLAY_START_PRESETS, type ReplayStartPreset } from '../chart/replay';
 import { formatPrice } from '../lib/format';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { ButtonGroup } from '@/components/ui/button-group';
+import { Input } from '@/components/ui/input';
+import { InputGroup, InputGroupAddon, InputGroupInput, InputGroupText } from '@/components/ui/input-group';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Separator } from '@/components/ui/separator';
+import { Slider } from '@/components/ui/slider';
 
 interface ReplayControlBarProps {
   symbol: string;
@@ -58,7 +66,7 @@ function formatCandleTimestamp(timeSec: number): string {
   return `${mm}/${dd} ${hh}:${mi}`;
 }
 
-export function ReplayControlBar({
+export const ReplayControlBar = memo(function ReplayControlBar({
   symbol,
   priceScale,
   currentPrice,
@@ -93,7 +101,6 @@ export function ReplayControlBar({
       indices.add(count);
     }
     indices.add(total);
-    // Include last 10 bars individually for fine selection near live market
     for (let c = Math.max(20, total - 10); c <= total; c += 1) {
       indices.add(c);
     }
@@ -129,197 +136,216 @@ export function ReplayControlBar({
   return (
     <div
       aria-label="Bar Replay and Paper Trading Controls"
-      className="border-b sentinel-bar px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 shrink-0 z-20"
+      className="border-b border-border bg-card px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 shrink-0 z-20"
     >
       {/* Left: Playback Transport & Start Candle Selection */}
       <div className="flex items-center gap-1.5 flex-wrap">
-        <span className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#00e0ff] px-1.5 py-0.5 rounded bg-[#00e0ff]/12 border border-[#00e0ff]/35">
+        <Badge variant="default" className="font-sentinel text-[11px] uppercase tracking-wider">
           Replay · {symbol}
-        </span>
+        </Badge>
 
-        <button
-          type="button"
-          onClick={onStepBack}
-          disabled={visibleCount <= 20}
-          aria-label="Step back one candle"
-          className="p-1.5 rounded border border-[rgba(110,150,215,0.26)] bg-[#040914] text-[#e6eefc] hover:border-[#00e0ff] disabled:opacity-40 cursor-pointer min-h-[34px] min-w-[34px] inline-flex items-center justify-center"
-        >
-          <SkipBack className="w-3.5 h-3.5" aria-hidden="true" />
-        </button>
+        <ButtonGroup>
+          <Button
+            type="button"
+            variant="outline"
+            size="icon-sm"
+            onClick={onStepBack}
+            disabled={visibleCount <= 20}
+            aria-label="Step back one candle"
+          >
+            <SkipBack className="size-3.5" aria-hidden="true" />
+          </Button>
 
-        <button
-          type="button"
-          onClick={onTogglePlay}
-          aria-label={playing ? 'Pause bar replay' : 'Play bar replay'}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded sentinel-grad-btn cursor-pointer min-h-[34px]"
-        >
-          {playing ? (
-            <>
-              <Pause className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Pause</span>
-            </>
-          ) : (
-            <>
-              <Play className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Play</span>
-            </>
-          )}
-        </button>
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            onClick={onTogglePlay}
+            aria-label={playing ? 'Pause bar replay' : 'Play bar replay'}
+          >
+            {playing ? (
+              <>
+                <Pause className="size-3.5" aria-hidden="true" />
+                <span>Pause</span>
+              </>
+            ) : (
+              <>
+                <Play className="size-3.5" aria-hidden="true" />
+                <span>Play</span>
+              </>
+            )}
+          </Button>
 
-        <button
-          type="button"
-          onClick={onStepForward}
-          disabled={visibleCount >= totalCount}
-          aria-label="Step forward one candle"
-          className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium rounded border border-[rgba(110,150,215,0.26)] bg-[#040914] text-[#e6eefc] hover:border-[#00e0ff] disabled:opacity-40 cursor-pointer min-h-[34px]"
-        >
-          <SkipForward className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>Step +1</span>
-        </button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onStepForward}
+            disabled={visibleCount >= totalCount}
+            aria-label="Step forward one candle"
+          >
+            <SkipForward className="size-3.5" aria-hidden="true" />
+            <span>Step +1</span>
+          </Button>
+        </ButtonGroup>
 
-        <select
+        <NativeSelect
+          size="sm"
           aria-label="Replay playback speed"
-          value={speedMs}
+          value={String(speedMs)}
           onChange={(e) => onChangeSpeed(Number(e.target.value))}
-          className="bg-[#040914] border border-[rgba(110,150,215,0.26)] rounded px-1.5 py-1.5 text-xs font-mono-tabular text-[#e6eefc] cursor-pointer"
+          className="font-mono-tabular text-xs"
         >
           {SPEEDS.map((s) => (
-            <option key={s.label} value={s.ms}>
+            <NativeSelectOption key={s.label} value={String(s.ms)}>
               {s.label}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
+        </NativeSelect>
 
-        <select
+        <NativeSelect
+          size="sm"
           aria-label="Default starting candle preset"
           title="Default start candle offset"
           value={startPreset}
           onChange={(e) => onSelectStartPreset(e.target.value as ReplayStartPreset)}
-          className="bg-[#040914] border border-[rgba(110,150,215,0.26)] rounded px-1.5 py-1.5 text-xs font-mono-tabular text-[#00e0ff] cursor-pointer"
+          className="font-mono-tabular text-xs"
         >
           {REPLAY_START_PRESETS.map((p) => (
-            <option key={p.id} value={p.id}>
+            <NativeSelectOption key={p.id} value={p.id}>
               Start: {p.label}
-            </option>
+            </NativeSelectOption>
           ))}
-        </select>
+        </NativeSelect>
 
         {candleOptions.length > 0 && (
-          <select
+          <NativeSelect
+            size="sm"
             aria-label="Jump to starting candle"
             title="Select starting candle"
-            value={visibleCount}
+            value={String(visibleCount)}
             onChange={(e) => onSeek(Number(e.target.value))}
-            className="max-w-[168px] bg-[#040914] border border-[rgba(110,150,215,0.26)] rounded px-1.5 py-1.5 text-xs font-mono-tabular text-[#e6eefc] cursor-pointer"
+            className="max-w-[172px] font-mono-tabular text-xs"
           >
             {candleOptions.map((opt) => (
-              <option key={opt.count} value={opt.count}>
+              <NativeSelectOption key={opt.count} value={String(opt.count)}>
                 {opt.label}
-              </option>
+              </NativeSelectOption>
             ))}
-          </select>
+          </NativeSelect>
         )}
 
-        <div className="flex items-center gap-1.5 ml-0.5">
-          <input
-            type="range"
+        <div className="flex items-center gap-2 ml-1 w-32 sm:w-36">
+          <Slider
             aria-label="Replay bar timeline scrubber"
             min={20}
             max={Math.max(20, totalCount)}
-            value={visibleCount}
-            onChange={(e) => onSeek(Number(e.target.value))}
-            className="w-16 xl:w-20 accent-[#00e0ff] cursor-pointer"
+            value={[visibleCount]}
+            onValueChange={(val) => {
+              const next = Array.isArray(val) ? val[0] : val;
+              if (typeof next === 'number') onSeek(next);
+            }}
+            className="flex-1"
           />
-          <span className="text-[11px] font-mono-tabular text-[#93a7c8] whitespace-nowrap">
+          <span className="text-[11px] font-mono-tabular text-muted-foreground whitespace-nowrap">
             {visibleCount}/{totalCount}
           </span>
         </div>
 
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={onResetReplay}
           title="Restart replay from selected default start bar"
           aria-label="Reset replay position"
-          className="p-1.5 rounded text-[#93a7c8] hover:text-[#00e0ff] cursor-pointer"
         >
-          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-        </button>
+          <RotateCcw className="size-3.5" aria-hidden="true" />
+        </Button>
       </div>
 
       {/* Right: Paper Trading Order Ticket & Live Equity */}
       <div className="flex items-center gap-1.5 flex-wrap">
-        <div className="flex items-center gap-1 bg-[#040914] border border-[rgba(110,150,215,0.26)] rounded px-1.5 py-1 text-xs font-mono-tabular">
-          <span className="text-[#64779a]">$</span>
-          <input
+        <InputGroup className="w-24 h-7">
+          <InputGroupAddon align="inline-start">
+            <InputGroupText>$</InputGroupText>
+          </InputGroupAddon>
+          <InputGroupInput
             type="number"
             min={10}
             step={100}
             value={sizeText}
             onChange={(e) => setSizeText(e.target.value)}
             aria-label="Paper position size in USDT"
-            className="w-14 bg-transparent text-[#e6eefc] focus:outline-none"
+            className="font-mono-tabular text-xs"
           />
-        </div>
+        </InputGroup>
 
-        <input
+        <Input
           type="number"
           step="any"
           value={slText}
           onChange={(e) => setSlText(e.target.value)}
           placeholder="SL"
           aria-label="Stop loss price"
-          className="hidden 2xl:block w-16 bg-[#040914] border border-[rgba(110,150,215,0.26)] rounded px-1.5 py-1 text-xs font-mono-tabular text-[#e6eefc] focus:outline-none focus:border-[#ff4d6d]"
+          className="hidden 2xl:block w-16 h-7 font-mono-tabular text-xs"
         />
 
-        <input
+        <Input
           type="number"
           step="any"
           value={tpText}
           onChange={(e) => setTpText(e.target.value)}
           placeholder="TP"
           aria-label="Take profit price"
-          className="hidden 2xl:block w-16 bg-[#040914] border border-[rgba(110,150,215,0.26)] rounded px-1.5 py-1 text-xs font-mono-tabular text-[#e6eefc] focus:outline-none focus:border-[#00ff9d]"
+          className="hidden 2xl:block w-16 h-7 font-mono-tabular text-xs"
         />
 
-        <button
+        <Button
           type="button"
+          size="sm"
           onClick={() => submitTrade('long')}
           disabled={currentPrice === null}
-          className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-bold rounded bg-[#00ff9d] text-[#04060d] hover:brightness-110 disabled:opacity-40 cursor-pointer min-h-[34px] whitespace-nowrap"
+          className="bg-emerald-600 hover:bg-emerald-700 text-white"
         >
-          <TrendingUp className="w-3.5 h-3.5" aria-hidden="true" />
+          <TrendingUp className="size-3.5" aria-hidden="true" />
           <span>Long</span>
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          size="sm"
+          variant="destructive"
           onClick={() => submitTrade('short')}
           disabled={currentPrice === null}
-          className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-bold rounded bg-[#ff4d6d] text-white hover:brightness-110 disabled:opacity-40 cursor-pointer min-h-[34px] whitespace-nowrap"
         >
-          <TrendingDown className="w-3.5 h-3.5" aria-hidden="true" />
+          <TrendingDown className="size-3.5" aria-hidden="true" />
           <span>Short</span>
-        </button>
+        </Button>
 
-        <div className="hidden xl:flex items-center gap-1.5 pl-2 border-l border-[rgba(110,150,215,0.22)] text-xs font-mono-tabular">
-          <span className="text-[#93a7c8]">
-            Eq <strong className="text-[#e6eefc]">${equity.toFixed(2)}</strong>
+        <Separator orientation="vertical" className="hidden xl:block h-5 mx-0.5" />
+
+        <div className="hidden xl:flex items-center gap-1.5 text-xs font-mono-tabular">
+          <span className="text-muted-foreground">
+            Eq <strong className="text-foreground">${equity.toFixed(2)}</strong>
           </span>
-          <span className={unrealizedPnl >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}>
+          <span className={unrealizedPnl >= 0 ? 'text-emerald-500' : 'text-rose-500'}>
             {unrealizedPnl >= 0 ? '+' : ''}
             {unrealizedPnl.toFixed(2)}
           </span>
         </div>
 
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={onExitReplay}
           aria-label="Exit bar replay mode"
-          className="p-1.5 rounded text-[#93a7c8] hover:text-[#ff4d6d] hover:bg-[#162442]/60 cursor-pointer"
+          className="hover:text-destructive"
         >
-          <X className="w-4 h-4" aria-hidden="true" />
-        </button>
+          <X className="size-4" aria-hidden="true" />
+        </Button>
       </div>
     </div>
   );
-}
+});

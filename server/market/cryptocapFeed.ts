@@ -375,8 +375,13 @@ export class CryptocapUsdtDFeed {
           safeCloseWebSocket(stalledWs);
           this.scheduleReconnect();
         }
+        const streamFresh =
+          this.streamConnected &&
+          this.lastStreamActivityAt > 0 &&
+          now - this.lastStreamActivityAt <= 65_000;
+        const staleThresholdMs = streamFresh ? 120_000 : 25_000;
         const stale =
-          !this.cachedTicker || now - this.cachedTicker.updatedAt > 25_000;
+          !this.cachedTicker || now - this.cachedTicker.updatedAt > staleThresholdMs;
         if (stale) {
           void this.getTicker(true).catch(() => {});
         }

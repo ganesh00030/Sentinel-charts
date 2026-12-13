@@ -20,6 +20,8 @@ import { extractFilledPaperOrders } from '../../shared/orderFillAlerts.ts';
 
 const PAPER_PIN_OWNER_ID = 'paper-trading-worker';
 const RECONCILE_INTERVAL_MS = 30_000;
+const WS_HEALTHY_RECONCILE_INTERVAL_MS = 300_000;
+const WS_SYMBOL_FRESH_MS = 90_000;
 const RECONCILE_CONCURRENCY = 2;
 const USER_RECONCILE_MIN_GAP_MS = 5_000;
 const USER_RECONCILE_TIMEOUT_MS = 2_500;
@@ -49,6 +51,8 @@ export class PaperTradingWorker {
   private readonly symbolUsers = new Map<string, Set<string>>();
   private readonly userSymbols = new Map<string, Set<string>>();
   private readonly lastUserReconcileAt = new Map<string, number>();
+  private readonly lastLiveWsEventAtBySymbol = new Map<string, number>();
+  private readonly lastSymbolRestReconcileAt = new Map<string, number>();
 
   private started = false;
   private unsubscribes: Array<() => void> = [];
@@ -89,11 +93,12 @@ export class PaperTradingWorker {
     );
 
     // Immediate startup reconciliation catches fills/exits that occurred while server restarted
-    void this.reconcileAllActiveSymbols();
+    void this.reconcileAllActiveSymbols(false);
 
     this.reconcileTimer = setInterval(() => {
-      void this.reconcileAllActiveSymbols();
+      void this.reconcileAllActiveSymbols(true);
     }, RECONCILE_INTERVAL_MS);
+    this.reconcileTimer.unref?.();
   }
 
   public stop(): void {
@@ -179,7 +184,7 @@ export class PaperTradingWorker {
    * Fetches missing 1m (and coarse 15m/60m if >16h old) candles for every active symbol across
    * all users and evaluates resting orders + open positions deterministically.
    */
-  public async reconcileAllActiveSymbols(): Promise<void> {
+  public async reconcileAllActiveSymbols(skipFreshWs = false): Promise<void> {
     if (this.reconcileAllInFlight) {
       return this.reconcileAllInFlight;
     }
@@ -209,7 +214,17 @@ export class PaperTradingWorker {
     }
     this.syncWsPins();
 
-    const entries = Array.from(symbolMap.entries());
+    const nowMs = Date.now();
+    const wsHealthy =
+      typeof this.wsHub.getStatus === 'function' && this.wsHub.getStatus().upstreamConnected;
+    const entries = Array.from(symbolMap.entries()).filter(([symbol]) => {
+      if (!skipFreshWs || !wsHealthy) return true;
+      const lastLiveAt = this.lastLiveWsEventAtBySymbol.get(symbol) ?? 0;
+      const lastRestAt = this.lastSymbolRestReconcileAt.get(symbol) ?? 0;
+      const wsFresh = nowMs - lastLiveAt < WS_SYMBOL_FRESH_MS;
+      const restRecent = nowMs - lastRestAt < WS_HEALTHY_RECONCILE_INTERVAL_MS;
+      return !(wsFresh && restRecent);
+    });
     if (entries.length === 0) return;
 
     const run = (async () => {
@@ -269,6 +284,7 @@ export class PaperTradingWorker {
     userIds: string[]
   ): Promise<void> {
     const nowMs = Date.now();
+    this.lastSymbolRestReconcileAt.set(symbol, nowMs);
     const plan = buildPaperReconcileKlinePlan(earliestMs, nowMs);
     let bars: PaperCandleBar[] = [];
 
@@ -350,6 +366,7 @@ export class PaperTradingWorker {
     }
 
     const nowMs = Date.now();
+    this.lastLiveWsEventAtBySymbol.set(symbol, nowMs);
     for (const userId of Array.from(userIds)) {
       const latest = this.db.getPaperAccount(userId);
       if (!latest) continue;
@@ -366,6 +383,7 @@ export class PaperTradingWorker {
     if (!userIds || userIds.size === 0) return;
 
     const nowMs = Date.now();
+    this.lastLiveWsEventAtBySymbol.set(symbol, nowMs);
     for (const userId of Array.from(userIds)) {
       const latest = this.db.getPaperAccount(userId);
       if (!latest) continue;
