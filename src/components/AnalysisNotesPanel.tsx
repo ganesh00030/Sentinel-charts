@@ -142,8 +142,79 @@ export const AnalysisNotesPanel = memo(function AnalysisNotesPanel({
 }: AnalysisNotesPanelProps) {
   const [selectedPair, setSelectedPair] = useState<string>(symbol);
   const [scope, setScope] = useState<'pair' | 'all'>('pair');
+  const [viewMode, setViewMode] = useState<'feed' | 'analytics'>('feed');
   const [pairSearch, setPairSearch] = useState('');
   const [notesSearch, setNotesSearch] = useState('');
+
+  const journalMetrics = useMemo(() => {
+    const journalNotes = notes.filter((n) => n.title.includes('[Trade Journal]') || (n.content && n.content.includes('Realized PnL')));
+    let totalTrades = journalNotes.length;
+    let wins = 0;
+    let totalPnl = 0;
+    let grossProfit = 0;
+    let grossLoss = 0;
+
+    const setupStats = new Map<string, { trades: number; wins: number; pnl: number }>();
+    const sessionStats = new Map<string, { trades: number; wins: number; pnl: number }>();
+
+    for (const note of journalNotes) {
+      const pnlMatch = note.content.match(/Realized PnL:\s*([+-]?\$?[0-9,.-]+)/i);
+      let pnl = 0;
+      if (pnlMatch) {
+        pnl = parseFloat(pnlMatch[1].replace('$', '').replace('+', ''));
+        if (Number.isFinite(pnl)) {
+          totalPnl += pnl;
+          if (pnl >= 0) {
+            wins += 1;
+            grossProfit += pnl;
+          } else {
+            grossLoss += Math.abs(pnl);
+          }
+        }
+      }
+
+      const setupMatch = note.title.match(/\[([^\]]+)\]\s*\[([^\]]+)\]/);
+      const setupType = setupMatch ? setupMatch[2] : 'General Setup';
+
+      const sessionMatch = note.content.match(/Session:\s*([A-Za-z0-9\s\/]+)(?=\||$)/i);
+      const session = sessionMatch ? sessionMatch[1].trim() : 'London';
+
+      const st = setupStats.get(setupType) ?? { trades: 0, wins: 0, pnl: 0 };
+      st.trades += 1;
+      if (pnl >= 0) st.wins += 1;
+      st.pnl += pnl;
+      setupStats.set(setupType, st);
+
+      const ss = sessionStats.get(session) ?? { trades: 0, wins: 0, pnl: 0 };
+      ss.trades += 1;
+      if (pnl >= 0) ss.wins += 1;
+      ss.pnl += pnl;
+      sessionStats.set(session, ss);
+    }
+
+    const winRate = totalTrades > 0 ? (wins / totalTrades) * 100 : 0;
+    const profitFactor = grossLoss > 0 ? grossProfit / grossLoss : grossProfit > 0 ? 99.9 : 0;
+
+    return {
+      totalTrades,
+      wins,
+      losses: totalTrades - wins,
+      winRate,
+      totalPnl,
+      profitFactor,
+      setupStats: Array.from(setupStats.entries()).map(([name, data]) => ({
+        name,
+        ...data,
+        winRate: data.trades > 0 ? (data.wins / data.trades) * 100 : 0,
+      })),
+      sessionStats: Array.from(sessionStats.entries()).map(([name, data]) => ({
+        name,
+        ...data,
+        winRate: data.trades > 0 ? (data.wins / data.trades) * 100 : 0,
+      })),
+      journalNotes,
+    };
+  }, [notes]);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [bodyText, setBodyText] = useState('');
@@ -384,6 +455,20 @@ export const AnalysisNotesPanel = memo(function AnalysisNotesPanel({
         </div>
 
         <Tabs
+          value={viewMode}
+          onValueChange={(v) => setViewMode(v as 'feed' | 'analytics')}
+        >
+          <TabsList className="grid grid-cols-2 w-full h-7">
+            <TabsTrigger value="feed" className="font-sentinel text-[10px] uppercase tracking-wider">
+              Notes Feed
+            </TabsTrigger>
+            <TabsTrigger value="analytics" className="font-sentinel text-[10px] uppercase tracking-wider">
+              Trade Analytics
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+
+        <Tabs
           value={scope}
           onValueChange={(v) => setScope(v as 'pair' | 'all')}
         >
@@ -603,7 +688,74 @@ export const AnalysisNotesPanel = memo(function AnalysisNotesPanel({
               </CardContent>
             </Card>
 
-            {filteredNotes.length === 0 ? (
+            {viewMode === 'analytics' ? (
+              <div className="space-y-3 pb-6">
+                <div className="grid grid-cols-2 gap-2">
+                  <Card size="sm" className="p-3 bg-card border border-border">
+                    <div className="text-[10px] font-sentinel text-muted-foreground uppercase tracking-wider">Total Trades</div>
+                    <div className="text-lg font-bold font-mono-tabular text-foreground">{journalMetrics.totalTrades}</div>
+                  </Card>
+                  <Card size="sm" className="p-3 bg-card border border-border">
+                    <div className="text-[10px] font-sentinel text-muted-foreground uppercase tracking-wider">Win Rate</div>
+                    <div className="text-lg font-bold font-mono-tabular text-emerald-400">{journalMetrics.winRate.toFixed(1)}%</div>
+                  </Card>
+                  <Card size="sm" className="p-3 bg-card border border-border">
+                    <div className="text-[10px] font-sentinel text-muted-foreground uppercase tracking-wider">Net Realized PnL</div>
+                    <div className={`text-lg font-bold font-mono-tabular ${journalMetrics.totalPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {journalMetrics.totalPnl >= 0 ? '+' : ''}${journalMetrics.totalPnl.toFixed(2)}
+                    </div>
+                  </Card>
+                  <Card size="sm" className="p-3 bg-card border border-border">
+                    <div className="text-[10px] font-sentinel text-muted-foreground uppercase tracking-wider">Profit Factor</div>
+                    <div className="text-lg font-bold font-mono-tabular text-primary">{journalMetrics.profitFactor.toFixed(2)}</div>
+                  </Card>
+                </div>
+
+                <div className="space-y-2">
+                  <h3 className="text-xs font-sentinel font-bold text-foreground uppercase tracking-wider">Strategy Setup Breakdown</h3>
+                  {journalMetrics.setupStats.length === 0 ? (
+                    <div className="text-xs text-muted-foreground p-3 bg-muted/30 rounded border border-border">No automated trade setups logged yet. Place paper or replay trades to build journal analytics.</div>
+                  ) : (
+                    journalMetrics.setupStats.map((st) => (
+                      <div key={st.name} className="flex items-center justify-between p-2 rounded bg-muted/20 border border-border text-xs">
+                        <div>
+                          <div className="font-semibold text-foreground">{st.name}</div>
+                          <div className="text-[10px] text-muted-foreground">{st.trades} trades · {st.wins} wins</div>
+                        </div>
+                        <div className="text-right">
+                          <div className={`font-mono-tabular font-bold ${st.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {st.pnl >= 0 ? '+' : ''}${st.pnl.toFixed(2)}
+                          </div>
+                          <div className="font-mono-tabular text-[10px] text-muted-foreground">{st.winRate.toFixed(0)}% win rate</div>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <h3 className="text-xs font-sentinel font-bold text-foreground uppercase tracking-wider">Trading Session Breakdown</h3>
+                  {journalMetrics.sessionStats.length === 0 ? (
+                    <div className="text-xs text-muted-foreground p-3 bg-muted/30 rounded border border-border">No session trade data available yet.</div>
+                  ) : (
+                    journalMetrics.sessionStats.map((ss) => (
+                      <div key={ss.name} className="flex items-center justify-between p-2 rounded bg-muted/20 border border-border text-xs">
+                        <div>
+                          <div className="font-semibold text-foreground">{ss.name} Session</div>
+                          <div className="text-[10px] text-muted-foreground">{ss.trades} trades</div>
+                        </div>
+                        <div className="text-right">
+                          <div className={`font-mono-tabular font-bold ${ss.pnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                            {ss.pnl >= 0 ? '+' : ''}${ss.pnl.toFixed(2)}
+                          </div>
+                          <div className="font-mono-tabular text-[10px] text-muted-foreground">{ss.winRate.toFixed(0)}% win rate</div>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            ) : filteredNotes.length === 0 ? (
               <Empty className="border border-dashed border-border p-4">
                 <EmptyHeader>
                   <EmptyMedia variant="icon">

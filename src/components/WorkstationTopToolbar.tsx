@@ -475,6 +475,20 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
           )}
         </div>
 
+        {/* AI Chart Bot Button */}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={onOpenAiBot}
+          aria-label="Open Sentinel AI Chart Bot"
+          title="Sentinel AI Chart Bot"
+          className="hidden lg:inline-flex items-center gap-1 px-1.5 h-8 text-xs font-medium text-chart-1 hover:bg-accent whitespace-nowrap shrink-0"
+        >
+          <Bot className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="hidden 2xl:inline">AI Bot</span>
+        </Button>
+
         {/* Indicators & SMC Button */}
         <Button
           type="button"
@@ -654,20 +668,6 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
           <span className="hidden min-[1200px]:inline">Replay</span>
         </Button>
 
-        {/* AI Chart Bot Trigger */}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={onOpenAiBot}
-          aria-label="Open Sentinel AI Chart Bot"
-          title="Sentinel AI Chart Bot"
-          className="hidden lg:inline-flex items-center gap-1 px-1.5 h-8 text-xs font-medium text-chart-1 hover:bg-accent whitespace-nowrap shrink-0"
-        >
-          <Bot className="w-3.5 h-3.5" aria-hidden="true" />
-          <span className="hidden 2xl:inline">AI Bot</span>
-        </Button>
-
         {/* Trade Panel Trigger */}
         <Button
           type="button"
@@ -696,6 +696,18 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
           className="lg:hidden text-muted-foreground hover:text-foreground"
         >
           <Search className="w-4 h-4" aria-hidden="true" />
+        </Button>
+
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          onClick={onOpenAiBot}
+          aria-label="Open Sentinel AI Chart Bot"
+          title="Sentinel AI Chart Bot"
+          className="lg:hidden text-chart-1 hover:bg-accent"
+        >
+          <Bot className="w-4 h-4" aria-hidden="true" />
         </Button>
 
         <Button

@@ -5,6 +5,8 @@ import {
   normalizeBybitAccountSlot,
   type AiChartBotRequest,
   type AiChartBotResponse,
+  type AiTradeRuleDraft,
+  type AiTradeRuleRecord,
   type AlertConditionType,
   type AlertLogRecord,
   type AlertRuleRecord,
@@ -1196,4 +1198,37 @@ export async function askAiChartBot(payload: AiChartBotRequest): Promise<AiChart
     body: JSON.stringify(payload),
   });
 }
+
+// --- AI Conditional Trade Automation Rules ---
+export async function fetchAiTradeRules(): Promise<{ rules: AiTradeRuleRecord[] }> {
+  return apiFetch('/api/trade/ai-rules');
+}
+
+export async function createAiTradeRule(
+  draft: AiTradeRuleDraft
+): Promise<{ rule: AiTradeRuleRecord; rules: AiTradeRuleRecord[] }> {
+  return apiFetch('/api/trade/ai-rules', {
+    method: 'POST',
+    body: JSON.stringify(draft),
+  });
+}
+
+export async function updateAiTradeRule(
+  ruleId: string,
+  patch: { status?: 'cancelled'; riskUsd?: number; rrRatio?: number }
+): Promise<{ rule: AiTradeRuleRecord; rules: AiTradeRuleRecord[] }> {
+  return apiFetch(`/api/trade/ai-rules/${encodeURIComponent(ruleId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function deleteAiTradeRule(
+  ruleId: string
+): Promise<{ ok: boolean; rules: AiTradeRuleRecord[] }> {
+  return apiFetch(`/api/trade/ai-rules/${encodeURIComponent(ruleId)}`, {
+    method: 'DELETE',
+  });
+}
+
 

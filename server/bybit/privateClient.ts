@@ -708,6 +708,9 @@ export class BybitPrivateClient {
       qty: formatBybitDecimal(req.qty),
       timeInForce: bybitOrderType === 'Limit' ? 'GTC' : 'IOC',
       reduceOnly: Boolean(req.reduceOnly),
+      ...(typeof req.positionIdx === 'number' && Number.isInteger(req.positionIdx) && req.positionIdx >= 0
+        ? { positionIdx: req.positionIdx }
+        : {}),
     };
 
     if (isStopOrder) {

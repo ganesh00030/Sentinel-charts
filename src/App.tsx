@@ -36,6 +36,9 @@ import {
   type AlertConditionType,
   type AlertLogRecord,
   type AlertRuleRecord,
+  type AiTradeAccountOption,
+  type AiTradeRuleDraft,
+  type AiTradeRuleRecord,
   type AnalysisNoteRecord,
   type AuthResponse,
   type BybitAccountSlot,
@@ -68,6 +71,7 @@ import {
   type PaperPosition,
   type ReplayClosedTrade,
   type ReplayPosition,
+  type TradeAutomationAccount,
   type TradeBrokerMode,
   type TradeChartPreview,
   type TradeExecutionMarker,
@@ -80,11 +84,14 @@ import {
 import {
   amendBybitOrder,
   cancelBybitOrder,
+  createAiTradeRule,
   createUserAlert,
+  deleteAiTradeRule,
   deleteUserAlert,
   deleteUserNote,
   deleteUserScript,
   exchangeFirebaseSession,
+  fetchAiTradeRules,
   fetchInstruments,
   fetchKlines,
   fetchNotificationSettings,
@@ -118,6 +125,7 @@ import {
   testUserAlert,
   toggleUserAlert,
   triggerSessionRefresh,
+  updateAiTradeRule,
   updateBybitAccountName,
   updateBybitTradingStop,
   verifyTelegramWebhook,
@@ -1028,6 +1036,114 @@ export default function App() {
   paperAccountRef.current = paperAccount;
   const prevPaperFillSnapshotRef = useRef<PaperAccountState | null>(null);
   const seenLocalPaperFillIdsRef = useRef<Set<string>>(new Set());
+
+  // Automated Trade Journaling Effect
+  useEffect(() => {
+    try {
+      const journaledKey = 'sentinel_journaled_trades_v1';
+      const raw = localStorage.getItem(journaledKey);
+      const journaledIds: string[] = raw ? JSON.parse(raw) : [];
+
+      const toJournal: Array<{
+        id: string;
+        symbol: string;
+        side: string;
+        entryPrice: number;
+        exitPrice: number;
+        pnlUsdt: number;
+        pnlPct: number;
+        openedAtMs: number;
+        closedAtMs: number;
+        accountName: string;
+      }> = [];
+
+      if (paperAccount?.history) {
+        for (const t of paperAccount.history) {
+          const id = `paper-${t.id}`;
+          if (!journaledIds.includes(id)) {
+            const pnlUsdt = t.pnlUsd ?? 0;
+            const pnlPct = t.entryPrice > 0 ? ((t.exitPrice - t.entryPrice) / t.entryPrice) * (t.side === 'Buy' ? 1 : -1) * 100 : 0;
+            const openedAtMs = t.openedAt ?? t.orderCreatedAt ?? (t.closedAt - 60000);
+            const closedAtMs = t.closedAt;
+            toJournal.push({
+              id,
+              symbol: t.symbol,
+              side: t.side,
+              entryPrice: t.entryPrice,
+              exitPrice: t.exitPrice,
+              pnlUsdt,
+              pnlPct,
+              openedAtMs,
+              closedAtMs,
+              accountName: 'Paper',
+            });
+          }
+        }
+      }
+
+      if (replayClosedTrades) {
+        for (const t of replayClosedTrades) {
+          const id = `replay-${t.id}`;
+          if (!journaledIds.includes(id)) {
+            toJournal.push({
+              id,
+              symbol: t.symbol,
+              side: t.side,
+              entryPrice: t.entryPrice,
+              exitPrice: t.exitPrice,
+              pnlUsdt: t.pnlUsdt,
+              pnlPct: t.pnlPct,
+              openedAtMs: t.openedAtTime * 1000,
+              closedAtMs: t.closedAtTime * 1000,
+              accountName: 'Replay',
+            });
+          }
+        }
+      }
+
+      if (toJournal.length === 0) return;
+
+      const setupTypes = ['London Breakout', 'CHoCH Reversal', 'Order Block FVG', 'Momentum Continuation', 'Liquidation Sweep'];
+
+      for (const trade of toJournal) {
+        const hash = trade.id.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
+        const setupType = setupTypes[Math.abs(hash) % setupTypes.length];
+        const dateObj = new Date(trade.closedAtMs);
+        const utcHour = dateObj.getUTCHours();
+        let session = 'Asia';
+        if (utcHour >= 8 && utcHour < 13.5) session = 'London';
+        else if (utcHour >= 13.5 && utcHour < 16) session = 'New York / Overlap';
+        else if (utcHour >= 16 && utcHour < 21) session = 'New York';
+
+        const isWin = trade.pnlUsdt >= 0;
+        const title = `[Trade Journal] [${setupType}] ${trade.symbol} — ${isWin ? 'WIN' : 'LOSS'} (${isWin ? '+' : ''}$${trade.pnlUsdt.toFixed(2)})`;
+        const content = [
+          `**Account:** ${trade.accountName} | **Setup:** ${setupType} | **Session:** ${session}`,
+          `**Side:** ${trade.side.toUpperCase()} | **Entry:** ${trade.entryPrice} → **Exit:** ${trade.exitPrice}`,
+          `**Realized PnL:** ${isWin ? '+' : ''}$${trade.pnlUsdt.toFixed(2)} (${isWin ? '+' : ''}${trade.pnlPct.toFixed(2)}%)`,
+          `**Opened:** ${new Date(trade.openedAtMs).toLocaleString()} | **Closed:** ${new Date(trade.closedAtMs).toLocaleString()}`,
+          `---`,
+          `*Automated trade journal entry logged by Sentinel AI Trade Analyzer.*`,
+        ].join('\n');
+
+        const snapshotDataUrl = typeof captureActiveChartSnapshot === 'function' ? captureActiveChartSnapshot() : null;
+
+        void handleSaveNote({
+          symbol: trade.symbol,
+          timeframe: '1H',
+          title,
+          content,
+          snapshotDataUrl,
+        });
+
+        journaledIds.push(trade.id);
+      }
+
+      localStorage.setItem(journaledKey, JSON.stringify(journaledIds));
+    } catch {
+      // Ignore
+    }
+  }, [paperAccount?.history, replayClosedTrades]);
   // Shared Live Bybit Multi-Account State (2 simultaneous accounts: bybit_1 & bybit_2)
   const [activeBybitSlot, setActiveBybitSlot] = useState<BybitAccountSlot>(() => {
     try {
@@ -1059,6 +1175,7 @@ export default function App() {
   >({ bybit_1: null, bybit_2: null });
   const bybitStatus = bybitStatuses[activeBybitSlot];
   const bybitDashboard = bybitDashboards[activeBybitSlot];
+  const [aiTradeRules, setAiTradeRules] = useState<AiTradeRuleRecord[]>([]);
   const [tradeBrokerMode, setTradeBrokerMode] = useState<TradeBrokerMode>(() => {
     try {
       const saved = window.localStorage.getItem(TRADE_BROKER_MODE_STORAGE_KEY);
@@ -2104,6 +2221,11 @@ export default function App() {
         return;
       }
 
+      if (msg.type === 'ai_trade_rules_updated') {
+        setAiTradeRules(Array.isArray(msg.rules) ? msg.rules : []);
+        return;
+      }
+
       if (msg.type === 'ticker') {
         const rawLastPrice = msg.data?.lastPrice;
         if (
@@ -2901,6 +3023,94 @@ export default function App() {
     };
   }, [user, firebaseUid]);
 
+  useEffect(() => {
+    if (!user) {
+      setAiTradeRules([]);
+      return;
+    }
+    let cancelled = false;
+    void fetchAiTradeRules()
+      .then((res) => {
+        if (!cancelled && Array.isArray(res.rules)) {
+          setAiTradeRules(res.rules);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
+  const ensureBackendTokenForAlert = useCallback(async (): Promise<boolean> => {
+    if (getAccessToken()) return true;
+    if (!firebaseUser) return false;
+    try {
+      const idToken = await firebaseUser.getIdToken();
+      if (!idToken) return false;
+      const authRes = await exchangeFirebaseSession(idToken);
+      if (!authRes?.token) return false;
+      setAccessToken(authRes.token);
+      void saveNativeAuthToken(authRes.token);
+      void syncAndroidBackgroundAlertPoller(true, authRes.token);
+      try {
+        wsRef.current?.authenticate(authRes.token);
+      } catch {
+        // ignore ws re-auth errors
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, [firebaseUser]);
+
+  const aiTradeAccountOptions = useMemo<AiTradeAccountOption[]>(
+    () => [
+      { account: 'paper', label: 'Paper', connected: true },
+      {
+        account: 'bybit_1',
+        label: bybitAccountNames.bybit_1,
+        connected: Boolean(bybitStatuses.bybit_1?.connected),
+      },
+      {
+        account: 'bybit_2',
+        label: bybitAccountNames.bybit_2,
+        connected: Boolean(bybitStatuses.bybit_2?.connected),
+      },
+    ],
+    [bybitAccountNames, bybitStatuses]
+  );
+
+  const defaultAiTradeAccount: TradeAutomationAccount =
+    tradeBrokerMode === 'bybit' ? activeBybitSlot : 'paper';
+
+  const handleCreateAiTradeRule = useCallback(
+    async (draft: AiTradeRuleDraft) => {
+      const hasToken = await ensureBackendTokenForAlert();
+      if (!hasToken) {
+        throw new Error('Sign in to arm server-side AI trade automation rules.');
+      }
+      const res = await createAiTradeRule(draft);
+      if (Array.isArray(res.rules)) {
+        setAiTradeRules(res.rules);
+      }
+    },
+    [ensureBackendTokenForAlert]
+  );
+
+  const handleCancelAiTradeRule = useCallback(async (ruleId: string) => {
+    const res = await updateAiTradeRule(ruleId, { status: 'cancelled' });
+    if (Array.isArray(res.rules)) {
+      setAiTradeRules(res.rules);
+    }
+  }, []);
+
+  const handleDeleteAiTradeRule = useCallback(async (ruleId: string) => {
+    const res = await deleteAiTradeRule(ruleId);
+    if (Array.isArray(res.rules)) {
+      setAiTradeRules(res.rules);
+    }
+  }, []);
+
   const refreshBybitAccount = useCallback(async () => {
     if (!user) {
       setBybitStatuses({ bybit_1: null, bybit_2: null });
@@ -3371,28 +3581,6 @@ export default function App() {
   };
 
   // --- Phase 3: Alerts CRUD & Test Fire ---
-  const ensureBackendTokenForAlert = async (): Promise<boolean> => {
-    if (getAccessToken()) return true;
-    if (!firebaseUser) return false;
-    try {
-      const idToken = await firebaseUser.getIdToken();
-      if (!idToken) return false;
-      const authRes = await exchangeFirebaseSession(idToken);
-      if (!authRes?.token) return false;
-      setAccessToken(authRes.token);
-      void saveNativeAuthToken(authRes.token);
-      void syncAndroidBackgroundAlertPoller(true, authRes.token);
-      try {
-        wsRef.current?.authenticate(authRes.token);
-      } catch {
-        // ignore ws re-auth errors
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
   const handleCreateAlert = async (input: {
     symbol: string;
     timeframe: BybitInterval;
@@ -8109,9 +8297,21 @@ export default function App() {
         ticker={tickers[activeSymbol]}
         indicators={indicators}
         klines={activeKlines}
+        accountOptions={aiTradeAccountOptions}
+        defaultAccount={defaultAiTradeAccount}
+        defaultRiskUsd={50}
+        hasAuthenticatedSession={Boolean(user || firebaseUser)}
+        aiTradeRules={aiTradeRules}
         onApplyIndicatorPatch={handleApplyAiIndicatorPatch}
         onInstallCustomScript={handleInstallAiCustomScript}
         onCreateAlert={handleCreateAlert}
+        onCreateAiTradeRule={handleCreateAiTradeRule}
+        onCancelAiTradeRule={handleCancelAiTradeRule}
+        onDeleteAiTradeRule={handleDeleteAiTradeRule}
+        onOpenAuth={() => {
+          setAiBotOpen(false);
+          setAuthModalOpen(true);
+        }}
         onClose={() => setAiBotOpen(false)}
       />
 

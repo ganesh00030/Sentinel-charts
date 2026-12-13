@@ -1668,3 +1668,131 @@ export function computeCenteredPresentSwingRange(
   return { from: fromMs, to: toMs };
 }
 
+export interface SmcStructureExtremes {
+  swingHigh: number | null;
+  swingLow: number | null;
+  confirmedSwingHigh: number | null;
+  confirmedSwingLow: number | null;
+  internalSwingHigh: number | null;
+  internalSwingLow: number | null;
+  confirmedInternalSwingHigh: number | null;
+  confirmedInternalSwingLow: number | null;
+}
+
+/**
+ * Extracts exact non-repainting swing and internal swing high/low levels from closed klines,
+ * matching LegTracker(effSwg) and LegTracker(effInt) plus active trailing impulse extremes.
+ */
+export function extractLatestStructureExtremes(
+  klines: BybitKline[],
+  options?: { swingLen?: number; internalLen?: number }
+): SmcStructureExtremes {
+  const n = klines.length;
+  if (n === 0) {
+    return {
+      swingHigh: null,
+      swingLow: null,
+      confirmedSwingHigh: null,
+      confirmedSwingLow: null,
+      internalSwingHigh: null,
+      internalSwingLow: null,
+      confirmedInternalSwingHigh: null,
+      confirmedInternalSwingLow: null,
+    };
+  }
+
+  const reqInt = Math.max(2, Math.floor(options?.internalLen ?? 5));
+  const reqSwg = Math.max(reqInt + 1, Math.floor(options?.swingLen ?? 50));
+  const effInt = Math.min(reqInt, Math.max(2, Math.floor(n / 6)));
+  const effSwg =
+    n < reqSwg * 2 ? Math.min(reqSwg, Math.max(effInt + 1, Math.floor(n / 4))) : reqSwg;
+
+  const ts = new Float64Array(n);
+  const h = new Float64Array(n);
+  const l = new Float64Array(n);
+  for (let i = 0; i < n; i += 1) {
+    ts[i] = klines[i].time;
+    h[i] = klines[i].high;
+    l[i] = klines[i].low;
+  }
+
+  const swing = new LegTracker(effSwg);
+  const internal = new LegTracker(effInt);
+  let trailingSwgTop = h[0];
+  let trailingSwgBottom = l[0];
+  let trailingIntTop = h[0];
+  let trailingIntBottom = l[0];
+
+  for (let i = 0; i < n; i += 1) {
+    const prevSwgHIdx = swing.high.barIndex;
+    const prevSwgLIdx = swing.low.barIndex;
+    const prevIntHIdx = internal.high.barIndex;
+    const prevIntLIdx = internal.low.barIndex;
+
+    swing.update(i, h, l, ts);
+    internal.update(i, h, l, ts);
+
+    if (swing.high.barIndex !== prevSwgHIdx && swing.high.barIndex >= 0) {
+      trailingSwgTop = swing.high.level;
+    }
+    if (swing.low.barIndex !== prevSwgLIdx && swing.low.barIndex >= 0) {
+      trailingSwgBottom = swing.low.level;
+    }
+    if (h[i] >= trailingSwgTop) trailingSwgTop = h[i];
+    if (l[i] <= trailingSwgBottom) trailingSwgBottom = l[i];
+
+    if (internal.high.barIndex !== prevIntHIdx && internal.high.barIndex >= 0) {
+      trailingIntTop = internal.high.level;
+      // Start fresh pullback low from the newly confirmed internal high leg
+      let legLow = l[internal.high.barIndex];
+      for (let k = internal.high.barIndex + 1; k <= i; k += 1) {
+        if (l[k] < legLow) legLow = l[k];
+      }
+      trailingIntBottom = legLow;
+    }
+    if (internal.low.barIndex !== prevIntLIdx && internal.low.barIndex >= 0) {
+      trailingIntBottom = internal.low.level;
+      let legHigh = h[internal.low.barIndex];
+      for (let k = internal.low.barIndex + 1; k <= i; k += 1) {
+        if (h[k] > legHigh) legHigh = h[k];
+      }
+      trailingIntTop = legHigh;
+    }
+    if (h[i] >= trailingIntTop) trailingIntTop = h[i];
+    if (l[i] <= trailingIntBottom) trailingIntBottom = l[i];
+  }
+
+  const confirmedSwingHigh =
+    Number.isFinite(swing.high.level) && swing.high.level > 0 ? swing.high.level : null;
+  const confirmedSwingLow =
+    Number.isFinite(swing.low.level) && swing.low.level > 0 ? swing.low.level : null;
+  const confirmedInternalSwingHigh =
+    Number.isFinite(internal.high.level) && internal.high.level > 0 ? internal.high.level : null;
+  const confirmedInternalSwingLow =
+    Number.isFinite(internal.low.level) && internal.low.level > 0 ? internal.low.level : null;
+
+  return {
+    swingHigh:
+      Number.isFinite(trailingSwgTop) && trailingSwgTop > 0
+        ? trailingSwgTop
+        : confirmedSwingHigh,
+    swingLow:
+      Number.isFinite(trailingSwgBottom) && trailingSwgBottom > 0
+        ? trailingSwgBottom
+        : confirmedSwingLow,
+    confirmedSwingHigh,
+    confirmedSwingLow,
+    internalSwingHigh:
+      Number.isFinite(trailingIntTop) && trailingIntTop > 0
+        ? trailingIntTop
+        : confirmedInternalSwingHigh,
+    internalSwingLow:
+      Number.isFinite(trailingIntBottom) && trailingIntBottom > 0
+        ? trailingIntBottom
+        : confirmedInternalSwingLow,
+    confirmedInternalSwingHigh,
+    confirmedInternalSwingLow,
+  };
+}
+
+

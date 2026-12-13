@@ -595,6 +595,10 @@ export type ServerWsMessage =
       updatedAt: string;
       updatedAtMs?: number;
       sourceClientId?: string;
+    }
+  | {
+      type: 'ai_trade_rules_updated';
+      rules: AiTradeRuleRecord[];
     };
 
 export type ChartType =
@@ -1172,7 +1176,85 @@ export interface PlaceBybitOrderRequest {
   takeProfit?: number;
   stopLoss?: number;
   reduceOnly?: boolean;
+  positionIdx?: number;
   accountSlot?: BybitAccountSlot;
+}
+
+export type TradeAutomationAccount = OrderFillAccountSlot;
+
+export type AiTradeRuleKind = 'conditional_exit' | 'conditional_entry';
+
+export type AiTradeEntryMode = 'price_then_price' | 'price_then_smc';
+
+export type AiTradeExitCondition = 'candle_close_below' | 'candle_close_above';
+
+export type AiTradeSmcTrigger =
+  | 'internal_choch'
+  | 'internal_bos'
+  | 'internal_bos_first'
+  | 'swing_choch'
+  | 'swing_bos'
+  | 'swing_bos_first';
+
+export type AiTradeSlAnchor =
+  | 'fixed_price'
+  | 'swing_low'
+  | 'swing_high'
+  | 'internal_swing_low'
+  | 'internal_swing_high';
+
+export type AiTradeRuleStatus =
+  | 'waiting_tap'
+  | 'waiting_trigger'
+  | 'executing'
+  | 'executed'
+  | 'failed'
+  | 'cancelled';
+
+export interface AiTradeAccountOption {
+  account: TradeAutomationAccount;
+  label: string;
+  connected: boolean;
+}
+
+export interface AiTradeRuleDraft {
+  account: TradeAutomationAccount;
+  accountLabel?: string;
+  symbol: string;
+  timeframe: BybitInterval;
+  kind: AiTradeRuleKind;
+  side?: 'Buy' | 'Sell' | null;
+  entryMode?: AiTradeEntryMode | null;
+  exitCondition?: AiTradeExitCondition | null;
+  exitLevel?: number | null;
+  tapPrice?: number | null;
+  triggerPrice?: number | null;
+  smcEvent?: AiTradeSmcTrigger | null;
+  slAnchor?: AiTradeSlAnchor | null;
+  fixedSlPrice?: number | null;
+  riskUsd: number;
+  rrRatio?: number | null;
+  leverage?: number | null;
+  rationale: string;
+}
+
+export interface AiTradeRuleRecord extends AiTradeRuleDraft {
+  id: string;
+  userId: string;
+  accountLabel: string;
+  status: AiTradeRuleStatus;
+  armReferencePrice: number | null;
+  tappedAtMs: number | null;
+  tappedPrice: number | null;
+  executedOrderId: string | null;
+  executedEntryPrice: number | null;
+  executedQty: number | null;
+  executedSl: number | null;
+  executedTp: number | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+  executedAt: string | null;
 }
 
 export interface AiChartBotRequest {
@@ -1194,6 +1276,8 @@ export interface AiChartBotRequest {
     orderBlocksCount: number;
     lastBreak?: string;
   };
+  accountOptions?: AiTradeAccountOption[];
+  defaultRiskUsd?: number;
 }
 
 export interface AiChartBotResponse {
@@ -1212,6 +1296,7 @@ export interface AiChartBotResponse {
     thresholdValue: number;
     rationale: string;
   }>;
+  suggestedTradeRules?: AiTradeRuleDraft[];
   model: string;
 }
 

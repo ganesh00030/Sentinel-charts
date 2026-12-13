@@ -5,23 +5,28 @@ import type { BybitRestClient } from '../bybit/restClient.ts';
 import {
   BybitApiError,
   BybitPrivateClient,
-  decryptVaultSecret,
   detectAlternateBybitEnvironment,
   encryptVaultSecret,
   formatBybitEnvironmentLabel,
   maskApiKey,
   resolveBybitEnvironment,
   sanitizeApiCredential,
-  type BybitPrivateCredentials,
 } from '../bybit/privateClient.ts';
 import {
   normalizeBybitAccountSlot,
   sanitizeBybitAccountName,
+  type AiTradeAccountOption,
+  type AiTradeRuleDraft,
   type BybitAccountSlot,
   type BybitTradeStatus,
   type PlaceBybitOrderRequest,
 } from '../../shared/types.ts';
 import type { BybitOrderFillMonitor } from '../trading/bybitOrderFillMonitor.ts';
+import {
+  resolveBybitTradeCredentials,
+  type AiTradeWorker,
+} from '../trading/aiTradeWorker.ts';
+import { validateAndNormalizeAiTradeRuleDraft } from '../trading/aiTradeRulesEngine.ts';
 
 const SYMBOL_RE = /^[A-Z0-9]{2,20}$/;
 
@@ -34,82 +39,7 @@ function extractAccountSlot(req: AuthenticatedRequest): BybitAccountSlot {
   return normalizeBybitAccountSlot(fromQuery ?? fromBody);
 }
 
-function resolveCredentials(
-  db: AppDatabase,
-  userId: string,
-  accountSlot: BybitAccountSlot = 'bybit_1'
-): { creds: BybitPrivateCredentials; status: BybitTradeStatus } {
-  const slot = normalizeBybitAccountSlot(accountSlot);
-  const labels = db.getTradeAccountLabels(userId);
-  const accountName = labels[slot];
-
-  const stored = db.getTradeCredentials(userId, slot);
-  if (stored) {
-    try {
-      const apiKey = decryptVaultSecret(stored.apiKeyEnc);
-      const apiSecret = decryptVaultSecret(stored.apiSecretEnc);
-      const environment = resolveBybitEnvironment(stored.environment, stored.testnet);
-      const testnet = environment === 'testnet';
-      return {
-        creds: { apiKey, apiSecret, testnet, environment },
-        status: {
-          connected: true,
-          source: 'user',
-          testnet,
-          environment,
-          apiKeyMask: stored.apiKeyMask,
-          updatedAt: stored.updatedAt,
-          accountSlot: slot,
-          accountName,
-        },
-      };
-    } catch {
-      // Fall through if key cannot be decrypted
-    }
-  }
-
-  const rawEnvKey = slot === 'bybit_2' ? process.env.BYBIT_API_KEY_2 : process.env.BYBIT_API_KEY;
-  const rawEnvSecret =
-    slot === 'bybit_2' ? process.env.BYBIT_API_SECRET_2 : process.env.BYBIT_API_SECRET;
-  const rawEnvNetwork =
-    slot === 'bybit_2' ? process.env.BYBIT_ENVIRONMENT_2 : process.env.BYBIT_ENVIRONMENT;
-  const rawEnvTestnet =
-    slot === 'bybit_2' ? process.env.BYBIT_TESTNET_2 : process.env.BYBIT_TESTNET;
-
-  const envKey = rawEnvKey ? sanitizeApiCredential(rawEnvKey) : '';
-  const envSecret = rawEnvSecret ? sanitizeApiCredential(rawEnvSecret) : '';
-  const envEnvironment = resolveBybitEnvironment(rawEnvNetwork, rawEnvTestnet === 'true');
-  const envTestnet = envEnvironment === 'testnet';
-  if (envKey && envSecret) {
-    return {
-      creds: { apiKey: envKey, apiSecret: envSecret, testnet: envTestnet, environment: envEnvironment },
-      status: {
-        connected: true,
-        source: 'server_env',
-        testnet: envTestnet,
-        environment: envEnvironment,
-        apiKeyMask: maskApiKey(envKey),
-        updatedAt: null,
-        accountSlot: slot,
-        accountName,
-      },
-    };
-  }
-
-  return {
-    creds: { apiKey: '', apiSecret: '', testnet: false, environment: 'demo' },
-    status: {
-      connected: false,
-      source: 'none',
-      testnet: false,
-      environment: 'demo',
-      apiKeyMask: null,
-      updatedAt: null,
-      accountSlot: slot,
-      accountName,
-    },
-  };
-}
+const resolveCredentials = resolveBybitTradeCredentials;
 
 function snapPriceToTick(price: number, tickSize: number): number {
   if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(tickSize) || tickSize <= 0) {
@@ -126,7 +56,8 @@ function snapPriceToTick(price: number, tickSize: number): number {
 export function createTradeRouter(
   db: AppDatabase,
   bybitRest?: BybitRestClient,
-  orderFillMonitor?: BybitOrderFillMonitor
+  orderFillMonitor?: BybitOrderFillMonitor,
+  aiTradeWorker?: AiTradeWorker
 ): Router {
   const router = Router();
   router.use(createAuthMiddleware(db));
@@ -577,6 +508,133 @@ export function createTradeRouter(
       const message = err instanceof Error ? err.message : 'Failed to update Bybit position TP/SL';
       res.status(502).json({ error: message });
     }
+  });
+
+  const buildAccountOptionsForUser = (userId: string): AiTradeAccountOption[] => {
+    const slot1 = resolveCredentials(db, userId, 'bybit_1').status;
+    const slot2 = resolveCredentials(db, userId, 'bybit_2').status;
+    return [
+      { account: 'paper', label: 'Paper', connected: true },
+      {
+        account: 'bybit_1',
+        label: slot1.accountName || 'Bybit 1',
+        connected: slot1.connected,
+      },
+      {
+        account: 'bybit_2',
+        label: slot2.accountName || 'Bybit 2',
+        connected: slot2.connected,
+      },
+    ];
+  };
+
+  router.get('/ai-rules', (req: AuthenticatedRequest, res) => {
+    const rules = db.listAiTradeRules(req.user!.id);
+    res.json({ rules });
+  });
+
+  router.post('/ai-rules', async (req: AuthenticatedRequest, res) => {
+    const userId = req.user!.id;
+    const body = (req.body ?? {}) as Partial<AiTradeRuleDraft>;
+    const accountOptions = buildAccountOptionsForUser(userId);
+    const validated = validateAndNormalizeAiTradeRuleDraft(body, { accountOptions });
+    if (validated.ok === false) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+
+    const draft = validated.draft;
+    let armReferencePrice = aiTradeWorker?.getLatestKnownPrice(draft.symbol) ?? null;
+    if (!armReferencePrice && bybitRest) {
+      try {
+        const tickers = await bybitRest.getTickers([draft.symbol]);
+        const ticker = tickers[0];
+        if (ticker && Number.isFinite(ticker.lastPrice) && ticker.lastPrice > 0) {
+          armReferencePrice = ticker.lastPrice;
+        }
+      } catch {
+        // Non-fatal: first live tick/1m candle will still evaluate
+      }
+    }
+
+    const rule = db.createAiTradeRule(userId, {
+      ...draft,
+      accountLabel: draft.accountLabel,
+      status: draft.kind === 'conditional_entry' ? 'waiting_tap' : 'waiting_trigger',
+      armReferencePrice,
+      tappedAtMs: null,
+      tappedPrice: null,
+      executedOrderId: null,
+      executedEntryPrice: null,
+      executedQty: null,
+      executedSl: null,
+      executedTp: null,
+      errorMessage: null,
+      executedAt: null,
+    });
+
+    aiTradeWorker?.refresh(userId);
+    res.status(201).json({ rule, rules: db.listAiTradeRules(userId) });
+  });
+
+  router.patch('/ai-rules/:id', (req: AuthenticatedRequest, res) => {
+    const userId = req.user!.id;
+    const ruleId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!ruleId || ruleId.length > 80) {
+      res.status(400).json({ error: 'Valid rule id is required.' });
+      return;
+    }
+    const existing = db.getAiTradeRule(userId, ruleId);
+    if (!existing) {
+      res.status(404).json({ error: 'AI Trade Rule not found.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const patch: Record<string, unknown> = {};
+    if (body.status === 'cancelled') {
+      if (existing.status === 'executed' || existing.status === 'executing') {
+        res.status(400).json({ error: `Cannot cancel a rule that is already ${existing.status}.` });
+        return;
+      }
+      patch.status = 'cancelled';
+    }
+    if (body.riskUsd !== undefined) {
+      const nextRisk = Number(body.riskUsd);
+      if (!Number.isFinite(nextRisk) || nextRisk <= 0) {
+        res.status(400).json({ error: 'Risk USD ($) must be positive.' });
+        return;
+      }
+      patch.riskUsd = Number(nextRisk.toFixed(2));
+    }
+    if (body.rrRatio !== undefined && body.rrRatio !== null) {
+      const nextRr = Number(body.rrRatio);
+      if (!Number.isFinite(nextRr) || nextRr <= 0) {
+        res.status(400).json({ error: 'R:R ratio must be positive.' });
+        return;
+      }
+      patch.rrRatio = Math.min(50, Math.max(0.1, Number(nextRr.toFixed(3))));
+    }
+
+    const updated = db.updateAiTradeRule(ruleId, patch, userId);
+    aiTradeWorker?.refresh(userId);
+    res.json({ rule: updated, rules: db.listAiTradeRules(userId) });
+  });
+
+  router.delete('/ai-rules/:id', (req: AuthenticatedRequest, res) => {
+    const userId = req.user!.id;
+    const ruleId = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!ruleId || ruleId.length > 80) {
+      res.status(400).json({ error: 'Valid rule id is required.' });
+      return;
+    }
+    const deleted = db.deleteAiTradeRule(userId, ruleId);
+    if (!deleted) {
+      res.status(404).json({ error: 'AI Trade Rule not found.' });
+      return;
+    }
+    aiTradeWorker?.refresh(userId);
+    res.json({ ok: true, rules: db.listAiTradeRules(userId) });
   });
 
   return router;

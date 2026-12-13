@@ -12,6 +12,8 @@ import {
   type AlertLogRecord,
   type AlertRuleRecord,
   type AlertTriggerFrequency,
+  type AiTradeRuleRecord,
+  type AiTradeRuleStatus,
   type AnalysisNoteRecord,
   type BybitAccountSlot,
   type ChartLayoutRecord,
@@ -281,6 +283,21 @@ export class AppDatabase {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
       CREATE INDEX IF NOT EXISTS idx_web_push_subscriptions_user ON web_push_subscriptions(user_id, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS ai_trade_rules (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        symbol TEXT NOT NULL,
+        timeframe TEXT NOT NULL,
+        account TEXT NOT NULL,
+        account_label TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_ai_trade_rules_user_status ON ai_trade_rules(user_id, status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_ai_trade_rules_active ON ai_trade_rules(status, symbol);
     `);
 
     // Non-destructive column migration for existing SQLite databases
@@ -1879,6 +1896,295 @@ export class AppDatabase {
       .run(userId, JSON.stringify(normalized), ts);
     this.notifyMutated();
     return { state: normalized, updatedAt: ts };
+  }
+
+  public createAiTradeRule(
+    userId: string,
+    input: Omit<AiTradeRuleRecord, 'id' | 'userId' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ): AiTradeRuleRecord {
+    const nowIso = new Date().toISOString();
+    const record: AiTradeRuleRecord = {
+      ...input,
+      id: input.id ?? randomUUID(),
+      userId,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO ai_trade_rules (
+          id, user_id, symbol, timeframe, account, account_label, payload_json, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        record.id,
+        userId,
+        record.symbol,
+        record.timeframe,
+        record.account,
+        record.accountLabel,
+        JSON.stringify(record),
+        record.status,
+        record.createdAt,
+        record.updatedAt
+      );
+    this.notifyMutated();
+    return record;
+  }
+
+  private parseAiTradeRuleRow(row: {
+    id: string;
+    user_id: string;
+    payload_json: string;
+    status: string;
+    created_at: string;
+    updated_at: string;
+  }): AiTradeRuleRecord | null {
+    try {
+      const parsed = JSON.parse(row.payload_json) as AiTradeRuleRecord;
+      if (!parsed || typeof parsed !== 'object') return null;
+      return {
+        ...parsed,
+        id: row.id,
+        userId: row.user_id,
+        status: row.status as AiTradeRuleStatus,
+        createdAt: parsed.createdAt || row.created_at,
+        updatedAt: row.updated_at,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  public listAiTradeRules(userId: string): AiTradeRuleRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, user_id, payload_json, status, created_at, updated_at
+         FROM ai_trade_rules
+         WHERE user_id = ?
+         ORDER BY created_at DESC
+         LIMIT 100`
+      )
+      .all(userId) as Array<{
+      id: string;
+      user_id: string;
+      payload_json: string;
+      status: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    const out: AiTradeRuleRecord[] = [];
+    for (const row of rows) {
+      const parsed = this.parseAiTradeRuleRow(row);
+      if (parsed) out.push(parsed);
+    }
+    return out;
+  }
+
+  public listActiveAiTradeRules(): AiTradeRuleRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, user_id, payload_json, status, created_at, updated_at
+         FROM ai_trade_rules
+         WHERE status IN ('waiting_tap', 'waiting_trigger')
+         ORDER BY created_at ASC`
+      )
+      .all() as Array<{
+      id: string;
+      user_id: string;
+      payload_json: string;
+      status: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    const out: AiTradeRuleRecord[] = [];
+    for (const row of rows) {
+      const parsed = this.parseAiTradeRuleRow(row);
+      if (parsed) out.push(parsed);
+    }
+    return out;
+  }
+
+  public getAiTradeRule(userId: string, ruleId: string): AiTradeRuleRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT id, user_id, payload_json, status, created_at, updated_at
+         FROM ai_trade_rules
+         WHERE id = ? AND user_id = ?`
+      )
+      .get(ruleId, userId) as
+      | {
+          id: string;
+          user_id: string;
+          payload_json: string;
+          status: string;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+    return row ? this.parseAiTradeRuleRow(row) : null;
+  }
+
+  public updateAiTradeRule(
+    ruleId: string,
+    patch: Partial<AiTradeRuleRecord>,
+    userId?: string
+  ): AiTradeRuleRecord | null {
+    const row = (
+      userId
+        ? this.db
+            .prepare(
+              `SELECT id, user_id, payload_json, status, created_at, updated_at
+               FROM ai_trade_rules WHERE id = ? AND user_id = ?`
+            )
+            .get(ruleId, userId)
+        : this.db
+            .prepare(
+              `SELECT id, user_id, payload_json, status, created_at, updated_at
+               FROM ai_trade_rules WHERE id = ?`
+            )
+            .get(ruleId)
+    ) as
+      | {
+          id: string;
+          user_id: string;
+          payload_json: string;
+          status: string;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    const current = this.parseAiTradeRuleRow(row);
+    if (!current) return null;
+
+    const nowIso = new Date().toISOString();
+    const next: AiTradeRuleRecord = {
+      ...current,
+      ...patch,
+      id: current.id,
+      userId: current.userId,
+      createdAt: current.createdAt,
+      updatedAt: nowIso,
+    };
+
+    const sql = userId
+      ? `UPDATE ai_trade_rules
+         SET symbol = ?, timeframe = ?, account = ?, account_label = ?, payload_json = ?, status = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      : `UPDATE ai_trade_rules
+         SET symbol = ?, timeframe = ?, account = ?, account_label = ?, payload_json = ?, status = ?, updated_at = ?
+         WHERE id = ?`;
+    const params = userId
+      ? [
+          next.symbol,
+          next.timeframe,
+          next.account,
+          next.accountLabel,
+          JSON.stringify(next),
+          next.status,
+          next.updatedAt,
+          next.id,
+          next.userId,
+        ]
+      : [
+          next.symbol,
+          next.timeframe,
+          next.account,
+          next.accountLabel,
+          JSON.stringify(next),
+          next.status,
+          next.updatedAt,
+          next.id,
+        ];
+    this.db.prepare(sql).run(...params);
+    this.notifyMutated();
+    return next;
+  }
+
+  public claimAiTradeRuleForExecution(
+    ruleId: string,
+    allowedStatuses: ReadonlyArray<AiTradeRuleStatus>
+  ): AiTradeRuleRecord | null {
+    const tx = this.db.transaction((): AiTradeRuleRecord | null => {
+      const row = this.db
+        .prepare(
+          `SELECT id, user_id, payload_json, status, created_at, updated_at
+           FROM ai_trade_rules
+           WHERE id = ?`
+        )
+        .get(ruleId) as
+        | {
+            id: string;
+            user_id: string;
+            payload_json: string;
+            status: string;
+            created_at: string;
+            updated_at: string;
+          }
+        | undefined;
+      if (!row) return null;
+      const current = this.parseAiTradeRuleRow(row);
+      if (!current || !allowedStatuses.includes(current.status)) {
+        return null;
+      }
+      const nowIso = new Date().toISOString();
+      const next: AiTradeRuleRecord = {
+        ...current,
+        status: 'executing',
+        updatedAt: nowIso,
+      };
+      const info = this.db
+        .prepare(
+          `UPDATE ai_trade_rules
+           SET status = 'executing', payload_json = ?, updated_at = ?
+           WHERE id = ? AND status = ?`
+        )
+        .run(JSON.stringify(next), nowIso, ruleId, current.status);
+      return info.changes === 1 ? next : null;
+    });
+    const claimed = tx();
+    if (claimed) this.notifyMutated();
+    return claimed;
+  }
+
+  public failStaleExecutingAiTradeRules(): number {
+    const rows = this.db
+      .prepare(
+        `SELECT id, user_id, payload_json, status, created_at, updated_at
+         FROM ai_trade_rules
+         WHERE status = 'executing'`
+      )
+      .all() as Array<{
+      id: string;
+      user_id: string;
+      payload_json: string;
+      status: string;
+      created_at: string;
+      updated_at: string;
+    }>;
+
+    let count = 0;
+    for (const row of rows) {
+      const parsed = this.parseAiTradeRuleRow(row);
+      if (!parsed) continue;
+      this.updateAiTradeRule(parsed.id, {
+        status: 'failed',
+        errorMessage: 'Execution interrupted by server restart; check exchange/paper position before re-arming.',
+      });
+      count += 1;
+    }
+    return count;
+  }
+
+  public deleteAiTradeRule(userId: string, ruleId: string): boolean {
+    const info = this.db
+      .prepare('DELETE FROM ai_trade_rules WHERE id = ? AND user_id = ?')
+      .run(ruleId, userId);
+    if (info.changes > 0) this.notifyMutated();
+    return info.changes > 0;
   }
 
   public countUsers(): number {

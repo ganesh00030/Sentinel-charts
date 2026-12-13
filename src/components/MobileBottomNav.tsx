@@ -1,5 +1,5 @@
 import { memo, type ComponentType } from 'react';
-import { BookOpen, Bookmark, Briefcase, Flame, Layers } from 'lucide-react';
+import { BookOpen, Bookmark, Briefcase, Flame, Layers, Bot } from 'lucide-react';
 import { triggerHaptic } from '../lib/nativeBridge';
 import {
   SmcAlertsIcon,
@@ -67,6 +67,7 @@ export const MobileBottomNav = memo(function MobileBottomNav({
       label: 'Heatmap',
       icon: Flame,
     },
+
     {
       id: 'presets',
       label: 'Presets',

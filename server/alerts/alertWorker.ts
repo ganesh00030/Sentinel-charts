@@ -2420,6 +2420,95 @@ export class AlertWorker {
 
     return enrichedLog;
   }
+
+  public async dispatchAiTradeNotification(
+    userId: string,
+    input: {
+      ruleId: string;
+      symbol: string;
+      timeframe: BybitInterval;
+      accountLabel: string;
+      title: string;
+      message: string;
+      triggerPrice: number;
+      direction: 'bullish' | 'bearish' | 'neutral';
+    }
+  ): Promise<AlertLogRecord | null> {
+    if (!userId || !input.symbol) return null;
+    const nowMs = Date.now();
+    const deliveredChannels: string[] = ['in_app'];
+    const pushConfig = this.db.getUserPushConfig(userId);
+    const hasRealFcmToken =
+      Boolean(pushConfig.fcmToken) && !pushConfig.fcmToken.startsWith('web-session-');
+    const chatId = (pushConfig.telegramChatId || this.telegram.getDefaultChatId()).trim();
+
+    const escapeHtml = (str: string): string =>
+      str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+    const telegramHtml = [
+      `🤖 <b>${escapeHtml(input.title)}</b>`,
+      `🏦 <b>Account:</b> ${escapeHtml(input.accountLabel)} · <b>Pair:</b> ${escapeHtml(input.symbol)} · <b>TF:</b> ${escapeHtml(input.timeframe)}`,
+      escapeHtml(input.message),
+    ].join('\n');
+
+    const [tgOk, fcmOk, wpRes] = await Promise.all([
+      this.telegram.isServerConfigured() && chatId
+        ? this.telegram
+            .sendMessage(chatId, telegramHtml)
+            .then((r) => r.ok)
+            .catch(() => false)
+        : Promise.resolve(false),
+      hasRealFcmToken
+        ? this.sendFcmAlert(
+            pushConfig.fcmToken,
+            input.symbol,
+            input.message,
+            null,
+            input.title
+          ).catch(() => false)
+        : Promise.resolve(false),
+      this.webPush
+        .sendToUser(userId, {
+          id: `ai-trade:${input.ruleId}:${nowMs}`,
+          tag: `ai-trade-${input.ruleId}`,
+          title: input.title,
+          body: input.message,
+          symbol: input.symbol,
+          triggeredAt: new Date(nowMs).toISOString(),
+          url: `/?symbol=${encodeURIComponent(input.symbol)}`,
+        })
+        .catch(() => ({ attempted: 0, delivered: 0, removed: 0, failed: 0 })),
+    ]);
+
+    if (tgOk) deliveredChannels.push('telegram');
+    if (fcmOk) deliveredChannels.push('fcm');
+    if (wpRes.delivered > 0) deliveredChannels.push('web_push');
+
+    const baseLog = this.db.recordSmcEventTrigger({
+      ruleId: `ai_trade:${input.ruleId}`,
+      userId,
+      symbol: input.symbol,
+      triggerPrice: input.triggerPrice,
+      message: `${input.title} — ${input.message}`,
+      deliveredChannels,
+    });
+
+    const enrichedLog: AlertLogRecord = {
+      ...baseLog,
+      ruleName: input.title,
+      ruleIds: [`ai-trade-${input.ruleId}`],
+      eventIds: ['ai_trade_rule'],
+      direction: input.direction === 'neutral' ? undefined : input.direction,
+      symbols: [input.symbol],
+    };
+
+    this.wsHub.sendToUser(userId, {
+      type: 'alert_triggered',
+      log: enrichedLog,
+    });
+
+    return enrichedLog;
+  }
 }
 
 function formatConditionLabel(condition: string): string {
