@@ -15,6 +15,18 @@ import {
   type ChartSettings,
 } from '../../shared/types';
 import { TIMEZONE_OPTIONS } from '../lib/timezones';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Slider } from '@/components/ui/slider';
 
 type SettingsTabId =
   | 'symbol'
@@ -76,8 +88,6 @@ export function ChartSettingsModal({
     wasOpenRef.current = open;
   }, [open, settings]);
 
-  if (!open) return null;
-
   const updateSection = <K extends SettingsTabId>(
     section: K,
     patch: Partial<ChartSettings[K]>
@@ -89,37 +99,34 @@ export function ChartSettingsModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Chart settings"
-      data-testid="chart-settings-modal"
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-2 sm:p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[660px] h-[86dvh] sm:h-[580px] max-h-[90dvh] bg-[#131722] border border-[#2a2e39] rounded-xl shadow-2xl flex flex-col overflow-hidden text-[#d1d4dc]"
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        aria-label="Chart settings"
+        data-testid="chart-settings-modal"
+        className="w-full sm:max-w-[660px] h-[86dvh] sm:h-[580px] max-h-[90dvh] bg-popover border border-border rounded-xl p-0 gap-0 shadow-2xl flex flex-col overflow-hidden text-foreground"
       >
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[#2a2e39] flex items-center justify-between shrink-0">
-          <h2 className="text-base font-semibold text-[#f1f5f9]">Settings</h2>
-          <button
+        <DialogHeader className="px-5 py-3.5 border-b border-border flex-row items-center justify-between space-y-0 shrink-0 bg-card/50">
+          <DialogTitle className="text-base font-semibold text-foreground">Settings</DialogTitle>
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             onClick={onClose}
             aria-label="Close chart settings"
-            className="p-1 rounded text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#1e222d] cursor-pointer"
+            className="text-muted-foreground hover:text-foreground"
           >
             <X className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </div>
+          </Button>
+        </DialogHeader>
 
-        {/* Body: Left Tab Nav (horizontal scrollable on narrow screens, vertical sidebar on sm+) */}
+        {/* Body */}
         <div className="flex-1 flex flex-col sm:flex-row min-h-0 overflow-hidden">
           <nav
             role="tablist"
             aria-label="Chart setting categories"
-            className="flex sm:flex-col gap-1 px-2.5 py-2 sm:py-3 sm:w-[184px] border-b sm:border-b-0 sm:border-r border-[#2a2e39] overflow-x-auto sm:overflow-y-auto shrink-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            className="flex sm:flex-col gap-1 px-2.5 py-2 sm:py-3 sm:w-[184px] border-b sm:border-b-0 sm:border-r border-border bg-background/50 overflow-x-auto sm:overflow-y-auto shrink-0 touch-pan-x sm:touch-pan-y [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             {TABS.map((tab) => {
               const Icon = tab.icon;
@@ -133,8 +140,8 @@ export function ChartSettingsModal({
                   onClick={() => setActiveTab(tab.id)}
                   className={`flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors shrink-0 sm:w-full text-left cursor-pointer whitespace-nowrap ${
                     selected
-                      ? 'bg-[#2a2e39] text-[#ffffff]'
-                      : 'text-[#9598a1] hover:text-[#f1f5f9] hover:bg-[#1e222d]'
+                      ? 'bg-primary text-primary-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-accent'
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -145,34 +152,30 @@ export function ChartSettingsModal({
           </nav>
 
           {/* Right Settings Form Area */}
-          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5 text-xs">
+          <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y px-5 py-4 space-y-5 text-xs">
             {/* TAB 1: SYMBOL */}
             {activeTab === 'symbol' && (
               <>
                 <div className="space-y-3">
-                  <div className="text-[10px] font-semibold tracking-wider uppercase text-[#787b86]">
+                  <div className="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
                     Candles
                   </div>
 
                   <label className="flex items-center gap-2.5 cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={draft.symbol.colorBarsOnPrevClose}
-                      onChange={(e) =>
-                        updateSection('symbol', { colorBarsOnPrevClose: e.target.checked })
+                      onCheckedChange={(c) =>
+                        updateSection('symbol', { colorBarsOnPrevClose: Boolean(c) })
                       }
-                      className="accent-[#f1f5f9] w-4 h-4 rounded cursor-pointer"
                     />
                     <span>Color bars based on previous close</span>
                   </label>
 
                   <div className="grid grid-cols-[120px_auto_auto] items-center gap-2.5">
                     <label className="flex items-center gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={draft.symbol.showBody}
-                        onChange={(e) => updateSection('symbol', { showBody: e.target.checked })}
-                        className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
+                        onCheckedChange={(c) => updateSection('symbol', { showBody: Boolean(c) })}
                       />
                       <span>Body</span>
                     </label>
@@ -181,24 +184,24 @@ export function ChartSettingsModal({
                       aria-label="Bullish candle body color"
                       value={draft.symbol.bodyUpColor}
                       onChange={(e) => updateSection('symbol', { bodyUpColor: e.target.value })}
-                      className="w-8 h-7 rounded border border-[#363a45] bg-[#1e222d] p-0.5 cursor-pointer"
+                      className="w-8 h-7 rounded border border-border bg-background p-0.5 cursor-pointer"
                     />
                     <input
                       type="color"
                       aria-label="Bearish candle body color"
                       value={draft.symbol.bodyDownColor}
                       onChange={(e) => updateSection('symbol', { bodyDownColor: e.target.value })}
-                      className="w-8 h-7 rounded border border-[#363a45] bg-[#1e222d] p-0.5 cursor-pointer"
+                      className="w-8 h-7 rounded border border-border bg-background p-0.5 cursor-pointer"
                     />
                   </div>
 
                   <div className="grid grid-cols-[120px_auto_auto] items-center gap-2.5">
                     <label className="flex items-center gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={draft.symbol.showBorders}
-                        onChange={(e) => updateSection('symbol', { showBorders: e.target.checked })}
-                        className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
+                        onCheckedChange={(c) =>
+                          updateSection('symbol', { showBorders: Boolean(c) })
+                        }
                       />
                       <span>Borders</span>
                     </label>
@@ -207,24 +210,22 @@ export function ChartSettingsModal({
                       aria-label="Bullish candle border color"
                       value={draft.symbol.borderUpColor}
                       onChange={(e) => updateSection('symbol', { borderUpColor: e.target.value })}
-                      className="w-8 h-7 rounded border border-[#363a45] bg-[#1e222d] p-0.5 cursor-pointer"
+                      className="w-8 h-7 rounded border border-border bg-background p-0.5 cursor-pointer"
                     />
                     <input
                       type="color"
                       aria-label="Bearish candle border color"
                       value={draft.symbol.borderDownColor}
                       onChange={(e) => updateSection('symbol', { borderDownColor: e.target.value })}
-                      className="w-8 h-7 rounded border border-[#363a45] bg-[#1e222d] p-0.5 cursor-pointer"
+                      className="w-8 h-7 rounded border border-border bg-background p-0.5 cursor-pointer"
                     />
                   </div>
 
                   <div className="grid grid-cols-[120px_auto_auto] items-center gap-2.5">
                     <label className="flex items-center gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={draft.symbol.showWick}
-                        onChange={(e) => updateSection('symbol', { showWick: e.target.checked })}
-                        className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
+                        onCheckedChange={(c) => updateSection('symbol', { showWick: Boolean(c) })}
                       />
                       <span>Wick</span>
                     </label>
@@ -233,26 +234,26 @@ export function ChartSettingsModal({
                       aria-label="Bullish candle wick color"
                       value={draft.symbol.wickUpColor}
                       onChange={(e) => updateSection('symbol', { wickUpColor: e.target.value })}
-                      className="w-8 h-7 rounded border border-[#363a45] bg-[#1e222d] p-0.5 cursor-pointer"
+                      className="w-8 h-7 rounded border border-border bg-background p-0.5 cursor-pointer"
                     />
                     <input
                       type="color"
                       aria-label="Bearish candle wick color"
                       value={draft.symbol.wickDownColor}
                       onChange={(e) => updateSection('symbol', { wickDownColor: e.target.value })}
-                      className="w-8 h-7 rounded border border-[#363a45] bg-[#1e222d] p-0.5 cursor-pointer"
+                      className="w-8 h-7 rounded border border-border bg-background p-0.5 cursor-pointer"
                     />
                   </div>
                 </div>
 
-                <div className="space-y-3 pt-3 border-t border-[#2a2e39]">
-                  <div className="text-[10px] font-semibold tracking-wider uppercase text-[#787b86]">
+                <div className="space-y-3 pt-3 border-t border-border">
+                  <div className="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
                     Data Modification
                   </div>
 
                   <div className="grid grid-cols-[120px_1fr] items-center gap-3">
                     <label htmlFor="cs-precision">Precision</label>
-                    <select
+                    <NativeSelect
                       id="cs-precision"
                       value={draft.symbol.precision}
                       onChange={(e) =>
@@ -260,33 +261,33 @@ export function ChartSettingsModal({
                           precision: e.target.value as ChartSettings['symbol']['precision'],
                         })
                       }
-                      className="bg-[#1e222d] border border-[#363a45] rounded-md px-2.5 py-1.5 text-xs text-[#f1f5f9] focus:outline-none focus:border-[#3b82f6]"
+                      className="w-full text-xs text-foreground"
                     >
-                      <option value="default">Default (Exchange)</option>
-                      <option value="0">1 (0 decimals)</option>
-                      <option value="1">1/10 (1 decimal)</option>
-                      <option value="2">1/100 (2 decimals)</option>
-                      <option value="3">1/1000 (3 decimals)</option>
-                      <option value="4">1/10000 (4 decimals)</option>
-                      <option value="5">5 decimals</option>
-                      <option value="6">6 decimals</option>
-                    </select>
+                      <NativeSelectOption value="default">Default (Exchange)</NativeSelectOption>
+                      <NativeSelectOption value="0">1 (0 decimals)</NativeSelectOption>
+                      <NativeSelectOption value="1">1/10 (1 decimal)</NativeSelectOption>
+                      <NativeSelectOption value="2">1/100 (2 decimals)</NativeSelectOption>
+                      <NativeSelectOption value="3">1/1000 (3 decimals)</NativeSelectOption>
+                      <NativeSelectOption value="4">1/10000 (4 decimals)</NativeSelectOption>
+                      <NativeSelectOption value="5">5 decimals</NativeSelectOption>
+                      <NativeSelectOption value="6">6 decimals</NativeSelectOption>
+                    </NativeSelect>
                   </div>
 
                   <div className="grid grid-cols-[120px_1fr] items-center gap-3">
                     <label htmlFor="cs-timezone">Timezone</label>
-                    <select
+                    <NativeSelect
                       id="cs-timezone"
                       value={draft.symbol.timezone}
                       onChange={(e) => updateSection('symbol', { timezone: e.target.value })}
-                      className="bg-[#1e222d] border border-[#363a45] rounded-md px-2.5 py-1.5 text-xs text-[#f1f5f9] focus:outline-none focus:border-[#3b82f6]"
+                      className="w-full text-xs text-foreground"
                     >
                       {TIMEZONE_OPTIONS.map((tz) => (
-                        <option key={tz.id} value={tz.id}>
+                        <NativeSelectOption key={tz.id} value={tz.id}>
                           {tz.label}
-                        </option>
+                        </NativeSelectOption>
                       ))}
-                    </select>
+                    </NativeSelect>
                   </div>
                 </div>
               </>
@@ -296,7 +297,7 @@ export function ChartSettingsModal({
             {activeTab === 'statusLine' && (
               <>
                 <div className="space-y-3">
-                  <div className="text-[10px] font-semibold tracking-wider uppercase text-[#787b86]">
+                  <div className="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
                     Instrument
                   </div>
                   {(
@@ -311,58 +312,49 @@ export function ChartSettingsModal({
                     ] as const
                   ).map(([key, label]) => (
                     <label key={key} className="flex items-center gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={draft.statusLine[key]}
-                        onChange={(e) =>
-                          updateSection('statusLine', { [key]: e.target.checked })
-                        }
-                        className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
+                        onCheckedChange={(c) => updateSection('statusLine', { [key]: Boolean(c) })}
                       />
                       <span>{label}</span>
                     </label>
                   ))}
                 </div>
 
-                <div className="space-y-3 pt-3 border-t border-[#2a2e39]">
-                  <div className="text-[10px] font-semibold tracking-wider uppercase text-[#787b86]">
+                <div className="space-y-3 pt-3 border-t border-border">
+                  <div className="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
                     Indicators
                   </div>
                   <label className="flex items-center gap-2.5 cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={draft.statusLine.showIndicatorTitles}
-                      onChange={(e) =>
-                        updateSection('statusLine', { showIndicatorTitles: e.target.checked })
+                      onCheckedChange={(c) =>
+                        updateSection('statusLine', { showIndicatorTitles: Boolean(c) })
                       }
-                      className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
                     />
                     <span>Titles</span>
                   </label>
                   <label className="flex items-center gap-2.5 cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={draft.statusLine.showIndicatorValues}
-                      onChange={(e) =>
-                        updateSection('statusLine', { showIndicatorValues: e.target.checked })
+                      onCheckedChange={(c) =>
+                        updateSection('statusLine', { showIndicatorValues: Boolean(c) })
                       }
-                      className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
                     />
                     <span>Values</span>
                   </label>
-                  <div className="grid grid-cols-[120px_1fr_36px] items-center gap-2">
+                  <div className="grid grid-cols-[120px_1fr_36px] items-center gap-3">
                     <span>Background</span>
-                    <input
-                      type="range"
+                    <Slider
                       min={0}
                       max={100}
-                      value={draft.statusLine.bgOpacity}
-                      onChange={(e) =>
-                        updateSection('statusLine', { bgOpacity: Number(e.target.value) })
-                      }
-                      className="accent-[#3b82f6] cursor-pointer"
+                      value={[draft.statusLine.bgOpacity]}
+                      onValueChange={(val) => {
+                        const v = Array.isArray(val) ? val[0] : val;
+                        if (typeof v === 'number') updateSection('statusLine', { bgOpacity: v });
+                      }}
                     />
-                    <span className="font-mono-tabular text-[11px] text-right text-[#8b96a8]">
+                    <span className="font-mono-tabular text-[11px] text-right text-muted-foreground">
                       {draft.statusLine.bgOpacity}%
                     </span>
                   </div>
@@ -374,12 +366,12 @@ export function ChartSettingsModal({
             {activeTab === 'scales' && (
               <>
                 <div className="space-y-3">
-                  <div className="text-[10px] font-semibold tracking-wider uppercase text-[#787b86]">
+                  <div className="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
                     Price Scale
                   </div>
                   <div className="grid grid-cols-[150px_1fr] items-center gap-3">
                     <label htmlFor="cs-scale-modes">Scale modes (A and L)</label>
-                    <select
+                    <NativeSelect
                       id="cs-scale-modes"
                       value={draft.scales.scaleModesVisibility}
                       onChange={(e) =>
@@ -388,18 +380,18 @@ export function ChartSettingsModal({
                             .value as ChartSettings['scales']['scaleModesVisibility'],
                         })
                       }
-                      className="bg-[#1e222d] border border-[#363a45] rounded-md px-2.5 py-1.5 text-xs text-[#f1f5f9]"
+                      className="w-full text-xs text-foreground"
                     >
-                      <option value="always">Always visible</option>
-                      <option value="hover">Visible on mouse over</option>
-                      <option value="hidden">Always invisible</option>
-                    </select>
+                      <NativeSelectOption value="always">Always visible</NativeSelectOption>
+                      <NativeSelectOption value="hover">Visible on mouse over</NativeSelectOption>
+                      <NativeSelectOption value="hidden">Always invisible</NativeSelectOption>
+                    </NativeSelect>
                   </div>
                 </div>
 
-                <div className="space-y-3 pt-3 border-t border-[#2a2e39]">
-                  <div className="text-[10px] font-semibold tracking-wider uppercase text-[#787b86]">
-                    Price Labels & Lines
+                <div className="space-y-3 pt-3 border-t border-border">
+                  <div className="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
+                    Price Labels &amp; Lines
                   </div>
                   {(
                     [
@@ -411,35 +403,31 @@ export function ChartSettingsModal({
                     ] as const
                   ).map(([key, label]) => (
                     <label key={key} className="flex items-center gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={draft.scales[key]}
-                        onChange={(e) => updateSection('scales', { [key]: e.target.checked })}
-                        className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
+                        onCheckedChange={(c) => updateSection('scales', { [key]: Boolean(c) })}
                       />
                       <span>{label}</span>
                     </label>
                   ))}
                 </div>
 
-                <div className="space-y-3 pt-3 border-t border-[#2a2e39]">
-                  <div className="text-[10px] font-semibold tracking-wider uppercase text-[#787b86]">
+                <div className="space-y-3 pt-3 border-t border-border">
+                  <div className="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
                     Time Scale
                   </div>
                   <label className="flex items-center gap-2.5 cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={draft.scales.dayOfWeekOnLabels}
-                      onChange={(e) =>
-                        updateSection('scales', { dayOfWeekOnLabels: e.target.checked })
+                      onCheckedChange={(c) =>
+                        updateSection('scales', { dayOfWeekOnLabels: Boolean(c) })
                       }
-                      className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
                     />
                     <span>Day of week on labels</span>
                   </label>
                   <div className="grid grid-cols-[150px_1fr] items-center gap-3">
                     <label htmlFor="cs-time-hours">Time hours format</label>
-                    <select
+                    <NativeSelect
                       id="cs-time-hours"
                       value={draft.scales.timeHoursFormat}
                       onChange={(e) =>
@@ -447,11 +435,11 @@ export function ChartSettingsModal({
                           timeHoursFormat: e.target.value as '12h' | '24h',
                         })
                       }
-                      className="bg-[#1e222d] border border-[#363a45] rounded-md px-2.5 py-1.5 text-xs text-[#f1f5f9]"
+                      className="w-full text-xs text-foreground"
                     >
-                      <option value="12h">12-hours</option>
-                      <option value="24h">24-hours</option>
-                    </select>
+                      <NativeSelectOption value="12h">12-hours</NativeSelectOption>
+                      <NativeSelectOption value="24h">24-hours</NativeSelectOption>
+                    </NativeSelect>
                   </div>
                 </div>
               </>
@@ -461,30 +449,30 @@ export function ChartSettingsModal({
             {activeTab === 'canvas' && (
               <>
                 <div className="space-y-3">
-                  <div className="text-[10px] font-semibold tracking-wider uppercase text-[#787b86]">
+                  <div className="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
                     Chart Basic Styles
                   </div>
 
                   <div className="grid grid-cols-[140px_1fr_auto_auto] items-center gap-2">
                     <span>Background</span>
-                    <select
+                    <NativeSelect
                       value={draft.canvas.bgType}
                       onChange={(e) =>
                         updateSection('canvas', {
                           bgType: e.target.value as 'solid' | 'gradient',
                         })
                       }
-                      className="bg-[#1e222d] border border-[#363a45] rounded-md px-2 py-1.5 text-xs text-[#f1f5f9]"
+                      className="w-full text-xs text-foreground"
                     >
-                      <option value="solid">Solid</option>
-                      <option value="gradient">Gradient</option>
-                    </select>
+                      <NativeSelectOption value="solid">Solid</NativeSelectOption>
+                      <NativeSelectOption value="gradient">Gradient</NativeSelectOption>
+                    </NativeSelect>
                     <input
                       type="color"
                       aria-label="Chart background color"
                       value={draft.canvas.bgColor}
                       onChange={(e) => updateSection('canvas', { bgColor: e.target.value })}
-                      className="w-8 h-7 rounded border border-[#363a45] bg-[#1e222d] p-0.5 cursor-pointer"
+                      className="w-8 h-7 rounded border border-border bg-background p-0.5 cursor-pointer"
                     />
                     {draft.canvas.bgType === 'gradient' && (
                       <input
@@ -494,20 +482,18 @@ export function ChartSettingsModal({
                         onChange={(e) =>
                           updateSection('canvas', { bgColorBottom: e.target.value })
                         }
-                        className="w-8 h-7 rounded border border-[#363a45] bg-[#1e222d] p-0.5 cursor-pointer"
+                        className="w-8 h-7 rounded border border-border bg-background p-0.5 cursor-pointer"
                       />
                     )}
                   </div>
 
                   <div className="grid grid-cols-[140px_auto] items-center gap-3">
                     <label className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={draft.canvas.showVertGrid}
-                        onChange={(e) =>
-                          updateSection('canvas', { showVertGrid: e.target.checked })
+                        onCheckedChange={(c) =>
+                          updateSection('canvas', { showVertGrid: Boolean(c) })
                         }
-                        className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
                       />
                       <span>Vertical grid lines</span>
                     </label>
@@ -516,19 +502,17 @@ export function ChartSettingsModal({
                       aria-label="Vertical grid color"
                       value={draft.canvas.vertGridColor}
                       onChange={(e) => updateSection('canvas', { vertGridColor: e.target.value })}
-                      className="w-8 h-7 rounded border border-[#363a45] bg-[#1e222d] p-0.5 cursor-pointer"
+                      className="w-8 h-7 rounded border border-border bg-background p-0.5 cursor-pointer"
                     />
                   </div>
 
                   <div className="grid grid-cols-[140px_auto] items-center gap-3">
                     <label className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={draft.canvas.showHorzGrid}
-                        onChange={(e) =>
-                          updateSection('canvas', { showHorzGrid: e.target.checked })
+                        onCheckedChange={(c) =>
+                          updateSection('canvas', { showHorzGrid: Boolean(c) })
                         }
-                        className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
                       />
                       <span>Horizontal grid lines</span>
                     </label>
@@ -537,7 +521,7 @@ export function ChartSettingsModal({
                       aria-label="Horizontal grid color"
                       value={draft.canvas.horzGridColor}
                       onChange={(e) => updateSection('canvas', { horzGridColor: e.target.value })}
-                      className="w-8 h-7 rounded border border-[#363a45] bg-[#1e222d] p-0.5 cursor-pointer"
+                      className="w-8 h-7 rounded border border-border bg-background p-0.5 cursor-pointer"
                     />
                   </div>
 
@@ -548,39 +532,37 @@ export function ChartSettingsModal({
                       aria-label="Crosshair color"
                       value={draft.canvas.crosshairColor}
                       onChange={(e) => updateSection('canvas', { crosshairColor: e.target.value })}
-                      className="w-8 h-7 rounded border border-[#363a45] bg-[#1e222d] p-0.5 cursor-pointer"
+                      className="w-8 h-7 rounded border border-border bg-background p-0.5 cursor-pointer"
                     />
-                    <select
+                    <NativeSelect
                       value={draft.canvas.crosshairStyle}
                       onChange={(e) =>
                         updateSection('canvas', {
                           crosshairStyle: e.target.value as 'dashed' | 'dotted' | 'solid',
                         })
                       }
-                      className="bg-[#1e222d] border border-[#363a45] rounded-md px-2 py-1.5 text-xs text-[#f1f5f9]"
+                      className="w-full text-xs text-foreground"
                     >
-                      <option value="dashed">Dashed</option>
-                      <option value="dotted">Dotted</option>
-                      <option value="solid">Solid</option>
-                    </select>
+                      <NativeSelectOption value="dashed">Dashed</NativeSelectOption>
+                      <NativeSelectOption value="dotted">Dotted</NativeSelectOption>
+                      <NativeSelectOption value="solid">Solid</NativeSelectOption>
+                    </NativeSelect>
                   </div>
 
                   <label className="flex items-center gap-2.5 cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={draft.canvas.showWatermark}
-                      onChange={(e) =>
-                        updateSection('canvas', { showWatermark: e.target.checked })
+                      onCheckedChange={(c) =>
+                        updateSection('canvas', { showWatermark: Boolean(c) })
                       }
-                      className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
                     />
                     <span>Symbol watermark on chart</span>
                   </label>
                 </div>
 
-                <div className="space-y-3 pt-3 border-t border-[#2a2e39]">
-                  <div className="text-[10px] font-semibold tracking-wider uppercase text-[#787b86]">
-                    Scales & Margins
+                <div className="space-y-3 pt-3 border-t border-border">
+                  <div className="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
+                    Scales &amp; Margins
                   </div>
 
                   <div className="grid grid-cols-[140px_auto_90px] items-center gap-2.5">
@@ -590,27 +572,27 @@ export function ChartSettingsModal({
                       aria-label="Scale text color"
                       value={draft.canvas.scaleTextColor}
                       onChange={(e) => updateSection('canvas', { scaleTextColor: e.target.value })}
-                      className="w-8 h-7 rounded border border-[#363a45] bg-[#1e222d] p-0.5 cursor-pointer"
+                      className="w-8 h-7 rounded border border-border bg-background p-0.5 cursor-pointer"
                     />
-                    <select
+                    <NativeSelect
                       value={draft.canvas.scaleFontSize}
                       onChange={(e) =>
                         updateSection('canvas', { scaleFontSize: Number(e.target.value) })
                       }
-                      className="bg-[#1e222d] border border-[#363a45] rounded-md px-2 py-1.5 text-xs text-[#f1f5f9]"
+                      className="w-full text-xs text-foreground"
                     >
                       {[10, 11, 12, 13, 14].map((sz) => (
-                        <option key={sz} value={sz}>
+                        <NativeSelectOption key={sz} value={sz}>
                           {sz}px
-                        </option>
+                        </NativeSelectOption>
                       ))}
-                    </select>
+                    </NativeSelect>
                   </div>
 
                   <div className="grid grid-cols-3 gap-2.5">
                     <div>
-                      <label className="block text-[10px] text-[#787b86] mb-1">Top %</label>
-                      <input
+                      <label className="block text-[10px] text-muted-foreground mb-1">Top %</label>
+                      <Input
                         type="number"
                         min={2}
                         max={40}
@@ -620,12 +602,12 @@ export function ChartSettingsModal({
                             marginTopPct: Math.max(2, Math.min(40, Number(e.target.value) || 8)),
                           })
                         }
-                        className="w-full bg-[#1e222d] border border-[#363a45] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9]"
+                        className="h-7 bg-background border-input text-xs font-mono-tabular text-foreground px-2"
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] text-[#787b86] mb-1">Bottom %</label>
-                      <input
+                      <label className="block text-[10px] text-muted-foreground mb-1">Bottom %</label>
+                      <Input
                         type="number"
                         min={2}
                         max={40}
@@ -638,12 +620,12 @@ export function ChartSettingsModal({
                             ),
                           })
                         }
-                        className="w-full bg-[#1e222d] border border-[#363a45] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9]"
+                        className="h-7 bg-background border-input text-xs font-mono-tabular text-foreground px-2"
                       />
                     </div>
                     <div>
-                      <label className="block text-[10px] text-[#787b86] mb-1">Right bars</label>
-                      <input
+                      <label className="block text-[10px] text-muted-foreground mb-1">Right bars</label>
+                      <Input
                         type="number"
                         min={0}
                         max={60}
@@ -656,7 +638,7 @@ export function ChartSettingsModal({
                             ),
                           })
                         }
-                        className="w-full bg-[#1e222d] border border-[#363a45] rounded px-2 py-1 text-xs font-mono-tabular text-[#f1f5f9]"
+                        className="h-7 bg-background border-input text-xs font-mono-tabular text-foreground px-2"
                       />
                     </div>
                   </div>
@@ -667,8 +649,8 @@ export function ChartSettingsModal({
             {/* TAB 5: TRADING */}
             {activeTab === 'trading' && (
               <div className="space-y-3">
-                <div className="text-[10px] font-semibold tracking-wider uppercase text-[#787b86]">
-                  General & Appearance
+                <div className="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
+                  General &amp; Appearance
                 </div>
                 {(
                   [
@@ -679,11 +661,9 @@ export function ChartSettingsModal({
                   ] as const
                 ).map(([key, label]) => (
                   <label key={key} className="flex items-center gap-2.5 cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={draft.trading[key]}
-                      onChange={(e) => updateSection('trading', { [key]: e.target.checked })}
-                      className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
+                      onCheckedChange={(c) => updateSection('trading', { [key]: Boolean(c) })}
                     />
                     <span>{label}</span>
                   </label>
@@ -691,7 +671,7 @@ export function ChartSettingsModal({
 
                 <div className="grid grid-cols-[150px_1fr] items-center gap-3 pt-1">
                   <label htmlFor="cs-order-align">Order &amp; position alignment</label>
-                  <select
+                  <NativeSelect
                     id="cs-order-align"
                     value={draft.trading.orderPositionAlignment ?? 'left'}
                     onChange={(e) =>
@@ -699,16 +679,16 @@ export function ChartSettingsModal({
                         orderPositionAlignment: e.target.value as 'left' | 'right',
                       })
                     }
-                    className="bg-[#1e222d] border border-[#363a45] rounded-md px-2.5 py-1.5 text-xs text-[#f1f5f9]"
+                    className="w-full text-xs text-foreground"
                   >
-                    <option value="left">Left</option>
-                    <option value="right">Right</option>
-                  </select>
+                    <NativeSelectOption value="left">Left</NativeSelectOption>
+                    <NativeSelectOption value="right">Right</NativeSelectOption>
+                  </NativeSelect>
                 </div>
 
                 <div className="grid grid-cols-[150px_1fr] items-center gap-3 pt-1">
                   <label htmlFor="cs-pnl-mode">Profit and loss value</label>
-                  <select
+                  <NativeSelect
                     id="cs-pnl-mode"
                     value={draft.trading.pnlDisplayMode}
                     onChange={(e) =>
@@ -716,11 +696,11 @@ export function ChartSettingsModal({
                         pnlDisplayMode: e.target.value as 'money' | 'percent',
                       })
                     }
-                    className="bg-[#1e222d] border border-[#363a45] rounded-md px-2.5 py-1.5 text-xs text-[#f1f5f9]"
+                    className="w-full text-xs text-foreground"
                   >
-                    <option value="money">Money (USD)</option>
-                    <option value="percent">Percentage (%)</option>
-                  </select>
+                    <NativeSelectOption value="money">Money (USD)</NativeSelectOption>
+                    <NativeSelectOption value="percent">Percentage (%)</NativeSelectOption>
+                  </NativeSelect>
                 </div>
               </div>
             )}
@@ -728,55 +708,44 @@ export function ChartSettingsModal({
             {/* TAB 6: ALERTS */}
             {activeTab === 'alerts' && (
               <div className="space-y-3">
-                <div className="text-[10px] font-semibold tracking-wider uppercase text-[#787b86]">
-                  Chart Line Visibility & Notifications
+                <div className="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
+                  Chart Line Visibility &amp; Notifications
                 </div>
                 <label className="flex items-center gap-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={draft.alerts.showAlertLines}
-                    onChange={(e) =>
-                      updateSection('alerts', { showAlertLines: e.target.checked })
-                    }
-                    className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
+                    onCheckedChange={(c) => updateSection('alerts', { showAlertLines: Boolean(c) })}
                   />
                   <span>Alert lines on chart</span>
                 </label>
                 <label className="flex items-center gap-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={draft.alerts.onlyActiveAlerts}
-                    onChange={(e) =>
-                      updateSection('alerts', { onlyActiveAlerts: e.target.checked })
+                    onCheckedChange={(c) =>
+                      updateSection('alerts', { onlyActiveAlerts: Boolean(c) })
                     }
-                    className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
                   />
                   <span>Only active alerts</span>
                 </label>
-                <div className="grid grid-cols-[130px_1fr_36px] items-center gap-2">
+                <div className="grid grid-cols-[130px_1fr_36px] items-center gap-3">
                   <span>Alert volume</span>
-                  <input
-                    type="range"
+                  <Slider
                     min={0}
                     max={100}
-                    value={draft.alerts.alertSoundVolume}
-                    onChange={(e) =>
-                      updateSection('alerts', { alertSoundVolume: Number(e.target.value) })
-                    }
-                    className="accent-[#3b82f6] cursor-pointer"
+                    value={[draft.alerts.alertSoundVolume]}
+                    onValueChange={(val) => {
+                      const v = Array.isArray(val) ? val[0] : val;
+                      if (typeof v === 'number') updateSection('alerts', { alertSoundVolume: v });
+                    }}
                   />
-                  <span className="font-mono-tabular text-[11px] text-right text-[#8b96a8]">
+                  <span className="font-mono-tabular text-[11px] text-right text-muted-foreground">
                     {draft.alerts.alertSoundVolume}%
                   </span>
                 </div>
                 <label className="flex items-center gap-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={draft.alerts.autoHideToasts}
-                    onChange={(e) =>
-                      updateSection('alerts', { autoHideToasts: e.target.checked })
-                    }
-                    className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
+                    onCheckedChange={(c) => updateSection('alerts', { autoHideToasts: Boolean(c) })}
                   />
                   <span>Automatically hide alert toasts</span>
                 </label>
@@ -786,18 +755,16 @@ export function ChartSettingsModal({
             {/* TAB 7: EVENTS */}
             {activeTab === 'events' && (
               <div className="space-y-3">
-                <div className="text-[10px] font-semibold tracking-wider uppercase text-[#787b86]">
-                  Sessions & Events
+                <div className="text-[10px] font-semibold tracking-wider uppercase text-muted-foreground">
+                  Sessions &amp; Events
                 </div>
                 <div className="flex items-center justify-between gap-3">
                   <label className="flex items-center gap-2.5 cursor-pointer">
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       checked={draft.events.showSessionBreaks}
-                      onChange={(e) =>
-                        updateSection('events', { showSessionBreaks: e.target.checked })
+                      onCheckedChange={(c) =>
+                        updateSection('events', { showSessionBreaks: Boolean(c) })
                       }
-                      className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
                     />
                     <span>Session breaks (UTC daily divider lines)</span>
                   </label>
@@ -809,28 +776,24 @@ export function ChartSettingsModal({
                     onChange={(e) =>
                       updateSection('events', { sessionBreaksColor: e.target.value })
                     }
-                    className="w-8 h-7 rounded border border-[#363a45] bg-[#1e222d] p-0.5 cursor-pointer shrink-0"
+                    className="w-8 h-7 rounded border border-border bg-background p-0.5 cursor-pointer shrink-0"
                   />
                 </div>
                 <label className="flex items-center gap-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={draft.events.showSessionClock}
-                    onChange={(e) =>
-                      updateSection('events', { showSessionClock: e.target.checked })
+                    onCheckedChange={(c) =>
+                      updateSection('events', { showSessionClock: Boolean(c) })
                     }
-                    className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
                   />
-                  <span>Trading Sessions progress pill & UTC clock</span>
+                  <span>Trading Sessions progress pill &amp; UTC clock</span>
                 </label>
                 <label className="flex items-center gap-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={draft.events.showSessionBoxes}
-                    onChange={(e) =>
-                      updateSection('events', { showSessionBoxes: e.target.checked })
+                    onCheckedChange={(c) =>
+                      updateSection('events', { showSessionBoxes: Boolean(c) })
                     }
-                    className="accent-[#f1f5f9] w-4 h-4 cursor-pointer"
                   />
                   <span>Session boxes on chart (Asia / London / New York)</span>
                 </label>
@@ -839,39 +802,44 @@ export function ChartSettingsModal({
           </div>
         </div>
 
-        {/* Footer matching TradingView Settings */}
-        <div className="px-5 py-3 border-t border-[#2a2e39] flex items-center justify-between gap-2 shrink-0 bg-[#131722]">
-          <button
+        {/* Footer */}
+        <DialogFooter className="mx-0 mb-0 px-5 py-3 border-t border-border flex-row items-center justify-between gap-2 shrink-0 bg-card/50 sm:justify-between">
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             onClick={() => setDraft(cloneSettings(DEFAULT_CHART_SETTINGS))}
-            className="px-3 py-1.5 rounded-md border border-[#363a45] text-xs text-[#d1d4dc] hover:bg-[#1e222d] inline-flex items-center gap-1.5 cursor-pointer"
+            className="text-xs gap-1.5"
           >
             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Reset Defaults</span>
-          </button>
+          </Button>
 
           <div className="flex items-center gap-2">
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
               onClick={onClose}
-              className="px-4 py-1.5 rounded-md border border-[#363a45] text-xs font-medium text-[#d1d4dc] hover:bg-[#1e222d] cursor-pointer"
+              className="text-xs font-medium px-4"
             >
               Cancel
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              size="sm"
               data-testid="chart-settings-ok-btn"
               onClick={() => {
                 onApply(draft);
                 onClose();
               }}
-              className="px-5 py-1.5 rounded-md bg-[#f1f5f9] text-[#07090e] text-xs font-semibold hover:bg-white cursor-pointer"
+              className="bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold px-5"
             >
               Ok
-            </button>
+            </Button>
           </div>
-        </div>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

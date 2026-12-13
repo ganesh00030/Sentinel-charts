@@ -13,6 +13,9 @@ Production-grade TradingView-class crypto futures terminal powered **exclusively
 2. In **Render Dashboard**, click **New → Web Service** (Docker runtime via `Dockerfile`) or **New → Blueprint** (`render.yaml`) connected to your repo.
 3. Configure environment variables (`JWT_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `GEMINI_API_KEY`, and Firebase `VITE_FIREBASE_*` keys as needed).
 
+## UI & Design System
+- **SENTINEL Theme (`SENTINEL_THEME.md`):** Built on shadcn (`base-nova` / Base UI + Tailwind CSS v4) with dark OKLCH design tokens, `Roboto Variable` typography, and native `@luxalgo/vela` chart dialog bindings defined in `src/index.css` and `components.json`.
+
 ## Build the Android App (Capacitor + Gradle)
 1. Point the Android build to your live Render URL:
    ```bash
@@ -20,4 +23,3 @@ Production-grade TradingView-class crypto futures terminal powered **exclusively
    npm run android:sync
    ```
 2. Open in Android Studio (`npm run android:open`) or push to `main` to trigger the GitHub Actions workflow **Build Sentinel Chart Terminal Android APK** (`.github/workflows/android-apk.yml`).
-

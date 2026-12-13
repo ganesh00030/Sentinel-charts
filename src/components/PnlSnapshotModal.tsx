@@ -27,6 +27,15 @@ import {
   saveSnapshotImageToDevice,
   shareSnapshotImageToApps,
 } from '../lib/nativeBridge';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
 
 interface PnlSnapshotModalProps {
   open: boolean;
@@ -246,47 +255,44 @@ export function PnlSnapshotModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Share PnL Snapshot"
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-2.5 sm:p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg bg-[#090f1e] border border-[#1e2d4a] rounded-xl overflow-hidden shadow-2xl flex flex-col max-h-[94dvh]"
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        aria-label="Share PnL Snapshot"
+        className="sm:max-w-lg bg-popover border border-border rounded-xl p-0 gap-0 overflow-hidden shadow-2xl flex flex-col max-h-[94dvh]"
       >
         {/* Header */}
-        <div className="px-4 py-3 border-b border-[#18243c] flex items-center justify-between bg-[#0c1326] gap-3">
+        <DialogHeader className="px-4 py-3 border-b border-border flex-row items-center justify-between bg-card/50 gap-3 space-y-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <SentinelBotLogo className="w-7 h-7 shrink-0" />
             <div className="min-w-0">
-              <h2 className="font-sentinel-brand text-xs sm:text-sm font-bold tracking-wider uppercase text-[#e6eefc] truncate">
-                PnL Snapshot · <span className="text-[#00e0ff]">{payload.symbol}</span>{' '}
-                <span className={payload.side === 'long' ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}>
+              <DialogTitle className="text-xs sm:text-sm font-semibold tracking-wide text-foreground truncate">
+                PnL Snapshot · <span className="text-chart-1">{payload.symbol}</span>{' '}
+                <span className={payload.side === 'long' ? 'text-emerald-400' : 'text-rose-400'}>
                   {sideSlug} {payload.leverage}x
                 </span>
-              </h2>
-              <p className="text-[11px] text-[#93a7c8] truncate">
+              </DialogTitle>
+              <p className="text-[11px] text-muted-foreground truncate mt-0.5">
                 {outcomeTitle} · {payload.accountLabel}
               </p>
             </div>
           </div>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             onClick={onClose}
             aria-label="Close PnL snapshot modal"
-            className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#131d36] transition-colors cursor-pointer shrink-0"
+            className="text-muted-foreground hover:text-foreground shrink-0"
           >
             <X className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </div>
+          </Button>
+        </DialogHeader>
 
         {/* Scrollable Content */}
-        <div className="p-3.5 sm:p-4 overflow-y-auto space-y-3">
+        <div className="p-3.5 sm:p-4 overflow-y-auto overscroll-contain touch-pan-y space-y-3">
           {/* Live Rendered 1:1 Square Obsidian PNG Preview */}
-          <div className="rounded-lg border border-[#18243c] bg-[#04060d] overflow-hidden flex items-center justify-center p-2">
+          <div className="rounded-lg border border-border bg-background overflow-hidden flex items-center justify-center p-2">
             {dataUrl ? (
               <img
                 src={dataUrl}
@@ -295,78 +301,67 @@ export function PnlSnapshotModal({
               />
             ) : (
               <div className="w-full max-w-[380px] aspect-square flex items-center justify-center">
-                <span className="text-xs text-[#93a7c8]">Rendering Sentinel PnL card...</span>
+                <span className="text-xs text-muted-foreground">Rendering Sentinel PnL card...</span>
               </div>
             )}
           </div>
 
-          {/* Display Details Toggles + Optional Duration Input when exchange lacks open timestamp */}
-          <div className="rounded-lg border border-[#18243c] bg-[#070b16] p-2.5 space-y-2.5">
+          {/* Display Details Toggles + Optional Duration Input */}
+          <div className="rounded-lg border border-border bg-background/70 p-2.5 space-y-2.5">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
-              <label className="inline-flex items-center gap-1.5 text-[#cbd5e1] cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={showRoi}
-                  onChange={(e) => setShowRoi(e.target.checked)}
-                  className="accent-[#00e0ff] rounded cursor-pointer"
-                />
+              <label className="inline-flex items-center gap-1.5 text-foreground cursor-pointer select-none">
+                <Checkbox checked={showRoi} onCheckedChange={(c) => setShowRoi(Boolean(c))} />
                 <span>ROI %</span>
               </label>
 
-              <label className="inline-flex items-center gap-1.5 text-[#cbd5e1] cursor-pointer select-none">
-                <input
-                  type="checkbox"
+              <label className="inline-flex items-center gap-1.5 text-foreground cursor-pointer select-none">
+                <Checkbox
                   checked={showDuration}
-                  onChange={(e) => setShowDuration(e.target.checked)}
-                  className="accent-[#00e0ff] rounded cursor-pointer"
+                  onCheckedChange={(c) => setShowDuration(Boolean(c))}
                 />
                 <span>Duration</span>
               </label>
 
-              <label className="inline-flex items-center gap-1.5 text-[#cbd5e1] cursor-pointer select-none">
-                <input
-                  type="checkbox"
+              <label className="inline-flex items-center gap-1.5 text-foreground cursor-pointer select-none">
+                <Checkbox
                   checked={showAccount}
-                  onChange={(e) => setShowAccount(e.target.checked)}
-                  className="accent-[#00e0ff] rounded cursor-pointer"
+                  onCheckedChange={(c) => setShowAccount(Boolean(c))}
                 />
                 <span>Account</span>
               </label>
 
-              <label className="inline-flex items-center gap-1.5 text-[#cbd5e1] cursor-pointer select-none">
-                <input
-                  type="checkbox"
+              <label className="inline-flex items-center gap-1.5 text-foreground cursor-pointer select-none">
+                <Checkbox
                   checked={showUsername}
-                  onChange={(e) => setShowUsername(e.target.checked)}
-                  className="accent-[#00e0ff] rounded cursor-pointer"
+                  onCheckedChange={(c) => setShowUsername(Boolean(c))}
                 />
                 <span>Username</span>
               </label>
             </div>
 
             {showDuration && (
-              <div className="flex items-center gap-2 pt-1.5 border-t border-[#141e33]">
-                <Clock className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
-                <span className="text-[11px] text-[#93a7c8] shrink-0">Duration:</span>
-                <input
+              <div className="flex items-center gap-2 pt-2 border-t border-border">
+                <Clock className="w-3.5 h-3.5 text-chart-2 shrink-0" aria-hidden="true" />
+                <span className="text-[11px] text-muted-foreground shrink-0">Duration:</span>
+                <Input
                   type="text"
                   value={customDurationText}
                   onChange={(e) => setCustomDurationText(e.target.value)}
                   placeholder={autoDurationText ? `Auto (${autoDurationText})` : 'e.g. 2h 15m'}
                   maxLength={24}
                   aria-label="Trade duration override"
-                  className="flex-1 min-w-0 px-2 py-1 rounded bg-[#04060d] border border-[#1e2d4a] focus:border-[#00e0ff] outline-none text-xs font-mono-tabular text-[#e6eefc] placeholder:text-[#64779a]"
+                  className="flex-1 min-w-0 h-7 bg-background text-xs font-mono-tabular text-foreground"
                 />
               </div>
             )}
           </div>
 
           {/* Firebase Snapshot Username Bar */}
-          <div className="rounded-lg border border-[#18243c] bg-[#070b16] px-3 py-2">
+          <div className="rounded-lg border border-border bg-background/70 px-3 py-2">
             {editingUsername && firebaseSignedIn && onSaveUsername ? (
               <form onSubmit={(e) => void handleSaveInlineUsername(e)} className="flex items-center gap-2">
-                <AtSign className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
-                <input
+                <AtSign className="w-3.5 h-3.5 text-chart-2 shrink-0" aria-hidden="true" />
+                <Input
                   type="text"
                   value={usernameDraft}
                   onChange={(e) => setUsernameDraft(e.target.value)}
@@ -374,34 +369,37 @@ export function PnlSnapshotModal({
                   maxLength={32}
                   disabled={savingUsername}
                   autoFocus
-                  className="flex-1 min-w-0 px-2.5 py-1 rounded bg-[#04060d] border border-[#1e2d4a] focus:border-[#00e0ff] outline-none text-xs text-[#e6eefc] placeholder:text-[#64779a]"
+                  className="flex-1 min-w-0 h-7 bg-background text-xs text-foreground"
                 />
-                <button
+                <Button
                   type="submit"
+                  size="xs"
                   disabled={savingUsername}
-                  className="px-2.5 py-1 rounded sentinel-grad-btn text-xs font-semibold cursor-pointer shrink-0"
+                  className="bg-primary text-primary-foreground hover:bg-primary/90 font-semibold shrink-0"
                 >
                   {savingUsername ? 'Saving...' : 'Save'}
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="xs"
                   disabled={savingUsername}
                   onClick={() => {
                     setEditingUsername(false);
                     setUsernameDraft(snapshotUsername ?? '');
                   }}
-                  className="px-2 py-1 rounded text-xs text-[#93a7c8] hover:text-[#e6eefc] cursor-pointer shrink-0"
+                  className="text-muted-foreground hover:text-foreground shrink-0"
                 >
                   Cancel
-                </button>
+                </Button>
               </form>
             ) : (
               <div className="flex items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <AtSign className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
-                  <span className="text-[#93a7c8] truncate">
+                  <AtSign className="w-3.5 h-3.5 text-chart-2 shrink-0" aria-hidden="true" />
+                  <span className="text-muted-foreground truncate">
                     Username:{' '}
-                    <strong className="text-[#e6eefc]">
+                    <strong className="text-foreground">
                       {snapshotUsername ? snapshotUsername : 'None (Gmail name hidden)'}
                     </strong>
                   </span>
@@ -410,7 +408,7 @@ export function PnlSnapshotModal({
                   <button
                     type="button"
                     onClick={() => setEditingUsername(true)}
-                    className="text-[#00e0ff] hover:underline font-medium shrink-0 cursor-pointer"
+                    className="text-chart-1 hover:underline font-medium shrink-0 cursor-pointer"
                   >
                     {snapshotUsername ? 'Edit Username' : 'Create Username'}
                   </button>
@@ -421,7 +419,7 @@ export function PnlSnapshotModal({
                       onClose();
                       onOpenAuth();
                     }}
-                    className="text-[#00e0ff] hover:underline font-medium shrink-0 cursor-pointer"
+                    className="text-chart-1 hover:underline font-medium shrink-0 cursor-pointer"
                   >
                     Sign in to set username
                   </button>
@@ -431,53 +429,55 @@ export function PnlSnapshotModal({
           </div>
 
           {status && (
-            <div className="flex items-center gap-2 text-xs text-[#00ff9d] bg-[#00ff9d]/10 border border-[#00ff9d]/35 rounded-md px-3 py-2">
+            <div className="flex items-center gap-2 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/35 rounded-md px-3 py-2">
               <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{status}</span>
             </div>
           )}
 
           {error && (
-            <div className="flex items-center gap-2 text-xs text-[#ff4d6d] bg-[#ff4d6d]/10 border border-[#ff4d6d]/35 rounded-md px-3 py-2">
+            <div className="flex items-center gap-2 text-xs text-destructive bg-destructive/10 border border-destructive/35 rounded-md px-3 py-2">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{error}</span>
             </div>
           )}
 
-          {/* Action Bar: Copy Image, Save, Share */}
+          {/* Action Bar */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
-            <button
+            <Button
               type="button"
               disabled={!dataUrl || copying}
               onClick={() => void handleCopyImage()}
-              className="min-h-[42px] py-2.5 px-3 rounded-lg sentinel-grad-btn font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-40 transition-all cursor-pointer"
+              className="h-10 bg-primary text-primary-foreground hover:bg-primary/90 font-semibold text-xs gap-1.5"
             >
               <Copy className="w-4 h-4" aria-hidden="true" />
               <span>{copying ? 'Copying...' : 'Copy Image'}</span>
-            </button>
+            </Button>
 
-            <button
+            <Button
               type="button"
+              variant="outline"
               disabled={!dataUrl || saving}
               onClick={() => void handleSaveImage()}
-              className="min-h-[42px] py-2.5 px-3 rounded-lg bg-[#0c1326] text-[#e6eefc] border border-[#1e2d4a] font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap hover:border-[#00e0ff] disabled:opacity-40 transition-colors cursor-pointer"
+              className="h-10 font-semibold text-xs gap-1.5"
             >
-              <Download className="w-4 h-4 text-[#00e0ff]" aria-hidden="true" />
+              <Download className="w-4 h-4 text-chart-2" aria-hidden="true" />
               <span>{saving ? 'Saving...' : nativeAndroid ? 'Save to Gallery' : 'Save Image'}</span>
-            </button>
+            </Button>
 
-            <button
+            <Button
               type="button"
+              variant="outline"
               disabled={!dataUrl || sharing}
               onClick={() => void handleShareImage()}
-              className="min-h-[42px] py-2.5 px-3 rounded-lg bg-[#0c1326] text-[#e6eefc] border border-[#1e2d4a] font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap hover:border-[#00e0ff] disabled:opacity-40 transition-colors cursor-pointer"
+              className="h-10 font-semibold text-xs gap-1.5"
             >
-              <Share2 className="w-4 h-4 text-[#00e0ff]" aria-hidden="true" />
+              <Share2 className="w-4 h-4 text-chart-2" aria-hidden="true" />
               <span>{sharing ? 'Opening Share...' : 'Share Image'}</span>
-            </button>
+            </Button>
           </div>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

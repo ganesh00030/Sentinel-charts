@@ -20,6 +20,10 @@ import {
 } from 'lucide-react';
 import type { ChartType, TradingSessionSettings, UserProfile } from '../../shared/types';
 import { TradingViewIndicatorsIcon } from './SentinelLogoIcon';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
+import { ScrollArea } from '@/components/ui/scroll-area';
 
 interface MobileAllSettingsSheetProps {
   open: boolean;
@@ -60,10 +64,6 @@ const CHART_TYPE_OPTIONS: Array<{ id: ChartType; label: string }> = [
   { id: 'heikin_ashi', label: 'Heikin Ashi' },
 ];
 
-/**
- * Comprehensive "All Settings & Tools" sheet opened via the horizontal 3-dots (⋯) icon
- * in the compact mobile roller bar, exposing every app setting and tool cleanly.
- */
 export function MobileAllSettingsSheet({
   open,
   chartType,
@@ -91,283 +91,281 @@ export function MobileAllSettingsSheet({
   onOpenAuth,
   onClose,
 }: MobileAllSettingsSheetProps) {
-  if (!open) return null;
-
   const runAndClose = (fn: () => void) => {
     onClose();
     fn();
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="All App Settings and Tools"
-      data-testid="mobile-all-settings-sheet"
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center sm:p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-md max-h-[84dvh] bg-[#0d1118] border-t sm:border border-[#242e40] rounded-t-2xl sm:rounded-xl shadow-2xl flex flex-col overflow-hidden"
+    <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        aria-label="All App Settings and Tools"
+        data-testid="mobile-all-settings-sheet"
+        className="w-full sm:max-w-md max-h-[84dvh] min-h-0 p-0 gap-0 bg-popover text-popover-foreground border-t sm:border border-border rounded-t-2xl sm:rounded-xl shadow-2xl flex flex-col overflow-hidden max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:max-w-full"
       >
-        <div className="px-4 py-3 border-b border-[#1a2232] flex items-center justify-between">
+        <div className="sm:hidden flex justify-center pt-2.5 pb-0.5 shrink-0">
+          <span className="w-10 h-1 rounded-full bg-muted-foreground/30" aria-hidden="true" />
+        </div>
+
+        <div className="px-4 py-3 border-b border-border flex items-center justify-between shrink-0">
           <div>
-            <h2 className="font-sentinel text-sm font-bold tracking-wider uppercase text-[#f1f5f9]">
+            <h2 className="text-sm font-bold tracking-wider uppercase text-foreground">
               All Settings & Tools
             </h2>
-            <p className="text-[11px] text-[#8b96a8]">
+            <p className="text-[11px] text-muted-foreground">
               Chart settings, candle styles, sessions, trading & backup
             </p>
           </div>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-xs"
             onClick={onClose}
             aria-label="Close all settings menu"
-            className="p-1.5 rounded text-[#8b96a8] hover:text-[#f1f5f9] cursor-pointer"
+            className="text-muted-foreground hover:text-foreground"
           >
             <X className="w-4 h-4" aria-hidden="true" />
-          </button>
+          </Button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
-          {/* Candle Style Selector (includes Volume Candles) */}
-          <section className="space-y-2">
-            <div className="flex items-center gap-1.5 text-[10px] font-sentinel font-bold uppercase tracking-wider text-[#8b96a8]">
-              <CandlestickChart className="w-3.5 h-3.5 text-[#10b981]" aria-hidden="true" />
-              <span>Chart Style</span>
-            </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {CHART_TYPE_OPTIONS.map((opt) => {
-                const active = chartType === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      onChangeChartType(opt.id);
-                      onClose();
-                    }}
-                    className={`px-2 py-1.5 rounded border text-[11px] font-medium transition-colors cursor-pointer truncate ${
-                      active
-                        ? 'bg-[#10b981]/15 border-[#10b981] text-[#10b981] font-semibold'
-                        : 'bg-[#07090e] border-[#1e293b] text-[#cbd5e1] hover:border-[#334155]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Primary Chart & App Settings */}
-          <section className="space-y-1.5">
-            <div className="text-[10px] font-sentinel font-bold uppercase tracking-wider text-[#8b96a8]">
-              Chart & App Settings
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() => runAndClose(onOpenChartSettings)}
-                className="flex items-center gap-2 px-3 py-2.5 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#10b981] text-left text-xs text-[#f1f5f9] cursor-pointer"
-              >
-                <SlidersHorizontal className="w-4 h-4 text-[#10b981] shrink-0" aria-hidden="true" />
-                <span className="truncate font-medium">Chart Settings</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => runAndClose(onOpenWorkspaceSettings)}
-                className="flex items-center gap-2 px-3 py-2.5 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#10b981] text-left text-xs text-[#f1f5f9] cursor-pointer"
-              >
-                <Download className="w-4 h-4 text-[#38bdf8] shrink-0" aria-hidden="true" />
-                <span className="truncate font-medium">Backup & Auto-Save</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => runAndClose(onOpenGoToDate)}
-                className="flex items-center gap-2 px-3 py-2.5 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#10b981] text-left text-xs text-[#f1f5f9] cursor-pointer"
-              >
-                <Calendar className="w-4 h-4 text-[#00e0ff] shrink-0" aria-hidden="true" />
-                <span className="truncate font-medium">Go to Date</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => runAndClose(onToggleFullscreen)}
-                className="flex items-center gap-2 px-3 py-2.5 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#10b981] text-left text-xs text-[#f1f5f9] cursor-pointer"
-              >
-                <Maximize2 className="w-4 h-4 text-[#94a3b8] shrink-0" aria-hidden="true" />
-                <span className="truncate font-medium">
-                  {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Chart'}
-                </span>
-              </button>
-            </div>
-
-            {/* Inline Trading Sessions Toggles */}
-            <div className="bg-[#07090e] border border-[#1e293b] rounded-lg px-3 py-2 space-y-2 mt-1.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="inline-flex items-center gap-2 text-[#cbd5e1]">
-                  <Clock className="w-3.5 h-3.5 text-[#ec4899]" aria-hidden="true" />
-                  <span>Running Session Progress Pill</span>
-                </span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={sessionSettings.showClock}
-                  onClick={onToggleSessionClock}
-                  className={`relative inline-flex h-4 w-8 items-center rounded-full transition-colors cursor-pointer ${
-                    sessionSettings.showClock ? 'bg-[#10b981]' : 'bg-[#2a3447]'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
-                      sessionSettings.showClock ? 'translate-x-4' : 'translate-x-0.5'
-                    }`}
-                  />
-                </button>
+        <ScrollArea className="flex-1 min-h-0">
+          <div className="p-3.5 pb-6 pb-safe space-y-4">
+            {/* Candle Style Selector */}
+            <section className="space-y-2">
+              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                <CandlestickChart className="w-3.5 h-3.5 text-chart-2" aria-hidden="true" />
+                <span>Chart Style</span>
               </div>
-              <div className="flex items-center justify-between text-xs border-t border-[#141b28] pt-2">
-                <span className="text-[#cbd5e1] pl-5">Session Boxes on Chart</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={sessionSettings.showSessionBoxes}
-                  onClick={onToggleSessionBoxes}
-                  className={`relative inline-flex h-4 w-8 items-center rounded-full transition-colors cursor-pointer ${
-                    sessionSettings.showSessionBoxes ? 'bg-[#10b981]' : 'bg-[#2a3447]'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${
-                      sessionSettings.showSessionBoxes ? 'translate-x-4' : 'translate-x-0.5'
-                    }`}
-                  />
-                </button>
+              <div className="grid grid-cols-3 gap-1.5">
+                {CHART_TYPE_OPTIONS.map((opt) => {
+                  const active = chartType === opt.id;
+                  return (
+                    <Button
+                      key={opt.id}
+                      type="button"
+                      variant={active ? 'default' : 'outline'}
+                      size="sm"
+                      onClick={() => {
+                        onChangeChartType(opt.id);
+                        onClose();
+                      }}
+                      className={`px-2 text-[11px] font-medium truncate ${
+                        active
+                          ? 'bg-primary text-primary-foreground border-primary font-semibold'
+                          : 'bg-background/60 border-border text-foreground hover:bg-accent'
+                      }`}
+                    >
+                      {opt.label}
+                    </Button>
+                  );
+                })}
               </div>
-            </div>
-          </section>
+            </section>
 
-          {/* Trading, Analysis & Workspace Tools */}
-          <section className="space-y-1.5">
-            <div className="text-[10px] font-sentinel font-bold uppercase tracking-wider text-[#8b96a8]">
-              Trading & Analysis Tools
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={() => runAndClose(onOpenTradePanel)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#10b981] text-left text-xs text-[#f1f5f9] cursor-pointer"
-              >
-                <ArrowLeftRight className="w-4 h-4 text-[#10b981] shrink-0" aria-hidden="true" />
-                <span className="truncate">Trade (Paper/Bybit)</span>
-              </button>
+            {/* Primary Chart & App Settings */}
+            <section className="space-y-1.5">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                Chart & App Settings
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => runAndClose(onOpenChartSettings)}
+                  className="justify-start gap-2 px-3 py-2.5 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                >
+                  <SlidersHorizontal className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
+                  <span className="truncate font-medium">Chart Settings</span>
+                </Button>
 
-              <button
-                type="button"
-                onClick={() => runAndClose(onOpenIndicators)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#10b981] text-left text-xs text-[#f1f5f9] cursor-pointer"
-              >
-                <TradingViewIndicatorsIcon className="w-4 h-4 text-[#10b981] shrink-0" />
-                <span className="truncate">Indicators & SMC</span>
-              </button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => runAndClose(onOpenWorkspaceSettings)}
+                  className="justify-start gap-2 px-3 py-2.5 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                >
+                  <Download className="w-4 h-4 text-chart-1 shrink-0" aria-hidden="true" />
+                  <span className="truncate font-medium">Backup & Auto-Save</span>
+                </Button>
 
-              <button
-                type="button"
-                onClick={() => runAndClose(onOpenDrawings)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#10b981] text-left text-xs text-[#f1f5f9] cursor-pointer"
-              >
-                <PenTool className="w-4 h-4 text-[#cbd5e1] shrink-0" aria-hidden="true" />
-                <span className="truncate">Drawings & Favs</span>
-              </button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => runAndClose(onOpenGoToDate)}
+                  className="justify-start gap-2 px-3 py-2.5 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                >
+                  <Calendar className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
+                  <span className="truncate font-medium">Go to Date</span>
+                </Button>
 
-              <button
-                type="button"
-                onClick={() => runAndClose(onOpenAiBot)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#38bdf8] text-left text-xs text-[#f1f5f9] cursor-pointer"
-              >
-                <Bot className="w-4 h-4 text-[#38bdf8] shrink-0" aria-hidden="true" />
-                <span className="truncate">AI Chart Bot</span>
-              </button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => runAndClose(onToggleFullscreen)}
+                  className="justify-start gap-2 px-3 py-2.5 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                >
+                  <Maximize2 className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
+                  <span className="truncate font-medium">
+                    {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Chart'}
+                  </span>
+                </Button>
+              </div>
 
-              <button
-                type="button"
-                onClick={() => runAndClose(onOpenSnapshot)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#10b981] text-left text-xs text-[#f1f5f9] cursor-pointer"
-              >
-                <Camera className="w-4 h-4 text-[#94a3b8] shrink-0" aria-hidden="true" />
-                <span className="truncate">Snapshot & Share</span>
-              </button>
+              {/* Inline Trading Sessions Toggles */}
+              <div className="bg-background/60 border border-border rounded-lg px-3 py-2.5 space-y-2.5 mt-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="inline-flex items-center gap-2 text-foreground">
+                    <Clock className="w-3.5 h-3.5 text-pink-400" aria-hidden="true" />
+                    <span>Running Session Progress Pill</span>
+                  </span>
+                  <Switch
+                    checked={sessionSettings.showClock}
+                    onCheckedChange={onToggleSessionClock}
+                    aria-label="Running Session Progress Pill"
+                  />
+                </div>
+                <div className="flex items-center justify-between text-xs border-t border-border pt-2">
+                  <span className="text-foreground pl-5">Session Boxes on Chart</span>
+                  <Switch
+                    checked={sessionSettings.showSessionBoxes}
+                    onCheckedChange={onToggleSessionBoxes}
+                    aria-label="Session Boxes on Chart"
+                  />
+                </div>
+              </div>
+            </section>
 
-              <button
-                type="button"
-                onClick={() => runAndClose(onToggleReplay)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#00e0ff] text-left text-xs text-[#f1f5f9] cursor-pointer"
-              >
-                <PlayCircle className="w-4 h-4 text-[#00e0ff] shrink-0" aria-hidden="true" />
-                <span className="truncate">Bar Replay</span>
-              </button>
+            {/* Trading, Analysis & Workspace Tools */}
+            <section className="space-y-1.5">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                Trading & Analysis Tools
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => runAndClose(onOpenTradePanel)}
+                  className="justify-start gap-2 px-3 py-2 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                >
+                  <ArrowLeftRight className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Trade (Paper/Bybit)</span>
+                </Button>
 
-              <button
-                type="button"
-                onClick={() => runAndClose(onOpenAlerts)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#00e0ff] text-left text-xs text-[#f1f5f9] cursor-pointer"
-              >
-                <Bell className="w-4 h-4 text-[#00e0ff] shrink-0" aria-hidden="true" />
-                <span className="truncate">SMC Alerts</span>
-              </button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => runAndClose(onOpenIndicators)}
+                  className="justify-start gap-2 px-3 py-2 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                >
+                  <TradingViewIndicatorsIcon className="w-4 h-4 text-chart-2 shrink-0" />
+                  <span className="truncate">Indicators & SMC</span>
+                </Button>
 
-              <button
-                type="button"
-                onClick={() => runAndClose(onOpenNotes)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#10b981] text-left text-xs text-[#f1f5f9] cursor-pointer"
-              >
-                <FileText className="w-4 h-4 text-[#94a3b8] shrink-0" aria-hidden="true" />
-                <span className="truncate">Analysis Notes</span>
-              </button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => runAndClose(onOpenDrawings)}
+                  className="justify-start gap-2 px-3 py-2 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                >
+                  <PenTool className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
+                  <span className="truncate">Drawings & Favs</span>
+                </Button>
 
-              <button
-                type="button"
-                onClick={() => runAndClose(onOpenWatchlist)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#10b981] text-left text-xs text-[#f1f5f9] cursor-pointer"
-              >
-                <List className="w-4 h-4 text-[#cbd5e1] shrink-0" aria-hidden="true" />
-                <span className="truncate">Watchlists</span>
-              </button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => runAndClose(onOpenAiBot)}
+                  className="justify-start gap-2 px-3 py-2 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                >
+                  <Bot className="w-4 h-4 text-chart-1 shrink-0" aria-hidden="true" />
+                  <span className="truncate">AI Chart Bot</span>
+                </Button>
 
-              <button
-                type="button"
-                onClick={() => runAndClose(onOpenSymbolSearch)}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#07090e] border border-[#1e293b] hover:border-[#10b981] text-left text-xs text-[#f1f5f9] cursor-pointer"
-              >
-                <Search className="w-4 h-4 text-[#cbd5e1] shrink-0" aria-hidden="true" />
-                <span className="truncate">Search Perps</span>
-              </button>
-            </div>
-          </section>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => runAndClose(onOpenSnapshot)}
+                  className="justify-start gap-2 px-3 py-2 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                >
+                  <Camera className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
+                  <span className="truncate">Snapshot & Share</span>
+                </Button>
 
-          {/* Account */}
-          <button
-            type="button"
-            onClick={() => runAndClose(onOpenAuth)}
-            className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg bg-[#111827] border border-[#1e293b] hover:border-[#10b981] text-xs cursor-pointer"
-          >
-            <span className="inline-flex items-center gap-2 text-[#f1f5f9] font-medium">
-              <User className="w-4 h-4 text-[#10b981]" aria-hidden="true" />
-              <span>
-                {user
-                  ? firebaseUsername
-                    ? `@${firebaseUsername} · Set Username`
-                    : 'Firebase Account · Set Username'
-                  : 'Sign In / Cloud Sync'}
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => runAndClose(onToggleReplay)}
+                  className="justify-start gap-2 px-3 py-2 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                >
+                  <PlayCircle className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
+                  <span className="truncate">Bar Replay</span>
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => runAndClose(onOpenAlerts)}
+                  className="justify-start gap-2 px-3 py-2 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                >
+                  <Bell className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
+                  <span className="truncate">SMC Alerts</span>
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => runAndClose(onOpenNotes)}
+                  className="justify-start gap-2 px-3 py-2 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                >
+                  <FileText className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
+                  <span className="truncate">Analysis Notes</span>
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => runAndClose(onOpenWatchlist)}
+                  className="justify-start gap-2 px-3 py-2 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                >
+                  <List className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
+                  <span className="truncate">Watchlists</span>
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => runAndClose(onOpenSymbolSearch)}
+                  className="justify-start gap-2 px-3 py-2 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                >
+                  <Search className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
+                  <span className="truncate">Search Perps</span>
+                </Button>
+              </div>
+            </section>
+
+            {/* Account */}
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => runAndClose(onOpenAuth)}
+              className="w-full justify-between px-3 py-2.5 h-auto rounded-lg border border-border text-xs"
+            >
+              <span className="inline-flex items-center gap-2 text-foreground font-medium">
+                <User className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+                <span>
+                  {user
+                    ? firebaseUsername
+                      ? `@${firebaseUsername} · Set Username`
+                      : 'Firebase Account · Set Username'
+                    : 'Sign In / Cloud Sync'}
+                </span>
               </span>
-            </span>
-            <Settings className="w-3.5 h-3.5 text-[#8b96a8]" aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-    </div>
+              <Settings className="w-3.5 h-3.5 text-muted-foreground" aria-hidden="true" />
+            </Button>
+          </div>
+        </ScrollArea>
+      </DialogContent>
+    </Dialog>
   );
 }

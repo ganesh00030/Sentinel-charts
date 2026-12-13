@@ -3274,6 +3274,9 @@ interface VelaNativeRendererLike {
     deps?: {
       dataDblClick?: (x: number, y: number) => void;
     };
+    lastTapT?: number;
+    lastTapX?: number;
+    lastTapY?: number;
     registerTap?: (t: number, x: number, y: number) => void;
     doubleActivate?: (x: number, y: number) => void;
   };
@@ -6394,14 +6397,41 @@ export function installVelaAutoLockSupport(
   };
 }
 
+export interface VelaDoubleTapGuardOptions {
+  /**
+   * Optional guard returning true to suppress Vela's data-area double-click/double-tap
+   * pane maximize toggle (for example while a drawing/alert tool is active or right after
+   * dismissing mobile crosshair).
+   */
+  shouldIgnoreDataDoubleActivate?: (x: number, y: number) => boolean;
+  /**
+   * Optional callback invoked after Vela toggles pane maximize state on data-area
+   * double-click / double-tap.
+   */
+  onDataDoubleActivate?: (
+    x: number,
+    y: number,
+    meta: { isTouch: boolean; maximizedPaneId: string | null }
+  ) => void;
+}
+
+const TOUCH_DOUBLE_TAP_WINDOW_MS = 420;
+const TOUCH_DOUBLE_TAP_RADIUS_PX = 36;
+
 /**
- * Eliminates the double-tap chart flickering glitch in Vela:
- * 1. Disables Vela's built-in `dataDblClick` pane-maximize toggle, which otherwise collapses
- *    and re-expands sub-panes (like Dual RSI) on double-tap/double-click in the data area.
- * 2. Deduplicates Vela's touch `registerTap` against the browser's synthetic `dblclick` event
- *    on Android/mobile WebView so axis resets and drawing double-taps fire once instead of twice.
+ * Stabilizes Vela's data-area double-click / double-tap pane maximize toggle (which
+ * maximizes the chart panel and hides study sub-panes like Dual RSI, then restores on the
+ * next double-click/tap):
+ * 1. Preserves Vela's native `dataDblClick` pane-maximize behavior while honoring
+ *    `shouldIgnoreDataDoubleActivate` guards (active drawing tool, mobile crosshair, etc.).
+ * 2. Expands mobile touch double-tap detection (420ms / 36px) and deduplicates Vela's touch
+ *    `registerTap` against the browser's synthetic `dblclick` event on Android/mobile WebView
+ *    so maximizing/restoring the chart panel never double-fires or flickers.
  */
-export function installVelaDoubleTapGuard(chart: unknown): () => void {
+export function installVelaDoubleTapGuard(
+  chart: unknown,
+  options?: VelaDoubleTapGuardOptions
+): () => void {
   const native = getVelaNativeRenderer(chart);
   if (!native) return () => {};
 
@@ -6421,30 +6451,63 @@ export function installVelaDoubleTapGuard(chart: unknown): () => void {
       ? input.doubleActivate.bind(input)
       : null;
 
-  const noop = () => {};
-  try {
-    native.maximizedPaneId = null;
+  let insideTouchRegisterTap = false;
+  let lastTouchDoubleActivateMs = 0;
+  let guardLastTapT = 0;
+  let guardLastTapX = 0;
+  let guardLastTapY = 0;
+
+  const handleDataDblClick = (x: number, y: number) => {
+    if (options?.shouldIgnoreDataDoubleActivate?.(x, y)) return;
     if (origDataDblClick) {
-      native.dataDblClick = noop;
+      origDataDblClick.call(native, x, y);
+    }
+    const maxId = typeof native.maximizedPaneId === 'string' ? native.maximizedPaneId : null;
+    options?.onDataDoubleActivate?.(x, y, {
+      isTouch: insideTouchRegisterTap,
+      maximizedPaneId: maxId,
+    });
+  };
+
+  try {
+    if (origDataDblClick) {
+      native.dataDblClick = handleDataDblClick;
     }
     if (input?.deps && origDepsDataDblClick) {
-      input.deps.dataDblClick = noop;
+      input.deps.dataDblClick = handleDataDblClick;
     }
   } catch {
     // Safe guard
   }
 
-  let insideTouchRegisterTap = false;
-  let lastTouchDoubleActivateMs = 0;
-
   if (input && origRegisterTap && origDoubleActivate) {
     input.registerTap = (t: number, x: number, y: number) => {
-      insideTouchRegisterTap = true;
-      try {
-        origRegisterTap(t, x, y);
-      } finally {
-        insideTouchRegisterTap = false;
+      if (
+        guardLastTapT > 0 &&
+        t - guardLastTapT <= TOUCH_DOUBLE_TAP_WINDOW_MS &&
+        Math.hypot(x - guardLastTapX, y - guardLastTapY) <= TOUCH_DOUBLE_TAP_RADIUS_PX
+      ) {
+        const tapX = guardLastTapX;
+        const tapY = guardLastTapY;
+        guardLastTapT = 0;
+        input.lastTapT = 0;
+        insideTouchRegisterTap = true;
+        try {
+          if (typeof input.doubleActivate === 'function') {
+            input.doubleActivate(tapX, tapY);
+          } else {
+            origDoubleActivate(tapX, tapY);
+          }
+        } finally {
+          insideTouchRegisterTap = false;
+        }
+        return;
       }
+      guardLastTapT = t;
+      guardLastTapX = x;
+      guardLastTapY = y;
+      // Keep Vela's internal lastTapT reset so origRegisterTap never double-fires on the 2nd tap
+      input.lastTapT = 0;
     };
 
     input.doubleActivate = (x: number, y: number) => {

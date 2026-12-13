@@ -1,7 +1,9 @@
-import { useEffect, useRef } from 'react';
 import { Clock, Star, X } from 'lucide-react';
 import { BYBIT_INTERVALS, type BybitInterval } from '../../shared/types';
 import { INTERVAL_LABELS } from '../lib/format';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 
 interface TimeframePickerModalProps {
   open: boolean;
@@ -29,83 +31,78 @@ export function TimeframePickerModal({
   onToggleFavoriteTimeframe,
   onClose,
 }: TimeframePickerModalProps) {
-  const backdropPointerDownRef = useRef(false);
-
-  useEffect(() => {
-    backdropPointerDownRef.current = false;
-  }, [open]);
-
-  if (!open) return null;
-
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Select chart timeframe"
-      data-testid="timeframe-picker-modal"
-      onPointerDown={(e) => {
-        backdropPointerDownRef.current = e.target === e.currentTarget;
-      }}
-      onClick={(e) => {
-        const shouldClose = e.target === e.currentTarget && backdropPointerDownRef.current;
-        backdropPointerDownRef.current = false;
-        if (shouldClose) onClose();
-      }}
-      className="fixed inset-0 z-[70] bg-black/75 flex items-end sm:items-center justify-center sm:p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-sm bg-[#0d1118] border-t sm:border border-[#1e293b] rounded-t-2xl sm:rounded-xl overflow-hidden shadow-2xl"
+    <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        aria-label="Select chart timeframe"
+        data-testid="timeframe-picker-modal"
+        className="w-full sm:max-w-sm p-0 gap-0 bg-popover text-popover-foreground border-t sm:border border-border rounded-t-2xl sm:rounded-xl overflow-hidden shadow-2xl max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:max-w-full z-[70]"
       >
-        <div className="px-4 py-3 border-b border-[#1a2232] flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Clock className="w-4 h-4 text-[#10b981]" aria-hidden="true" />
+        <div className="sm:hidden flex justify-center pt-2.5 pb-0.5">
+          <span className="w-10 h-1 rounded-full bg-muted-foreground/30" aria-hidden="true" />
+        </div>
+
+        <div className="px-4 py-3 border-b border-border flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Clock className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
             <div>
-              <h2 className="font-sentinel text-sm font-bold tracking-wider uppercase text-[#f1f5f9]">
-                All Timeframes ({BYBIT_INTERVALS.length})
-              </h2>
-              <p className="text-[10px] text-[#64748b]">
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-bold tracking-wider uppercase text-foreground">
+                  All Timeframes
+                </h2>
+                <Badge
+                  variant="secondary"
+                  className="font-mono-tabular text-[11px] h-5 px-2 bg-muted text-foreground"
+                >
+                  {BYBIT_INTERVALS.length}
+                </Badge>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
                 Tap star to include in mobile roller ({favoriteTimeframes.length} favorites)
               </p>
             </div>
           </div>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-xs"
             onClick={onClose}
             aria-label="Close timeframe selector"
-            className="p-1 text-[#8b96a8] hover:text-[#f1f5f9] cursor-pointer"
+            className="text-muted-foreground hover:text-foreground"
           >
             <X className="w-4 h-4" aria-hidden="true" />
-          </button>
+          </Button>
         </div>
 
         <div className="p-4 space-y-4">
           {GROUPS.map((group) => (
             <div key={group.label} className="space-y-2">
-              <div className="text-[10px] font-semibold tracking-wider uppercase text-[#64748b]">
+              <div className="text-[11px] font-medium tracking-wider uppercase text-muted-foreground">
                 {group.label}
               </div>
-              <div className="grid grid-cols-5 gap-1.5">
+              <div className="grid grid-cols-5 gap-2">
                 {group.items.map((tf) => {
                   const selected = tf === activeInterval;
                   const isFav = favoriteTimeframes.includes(tf);
                   return (
                     <div key={tf} className="relative">
-                      <button
+                      <Button
                         type="button"
+                        variant={selected ? 'default' : 'outline'}
                         onClick={() => {
                           onSelectInterval(tf);
                           onClose();
                         }}
                         aria-pressed={selected}
-                        className={`w-full py-2.5 rounded-lg text-xs font-mono-tabular font-bold border transition-colors cursor-pointer ${
+                        className={`w-full h-10 rounded-lg text-xs font-mono-tabular font-bold transition-colors ${
                           selected
-                            ? 'bg-[#10b981] text-[#07090e] border-[#10b981]'
-                            : 'bg-[#07090e] text-[#cbd5e1] border-[#1e293b] hover:border-[#10b981]/60 hover:text-[#f1f5f9]'
+                            ? 'bg-primary text-primary-foreground border-primary hover:bg-primary/90 shadow-sm'
+                            : 'bg-background/60 text-foreground border-border hover:bg-accent'
                         }`}
                       >
                         {INTERVAL_LABELS[tf]}
-                      </button>
+                      </Button>
                       <button
                         type="button"
                         onClick={(e) => {
@@ -118,10 +115,10 @@ export function TimeframePickerModal({
                             : `Add ${INTERVAL_LABELS[tf]} to favorite timeframes`
                         }
                         title={isFav ? 'Remove from favorites' : 'Add to favorites'}
-                        className={`absolute -top-1 -right-1 w-4 h-4 rounded-full flex items-center justify-center border cursor-pointer transition-colors ${
+                        className={`absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full flex items-center justify-center border cursor-pointer transition-colors ${
                           isFav
-                            ? 'bg-[#0d1118] border-[#00e0ff]/70 text-[#00e0ff]'
-                            : 'bg-[#0d1118] border-[#1e293b] text-[#475569] hover:text-[#cbd5e1]'
+                            ? 'bg-popover border-chart-2 text-chart-2'
+                            : 'bg-popover border-border text-muted-foreground hover:text-foreground'
                         }`}
                       >
                         <Star
@@ -137,7 +134,7 @@ export function TimeframePickerModal({
             </div>
           ))}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

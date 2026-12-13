@@ -770,3 +770,64 @@ test('Dual RSI 1 & 2 line thickness adjust independently and preserve fractional
   assert.deepEqual(clamped, { rsi1Width: 1, rsi2Width: 8 });
 });
 
+test('SMC EQH and EQL levels anchor startPrice/endPrice to exact pivot candle highs and lows', () => {
+  const start = 1_700_000_000;
+  // Build deterministic swings with slightly different equal high (110.0 vs 110.05) and equal low (90.0 vs 89.96)
+  const highs = [
+    102, 104, 106, 110.0, 105, 102, 98, 95,
+    92, 94, 98, 103, 107, 110.05, 106, 101,
+    97, 94, 91, 95, 99, 103, 106, 104,
+  ];
+  const lows = [
+    98, 100, 102, 104, 99, 96, 93, 90.0,
+    88, 91, 94, 99, 102, 104, 100, 96,
+    92, 89.96, 87, 90, 94, 98, 101, 99,
+  ];
+  // Force exact pivot highs at idx 3 (110.0) and idx 13 (110.05), and exact pivot lows at idx 8 (90.0) and idx 18 (89.96)
+  lows[8] = 90.0;
+  lows[7] = 92;
+  lows[9] = 92;
+  lows[18] = 89.96;
+  lows[17] = 92;
+  lows[19] = 92;
+
+  const candles: BybitKline[] = highs.map((hi, idx) => {
+    const lo = lows[idx];
+    const open = (hi + lo) / 2;
+    return {
+      time: start + idx * 900,
+      startTimeMs: (start + idx * 900) * 1000,
+      open,
+      high: hi,
+      low: lo,
+      close: open,
+      volume: 100,
+      turnover: 10000,
+    };
+  });
+
+  const smc = computeSmcAnalysis(candles, [], {
+    equalLen: 3,
+    equalThreshold: 0.25,
+    eqTolPct: 0.01,
+  });
+
+  const eqh = smc.equalLevels.find((e) => e.kind === 'EQH');
+  const eql = smc.equalLevels.find((e) => e.kind === 'EQL');
+  assert.ok(eqh, 'Expected EQH to be detected');
+  assert.ok(eql, 'Expected EQL to be detected');
+
+  const startCandleH = candles.find((k) => k.time === eqh.startTime);
+  const endCandleH = candles.find((k) => k.time === eqh.endTime);
+  assert.ok(startCandleH && endCandleH);
+  assert.equal(eqh.startPrice, startCandleH.high);
+  assert.equal(eqh.endPrice, endCandleH.high);
+  assert.notEqual(eqh.startPrice, eqh.endPrice);
+
+  const startCandleL = candles.find((k) => k.time === eql.startTime);
+  const endCandleL = candles.find((k) => k.time === eql.endTime);
+  assert.ok(startCandleL && endCandleL);
+  assert.equal(eql.startPrice, startCandleL.low);
+  assert.equal(eql.endPrice, endCandleL.low);
+  assert.notEqual(eql.startPrice, eql.endPrice);
+});

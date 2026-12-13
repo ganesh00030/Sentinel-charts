@@ -23,6 +23,8 @@ import {
   Unlock,
 } from 'lucide-react';
 import type { DrawingToolType } from '../../shared/types';
+import { Button } from '@/components/ui/button';
+import { Separator } from '@/components/ui/separator';
 
 interface DrawingToolbarProps {
   activeTool: DrawingToolType;
@@ -160,7 +162,7 @@ export function DrawingToolbar({
     <aside
       ref={asideRef}
       aria-label="Drawing toolbar"
-      className="w-12 border-r sentinel-bar flex flex-col items-center py-2 justify-between shrink-0 z-30 select-none"
+      className="w-12 border-r border-border bg-sidebar text-sidebar-foreground flex flex-col items-center py-2 justify-between shrink-0 z-30 select-none"
     >
       <div className="flex flex-col items-center gap-1 w-full px-1.5">
         {TOOL_GROUPS.map((group) => {
@@ -174,8 +176,10 @@ export function DrawingToolbar({
 
           return (
             <div key={group.id} className="relative w-full flex items-center justify-center">
-              <button
+              <Button
                 type="button"
+                variant={isGroupActive ? 'default' : 'ghost'}
+                size="icon"
                 onClick={() => {
                   onSelectTool(displayedItem.id);
                   setOpenFlyout(null);
@@ -186,32 +190,30 @@ export function DrawingToolbar({
                     ? `${displayedItem.label} (${displayedItem.shortcut})`
                     : displayedItem.label
                 }
-                className={`w-9 h-9 rounded-md flex items-center justify-center transition-all cursor-pointer ${
+                className={`w-9 h-9 rounded-md transition-all ${
                   isGroupActive
-                    ? group.id === 'price_alert'
-                      ? 'bg-[#00e0ff]/18 text-[#00e0ff] ring-1 ring-[#00e0ff]/55'
-                      : 'bg-[#00e0ff]/16 text-[#00e0ff] ring-1 ring-[#00e0ff]/45 shadow-[0_0_12px_rgba(0,224,255,0.16)]'
+                    ? 'bg-primary text-primary-foreground shadow-sm'
                     : group.id === 'price_alert'
-                      ? 'text-[#00e0ff]/80 hover:text-[#00e0ff] hover:bg-[#162442]/60'
-                      : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/60'
+                      ? 'text-chart-1 hover:text-foreground hover:bg-accent'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-accent'
                 }`}
               >
                 <Icon className="w-4 h-4" aria-hidden="true" />
-              </button>
+              </Button>
 
               {hasFlyout && (
                 <button
                   type="button"
                   onClick={() => setOpenFlyout((cur) => (cur === group.id ? null : group.id))}
                   aria-label={`More ${group.label} tools and favorites`}
-                  className="absolute right-0 bottom-0.5 p-0.5 text-[#64779a] hover:text-[#00e0ff] cursor-pointer"
+                  className="absolute right-0 bottom-0.5 p-0.5 text-muted-foreground hover:text-chart-1 cursor-pointer"
                 >
                   <ChevronRight className="w-2.5 h-2.5" aria-hidden="true" />
                 </button>
               )}
 
               {hasFlyout && openFlyout === group.id && (
-                <div className="absolute left-full top-0 ml-1.5 w-56 sentinel-panel rounded-lg py-1 z-50">
+                <div className="absolute left-full top-0 ml-1.5 w-56 bg-popover text-popover-foreground border border-border shadow-xl rounded-lg py-1 z-50">
                   {group.items.map((item) => {
                     const SubIcon = item.icon;
                     const isFav = favoriteSet.has(item.id);
@@ -220,8 +222,8 @@ export function DrawingToolbar({
                         key={item.id}
                         className={`w-full px-2 py-1 text-xs flex items-center justify-between gap-1.5 transition-colors ${
                           activeTool === item.id
-                            ? 'bg-[#00e0ff]/14 text-[#00e0ff] font-medium'
-                            : 'text-[#e6eefc] hover:bg-[#162442]/60'
+                            ? 'bg-primary/20 text-chart-1 font-medium'
+                            : 'text-foreground hover:bg-accent'
                         }`}
                       >
                         <button
@@ -238,7 +240,7 @@ export function DrawingToolbar({
                             <span className="truncate">{item.label}</span>
                           </span>
                           {item.shortcut && (
-                            <span className="text-[10px] font-mono-tabular text-[#93a7c8] shrink-0">
+                            <span className="text-[10px] font-mono-tabular text-muted-foreground shrink-0">
                               {item.shortcut}
                             </span>
                           )}
@@ -255,11 +257,11 @@ export function DrawingToolbar({
                               : `Add ${item.label} to floating favorites`
                           }
                           title={isFav ? 'Remove from favorites bar' : 'Add to favorites bar'}
-                          className="p-1 rounded text-[#64779a] hover:text-[#00e0ff] cursor-pointer shrink-0"
+                          className="p-1 rounded text-muted-foreground hover:text-chart-2 cursor-pointer shrink-0"
                         >
                           <Star
                             className={`w-3.5 h-3.5 ${
-                              isFav ? 'fill-[#00e0ff] text-[#00e0ff]' : ''
+                              isFav ? 'fill-chart-2 text-chart-2' : ''
                             }`}
                             aria-hidden="true"
                           />
@@ -273,33 +275,37 @@ export function DrawingToolbar({
           );
         })}
 
-        <div className="w-6 h-px bg-[rgba(110,150,215,0.22)] my-1.5" aria-hidden="true" />
+        <Separator className="w-6 my-1.5" />
 
-        <button
+        <Button
           type="button"
+          variant={magnetMode ? 'default' : 'ghost'}
+          size="icon"
           onClick={onToggleMagnet}
           aria-pressed={magnetMode}
           aria-label="Toggle Smart Magnet Mode"
           title="Smart Magnet Mode (Snap to Local Highs/Lows & Candle O/C)"
-          className={`w-9 h-9 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+          className={`w-9 h-9 rounded-md ${
             magnetMode
-              ? 'bg-[#00e0ff]/18 text-[#00e0ff] ring-1 ring-[#00e0ff]/45'
-              : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/60'
+              ? 'bg-primary text-primary-foreground'
+              : 'text-muted-foreground hover:text-foreground hover:bg-accent'
           }`}
         >
           <Magnet className="w-4 h-4" aria-hidden="true" />
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant={allLocked ? 'default' : 'ghost'}
+          size="icon"
           onClick={onToggleLockAll}
           aria-pressed={allLocked}
           aria-label={allLocked ? 'Unlock all drawings' : 'Lock all drawings'}
           title={allLocked ? 'Unlock All Drawings' : 'Lock All Drawings'}
-          className={`w-9 h-9 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+          className={`w-9 h-9 rounded-md ${
             allLocked
-              ? 'bg-[#00e0ff]/18 text-[#00e0ff] ring-1 ring-[#00e0ff]/45'
-              : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/60'
+              ? 'bg-primary text-primary-foreground'
+              : 'text-muted-foreground hover:text-foreground hover:bg-accent'
           }`}
         >
           {allLocked ? (
@@ -307,18 +313,20 @@ export function DrawingToolbar({
           ) : (
             <Unlock className="w-4 h-4" aria-hidden="true" />
           )}
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant={allHidden ? 'default' : 'ghost'}
+          size="icon"
           onClick={onToggleHideAll}
           aria-pressed={allHidden}
           aria-label={allHidden ? 'Show all drawings' : 'Hide all drawings'}
           title={allHidden ? 'Show All Drawings' : 'Hide All Drawings'}
-          className={`w-9 h-9 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+          className={`w-9 h-9 rounded-md ${
             allHidden
-              ? 'bg-[#8b5cf6]/20 text-[#8b5cf6] ring-1 ring-[#8b5cf6]/50'
-              : 'text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/60'
+              ? 'bg-primary text-primary-foreground'
+              : 'text-muted-foreground hover:text-foreground hover:bg-accent'
           }`}
         >
           {allHidden ? (
@@ -326,12 +334,14 @@ export function DrawingToolbar({
           ) : (
             <Eye className="w-4 h-4" aria-hidden="true" />
           )}
-        </button>
+        </Button>
       </div>
 
       <div className="flex flex-col items-center gap-1 w-full px-1.5">
-        <button
+        <Button
           type="button"
+          variant={showFloatingFavorites ? 'secondary' : 'ghost'}
+          size="icon"
           data-testid="toggle-floating-favorites-btn"
           onClick={onToggleFloatingFavorites}
           aria-pressed={showFloatingFavorites}
@@ -345,50 +355,56 @@ export function DrawingToolbar({
               ? 'Hide Floating Favorite Drawings Bar'
               : 'Show Floating Favorite Drawings Bar'
           }
-          className={`w-9 h-9 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+          className={`w-9 h-9 rounded-md ${
             showFloatingFavorites
-              ? 'bg-[#00e0ff]/18 text-[#00e0ff]'
-              : 'text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#162442]/60'
+              ? 'bg-primary/20 text-chart-2'
+              : 'text-muted-foreground hover:text-chart-2 hover:bg-accent'
           }`}
         >
           <Star
-            className={`w-4 h-4 ${showFloatingFavorites ? 'fill-[#00e0ff]' : ''}`}
+            className={`w-4 h-4 ${showFloatingFavorites ? 'fill-chart-2' : ''}`}
             aria-hidden="true"
           />
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon"
           data-testid="drawing-settings-btn"
           onClick={onOpenDrawingSettings}
           aria-label="Drawing Settings"
           title="Drawing Settings (Default Trendline & Horizontal Line Color / Style)"
-          className="w-9 h-9 rounded-md flex items-center justify-center text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#162442]/60 transition-colors cursor-pointer"
+          className="w-9 h-9 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent"
         >
           <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon"
           onClick={onUndo}
           disabled={!canUndo}
           aria-label="Undo last drawing"
           title="Undo Drawing (Ctrl+Z)"
-          className="w-9 h-9 rounded-md flex items-center justify-center text-[#93a7c8] hover:text-[#e6eefc] hover:bg-[#162442]/60 disabled:opacity-35 transition-colors cursor-pointer"
+          className="w-9 h-9 rounded-md text-muted-foreground hover:text-foreground hover:bg-accent"
         >
           <Undo2 className="w-4 h-4" aria-hidden="true" />
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon"
           onClick={onClearAll}
           disabled={drawingCount === 0}
           aria-label="Remove all drawings on symbol"
           title="Remove All Drawings on Active Symbol"
-          className="w-9 h-9 rounded-md flex items-center justify-center text-[#93a7c8] hover:text-[#ff4d6d] hover:bg-[#162442]/60 disabled:opacity-35 transition-colors cursor-pointer"
+          className="w-9 h-9 rounded-md text-muted-foreground hover:text-destructive hover:bg-accent"
         >
           <Trash2 className="w-4 h-4" aria-hidden="true" />
-        </button>
+        </Button>
       </div>
     </aside>
   );

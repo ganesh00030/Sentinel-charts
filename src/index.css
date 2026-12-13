@@ -7,39 +7,6 @@
 @custom-variant dark (&:is(.dark *));
 
 @layer base {
-  :root,
-  .dark {
-    /* Map legacy Sentinel aliases directly to shadcn/ui a2r6bw theme tokens */
-    --bg: var(--background);
-    --bg2: var(--sidebar);
-    --panel: var(--card);
-    --panel-2: var(--popover);
-    --panel-hi: var(--accent);
-    --border-2: var(--input);
-    --text: var(--foreground);
-    --dim: var(--muted-foreground);
-    --cyan: var(--primary);
-    --violet: var(--chart-3);
-    --green: #10b981;
-    --red: #ef4444;
-    --amber: var(--chart-1);
-    --accent-grad: linear-gradient(120deg, var(--primary), var(--chart-2));
-
-    --bg-canvas: var(--background);
-    --bg-surface: var(--card);
-    --bg-elevated: var(--popover);
-    --border-hairline: var(--border);
-    --text-primary: var(--foreground);
-    --text-secondary: var(--muted-foreground);
-    --accent-primary: var(--primary);
-    --sentinel-bull: #10b981;
-    --sentinel-bear: #ef4444;
-    --sentinel-gold: var(--primary);
-    --font-sentinel-brand: var(--font-sans);
-    --font-sentinel-hud: var(--font-sans);
-    --font-sentinel-mono: var(--font-sans);
-  }
-
   html,
   body,
   #root {
@@ -76,42 +43,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Shadcn-aligned primary CTA & elevated terminal card helpers */
-.sentinel-grad-btn {
-  background-color: var(--primary);
-  color: var(--primary-foreground);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-}
-
-.sentinel-grad-btn:hover {
-  filter: brightness(1.08);
-}
-
-.sentinel-card {
-  background-color: var(--card);
-  color: var(--card-foreground);
-  border: 1px solid var(--border);
-}
-
-.sentinel-panel {
-  background-color: var(--popover);
-  color: var(--popover-foreground);
-  border: 1px solid var(--border);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-}
-
-.sentinel-bar {
-  background-color: var(--sidebar);
-  color: var(--sidebar-foreground);
-  border-color: var(--sidebar-border);
-}
-
 /* Safe-area bottom padding helper for mobile / Android Capacitor */
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Slim shadcn-themed scrollbars */
+/* Slim SENTINEL-themed scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -137,12 +74,12 @@
 @keyframes active-pane-pulse {
   0%,
   100% {
-    opacity: 0.4;
-    box-shadow: inset 0 0 0 1px rgba(0, 224, 255, 0.35), inset 0 0 12px rgba(0, 224, 255, 0.06);
+    opacity: 0.45;
+    box-shadow: inset 0 0 0 1px rgba(129, 140, 248, 0.35), inset 0 0 12px rgba(129, 140, 248, 0.08);
   }
   50% {
     opacity: 0.95;
-    box-shadow: inset 0 0 0 1.5px rgba(0, 224, 255, 0.85), inset 0 0 20px rgba(0, 255, 157, 0.14);
+    box-shadow: inset 0 0 0 1.5px rgba(129, 140, 248, 0.85), inset 0 0 20px rgba(99, 102, 241, 0.16);
   }
 }
 
@@ -249,13 +186,13 @@ textarea.sentinel-vela-text-editor {
   -webkit-user-select: text !important;
   touch-action: manipulation !important;
   pointer-events: auto !important;
-  background: rgba(12, 19, 38, 0.97) !important;
-  border: 1.5px solid #00c8ff !important;
+  background: var(--popover) !important;
+  border: 1.5px solid var(--chart-2) !important;
   border-radius: 6px !important;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65) !important;
   min-width: 132px !important;
   min-height: 36px !important;
-  caret-color: #00e0ff !important;
+  caret-color: var(--chart-1) !important;
   font-family: var(--font-sans) !important;
 }
 
@@ -265,9 +202,9 @@ textarea.sentinel-vela-text-editor {
   height: 24px;
   padding: 0 10px;
   border-radius: 6px;
-  border: 1px solid rgba(0, 224, 255, 0.55);
-  background: rgba(6, 12, 24, 0.96);
-  color: #00e0ff;
+  border: 1px solid var(--chart-2);
+  background: var(--popover);
+  color: var(--chart-1);
   font-family: var(--font-sans);
   font-size: 11px;
   font-weight: 700;
@@ -279,7 +216,7 @@ textarea.sentinel-vela-text-editor {
 }
 
 .sentinel-vela-text-done:active {
-  background: rgba(0, 224, 255, 0.18);
+  background: var(--accent);
 }
 
 .vela-dialog.vela-dsp .vela-dialog-footer [data-drawing-action='sentinel-mobile-delete'] {
@@ -291,7 +228,7 @@ textarea.sentinel-vela-text-editor {
   background-color: rgba(244, 63, 94, 0.14) !important;
 }
 
-/* Bind Vela chart dialogs, floating toolbars, and popovers strictly to shadcn/ui a2r6bw tokens */
+/* Bind Vela chart dialogs, floating toolbars, and popovers strictly to SENTINEL Theme tokens */
 [data-vela-ui],
 .vela-ui-layer,
 .vela-dialog,
@@ -372,8 +309,8 @@ textarea.sentinel-vela-text-editor {
 
 /* TradingView-style Drawing Templates (⊞+) button & dropdown menu anchored to .vela-dpop */
 .vela-dpop-btn.sentinel-dpop-templates-trigger[data-active='1'] {
-  background-color: rgba(0, 224, 255, 0.16) !important;
-  color: #00e0ff !important;
+  background-color: color-mix(in oklch, var(--primary) 22%, transparent) !important;
+  color: var(--chart-1) !important;
 }
 
 .sentinel-dpop-templates-menu {
@@ -383,10 +320,10 @@ textarea.sentinel-vela-text-editor {
   max-width: 276px;
   padding: 5px 0;
   border-radius: 8px;
-  background-color: #0c1326 !important;
-  border: 1px solid rgba(122, 163, 226, 0.38) !important;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.76), 0 0 0 1px rgba(0, 224, 255, 0.08) !important;
-  color: #e6eefc !important;
+  background-color: var(--popover) !important;
+  border: 1px solid var(--border) !important;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72) !important;
+  color: var(--popover-foreground) !important;
   font-family: var(--font-sans);
   user-select: none;
   pointer-events: auto;
@@ -400,28 +337,31 @@ textarea.sentinel-vela-text-editor {
   padding: 6px 14px;
   border: 0;
   background: transparent;
-  color: #e6eefc;
+  color: var(--popover-foreground);
   font-size: 12.5px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
+  touch-action: manipulation;
   transition: background-color 120ms ease, color 120ms ease;
 }
 
 .sentinel-dpop-tpl-action:hover {
-  background-color: #162442;
-  color: #00e0ff;
+  background-color: var(--accent);
+  color: var(--chart-1);
 }
 
 .sentinel-dpop-tpl-divider {
   height: 1px;
   margin: 4px 0;
-  background-color: rgba(110, 150, 215, 0.22);
+  background-color: var(--border);
 }
 
 .sentinel-dpop-tpl-list {
   max-height: 240px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
 }
 
 .sentinel-dpop-tpl-item {
@@ -434,7 +374,7 @@ textarea.sentinel-vela-text-editor {
 }
 
 .sentinel-dpop-tpl-item:hover {
-  background-color: #162442;
+  background-color: var(--accent);
 }
 
 .sentinel-dpop-tpl-item-btn {
@@ -447,15 +387,16 @@ textarea.sentinel-vela-text-editor {
   padding: 5px 8px 5px 14px;
   border: 0;
   background: transparent;
-  color: #e6eefc;
+  color: var(--popover-foreground);
   font-size: 12.5px;
   font-weight: 500;
   text-align: left;
   cursor: pointer;
+  touch-action: manipulation;
 }
 
 .sentinel-dpop-tpl-item:hover .sentinel-dpop-tpl-item-btn {
-  color: #00e0ff;
+  color: var(--chart-1);
 }
 
 .sentinel-dpop-tpl-dot {
@@ -481,11 +422,12 @@ textarea.sentinel-vela-text-editor {
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: #64779a;
+  color: var(--muted-foreground);
   font-size: 14px;
   line-height: 1;
   opacity: 0.7;
   cursor: pointer;
+  touch-action: manipulation;
   flex-shrink: 0;
   transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
 }
@@ -495,13 +437,13 @@ textarea.sentinel-vela-text-editor {
 }
 
 .sentinel-dpop-tpl-del:hover {
-  background-color: rgba(255, 77, 109, 0.16);
-  color: #ff4d6d;
+  background-color: rgba(244, 63, 94, 0.16);
+  color: #f43f5e;
 }
 
 .sentinel-dpop-tpl-save-form {
   padding: 6px 10px 8px;
-  border-bottom: 1px solid rgba(110, 150, 215, 0.18);
+  border-bottom: 1px solid var(--border);
 }
 
 .sentinel-dpop-tpl-save-label {
@@ -509,7 +451,7 @@ textarea.sentinel-vela-text-editor {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: #93a7c8;
+  color: var(--muted-foreground);
   margin-bottom: 5px;
 }
 
@@ -525,15 +467,15 @@ textarea.sentinel-vela-text-editor {
   height: 28px;
   padding: 0 8px;
   border-radius: 5px;
-  border: 1px solid rgba(110, 150, 215, 0.36);
-  background-color: #050912;
-  color: #e6eefc;
+  border: 1px solid var(--input);
+  background-color: var(--background);
+  color: var(--foreground);
   font-size: 12px;
   outline: none;
 }
 
 .sentinel-dpop-tpl-input:focus {
-  border-color: #00e0ff;
+  border-color: var(--chart-2);
 }
 
 .sentinel-dpop-tpl-save-btn {
@@ -541,11 +483,12 @@ textarea.sentinel-vela-text-editor {
   padding: 0 9px;
   border: 0;
   border-radius: 5px;
-  background-color: #00c8ff;
-  color: #04060d;
+  background-color: var(--primary);
+  color: var(--primary-foreground);
   font-size: 11.5px;
   font-weight: 700;
   cursor: pointer;
+  touch-action: manipulation;
   flex-shrink: 0;
 }
 
@@ -557,18 +500,27 @@ textarea.sentinel-vela-text-editor {
 .sentinel-dpop-tpl-cancel-btn {
   height: 28px;
   padding: 0 7px;
-  border: 1px solid rgba(110, 150, 215, 0.28);
+  border: 1px solid var(--border);
   border-radius: 5px;
   background-color: transparent;
-  color: #93a7c8;
+  color: var(--muted-foreground);
   font-size: 11px;
   cursor: pointer;
+  touch-action: manipulation;
   flex-shrink: 0;
 }
 
 .sentinel-dpop-tpl-cancel-btn:hover {
-  color: #e6eefc;
-  background-color: #162442;
+  color: var(--foreground);
+  background-color: var(--accent);
+}
+
+@layer base {
+  @media (max-width: 1023px) {
+    :where(button, [role='button'], [role='tab'], [role='menuitem']):not(.touch-none):not([role='spinbutton']) {
+      touch-action: manipulation;
+    }
+  }
 }
 
 @media (max-width: 1023px) {

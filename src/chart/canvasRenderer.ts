@@ -1703,7 +1703,7 @@ export function renderChartOverlay(
       ctx.restore();
     }
 
-    // Equal Highs / Equal Lows (EQH / EQL — exact smc.py 0.15% tolerance)
+    // Equal Highs / Equal Lows (EQH / EQL — candle-anchored start/end wicks matching LuxAlgo SMC)
     if (smcConfig.showEqualHL) {
       const eqColor = '#cbd5e1';
       ctx.save();
@@ -1714,19 +1714,26 @@ export function renderChartOverlay(
       for (const eq of smc.equalLevels) {
         const x1 = timeToX(eq.startTime);
         const x2 = timeToX(eq.endTime);
-        const y = priceToY(eq.price);
-        if (x1 === null || x2 === null || y === null) continue;
-        if (x2 < 0 || x1 > width || y < 0 || y > height) continue;
+        const y1 = priceToY(eq.startPrice ?? eq.price);
+        const y2 = priceToY(eq.endPrice ?? eq.price);
+        if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
+        if (x2 < 0 || x1 > width || Math.max(y1, y2) < 0 || Math.min(y1, y2) > height) continue;
+
+        const isFlat = Math.abs(y1 - y2) < 0.5;
+        const drawY1 = isFlat ? Math.round((y1 + y2) * 0.5) + 0.5 : y1;
+        const drawY2 = isFlat ? drawY1 : y2;
 
         ctx.setLineDash([2, 3]);
         ctx.beginPath();
-        ctx.moveTo(x1, Math.round(y) + 0.5);
-        ctx.lineTo(x2, Math.round(y) + 0.5);
+        ctx.moveTo(x1, drawY1);
+        ctx.lineTo(x2, drawY2);
         ctx.stroke();
 
         ctx.setLineDash([]);
         const tw = ctx.measureText(eq.kind).width;
-        ctx.fillText(eq.kind, (x1 + x2) / 2 - tw / 2, eq.kind === 'EQH' ? y - 3 : y + 8);
+        const midX = (x1 + x2) / 2;
+        const midY = (drawY1 + drawY2) / 2;
+        ctx.fillText(eq.kind, midX - tw / 2, eq.kind === 'EQH' ? midY - 3 : midY + 8);
       }
       ctx.restore();
     }

@@ -5,6 +5,7 @@ import {
   computeBybitClosedPnlStats,
   computeLiveBybitPortfolioPnl,
 } from '../lib/bybitPnl';
+import { Badge } from '@/components/ui/badge';
 
 interface LiveSample {
   ts: number;
@@ -66,7 +67,6 @@ export function BybitPnlChart({
 
   const closedStats = useMemo(() => computeBybitClosedPnlStats(closedPnl), [closedPnl]);
 
-  // Append throttled real-time unrealized P&L samples whenever active positions or prices tick
   useEffect(() => {
     if (positions.length === 0) {
       setSamples((prev) => (prev.length === 0 ? prev : []));
@@ -99,7 +99,6 @@ export function BybitPnlChart({
     });
   }, [positions.length, livePortfolio.totalPnlUsd]);
 
-  // Periodic heartbeat every 2s so flat markets still draw a moving live timeline
   useEffect(() => {
     if (mode !== 'live' || positions.length === 0) return;
     const timer = window.setInterval(() => {
@@ -117,7 +116,6 @@ export function BybitPnlChart({
     return () => window.clearInterval(timer);
   }, [mode, positions.length, livePortfolio.totalPnlUsd]);
 
-  // Reset hover index on mode change
   useEffect(() => {
     setHoverIdx(null);
   }, [mode]);
@@ -200,7 +198,7 @@ export function BybitPnlChart({
   const currentVal =
     mode === 'live' ? livePortfolio.totalPnlUsd : closedStats.netPnlUsd;
   const isPositive = currentVal >= 0;
-  const strokeColor = isPositive ? '#00ff9d' : '#ff4d6d';
+  const strokeColor = isPositive ? '#10b981' : '#f43f5e';
 
   const activeHoverCoord =
     geometry && hoverIdx !== null && hoverIdx >= 0 && hoverIdx < geometry.coords.length
@@ -233,18 +231,18 @@ export function BybitPnlChart({
     return (
       <div
         data-testid="bybit-live-pnl-chart"
-        className={`border-b border-[rgba(110,150,215,0.2)] bg-[#060b17] ${
+        className={`border-b border-border bg-card/40 ${
           compact ? 'rounded-xl border p-3' : 'px-3.5 py-3'
         }`}
       >
-        <div className="rounded-lg border border-[rgba(110,150,215,0.18)] bg-[#040812] p-3 text-center space-y-1">
-          <div className="inline-flex items-center gap-1.5 text-[11px] font-sentinel font-bold uppercase tracking-wider text-[#cbd5e1]">
-            <Activity className="w-3.5 h-3.5 text-[#00e0ff]" aria-hidden="true" />
+        <div className="rounded-lg border border-border bg-background/70 p-3 text-center space-y-1">
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-foreground">
+            <Activity className="w-3.5 h-3.5 text-chart-2" aria-hidden="true" />
             <span>
               Live Active Positions P&amp;L{accountLabel ? ` · ${accountLabel}` : ''}
             </span>
           </div>
-          <p className="text-xs text-[#64779a]">
+          <p className="text-xs text-muted-foreground">
             No active positions right now. Open a position to track real-time P&amp;L curve and per-position breakdown here.
           </p>
         </div>
@@ -255,7 +253,7 @@ export function BybitPnlChart({
   return (
     <div
       data-testid={mode === 'live' ? 'bybit-live-pnl-chart' : 'bybit-closed-pnl-chart'}
-      className={`border-b border-[rgba(110,150,215,0.2)] bg-[#060b17] ${
+      className={`border-b border-border bg-card/40 ${
         compact ? 'rounded-xl border p-2.5 space-y-2' : 'px-3.5 py-2.5'
       }`}
     >
@@ -269,34 +267,37 @@ export function BybitPnlChart({
         }
       >
         {/* Left / Main: Real-time or Cumulative P&L Chart */}
-        <div className="rounded-lg border border-[rgba(110,150,215,0.18)] bg-[#040812] p-2.5 flex flex-col justify-between min-w-0">
+        <div className="rounded-lg border border-border bg-background/70 p-2.5 flex flex-col justify-between min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
             <div className="flex items-center gap-1.5 min-w-0">
               {mode === 'live' ? (
-                <Activity className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
+                <Activity className="w-3.5 h-3.5 text-chart-2 shrink-0" aria-hidden="true" />
               ) : isPositive ? (
-                <TrendingUp className="w-3.5 h-3.5 text-[#00ff9d] shrink-0" aria-hidden="true" />
+                <TrendingUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
               ) : (
-                <TrendingDown className="w-3.5 h-3.5 text-[#ff4d6d] shrink-0" aria-hidden="true" />
+                <TrendingDown className="w-3.5 h-3.5 text-rose-400 shrink-0" aria-hidden="true" />
               )}
-              <span className="font-sentinel text-[11px] font-bold uppercase tracking-wider text-[#cbd5e1] truncate">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-foreground truncate">
                 {mode === 'live' ? 'Live Active Positions P&L' : 'Closed Positions P&L Curve'}
               </span>
               {mode === 'live' && (
-                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#00ff9d]/12 text-[9px] font-mono-tabular font-semibold text-[#00ff9d]">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#00ff9d] animate-pulse" />
+                <Badge
+                  variant="outline"
+                  className="inline-flex items-center gap-1 px-1.5 py-0 h-4 bg-emerald-500/12 border-emerald-500/40 text-[9px] font-mono-tabular font-semibold text-emerald-400"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                   LIVE
-                </span>
+                </Badge>
               )}
             </div>
 
             <div className="flex items-center gap-2 font-mono-tabular text-[11px]">
               {activeHoverCoord ? (
-                <span className="text-[#93a7c8] text-[10px] truncate max-w-[200px]">
+                <span className="text-muted-foreground text-[10px] truncate max-w-[200px]">
                   {activeHoverCoord.point.label}:{' '}
                   <strong
                     className={
-                      activeHoverCoord.point.value >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                      activeHoverCoord.point.value >= 0 ? 'text-emerald-400' : 'text-rose-400'
                     }
                   >
                     {formatSignedUsd(activeHoverCoord.point.value)}
@@ -306,7 +307,7 @@ export function BybitPnlChart({
                 <>
                   <span
                     className={`font-bold text-xs ${
-                      isPositive ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                      isPositive ? 'text-emerald-400' : 'text-rose-400'
                     }`}
                   >
                     {formatSignedUsd(currentVal)}
@@ -315,8 +316,8 @@ export function BybitPnlChart({
                     <span
                       className={`text-[10px] px-1.5 py-0.5 rounded ${
                         livePortfolio.totalRoiPct >= 0
-                          ? 'bg-[#00ff9d]/12 text-[#00ff9d]'
-                          : 'bg-[#ff4d6d]/12 text-[#ff4d6d]'
+                          ? 'bg-emerald-500/12 text-emerald-400'
+                          : 'bg-rose-500/12 text-rose-400'
                       }`}
                     >
                       {livePortfolio.totalRoiPct >= 0 ? '+' : ''}
@@ -332,7 +333,7 @@ export function BybitPnlChart({
             <div className="relative w-full">
               <svg
                 viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-                className="w-full h-[84px] sm:h-[96px] overflow-visible select-none"
+                className="w-full h-[84px] sm:h-[96px] overflow-visible select-none touch-none"
                 role="img"
                 aria-label={
                   mode === 'live'
@@ -355,27 +356,25 @@ export function BybitPnlChart({
                   </linearGradient>
                 </defs>
 
-                {/* Zero Baseline */}
                 <line
                   x1={padX}
                   y1={geometry.zeroY}
                   x2={padX + plotW}
                   y2={geometry.zeroY}
-                  stroke="rgba(148, 163, 184, 0.35)"
+                  stroke="rgba(161, 161, 170, 0.35)"
                   strokeWidth="1"
                   strokeDasharray="3 3"
                 />
                 <text
                   x={padX + 2}
                   y={Math.max(10, geometry.zeroY - 3)}
-                  fill="#64779a"
+                  fill="#71717a"
                   fontSize="9"
                   fontFamily="monospace"
                 >
                   $0
                 </text>
 
-                {/* Area Fill + Stroke Curve */}
                 <path d={geometry.areaPath} fill={`url(#pnl-grad-${gradId})`} />
                 <path
                   d={geometry.linePath}
@@ -386,7 +385,6 @@ export function BybitPnlChart({
                   strokeLinecap="round"
                 />
 
-                {/* Closed trade dots for clarity */}
                 {mode === 'closed' &&
                   geometry.coords.length <= 40 &&
                   geometry.coords.map((c, idx) => (
@@ -395,11 +393,10 @@ export function BybitPnlChart({
                       cx={c.x}
                       cy={c.y}
                       r={hoverIdx === idx ? 3.5 : 2}
-                      fill={c.point.value >= 0 ? '#00ff9d' : '#ff4d6d'}
+                      fill={c.point.value >= 0 ? '#10b981' : '#f43f5e'}
                     />
                   ))}
 
-                {/* Live pulsing endpoint dot */}
                 {mode === 'live' && geometry.coords.length > 0 && (
                   <>
                     <circle
@@ -418,7 +415,6 @@ export function BybitPnlChart({
                   </>
                 )}
 
-                {/* Hover Crosshair */}
                 {activeHoverCoord && (
                   <>
                     <line
@@ -426,7 +422,7 @@ export function BybitPnlChart({
                       y1={padTop}
                       x2={activeHoverCoord.x}
                       y2={padTop + plotH}
-                      stroke="rgba(226, 232, 240, 0.35)"
+                      stroke="rgba(228, 228, 231, 0.35)"
                       strokeWidth="1"
                       strokeDasharray="2 2"
                     />
@@ -434,7 +430,7 @@ export function BybitPnlChart({
                       cx={activeHoverCoord.x}
                       cy={activeHoverCoord.y}
                       r="4"
-                      fill="#040812"
+                      fill="#18181b"
                       stroke={strokeColor}
                       strokeWidth="2"
                     />
@@ -443,7 +439,7 @@ export function BybitPnlChart({
               </svg>
             </div>
           ) : (
-            <div className="h-[72px] flex items-center justify-center text-[11px] text-[#64779a]">
+            <div className="h-[72px] flex items-center justify-center text-[11px] text-muted-foreground">
               {mode === 'closed'
                 ? 'No closed Bybit positions recorded yet.'
                 : 'Waiting for live ticks...'}
@@ -452,49 +448,49 @@ export function BybitPnlChart({
 
           {/* Footer KPI Strip */}
           {mode === 'live' ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 mt-1 border-t border-[rgba(110,150,215,0.12)] font-mono-tabular text-[10px] text-[#7c90b0]">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 mt-1 border-t border-border font-mono-tabular text-[10px] text-muted-foreground">
               <span>
                 Session Peak:{' '}
-                <strong className={sessionHigh >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}>
+                <strong className={sessionHigh >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                   {formatSignedUsd(sessionHigh)}
                 </strong>
               </span>
               <span>
                 Session Low:{' '}
-                <strong className={sessionLow >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}>
+                <strong className={sessionLow >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                   {formatSignedUsd(sessionLow)}
                 </strong>
               </span>
               <span>Active: {livePortfolio.items.length}</span>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1.5 mt-1 border-t border-[rgba(110,150,215,0.12)] font-mono-tabular text-[10.5px]">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1.5 mt-1 border-t border-border font-mono-tabular text-[10.5px]">
               <div>
-                <span className="text-[#64779a] block text-[9.5px] uppercase">Net Closed P&amp;L</span>
+                <span className="text-muted-foreground block text-[9.5px] uppercase">Net Closed P&amp;L</span>
                 <strong
-                  className={closedStats.netPnlUsd >= 0 ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'}
+                  className={closedStats.netPnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'}
                 >
                   {formatSignedUsd(closedStats.netPnlUsd)}
                 </strong>
               </div>
               <div>
-                <span className="text-[#64779a] block text-[9.5px] uppercase">Win Rate</span>
-                <strong className="text-[#e6eefc]">
+                <span className="text-muted-foreground block text-[9.5px] uppercase">Win Rate</span>
+                <strong className="text-foreground">
                   {closedStats.winRatePct.toFixed(1)}%{' '}
-                  <span className="text-[9.5px] text-[#7c90b0]">
+                  <span className="text-[9.5px] text-muted-foreground">
                     ({closedStats.wins}W/{closedStats.losses}L)
                   </span>
                 </strong>
               </div>
               <div>
-                <span className="text-[#64779a] block text-[9.5px] uppercase">Best Trade</span>
-                <strong className="text-[#00ff9d]">
+                <span className="text-muted-foreground block text-[9.5px] uppercase">Best Trade</span>
+                <strong className="text-emerald-400">
                   {closedStats.totalTrades > 0 ? formatSignedUsd(closedStats.bestTradeUsd) : '—'}
                 </strong>
               </div>
               <div className="sm:text-right">
-                <span className="text-[#64779a] block text-[9.5px] uppercase">Worst Trade</span>
-                <strong className="text-[#ff4d6d]">
+                <span className="text-muted-foreground block text-[9.5px] uppercase">Worst Trade</span>
+                <strong className="text-rose-400">
                   {closedStats.totalTrades > 0 ? formatSignedUsd(closedStats.worstTradeUsd) : '—'}
                 </strong>
               </div>
@@ -504,14 +500,14 @@ export function BybitPnlChart({
 
         {/* Right / Secondary (Live Mode Only): Per-Position Live P&L Breakdown */}
         {mode === 'live' && livePortfolio.items.length > 0 && (
-          <div className="rounded-lg border border-[rgba(110,150,215,0.18)] bg-[#040812] p-2.5 flex flex-col justify-between min-w-0">
+          <div className="rounded-lg border border-border bg-background/70 p-2.5 flex flex-col justify-between min-w-0">
             <div className="flex items-center justify-between mb-1.5">
-              <span className="font-sentinel text-[10.5px] font-bold uppercase tracking-wider text-[#93a7c8]">
+              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
                 Position Breakdown
               </span>
-              <span className="text-[10px] font-mono-tabular text-[#64779a]">Live Mark P&amp;L</span>
+              <span className="text-[10px] font-mono-tabular text-muted-foreground">Live Mark P&amp;L</span>
             </div>
-            <div className="space-y-1.5 max-h-[104px] overflow-y-auto pr-0.5">
+            <div className="space-y-1.5 max-h-[104px] overflow-y-auto overscroll-contain pr-0.5">
               {livePortfolio.items.map((item) => {
                 const widthPct = Math.max(
                   6,
@@ -527,14 +523,14 @@ export function BybitPnlChart({
                   >
                     <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono-tabular">
                       <span className="flex items-center gap-1.5 min-w-0">
-                        <span className="font-bold text-[#e6eefc] group-hover:text-[#00e0ff] truncate">
+                        <span className="font-bold text-foreground group-hover:text-chart-1 truncate">
                           {item.symbol}
                         </span>
                         <span
                           className={`text-[9px] font-bold px-1 rounded ${
                             item.side === 'Buy'
-                              ? 'bg-[#00ff9d]/12 text-[#00ff9d]'
-                              : 'bg-[#ff4d6d]/12 text-[#ff4d6d]'
+                              ? 'bg-emerald-500/12 text-emerald-400'
+                              : 'bg-rose-500/12 text-rose-400'
                           }`}
                         >
                           {item.side === 'Buy' ? 'L' : 'S'} {item.leverage}x
@@ -542,17 +538,17 @@ export function BybitPnlChart({
                       </span>
                       <span
                         className={`font-semibold shrink-0 ${
-                          posPositive ? 'text-[#00ff9d]' : 'text-[#ff4d6d]'
+                          posPositive ? 'text-emerald-400' : 'text-rose-400'
                         }`}
                       >
                         {formatSignedUsd(item.pnlUsd)} ({item.roiPct >= 0 ? '+' : ''}
                         {item.roiPct.toFixed(1)}%)
                       </span>
                     </div>
-                    <div className="h-1.5 w-full rounded-full bg-[#0d1629] overflow-hidden">
+                    <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
                       <div
                         className={`h-full rounded-full transition-[width] duration-300 ${
-                          posPositive ? 'bg-[#00ff9d]' : 'bg-[#ff4d6d]'
+                          posPositive ? 'bg-emerald-400' : 'bg-rose-400'
                         }`}
                         style={{ width: `${widthPct}%` }}
                       />

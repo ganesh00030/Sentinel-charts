@@ -728,9 +728,9 @@ function createDualRsiLayerInstance(): RendererLayerInstance {
 
       const plotWidth = canvas.width / dpr;
       const width = Math.max(1, Math.floor(args.coords.width));
-      const height = Math.max(1, Math.floor(args.bounds.height));
+      const height = Math.max(0, Math.floor(args.bounds.height));
       const rightScaleWidth = Math.max(38, Math.round(plotWidth - width));
-      bridge.rsiPaneTopPx = args.bounds.top;
+      bridge.rsiPaneTopPx = height >= 16 ? args.bounds.top : null;
 
       // Paint Regular-only divergence trend segments & 60/40 cross triangles directly inside RSI study pane
       if (

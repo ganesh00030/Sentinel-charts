@@ -5,6 +5,16 @@ import type {
   WorkspaceBackupPayload,
 } from '../../shared/types';
 import { ConnectivityDiagnosticsModal } from './ConnectivityDiagnosticsModal';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
+import { Separator } from '@/components/ui/separator';
 
 interface WorkspaceSettingsModalProps {
   open: boolean;
@@ -56,8 +66,6 @@ export function WorkspaceSettingsModal({
     setError(null);
   }, [open, firebaseUsername]);
 
-  if (!open) return null;
-
   const handleSaveUsername = async () => {
     if (!onSaveFirebaseUsername || savingUsername) return;
     setError(null);
@@ -106,160 +114,158 @@ export function WorkspaceSettingsModal({
 
   return (
     <>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Workspace Settings and Backup"
-        onClick={onClose}
-        className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
-      >
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="w-full max-w-md bg-[#0d1118] border border-[#1e293b] rounded-xl overflow-hidden shadow-2xl max-h-[90vh] flex flex-col"
+      <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+        <DialogContent
+          showCloseButton={false}
+          aria-label="Workspace Settings and Backup"
+          className="sm:max-w-md bg-popover border border-border rounded-xl p-0 gap-0 overflow-hidden shadow-2xl max-h-[90dvh] flex flex-col"
         >
-          <div className="px-4 py-3 border-b border-[#1a2232] flex items-center justify-between">
-            <h2 className="font-sentinel text-sm font-bold tracking-wider uppercase text-[#f1f5f9]">
-              Workspace Settings & Backup
-            </h2>
-            <button
+          <DialogHeader className="px-4 py-3 border-b border-border flex-row items-center justify-between space-y-0">
+            <DialogTitle className="text-sm font-semibold tracking-wide text-foreground">
+              Workspace Settings &amp; Backup
+            </DialogTitle>
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-sm"
               onClick={onClose}
               aria-label="Close workspace settings"
-              className="p-1 text-[#8b96a8] hover:text-[#f1f5f9] cursor-pointer"
+              className="text-muted-foreground hover:text-foreground"
             >
               <X className="w-4 h-4" aria-hidden="true" />
-            </button>
-          </div>
+            </Button>
+          </DialogHeader>
 
-          <div className="p-4 space-y-4 overflow-y-auto">
+          <div className="p-4 space-y-3.5 overflow-y-auto overscroll-contain touch-pan-y">
             {/* Firebase Snapshot Username */}
-            <section className="bg-[#07090e] border border-[#1a2232] rounded-lg p-3.5 space-y-2.5">
+            <section className="bg-background/70 border border-border rounded-lg p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <AtSign className="w-4 h-4 text-[#00e0ff]" aria-hidden="true" />
+                  <AtSign className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
                   <div>
-                    <h3 className="text-xs font-semibold text-[#f1f5f9]">
+                    <h3 className="text-xs font-semibold text-foreground">
                       Firebase Snapshot Username
                     </h3>
-                    <p className="text-[11px] text-[#8b96a8]">
+                    <p className="text-[11px] text-muted-foreground">
                       Shown on exported chart snapshots instead of Gmail full name.
                     </p>
                   </div>
                 </div>
                 {firebaseUsername && (
-                  <span className="text-[11px] font-mono-tabular text-[#00e0ff] shrink-0">
+                  <span className="text-[11px] font-mono-tabular text-chart-1 shrink-0">
                     @{firebaseUsername}
                   </span>
                 )}
               </div>
 
               {firebaseSignedIn ? (
-                <div className="space-y-2 pt-1 border-t border-[#141c2a]">
+                <div className="space-y-2 pt-2 border-t border-border">
                   {userEmail && (
-                    <div className="text-[10.5px] text-[#64779a] truncate">{userEmail}</div>
+                    <div className="text-[10.5px] text-muted-foreground truncate">{userEmail}</div>
                   )}
                   <div className="flex items-center gap-2">
-                    <input
+                    <Input
                       type="text"
                       value={usernameInput}
                       onChange={(e) => setUsernameInput(e.target.value)}
                       placeholder="e.g. Gani_Trades"
                       maxLength={32}
                       disabled={savingUsername}
-                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md bg-[#04060d] border border-[#1e2d4a] focus:border-[#00e0ff] outline-none text-xs text-[#f1f5f9] placeholder:text-[#64779a]"
+                      className="flex-1 min-w-0 h-8 bg-background/80 border-input text-xs text-foreground"
                     />
-                    <button
+                    <Button
                       type="button"
+                      size="sm"
                       disabled={savingUsername || !onSaveFirebaseUsername}
                       onClick={() => void handleSaveUsername()}
-                      className="px-3 py-1.5 rounded-md sentinel-grad-btn text-xs font-semibold disabled:opacity-50 cursor-pointer shrink-0"
+                      className="bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold shrink-0"
                     >
                       {savingUsername ? 'Saving...' : 'Save'}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               ) : (
-                <div className="pt-1 border-t border-[#141c2a] flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-[#8b96a8]">
+                <div className="pt-2 border-t border-border flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-muted-foreground">
                     Sign in with Firebase to save your snapshot username.
                   </span>
                   {onOpenAuth && (
-                    <button
+                    <Button
                       type="button"
+                      variant="outline"
+                      size="xs"
                       onClick={() => {
                         onClose();
                         onOpenAuth();
                       }}
-                      className="px-2.5 py-1 rounded bg-[#141c2b] border border-[#243248] text-[#00e0ff] text-xs font-semibold hover:border-[#00e0ff] cursor-pointer shrink-0"
+                      className="text-chart-1 border-border hover:border-chart-2 shrink-0"
                     >
                       Sign In
-                    </button>
+                    </Button>
                   )}
                 </div>
               )}
             </section>
 
             {/* Trading Sessions Overlay & Progress Pill */}
-            <section className="bg-[#07090e] border border-[#1a2232] rounded-lg p-3.5 space-y-3">
+            <section className="bg-background/70 border border-border rounded-lg p-3.5 space-y-3">
               <div className="flex items-center gap-2">
-                <Globe className="w-4 h-4 text-[#ec4899]" aria-hidden="true" />
+                <Globe className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
                 <div>
-                  <h3 className="text-xs font-semibold text-[#f1f5f9]">Trading Sessions (UTC)</h3>
-                  <p className="text-[11px] text-[#8b96a8]">
+                  <h3 className="text-xs font-semibold text-foreground">Trading Sessions (UTC)</h3>
+                  <p className="text-[11px] text-muted-foreground">
                     Asia (00:00–09:00), London (08:00–17:00), and New York (13:00–22:00).
                   </p>
                 </div>
               </div>
 
-              <div className="space-y-2 pt-1 border-t border-[#141c2a]">
-                <label className="flex items-center justify-between gap-2 text-xs text-[#e2e8f0] cursor-pointer">
+              <div className="space-y-2.5 pt-2 border-t border-border">
+                <label className="flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer">
                   <span>Show Session Progress Pill on Chart</span>
-                  <input
-                    type="checkbox"
+                  <Switch
+                    size="sm"
                     data-testid="toggle-session-clock"
                     checked={sessionSettings.showClock}
-                    onChange={(e) =>
+                    onCheckedChange={(checked) =>
                       onChangeSessionSettings({
                         ...sessionSettings,
-                        showClock: e.target.checked,
+                        showClock: checked,
                       })
                     }
-                    className="accent-[#10b981] w-4 h-4 cursor-pointer"
                   />
                 </label>
 
-                <label className="flex items-center justify-between gap-2 text-xs text-[#e2e8f0] cursor-pointer">
+                <label className="flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer">
                   <span>Session Boxes on Chart</span>
-                  <input
-                    type="checkbox"
+                  <Switch
+                    size="sm"
                     data-testid="toggle-session-boxes"
                     checked={sessionSettings.showSessionBoxes}
-                    onChange={(e) =>
+                    onCheckedChange={(checked) =>
                       onChangeSessionSettings({
                         ...sessionSettings,
-                        showSessionBoxes: e.target.checked,
+                        showSessionBoxes: checked,
                       })
                     }
-                    className="accent-[#10b981] w-4 h-4 cursor-pointer"
                   />
                 </label>
               </div>
             </section>
 
             {/* JSON Backup & Restore */}
-            <section className="bg-[#07090e] border border-[#1a2232] rounded-lg p-3.5 space-y-3">
+            <section className="bg-background/70 border border-border rounded-lg p-3.5 space-y-3">
               <div className="flex items-center gap-2">
-                <HardDrive className="w-4 h-4 text-[#10b981]" aria-hidden="true" />
+                <HardDrive className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
                 <div>
-                  <h3 className="text-xs font-semibold text-[#f1f5f9]">Workspace Backup (JSON)</h3>
-                  <p className="text-[11px] text-[#8b96a8]">
-                    Export or restore layout, indicator presets, watchlists, sessions & drawings.
+                  <h3 className="text-xs font-semibold text-foreground">Workspace Backup (JSON)</h3>
+                  <p className="text-[11px] text-muted-foreground">
+                    Export or restore layout, indicator presets, watchlists, sessions &amp; drawings.
                   </p>
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
-                <button
+                <Button
                   type="button"
                   data-testid="workspace-backup-btn"
                   onClick={() => {
@@ -267,20 +273,21 @@ export function WorkspaceSettingsModal({
                     setError(null);
                     setStatus('Workspace backup JSON downloaded.');
                   }}
-                  className="py-2 px-3 rounded-md bg-[#10b981] text-[#07090e] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-[#0ea572] cursor-pointer"
+                  className="bg-emerald-500/15 border border-emerald-500/45 text-emerald-400 hover:bg-emerald-500/25 hover:text-emerald-300 text-xs font-semibold gap-1.5"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Backup</span>
-                </button>
+                </Button>
 
-                <button
+                <Button
                   type="button"
+                  variant="outline"
                   onClick={() => fileInputRef.current?.click()}
-                  className="py-2 px-3 rounded-md bg-[#141c2b] border border-[#243248] text-[#e2e8f0] text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:border-[#10b981] cursor-pointer"
+                  className="text-xs font-semibold gap-1.5"
                 >
                   <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Restore JSON</span>
-                </button>
+                </Button>
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -292,30 +299,31 @@ export function WorkspaceSettingsModal({
             </section>
 
             {/* 15-Minute Background Auto-Save */}
-            <section className="bg-[#07090e] border border-[#1a2232] rounded-lg p-3.5 space-y-2.5">
+            <section className="bg-background/70 border border-border rounded-lg p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-[#38bdf8]" aria-hidden="true" />
+                  <Clock className="w-4 h-4 text-chart-1 shrink-0" aria-hidden="true" />
                   <div>
-                    <h3 className="text-xs font-semibold text-[#f1f5f9]">15-Minute Auto-Save</h3>
-                    <p className="text-[11px] text-[#8b96a8]">
-                      Automatically saves layout, indicators & watchlists every 15 minutes.
+                    <h3 className="text-xs font-semibold text-foreground">15-Minute Auto-Save</h3>
+                    <p className="text-[11px] text-muted-foreground">
+                      Automatically saves layout, indicators &amp; watchlists every 15 minutes.
                     </p>
                   </div>
                 </div>
-                <input
-                  type="checkbox"
+                <Switch
+                  size="sm"
                   aria-label="Enable 15-minute background auto-save"
                   checked={autoSaveEnabled}
-                  onChange={onToggleAutoSave}
-                  className="accent-[#10b981] w-4 h-4 cursor-pointer"
+                  onCheckedChange={() => onToggleAutoSave()}
                 />
               </div>
 
-              <div className="flex items-center justify-between text-[11px] font-mono-tabular pt-1 border-t border-[#141c2a]">
-                <span className="text-[#8b96a8]">
+              <Separator />
+
+              <div className="flex items-center justify-between text-[11px] font-mono-tabular">
+                <span className="text-muted-foreground">
                   Last Auto-Save:{' '}
-                  <strong className="text-[#cbd5e1]">
+                  <strong className="text-foreground">
                     {lastAutoSaveAt
                       ? new Date(lastAutoSaveAt).toLocaleTimeString([], {
                           hour: '2-digit',
@@ -332,7 +340,7 @@ export function WorkspaceSettingsModal({
                     setError(null);
                     setStatus('Workspace auto-saved just now.');
                   }}
-                  className="text-[#10b981] hover:underline cursor-pointer"
+                  className="text-emerald-400 hover:underline font-medium cursor-pointer"
                 >
                   Save Now
                 </button>
@@ -340,25 +348,29 @@ export function WorkspaceSettingsModal({
             </section>
 
             {/* Connectivity Diagnostics Panel Link */}
-            <section className="bg-[#07090e] border border-[#1a2232] rounded-lg p-3.5 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Activity className="w-4 h-4 text-[#38bdf8]" aria-hidden="true" />
-                <div>
-                  <h3 className="text-xs font-semibold text-[#f1f5f9]">Bybit & API Diagnostics</h3>
-                  <p className="text-[11px] text-[#8b96a8]">Test REST latency and WebSocket connection.</p>
+            <section className="bg-background/70 border border-border rounded-lg p-3.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Activity className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <h3 className="text-xs font-semibold text-foreground">Bybit &amp; API Diagnostics</h3>
+                  <p className="text-[11px] text-muted-foreground truncate">
+                    Test REST latency and WebSocket connection.
+                  </p>
                 </div>
               </div>
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="sm"
                 onClick={() => setShowDiagnostics(true)}
-                className="py-1.5 px-3 rounded bg-[#141c2b] border border-[#243248] text-[#38bdf8] text-xs font-semibold hover:border-[#38bdf8] cursor-pointer"
+                className="text-chart-1 border-border hover:border-chart-2 text-xs font-semibold shrink-0"
               >
                 Test Latency
-              </button>
+              </Button>
             </section>
 
             {status && (
-              <div className="flex items-center gap-1.5 text-xs text-[#10b981] bg-[#10b981]/10 border border-[#10b981]/40 rounded-md px-3 py-2">
+              <div className="flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/40 rounded-md px-3 py-2">
                 <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>{status}</span>
               </div>
@@ -367,14 +379,14 @@ export function WorkspaceSettingsModal({
             {error && (
               <div
                 role="alert"
-                className="text-xs text-[#f43f5e] bg-[#f43f5e]/10 border border-[#f43f5e]/40 rounded-md px-3 py-2"
+                className="text-xs text-destructive bg-destructive/10 border border-destructive/40 rounded-md px-3 py-2"
               >
                 {error}
               </div>
             )}
           </div>
-        </div>
-      </div>
+        </DialogContent>
+      </Dialog>
 
       <ConnectivityDiagnosticsModal
         open={showDiagnostics}

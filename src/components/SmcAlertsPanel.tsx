@@ -1140,14 +1140,14 @@ export const SmcAlertsPanel = memo(function SmcAlertsPanel({
                   <div className="pt-1.5 border-t border-border grid grid-cols-2 gap-1.5">
                     <Button
                       type="button"
-                      variant="secondary"
+                      variant="outline"
                       size="sm"
                       data-testid={`test-smc-rule-${rule.id}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         void handleTestSmcRule(rule);
                       }}
-                      className="min-h-[32px] h-8 px-2 bg-primary/15 border border-primary/40 text-primary hover:bg-primary/25 font-semibold text-[11px]"
+                      className="min-h-[32px] h-8 px-2 bg-emerald-500/15 border-emerald-500/45 text-emerald-400 hover:bg-emerald-500/25 hover:text-emerald-300 font-semibold text-[11px]"
                     >
                       {isTesting ? (
                         <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
@@ -1367,9 +1367,9 @@ export const SmcAlertsPanel = memo(function SmcAlertsPanel({
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <Button
                   type="button"
-                  variant="secondary"
+                  variant="outline"
                   onClick={() => void handleTestSmcRule(activeRule)}
-                  className="min-h-[40px] bg-primary/15 border border-primary/45 text-primary hover:bg-primary/25 font-sentinel text-xs font-bold tracking-wider uppercase"
+                  className="min-h-[40px] bg-emerald-500/15 border-emerald-500/50 text-emerald-400 hover:bg-emerald-500/25 hover:text-emerald-300 font-sentinel text-xs font-bold tracking-wider uppercase"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
                   <span>Test Rule</span>
@@ -2156,7 +2156,7 @@ export const SmcAlertsPanel = memo(function SmcAlertsPanel({
                         <Button
                           type="button"
                           size="xs"
-                          variant="secondary"
+                          variant="outline"
                           data-testid={`test-price-alert-${alert.id}`}
                           disabled={isTesting}
                           onClick={async () => {
@@ -2192,7 +2192,7 @@ export const SmcAlertsPanel = memo(function SmcAlertsPanel({
                               setTestingPriceAlertId(null);
                             }
                           }}
-                          className="h-7 px-2 bg-primary/15 border border-primary/40 text-primary hover:bg-primary/25 font-semibold text-[10.5px]"
+                          className="h-7 px-2 bg-emerald-500/15 border-emerald-500/45 text-emerald-400 hover:bg-emerald-500/25 hover:text-emerald-300 font-semibold text-[10.5px]"
                         >
                           {isTesting ? (
                             <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />

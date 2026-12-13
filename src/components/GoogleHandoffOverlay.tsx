@@ -10,6 +10,7 @@ import { isNativeAndroid } from '../lib/nativeBridge';
 import { useFirebase } from '../contexts/FirebaseContext';
 import { PENDING_GOOGLE_HANDOFF_STORAGE_KEY } from './AuthModal';
 import { SentinelBotLogo } from './SentinelLogoIcon';
+import { Button } from '@/components/ui/button';
 
 const ANDROID_APP_RETURN_INTENT =
   'intent://#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=io.sentinelchart.perpview;launchFlags=0x10000000;end';
@@ -42,7 +43,6 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
   const [completedUser, setCompletedUser] = useState<UserProfile | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Remote pending handoff detected on an already signed-in Desktop / Chrome session
   const [remotePendingHandoffId, setRemotePendingHandoffId] = useState<string | null>(null);
   const [dismissedHandoffId, setDismissedHandoffId] = useState<string | null>(null);
   const [approvingRemote, setApprovingRemote] = useState(false);
@@ -193,7 +193,6 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
       setCompletedUser(userProfile);
       clearUrlHandoffParam();
 
-      // Automatically return to the installed Sentinel Chart Terminal Android APK
       setTimeout(() => {
         try {
           window.location.assign(ANDROID_APP_RETURN_INTENT);
@@ -228,39 +227,41 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
         role="dialog"
         aria-modal="true"
         data-testid="google-handoff-overlay"
-        className="fixed inset-0 z-[90] bg-[#04060d]/95 backdrop-blur-md flex items-center justify-center p-4"
+        className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
       >
-        <div className="w-full max-w-md bg-[#11161f] border border-[#242e40] rounded-xl shadow-2xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#1f2736] flex items-center justify-between">
+        <div className="w-full max-w-md bg-popover border border-border rounded-xl shadow-2xl overflow-hidden">
+          <div className="px-5 py-4 border-b border-border flex items-center justify-between bg-card/50">
             <div className="flex items-center gap-2.5">
               <SentinelBotLogo className="w-6 h-6" />
-              <h2 className="font-sentinel text-base font-bold tracking-wider uppercase text-[#e6edf3]">
+              <h2 className="text-sm font-semibold tracking-wide text-foreground">
                 Google Sign-In · Sentinel Chart
               </h2>
             </div>
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-sm"
               onClick={() => {
                 clearUrlHandoffParam();
                 setUrlHandoffId(null);
               }}
               aria-label="Close Google Sign-In handoff"
-              className="text-[#8b96a8] hover:text-[#e6edf3] p-1 cursor-pointer"
+              className="text-muted-foreground hover:text-foreground"
             >
               <X className="w-4 h-4" />
-            </button>
+            </Button>
           </div>
 
           <div className="p-5 space-y-4">
             {completedUser ? (
               <div className="space-y-4">
-                <div className="rounded-lg bg-[#10b981]/10 border border-[#10b981]/40 p-3.5 flex items-start gap-2.5">
-                  <Check className="w-4 h-4 text-[#10b981] shrink-0 mt-0.5" />
+                <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/40 p-3.5 flex items-start gap-2.5">
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                   <div className="text-xs space-y-1">
-                    <p className="font-semibold text-[#10b981]">
+                    <p className="font-semibold text-emerald-400">
                       Signed in as {completedUser.email}
                     </p>
-                    <p className="text-[#cbd5e1]">
+                    <p className="text-foreground">
                       Your Sentinel Chart Terminal Android App is now linked and syncing your
                       charts, watchlists, drawings, and alerts in real time.
                     </p>
@@ -270,7 +271,7 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
                 <a
                   href={ANDROID_APP_RETURN_INTENT}
                   data-testid="return-to-android-app-btn"
-                  className="w-full py-3 px-4 rounded-md bg-[#10b981] hover:bg-[#0ea572] text-[#07090e] text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
+                  className="w-full py-3 px-4 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
                 >
                   <Smartphone className="w-4 h-4" />
                   <span>Return to Sentinel Chart Terminal App</span>
@@ -279,40 +280,40 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
                 <button
                   type="button"
                   onClick={() => setUrlHandoffId(null)}
-                  className="w-full py-2 text-xs text-[#94a3b8] hover:text-[#e6edf3] cursor-pointer"
+                  className="w-full py-2 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
                 >
                   Or continue using Sentinel Chart in this browser
                 </button>
               </div>
             ) : (
               <>
-                <p className="text-xs text-[#94a3b8] leading-relaxed">
+                <p className="text-xs text-muted-foreground leading-relaxed">
                   Tap below to sign in with your Google / Gmail account and automatically return to
                   the Sentinel Chart Terminal app.
                 </p>
 
                 {firebaseUser?.email && (
-                  <button
+                  <Button
                     type="button"
                     data-testid="handoff-continue-current-google-btn"
                     disabled={submitting || signingIn}
                     onClick={() => void handleCompleteInBrowser(false)}
-                    className="w-full py-3 px-4 text-sm font-semibold text-[#07090e] bg-[#10b981] hover:bg-[#0ea572] disabled:opacity-50 rounded-md flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    className="w-full h-11 text-sm font-semibold bg-primary hover:bg-primary/90 text-primary-foreground"
                   >
                     <span>
                       {submitting
                         ? 'Connecting Android App...'
                         : `Continue as ${firebaseUser.email}`}
                     </span>
-                  </button>
+                  </Button>
                 )}
 
-                <button
+                <Button
                   type="button"
                   data-testid="handoff-google-popup-btn"
                   disabled={submitting || signingIn}
                   onClick={() => void handleCompleteInBrowser(true)}
-                  className="w-full py-3 px-4 text-sm font-semibold text-[#0b0e14] bg-white hover:bg-[#e6edf3] disabled:opacity-50 rounded-md flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+                  className="w-full h-11 text-sm font-semibold text-zinc-950 bg-white hover:bg-zinc-200 gap-2.5"
                 >
                   <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path
@@ -339,10 +340,10 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
                         ? 'Use a different Google Account'
                         : 'Continue with Google'}
                   </span>
-                </button>
+                </Button>
 
                 {error && (
-                  <p className="text-xs text-[#ef4444] leading-relaxed" role="alert">
+                  <p className="text-xs text-destructive leading-relaxed" role="alert">
                     {error}
                   </p>
                 )}
@@ -362,32 +363,35 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
     return (
       <div
         data-testid="remote-android-handoff-banner"
-        className="fixed top-12 left-1/2 -translate-x-1/2 z-[80] max-w-lg w-[calc(100%-1.5rem)] bg-[#111827] border border-[#3b82f6]/60 rounded-lg shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+        className="fixed top-12 left-1/2 -translate-x-1/2 z-[80] max-w-lg w-[calc(100%-1.5rem)] bg-popover border border-chart-2/60 rounded-lg shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs backdrop-blur-md"
       >
         <div className="flex items-center gap-2 min-w-0">
-          <Smartphone className="w-4 h-4 text-[#60a5fa] shrink-0" />
-          <span className="text-[#e2e8f0] truncate">
+          <Smartphone className="w-4 h-4 text-chart-1 shrink-0" />
+          <span className="text-foreground truncate">
             Android App Google Sign-In requested for{' '}
-            <strong className="text-white">{firebaseUser.email}</strong>
+            <strong className="text-foreground font-semibold">{firebaseUser.email}</strong>
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
+          <Button
             type="button"
+            size="xs"
             disabled={approvingRemote}
             onClick={() => void handleApproveRemoteHandoff()}
-            className="py-1 px-2.5 rounded bg-[#10b981] hover:bg-[#0ea572] text-[#07090e] font-semibold cursor-pointer disabled:opacity-50"
+            className="bg-emerald-500/15 border border-emerald-500/45 text-emerald-400 hover:bg-emerald-500/25 hover:text-emerald-300 font-semibold"
           >
             {approvingRemote ? 'Approving...' : 'Approve'}
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-xs"
             onClick={() => setDismissedHandoffId(remotePendingHandoffId)}
             aria-label="Dismiss Android sign-in request"
-            className="p-1 text-[#94a3b8] hover:text-white cursor-pointer"
+            className="text-muted-foreground hover:text-foreground"
           >
             <X className="w-3.5 h-3.5" />
-          </button>
+          </Button>
         </div>
       </div>
     );

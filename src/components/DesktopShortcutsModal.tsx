@@ -18,6 +18,11 @@ import {
   type DesktopShortcutBehaviorOptions,
   type DesktopShortcutsConfig,
 } from '../lib/desktopShortcuts';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import { Badge } from '@/components/ui/badge';
 
 interface DesktopShortcutsModalProps {
   open: boolean;
@@ -96,8 +101,6 @@ export function DesktopShortcutsModal({
     return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [open, recordingId, config, onChangeConfig]);
 
-  if (!open) return null;
-
   const isMultiPane = layoutType !== '1x1';
   const panelActions = DESKTOP_SHORTCUT_METADATA.filter((item) => item.category === 'panels');
   const workspaceActions = DESKTOP_SHORTCUT_METADATA.filter(
@@ -141,8 +144,8 @@ export function DesktopShortcutsModal({
   }> = [
     {
       key: 'doubleClickHudToMaximize',
-      title: 'Double-click Chart Title to Maximize / Restore Panel',
-      detail: 'Double-click any pane symbol header in 1x2, 2x1, or 2x2 mode to expand or restore.',
+      title: 'Double-click / Double-tap Chart Title to Maximize Grid Panel',
+      detail: 'Double-click or double-tap any pane symbol header in 1x2, 2x1, or 2x2 mode to expand or restore.',
     },
     {
       key: 'singleKeyPanelMode',
@@ -175,49 +178,55 @@ export function DesktopShortcutsModal({
         data-testid={`shortcut-row-${meta.id}`}
         className={`flex items-center justify-between gap-3 px-3 py-2 rounded-lg border transition-colors ${
           meta.important
-            ? 'bg-[#101827] border-[#00e0ff]/30'
-            : 'bg-[#090d14] border-[#1a2232]'
+            ? 'bg-primary/10 border-chart-2/40'
+            : 'bg-background/60 border-border'
         }`}
       >
         <div className="min-w-0">
-          <div className="flex items-center gap-2 text-xs font-semibold text-[#f1f5f9]">
+          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
             <span className="truncate">{meta.label}</span>
             {meta.important && (
-              <span className="text-[10px] font-medium text-[#00e0ff]">· Priority</span>
+              <Badge variant="outline" className="text-[10px] h-4 px-1.5 text-chart-1 border-chart-2/40">
+                Priority
+              </Badge>
             )}
           </div>
-          <div className="text-[11px] text-[#7c90b0] truncate">{meta.description}</div>
+          <div className="text-[11px] text-muted-foreground truncate">{meta.description}</div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
+          <Button
             type="button"
+            variant={isRecording ? 'default' : 'outline'}
+            size="xs"
             data-testid={`shortcut-bind-btn-${meta.id}`}
             onClick={() => {
               setNotice(null);
               setRecordingId((cur) => (cur === meta.id ? null : meta.id));
             }}
-            className={`min-w-[116px] px-2.5 py-1.5 rounded border text-xs font-mono-tabular font-semibold transition-colors cursor-pointer ${
+            className={`min-w-[116px] h-7 px-2.5 text-xs font-mono-tabular font-semibold ${
               isRecording
-                ? 'bg-[#00e0ff]/15 border-[#00e0ff] text-[#00e0ff] animate-pulse'
+                ? 'bg-primary text-primary-foreground animate-pulse'
                 : binding
-                  ? 'bg-[#141c2b] border-[#293548] text-[#e2e8f0] hover:border-[#10b981]'
-                  : 'bg-[#07090e] border-[#1e293b] text-[#64748b] hover:text-[#cbd5e1]'
+                  ? 'bg-card border-border text-foreground hover:border-chart-2'
+                  : 'bg-background/60 border-border text-muted-foreground'
             }`}
           >
             {isRecording ? 'Press key...' : formatShortcutCombo(binding)}
-          </button>
+          </Button>
 
           {binding && (
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon-xs"
               onClick={() => clearBinding(meta.id)}
               title="Unbind shortcut"
               aria-label={`Clear shortcut for ${meta.label}`}
-              className="p-1.5 rounded text-[#64748b] hover:text-[#f43f5e] hover:bg-[#1e293b] transition-colors cursor-pointer"
+              className="text-muted-foreground hover:text-destructive"
             >
               <X className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -225,189 +234,171 @@ export function DesktopShortcutsModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Desktop Shortcuts & Panel Options"
-      data-testid="desktop-shortcuts-modal"
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl max-h-[88dvh] bg-[#0d1118] border border-[#1e293b] rounded-xl shadow-2xl flex flex-col overflow-hidden"
+    <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        aria-label="Desktop Shortcuts & Panel Options"
+        data-testid="desktop-shortcuts-modal"
+        className="w-full sm:max-w-2xl max-h-[88dvh] p-0 gap-0 bg-popover text-popover-foreground border border-border rounded-xl shadow-2xl flex flex-col overflow-hidden"
       >
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[#1a2232] flex items-center justify-between gap-3 shrink-0">
+        <div className="px-5 py-3.5 border-b border-border flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <Keyboard className="w-5 h-5 text-[#00e0ff] shrink-0" aria-hidden="true" />
+            <Keyboard className="w-5 h-5 text-chart-2 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <h2 className="text-sm font-sentinel font-bold tracking-wide text-[#f1f5f9]">
+              <h2 className="text-sm font-bold tracking-wide text-foreground">
                 Desktop Shortcuts &amp; Chart Panel Controls
               </h2>
-              <p className="text-[11px] text-[#7c90b0] truncate">
+              <p className="text-[11px] text-muted-foreground truncate">
                 Customize panel maximize / restore bindings and desktop canvas hotkeys
               </p>
             </div>
           </div>
 
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-xs"
             onClick={onClose}
             aria-label="Close desktop shortcuts modal"
-            className="p-1.5 rounded-md text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#141c2b] transition-colors cursor-pointer"
+            className="text-muted-foreground hover:text-foreground"
           >
             <X className="w-4 h-4" aria-hidden="true" />
-          </button>
+          </Button>
         </div>
 
-        {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5">
-          {/* Live Multi-Pane Maximize / Restore Action Strip */}
-          <div className="rounded-lg border border-[#1e293b] bg-[#07090e] p-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-0.5 min-w-0">
-              <div className="text-xs font-semibold text-[#f1f5f9]">
-                Active Tab Grid: {layoutType} · Active Panel: {activeSymbol}
-              </div>
-              <div className="text-[11px] text-[#8b96a8]">
-                {!isMultiPane
-                  ? 'Switch to 1x2, 2x1, or 2x2 grid layout to maximize & restore individual panels.'
-                  : isPaneMaximized
-                    ? 'A chart panel is currently maximized over the grid.'
-                    : 'All split chart panels are visible side-by-side.'}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                data-testid="shortcuts-quick-maximize-btn"
-                disabled={!isMultiPane || isPaneMaximized}
-                onClick={onMaximizeActivePane}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-[#00e0ff]/15 border border-[#00e0ff]/50 text-[#00e0ff] hover:bg-[#00e0ff]/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
-              >
-                <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Maximize Panel</span>
-              </button>
-              <button
-                type="button"
-                data-testid="shortcuts-quick-restore-btn"
-                disabled={!isPaneMaximized}
-                onClick={onRestoreMaximizedPane}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold bg-[#10b981]/15 border border-[#10b981]/50 text-[#10b981] hover:bg-[#10b981]/25 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-colors"
-              >
-                <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Restore Panel</span>
-              </button>
-            </div>
-          </div>
-
-          {notice && (
-            <div className="px-3 py-2 rounded-md border border-[#38bdf8]/40 bg-[#38bdf8]/10 text-xs text-[#bae6fd]">
-              {notice}
-            </div>
-          )}
-
-          {/* Chart Panel Maximize, Restore & Layouts */}
-          <section className="space-y-2">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-sentinel font-bold uppercase tracking-wider text-[#cbd5e1]">
-                Chart Panel Maximize, Restore &amp; Grid
-              </h3>
-              <span className="text-[11px] text-[#64748b]">Click key button to rebind · Esc cancels</span>
-            </div>
-            <div className="space-y-1.5">{panelActions.map(renderShortcutRow)}</div>
-          </section>
-
-          {/* Desktop Behavior Toggles */}
-          <section className="space-y-2">
-            <h3 className="text-xs font-sentinel font-bold uppercase tracking-wider text-[#cbd5e1]">
-              Desktop Behavior Options
-            </h3>
-            <div className="space-y-1.5">
-              {behaviorRows.map((row) => {
-                const active = config.options[row.key];
-                return (
-                  <button
-                    key={row.key}
-                    type="button"
-                    role="switch"
-                    aria-checked={active}
-                    data-testid={`shortcut-option-${row.key}`}
-                    onClick={() => toggleOption(row.key)}
-                    className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg border border-[#1a2232] bg-[#090d14] hover:border-[#293548] text-left cursor-pointer transition-colors"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#f1f5f9]">{row.title}</div>
-                      <div className="text-[11px] text-[#7c90b0]">{row.detail}</div>
-                    </div>
-                    <span
-                      className={`inline-flex items-center w-8 h-4.5 rounded-full p-0.5 shrink-0 transition-colors ${
-                        active ? 'bg-[#10b981]' : 'bg-[#1e293b]'
-                      }`}
-                    >
-                      <span
-                        className={`w-3.5 h-3.5 rounded-full bg-[#07090e] transition-transform ${
-                          active ? 'translate-x-3.5' : 'translate-x-0'
-                        }`}
-                      />
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Workspace Shortcuts */}
-          <section className="space-y-2">
-            <h3 className="text-xs font-sentinel font-bold uppercase tracking-wider text-[#cbd5e1]">
-              Workspace &amp; Navigation
-            </h3>
-            <div className="space-y-1.5">{workspaceActions.map(renderShortcutRow)}</div>
-          </section>
-
-          {/* Built-in Drawing Shortcuts Reference */}
-          <section className="space-y-2">
-            <h3 className="text-xs font-sentinel font-bold uppercase tracking-wider text-[#cbd5e1]">
-              Drawing Tool Hotkeys (Built-in)
-            </h3>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {BUILTIN_DRAWING_SHORTCUTS.map((item) => (
-                <div
-                  key={item.combo}
-                  className="px-2.5 py-2 rounded-md border border-[#1a2232] bg-[#090d14] flex items-center justify-between gap-2 text-[11px]"
-                >
-                  <span className="text-[#94a3b8] truncate">{item.label}</span>
-                  <span className="font-mono-tabular font-semibold text-[#e2e8f0] shrink-0">
-                    {formatShortcutCombo(item.combo)}
-                  </span>
+        <ScrollArea className="flex-1 min-h-0">
+          <div className="p-5 space-y-5">
+            <div className="rounded-lg border border-border bg-background/60 p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-xs font-semibold text-foreground">
+                  Active Tab Grid: {layoutType} · Active Panel: {activeSymbol}
                 </div>
-              ))}
-            </div>
-          </section>
-        </div>
+                <div className="text-[11px] text-muted-foreground">
+                  {!isMultiPane
+                    ? 'Switch to 1x2, 2x1, or 2x2 grid layout to maximize & restore individual panels.'
+                    : isPaneMaximized
+                      ? 'A chart panel is currently maximized over the grid.'
+                      : 'All split chart panels are visible side-by-side.'}
+                </div>
+              </div>
 
-        {/* Footer */}
-        <div className="px-5 py-3 border-t border-[#1a2232] bg-[#090d14] flex items-center justify-between gap-3 shrink-0">
-          <button
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="shortcuts-quick-maximize-btn"
+                  disabled={!isMultiPane || isPaneMaximized}
+                  onClick={onMaximizeActivePane}
+                  className="text-xs font-semibold border-chart-2/50 text-chart-1 bg-primary/15 hover:bg-primary/25"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Maximize Panel</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="shortcuts-quick-restore-btn"
+                  disabled={!isPaneMaximized}
+                  onClick={onRestoreMaximizedPane}
+                  className="text-xs font-semibold border-emerald-500/45 text-emerald-400 bg-emerald-500/15 hover:bg-emerald-500/25"
+                >
+                  <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Restore Panel</span>
+                </Button>
+              </div>
+            </div>
+
+            {notice && (
+              <div className="px-3 py-2 rounded-md border border-chart-2/40 bg-primary/15 text-xs text-chart-1">
+                {notice}
+              </div>
+            )}
+
+            <section className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
+                  Chart Panel Maximize, Restore &amp; Grid
+                </h3>
+                <span className="text-[11px] text-muted-foreground">Click key button to rebind · Esc cancels</span>
+              </div>
+              <div className="space-y-1.5">{panelActions.map(renderShortcutRow)}</div>
+            </section>
+
+            <section className="space-y-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
+                Desktop Behavior Options
+              </h3>
+              <div className="space-y-1.5">
+                {behaviorRows.map((row) => {
+                  const active = config.options[row.key];
+                  return (
+                    <div
+                      key={row.key}
+                      role="switch"
+                      aria-checked={active}
+                      data-testid={`shortcut-option-${row.key}`}
+                      onClick={() => toggleOption(row.key)}
+                      className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg border border-border bg-background/60 hover:bg-accent/40 text-left cursor-pointer transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-foreground">{row.title}</div>
+                        <div className="text-[11px] text-muted-foreground">{row.detail}</div>
+                      </div>
+                      <Switch checked={active} aria-hidden="true" className="pointer-events-none shrink-0" />
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            <section className="space-y-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
+                Workspace &amp; Navigation
+              </h3>
+              <div className="space-y-1.5">{workspaceActions.map(renderShortcutRow)}</div>
+            </section>
+
+            <section className="space-y-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
+                Drawing Tool Hotkeys (Built-in)
+              </h3>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {BUILTIN_DRAWING_SHORTCUTS.map((item) => (
+                  <div
+                    key={item.combo}
+                    className="px-2.5 py-2 rounded-md border border-border bg-background/60 flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <span className="text-muted-foreground truncate">{item.label}</span>
+                    <span className="font-mono-tabular font-semibold text-foreground shrink-0">
+                      {formatShortcutCombo(item.combo)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+        </ScrollArea>
+
+        <div className="px-5 py-3 border-t border-border bg-card/50 flex items-center justify-between gap-3 shrink-0">
+          <Button
             type="button"
+            variant="outline"
+            size="sm"
             data-testid="shortcuts-reset-defaults-btn"
             onClick={resetDefaults}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#1e293b] text-xs font-medium text-[#94a3b8] hover:text-[#f1f5f9] hover:border-[#334155] transition-colors cursor-pointer"
+            className="text-xs font-medium"
           >
             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Reset Defaults</span>
-          </button>
+          </Button>
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-md bg-[#10b981] hover:bg-[#0ea572] text-[#07090e] text-xs font-bold transition-colors cursor-pointer"
-          >
+          <Button type="button" size="sm" onClick={onClose} className="px-4 text-xs font-bold">
             Done
-          </button>
+          </Button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -1,6 +1,10 @@
 import { useMemo, useState } from 'react';
 import { Calendar, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react';
 import type { GoToDateRequest } from '../../shared/types';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 interface GoToDateModalProps {
   open: boolean;
@@ -26,7 +30,6 @@ export function GoToDateModal({ open, onGoTo, onClose }: GoToDateModalProps) {
   const [viewYear, setViewYear] = useState(() => today.getUTCFullYear());
   const [viewMonth, setViewMonth] = useState(() => today.getUTCMonth());
 
-  // Custom range state
   const [fromDateStr, setFromDateStr] = useState(() =>
     toDateInputValue(new Date(today.getTime() - 7 * 86400 * 1000))
   );
@@ -36,7 +39,6 @@ export function GoToDateModal({ open, onGoTo, onClose }: GoToDateModalProps) {
 
   const calendarCells = useMemo(() => {
     const firstOfMonth = new Date(Date.UTC(viewYear, viewMonth, 1));
-    // Monday = 0 ... Sunday = 6
     const startOffset = (firstOfMonth.getUTCDay() + 6) % 7;
     const daysInMonth = new Date(Date.UTC(viewYear, viewMonth + 1, 0)).getUTCDate();
     const cells: Array<{ day: number | null; iso: string | null }> = [];
@@ -49,8 +51,6 @@ export function GoToDateModal({ open, onGoTo, onClose }: GoToDateModalProps) {
     }
     return cells;
   }, [viewYear, viewMonth]);
-
-  if (!open) return null;
 
   const monthLabel = new Intl.DateTimeFormat('en-US', {
     month: 'long',
@@ -108,109 +108,94 @@ export function GoToDateModal({ open, onGoTo, onClose }: GoToDateModalProps) {
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Go to specific date"
-      data-testid="goto-date-modal"
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[348px] bg-[#131722] border border-[#2a2e39] rounded-xl shadow-2xl overflow-hidden text-[#d1d4dc]"
+    <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        aria-label="Go to specific date"
+        data-testid="goto-date-modal"
+        className="w-full max-w-[356px] sm:max-w-[356px] p-0 gap-0 bg-popover border border-border rounded-xl shadow-2xl overflow-hidden text-popover-foreground"
       >
-        {/* Header */}
         <div className="px-5 pt-4 pb-2 flex items-center justify-between">
-          <h2 className="text-base font-semibold text-[#f1f5f9]">Go to</h2>
-          <button
+          <h2 className="text-base font-semibold text-foreground">Go to</h2>
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-xs"
             onClick={onClose}
             aria-label="Close go to date modal"
-            className="p-1 text-[#8b96a8] hover:text-[#f1f5f9] cursor-pointer"
+            className="text-muted-foreground hover:text-foreground"
           >
             <X className="w-4 h-4" aria-hidden="true" />
-          </button>
+          </Button>
         </div>
 
-        {/* Tabs: Date | Custom range */}
-        <div className="px-5 border-b border-[#2a2e39] flex items-center gap-5">
-          {(
-            [
-              { id: 'date', label: 'Date' },
-              { id: 'range', label: 'Custom range' },
-            ] as const
-          ).map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id)}
-              className={`py-2 text-xs font-semibold border-b-2 transition-colors cursor-pointer ${
-                tab === t.id
-                  ? 'border-[#f1f5f9] text-[#f1f5f9]'
-                  : 'border-transparent text-[#8b96a8] hover:text-[#f1f5f9]'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+        <div className="px-5 pb-2 border-b border-border">
+          <Tabs value={tab} onValueChange={(v) => setTab(v as 'date' | 'range')}>
+            <TabsList className="h-8 bg-muted/70 p-0.5">
+              <TabsTrigger value="date" className="text-xs font-semibold px-3 h-7">
+                Date
+              </TabsTrigger>
+              <TabsTrigger value="range" className="text-xs font-semibold px-3 h-7">
+                Custom range
+              </TabsTrigger>
+            </TabsList>
+          </Tabs>
         </div>
 
         <div className="p-5 space-y-4">
           {tab === 'date' ? (
             <>
               <div className="grid grid-cols-[1fr_104px] gap-2">
-                <div className="relative">
-                  <input
-                    type="date"
-                    aria-label="Target date"
-                    value={dateStr}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setDateStr(val);
-                      const [yy, mm] = val.split('-').map(Number);
-                      if (Number.isFinite(yy) && Number.isFinite(mm)) {
-                        setViewYear(yy);
-                        setViewMonth(mm - 1);
-                      }
-                    }}
-                    className="w-full bg-[#0d1118] border border-[#3b82f6] rounded-md px-2.5 py-2 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none"
-                  />
-                </div>
-                <div className="relative">
-                  <input
-                    type="time"
-                    aria-label="Target time UTC"
-                    value={timeStr}
-                    onChange={(e) => setTimeStr(e.target.value)}
-                    className="w-full bg-[#0d1118] border border-[#2a2e39] rounded-md px-2.5 py-2 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#3b82f6]"
-                  />
-                </div>
+                <Input
+                  type="date"
+                  aria-label="Target date"
+                  value={dateStr}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDateStr(val);
+                    const [yy, mm] = val.split('-').map(Number);
+                    if (Number.isFinite(yy) && Number.isFinite(mm)) {
+                      setViewYear(yy);
+                      setViewMonth(mm - 1);
+                    }
+                  }}
+                  className="bg-background border-chart-2 font-mono-tabular text-xs"
+                />
+                <Input
+                  type="time"
+                  aria-label="Target time UTC"
+                  value={timeStr}
+                  onChange={(e) => setTimeStr(e.target.value)}
+                  className="bg-background border-input font-mono-tabular text-xs"
+                />
               </div>
 
-              {/* Interactive Month Calendar Grid */}
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between px-1">
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon-xs"
                     onClick={handlePrevMonth}
                     aria-label="Previous month"
-                    className="p-1 rounded text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#1e222d] cursor-pointer"
+                    className="text-muted-foreground hover:text-foreground"
                   >
                     <ChevronLeft className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                  <span className="text-xs font-semibold text-[#f1f5f9]">{monthLabel}</span>
-                  <button
+                  </Button>
+                  <span className="text-xs font-semibold text-foreground">{monthLabel}</span>
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon-xs"
                     onClick={handleNextMonth}
                     aria-label="Next month"
-                    className="p-1 rounded text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#1e222d] cursor-pointer"
+                    className="text-muted-foreground hover:text-foreground"
                   >
                     <ChevronRight className="w-4 h-4" aria-hidden="true" />
-                  </button>
+                  </Button>
                 </div>
 
-                <div className="grid grid-cols-7 gap-1 bg-[#1b202c] rounded-md py-1.5 text-center text-[11px] font-medium text-[#8b96a8]">
+                <div className="grid grid-cols-7 gap-1 bg-muted/60 rounded-md py-1.5 text-center text-[11px] font-medium text-muted-foreground">
                   {WEEKDAYS.map((w) => (
                     <span key={w}>{w}</span>
                   ))}
@@ -223,18 +208,20 @@ export function GoToDateModal({ open, onGoTo, onClose }: GoToDateModalProps) {
                     }
                     const selected = cell.iso === dateStr;
                     return (
-                      <button
+                      <Button
                         key={cell.iso}
                         type="button"
+                        variant={selected ? 'default' : 'ghost'}
+                        size="xs"
                         onClick={() => setDateStr(cell.iso!)}
-                        className={`h-8 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+                        className={`h-8 w-full ${
                           selected
-                            ? 'bg-[#f1f5f9] text-[#07090e] font-bold'
-                            : 'text-[#d1d4dc] hover:bg-[#2a2e39]'
+                            ? 'bg-primary text-primary-foreground font-bold'
+                            : 'text-foreground hover:bg-accent'
                         }`}
                       >
                         {cell.day}
-                      </button>
+                      </Button>
                     );
                   })}
                 </div>
@@ -243,43 +230,43 @@ export function GoToDateModal({ open, onGoTo, onClose }: GoToDateModalProps) {
           ) : (
             <div className="space-y-3">
               <div className="space-y-1">
-                <label className="text-[11px] text-[#8b96a8] inline-flex items-center gap-1">
+                <label className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
                   <Calendar className="w-3 h-3" aria-hidden="true" />
                   <span>From (UTC)</span>
                 </label>
                 <div className="grid grid-cols-[1fr_104px] gap-2">
-                  <input
+                  <Input
                     type="date"
                     value={fromDateStr}
                     onChange={(e) => setFromDateStr(e.target.value)}
-                    className="w-full bg-[#0d1118] border border-[#2a2e39] rounded-md px-2.5 py-2 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#3b82f6]"
+                    className="bg-background border-input font-mono-tabular text-xs"
                   />
-                  <input
+                  <Input
                     type="time"
                     value={fromTimeStr}
                     onChange={(e) => setFromTimeStr(e.target.value)}
-                    className="w-full bg-[#0d1118] border border-[#2a2e39] rounded-md px-2.5 py-2 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#3b82f6]"
+                    className="bg-background border-input font-mono-tabular text-xs"
                   />
                 </div>
               </div>
 
               <div className="space-y-1">
-                <label className="text-[11px] text-[#8b96a8] inline-flex items-center gap-1">
+                <label className="text-[11px] text-muted-foreground inline-flex items-center gap-1">
                   <Clock className="w-3 h-3" aria-hidden="true" />
                   <span>To (UTC)</span>
                 </label>
                 <div className="grid grid-cols-[1fr_104px] gap-2">
-                  <input
+                  <Input
                     type="date"
                     value={toDateStr}
                     onChange={(e) => setToDateStr(e.target.value)}
-                    className="w-full bg-[#0d1118] border border-[#2a2e39] rounded-md px-2.5 py-2 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#3b82f6]"
+                    className="bg-background border-input font-mono-tabular text-xs"
                   />
-                  <input
+                  <Input
                     type="time"
                     value={toTimeStr}
                     onChange={(e) => setToTimeStr(e.target.value)}
-                    className="w-full bg-[#0d1118] border border-[#2a2e39] rounded-md px-2.5 py-2 text-xs font-mono-tabular text-[#f1f5f9] focus:outline-none focus:border-[#3b82f6]"
+                    className="bg-background border-input font-mono-tabular text-xs"
                   />
                 </div>
               </div>
@@ -287,25 +274,20 @@ export function GoToDateModal({ open, onGoTo, onClose }: GoToDateModalProps) {
           )}
         </div>
 
-        {/* Footer */}
-        <div className="px-5 py-3 border-t border-[#2a2e39] flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-md border border-[#363a45] text-xs font-medium text-[#d1d4dc] hover:bg-[#1e222d] cursor-pointer"
-          >
+        <div className="px-5 py-3 border-t border-border flex items-center justify-end gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={onClose}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            size="sm"
             data-testid="goto-date-submit-btn"
             onClick={handleSubmit}
-            className="px-5 py-1.5 rounded-md bg-[#f1f5f9] text-[#07090e] text-xs font-semibold hover:bg-white cursor-pointer"
           >
             Go to
-          </button>
+          </Button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

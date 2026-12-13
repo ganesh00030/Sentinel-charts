@@ -9,6 +9,9 @@ import {
   type TradeBrokerMode,
 } from '../../shared/types';
 import { BybitLogoIcon, SentinelBotLogo } from './SentinelLogoIcon';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 
 interface BrokerAccountDropdownMenuProps {
   brokerMode: TradeBrokerMode;
@@ -70,7 +73,7 @@ export function BrokerAccountDropdownMenu({
   };
 
   return (
-    <div className="py-1 divide-y divide-[rgba(110,150,215,0.12)]">
+    <div className="py-1 divide-y divide-border">
       {/* Paper Trading */}
       <button
         type="button"
@@ -79,17 +82,17 @@ export function BrokerAccountDropdownMenu({
         onClick={onSelectPaper}
         className={`w-full px-3 py-2 text-left flex items-center gap-2.5 transition-colors cursor-pointer ${
           brokerMode === 'paper'
-            ? 'bg-[#00e0ff]/14 text-[#00e0ff]'
-            : 'text-[#d1d4dc] hover:bg-[#162442]'
+            ? 'bg-primary/20 text-chart-1'
+            : 'text-foreground hover:bg-accent'
         }`}
       >
         <SentinelBotLogo className="w-5 h-5 shrink-0" />
         <div className="min-w-0 flex-1">
           <div className="text-xs font-semibold truncate">Paper Trading</div>
-          <div className="text-[10px] text-[#8b96a8] truncate">Simulated · Live Bybit Feed</div>
+          <div className="text-[10px] text-muted-foreground truncate">Simulated · Live Bybit Feed</div>
         </div>
         {brokerMode === 'paper' && (
-          <span className="w-1.5 h-1.5 rounded-full bg-[#00e0ff] shrink-0" aria-hidden="true" />
+          <span className="w-1.5 h-1.5 rounded-full bg-chart-2 shrink-0" aria-hidden="true" />
         )}
       </button>
 
@@ -112,11 +115,11 @@ export function BrokerAccountDropdownMenu({
             return (
               <div
                 key={slot}
-                className="px-2.5 py-2 bg-[#111c33] flex items-center gap-1.5"
+                className="px-2.5 py-2 bg-accent/60 flex items-center gap-1.5"
                 onClick={(e) => e.stopPropagation()}
               >
                 <BybitLogoIcon className="w-4 h-4 shrink-0" />
-                <input
+                <Input
                   ref={inputRef}
                   type="text"
                   maxLength={32}
@@ -135,25 +138,28 @@ export function BrokerAccountDropdownMenu({
                     }
                   }}
                   placeholder={DEFAULT_BYBIT_ACCOUNT_NAMES[slot]}
-                  className="flex-1 min-w-0 bg-[#040812] border border-[#00e0ff]/60 rounded px-2 py-1 text-xs text-[#e6eefc] focus:outline-none"
+                  className="flex-1 min-w-0 h-7 bg-background border-chart-2/60 px-2 text-xs text-foreground"
                 />
-                <button
+                <Button
                   type="button"
+                  size="icon-xs"
                   data-testid={`${testIdPrefix}-rename-save-${slot}`}
                   onClick={() => commitRename(slot)}
                   aria-label="Save account name"
-                  className="p-1 rounded bg-[#00e0ff] text-[#04060d] hover:bg-[#38bdf8] cursor-pointer shrink-0"
+                  className="bg-primary text-primary-foreground hover:bg-primary/90 shrink-0"
                 >
                   <Check className="w-3 h-3" aria-hidden="true" />
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="outline"
+                  size="icon-xs"
                   onClick={cancelRename}
                   aria-label="Cancel rename"
-                  className="p-1 rounded border border-[rgba(110,150,215,0.28)] text-[#93a7c8] hover:text-white cursor-pointer shrink-0"
+                  className="shrink-0"
                 >
                   <X className="w-3 h-3" aria-hidden="true" />
-                </button>
+                </Button>
               </div>
             );
           }
@@ -163,8 +169,8 @@ export function BrokerAccountDropdownMenu({
               key={slot}
               className={`flex items-center gap-1 pr-1.5 transition-colors ${
                 isSelected
-                  ? 'bg-[#00e0ff]/15 text-[#00e0ff]'
-                  : 'text-[#d1d4dc] hover:bg-[#162442]'
+                  ? 'bg-primary/20 text-chart-1'
+                  : 'text-foreground hover:bg-accent'
               }`}
             >
               <button
@@ -179,12 +185,15 @@ export function BrokerAccountDropdownMenu({
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="text-xs font-semibold truncate">{displayName}</span>
                     {envBadge && (
-                      <span className="px-1 py-0.2 rounded bg-[#00e0ff]/15 text-[8.5px] font-mono-tabular font-bold uppercase text-[#00e0ff] shrink-0">
+                      <Badge
+                        variant="outline"
+                        className="px-1 py-0 h-4 bg-primary/15 border-chart-2/40 text-[8.5px] font-mono-tabular font-bold uppercase text-chart-1 shrink-0"
+                      >
                         {envBadge}
-                      </span>
+                      </Badge>
                     )}
                   </div>
-                  <div className="text-[10px] font-mono-tabular text-[#8b96a8] truncate">
+                  <div className="text-[10px] font-mono-tabular text-muted-foreground truncate">
                     {slotStatus?.connected
                       ? walletBal !== undefined
                         ? `$${walletBal.toFixed(2)}${openPosCount > 0 ? ` · ${openPosCount} pos` : ''}`
@@ -203,7 +212,7 @@ export function BrokerAccountDropdownMenu({
                   }}
                   title={`Rename ${displayName}`}
                   aria-label={`Rename ${displayName}`}
-                  className="p-1.5 rounded text-[#8b96a8] hover:text-[#00e0ff] hover:bg-[#0c162b] cursor-pointer shrink-0"
+                  className="p-1.5 rounded text-muted-foreground hover:text-chart-1 hover:bg-background/60 cursor-pointer shrink-0"
                 >
                   <Pencil className="w-3 h-3" aria-hidden="true" />
                 </button>

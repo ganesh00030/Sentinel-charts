@@ -4,7 +4,6 @@ interface IconProps {
 
 /**
  * SMC Sentinel Bot crest icon: geometric sentinel shield with emerald SMC structure pulse.
- * Used as the primary icon-only brand mark on mobile and paired with "SENTINEL CHART" on desktop.
  */
 export function SentinelBotLogo({ className = 'w-6 h-6' }: IconProps) {
   return (
@@ -94,7 +93,7 @@ export function SmcReplayIcon({ className = 'w-5 h-5' }: IconProps) {
   );
 }
 
-/** TradingView-style Indicators icon (twin oscillating signal waves / chart line) */
+/** TradingView-style Indicators icon */
 export function TradingViewIndicatorsIcon({ className = 'w-4 h-4' }: IconProps) {
   return (
     <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
@@ -121,28 +120,26 @@ export function TradingViewIndicatorsIcon({ className = 'w-4 h-4' }: IconProps) 
 export function BybitLogoIcon({ className = 'w-5 h-5' }: IconProps) {
   return (
     <svg viewBox="0 0 32 32" fill="none" className={className} aria-hidden="true">
-      <rect x="2" y="2" width="28" height="28" rx="7" fill="#131722" stroke="#00e0ff" strokeWidth="1.6" />
+      <rect x="2" y="2" width="28" height="28" rx="7" fill="#18181b" stroke="var(--chart-2, #818cf8)" strokeWidth="1.6" />
       <path
         d="M8.5 10.5H14.2C16.1 10.5 17.3 11.4 17.3 12.9C17.3 14 16.6 14.8 15.6 15.1C16.9 15.4 17.8 16.4 17.8 17.8C17.8 19.6 16.4 20.8 14.2 20.8H8.5V10.5ZM11.2 14.3H13.7C14.5 14.3 14.9 13.9 14.9 13.3C14.9 12.7 14.5 12.4 13.7 12.4H11.2V14.3ZM11.2 18.8H14C14.9 18.8 15.3 18.4 15.3 17.6C15.3 16.9 14.9 16.4 14 16.4H11.2V18.8Z"
-        fill="#f8fafc"
+        fill="#fafafa"
       />
-      <rect x="20.4" y="9.8" width="2.9" height="11.2" rx="1" fill="#00e0ff" />
+      <rect x="20.4" y="9.8" width="2.9" height="11.2" rx="1" fill="var(--chart-2, #818cf8)" />
     </svg>
   );
 }
 
-/** Futuristic hexagonal HUD aperture settings icon for bottom-right price axis */
+/** Hexagonal HUD aperture settings icon for bottom-right price axis */
 export function FuturisticSettingsIcon({ className = 'w-4 h-4' }: IconProps) {
   return (
     <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-      {/* Outer cyber-hex bezel */}
       <path
         d="M12 2.2L20.4 7.1V16.9L12 21.8L3.6 16.9V7.1L12 2.2Z"
         stroke="currentColor"
         strokeWidth="1.5"
         strokeLinejoin="round"
       />
-      {/* Corner orbital tick accents */}
       <path
         d="M12 4.8V6.6M12 17.4V19.2M5.8 8.4L7.4 9.3M16.6 14.7L18.2 15.6M18.2 8.4L16.6 9.3M7.4 14.7L5.8 15.6"
         stroke="currentColor"
@@ -150,11 +147,8 @@ export function FuturisticSettingsIcon({ className = 'w-4 h-4' }: IconProps) {
         strokeLinecap="round"
         opacity="0.7"
       />
-      {/* Precision HUD aperture ring + core */}
-      <circle cx="12" cy="12" r="3.4" stroke="#00e0ff" strokeWidth="1.5" />
-      <circle cx="12" cy="12" r="1.25" fill="#8b5cf6" />
+      <circle cx="12" cy="12" r="3.4" stroke="var(--chart-2, #818cf8)" strokeWidth="1.5" />
+      <circle cx="12" cy="12" r="1.25" fill="var(--chart-1, #a5b4fc)" />
     </svg>
   );
 }
-
-

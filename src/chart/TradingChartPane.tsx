@@ -729,6 +729,15 @@ export const TradingChartPane = memo(function TradingChartPane({
   onRegisterSnapshotterRef.current = onRegisterSnapshotter;
   const onKlinesChangeRef = useRef(onKlinesChange);
   onKlinesChangeRef.current = onKlinesChange;
+  const positionLongPressMenuRef = useRef(positionLongPressMenu);
+  positionLongPressMenuRef.current = positionLongPressMenu;
+  const pendingChartCloseEntityKeyRef = useRef(pendingChartCloseEntityKey);
+  pendingChartCloseEntityKeyRef.current = pendingChartCloseEntityKey;
+  const lastMobileCrosshairDismissMsRef = useRef(0);
+  const lastExecutionArrowTapMsRef = useRef(0);
+  const hudTitleTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const hudTitleTouchTapRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const lastHudTouchMaximizeMsRef = useRef(0);
 
   const lastDrawingUiSigRef = useRef<string>('');
   const lastBroadcastCrosshairRef = useRef<{ time: number | null; price: number | null } | null>(null);
@@ -2235,6 +2244,21 @@ export const TradingChartPane = memo(function TradingChartPane({
 
   // Sync Dual RSI pane top offset + integer-only RSI1/RSI2 right-axis tags directly via DOM refs (no decimals, no "rsi1 14"/"rsi2 88", no 60/40 labels)
   const syncRsiOverlayAfterRender = useCallback((state: VelaRsiOverlayState) => {
+    const r1El = rsi1AxisTagRef.current;
+    const r2El = rsi2AxisTagRef.current;
+    const isRsiPaneHidden = !Number.isFinite(state.heightPx) || state.heightPx < 16;
+    if (isRsiPaneHidden) {
+      lastRsiPaneTopPxRef.current = null;
+      if (rsiPaneTopRafRef.current !== null) {
+        cancelAnimationFrame(rsiPaneTopRafRef.current);
+        rsiPaneTopRafRef.current = null;
+      }
+      setRsiPaneTopPx((prev) => (prev === null ? prev : null));
+      if (r1El) r1El.style.display = 'none';
+      if (r2El) r2El.style.display = 'none';
+      return;
+    }
+
     const topRounded = Math.round(state.topPx);
     if (Number.isFinite(topRounded) && topRounded > 0) {
       const prevTop = lastRsiPaneTopPxRef.current;
@@ -2250,8 +2274,6 @@ export const TradingChartPane = memo(function TradingChartPane({
       }
     }
 
-    const r1El = rsi1AxisTagRef.current;
-    const r2El = rsi2AxisTagRef.current;
     const minY = state.topPx + 8;
     const maxY = state.topPx + state.heightPx - 10;
     let y1 = state.rsi1Y;
@@ -2728,8 +2750,47 @@ export const TradingChartPane = memo(function TradingChartPane({
       paneId: bridgeIdRef.current,
     });
 
-    // Guard against Vela's built-in double-tap pane-maximize flicker and touch synthetic dblclick double-fire
-    const uninstallDoubleTapGuard = installVelaDoubleTapGuard(chart);
+    // Stabilize Vela's native data-area double-click / touch double-tap pane maximize (maximizes
+    // the chart panel and hides the RSI study panel, restoring on next double-click/tap) without
+    // triggering app fullscreen or Android synthetic dblclick double-fires.
+    const uninstallDoubleTapGuard = installVelaDoubleTapGuard(chart, {
+      shouldIgnoreDataDoubleActivate: () => {
+        if (
+          activeVelaToolRef.current !== null ||
+          activeVelaModeRef.current !== null ||
+          priceAlertToolActiveRef.current ||
+          Boolean(mobileCrosshairRef.current) ||
+          plusMenuOpenRef.current ||
+          Boolean(positionLongPressMenuRef.current) ||
+          Boolean(pendingChartCloseEntityKeyRef.current)
+        ) {
+          return true;
+        }
+        const now = Date.now();
+        if (
+          now - lastMobileCrosshairDismissMsRef.current < 500 ||
+          now - lastExecutionArrowTapMsRef.current < 500
+        ) {
+          return true;
+        }
+        return false;
+      },
+      onDataDoubleActivate: (_x, _y, { isTouch, maximizedPaneId }) => {
+        if (isTouch) {
+          void triggerHaptic('light');
+        }
+        if (maximizedPaneId === 'price') {
+          lastRsiPaneTopPxRef.current = null;
+          if (rsiPaneTopRafRef.current !== null) {
+            cancelAnimationFrame(rsiPaneTopRafRef.current);
+            rsiPaneTopRafRef.current = null;
+          }
+          setRsiPaneTopPx((prev) => (prev === null ? prev : null));
+          if (rsi1AxisTagRef.current) rsi1AxisTagRef.current.style.display = 'none';
+          if (rsi2AxisTagRef.current) rsi2AxisTagRef.current.style.display = 'none';
+        }
+      },
+    });
 
     // Eliminate 2px DRAG_SLOP autoscale snap, unclamped rightOffset jump, and integer-bar scale steps during chart dragging
     // Also freeze chart pan/zoom/scale/fling gestures whenever precision mobile crosshair is active
@@ -6886,6 +6947,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       if (moved <= 10 && elapsed <= 450) {
         if (arrowTap.hit) {
           const hit = arrowTap.hit;
+          lastExecutionArrowTapMsRef.current = Date.now();
           setSelectedExecutionCluster((prev) => (prev?.id === hit.id ? null : hit));
           triggerHaptic('light');
           cursorTapCandidateRef.current = null;
@@ -6903,6 +6965,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     const moved = Math.hypot(e.clientX - tap.clientX, e.clientY - tap.clientY);
     const elapsed = Date.now() - tap.time;
     if (moved <= 8 && elapsed <= 400) {
+      lastMobileCrosshairDismissMsRef.current = Date.now();
       updateMobileCrosshair(null);
     }
   };
@@ -7004,7 +7067,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         <div
           aria-hidden="true"
           data-testid={`active-pane-pulse-border-${paneId}`}
-          className="pointer-events-none absolute inset-0 z-30 border border-[#00e0ff]/80 animate-active-pane-pulse"
+          className="pointer-events-none absolute inset-0 z-30 border border-chart-2/80 animate-active-pane-pulse"
         />
       )}
       {/* Compact OHLCV Legend Bar (automatically clears Vela's left drawing toolbar gutter & top-right bias box) */}
@@ -7018,10 +7081,47 @@ export const TradingChartPane = memo(function TradingChartPane({
       >
         {chartSettings.statusLine.showTitle && (
           <span
+            onPointerDownCapture={
+              (isMultiPane || isMaximized) && doubleClickHudToMaximize && onToggleMaximizePane
+                ? (e) => {
+                    if (e.pointerType !== 'touch') return;
+                    hudTitleTouchStartRef.current = { x: e.clientX, y: e.clientY };
+                  }
+                : undefined
+            }
+            onPointerUp={
+              (isMultiPane || isMaximized) && doubleClickHudToMaximize && onToggleMaximizePane
+                ? (e) => {
+                    if (e.pointerType !== 'touch') return;
+                    const start = hudTitleTouchStartRef.current;
+                    hudTitleTouchStartRef.current = null;
+                    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 14) {
+                      hudTitleTouchTapRef.current = null;
+                      return;
+                    }
+                    const now = Date.now();
+                    const prev = hudTitleTouchTapRef.current;
+                    if (
+                      prev &&
+                      now - prev.time <= 420 &&
+                      Math.hypot(e.clientX - prev.x, e.clientY - prev.y) <= 36
+                    ) {
+                      hudTitleTouchTapRef.current = null;
+                      lastHudTouchMaximizeMsRef.current = now;
+                      e.stopPropagation();
+                      void triggerHaptic('light');
+                      onToggleMaximizePane();
+                      return;
+                    }
+                    hudTitleTouchTapRef.current = { x: e.clientX, y: e.clientY, time: now };
+                  }
+                : undefined
+            }
             onDoubleClick={
               (isMultiPane || isMaximized) && doubleClickHudToMaximize && onToggleMaximizePane
                 ? (e) => {
                     e.stopPropagation();
+                    if (Date.now() - lastHudTouchMaximizeMsRef.current <= 500) return;
                     onToggleMaximizePane();
                   }
                 : undefined
@@ -7036,17 +7136,17 @@ export const TradingChartPane = memo(function TradingChartPane({
             style={{
               backgroundColor:
                 chartSettings.statusLine.bgOpacity > 0
-                  ? `rgba(7, 9, 14, ${(chartSettings.statusLine.bgOpacity / 100).toFixed(2)})`
+                  ? `rgba(18, 18, 18, ${(chartSettings.statusLine.bgOpacity / 100).toFixed(2)})`
                   : 'transparent',
             }}
-            className={`font-sentinel text-[11px] sm:text-sm font-bold tracking-wide text-[#f1f5f9] px-1 sm:px-1.5 py-0.5 rounded whitespace-nowrap inline-flex items-center gap-1 sm:gap-1.5 max-w-full overflow-hidden ${
+            className={`font-sans text-[11px] sm:text-sm font-bold tracking-wide text-foreground px-1 sm:px-1.5 py-0.5 rounded whitespace-nowrap inline-flex items-center gap-1 sm:gap-1.5 max-w-full overflow-hidden ${
               (isMultiPane || isMaximized) && doubleClickHudToMaximize && onToggleMaximizePane
-                ? 'pointer-events-auto cursor-pointer select-none'
+                ? 'pointer-events-auto cursor-pointer select-none touch-manipulation'
                 : ''
             }`}
           >
             {chartSettings.statusLine.showOpenMarketStatus && (
-              <span className="w-1.5 h-1.5 rounded-full bg-[#10b981] shrink-0" aria-hidden="true" />
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
             )}
             <span className="truncate">
               {symbol} · {INTERVAL_LABELS[interval]}
@@ -7081,10 +7181,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                 ? `${symbol} is in Red List — click to remove`
                 : `Add ${symbol} to Red List`
             }
-            className={`pointer-events-auto w-5 h-5 rounded inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+            className={`pointer-events-auto w-5 h-5 rounded inline-flex items-center justify-center transition-colors cursor-pointer touch-manipulation shrink-0 ${
               isRedFlagged
-                ? 'bg-[#07090e]/85 text-[#ff4d57] border border-[#ff4d57]/40 hover:bg-[#2a1218] shadow-[0_0_8px_rgba(255,77,87,0.22)]'
-                : 'bg-[#07090e]/85 text-[#6b7688] hover:text-[#ff4d57] hover:bg-[#162442]/80 border border-[#1e293b]/80'
+                ? 'bg-background/85 text-[#ff4d57] border border-[#ff4d57]/40 hover:bg-rose-950/60 shadow-[0_0_8px_rgba(255,77,87,0.22)]'
+                : 'bg-background/85 text-muted-foreground hover:text-[#ff4d57] hover:bg-accent border border-border'
             }`}
           >
             <RedTagFlagIcon className="w-3.5 h-3.5" />
@@ -7109,10 +7209,10 @@ export const TradingChartPane = memo(function TradingChartPane({
               ? 'Magic Clean View ON — click to restore indicators & drawings'
               : 'Hide all indicators & drawings'
           }
-          className={`pointer-events-auto w-5 h-5 rounded inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+          className={`pointer-events-auto w-5 h-5 rounded inline-flex items-center justify-center transition-colors cursor-pointer touch-manipulation shrink-0 ${
             magicHidden
-              ? 'bg-[#00e0ff]/22 text-[#00e0ff] ring-1 ring-[#00e0ff]/65 shadow-[0_0_8px_rgba(0,224,255,0.28)]'
-              : 'bg-[#07090e]/85 text-[#93a7c8] hover:text-[#00e0ff] hover:bg-[#162442]/80 border border-[#1e293b]/80'
+              ? 'bg-chart-2/22 text-chart-1 ring-1 ring-chart-2/65 shadow-[0_0_8px_rgba(129,140,248,0.28)]'
+              : 'bg-background/85 text-muted-foreground hover:text-chart-1 hover:bg-accent border border-border'
           }`}
         >
           <WandSparkles className="w-3 h-3" aria-hidden="true" />
@@ -7137,10 +7237,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                 ? 'Crosshair Sync ON — Replicating crosshair across all charts (Click to disable)'
                 : 'Crosshair Sync OFF — Click to synchronize crosshair across all charts'
             }
-            className={`pointer-events-auto h-5 px-1.5 rounded inline-flex items-center gap-1 text-[10px] font-medium transition-colors cursor-pointer shrink-0 ${
+            className={`pointer-events-auto h-5 px-1.5 rounded inline-flex items-center gap-1 text-[10px] font-medium transition-colors cursor-pointer touch-manipulation shrink-0 ${
               syncCrosshairEnabled
-                ? 'bg-[#10b981]/20 text-[#10b981] ring-1 ring-[#10b981]/60'
-                : 'bg-[#07090e]/85 text-[#93a7c8] hover:text-[#f1f5f9] hover:bg-[#162442]/80 border border-[#1e293b]/80'
+                ? 'bg-emerald-500/20 text-emerald-400 ring-1 ring-emerald-500/60'
+                : 'bg-background/85 text-muted-foreground hover:text-foreground hover:bg-accent border border-border'
             }`}
           >
             <Crosshair className="w-3 h-3" aria-hidden="true" />
@@ -7163,10 +7263,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                 ? `Restore panel grid${maximizeShortcutHint ? ` (${maximizeShortcutHint})` : ''}`
                 : `Maximize panel${maximizeShortcutHint ? ` (${maximizeShortcutHint})` : ''}`
             }
-            className={`pointer-events-auto h-5 px-1.5 rounded inline-flex items-center gap-1 text-[10px] font-medium transition-colors cursor-pointer shrink-0 ${
+            className={`pointer-events-auto h-5 px-1.5 rounded inline-flex items-center gap-1 text-[10px] font-medium transition-colors cursor-pointer touch-manipulation shrink-0 ${
               isMaximized
-                ? 'bg-[#00e0ff]/20 text-[#00e0ff] ring-1 ring-[#00e0ff]/65'
-                : 'bg-[#07090e]/85 text-[#93a7c8] hover:text-[#f1f5f9] hover:bg-[#162442]/80 border border-[#1e293b]/80'
+                ? 'bg-chart-2/20 text-chart-1 ring-1 ring-chart-2/65'
+                : 'bg-background/85 text-muted-foreground hover:text-foreground hover:bg-accent border border-border'
             }`}
           >
             {isMaximized ? (
@@ -7271,12 +7371,12 @@ export const TradingChartPane = memo(function TradingChartPane({
             </div>
           )}
         {!isMultiPane && !replayActive && ticker && (
-          <span className="hidden sm:inline font-mono-tabular text-[#8b96a8] bg-[#07090e]/85 px-1.5 py-0.5 rounded">
+          <span className="hidden sm:inline font-mono-tabular text-muted-foreground bg-background/85 px-1.5 py-0.5 rounded">
             Mark {formatPrice(ticker.markPrice, priceScale)}
           </span>
         )}
         {(loadingMore || jumpingDate) && (
-          <span className="text-[#10b981] bg-[#07090e]/85 px-1.5 py-0.5 rounded">
+          <span className="text-emerald-400 bg-background/85 px-1.5 py-0.5 rounded">
             {jumpingDate ? 'Jumping to date...' : 'Loading history...'}
           </span>
         )}
@@ -7285,7 +7385,7 @@ export const TradingChartPane = memo(function TradingChartPane({
             data-testid={`footprint-mode-bar-${paneId}`}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
-            className="pointer-events-auto inline-flex items-center gap-0.5 bg-[#0b0e14]/90 border border-[#1f293b] rounded px-1 py-0.5"
+            className="pointer-events-auto inline-flex items-center gap-0.5 bg-popover/90 border border-border rounded px-1 py-0.5"
           >
             {(
               [
@@ -7305,10 +7405,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                     e.stopPropagation();
                     setFootprintMode(m.id);
                   }}
-                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold transition-colors cursor-pointer ${
+                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold transition-colors cursor-pointer touch-manipulation ${
                     active
-                      ? 'bg-[#00e0ff]/20 text-[#00e0ff]'
-                      : 'text-[#8b96a8] hover:text-[#e2e8f0]'
+                      ? 'bg-chart-2/20 text-chart-1'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {m.label}
@@ -7323,8 +7423,8 @@ export const TradingChartPane = memo(function TradingChartPane({
               }}
               aria-pressed={footprintShowVa}
               title="Toggle 70% Value Area bracket"
-              className={`ml-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-semibold border-l border-[#1e293b] transition-colors cursor-pointer ${
-                footprintShowVa ? 'text-[#00e0ff]' : 'text-[#64748b] hover:text-[#cbd5e1]'
+              className={`ml-0.5 px-1.5 py-0.5 rounded text-[9.5px] font-semibold border-l border-border transition-colors cursor-pointer touch-manipulation ${
+                footprintShowVa ? 'text-chart-1' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
               VA
@@ -7339,7 +7439,7 @@ export const TradingChartPane = memo(function TradingChartPane({
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-[1] flex items-center justify-center select-none"
         >
-          <div className="font-sentinel-brand text-3xl sm:text-5xl font-extrabold tracking-[0.14em] text-[#f1f5f9]/[0.04] uppercase">
+          <div className="font-sans text-3xl sm:text-5xl font-extrabold tracking-[0.14em] text-foreground/[0.04] uppercase">
             {symbol} · {INTERVAL_LABELS[interval]}
           </div>
         </div>
@@ -7351,9 +7451,9 @@ export const TradingChartPane = memo(function TradingChartPane({
           data-testid={`mobile-smc-bias-${paneId}`}
           aria-label="SMC Sentinel Bias"
           style={{ right: priceAxisWidthPx + 4 }}
-          className="pointer-events-none sm:hidden absolute top-0.5 z-20 bg-[#0d1118]/90 border border-[#1a2232] rounded px-1 py-0.5 text-[8px] leading-tight font-mono-tabular shadow-md"
+          className="pointer-events-none sm:hidden absolute top-0.5 z-20 bg-popover/92 border border-border rounded px-1 py-0.5 text-[8px] leading-tight font-mono-tabular shadow-md"
         >
-          <div className="font-sentinel text-[8px] leading-none tracking-wider uppercase text-[#8b96a8] font-bold mb-0.5 text-center border-b border-[#1a2232] pb-0.5">
+          <div className="font-sans text-[8px] leading-none tracking-wider uppercase text-muted-foreground font-bold mb-0.5 text-center border-b border-border pb-0.5">
             BIAS
           </div>
           <div className="flex flex-col gap-[1px]">
@@ -7362,13 +7462,13 @@ export const TradingChartPane = memo(function TradingChartPane({
               const tfLabel = tf === 'D' ? 'D' : INTERVAL_LABELS[tf];
               const color =
                 bias === 'Bullish'
-                  ? 'text-[#10b981]'
+                  ? 'text-emerald-400'
                   : bias === 'Bearish'
-                    ? 'text-[#f43f5e]'
-                    : 'text-[#8b96a8]';
+                    ? 'text-rose-400'
+                    : 'text-muted-foreground';
               return (
                 <div key={tf} className="flex items-center justify-between gap-1.5">
-                  <span className="text-[#64748b]">{tfLabel}</span>
+                  <span className="text-muted-foreground">{tfLabel}</span>
                   <span className={`font-bold w-2 text-center ${color}`}>
                     {bias === 'Bullish' ? 'B' : bias === 'Bearish' ? 'b' : '-'}
                   </span>
@@ -7385,9 +7485,9 @@ export const TradingChartPane = memo(function TradingChartPane({
           data-testid={`desktop-smc-bias-${paneId}`}
           aria-label="SMC Multi-Timeframe Trend Table"
           style={{ right: priceAxisWidthPx + 6 }}
-          className="pointer-events-none hidden sm:block absolute top-8 z-10 bg-[#0d1118]/92 border border-[#1a2232] rounded px-2 py-1 text-[10px] font-mono-tabular shadow-md"
+          className="pointer-events-none hidden sm:block absolute top-8 z-10 bg-popover/92 border border-border rounded px-2 py-1 text-[10px] font-mono-tabular shadow-md"
         >
-          <div className="font-sentinel text-[10px] tracking-wider uppercase text-[#8b96a8] font-semibold mb-0.5 leading-tight">
+          <div className="font-sans text-[10px] tracking-wider uppercase text-muted-foreground font-semibold mb-0.5 leading-tight">
             SMC Sentinel Bias
           </div>
           <div className="grid grid-cols-4 gap-2">
@@ -7395,13 +7495,13 @@ export const TradingChartPane = memo(function TradingChartPane({
               const bias = mtfBias[tf] ?? 'Neutral';
               const color =
                 bias === 'Bullish'
-                  ? 'text-[#10b981]'
+                  ? 'text-emerald-400'
                   : bias === 'Bearish'
-                    ? 'text-[#f43f5e]'
-                    : 'text-[#8b96a8]';
+                    ? 'text-rose-400'
+                    : 'text-muted-foreground';
               return (
                 <div key={tf} className="text-center">
-                  <div className="text-[#64748b] leading-tight">{INTERVAL_LABELS[tf]}</div>
+                  <div className="text-muted-foreground leading-tight">{INTERVAL_LABELS[tf]}</div>
                   <div className={`font-semibold leading-tight ${color}`}>
                     {bias === 'Bullish' ? 'BULL' : bias === 'Bearish' ? 'BEAR' : 'FLAT'}
                   </div>
@@ -7471,7 +7571,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                       if (onChangeIndicators) setRsiEditOpen((v) => !v);
                     }}
                     title="Edit RSI 1 & RSI 2 indicator settings"
-                    className="inline-flex items-center gap-1.5 text-[10px] font-mono-tabular bg-[#07090e]/90 border border-[#242e40] hover:border-[#00e0ff]/70 px-1.5 py-0.5 rounded cursor-pointer transition-colors"
+                    className="inline-flex items-center gap-1.5 text-[10px] font-mono-tabular bg-popover/90 border border-border hover:border-chart-2/70 px-1.5 py-0.5 rounded cursor-pointer transition-colors"
                   >
                     <span className="inline-flex items-center gap-1">
                       <span
@@ -7479,21 +7579,21 @@ export const TradingChartPane = memo(function TradingChartPane({
                         style={{ backgroundColor: rsiCfg.rsi1Color }}
                         aria-hidden="true"
                       />
-                      <span className="text-[#94a3b8]">RSI1</span>
+                      <span className="text-muted-foreground">RSI1</span>
                       {activeRsi1 !== null && (
                         <span className="font-semibold" style={{ color: rsiCfg.rsi1Color }}>
                           {Math.round(activeRsi1)}
                         </span>
                       )}
                     </span>
-                    <span className="text-[#334155]">·</span>
+                    <span className="text-border">·</span>
                     <span className="inline-flex items-center gap-1">
                       <span
                         className="w-1.5 h-1.5 rounded-full shrink-0"
                         style={{ backgroundColor: rsi2LiveColor }}
                         aria-hidden="true"
                       />
-                      <span className="text-[#94a3b8]">RSI2</span>
+                      <span className="text-muted-foreground">RSI2</span>
                       {activeRsi2 !== null && (
                         <span className="font-semibold" style={{ color: rsi2LiveColor }}>
                           {Math.round(activeRsi2)}
@@ -7501,7 +7601,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                       )}
                     </span>
                     {onChangeIndicators && (
-                      <SlidersHorizontal className="w-2.5 h-2.5 text-[#8b96a8]" aria-hidden="true" />
+                      <SlidersHorizontal className="w-2.5 h-2.5 text-muted-foreground" aria-hidden="true" />
                     )}
                   </button>
                 );
@@ -7512,15 +7612,15 @@ export const TradingChartPane = memo(function TradingChartPane({
               <div
                 data-testid={`rsi-quick-edit-popover-${paneId}`}
                 onClick={(e) => e.stopPropagation()}
-                className="absolute bottom-full left-0 mb-1.5 w-[288px] max-h-[65dvh] overflow-y-auto rounded-lg bg-[#0d121d]/98 backdrop-blur-md border border-[#28354c] shadow-2xl p-3 space-y-2.5 z-40 text-[11px]"
+                className="absolute bottom-full left-0 mb-1.5 w-[288px] max-h-[65dvh] overflow-y-auto overscroll-contain touch-pan-y rounded-lg bg-popover/98 backdrop-blur-md border border-border shadow-2xl p-3 space-y-2.5 z-40 text-[11px]"
               >
-                <div className="flex items-center justify-between gap-2 border-b border-[#1c2638] pb-1.5">
-                  <span className="font-semibold text-[#e6edf3]">Edit Dual RSI (RSI 1 &amp; RSI 2)</span>
+                <div className="flex items-center justify-between gap-2 border-b border-border pb-1.5">
+                  <span className="font-semibold text-foreground">Edit Dual RSI (RSI 1 &amp; RSI 2)</span>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => updateRsiConfig({ ...DEFAULT_RSI_CONFIG })}
-                      className="text-[10px] text-[#00e0ff] hover:underline cursor-pointer"
+                      className="text-[10px] text-chart-1 hover:underline cursor-pointer"
                     >
                       Reset
                     </button>
@@ -7528,7 +7628,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                       type="button"
                       onClick={() => setRsiEditOpen(false)}
                       aria-label="Close RSI editor"
-                      className="text-[#8b96a8] hover:text-[#e6edf3] cursor-pointer"
+                      className="text-muted-foreground hover:text-foreground cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
@@ -7536,8 +7636,8 @@ export const TradingChartPane = memo(function TradingChartPane({
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
-                  <label className="flex flex-col gap-0.5 text-[10px] text-[#8b96a8]">
-                    <span>RSI 1 Length (Cyan)</span>
+                  <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
+                    <span>RSI 1 Length</span>
                     <input
                       type="number"
                       min={2}
@@ -7549,10 +7649,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                           updateRsiConfig({ rsi1Length: Math.max(2, Math.min(200, Math.round(val))) });
                         }
                       }}
-                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-2 py-1 text-xs font-mono-tabular text-[#e6edf3] focus:outline-none focus:border-[#00e0ff]"
+                      className="w-full bg-background border border-input rounded px-2 py-1 text-xs font-mono-tabular text-foreground focus:outline-none focus:border-chart-2"
                     />
                   </label>
-                  <label className="flex flex-col gap-0.5 text-[10px] text-[#8b96a8]">
+                  <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
                     <span>RSI 2 Length (50 Cross)</span>
                     <input
                       type="number"
@@ -7565,13 +7665,13 @@ export const TradingChartPane = memo(function TradingChartPane({
                           updateRsiConfig({ rsi2Length: Math.max(2, Math.min(200, Math.round(val))) });
                         }
                       }}
-                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-2 py-1 text-xs font-mono-tabular text-[#e6edf3] focus:outline-none focus:border-[#10b981]"
+                      className="w-full bg-background border border-input rounded px-2 py-1 text-xs font-mono-tabular text-foreground focus:outline-none focus:border-emerald-500"
                     />
                   </label>
                 </div>
 
                 <div className="grid grid-cols-3 gap-1.5">
-                  <label className="flex flex-col gap-0.5 text-[10px] text-[#10b981]">
+                  <label className="flex flex-col gap-0.5 text-[10px] text-emerald-400">
                     <span>Upper (Green)</span>
                     <input
                       type="number"
@@ -7584,10 +7684,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                           updateRsiConfig({ upperLevel: Math.max(51, Math.min(99, Math.round(val))) });
                         }
                       }}
-                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1.5 py-1 text-xs font-mono-tabular text-[#e6edf3]"
+                      className="w-full bg-background border border-input rounded px-1.5 py-1 text-xs font-mono-tabular text-foreground"
                     />
                   </label>
-                  <label className="flex flex-col gap-0.5 text-[10px] text-[#94a3b8]">
+                  <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
                     <span>Cross Level</span>
                     <input
                       type="number"
@@ -7600,10 +7700,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                           updateRsiConfig({ crossLevel: Math.max(10, Math.min(90, Math.round(val))) });
                         }
                       }}
-                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1.5 py-1 text-xs font-mono-tabular text-[#e6edf3]"
+                      className="w-full bg-background border border-input rounded px-1.5 py-1 text-xs font-mono-tabular text-foreground"
                     />
                   </label>
-                  <label className="flex flex-col gap-0.5 text-[10px] text-[#f43f5e]">
+                  <label className="flex flex-col gap-0.5 text-[10px] text-rose-400">
                     <span>Lower (Red)</span>
                     <input
                       type="number"
@@ -7616,72 +7716,72 @@ export const TradingChartPane = memo(function TradingChartPane({
                           updateRsiConfig({ lowerLevel: Math.max(1, Math.min(49, Math.round(val))) });
                         }
                       }}
-                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1.5 py-1 text-xs font-mono-tabular text-[#e6edf3]"
+                      className="w-full bg-background border border-input rounded px-1.5 py-1 text-xs font-mono-tabular text-foreground"
                     />
                   </label>
                 </div>
 
                 <div className="grid grid-cols-3 gap-1.5">
-                  <label className="flex flex-col gap-0.5 text-[10px] text-[#8b96a8]">
+                  <label className="flex flex-col gap-0.5 text-[10px] text-muted-foreground">
                     <span>Source</span>
                     <select
                       value={rsiCfg.source}
                       onChange={(e) => updateRsiConfig({ source: e.target.value as RsiSource })}
-                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1 py-1 text-xs text-[#e6edf3]"
+                      className="w-full bg-background border border-input rounded px-1 py-1 text-xs text-foreground"
                     >
-                      <option value="close">Close</option>
-                      <option value="open">Open</option>
-                      <option value="high">High</option>
-                      <option value="low">Low</option>
-                      <option value="hl2">HL2</option>
-                      <option value="hlc3">HLC3</option>
-                      <option value="ohlc4">OHLC4</option>
+                      <option value="close" className="bg-popover">Close</option>
+                      <option value="open" className="bg-popover">Open</option>
+                      <option value="high" className="bg-popover">High</option>
+                      <option value="low" className="bg-popover">Low</option>
+                      <option value="hl2" className="bg-popover">HL2</option>
+                      <option value="hlc3" className="bg-popover">HLC3</option>
+                      <option value="ohlc4" className="bg-popover">OHLC4</option>
                     </select>
                   </label>
-                  <label className="flex flex-col gap-0.5 text-[10px] text-[#00e0ff]">
+                  <label className="flex flex-col gap-0.5 text-[10px] text-chart-1">
                     <span>RSI 1 Thick</span>
                     <select
                       value={rsiCfg.rsi1LineWidth ?? rsiCfg.lineWidth}
                       onChange={(e) => updateRsiConfig({ rsi1LineWidth: Number(e.target.value) })}
-                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1 py-1 text-xs font-mono-tabular text-[#e6edf3]"
+                      className="w-full bg-background border border-input rounded px-1 py-1 text-xs font-mono-tabular text-foreground"
                     >
-                      <option value={1}>1px</option>
-                      <option value={1.5}>1.5px</option>
-                      <option value={2}>2px</option>
-                      <option value={2.5}>2.5px</option>
-                      <option value={3}>3px</option>
-                      <option value={4}>4px</option>
-                      <option value={5}>5px</option>
-                      <option value={6}>6px</option>
+                      <option value={1} className="bg-popover">1px</option>
+                      <option value={1.5} className="bg-popover">1.5px</option>
+                      <option value={2} className="bg-popover">2px</option>
+                      <option value={2.5} className="bg-popover">2.5px</option>
+                      <option value={3} className="bg-popover">3px</option>
+                      <option value={4} className="bg-popover">4px</option>
+                      <option value={5} className="bg-popover">5px</option>
+                      <option value={6} className="bg-popover">6px</option>
                     </select>
                   </label>
-                  <label className="flex flex-col gap-0.5 text-[10px] text-[#10b981]">
+                  <label className="flex flex-col gap-0.5 text-[10px] text-emerald-400">
                     <span>RSI 2 Thick</span>
                     <select
                       value={rsiCfg.rsi2LineWidth ?? rsiCfg.lineWidth}
                       onChange={(e) => updateRsiConfig({ rsi2LineWidth: Number(e.target.value) })}
-                      className="w-full bg-[#07090e] border border-[#242e40] rounded px-1 py-1 text-xs font-mono-tabular text-[#e6edf3]"
+                      className="w-full bg-background border border-input rounded px-1 py-1 text-xs font-mono-tabular text-foreground"
                     >
-                      <option value={1}>1px</option>
-                      <option value={1.5}>1.5px</option>
-                      <option value={2}>2px</option>
-                      <option value={2.5}>2.5px</option>
-                      <option value={3}>3px</option>
-                      <option value={4}>4px</option>
-                      <option value={5}>5px</option>
-                      <option value={6}>6px</option>
+                      <option value={1} className="bg-popover">1px</option>
+                      <option value={1.5} className="bg-popover">1.5px</option>
+                      <option value={2} className="bg-popover">2px</option>
+                      <option value={2.5} className="bg-popover">2.5px</option>
+                      <option value={3} className="bg-popover">3px</option>
+                      <option value={4} className="bg-popover">4px</option>
+                      <option value={5} className="bg-popover">5px</option>
+                      <option value={6} className="bg-popover">6px</option>
                     </select>
                   </label>
                 </div>
 
-                <div className="border-t border-[#1c2638] pt-2 flex items-center justify-between gap-2 text-[10px] text-[#cbd5e1]">
+                <div className="border-t border-border pt-2 flex items-center justify-between gap-2 text-[10px] text-foreground/85">
                   <label className="inline-flex items-center gap-1 cursor-pointer">
                     <span>RSI 1</span>
                     <input
                       type="color"
                       value={rsiCfg.rsi1Color}
                       onChange={(e) => updateRsiConfig({ rsi1Color: e.target.value })}
-                      className="w-5 h-5 bg-transparent border border-[#242e40] rounded cursor-pointer"
+                      className="w-5 h-5 bg-transparent border border-input rounded cursor-pointer"
                     />
                   </label>
                   <label className="inline-flex items-center gap-1 cursor-pointer">
@@ -7690,7 +7790,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                       type="color"
                       value={rsiCfg.rsi2AboveColor}
                       onChange={(e) => updateRsiConfig({ rsi2AboveColor: e.target.value })}
-                      className="w-5 h-5 bg-transparent border border-[#242e40] rounded cursor-pointer"
+                      className="w-5 h-5 bg-transparent border border-input rounded cursor-pointer"
                     />
                   </label>
                   <label className="inline-flex items-center gap-1 cursor-pointer">
@@ -7699,18 +7799,18 @@ export const TradingChartPane = memo(function TradingChartPane({
                       type="color"
                       value={rsiCfg.rsi2BelowColor}
                       onChange={(e) => updateRsiConfig({ rsi2BelowColor: e.target.value })}
-                      className="w-5 h-5 bg-transparent border border-[#242e40] rounded cursor-pointer"
+                      className="w-5 h-5 bg-transparent border border-input rounded cursor-pointer"
                     />
                   </label>
                 </div>
 
-                <div className="border-t border-[#1c2638] pt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#cbd5e1]">
+                <div className="border-t border-border pt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-foreground/85">
                   <label className="inline-flex items-center gap-1 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={rsiCfg.showLevelLines !== false}
                       onChange={(e) => updateRsiConfig({ showLevelLines: e.target.checked })}
-                      className="accent-[#10b981] cursor-pointer"
+                      className="accent-emerald-500 cursor-pointer"
                     />
                     <span>60/40 Lines</span>
                   </label>
@@ -7719,7 +7819,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                       type="checkbox"
                       checked={rsiCfg.showDivergence !== false}
                       onChange={(e) => updateRsiConfig({ showDivergence: e.target.checked })}
-                      className="accent-[#00e0ff] cursor-pointer"
+                      className="accent-primary cursor-pointer"
                     />
                     <span>RSI 1 Div</span>
                   </label>
@@ -7728,7 +7828,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                       type="checkbox"
                       checked={rsiCfg.showCrossSignals !== false}
                       onChange={(e) => updateRsiConfig({ showCrossSignals: e.target.checked })}
-                      className="accent-[#10b981] cursor-pointer"
+                      className="accent-emerald-500 cursor-pointer"
                     />
                     <span>60/40 Arrows</span>
                   </label>
@@ -7737,11 +7837,11 @@ export const TradingChartPane = memo(function TradingChartPane({
                       type="checkbox"
                       checked={rsiCfg.showLabels === true}
                       onChange={(e) => updateRsiConfig({ showLabels: e.target.checked })}
-                      className="accent-[#00e0ff] cursor-pointer"
+                      className="accent-primary cursor-pointer"
                     />
                     <span>Labels</span>
                   </label>
-                  <label className="inline-flex items-center gap-1 text-[#94a3b8]">
+                  <label className="inline-flex items-center gap-1 text-muted-foreground">
                     <span>Sens</span>
                     <input
                       type="number"
@@ -7755,7 +7855,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                           updateRsiConfig({ divSensitivity: Math.max(0, Math.min(15, Number(val.toFixed(1)))) });
                         }
                       }}
-                      className="w-12 bg-[#07090e] border border-[#242e40] rounded px-1 py-0.5 text-[10px] font-mono-tabular text-[#e6edf3]"
+                      className="w-12 bg-background border border-input rounded px-1 py-0.5 text-[10px] font-mono-tabular text-foreground"
                     />
                   </label>
                 </div>
@@ -7770,13 +7870,13 @@ export const TradingChartPane = memo(function TradingChartPane({
         ref={rsi1AxisTagRef}
         data-testid={`rsi1-axis-tag-${paneId}`}
         style={{ display: 'none' }}
-        className="pointer-events-none absolute right-0 z-20 h-4 px-1 items-center justify-center text-[#07090e] font-mono-tabular text-[10px] font-bold rounded-l-[2px] leading-none shadow"
+        className="pointer-events-none absolute right-0 z-20 h-4 px-1 items-center justify-center text-zinc-950 font-mono-tabular text-[10px] font-bold rounded-l-[2px] leading-none shadow"
       />
       <div
         ref={rsi2AxisTagRef}
         data-testid={`rsi2-axis-tag-${paneId}`}
         style={{ display: 'none' }}
-        className="pointer-events-none absolute right-0 z-20 h-4 px-1 items-center justify-center text-[#07090e] font-mono-tabular text-[10px] font-bold rounded-l-[2px] leading-none shadow"
+        className="pointer-events-none absolute right-0 z-20 h-4 px-1 items-center justify-center text-zinc-950 font-mono-tabular text-[10px] font-bold rounded-l-[2px] leading-none shadow"
       />
 
       {/* Right Price Level Panel (GPU-accelerated container with will-change: transform for zero-re-render scroll & hover labels) */}
@@ -7933,7 +8033,7 @@ export const TradingChartPane = memo(function TradingChartPane({
             {isHovered && (
               <div
                 data-testid={`alert-hover-pill-${rule.id}`}
-                className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-0.5 rounded bg-[#0b0e14]/95 border border-[#475569] text-[11px] font-mono-tabular text-[#f1f5f9] shadow-xl max-w-[290px]"
+                className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-0.5 rounded bg-popover/95 border border-border text-[11px] font-mono-tabular text-foreground shadow-xl max-w-[290px]"
               >
                 <span className="truncate">
                   {pairDisplay} {priceRangeLabel}
@@ -7949,7 +8049,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                     }}
                     aria-label={`Delete alert ${priceRangeLabel}`}
                     title="Delete alert"
-                    className="p-1 rounded text-[#94a3b8] hover:text-[#f43f5e] hover:bg-[#f43f5e]/15 transition-colors cursor-pointer shrink-0"
+                    className="p-1 rounded text-muted-foreground hover:text-rose-400 hover:bg-rose-500/15 transition-colors cursor-pointer shrink-0"
                   >
                     <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
@@ -7966,7 +8066,7 @@ export const TradingChartPane = memo(function TradingChartPane({
               }}
               aria-label={`Alert ${priceRangeLabel}`}
               title={`${pairDisplay} ${priceRangeLabel}${rule.note ? ` — ${rule.note}` : ''}`}
-              className="w-5 h-5 rounded-sm bg-[#0d1118]/90 hover:bg-[#00e0ff] text-[#00e0ff] hover:text-[#04060d] border border-[#00e0ff]/70 flex items-center justify-center shadow cursor-pointer transition-colors"
+              className="w-5 h-5 rounded-sm bg-popover/90 hover:bg-primary text-chart-1 hover:text-primary-foreground border border-chart-2/70 flex items-center justify-center shadow cursor-pointer transition-colors"
             >
               <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
@@ -7979,10 +8079,10 @@ export const TradingChartPane = memo(function TradingChartPane({
         const isDragging = draggingTradeLevel === handle.level;
         const toneClass =
           handle.level === 'tp'
-            ? 'bg-[#064e3b]/95 border-[#10b981] text-[#a7f3d0] hover:bg-[#10b981] hover:text-[#07090e]'
+            ? 'bg-emerald-950/95 border-emerald-500 text-emerald-200 hover:bg-emerald-500 hover:text-zinc-950'
             : handle.level === 'sl'
-              ? 'bg-[#083344]/95 border-[#00e0ff] text-[#cffafe] hover:bg-[#00e0ff] hover:text-[#04060d]'
-              : 'bg-[#172554]/95 border-[#3b82f6] text-[#bfdbfe] hover:bg-[#3b82f6] hover:text-[#07090e]';
+              ? 'bg-popover/95 border-chart-2 text-chart-1 hover:bg-primary hover:text-primary-foreground'
+              : 'bg-blue-950/95 border-blue-500 text-blue-200 hover:bg-blue-500 hover:text-zinc-950';
         return (
           <div
             key={handle.level}
@@ -8197,10 +8297,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                           ? 'Drag vertically to set Take Profit'
                           : 'Drag vertically to set Stop Loss'
                       }
-                      className={`absolute left-0 bottom-full mb-1 inline-flex items-center gap-0.5 lg:gap-1 px-1.5 lg:px-2 py-[1px] lg:py-0.5 rounded-[5px] bg-[#090f1e]/92 border text-[10px] lg:text-[11px] font-sentinel font-semibold tracking-wide shadow-lg cursor-ns-resize touch-none transition-colors ${
+                      className={`absolute left-0 bottom-full mb-1 inline-flex items-center gap-0.5 lg:gap-1 px-1.5 lg:px-2 py-[1px] lg:py-0.5 rounded-[5px] bg-popover/92 border text-[10px] lg:text-[11px] font-sans font-semibold tracking-wide shadow-lg cursor-ns-resize touch-none transition-colors ${
                         tpAboveEntry
-                          ? 'border-[#334155] text-[#94a3b8] hover:border-[#10b981] hover:text-[#10b981]'
-                          : 'border-[#334155] text-[#94a3b8] hover:border-[#00e0ff] hover:text-[#00e0ff]'
+                          ? 'border-border text-muted-foreground hover:border-emerald-500 hover:text-emerald-400'
+                          : 'border-border text-muted-foreground hover:border-chart-2 hover:text-chart-1'
                       }`}
                     >
                       <GripVertical className="w-2.5 h-2.5 lg:w-3 lg:h-3 opacity-75 shrink-0" aria-hidden="true" />
@@ -8224,7 +8324,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                         ? 'Drag vertically to move entry price (TP/SL stay fixed & recalculate USDT)'
                         : 'Click to view price levels & actions, or hover/click to set TP & SL'
                     }
-                    className={`inline-flex items-stretch rounded-[5px] border-[1.5px] ${accentBorder} bg-[#060a14]/95 shadow-lg overflow-hidden text-[10px] tracking-tight lg:text-[11px] lg:tracking-normal font-mono-tabular font-bold transition-transform ${
+                    className={`inline-flex items-stretch rounded-[5px] border-[1.5px] ${accentBorder} bg-background/95 shadow-lg overflow-hidden text-[10px] tracking-tight lg:text-[11px] lg:tracking-normal font-mono-tabular font-bold transition-transform ${
                       canEditOrderEntry ? 'cursor-ns-resize touch-none' : 'cursor-pointer'
                     } ${
                       isDraggingThis && draggingBracket?.level === 'entry'
@@ -8254,10 +8354,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                         </span>
                       ) : (
                         <>
-                          <span className="font-sentinel text-[9px] lg:text-[10px] uppercase tracking-tight lg:tracking-wide text-[#94a3b8]">
+                          <span className="font-sans text-[9px] lg:text-[10px] uppercase tracking-tight lg:tracking-wide text-muted-foreground">
                             {group.orderType ?? 'LIMIT'}
                           </span>
-                          <span className="text-[#f1f5f9]">
+                          <span className="text-foreground">
                             {formatPrice(group.entryPrice, priceScale)}
                           </span>
                         </>
@@ -8279,10 +8379,10 @@ export const TradingChartPane = memo(function TradingChartPane({
                           ? 'Drag vertically to set Stop Loss'
                           : 'Drag vertically to set Take Profit'
                       }
-                      className={`absolute left-0 top-full mt-1 inline-flex items-center gap-0.5 lg:gap-1 px-1.5 lg:px-2 py-[1px] lg:py-0.5 rounded-[5px] bg-[#090f1e]/92 border text-[10px] lg:text-[11px] font-sentinel font-semibold tracking-wide shadow-lg cursor-ns-resize touch-none transition-colors ${
+                      className={`absolute left-0 top-full mt-1 inline-flex items-center gap-0.5 lg:gap-1 px-1.5 lg:px-2 py-[1px] lg:py-0.5 rounded-[5px] bg-popover/92 border text-[10px] lg:text-[11px] font-sans font-semibold tracking-wide shadow-lg cursor-ns-resize touch-none transition-colors ${
                         tpAboveEntry
-                          ? 'border-[#334155] text-[#94a3b8] hover:border-[#00e0ff] hover:text-[#00e0ff]'
-                          : 'border-[#334155] text-[#94a3b8] hover:border-[#10b981] hover:text-[#10b981]'
+                          ? 'border-border text-muted-foreground hover:border-chart-2 hover:text-chart-1'
+                          : 'border-border text-muted-foreground hover:border-emerald-500 hover:text-emerald-400'
                       }`}
                     >
                       <GripVertical className="w-2.5 h-2.5 lg:w-3 lg:h-3 opacity-75 shrink-0" aria-hidden="true" />
@@ -8301,7 +8401,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                       orderPositionAlignment === 'left' ? 'left-0' : 'right-0'
                     } ${
                       confirmPlaceAbove ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
-                    } z-[35] rounded-lg bg-[#070b14]/98 backdrop-blur-md shadow-[0_12px_32px_rgba(0,0,0,0.78)]`}
+                    } z-[35] rounded-lg bg-popover/98 backdrop-blur-md shadow-[0_12px_32px_rgba(0,0,0,0.78)]`}
                   >
                     <PositionActionConfirmSubBar
                       variant="inline"
@@ -8373,7 +8473,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                     }}
                     title="Remove Take Profit"
                     aria-label="Remove Take Profit"
-                    className="w-[19px] h-[19px] lg:w-[22px] lg:h-[22px] rounded-full inline-flex items-center justify-center shrink-0 bg-[#070b14]/95 border-[1.5px] border-[#10b981] text-[#10b981] hover:bg-[#10b981]/20 shadow-md transition-colors cursor-pointer"
+                    className="w-[19px] h-[19px] lg:w-[22px] lg:h-[22px] rounded-full inline-flex items-center justify-center shrink-0 bg-background/95 border-[1.5px] border-[#10b981] text-[#10b981] hover:bg-[#10b981]/20 shadow-md transition-colors cursor-pointer"
                   >
                     <Minus className="w-2.5 h-2.5 lg:w-3 lg:h-3 stroke-[2.5]" aria-hidden="true" />
                   </button>
@@ -8385,7 +8485,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                     beginBracketDrag(group.baseEntity, 'tp', e);
                   }}
                   title={`Drag vertically to adjust TP (${formatPrice(group.takeProfit, priceScale)})`}
-                  className={`inline-flex items-stretch rounded-[5px] border-[1.5px] border-[#10b981] bg-[#060a14]/95 shadow-lg overflow-hidden text-[10px] tracking-tight lg:text-[11px] lg:tracking-normal font-mono-tabular font-bold ${
+                  className={`inline-flex items-stretch rounded-[5px] border-[1.5px] border-[#10b981] bg-background/95 shadow-lg overflow-hidden text-[10px] tracking-tight lg:text-[11px] lg:tracking-normal font-mono-tabular font-bold ${
                     canEditTpSl ? 'cursor-ns-resize touch-none' : 'cursor-pointer'
                   } ${
                     isDraggingThis && draggingBracket?.level === 'tp'
@@ -8393,7 +8493,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                       : ''
                   }`}
                 >
-                  <span className="bg-[#10b981] text-[#04060d] px-0.5 lg:px-1 py-[1px] lg:py-0.5 inline-flex items-center shrink-0">
+                  <span className="bg-[#10b981] text-zinc-950 px-0.5 lg:px-1 py-[1px] lg:py-0.5 inline-flex items-center shrink-0">
                     <GripVertical className="w-2.5 h-2.5 lg:w-3 lg:h-3" aria-hidden="true" />
                   </span>
                   <span className="px-1.5 lg:px-2 py-[1px] lg:py-0.5 inline-flex items-center gap-1 lg:gap-1.5 text-[#10b981] whitespace-nowrap">
@@ -8452,7 +8552,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                     }}
                     title="Remove Stop Loss"
                     aria-label="Remove Stop Loss"
-                    className="w-[19px] h-[19px] lg:w-[22px] lg:h-[22px] rounded-full inline-flex items-center justify-center shrink-0 bg-[#070b14]/95 border-[1.5px] border-[#00e0ff] text-[#00e0ff] hover:bg-[#00e0ff]/20 shadow-md transition-colors cursor-pointer"
+                    className="w-[19px] h-[19px] lg:w-[22px] lg:h-[22px] rounded-full inline-flex items-center justify-center shrink-0 bg-background/95 border-[1.5px] border-chart-2 text-chart-1 hover:bg-chart-2/20 shadow-md transition-colors cursor-pointer"
                   >
                     <Minus className="w-2.5 h-2.5 lg:w-3 lg:h-3 stroke-[2.5]" aria-hidden="true" />
                   </button>
@@ -8464,20 +8564,20 @@ export const TradingChartPane = memo(function TradingChartPane({
                     beginBracketDrag(group.baseEntity, 'sl', e);
                   }}
                   title={`Drag vertically to adjust SL (${formatPrice(group.stopLoss, priceScale)})`}
-                  className={`inline-flex items-stretch rounded-[5px] border-[1.5px] border-[#00e0ff] bg-[#060a14]/95 shadow-lg overflow-hidden text-[10px] tracking-tight lg:text-[11px] lg:tracking-normal font-mono-tabular font-bold ${
+                  className={`inline-flex items-stretch rounded-[5px] border-[1.5px] border-chart-2 bg-background/95 shadow-lg overflow-hidden text-[10px] tracking-tight lg:text-[11px] lg:tracking-normal font-mono-tabular font-bold ${
                     canEditTpSl ? 'cursor-ns-resize touch-none' : 'cursor-pointer'
                   } ${
                     isDraggingThis && draggingBracket?.level === 'sl'
-                      ? 'ring-2 ring-[#38bdf8] scale-[1.03]'
+                      ? 'ring-2 ring-chart-1 scale-[1.03]'
                       : ''
                   }`}
                 >
-                  <span className="bg-[#00e0ff] text-[#04060d] px-0.5 lg:px-1 py-[1px] lg:py-0.5 inline-flex items-center shrink-0">
+                  <span className="bg-chart-2 text-primary-foreground px-0.5 lg:px-1 py-[1px] lg:py-0.5 inline-flex items-center shrink-0">
                     <GripVertical className="w-2.5 h-2.5 lg:w-3 lg:h-3" aria-hidden="true" />
                   </span>
-                  <span className="px-1.5 lg:px-2 py-[1px] lg:py-0.5 inline-flex items-center gap-1 lg:gap-1.5 text-[#00e0ff] whitespace-nowrap">
+                  <span className="px-1.5 lg:px-2 py-[1px] lg:py-0.5 inline-flex items-center gap-1 lg:gap-1.5 text-chart-1 whitespace-nowrap">
                     <span>{formatExecutionQty(group.qty)}</span>
-                    <span className="text-[#00e0ff]/45 font-normal">|</span>
+                    <span className="text-chart-1/45 font-normal">|</span>
                     <span className="inline-flex items-baseline gap-[2px] lg:gap-1">
                       <span>{slParts.amount}</span>
                       <span className="text-[7px] lg:text-[9.5px] font-semibold opacity-80 leading-none">
@@ -8503,16 +8603,16 @@ export const TradingChartPane = memo(function TradingChartPane({
             e.stopPropagation();
             setConfirmDeleteAlert(null);
           }}
-          className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-[#161922] border border-[#2a3040] rounded-xl shadow-2xl p-5 space-y-4"
+            className="w-full max-w-sm bg-popover border border-border rounded-xl shadow-2xl p-5 space-y-4"
           >
             <div className="flex items-start justify-between gap-3">
               <h3
                 id={`delete-alert-title-${paneId}`}
-                className="text-base font-bold text-[#f1f5f9]"
+                className="text-base font-bold text-foreground"
               >
                 Delete this alert?
               </h3>
@@ -8520,13 +8620,13 @@ export const TradingChartPane = memo(function TradingChartPane({
                 type="button"
                 onClick={() => setConfirmDeleteAlert(null)}
                 aria-label="Cancel delete alert"
-                className="text-[#8b96a8] hover:text-[#f1f5f9] p-0.5 cursor-pointer"
+                className="text-muted-foreground hover:text-foreground p-0.5 cursor-pointer"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
 
-            <p className="text-sm text-[#cbd5e1] leading-relaxed">
+            <p className="text-sm text-muted-foreground leading-relaxed">
               Doing this will permanently delete your &quot;
               {isCryptocapUsdtD(confirmDeleteAlert.symbol)
                 ? confirmDeleteAlert.symbol
@@ -8538,7 +8638,7 @@ export const TradingChartPane = memo(function TradingChartPane({
               <button
                 type="button"
                 onClick={() => setConfirmDeleteAlert(null)}
-                className="px-4 py-2 rounded-lg border border-[#334155] bg-transparent hover:bg-[#1e293b] text-xs font-semibold text-[#e2e8f0] transition-colors cursor-pointer"
+                className="px-4 py-2 rounded-lg border border-border bg-secondary hover:bg-accent text-xs font-semibold text-foreground transition-colors cursor-pointer"
               >
                 Cancel
               </button>
@@ -8551,7 +8651,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                   setHoveredAlertId(null);
                   void onDeleteAlert(targetId);
                 }}
-                className="px-4 py-2 rounded-lg bg-[#f43f5e] hover:bg-[#e11d48] text-xs font-semibold text-white transition-colors cursor-pointer"
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white transition-colors cursor-pointer"
               >
                 Delete
               </button>
@@ -8659,16 +8759,16 @@ export const TradingChartPane = memo(function TradingChartPane({
         data-testid={`handle-coordinate-readout-${paneId}`}
         aria-hidden="true"
         style={{ display: 'none', top: 0, left: 0, willChange: 'transform' }}
-        className="pointer-events-none absolute z-[34] flex-col gap-0.5 px-2 py-1 rounded-md bg-[#070d1a]/95 border border-[rgba(0,224,255,0.38)] shadow-[0_6px_18px_rgba(0,0,0,0.65)] backdrop-blur-sm select-none whitespace-nowrap"
+        className="pointer-events-none absolute z-[34] flex-col gap-0.5 px-2 py-1 rounded-md bg-popover/95 border border-chart-2/40 shadow-[0_6px_18px_rgba(0,0,0,0.65)] backdrop-blur-sm select-none whitespace-nowrap"
       >
         <div className="flex items-center gap-1.5 leading-none">
           <span
             ref={handleReadoutTagRef}
-            className="text-[9px] font-sentinel font-bold uppercase tracking-wider text-[#00e0ff]"
+            className="text-[9px] font-sans font-bold uppercase tracking-wider text-chart-1"
           />
           <span
             ref={handleReadoutPriceRef}
-            className="text-[11px] font-mono-tabular font-bold text-[#f8fafc]"
+            className="text-[11px] font-mono-tabular font-bold text-foreground"
           />
           <span
             ref={handleReadoutDeltaRef}
@@ -8678,7 +8778,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         </div>
         <div
           ref={handleReadoutTimeRef}
-          className="text-[9px] font-mono-tabular font-medium text-[#93a7c8] leading-none"
+          className="text-[9px] font-mono-tabular font-medium text-muted-foreground leading-none"
         />
       </div>
 
@@ -8757,10 +8857,10 @@ export const TradingChartPane = memo(function TradingChartPane({
               setPlusMenu(null);
             }}
             style={{ left: leftHudOffsetPx }}
-            className="absolute top-12 z-30 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#0d1118]/92 border border-[#2962ff] text-[10px] font-mono-tabular text-[#cbd5e1] shadow-lg cursor-pointer"
+            className="absolute top-12 z-30 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-popover/92 border border-chart-2 text-[10px] font-mono-tabular text-foreground shadow-lg cursor-pointer touch-manipulation"
           >
             <span>Crosshair · Drag or tap +</span>
-            <X className="w-3 h-3 text-[#f43f5e]" aria-hidden="true" />
+            <X className="w-3 h-3 text-rose-400" aria-hidden="true" />
           </button>
 
           {/* Subtle Crosshair-Only Pan "Grab" Handle: manually pan chart while crosshair lock suppresses auto-scrolling */}
@@ -8850,11 +8950,11 @@ export const TradingChartPane = memo(function TradingChartPane({
             title="Drag horizontally to pan chart while crosshair is active"
             className={`absolute bottom-7 z-[31] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full backdrop-blur-md border text-[10px] font-medium tracking-wide shadow-lg touch-none select-none transition-colors ${
               isGrabPanning
-                ? 'bg-[#131d2f]/95 border-[#00e0ff]/75 text-[#e2e8f0] cursor-grabbing'
-                : 'bg-[#0d1118]/78 hover:bg-[#141c2b]/92 border-[#2a364d]/80 text-[#94a3b8] hover:text-[#e2e8f0] cursor-grab'
+                ? 'bg-accent/95 border-chart-2/75 text-foreground cursor-grabbing'
+                : 'bg-popover/85 hover:bg-accent border-border text-muted-foreground hover:text-foreground cursor-grab'
             }`}
           >
-            <GripHorizontal className="w-3.5 h-3.5 text-[#00e0ff]/80 shrink-0" aria-hidden="true" />
+            <GripHorizontal className="w-3.5 h-3.5 text-chart-1 shrink-0" aria-hidden="true" />
             <span>Grab to pan</span>
           </div>
         </>
@@ -8881,7 +8981,7 @@ export const TradingChartPane = memo(function TradingChartPane({
               Math.min((containerRef.current?.clientWidth ?? 380) - 290, plusMenu.rightOffset)
             ),
           }}
-          className="absolute z-40 w-[282px] max-w-[calc(100%-16px)] max-h-[calc(100%-46px)] overflow-y-auto bg-[#1b1f2a]/98 backdrop-blur-md border border-[#303647] rounded-lg shadow-2xl py-1 text-xs text-[#e2e8f0]"
+          className="absolute z-40 w-[282px] max-w-[calc(100%-16px)] max-h-[calc(100%-46px)] overflow-y-auto overscroll-contain touch-pan-y bg-popover/98 backdrop-blur-md border border-border rounded-lg shadow-2xl py-1 text-xs text-foreground"
         >
           {(() => {
             const isAbove = plusMenu.price >= liveRefPrice;
@@ -8917,20 +9017,20 @@ export const TradingChartPane = memo(function TradingChartPane({
                     setPlusMenu(null);
                     updateMobileCrosshair(null);
                   }}
-                  className="w-full px-3 py-2 text-left hover:bg-[#2a3040] flex items-center justify-between gap-2 cursor-pointer"
+                  className="w-full px-3 py-2 text-left hover:bg-accent flex items-center justify-between gap-2 cursor-pointer"
                 >
                   <span className="inline-flex items-center gap-2 min-w-0">
-                    <BellPlus className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
+                    <BellPlus className="w-3.5 h-3.5 text-chart-1 shrink-0" aria-hidden="true" />
                     <span className="min-w-0">
-                      <span className="block truncate font-medium text-[#f1f5f9]">
+                      <span className="block truncate font-medium text-foreground">
                         Add alert on {pairLabel} @ {formattedPx}
                       </span>
-                      <span className="block text-[10px] text-[#8b96a8] truncate">
+                      <span className="block text-[10px] text-muted-foreground truncate">
                         {dirText} · {channelSummary}
                       </span>
                     </span>
                   </span>
-                  <span className="text-[10px] font-mono-tabular text-[#787b86] shrink-0">Alt+A</span>
+                  <span className="text-[10px] font-mono-tabular text-muted-foreground shrink-0">Alt+A</span>
                 </button>
 
                 <div
@@ -8943,8 +9043,8 @@ export const TradingChartPane = memo(function TradingChartPane({
                     onClick={() => updateQuickAlertChannels(['in_app', 'telegram', 'fcm'])}
                     className={`px-2 py-1 rounded text-[10px] font-semibold border transition-colors cursor-pointer ${
                       allSelected
-                        ? 'bg-[#00e0ff]/18 border-[#00e0ff]/70 text-[#00e0ff]'
-                        : 'bg-[#121621] border-[#293142] text-[#8b96a8] hover:text-[#e2e8f0]'
+                        ? 'bg-chart-2/20 border-chart-2/70 text-chart-1'
+                        : 'bg-background/60 border-border text-muted-foreground hover:text-foreground'
                     }`}
                   >
                     All
@@ -8971,8 +9071,8 @@ export const TradingChartPane = memo(function TradingChartPane({
                         }}
                         className={`flex-1 py-1 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
                           selected
-                            ? 'bg-[#00e0ff]/14 border-[#00e0ff]/55 text-[#e0f2fe]'
-                            : 'bg-[#121621] border-[#293142] text-[#7c879b] hover:text-[#cbd5e1]'
+                            ? 'bg-chart-2/15 border-chart-2/55 text-foreground'
+                            : 'bg-background/60 border-border text-muted-foreground hover:text-foreground'
                         }`}
                       >
                         {ch.label}
@@ -9449,19 +9549,19 @@ export const TradingChartPane = memo(function TradingChartPane({
             onWheel={(e) => e.stopPropagation()}
             className={
               inlineMode
-                ? 'mx-1.5 my-1 rounded-lg border border-[#243045] bg-[#080c12]/95 overflow-hidden'
+                ? 'mx-1.5 my-1 rounded-lg border border-border bg-background/80 overflow-hidden'
                 : 'w-full flex flex-col'
             }
           >
             {!inlineMode && (
-              <div className="px-2.5 py-1.5 border-b border-[#1e293b] flex items-center justify-between gap-2">
+              <div className="px-2.5 py-1.5 border-b border-border flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <LayoutGrid className="w-3 h-3 text-[#00e0ff] shrink-0" aria-hidden="true" />
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#cbd5e1] truncate">
+                  <LayoutGrid className="w-3 h-3 text-chart-1 shrink-0" aria-hidden="true" />
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-foreground truncate">
                     Templates
                   </span>
                   {toolTemplates.length > 0 && (
-                    <span className="font-mono-tabular text-[10px] text-[#64748b]">
+                    <span className="font-mono-tabular text-[10px] text-muted-foreground">
                       ({toolTemplates.length})
                     </span>
                   )}
@@ -9470,7 +9570,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                   type="button"
                   aria-label="Close templates submenu"
                   onClick={() => setMobileTemplatesOpen(false)}
-                  className="p-0.5 text-[#64748b] hover:text-[#f1f5f9] cursor-pointer"
+                  className="p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
@@ -9478,10 +9578,10 @@ export const TradingChartPane = memo(function TradingChartPane({
             )}
 
             {toolTemplates.length >= 6 && (
-              <div className="px-2 py-1.5 border-b border-[#1e293b]/80">
+              <div className="px-2 py-1.5 border-b border-border">
                 <div className="relative flex items-center">
                   <Search
-                    className="w-3 h-3 text-[#64748b] absolute left-2 pointer-events-none"
+                    className="w-3 h-3 text-muted-foreground absolute left-2 pointer-events-none"
                     aria-hidden="true"
                   />
                   <input
@@ -9491,14 +9591,14 @@ export const TradingChartPane = memo(function TradingChartPane({
                     onKeyDown={(e) => e.stopPropagation()}
                     placeholder={`Filter ${toolTemplates.length} templates...`}
                     data-testid="mobile-pos-templates-search"
-                    className="w-full h-7 pl-6 pr-6 rounded-md bg-[#0f1623] border border-[#243045] text-[11px] text-[#e2e8f0] placeholder:text-[#64748b] focus:outline-none focus:border-[#00e0ff]/60"
+                    className="w-full h-7 pl-6 pr-6 rounded-md bg-background border border-input text-[11px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-chart-2"
                   />
                   {mobileTemplateSearch && (
                     <button
                       type="button"
                       aria-label="Clear template filter"
                       onClick={() => setMobileTemplateSearch('')}
-                      className="absolute right-1.5 p-0.5 text-[#64748b] hover:text-[#e2e8f0] cursor-pointer"
+                      className="absolute right-1.5 p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
                     >
                       <X className="w-3 h-3" aria-hidden="true" />
                     </button>
@@ -9511,10 +9611,10 @@ export const TradingChartPane = memo(function TradingChartPane({
               data-testid="mobile-pos-templates-list"
               className={`${
                 inlineMode ? 'max-h-[205px]' : 'max-h-[250px]'
-              } overflow-y-auto overscroll-contain touch-pan-y divide-y divide-[#1e293b]/40`}
+              } overflow-y-auto overscroll-contain touch-pan-y divide-y divide-border/50`}
             >
               {filteredTemplates.length === 0 ? (
-                <div className="px-3 py-3 text-[11px] text-[#64748b] text-center">
+                <div className="px-3 py-3 text-[11px] text-muted-foreground text-center">
                   {toolTemplates.length === 0
                     ? 'No saved templates yet'
                     : 'No templates match filter'}
@@ -9531,7 +9631,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                     <div
                       key={entry.name}
                       data-testid={`mobile-pos-template-item-${entry.name}`}
-                      className="flex items-center gap-1 pr-1 hover:bg-[#1e293b]/80 active:bg-[#1e293b]"
+                      className="flex items-center gap-1 pr-1 hover:bg-accent active:bg-accent"
                     >
                       <button
                         type="button"
@@ -9543,11 +9643,11 @@ export const TradingChartPane = memo(function TradingChartPane({
                           className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/15"
                           style={{ backgroundColor: swatch ?? '#64748b' }}
                         />
-                        <span className="truncate text-[11.5px] font-medium text-[#e2e8f0]">
+                        <span className="truncate text-[11.5px] font-medium text-foreground">
                           {entry.name}
                         </span>
                         {savedLabel && (
-                          <span className="ml-auto shrink-0 max-w-[68px] truncate px-1.5 py-0.5 rounded bg-[#142033] text-[9.5px] font-mono-tabular text-[#7dd3fc]">
+                          <span className="ml-auto shrink-0 max-w-[68px] truncate px-1.5 py-0.5 rounded bg-secondary text-[9.5px] font-mono-tabular text-chart-1">
                             {savedLabel}
                           </span>
                         )}
@@ -9560,7 +9660,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                           e.stopPropagation();
                           runGuarded(() => handleDeleteTemplate(entry.name));
                         }}
-                        className="p-1.5 rounded text-[#64748b] hover:text-[#f43f5e] hover:bg-[#f43f5e]/10 shrink-0 cursor-pointer"
+                        className="p-1.5 rounded text-muted-foreground hover:text-rose-400 hover:bg-rose-500/10 shrink-0 cursor-pointer"
                       >
                         <X className="w-3 h-3" aria-hidden="true" />
                       </button>
@@ -9570,7 +9670,7 @@ export const TradingChartPane = memo(function TradingChartPane({
               )}
             </div>
 
-            <div className="border-t border-[#1e293b] bg-[#0a0f18]/90">
+            <div className="border-t border-border bg-card/90">
               {mobileTemplatesSaving ? (
                 <div className="p-2 space-y-1.5">
                   <input
@@ -9592,7 +9692,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                     maxLength={60}
                     autoFocus
                     data-testid="mobile-pos-template-name-input"
-                    className="w-full h-7 px-2 rounded-md bg-[#0f1623] border border-[#00e0ff]/50 text-[11.5px] text-[#e2e8f0] placeholder:text-[#64748b] focus:outline-none"
+                    className="w-full h-7 px-2 rounded-md bg-background border border-chart-2/60 text-[11.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
                   />
                   <div className="flex items-center justify-end gap-1.5">
                     <button
@@ -9601,7 +9701,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                         setMobileTemplatesSaving(false);
                         setMobileTemplateNameInput('');
                       }}
-                      className="px-2 py-1 rounded text-[10.5px] text-[#94a3b8] hover:text-[#e2e8f0] cursor-pointer"
+                      className="px-2 py-1 rounded text-[10.5px] text-muted-foreground hover:text-foreground cursor-pointer"
                     >
                       Cancel
                     </button>
@@ -9610,7 +9710,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                       disabled={!mobileTemplateNameInput.trim()}
                       data-testid="mobile-pos-template-confirm-save"
                       onClick={() => handleSaveTemplate()}
-                      className="px-2.5 py-1 rounded bg-[#00e0ff] text-[#04060d] text-[10.5px] font-semibold disabled:opacity-40 cursor-pointer"
+                      className="px-2.5 py-1 rounded bg-primary text-primary-foreground text-[10.5px] font-semibold disabled:opacity-40 cursor-pointer"
                     >
                       Save
                     </button>
@@ -9622,7 +9722,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                   role="menuitem"
                   data-testid="mobile-pos-template-save-as"
                   onClick={() => runGuarded(() => setMobileTemplatesSaving(true))}
-                  className="w-full px-2.5 py-2 text-left text-[11px] font-medium text-[#00e0ff] hover:bg-[#1e293b]/70 active:bg-[#1e293b] flex items-center gap-2 cursor-pointer"
+                  className="w-full px-2.5 py-2 text-left text-[11px] font-medium text-chart-1 hover:bg-accent active:bg-accent flex items-center gap-2 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Save Template As...</span>
@@ -9633,7 +9733,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                 role="menuitem"
                 data-testid="mobile-pos-template-apply-default"
                 onClick={() => runGuarded(handleApplyDefaultTemplate)}
-                className="w-full px-2.5 py-2 text-left text-[11px] text-[#94a3b8] hover:text-[#e2e8f0] hover:bg-[#1e293b]/70 active:bg-[#1e293b] flex items-center gap-2 border-t border-[#1e293b]/60 cursor-pointer"
+                className="w-full px-2.5 py-2 text-left text-[11px] text-muted-foreground hover:text-foreground hover:bg-accent active:bg-accent flex items-center gap-2 border-t border-border cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3 shrink-0" aria-hidden="true" />
                 <span>Apply Default</span>
@@ -9654,18 +9754,18 @@ export const TradingChartPane = memo(function TradingChartPane({
             style={{ left: placement.menuLeft, top: placement.menuTop, width: menuW }}
             className="absolute z-45 max-w-[calc(100%-16px)] select-none"
           >
-            <div className="max-h-[calc(100dvh-130px)] overflow-y-auto overscroll-contain bg-[#0d1118]/98 backdrop-blur-md border border-[#303647] rounded-xl shadow-2xl py-1.5 text-xs text-[#e2e8f0]">
-              <div className="px-3 py-1.5 border-b border-[#1e293b] flex items-center justify-between gap-2">
+            <div className="max-h-[calc(100dvh-130px)] overflow-y-auto overscroll-contain touch-pan-y bg-popover/98 backdrop-blur-md border border-border rounded-xl shadow-2xl py-1.5 text-xs text-foreground">
+              <div className="px-3 py-1.5 border-b border-border flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span
-                    className={`font-sentinel text-[11px] font-bold uppercase tracking-wider truncate ${
-                      isPosition && setup?.side === 'Sell' ? 'text-[#f43f5e]' : 'text-[#00e0ff]'
+                    className={`font-sans text-[11px] font-bold uppercase tracking-wider truncate ${
+                      isPosition && setup?.side === 'Sell' ? 'text-rose-400' : 'text-chart-1'
                     }`}
                   >
                     {headerTitle}
                   </span>
                   {rrValue !== null && (
-                    <span className="font-mono-tabular text-[10px] text-[#94a3b8]">
+                    <span className="font-mono-tabular text-[10px] text-muted-foreground">
                       · R:R {rrValue.toFixed(2)}
                     </span>
                   )}
@@ -9674,7 +9774,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                   type="button"
                   aria-label="Close drawing menu"
                   onClick={() => runGuarded(() => setPositionLongPressMenu(null))}
-                  className="p-0.5 text-[#64748b] hover:text-[#f1f5f9] cursor-pointer"
+                  className="p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
@@ -9686,7 +9786,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                   role="menuitem"
                   data-testid="mobile-pos-menu-edit-text"
                   onClick={() => runGuarded(handleEditText)}
-                  className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#00e0ff] font-medium cursor-pointer"
+                  className="w-full px-3 py-2 text-left hover:bg-accent active:bg-accent flex items-center gap-2.5 text-chart-1 font-medium cursor-pointer"
                 >
                   <Type className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Edit Text</span>
@@ -9699,7 +9799,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                   role="menuitem"
                   data-testid="mobile-pos-menu-trade"
                   onClick={() => runGuarded(handleSendToTrade)}
-                  className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#00e0ff] font-medium cursor-pointer"
+                  className="w-full px-3 py-2 text-left hover:bg-accent active:bg-accent flex items-center gap-2.5 text-chart-1 font-medium cursor-pointer"
                 >
                   <Briefcase className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Send to Trade Panel</span>
@@ -9712,7 +9812,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                   role="menuitem"
                   data-testid="mobile-pos-menu-alert"
                   onClick={() => runGuarded(handleCreateHLineAlert)}
-                  className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#00e0ff] font-medium cursor-pointer"
+                  className="w-full px-3 py-2 text-left hover:bg-accent active:bg-accent flex items-center gap-2.5 text-chart-1 font-medium cursor-pointer"
                 >
                   <Bell className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Create Price Alert</span>
@@ -9730,7 +9830,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                     role="menuitem"
                     data-testid="mobile-rect-menu-alert"
                     onClick={() => runGuarded(handleCreateRectangleAlert)}
-                    className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#00e0ff] font-medium cursor-pointer"
+                    className="w-full px-3 py-2 text-left hover:bg-accent active:bg-accent flex items-center gap-2.5 text-chart-1 font-medium cursor-pointer"
                   >
                     <Bell className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Create Rectangle Alert</span>
@@ -9743,7 +9843,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                   role="menuitem"
                   data-testid="mobile-trendline-menu-alert"
                   onClick={() => runGuarded(handleCreateTrendlineAlert)}
-                  className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 text-[#00e0ff] font-medium cursor-pointer"
+                  className="w-full px-3 py-2 text-left hover:bg-accent active:bg-accent flex items-center gap-2.5 text-chart-1 font-medium cursor-pointer"
                 >
                   <Bell className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Create Trendline Alert</span>
@@ -9764,14 +9864,14 @@ export const TradingChartPane = memo(function TradingChartPane({
                         setMobileTemplatesSaving(false);
                       })
                     }
-                    className={`w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center justify-between gap-2 cursor-pointer ${
-                      mobileTemplatesOpen ? 'bg-[#1e293b]/80 text-[#00e0ff]' : ''
+                    className={`w-full px-3 py-2 text-left hover:bg-accent active:bg-accent flex items-center justify-between gap-2 cursor-pointer ${
+                      mobileTemplatesOpen ? 'bg-accent text-chart-1' : ''
                     }`}
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
                       <LayoutGrid
                         className={`w-3.5 h-3.5 shrink-0 ${
-                          mobileTemplatesOpen ? 'text-[#00e0ff]' : 'text-[#94a3b8]'
+                          mobileTemplatesOpen ? 'text-chart-1' : 'text-muted-foreground'
                         }`}
                         aria-hidden="true"
                       />
@@ -9779,21 +9879,21 @@ export const TradingChartPane = memo(function TradingChartPane({
                     </span>
                     <span className="flex items-center gap-1 shrink-0">
                       {toolTemplates.length > 0 && (
-                        <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-[#162033] text-[#94a3b8]">
+                        <span className="font-mono-tabular text-[10px] px-1.5 py-0.5 rounded bg-secondary text-muted-foreground">
                           {toolTemplates.length}
                         </span>
                       )}
                       {isSideFlyout ? (
                         <ChevronRight
                           className={`w-3.5 h-3.5 transition-transform ${
-                            mobileTemplatesOpen ? 'text-[#00e0ff]' : 'text-[#64748b]'
+                            mobileTemplatesOpen ? 'text-chart-1' : 'text-muted-foreground'
                           }`}
                           aria-hidden="true"
                         />
                       ) : (
                         <ChevronDown
                           className={`w-3.5 h-3.5 transition-transform ${
-                            mobileTemplatesOpen ? 'rotate-180 text-[#00e0ff]' : 'text-[#64748b]'
+                            mobileTemplatesOpen ? 'rotate-180 text-chart-1' : 'text-muted-foreground'
                           }`}
                           aria-hidden="true"
                         />
@@ -9810,9 +9910,9 @@ export const TradingChartPane = memo(function TradingChartPane({
                 role="menuitem"
                 data-testid="mobile-pos-menu-settings"
                 onClick={() => runGuarded(handleOpenSettings)}
-                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+                className="w-full px-3 py-2 text-left hover:bg-accent active:bg-accent flex items-center gap-2.5 cursor-pointer"
               >
-                <Settings2 className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+                <Settings2 className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
                 <span>Settings</span>
               </button>
 
@@ -9826,9 +9926,9 @@ export const TradingChartPane = memo(function TradingChartPane({
                     setPositionLongPressMenu(null);
                   })
                 }
-                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+                className="w-full px-3 py-2 text-left hover:bg-accent active:bg-accent flex items-center gap-2.5 cursor-pointer"
               >
-                <Copy className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+                <Copy className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
                 <span>Duplicate</span>
               </button>
 
@@ -9842,12 +9942,12 @@ export const TradingChartPane = memo(function TradingChartPane({
                     setPositionLongPressMenu(null);
                   })
                 }
-                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+                className="w-full px-3 py-2 text-left hover:bg-accent active:bg-accent flex items-center gap-2.5 cursor-pointer"
               >
                 {isLocked ? (
-                  <Unlock className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
+                  <Unlock className="w-3.5 h-3.5 text-chart-1 shrink-0" aria-hidden="true" />
                 ) : (
-                  <Lock className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+                  <Lock className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
                 )}
                 <span>{isLocked ? 'Unlock' : 'Lock'}</span>
               </button>
@@ -9862,9 +9962,9 @@ export const TradingChartPane = memo(function TradingChartPane({
                     setPositionLongPressMenu(null);
                   })
                 }
-                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+                className="w-full px-3 py-2 text-left hover:bg-accent active:bg-accent flex items-center gap-2.5 cursor-pointer"
               >
-                <EyeOff className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+                <EyeOff className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
                 <span>Hide</span>
               </button>
 
@@ -9878,9 +9978,9 @@ export const TradingChartPane = memo(function TradingChartPane({
                     setPositionLongPressMenu(null);
                   })
                 }
-                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+                className="w-full px-3 py-2 text-left hover:bg-accent active:bg-accent flex items-center gap-2.5 cursor-pointer"
               >
-                <ArrowUpToLine className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+                <ArrowUpToLine className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
                 <span>Bring to Front</span>
               </button>
 
@@ -9894,13 +9994,13 @@ export const TradingChartPane = memo(function TradingChartPane({
                     setPositionLongPressMenu(null);
                   })
                 }
-                className="w-full px-3 py-2 text-left hover:bg-[#1e293b] active:bg-[#1e293b] flex items-center gap-2.5 cursor-pointer"
+                className="w-full px-3 py-2 text-left hover:bg-accent active:bg-accent flex items-center gap-2.5 cursor-pointer"
               >
-                <ArrowDownToLine className="w-3.5 h-3.5 text-[#94a3b8] shrink-0" aria-hidden="true" />
+                <ArrowDownToLine className="w-3.5 h-3.5 text-muted-foreground shrink-0" aria-hidden="true" />
                 <span>Send to Back</span>
               </button>
 
-              <div className="my-1 border-t border-[#1e293b]" />
+              <div className="my-1 border-t border-border" />
 
               <button
                 type="button"
@@ -9916,7 +10016,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                     void triggerHaptic('medium');
                   })
                 }
-                className="w-full px-3 py-2 text-left hover:bg-[#f43f5e]/15 active:bg-[#f43f5e]/20 disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent flex items-center gap-2.5 text-[#f43f5e] font-medium cursor-pointer"
+                className="w-full px-3 py-2 text-left hover:bg-rose-500/15 active:bg-rose-500/20 disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent flex items-center gap-2.5 text-rose-400 font-medium cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>{isLocked ? 'Delete (Locked)' : 'Delete'}</span>
@@ -9926,7 +10026,7 @@ export const TradingChartPane = memo(function TradingChartPane({
             {supportsTemplates && mobileTemplatesOpen && isSideFlyout && (
               <div
                 style={{ width: placement.subWidth }}
-                className={`absolute top-0 z-50 bg-[#0d1118]/98 backdrop-blur-md border border-[#303647] rounded-xl shadow-2xl overflow-hidden text-xs text-[#e2e8f0] ${
+                className={`absolute top-0 z-50 bg-popover/98 backdrop-blur-md border border-border rounded-xl shadow-2xl overflow-hidden text-xs text-foreground ${
                   placement.mode === 'side-right' ? 'left-full ml-1.5' : 'right-full mr-1.5'
                 }`}
               >
@@ -9959,7 +10059,7 @@ export const TradingChartPane = memo(function TradingChartPane({
           }}
           aria-label="Scroll to present candle"
           title="Scroll to present candle"
-          className="absolute bottom-[34px] lg:bottom-[66px] right-[86px] z-20 inline-flex items-center gap-1 px-2.5 h-7 rounded-md bg-[#090f1e]/95 border border-[#00e0ff]/70 text-[#00e0ff] hover:bg-[#00e0ff] hover:text-[#04060d] shadow-lg transition-colors cursor-pointer"
+          className="absolute bottom-[34px] lg:bottom-[66px] right-[86px] z-20 inline-flex items-center gap-1 px-2.5 h-7 rounded-md bg-popover/95 border border-chart-2/70 text-chart-1 hover:bg-primary hover:text-primary-foreground shadow-lg transition-colors cursor-pointer touch-manipulation"
         >
           <ChevronsRight className="w-4 h-4" aria-hidden="true" />
         </button>
@@ -9982,10 +10082,10 @@ export const TradingChartPane = memo(function TradingChartPane({
             }}
             aria-pressed={autoScale}
             aria-label="Toggle auto-scale Y axis"
-            className={`w-6 h-6 rounded text-[11px] font-mono-tabular font-bold border transition-colors cursor-pointer ${
+            className={`w-6 h-6 rounded text-[11px] font-mono-tabular font-bold border transition-colors cursor-pointer touch-manipulation ${
               autoScale
-                ? 'bg-[#00e0ff] text-[#04060d] border-[#00e0ff]'
-                : 'bg-[#090f1e]/90 text-[#94a3b8] border-[#1d2d4a] hover:text-[#f1f5f9]'
+                ? 'bg-primary text-primary-foreground border-primary'
+                : 'bg-popover/90 text-muted-foreground border-border hover:text-foreground'
             }`}
           >
             A
@@ -9998,10 +10098,10 @@ export const TradingChartPane = memo(function TradingChartPane({
             }}
             aria-pressed={logScale}
             aria-label="Toggle logarithmic price scale"
-            className={`w-6 h-6 rounded text-[11px] font-mono-tabular font-bold border transition-colors cursor-pointer ${
+            className={`w-6 h-6 rounded text-[11px] font-mono-tabular font-bold border transition-colors cursor-pointer touch-manipulation ${
               logScale
-                ? 'bg-[#00ff9d] text-[#04060d] border-[#00ff9d]'
-                : 'bg-[#090f1e]/90 text-[#94a3b8] border-[#1d2d4a] hover:text-[#f1f5f9]'
+                ? 'bg-emerald-500 text-zinc-950 border-emerald-500'
+                : 'bg-popover/90 text-muted-foreground border-border hover:text-foreground'
             }`}
           >
             L
@@ -10020,7 +10120,7 @@ export const TradingChartPane = memo(function TradingChartPane({
           }}
           aria-label="Open Chart Settings"
           title="Chart Settings"
-          className="lg:hidden absolute bottom-[3px] right-4 z-30 w-6 h-6 inline-flex items-center justify-center rounded border border-[#1d2d4a] bg-[#04060d]/95 text-[#cbd5e1] hover:text-[#00e0ff] hover:border-[#00e0ff]/80 transition-all cursor-pointer"
+          className="lg:hidden absolute bottom-[3px] right-4 z-30 w-6 h-6 inline-flex items-center justify-center rounded border border-border bg-popover/95 text-muted-foreground hover:text-chart-1 hover:border-chart-2/80 transition-all cursor-pointer touch-manipulation"
         >
           <FuturisticSettingsIcon className="w-4 h-4" />
         </button>
@@ -10710,7 +10810,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       })()}
 
       {loading && klines.length === 0 && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#07090e]/75 text-xs text-[#8b96a8]">
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-background/75 text-xs text-muted-foreground">
           Loading {symbol} Bybit perpetual candles...
         </div>
       )}
@@ -10723,13 +10823,13 @@ export const TradingChartPane = memo(function TradingChartPane({
           aria-label={`${selectedExecutionCluster.side} order execution details`}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
-          className="absolute left-2 right-2 sm:left-3 sm:right-auto sm:min-w-[330px] sm:max-w-[420px] bottom-8 z-30 flex items-stretch bg-[#090f1e]/95 backdrop-blur-md border border-[#1d2d4a] rounded-xl shadow-[0_14px_38px_rgba(0,0,0,0.72)] overflow-hidden select-none"
+          className="absolute left-2 right-2 sm:left-3 sm:right-auto sm:min-w-[330px] sm:max-w-[420px] bottom-8 z-30 flex items-stretch bg-popover/95 backdrop-blur-md border border-border rounded-xl shadow-[0_14px_38px_rgba(0,0,0,0.72)] overflow-hidden select-none"
         >
           {/* Thick Sentinel Buy/Sell left vertical accent bar */}
           <div
             aria-hidden="true"
             className={`w-1 shrink-0 ${
-              selectedExecutionCluster.side === 'Buy' ? 'bg-[#00e0ff]' : 'bg-[#f43f5e]'
+              selectedExecutionCluster.side === 'Buy' ? 'bg-chart-2' : 'bg-rose-500'
             }`}
           />
           <div className="flex-1 min-w-0 px-3.5 py-3">
@@ -10739,20 +10839,20 @@ export const TradingChartPane = memo(function TradingChartPane({
                 <span
                   className={`w-6 h-6 rounded-full inline-flex items-center justify-center font-mono-tabular text-xs font-bold shrink-0 ${
                     selectedExecutionCluster.side === 'Buy'
-                      ? 'bg-[#00e0ff] text-[#04060d]'
-                      : 'bg-[#f43f5e] text-white'
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-rose-500 text-white'
                   }`}
                 >
                   {selectedExecutionCluster.fills.length}
                 </span>
-                <span className="font-sentinel text-[15px] font-bold tracking-wide text-[#f1f5f9]">
+                <span className="font-sans text-[15px] font-bold tracking-wide text-foreground">
                   {selectedExecutionCluster.side}
                 </span>
                 <span
-                  className={`font-sentinel text-[9.5px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded border ${
+                  className={`font-sans text-[9.5px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded border ${
                     selectedExecutionCluster.broker === 'bybit'
-                      ? 'bg-[#00e0ff]/12 border-[#00e0ff]/40 text-[#00e0ff]'
-                      : 'bg-[#00e0ff]/10 border-[#00e0ff]/35 text-[#00e0ff]'
+                      ? 'bg-chart-2/15 border-chart-2/40 text-chart-1'
+                      : 'bg-chart-2/12 border-chart-2/35 text-chart-1'
                   }`}
                 >
                   {selectedExecutionCluster.broker === 'bybit' ? 'BYBIT' : 'PAPER'}
@@ -10762,14 +10862,14 @@ export const TradingChartPane = memo(function TradingChartPane({
                 type="button"
                 onClick={() => setSelectedExecutionCluster(null)}
                 aria-label="Close execution details"
-                className="p-1 rounded text-[#64748b] hover:text-[#f1f5f9] hover:bg-[#162033] transition-colors cursor-pointer"
+                className="p-1 rounded text-muted-foreground hover:text-foreground hover:bg-accent transition-colors cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
 
             {/* Execution fill rows */}
-            <div className="space-y-2 max-h-40 overflow-y-auto pr-0.5">
+            <div className="space-y-2 max-h-40 overflow-y-auto overscroll-contain touch-pan-y pr-0.5">
               {selectedExecutionCluster.fills.map((fill, idx) => {
                 const hasPnl =
                   typeof fill.pnlUsd === 'number' && Number.isFinite(fill.pnlUsd);
@@ -10777,19 +10877,19 @@ export const TradingChartPane = memo(function TradingChartPane({
                   <div
                     key={fill.id}
                     className={`${
-                      idx > 0 ? 'pt-2 border-t border-[#162033]' : ''
+                      idx > 0 ? 'pt-2 border-t border-border' : ''
                     } flex flex-col gap-0.5`}
                   >
                     <div className="flex items-baseline justify-between gap-4">
-                      <div className="font-mono-tabular text-[13px] font-semibold text-[#f1f5f9] flex items-baseline gap-1.5 min-w-0">
+                      <div className="font-mono-tabular text-[13px] font-semibold text-foreground flex items-baseline gap-1.5 min-w-0">
                         {selectedExecutionCluster.fills.length > 1 && (
-                          <span className="text-[10px] text-[#64748b]">#{idx + 1}</span>
+                          <span className="text-[10px] text-muted-foreground">#{idx + 1}</span>
                         )}
                         <span>{formatExecutionQty(fill.qty)}</span>
-                        <span className="text-[#8b9cb6] font-normal">@</span>
+                        <span className="text-muted-foreground font-normal">@</span>
                         <span>{formatPrice(fill.price, priceScale)}</span>
                       </div>
-                      <span className="font-mono-tabular text-[12px] text-[#8b9cb6] whitespace-nowrap shrink-0">
+                      <span className="font-mono-tabular text-[12px] text-muted-foreground whitespace-nowrap shrink-0">
                         {formatExecutionTimestamp(
                           fill.execTimeMs,
                           chartSettings.symbol.timezone
@@ -10798,7 +10898,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                     </div>
                     {(fill.reason || hasPnl) && (
                       <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono-tabular">
-                        <span className="font-sentinel text-[10px] tracking-wide uppercase text-[#64748b]">
+                        <span className="font-sans text-[10px] tracking-wide uppercase text-muted-foreground">
                           {fill.reason === 'take_profit'
                             ? 'Take Profit'
                             : fill.reason === 'stop_loss'
@@ -10812,7 +10912,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                         {hasPnl && (
                           <span
                             className={`font-semibold ${
-                              (fill.pnlUsd ?? 0) >= 0 ? 'text-[#10b981]' : 'text-[#f43f5e]'
+                              (fill.pnlUsd ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
                             }`}
                           >
                             {(fill.pnlUsd ?? 0) >= 0 ? '+' : '-'}$
@@ -10833,7 +10933,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         <div
           role="alert"
           style={{ left: leftHudOffsetPx }}
-          className="absolute bottom-3 z-30 bg-[#0d1118] border border-[#f43f5e]/50 text-[#f43f5e] text-xs px-3 py-2 rounded"
+          className="absolute bottom-3 z-30 bg-popover border border-rose-500/50 text-rose-400 text-xs px-3 py-2 rounded"
         >
           {error}
         </div>

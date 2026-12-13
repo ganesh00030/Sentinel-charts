@@ -1,6 +1,14 @@
 import { useState } from 'react';
-import { Activity, CheckCircle2, Globe, RefreshCw, Server, Wifi, X, AlertTriangle } from 'lucide-react';
+import { Activity, AlertTriangle, CheckCircle2, RefreshCw, Server, Wifi, X } from 'lucide-react';
 import { getApiBaseUrl, resolveApiUrl, resolveWsUrl } from '../lib/nativeBridge';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 
 interface ConnectivityDiagnosticsModalProps {
   open: boolean;
@@ -53,12 +61,9 @@ export function ConnectivityDiagnosticsModal({ open, onClose }: ConnectivityDiag
     },
   ]);
 
-  if (!open) return null;
-
   const runDiagnostics = async () => {
     setTesting(true);
 
-    // Helper to update result
     const updateResult = (index: number, partial: Partial<TestResult>) => {
       setResults((prev) => {
         const next = [...prev];
@@ -139,7 +144,11 @@ export function ConnectivityDiagnosticsModal({ open, onClose }: ConnectivityDiag
       const timeout = setTimeout(() => {
         if (!settled) {
           settled = true;
-          try { ws?.close(); } catch {}
+          try {
+            ws?.close();
+          } catch {
+            // ignore
+          }
           const dt = Math.round(performance.now() - t2);
           updateResult(2, {
             status: 'error',
@@ -164,7 +173,11 @@ export function ConnectivityDiagnosticsModal({ open, onClose }: ConnectivityDiag
             statusCode: 101,
             details: 'WebSocket protocol handshake established successfully',
           });
-          try { ws?.close(); } catch {}
+          try {
+            ws?.close();
+          } catch {
+            // ignore
+          }
           resolve();
         };
         ws.onerror = () => {
@@ -204,7 +217,11 @@ export function ConnectivityDiagnosticsModal({ open, onClose }: ConnectivityDiag
       const timeout = setTimeout(() => {
         if (!settled) {
           settled = true;
-          try { ws?.close(); } catch {}
+          try {
+            ws?.close();
+          } catch {
+            // ignore
+          }
           const dt = Math.round(performance.now() - t3);
           updateResult(3, {
             status: 'error',
@@ -230,7 +247,11 @@ export function ConnectivityDiagnosticsModal({ open, onClose }: ConnectivityDiag
             statusCode: 101,
             details: `Backend WS connected (${wsUrl})`,
           });
-          try { ws?.close(); } catch {}
+          try {
+            ws?.close();
+          } catch {
+            // ignore
+          }
           resolve();
         };
         ws.onerror = () => {
@@ -265,94 +286,95 @@ export function ConnectivityDiagnosticsModal({ open, onClose }: ConnectivityDiag
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Bybit & Backend Connectivity Diagnostics"
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg bg-[#0d1118] border border-[#1e293b] rounded-xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh]"
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        aria-label="Bybit and Backend Connectivity Diagnostics"
+        className="sm:max-w-lg bg-popover border border-border rounded-xl p-0 gap-0 overflow-hidden shadow-2xl flex flex-col max-h-[90dvh]"
       >
-        <div className="px-4 py-3 border-b border-[#1a2232] flex items-center justify-between">
+        <DialogHeader className="px-4 py-3 border-b border-border flex-row items-center justify-between space-y-0">
           <div className="flex items-center gap-2">
-            <Activity className="w-4 h-4 text-[#10b981]" aria-hidden="true" />
-            <h2 className="font-sentinel text-sm font-bold tracking-wider uppercase text-[#f1f5f9]">
-              Connectivity & Latency Diagnostics
-            </h2>
+            <Activity className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+            <DialogTitle className="text-sm font-semibold tracking-wide text-foreground">
+              Connectivity &amp; Latency Diagnostics
+            </DialogTitle>
           </div>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             onClick={onClose}
             aria-label="Close diagnostics"
-            className="p-1 text-[#8b96a8] hover:text-[#f1f5f9] cursor-pointer"
+            className="text-muted-foreground hover:text-foreground"
           >
             <X className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </div>
+          </Button>
+        </DialogHeader>
 
-        <div className="p-4 space-y-4 overflow-y-auto">
-          <div className="bg-[#07090e] border border-[#1a2232] rounded-lg p-3 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-[#8b96a8]">Configured API Base URL:</span>
-              <strong className="text-xs font-mono-tabular text-[#38bdf8] truncate max-w-[260px]">
+        <div className="p-4 space-y-3.5 overflow-y-auto overscroll-contain touch-pan-y">
+          <div className="bg-background/70 border border-border rounded-lg p-3 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">Configured API Base URL:</span>
+              <strong className="text-xs font-mono-tabular text-chart-1 truncate max-w-[260px]">
                 {getApiBaseUrl() || 'Same Origin (Web)'}
               </strong>
             </div>
-            <p className="text-[11px] text-[#8b96a8]">
+            <p className="text-[11px] text-muted-foreground">
               Verify REST endpoints and WebSocket streams in real-time to troubleshoot mobile Android APK or network firewalls.
             </p>
           </div>
 
           <div className="space-y-2.5">
             {results.map((res, i) => (
-              <div key={i} className="bg-[#07090e] border border-[#1a2232] rounded-lg p-3 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
+              <div key={i} className="bg-background/70 border border-border rounded-lg p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
                     {res.name.includes('WebSocket') ? (
-                      <Wifi className="w-3.5 h-3.5 text-[#38bdf8]" aria-hidden="true" />
+                      <Wifi className="w-3.5 h-3.5 text-chart-2 shrink-0" aria-hidden="true" />
                     ) : (
-                      <Server className="w-3.5 h-3.5 text-[#10b981]" aria-hidden="true" />
+                      <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
                     )}
-                    <span className="text-xs font-semibold text-[#f1f5f9]">{res.name}</span>
+                    <span className="text-xs font-semibold text-foreground truncate">{res.name}</span>
                   </div>
-                  <div className="flex items-center gap-2 font-mono-tabular text-xs">
+                  <div className="flex items-center gap-1.5 font-mono-tabular text-xs shrink-0">
                     {res.latencyMs !== null && (
-                      <span className="text-[#38bdf8] bg-[#38bdf8]/10 px-1.5 py-0.5 rounded border border-[#38bdf8]/30">
+                      <Badge
+                        variant="outline"
+                        className="text-chart-1 bg-primary/15 border-chart-2/40 text-[11px]"
+                      >
                         {res.latencyMs} ms
-                      </span>
+                      </Badge>
                     )}
                     {res.statusCode !== null && (
-                      <span
-                        className={`px-1.5 py-0.5 rounded border text-[11px] font-semibold ${
+                      <Badge
+                        variant="outline"
+                        className={
                           res.status === 'success'
-                            ? 'bg-[#10b981]/10 text-[#10b981] border-[#10b981]/30'
+                            ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/35 text-[11px] font-semibold'
                             : res.status === 'error'
-                            ? 'bg-[#f43f5e]/10 text-[#f43f5e] border-[#f43f5e]/30'
-                            : 'bg-[#1e293b] text-[#8b96a8] border-[#334155]'
-                        }`}
+                            ? 'bg-destructive/10 text-destructive border-destructive/35 text-[11px] font-semibold'
+                            : 'bg-muted text-muted-foreground border-border text-[11px] font-semibold'
+                        }
                       >
                         {res.statusCode}
-                      </span>
+                      </Badge>
                     )}
                   </div>
                 </div>
 
-                <div className="text-[11px] font-mono-tabular text-[#8b96a8] truncate">
+                <div className="text-[11px] font-mono-tabular text-muted-foreground truncate">
                   {res.url}
                 </div>
 
-                <div className="text-[11px] text-[#cbd5e1] pt-1 border-t border-[#141c2a] flex items-center gap-1.5">
+                <div className="text-[11px] text-foreground/90 pt-1.5 border-t border-border flex items-center gap-1.5">
                   {res.status === 'testing' && (
-                    <RefreshCw className="w-3 h-3 text-[#38bdf8] animate-spin" aria-hidden="true" />
+                    <RefreshCw className="w-3 h-3 text-chart-1 animate-spin shrink-0" aria-hidden="true" />
                   )}
                   {res.status === 'success' && (
-                    <CheckCircle2 className="w-3.5 h-3.5 text-[#10b981] shrink-0" aria-hidden="true" />
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
                   )}
                   {res.status === 'error' && (
-                    <AlertTriangle className="w-3.5 h-3.5 text-[#f43f5e] shrink-0" aria-hidden="true" />
+                    <AlertTriangle className="w-3.5 h-3.5 text-destructive shrink-0" aria-hidden="true" />
                   )}
                   <span className="truncate">{res.details}</span>
                 </div>
@@ -360,26 +382,27 @@ export function ConnectivityDiagnosticsModal({ open, onClose }: ConnectivityDiag
             ))}
           </div>
 
-          <div className="pt-2 flex items-center justify-between gap-3">
-            <button
+          <div className="pt-1 flex items-center justify-between gap-3">
+            <Button
               type="button"
               onClick={runDiagnostics}
               disabled={testing}
-              className="flex-1 py-2 px-4 rounded-md bg-[#10b981] hover:bg-[#0ea572] disabled:opacity-50 text-[#07090e] font-semibold text-xs inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              className="flex-1 bg-emerald-500/15 border border-emerald-500/45 text-emerald-400 hover:bg-emerald-500/25 hover:text-emerald-300 font-semibold text-xs gap-2"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${testing ? 'animate-spin' : ''}`} aria-hidden="true" />
               <span>{testing ? 'Running Tests...' : 'Test Connection & Latency'}</span>
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
+              variant="outline"
               onClick={onClose}
-              className="py-2 px-4 rounded-md bg-[#141c2b] border border-[#243248] text-[#e2e8f0] text-xs font-semibold hover:border-[#38bdf8] cursor-pointer"
+              className="text-xs font-semibold"
             >
               Close
-            </button>
+            </Button>
           </div>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

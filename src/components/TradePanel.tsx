@@ -1405,7 +1405,7 @@ export const TradePanel = memo(function TradePanel({
               const sliderVal = isRiskMode
                 ? Math.min(sliderMax, Math.max(0, riskCalc.riskPctBalance ?? 0))
                 : Math.min(sliderMax, Math.max(0, riskCalc.pctBalance));
-              const quickStops = isRiskMode ? [0.5, 1, 2, 3, 5] : [10, 25, 50, 75, 100];
+              const quickStops = isRiskMode ? [0.25, 0.5, 1, 2, 3] : [10, 25, 50, 75, 100];
 
               const applySliderPct = (pct: number) => {
                 if (sizingMode === 'risk_pct_balance') {

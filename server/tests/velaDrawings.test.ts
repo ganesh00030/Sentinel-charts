@@ -910,14 +910,16 @@ test('resolveActiveHandleReadout and computeHandleReadoutPosition compute exact 
   assert.ok(touchPos.top < desktopPos.top, 'Touch readout should sit higher to clear fingertip');
 });
 
-test('installVelaDoubleTapGuard disables pane-maximize flicker and deduplicates touch synthetic dblclick', async () => {
+test('installVelaDoubleTapGuard toggles chart panel maximize (hiding RSI pane) and deduplicates touch synthetic dblclick', async () => {
   const { installVelaDoubleTapGuard } = await import('../../src/chart/velaDrawings.ts');
 
   let dataDblClickCount = 0;
   let axisResetCount = 0;
+  let ignoreDataDbl = false;
+  const hookEvents: Array<{ isTouch: boolean; maximizedPaneId: string | null }> = [];
 
   const nativeRenderer = {
-    maximizedPaneId: 'price' as string | null,
+    maximizedPaneId: null as string | null,
     dataDblClick(_x: number, _y: number) {
       dataDblClickCount += 1;
       this.maximizedPaneId = this.maximizedPaneId === 'price' ? null : 'price';
@@ -951,24 +953,39 @@ test('installVelaDoubleTapGuard disables pane-maximize flicker and deduplicates 
   };
 
   const fakeChart = { rendererPort: nativeRenderer };
-  const uninstall = installVelaDoubleTapGuard(fakeChart);
+  const uninstall = installVelaDoubleTapGuard(fakeChart, {
+    shouldIgnoreDataDoubleActivate: () => ignoreDataDbl,
+    onDataDoubleActivate: (_x, _y, meta) => {
+      hookEvents.push(meta);
+    },
+  });
 
-  // Guard immediately clears any stale maximizedPaneId
-  assert.equal(nativeRenderer.maximizedPaneId, null);
-
-  // Double-tap on main chart data area must NOT toggle pane maximize or flicker
+  // 1. Touch double-tap (within 420ms/36px) maximizes chart pane ONCE even when followed by synthetic dblclick
   nativeRenderer.input.registerTap(100, 200, 150);
-  nativeRenderer.input.registerTap(220, 200, 150);
-  // Follow-up synthetic browser dblclick
-  nativeRenderer.input.doubleActivate(200, 150);
-  assert.equal(dataDblClickCount, 0);
-  assert.equal(nativeRenderer.maximizedPaneId, null);
+  nativeRenderer.input.registerTap(490, 224, 162);
+  // Follow-up synthetic browser dblclick must be deduplicated so RSI stays hidden
+  nativeRenderer.input.doubleActivate(224, 162);
+  assert.equal(dataDblClickCount, 1);
+  assert.equal(nativeRenderer.maximizedPaneId, 'price');
+  assert.deepEqual(hookEvents[0], { isTouch: true, maximizedPaneId: 'price' });
 
-  // Touch double-tap on right price axis fires resetPriceScale ONCE even when followed by synthetic dblclick
-  nativeRenderer.input.registerTap(500, 560, 150);
-  nativeRenderer.input.registerTap(620, 560, 150);
+  // 2. Desktop double-click restores RSI sub-pane
+  nativeRenderer.input.doubleActivate(200, 150);
+  assert.equal(dataDblClickCount, 2);
+  assert.equal(nativeRenderer.maximizedPaneId, null);
+  assert.deepEqual(hookEvents[1], { isTouch: false, maximizedPaneId: null });
+
+  // 3. Guard suppression blocks data-area toggle when drawing/crosshair tool is active
+  ignoreDataDbl = true;
+  nativeRenderer.input.doubleActivate(200, 150);
+  assert.equal(dataDblClickCount, 2);
+  assert.equal(nativeRenderer.maximizedPaneId, null);
+  ignoreDataDbl = false;
+
+  // 4. Touch double-tap on right price axis fires resetPriceScale ONCE even when followed by synthetic dblclick
+  nativeRenderer.input.registerTap(900, 560, 150);
+  nativeRenderer.input.registerTap(1020, 560, 150);
   assert.equal(axisResetCount, 1);
-  // Synthetic browser dblclick right after touch double-tap is suppressed
   nativeRenderer.input.doubleActivate(560, 150);
   assert.equal(axisResetCount, 1);
 
@@ -979,7 +996,7 @@ test('installVelaDoubleTapGuard disables pane-maximize flicker and deduplicates 
   // Uninstall cleanly restores original behavior
   uninstall();
   nativeRenderer.dataDblClick(200, 150);
-  assert.equal(dataDblClickCount, 1);
+  assert.equal(dataDblClickCount, 3);
 });
 
 test('resolveSmcBoxStyle defaults OB/FVG/OTE box opacity to 50% and FVG to blue fill with green/red outlines', async () => {

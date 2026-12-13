@@ -10,6 +10,15 @@ import type {
 } from '../../shared/types';
 import { askAiChartBot } from '../lib/api';
 import { formatPrice, INTERVAL_LABELS } from '../lib/format';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 
 interface AiChartBotPanelProps {
   open: boolean;
@@ -65,8 +74,6 @@ export function AiChartBotPanel({
     alerts: Record<number, boolean>;
   }>({ alerts: {} });
 
-  if (!open) return null;
-
   const runPrompt = async (text: string) => {
     const cleaned = text.trim();
     if (!cleaned) return;
@@ -99,42 +106,44 @@ export function AiChartBotPanel({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Sentinel AI Chart Bot"
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center sm:p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-xl bg-[#0d1118] border-t sm:border border-[#1e293b] rounded-t-2xl sm:rounded-xl overflow-hidden max-h-[86dvh] flex flex-col shadow-2xl"
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        aria-label="Sentinel AI Chart Bot"
+        className="w-full max-w-none sm:max-w-xl max-h-[86dvh] top-auto bottom-0 translate-y-0 sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2 bg-popover border-t sm:border border-border rounded-t-2xl sm:rounded-xl p-0 gap-0 overflow-hidden flex flex-col shadow-2xl"
       >
-        <div className="px-4 py-3 border-b border-[#1a2232] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-[#10b981]/15 border border-[#10b981]/40 flex items-center justify-center">
-              <Bot className="w-4 h-4 text-[#10b981]" aria-hidden="true" />
+        {/* Mobile grab handle */}
+        <div className="sm:hidden flex justify-center pt-2 pb-1 bg-card/50 shrink-0">
+          <div className="w-9 h-1 rounded-full bg-muted-foreground/30" />
+        </div>
+
+        <DialogHeader className="px-4 py-3 border-b border-border flex-row items-center justify-between gap-2 space-y-0 bg-card/50">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center shrink-0">
+              <Bot className="w-4 h-4 text-emerald-400" aria-hidden="true" />
             </div>
-            <div>
-              <h2 className="font-sentinel text-sm font-bold tracking-wider uppercase text-[#f1f5f9]">
+            <div className="min-w-0">
+              <DialogTitle className="text-sm font-semibold tracking-wide text-foreground truncate">
                 Sentinel AI Chart Bot
-              </h2>
-              <p className="text-[10px] font-mono-tabular text-[#8b96a8]">
-                {symbol} · {INTERVAL_LABELS[interval]} · SMC Analysis, Indicator Edits & JS Scripts
+              </DialogTitle>
+              <p className="text-[10px] font-mono-tabular text-muted-foreground truncate mt-0.5">
+                {symbol} · {INTERVAL_LABELS[interval]} · SMC Analysis, Indicator Edits &amp; JS Scripts
               </p>
             </div>
           </div>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             onClick={onClose}
             aria-label="Close AI Chart Bot"
-            className="p-1.5 text-[#8b96a8] hover:text-[#f1f5f9] cursor-pointer"
+            className="text-muted-foreground hover:text-foreground shrink-0"
           >
             <X className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </div>
+          </Button>
+        </DialogHeader>
 
-        <div className="p-4 overflow-y-auto space-y-4 flex-1">
+        <div className="p-4 overflow-y-auto overscroll-contain touch-pan-y space-y-4 flex-1">
           {/* Quick Action Chips */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
             {QUICK_PROMPTS.map((q) => (
@@ -146,9 +155,9 @@ export function AiChartBotPanel({
                   setPrompt(q);
                   void runPrompt(q);
                 }}
-                className="text-left px-2.5 py-2 rounded-lg bg-[#07090e] border border-[#1a2232] hover:border-[#10b981]/60 text-[11px] text-[#cbd5e1] transition-colors cursor-pointer"
+                className="text-left px-2.5 py-2 rounded-lg bg-background/70 border border-border hover:border-chart-2/60 text-[11px] text-foreground transition-colors cursor-pointer"
               >
-                <Sparkles className="w-3 h-3 text-[#10b981] inline mr-1.5" aria-hidden="true" />
+                <Sparkles className="w-3 h-3 text-chart-2 inline mr-1.5" aria-hidden="true" />
                 {q}
               </button>
             ))}
@@ -157,62 +166,65 @@ export function AiChartBotPanel({
           {error && (
             <div
               role="alert"
-              className="text-xs text-[#f43f5e] bg-[#f43f5e]/10 border border-[#f43f5e]/40 rounded-lg p-3 flex items-start justify-between gap-3"
+              className="text-xs text-destructive bg-destructive/10 border border-destructive/40 rounded-lg p-3 flex items-start justify-between gap-3"
             >
               <p className="leading-relaxed break-words">{error}</p>
               {lastPrompt && (
-                <button
+                <Button
                   type="button"
+                  variant="destructive"
+                  size="xs"
                   disabled={loading}
                   onClick={() => void runPrompt(lastPrompt)}
-                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#f43f5e]/20 hover:bg-[#f43f5e]/30 border border-[#f43f5e]/40 text-[#fda4af] text-[11px] font-semibold cursor-pointer"
+                  className="shrink-0 gap-1"
                 >
                   <RotateCcw className="w-3 h-3" aria-hidden="true" />
                   <span>Retry</span>
-                </button>
+                </Button>
               )}
             </div>
           )}
 
           {loading && (
-            <div className="bg-[#07090e] border border-[#1a2232] rounded-lg p-4 text-xs text-[#10b981] font-mono-tabular">
-              Analyzing {symbol} {INTERVAL_LABELS[interval]} Bybit perpetual orderflow & structure...
+            <div className="bg-background/70 border border-border rounded-lg p-4 text-xs text-chart-1 font-mono-tabular">
+              Analyzing {symbol} {INTERVAL_LABELS[interval]} Bybit perpetual orderflow &amp; structure...
             </div>
           )}
 
           {result && !loading && (
             <div className="space-y-3">
               {/* Bias + Analysis */}
-              <div className="bg-[#07090e] border border-[#1e293b] rounded-lg p-3.5 space-y-2">
+              <div className="bg-background/70 border border-border rounded-lg p-3.5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-sentinel text-xs font-bold tracking-wider uppercase text-[#8b96a8]">
+                  <span className="text-xs font-semibold tracking-wider uppercase text-muted-foreground">
                     Technical Assessment
                   </span>
-                  <span
-                    className={`px-2 py-0.5 rounded text-[11px] font-mono-tabular font-bold ${
+                  <Badge
+                    variant="outline"
+                    className={`font-mono-tabular text-[11px] font-bold ${
                       result.bias === 'Bullish'
-                        ? 'bg-[#10b981]/15 text-[#10b981]'
+                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/40'
                         : result.bias === 'Bearish'
-                          ? 'bg-[#f43f5e]/15 text-[#f43f5e]'
-                          : 'bg-[#334155]/40 text-[#cbd5e1]'
+                          ? 'bg-rose-500/15 text-rose-400 border-rose-500/40'
+                          : 'bg-muted text-foreground border-border'
                     }`}
                   >
                     {result.bias.toUpperCase()}
-                  </span>
+                  </Badge>
                 </div>
-                <p className="text-xs text-[#e2e8f0] leading-relaxed whitespace-pre-wrap">
+                <p className="text-xs text-foreground leading-relaxed whitespace-pre-wrap">
                   {result.analysis}
                 </p>
 
                 {result.keyLevels.length > 0 && (
-                  <div className="pt-2 border-t border-[#141c2a] flex flex-wrap gap-1.5">
+                  <div className="pt-2 border-t border-border flex flex-wrap gap-1.5">
                     {result.keyLevels.map((lvl, i) => (
                       <span
                         key={`${lvl.label}-${i}`}
-                        className="px-2 py-1 rounded bg-[#0d1118] border border-[#1e293b] text-[10px] font-mono-tabular text-[#cbd5e1]"
+                        className="px-2 py-1 rounded bg-card border border-border text-[10px] font-mono-tabular text-muted-foreground"
                       >
                         {lvl.label}:{' '}
-                        <strong className="text-[#00e0ff]">
+                        <strong className="text-chart-1">
                           {formatPrice(lvl.price, priceScale)}
                         </strong>
                       </span>
@@ -223,26 +235,27 @@ export function AiChartBotPanel({
 
               {/* 1-Click Indicator Edits */}
               {result.indicatorPatch && Object.keys(result.indicatorPatch).length > 0 && (
-                <div className="bg-[#07090e] border border-[#10b981]/40 rounded-lg p-3 flex items-center justify-between gap-3">
+                <div className="bg-background/70 border border-emerald-500/40 rounded-lg p-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[#f1f5f9] flex items-center gap-1.5">
-                      <SlidersHorizontal className="w-3.5 h-3.5 text-[#10b981]" aria-hidden="true" />
+                    <div className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
                       <span>Suggested Indicator Edit</span>
                     </div>
-                    <div className="text-[11px] font-mono-tabular text-[#8b96a8] mt-0.5 truncate">
+                    <div className="text-[11px] font-mono-tabular text-muted-foreground mt-0.5 truncate">
                       {Object.entries(result.indicatorPatch)
                         .map(([k, v]) => `${k}: ${v ? 'ON' : 'OFF'}`)
                         .join(' · ')}
                     </div>
                   </div>
-                  <button
+                  <Button
                     type="button"
+                    size="sm"
                     disabled={appliedState.indicators}
                     onClick={() => {
                       onApplyIndicatorPatch(result.indicatorPatch!);
                       setAppliedState((prev) => ({ ...prev, indicators: true }));
                     }}
-                    className="px-3 py-1.5 rounded bg-[#10b981] text-[#07090e] text-xs font-semibold shrink-0 hover:bg-[#0ea572] disabled:opacity-60 cursor-pointer inline-flex items-center gap-1"
+                    className="bg-emerald-500/15 border border-emerald-500/45 text-emerald-400 hover:bg-emerald-500/25 hover:text-emerald-300 text-xs font-semibold shrink-0 gap-1"
                   >
                     {appliedState.indicators ? (
                       <>
@@ -252,31 +265,32 @@ export function AiChartBotPanel({
                     ) : (
                       <span>Apply</span>
                     )}
-                  </button>
+                  </Button>
                 </div>
               )}
 
               {/* 1-Click Custom JS Indicator Install */}
               {result.customScript && (
-                <div className="bg-[#07090e] border border-[#38bdf8]/40 rounded-lg p-3 space-y-2">
+                <div className="bg-background/70 border border-chart-2/40 rounded-lg p-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-semibold text-[#f1f5f9] flex items-center gap-1.5">
-                      <Code2 className="w-3.5 h-3.5 text-[#38bdf8]" aria-hidden="true" />
+                    <div className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                      <Code2 className="w-3.5 h-3.5 text-chart-2" aria-hidden="true" />
                       <span>Custom Script: {result.customScript.name}</span>
                     </div>
-                    <button
+                    <Button
                       type="button"
+                      size="xs"
                       disabled={appliedState.script}
                       onClick={() => {
                         onInstallCustomScript(result.customScript!);
                         setAppliedState((prev) => ({ ...prev, script: true }));
                       }}
-                      className="px-3 py-1 rounded bg-[#38bdf8] text-[#07090e] text-xs font-semibold hover:bg-[#0ea5e9] disabled:opacity-60 cursor-pointer"
+                      className="bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold"
                     >
                       {appliedState.script ? 'Installed & Enabled' : 'Install on Chart'}
-                    </button>
+                    </Button>
                   </div>
-                  <pre className="text-[10px] font-mono-tabular text-[#94a3b8] bg-[#0b0f17] p-2 rounded overflow-x-auto max-h-32">
+                  <pre className="text-[10px] font-mono-tabular text-muted-foreground bg-card p-2 rounded overflow-x-auto max-h-32">
                     {result.customScript.sourceCode}
                   </pre>
                 </div>
@@ -285,25 +299,26 @@ export function AiChartBotPanel({
               {/* 1-Click Suggested Price Alerts */}
               {result.suggestedAlerts && result.suggestedAlerts.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="font-sentinel text-[11px] font-bold tracking-wider uppercase text-[#00e0ff]">
+                  <div className="text-[11px] font-semibold tracking-wider uppercase text-chart-1">
                     Suggested Price Alerts
                   </div>
                   {result.suggestedAlerts.map((al, idx) => (
                     <div
                       key={`${al.thresholdValue}-${idx}`}
-                      className="bg-[#07090e] border border-[#1e293b] rounded-lg p-2.5 flex items-center justify-between gap-2"
+                      className="bg-background/70 border border-border rounded-lg p-2.5 flex items-center justify-between gap-2"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-mono-tabular text-[#f1f5f9]">
+                        <div className="text-xs font-mono-tabular text-foreground">
                           {al.conditionType.replace(/_/g, ' ').toUpperCase()} @{' '}
-                          <strong className="text-[#00e0ff]">
+                          <strong className="text-chart-1">
                             {formatPrice(al.thresholdValue, priceScale)}
                           </strong>
                         </div>
-                        <div className="text-[11px] text-[#8b96a8]">{al.rationale}</div>
+                        <div className="text-[11px] text-muted-foreground">{al.rationale}</div>
                       </div>
-                      <button
+                      <Button
                         type="button"
+                        size="xs"
                         disabled={appliedState.alerts[idx]}
                         onClick={async () => {
                           await onCreateAlert({
@@ -319,11 +334,11 @@ export function AiChartBotPanel({
                             alerts: { ...prev.alerts, [idx]: true },
                           }));
                         }}
-                        className="px-2.5 py-1.5 rounded bg-[#00e0ff]/15 border border-[#00e0ff]/60 text-[#00e0ff] text-[11px] font-semibold shrink-0 hover:bg-[#00e0ff] hover:text-[#04060d] disabled:opacity-50 cursor-pointer inline-flex items-center gap-1"
+                        className="bg-emerald-500/15 border border-emerald-500/45 text-emerald-400 hover:bg-emerald-500/25 hover:text-emerald-300 text-[11px] font-semibold shrink-0 gap-1"
                       >
                         <BellPlus className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>{appliedState.alerts[idx] ? 'Synced' : 'Add Alert'}</span>
-                      </button>
+                      </Button>
                     </div>
                   ))}
                 </div>
@@ -337,25 +352,25 @@ export function AiChartBotPanel({
             e.preventDefault();
             void runPrompt(prompt);
           }}
-          className="p-3 border-t border-[#1a2232] bg-[#07090e] flex items-center gap-2"
+          className="p-3 border-t border-border bg-card/50 flex items-center gap-2"
         >
-          <input
+          <Input
             type="text"
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             placeholder="Ask AI Chart Bot for SMC analysis, indicator edits, or JS scripts..."
-            className="flex-1 bg-[#0d1118] border border-[#1e293b] rounded-lg px-3 py-2 text-xs text-[#f1f5f9] focus:outline-none focus:border-[#10b981]"
+            className="flex-1 h-9 bg-background border-input text-xs text-foreground"
           />
-          <button
+          <Button
             type="submit"
             disabled={loading || !prompt.trim()}
-            className="px-3.5 py-2 rounded-lg bg-[#10b981] text-[#07090e] text-xs font-semibold hover:bg-[#0ea572] disabled:opacity-40 inline-flex items-center gap-1 cursor-pointer"
+            className="h-9 px-3.5 bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold gap-1.5"
           >
             <Send className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Ask</span>
-          </button>
+          </Button>
         </form>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

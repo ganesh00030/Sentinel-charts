@@ -1345,7 +1345,7 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
 
             <div className="flex flex-wrap items-center gap-1.5">
               {/* Pan / Measure */}
-              <div className="inline-flex items-center p-0.5 rounded-md bg-[#151b26] border border-[#263044]">
+              <div className="inline-flex items-center p-0.5 rounded-md bg-secondary border border-border">
                 <button
                   type="button"
                   onClick={() => {
@@ -1354,8 +1354,8 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                   }}
                   className={`px-2 py-0.5 rounded inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ${
                     tool === 'pan'
-                      ? 'bg-[#f1f5f9] text-[#0b0e14]'
-                      : 'text-[#94a3b8] hover:text-[#e6edf3]'
+                      ? 'bg-foreground text-background'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   <Move className="w-3 h-3" aria-hidden="true" />
@@ -1366,8 +1366,8 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                   onClick={() => setTool('measure')}
                   className={`px-2 py-0.5 rounded inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ${
                     tool === 'measure'
-                      ? 'bg-[#f1f5f9] text-[#0b0e14]'
-                      : 'text-[#94a3b8] hover:text-[#e6edf3]'
+                      ? 'bg-foreground text-background'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   <Ruler className="w-3 h-3" aria-hidden="true" />
@@ -1376,8 +1376,8 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
               </div>
 
               {/* Updated HH:MM */}
-              <span className="px-2 py-1 rounded-md bg-[#151b26] border border-[#263044] text-[#94a3b8] font-mono-tabular inline-flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#10b981]" aria-hidden="true" />
+              <span className="px-2 py-1 rounded-md bg-secondary border border-border text-muted-foreground font-mono-tabular inline-flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
                 <span>Updated {data ? formatUpdatedClock(data.updatedAt) : '--:--'}</span>
               </span>
 
@@ -1387,10 +1387,10 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                 aria-label="Refresh liquidation heatmap"
                 title="Refresh heatmap"
                 onClick={() => void loadHeatmap(true, false)}
-                className="p-1.5 rounded-md bg-[#151b26] border border-[#263044] text-[#94a3b8] hover:text-[#f8fafc] cursor-pointer"
+                className="p-1.5 rounded-md bg-secondary border border-border text-muted-foreground hover:text-foreground cursor-pointer"
               >
                 <RefreshCw
-                  className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-[#00e0ff]' : ''}`}
+                  className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-chart-1' : ''}`}
                   aria-hidden="true"
                 />
               </button>
@@ -1399,7 +1399,7 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
               <button
                 type="button"
                 onClick={handleScreenshot}
-                className="px-2 py-1 rounded-md bg-[#151b26] border border-[#263044] text-[#cbd5e1] hover:text-[#ffffff] inline-flex items-center gap-1 cursor-pointer"
+                className="px-2 py-1 rounded-md bg-secondary border border-border text-foreground/90 hover:text-foreground inline-flex items-center gap-1 cursor-pointer"
               >
                 <Camera className="w-3 h-3" aria-hidden="true" />
                 <span className="hidden sm:inline">Screenshot</span>
@@ -1408,26 +1408,26 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
           </div>
 
           {/* Toolbar Row 2: Lens | Colours | Intensity Slider | Display */}
-          <div className="px-2.5 py-2 border-b border-[#1b2230] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="px-2.5 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <div className="flex flex-wrap items-center gap-2.5">
               {/* Lens */}
-              <label className="inline-flex items-center gap-1.5 text-[#8b96a8]">
+              <label className="inline-flex items-center gap-1.5 text-muted-foreground">
                 <span>Lens</span>
                 <select
                   aria-label="Heatmap lens"
                   value={lens}
                   onChange={(e) => setLens(e.target.value as HeatmapLensKey)}
-                  className="bg-[#151b26] border border-[#263044] rounded-md px-2 py-1 text-[11px] font-medium text-[#e6edf3] cursor-pointer"
+                  className="bg-secondary border border-border rounded-md px-2 py-1 text-[11px] font-medium text-foreground cursor-pointer"
                 >
-                  <option value="heat">Heat</option>
-                  <option value="cluster">Cluster</option>
+                  <option value="heat" className="bg-popover">Heat</option>
+                  <option value="cluster" className="bg-popover">Cluster</option>
                 </select>
               </label>
 
               {/* Colours */}
-              <label className="inline-flex items-center gap-1.5 text-[#8b96a8]">
+              <label className="inline-flex items-center gap-1.5 text-muted-foreground">
                 <span>Colours</span>
-                <div className="inline-flex items-center gap-1.5 bg-[#151b26] border border-[#263044] rounded-md px-2 py-1">
+                <div className="inline-flex items-center gap-1.5 bg-secondary border border-border rounded-md px-2 py-1">
                   <span
                     className="w-5 h-2 rounded-sm shrink-0"
                     style={{ background: PALETTE_META[palette].gradientCss }}
@@ -1437,18 +1437,18 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                     aria-label="Heatmap colour palette"
                     value={palette}
                     onChange={(e) => setPalette(e.target.value as HeatmapPaletteKey)}
-                    className="bg-transparent text-[11px] font-medium text-[#e6edf3] focus:outline-none cursor-pointer"
+                    className="bg-transparent text-[11px] font-medium text-foreground focus:outline-none cursor-pointer"
                   >
-                    <option value="viridis" className="bg-[#111622]">
+                    <option value="viridis" className="bg-popover">
                       Viridis Default
                     </option>
-                    <option value="inferno" className="bg-[#111622]">
+                    <option value="inferno" className="bg-popover">
                       Inferno
                     </option>
-                    <option value="plasma" className="bg-[#111622]">
+                    <option value="plasma" className="bg-popover">
                       Plasma
                     </option>
-                    <option value="cyan" className="bg-[#111622]">
+                    <option value="cyan" className="bg-popover">
                       Sentinel Cyan
                     </option>
                   </select>
@@ -1476,15 +1476,15 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                       className="absolute inset-0 w-full opacity-0 cursor-pointer z-20"
                     />
                     <span
-                      className="pointer-events-none absolute w-2 h-3.5 rounded-sm bg-[#0b0e14] border border-[#e2e8f0]"
+                      className="pointer-events-none absolute w-2 h-3.5 rounded-sm bg-background border border-foreground"
                       style={{ left: `calc(${minIntensityPct}% - 4px)` }}
                     />
                     <span
-                      className="pointer-events-none absolute w-2 h-3.5 rounded-sm bg-[#0b0e14] border border-[#fde725]"
+                      className="pointer-events-none absolute w-2 h-3.5 rounded-sm bg-background border border-[#fde725]"
                       style={{ left: `calc(${maxIntensityPct}% - 4px)` }}
                     />
                   </div>
-                  <span className="font-mono-tabular text-[10px] text-[#cbd5e1] whitespace-nowrap">
+                  <span className="font-mono-tabular text-[10px] text-foreground/85 whitespace-nowrap">
                     ≥ {minIntensityPct}% · {formatUsdCompact(minIntensityVal)} — ≤ {maxIntensityPct}
                     % · {formatUsdCompact(maxIntensityVal)}
                   </span>
@@ -1505,7 +1505,7 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                   }
                   setDisplayMenuOpen(next);
                 }}
-                className="px-2 py-1 rounded-md bg-[#151b26] border border-[#263044] text-[#cbd5e1] hover:text-[#ffffff] inline-flex items-center gap-1 cursor-pointer"
+                className="px-2 py-1 rounded-md bg-secondary border border-border text-foreground/90 hover:text-foreground inline-flex items-center gap-1 cursor-pointer"
               >
                 <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
                 <span>Display</span>
@@ -1518,7 +1518,7 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                       ? { top: displayMenuPos.top, left: displayMenuPos.left }
                       : undefined
                   }
-                  className="fixed w-[184px] max-w-[calc(100vw-16px)] rounded-lg bg-[#111622] border border-[#243046] shadow-2xl z-50 p-2.5 space-y-2 text-[11px]"
+                  className="fixed w-[184px] max-w-[calc(100vw-16px)] rounded-lg bg-popover border border-border shadow-2xl z-50 p-2.5 space-y-2 text-[11px] overscroll-contain touch-pan-y"
                 >
                   <label className="flex items-center justify-between gap-2 cursor-pointer text-[#cbd5e1]">
                     <span>Price Candles</span>
@@ -1615,7 +1615,7 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
             )}
 
             {/* Floating Bottom-Center Zoom Controls (+ / - / Fit) */}
-            <div className="absolute bottom-8 left-1/2 -translate-x-1/2 z-10 inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#151b26]/90 border border-[#2a3448] backdrop-blur-sm">
+            <div className="absolute bottom-8 left-1/2 -translate-x-1/2 z-10 inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-popover/90 border border-border backdrop-blur-sm">
               <button
                 type="button"
                 aria-label="Zoom in heatmap"
@@ -1623,7 +1623,7 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                   setZoomX((z) => Math.min(6, z * 1.25));
                   setZoomY((z) => Math.min(4, z * 1.15));
                 }}
-                className="w-6 h-6 rounded inline-flex items-center justify-center text-[#cbd5e1] hover:bg-[#232d42] cursor-pointer"
+                className="w-6 h-6 rounded inline-flex items-center justify-center text-foreground/85 hover:bg-accent cursor-pointer"
               >
                 <Plus className="w-3 h-3" aria-hidden="true" />
               </button>
@@ -1634,7 +1634,7 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                   setZoomX((z) => Math.max(1, z * 0.8));
                   setZoomY((z) => Math.max(1, z * 0.85));
                 }}
-                className="w-6 h-6 rounded inline-flex items-center justify-center text-[#cbd5e1] hover:bg-[#232d42] cursor-pointer"
+                className="w-6 h-6 rounded inline-flex items-center justify-center text-foreground/85 hover:bg-accent cursor-pointer"
               >
                 <Minus className="w-3 h-3" aria-hidden="true" />
               </button>
@@ -1648,19 +1648,19 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                   setPanY(0);
                   setMeasureBox(null);
                 }}
-                className="w-6 h-6 rounded inline-flex items-center justify-center text-[#cbd5e1] hover:bg-[#232d42] cursor-pointer"
+                className="w-6 h-6 rounded inline-flex items-center justify-center text-foreground/85 hover:bg-accent cursor-pointer"
               >
                 <Maximize2 className="w-3 h-3" aria-hidden="true" />
               </button>
             </div>
 
             {loading && !data && (
-              <div className="absolute inset-0 flex items-center justify-center bg-[#0b0e14]/75 text-xs text-[#94a3b8]">
+              <div className="absolute inset-0 flex items-center justify-center bg-background/75 text-xs text-muted-foreground">
                 Loading {coinLabel} liquidation heatmap…
               </div>
             )}
             {error && !data && (
-              <div className="absolute inset-0 flex items-center justify-center bg-[#0b0e14]/85 text-xs text-[#f43f5e] px-4 text-center">
+              <div className="absolute inset-0 flex items-center justify-center bg-background/85 text-xs text-rose-400 px-4 text-center">
                 {error}
               </div>
             )}
@@ -1672,11 +1672,11 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
           {/* Card 1: Key liquidation levels */}
           <section
             data-testid="heatmap-key-levels"
-            className="rounded-xl border border-[#1d2433] bg-[#0e121a] p-3 space-y-2.5"
+            className="rounded-xl border border-border bg-card p-3 space-y-2.5"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold text-[#f8fafc]">Key liquidation levels</h3>
-              <span className="text-[10px] text-[#64748b]">From price</span>
+              <h3 className="text-xs font-bold text-foreground">Key liquidation levels</h3>
+              <span className="text-[10px] text-muted-foreground">From price</span>
             </div>
 
             {/* Above · short liquidations */}
@@ -1754,15 +1754,15 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
           <section
             ref={autoAlertsSectionRef}
             data-testid="heatmap-auto-alerts"
-            className="rounded-xl border border-[#1d2433] bg-[#0e121a] p-3 space-y-2.5"
+            className="rounded-xl border border-border bg-card p-3 space-y-2.5"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <h3 className="text-xs font-bold text-[#f8fafc] flex items-center gap-1.5">
-                  <BellRing className="w-3.5 h-3.5 text-[#a855f7] shrink-0" aria-hidden="true" />
+                <h3 className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                  <BellRing className="w-3.5 h-3.5 text-chart-1 shrink-0" aria-hidden="true" />
                   <span>24h Auto Alerts</span>
                 </h3>
-                <p className="text-[10px] text-[#64748b] mt-0.5">
+                <p className="text-[10px] text-muted-foreground mt-0.5">
                   Max Long &amp; Max Short Liq with price
                 </p>
               </div>
@@ -1785,8 +1785,8 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                 }}
                 className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors cursor-pointer shrink-0 ${
                   alertConfig.enabled
-                    ? 'bg-[#10b981] text-[#04130d]'
-                    : 'bg-[#1a2232] text-[#cbd5e1] border border-[#2b374f] hover:border-[#475569]'
+                    ? 'bg-emerald-500 text-zinc-950'
+                    : 'bg-secondary text-foreground border border-border hover:bg-accent'
                 }`}
               >
                 {alertsSaving ? 'Saving…' : alertConfig.enabled ? 'ON' : 'OFF'}
@@ -1797,7 +1797,7 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
               <button
                 type="button"
                 onClick={() => onOpenAuth?.()}
-                className="w-full py-1.5 px-2.5 rounded-lg bg-[#151c2c] border border-[#28354f] text-[11px] font-semibold text-[#38bdf8] hover:bg-[#1a2438] cursor-pointer"
+                className="w-full py-1.5 px-2.5 rounded-lg bg-secondary border border-border text-[11px] font-semibold text-chart-1 hover:bg-accent cursor-pointer"
               >
                 Sign in to run 24/7 alerts on Server, Push &amp; Telegram
               </button>
@@ -1805,14 +1805,14 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
 
             {/* Max Short / Max Long switches with live 24h prices */}
             <div className="space-y-1.5 text-[11px]">
-              <label className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-[#121722] border border-[#1d2638] cursor-pointer">
+              <label className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-background/60 border border-border cursor-pointer">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 font-semibold text-[#fda4af]">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#f43f5e]" />
+                  <div className="flex items-center gap-1.5 font-semibold text-rose-300">
+                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
                     <span>Max Short Liq</span>
                   </div>
                   {data?.maxShortLevel && (
-                    <div className="text-[10px] font-mono-tabular text-[#94a3b8] mt-0.5">
+                    <div className="text-[10px] font-mono-tabular text-muted-foreground mt-0.5">
                       ${formatHeatmapPrice(data.maxShortLevel.price, priceDecimals)} ·{' '}
                       {formatUsdCompact(data.maxShortLevel.valueUsd, true)}
                     </div>
@@ -1827,18 +1827,18 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                       alertMaxShort: e.target.checked,
                     })
                   }
-                  className="accent-[#f43f5e]"
+                  className="accent-rose-500"
                 />
               </label>
 
-              <label className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-[#121722] border border-[#1d2638] cursor-pointer">
+              <label className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg bg-background/60 border border-border cursor-pointer">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 font-semibold text-[#6ee7b7]">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#10b981]" />
+                  <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                     <span>Max Long Liq</span>
                   </div>
                   {data?.maxLongLevel && (
-                    <div className="text-[10px] font-mono-tabular text-[#94a3b8] mt-0.5">
+                    <div className="text-[10px] font-mono-tabular text-muted-foreground mt-0.5">
                       ${formatHeatmapPrice(data.maxLongLevel.price, priceDecimals)} ·{' '}
                       {formatUsdCompact(data.maxLongLevel.valueUsd, true)}
                     </div>
@@ -1853,20 +1853,20 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                       alertMaxLong: e.target.checked,
                     })
                   }
-                  className="accent-[#10b981]"
+                  className="accent-emerald-500"
                 />
               </label>
             </div>
 
             {/* Tracked 24h symbols */}
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-[10px] text-[#8b96a8]">
+              <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
                 <span>Monitored coins (24h)</span>
                 {!isCurrentSymbolTracked && (
                   <button
                     type="button"
                     onClick={() => toggleSymbolInAutoAlerts(selectedSymbol)}
-                    className="text-[#00e0ff] hover:underline font-semibold cursor-pointer"
+                    className="text-chart-1 hover:underline font-semibold cursor-pointer"
                   >
                     + Add {coinLabel}
                   </button>
@@ -1876,10 +1876,10 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                 {alertConfig.symbols.map((sym) => (
                   <span
                     key={sym}
-                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#151c2a] border text-[10px] font-mono-tabular ${
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-secondary border text-[10px] font-mono-tabular ${
                       sym === selectedSymbol
-                        ? 'border-[#00e0ff]/50 text-[#e0f2fe]'
-                        : 'border-[#253045] text-[#cbd5e1]'
+                        ? 'border-chart-2/60 text-foreground'
+                        : 'border-border text-foreground/80'
                     }`}
                   >
                     <span>{extractCoinLabel(sym)}</span>
@@ -1888,7 +1888,7 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                         type="button"
                         aria-label={`Remove ${sym} from heatmap alerts`}
                         onClick={() => toggleSymbolInAutoAlerts(sym)}
-                        className="text-[#64748b] hover:text-[#f43f5e] cursor-pointer"
+                        className="text-muted-foreground hover:text-rose-400 cursor-pointer"
                       >
                         <X className="w-2.5 h-2.5" />
                       </button>
@@ -1901,7 +1901,7 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                       key={`quick-add-${sym}`}
                       type="button"
                       onClick={() => toggleSymbolInAutoAlerts(sym)}
-                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#0f1522] border border-dashed border-[#2b3954] text-[10px] font-mono-tabular text-[#8b96a8] hover:text-[#00e0ff] hover:border-[#00e0ff]/50 cursor-pointer"
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-background/60 border border-dashed border-border text-[10px] font-mono-tabular text-muted-foreground hover:text-chart-1 hover:border-chart-2/60 cursor-pointer"
                       title={`Add ${extractCoinLabel(sym)} to 24h auto-alerts`}
                     >
                       <span>+{extractCoinLabel(sym)}</span>
@@ -1913,7 +1913,7 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
 
             {/* Trigger mode, proximity & cooldown */}
             <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-              <label className="col-span-2 flex flex-col gap-1 text-[#8b96a8]">
+              <label className="col-span-2 flex flex-col gap-1 text-muted-foreground">
                 <span>Trigger condition</span>
                 <select
                   aria-label="Heatmap alert trigger mode"
@@ -1924,15 +1924,15 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                       triggerMode: e.target.value as HeatmapAlertTriggerMode,
                     })
                   }
-                  className="bg-[#151b26] border border-[#263044] rounded-md px-2 py-1 text-[11px] text-[#e6edf3] cursor-pointer"
+                  className="bg-background border border-input rounded-md px-2 py-1 text-[11px] text-foreground cursor-pointer"
                 >
-                  <option value="both">Price Approach/Hit + New 24h Level</option>
-                  <option value="approach">Price Approach / Sweep Only</option>
-                  <option value="shift">New / Shifted 24h Max Cluster Only</option>
+                  <option value="both" className="bg-popover">Price Approach/Hit + New 24h Level</option>
+                  <option value="approach" className="bg-popover">Price Approach / Sweep Only</option>
+                  <option value="shift" className="bg-popover">New / Shifted 24h Max Cluster Only</option>
                 </select>
               </label>
 
-              <label className="flex flex-col gap-1 text-[#8b96a8]">
+              <label className="flex flex-col gap-1 text-muted-foreground">
                 <span>Proximity</span>
                 <select
                   aria-label="Heatmap proximity percent"
@@ -1943,17 +1943,17 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                       proximityPct: Number(e.target.value),
                     })
                   }
-                  className="bg-[#151b26] border border-[#263044] rounded-md px-2 py-1 text-[11px] text-[#e6edf3] font-mono-tabular cursor-pointer"
+                  className="bg-background border border-input rounded-md px-2 py-1 text-[11px] text-foreground font-mono-tabular cursor-pointer"
                 >
                   {PROXIMITY_OPTIONS.map((p) => (
-                    <option key={p} value={p}>
+                    <option key={p} value={p} className="bg-popover">
                       ±{p}%
                     </option>
                   ))}
                 </select>
               </label>
 
-              <label className="flex flex-col gap-1 text-[#8b96a8]">
+              <label className="flex flex-col gap-1 text-muted-foreground">
                 <span>Cooldown</span>
                 <select
                   aria-label="Heatmap alert cooldown minutes"
@@ -1964,10 +1964,10 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                       cooldownMinutes: Number(e.target.value),
                     })
                   }
-                  className="bg-[#151b26] border border-[#263044] rounded-md px-2 py-1 text-[11px] text-[#e6edf3] font-mono-tabular cursor-pointer"
+                  className="bg-background border border-input rounded-md px-2 py-1 text-[11px] text-foreground font-mono-tabular cursor-pointer"
                 >
                   {COOLDOWN_OPTIONS.map((m) => (
-                    <option key={m} value={m}>
+                    <option key={m} value={m} className="bg-popover">
                       {m} min
                     </option>
                   ))}
@@ -1976,8 +1976,8 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
             </div>
 
             {/* Delivery Channels: In-App, Notifications (Push/FCM), Telegram New Topic */}
-            <div className="space-y-1.5 pt-1 border-t border-[#18202e]">
-              <div className="text-[10px] text-[#8b96a8]">Delivery channels</div>
+            <div className="space-y-1.5 pt-1 border-t border-border">
+              <div className="text-[10px] text-muted-foreground">Delivery channels</div>
               <div className="grid grid-cols-3 gap-1 text-[10px]">
                 {(
                   [
@@ -1994,11 +1994,11 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
                       onClick={() => toggleAlertChannel(ch.id)}
                       className={`px-1.5 py-1 rounded-md border font-semibold inline-flex items-center justify-center gap-1 cursor-pointer transition-colors ${
                         active
-                          ? 'bg-[#1a2538] border-[#00e0ff]/55 text-[#f8fafc]'
-                          : 'bg-[#121722] border-[#222c40] text-[#64748b]'
+                          ? 'bg-primary/20 border-chart-2/60 text-foreground'
+                          : 'bg-background/60 border-border text-muted-foreground'
                       }`}
                     >
-                      {active && <Check className="w-2.5 h-2.5 text-[#00e0ff]" />}
+                      {active && <Check className="w-2.5 h-2.5 text-chart-1" />}
                       <span>{ch.label}</span>
                     </button>
                   );
@@ -2018,24 +2018,26 @@ export const LiquidationHeatmapPanel = memo(function LiquidationHeatmapPanel({
             </div>
 
             {/* Test Alert Action */}
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="sm"
               data-testid="heatmap-auto-alerts-test"
               disabled={alertsTesting}
               onClick={() => void handleTestHeatmapAlerts()}
-              className="w-full py-1.5 px-2.5 rounded-lg bg-[#182236] hover:bg-[#1f2d47] border border-[#2d3d5e] text-[11px] font-semibold text-[#e2e8f0] inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="w-full py-1.5 px-2.5 bg-emerald-500/15 border-emerald-500/45 text-emerald-400 hover:bg-emerald-500/25 hover:text-emerald-300 text-[11px] font-semibold"
             >
-              <Send className="w-3 h-3 text-[#a855f7]" aria-hidden="true" />
+              <Send className="w-3 h-3" aria-hidden="true" />
               <span>{alertsTesting ? 'Sending test…' : `Test ${coinLabel} 24h Alert`}</span>
-            </button>
+            </Button>
 
             {alertsNotice && (
-              <div className="text-[10px] text-[#34d399] bg-[#10b981]/10 border border-[#10b981]/30 rounded-md px-2 py-1">
+              <div className="text-[10px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 rounded-md px-2 py-1">
                 {alertsNotice}
               </div>
             )}
             {alertsError && (
-              <div className="text-[10px] text-[#fda4af] bg-[#f43f5e]/10 border border-[#f43f5e]/30 rounded-md px-2 py-1">
+              <div className="text-[10px] text-destructive bg-destructive/10 border border-destructive/30 rounded-md px-2 py-1">
                 {alertsError}
               </div>
             )}

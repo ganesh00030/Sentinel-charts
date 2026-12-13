@@ -6791,11 +6791,15 @@ export default function App() {
                           if (!isTabActive) {
                             setActiveDesktopTabId(tab.id);
                           }
-                          setDesktopTabs((prevTabs) =>
-                            prevTabs.map((t) =>
-                              t.id === tab.id ? { ...t, activePaneId: pane.id } : t
-                            )
-                          );
+                          setDesktopTabs((prevTabs) => {
+                            let changed = false;
+                            const nextTabs = prevTabs.map((t) => {
+                              if (t.id !== tab.id || t.activePaneId === pane.id) return t;
+                              changed = true;
+                              return { ...t, activePaneId: pane.id };
+                            });
+                            return changed ? nextTabs : prevTabs;
+                          });
                         }}
                         onCreateAlert={handleCreateAlert}
                         onDeleteAlert={handleDeleteAlert}

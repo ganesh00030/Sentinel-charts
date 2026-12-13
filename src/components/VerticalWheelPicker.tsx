@@ -26,15 +26,16 @@ interface VerticalWheelPickerProps<T extends string> {
   loop?: boolean;
 }
 
-const DRAG_ACTIVATION_PX = 10;
-const PIXELS_PER_STEP = 28;
+const DRAG_ACTIVATION_PX = 6;
+const PIXELS_PER_STEP = 26;
+const WHEEL_STEP_PX = 24;
 const RELEASE_DISMISS_MS = 160;
 const WHEEL_IDLE_DISMISS_MS = 520;
 const POST_DRAG_CLICK_SUPPRESS_MS = 400;
 
 /**
  * Mobile touch-scrub + wheel 3D drum picker.
- * Renders a compact Sentinel-themed bottom-bar trigger that spawns a centered floating
+ * Renders a compact SENTINEL-themed bottom-bar trigger that spawns a centered floating
  * frosted-glass 3D cylindrical scroll drum over the chart while dragging/scrolling,
  * and opens the full search/picker modal on short tap.
  */
@@ -80,9 +81,12 @@ export function VerticalWheelPicker<T extends string>({
   const renderedItemsRef = useRef(renderedItems);
   renderedItemsRef.current = renderedItems;
 
+  const currentFractionRef = useRef<number>(activeIdx);
+
   // Sync fractional index when external value changes while idle
   useEffect(() => {
     if (!isInteractingRef.current && !overlayOpen) {
+      currentFractionRef.current = activeIdx;
       setFractionalIndex(activeIdx);
     }
   }, [activeIdx, overlayOpen]);
@@ -95,8 +99,10 @@ export function VerticalWheelPicker<T extends string>({
   const suppressClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastDetentRef = useRef(activeIdx);
   const pendingFractionRef = useRef<number | null>(null);
+  const wheelAccumRef = useRef(0);
   const rafRef = useRef<number | null>(null);
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const windowListenersCleanupRef = useRef<(() => void) | null>(null);
 
   const clearSuppressClickTimer = useCallback(() => {
     if (suppressClickTimerRef.current !== null) {
@@ -118,6 +124,7 @@ export function VerticalWheelPicker<T extends string>({
       dismissTimerRef.current = setTimeout(() => {
         dismissTimerRef.current = null;
         isInteractingRef.current = false;
+        wheelAccumRef.current = 0;
         setOverlayOpen(false);
         setIsDragging(false);
         setRenderedItems(latestItemsRef.current);
@@ -128,6 +135,8 @@ export function VerticalWheelPicker<T extends string>({
 
   useEffect(() => {
     return () => {
+      windowListenersCleanupRef.current?.();
+      windowListenersCleanupRef.current = null;
       clearDismissTimer();
       clearSuppressClickTimer();
       if (rafRef.current !== null) {
@@ -150,7 +159,7 @@ export function VerticalWheelPicker<T extends string>({
     [loop]
   );
 
-  // Non-passive wheel listener so wheel rolling never scrolls background containers
+  // Non-passive wheel & touchmove listeners so rolling never scrolls background containers or triggers browser pan
   useEffect(() => {
     const el = triggerRef.current;
     if (!el) return;
@@ -167,7 +176,20 @@ export function VerticalWheelPicker<T extends string>({
         setRenderedItems(list);
       }
 
-      const direction = e.deltaY > 0 ? 1 : -1;
+      // Accumulate small trackpad deltas while stepping 1-for-1 on discrete mouse-wheel notches
+      const rawDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+      if (rawDelta === 0) return;
+      wheelAccumRef.current += rawDelta;
+
+      let steps = 0;
+      if (Math.abs(rawDelta) >= WHEEL_STEP_PX) {
+        steps = rawDelta > 0 ? 1 : -1;
+        wheelAccumRef.current = 0;
+      } else if (Math.abs(wheelAccumRef.current) >= WHEEL_STEP_PX) {
+        steps = wheelAccumRef.current > 0 ? 1 : -1;
+        wheelAccumRef.current = 0;
+      }
+
       const canLoop = loop && list.length >= 3;
       const isCurrentlyOpen = overlayOpenRef.current;
       const currentStart = isCurrentlyOpen
@@ -176,34 +198,164 @@ export function VerticalWheelPicker<T extends string>({
             0,
             list.findIndex((i) => i.value === latestValueRef.current)
           );
-      const nextRaw = currentStart + direction;
-      const nextIdx = wrapWheelIndex(nextRaw, list.length, canLoop);
 
-      if (nextIdx !== lastDetentRef.current || !isCurrentlyOpen) {
-        if (nextIdx !== lastDetentRef.current) {
-          void triggerScrollTickHaptic();
+      if (steps !== 0) {
+        const nextRaw = currentStart + steps;
+        const nextIdx = wrapWheelIndex(nextRaw, list.length, canLoop);
+        if (nextIdx !== lastDetentRef.current || !isCurrentlyOpen) {
+          if (nextIdx !== lastDetentRef.current) {
+            void triggerScrollTickHaptic();
+          }
+          lastDetentRef.current = nextIdx;
+          currentFractionRef.current = nextIdx;
+          setFractionalIndex(nextIdx);
+          setOverlayOpen(true);
+          commitSnappedIndex(nextIdx, list);
+        } else {
+          setOverlayOpen(true);
         }
-        lastDetentRef.current = nextIdx;
-        setFractionalIndex(nextIdx);
-        setOverlayOpen(true);
-        commitSnappedIndex(nextIdx, list);
-      } else {
+      } else if (!isCurrentlyOpen) {
+        lastDetentRef.current = currentStart;
+        currentFractionRef.current = currentStart;
+        setFractionalIndex(currentStart);
         setOverlayOpen(true);
       }
 
       finishInteractionLater(WHEEL_IDLE_DISMISS_MS);
     };
 
+    const handleTouchMove = (e: TouchEvent) => {
+      if (pointerIdRef.current !== null || didDragRef.current) {
+        if (e.cancelable) {
+          e.preventDefault();
+        }
+      }
+    };
+
     el.addEventListener('wheel', handleWheel, { passive: false });
+    el.addEventListener('touchmove', handleTouchMove, { passive: false });
     return () => {
       el.removeEventListener('wheel', handleWheel);
+      el.removeEventListener('touchmove', handleTouchMove);
     };
   }, [clearDismissTimer, commitSnappedIndex, finishInteractionLater, loop]);
+
+  const applyPointerMove = useCallback(
+    (clientY: number, pointerId: number) => {
+      if (pointerIdRef.current !== pointerId) return;
+      const deltaY = dragStartYRef.current - clientY; // Drag finger UP -> advance forward through list
+
+      if (!didDragRef.current) {
+        if (Math.abs(deltaY) < DRAG_ACTIVATION_PX) return;
+        didDragRef.current = true;
+        isInteractingRef.current = true;
+        setRenderedItems(latestItemsRef.current);
+        setIsDragging(true);
+        setOverlayOpen(true);
+        const btn = triggerRef.current;
+        if (btn) {
+          try {
+            if (!btn.hasPointerCapture(pointerId)) {
+              btn.setPointerCapture(pointerId);
+            }
+          } catch {
+            // Ignore synthetic pointer capture rejections in non-browser tests
+          }
+        }
+      }
+
+      const list = renderedItemsRef.current.length > 0 ? renderedItemsRef.current : latestItemsRef.current;
+      if (list.length === 0) return;
+
+      const rawFraction = dragStartIndexRef.current + deltaY / PIXELS_PER_STEP;
+      const canLoop = loop && list.length >= 3;
+      const nextFraction = canLoop
+        ? rawFraction
+        : Math.max(0, Math.min(list.length - 1, rawFraction));
+
+      currentFractionRef.current = nextFraction;
+
+      const roundedDetent = wrapWheelIndex(Math.round(nextFraction), list.length, canLoop);
+      if (roundedDetent !== lastDetentRef.current) {
+        lastDetentRef.current = roundedDetent;
+        void triggerScrollTickHaptic();
+      }
+
+      pendingFractionRef.current = nextFraction;
+      if (rafRef.current === null) {
+        rafRef.current = requestAnimationFrame(() => {
+          rafRef.current = null;
+          if (pendingFractionRef.current !== null) {
+            setFractionalIndex(pendingFractionRef.current);
+            pendingFractionRef.current = null;
+          }
+        });
+      }
+    },
+    [loop]
+  );
+
+  const finishPointerDrag = useCallback(
+    (pointerId: number, cancelled: boolean) => {
+      if (pointerIdRef.current !== pointerId) return;
+      pointerIdRef.current = null;
+
+      windowListenersCleanupRef.current?.();
+      windowListenersCleanupRef.current = null;
+
+      const btn = triggerRef.current;
+      if (btn) {
+        try {
+          if (btn.hasPointerCapture(pointerId)) {
+            btn.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // Ignore if pointer already released
+        }
+      }
+
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+
+      if (!didDragRef.current) {
+        // Short taps fire cleanly via onClick so newly opened modals never receive a trailing ghost click.
+        return;
+      }
+
+      // Suppress any trailing click emitted right after finishing a vertical scrub drag
+      suppressNextClickRef.current = true;
+      clearSuppressClickTimer();
+      suppressClickTimerRef.current = setTimeout(() => {
+        suppressNextClickRef.current = false;
+        suppressClickTimerRef.current = null;
+      }, POST_DRAG_CLICK_SUPPRESS_MS);
+
+      const finalFraction = pendingFractionRef.current ?? currentFractionRef.current;
+      pendingFractionRef.current = null;
+      const list = renderedItemsRef.current.length > 0 ? renderedItemsRef.current : latestItemsRef.current;
+      const canLoop = loop && list.length >= 3;
+      const snapped = wrapWheelIndex(Math.round(finalFraction), list.length, canLoop);
+
+      currentFractionRef.current = snapped;
+      setFractionalIndex(snapped);
+      setIsDragging(false);
+
+      if (!cancelled) {
+        commitSnappedIndex(snapped, list);
+      }
+      finishInteractionLater(RELEASE_DISMISS_MS);
+    },
+    [clearSuppressClickTimer, commitSnappedIndex, finishInteractionLater, loop]
+  );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     clearDismissTimer();
     clearSuppressClickTimer();
+    windowListenersCleanupRef.current?.();
+    windowListenersCleanupRef.current = null;
     suppressNextClickRef.current = false;
 
     const list = latestItemsRef.current;
@@ -213,98 +365,36 @@ export function VerticalWheelPicker<T extends string>({
     pointerIdRef.current = e.pointerId;
     dragStartYRef.current = e.clientY;
     dragStartIndexRef.current = startIdx;
+    currentFractionRef.current = startIdx;
     lastDetentRef.current = startIdx;
     didDragRef.current = false;
+
+    const onWindowPointerMove = (ev: PointerEvent) => {
+      applyPointerMove(ev.clientY, ev.pointerId);
+    };
+    const onWindowPointerUp = (ev: PointerEvent) => {
+      finishPointerDrag(ev.pointerId, false);
+    };
+    const onWindowPointerCancel = (ev: PointerEvent) => {
+      finishPointerDrag(ev.pointerId, true);
+    };
+
+    window.addEventListener('pointermove', onWindowPointerMove, { passive: true });
+    window.addEventListener('pointerup', onWindowPointerUp, { passive: true });
+    window.addEventListener('pointercancel', onWindowPointerCancel, { passive: true });
+    windowListenersCleanupRef.current = () => {
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerCancel);
+    };
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (pointerIdRef.current !== e.pointerId) return;
-    const deltaY = dragStartYRef.current - e.clientY; // Drag finger UP -> advance forward through list
-
-    if (!didDragRef.current) {
-      if (Math.abs(deltaY) < DRAG_ACTIVATION_PX) return;
-      didDragRef.current = true;
-      isInteractingRef.current = true;
-      setRenderedItems(latestItemsRef.current);
-      setIsDragging(true);
-      setOverlayOpen(true);
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore synthetic pointer capture rejections in non-browser tests
-      }
-    }
-
-    const list = renderedItemsRef.current.length > 0 ? renderedItemsRef.current : latestItemsRef.current;
-    if (list.length === 0) return;
-
-    const rawFraction = dragStartIndexRef.current + deltaY / PIXELS_PER_STEP;
-    const canLoop = loop && list.length >= 3;
-    const nextFraction = canLoop
-      ? rawFraction
-      : Math.max(0, Math.min(list.length - 1, rawFraction));
-
-    const roundedDetent = wrapWheelIndex(Math.round(nextFraction), list.length, canLoop);
-    if (roundedDetent !== lastDetentRef.current) {
-      lastDetentRef.current = roundedDetent;
-      void triggerScrollTickHaptic();
-    }
-
-    pendingFractionRef.current = nextFraction;
-    if (rafRef.current === null) {
-      rafRef.current = requestAnimationFrame(() => {
-        rafRef.current = null;
-        if (pendingFractionRef.current !== null) {
-          setFractionalIndex(pendingFractionRef.current);
-          pendingFractionRef.current = null;
-        }
-      });
-    }
+    applyPointerMove(e.clientY, e.pointerId);
   };
 
   const releaseDrag = (e: React.PointerEvent<HTMLButtonElement>, cancelled: boolean) => {
-    if (pointerIdRef.current !== e.pointerId) return;
-    pointerIdRef.current = null;
-
-    try {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // Ignore if pointer already released
-    }
-
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-
-    if (!didDragRef.current) {
-      // Short taps fire cleanly via onClick so newly opened modals never receive a trailing ghost click.
-      return;
-    }
-
-    // Suppress any trailing click emitted right after finishing a vertical scrub drag
-    suppressNextClickRef.current = true;
-    clearSuppressClickTimer();
-    suppressClickTimerRef.current = setTimeout(() => {
-      suppressNextClickRef.current = false;
-      suppressClickTimerRef.current = null;
-    }, POST_DRAG_CLICK_SUPPRESS_MS);
-
-    const finalFraction = pendingFractionRef.current ?? fractionalIndex;
-    pendingFractionRef.current = null;
-    const list = renderedItemsRef.current.length > 0 ? renderedItemsRef.current : latestItemsRef.current;
-    const canLoop = loop && list.length >= 3;
-    const snapped = wrapWheelIndex(Math.round(finalFraction), list.length, canLoop);
-
-    setFractionalIndex(snapped);
-    setIsDragging(false);
-
-    if (!cancelled) {
-      commitSnappedIndex(snapped, list);
-    }
-    finishInteractionLater(RELEASE_DISMISS_MS);
+    finishPointerDrag(e.pointerId, cancelled);
   };
 
   const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -347,6 +437,7 @@ export function VerticalWheelPicker<T extends string>({
     const nextIdx = wrapWheelIndex(base + step, list.length, canLoop);
 
     lastDetentRef.current = nextIdx;
+    currentFractionRef.current = nextIdx;
     setFractionalIndex(nextIdx);
     setOverlayOpen(true);
     void triggerScrollTickHaptic();
@@ -385,11 +476,11 @@ export function VerticalWheelPicker<T extends string>({
             <div
               className={`relative h-[176px] ${
                 isPair ? 'w-[168px]' : 'w-[158px]'
-              } rounded-[16px] bg-[#091224]/28 backdrop-blur-xl border border-[#00e0ff]/22 shadow-[0_18px_46px_rgba(4,6,13,0.46),inset_0_1px_0_rgba(230,238,252,0.18),inset_0_-1px_0_rgba(0,224,255,0.1)] overflow-hidden`}
+              } rounded-[16px] bg-popover/35 backdrop-blur-xl border border-chart-2/30 shadow-[0_18px_46px_rgba(0,0,0,0.55),inset_0_1px_0_rgba(255,255,255,0.14),inset_0_-1px_0_rgba(129,140,248,0.14)] overflow-hidden`}
               style={{ perspective: '420px' }}
             >
               {/* Soft inner glass sheen */}
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/[0.06] via-transparent to-[#00e0ff]/[0.04]" />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-white/[0.06] via-transparent to-chart-2/[0.06]" />
 
               {/* Vertically masked 3D slot container so edges fade cleanly without dark opaque bars */}
               <div
@@ -417,10 +508,10 @@ export function VerticalWheelPicker<T extends string>({
                       }}
                     >
                       <span
-                        className={`truncate font-sentinel tracking-wide leading-none text-[17px] ${
+                        className={`truncate font-sans tracking-wide leading-none text-[17px] ${
                           slot.isCenter
-                            ? 'font-bold text-[#00e0ff] drop-shadow-[0_0_10px_rgba(0,224,255,0.45)]'
-                            : 'font-medium text-[#e6eefc]'
+                            ? 'font-bold text-chart-1 drop-shadow-[0_0_10px_rgba(129,140,248,0.45)]'
+                            : 'font-medium text-foreground'
                         }`}
                       >
                         {rowLabel}
@@ -451,18 +542,19 @@ export function VerticalWheelPicker<T extends string>({
         onClick={handleClick}
         onContextMenu={(e) => e.preventDefault()}
         onKeyDown={handleKeyDown}
+        style={{ touchAction: 'none' }}
         className={`relative h-[28px] ${widthClass ?? defaultWidth} shrink-0 rounded-md touch-none select-none cursor-ns-resize flex items-center justify-center transition-colors ${
           isPair
             ? overlayOpen
-              ? 'bg-[#00e0ff]/14 ring-1 ring-[#00e0ff]/40 px-1.5 text-[#00e0ff]'
-              : 'bg-transparent hover:bg-[#162442]/60 px-1 text-[#00e0ff]'
+              ? 'bg-chart-2/18 ring-1 ring-chart-2/45 px-1.5 text-chart-1'
+              : 'bg-transparent hover:bg-accent/70 px-1 text-foreground'
             : overlayOpen
-              ? 'bg-[#00e0ff]/16 ring-1 ring-[#00e0ff]/45 px-1.5 text-[#00e0ff]'
-              : 'bg-[#162442]/55 hover:bg-[#162442]/80 px-1.5 text-[#00e0ff]'
+              ? 'bg-chart-2/20 ring-1 ring-chart-2/50 px-1.5 text-chart-1'
+              : 'bg-secondary/80 hover:bg-accent px-1.5 text-chart-1'
         }`}
       >
         <span
-          className={`truncate leading-none font-sentinel ${
+          className={`truncate leading-none font-sans ${
             isPair
               ? 'text-[12px] font-bold tracking-wide'
               : 'text-[12px] font-bold font-mono-tabular tracking-tight'
@@ -471,14 +563,14 @@ export function VerticalWheelPicker<T extends string>({
           {displayedLabel}
         </span>
 
-        {/* Subtle Sentinel cyan bottom indicator bar */}
+        {/* Subtle SENTINEL indigo bottom indicator bar */}
         {(!isPair || overlayOpen) && (
           <span
             aria-hidden="true"
             className={`absolute bottom-[2px] left-1/2 -translate-x-1/2 h-[2px] rounded-full transition-all ${
               overlayOpen
-                ? 'w-4 bg-[#00e0ff] shadow-[0_0_8px_rgba(0,224,255,0.65)]'
-                : 'w-3 bg-[#00e0ff]/65'
+                ? 'w-4 bg-chart-1 shadow-[0_0_8px_rgba(129,140,248,0.65)]'
+                : 'w-3 bg-chart-2/75'
             }`}
           />
         )}

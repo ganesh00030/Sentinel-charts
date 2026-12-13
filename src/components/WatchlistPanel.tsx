@@ -835,13 +835,13 @@ export const WatchlistPanel = memo(function WatchlistPanel({
 
         {/* Inline Manage Watchlists Drawer */}
         {manageOpen && (
-          <div className="bg-[#0b0e14] border border-[#242e40] rounded-lg p-2.5 space-y-2">
-            <div className="flex items-center justify-between text-[11px] text-[#8b96a8]">
-              <span className="font-semibold text-[#e6edf3]">Manage Watchlists</span>
+          <div className="bg-popover border border-border rounded-lg p-2.5 space-y-2">
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <span className="font-semibold text-foreground">Manage Watchlists</span>
               <button
                 type="button"
                 onClick={() => setManageOpen(false)}
-                className="text-[#8b96a8] hover:text-[#f1f5f9] cursor-pointer"
+                className="text-muted-foreground hover:text-foreground cursor-pointer"
               >
                 Done
               </button>
@@ -860,7 +860,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                 }}
                 placeholder="New list label (e.g. 4, Alts)"
                 aria-label="New watchlist label"
-                className="flex-1 bg-[#11161f] border border-[#242e40] rounded px-2 py-1 text-xs text-[#e6edf3] placeholder:text-[#647084] focus:outline-none focus:border-[#10b981]"
+                className="flex-1 bg-background border border-input rounded px-2 py-1 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-chart-2"
               />
               <button
                 type="button"
@@ -868,20 +868,20 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                   onCreateWatchlist(newListName.trim() || undefined);
                   setNewListName('');
                 }}
-                className="px-2.5 py-1 rounded bg-[#10b981] text-[#07090e] text-xs font-semibold cursor-pointer"
+                className="px-2.5 py-1 rounded bg-primary text-primary-foreground text-xs font-semibold cursor-pointer hover:bg-primary/90"
               >
                 Add
               </button>
             </div>
 
-            <div className="space-y-1 max-h-36 overflow-y-auto">
+            <div className="space-y-1 max-h-36 overflow-y-auto overscroll-contain touch-pan-y">
               {watchlists.map((w) => (
                 <div
                   key={w.id}
-                  className="flex items-center justify-between gap-2 text-xs px-2 py-1 rounded bg-[#11161f]"
+                  className="flex items-center justify-between gap-2 text-xs px-2 py-1 rounded bg-secondary/70"
                 >
                   {w.isRedFlag ? (
-                    <span className="inline-flex items-center gap-1.5 text-[#f43f5e] font-medium">
+                    <span className="inline-flex items-center gap-1.5 text-rose-400 font-medium">
                       <RedTagFlagIcon className="w-3 h-3" />
                       <span>Red Flagged ({w.symbols.length})</span>
                     </span>
@@ -891,12 +891,12 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                       value={w.label}
                       onChange={(e) => onRenameWatchlist(w.id, e.target.value)}
                       aria-label={`Rename watchlist ${w.label}`}
-                      className="bg-transparent text-[#e6edf3] text-xs font-medium w-28 focus:outline-none focus:bg-[#07090e] rounded px-1"
+                      className="bg-transparent text-foreground text-xs font-medium w-28 focus:outline-none focus:bg-background rounded px-1"
                     />
                   )}
 
                   <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-mono-tabular text-[#64748b]">
+                    <span className="text-[10px] font-mono-tabular text-muted-foreground">
                       {w.symbols.length} pairs
                     </span>
                     {w.id === 'list-1' && onResetDefaultWatchlist && (
@@ -906,7 +906,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                         onClick={onResetDefaultWatchlist}
                         aria-label="Restore Watchlist 1 default pairs"
                         title="Restore default 74 pairs"
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#182234] text-[10px] font-medium text-[#00e0ff] hover:bg-[#1f2e47] cursor-pointer"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-accent text-[10px] font-medium text-chart-1 hover:bg-accent/80 cursor-pointer"
                       >
                         <RotateCcw className="w-2.5 h-2.5" aria-hidden="true" />
                         <span>Default</span>
@@ -1085,7 +1085,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                       aria-label={col.title}
                       aria-pressed={active}
                       className={`w-full inline-flex items-center gap-0.5 min-w-0 cursor-pointer transition-colors ${col.align} ${
-                        active ? 'text-[#00e0ff] font-semibold' : 'text-[#8b96a8] hover:text-[#e6edf3]'
+                        active ? 'text-chart-1 font-semibold' : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
                       <span className="truncate">{col.label}</span>
@@ -1110,8 +1110,8 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                           aria-hidden="true"
                           className={`w-[2px] h-3 rounded-full transition-colors ${
                             isDraggingThis
-                              ? 'bg-[#00e0ff] shadow-[0_0_6px_rgba(0,224,255,0.8)]'
-                              : 'bg-[#2a3447]/80 group-hover/resizer:bg-[#00e0ff] group-focus-visible/resizer:bg-[#00e0ff]'
+                              ? 'bg-chart-1 shadow-[0_0_6px_rgba(129,140,248,0.8)]'
+                              : 'bg-border group-hover/resizer:bg-chart-2 group-focus-visible/resizer:bg-chart-2'
                           }`}
                         />
                       </div>
@@ -1127,7 +1127,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
           </div>
 
           {watchlist.length === 0 && sections.length === 0 ? (
-            <div className="p-6 text-center text-xs text-[#8b96a8]">
+            <div className="p-6 text-center text-xs text-muted-foreground">
               No contracts in this watchlist yet. Search above or tap the red flag icon on any pair.
             </div>
           ) : (
@@ -1156,7 +1156,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                     {isDropBefore && (
                       <div
                         aria-hidden="true"
-                        className="pointer-events-none absolute top-0 inset-x-1 h-[2px] bg-[#00e0ff] shadow-[0_0_6px_rgba(0,224,255,0.85)] z-20 rounded-full"
+                        className="pointer-events-none absolute top-0 inset-x-1 h-[2px] bg-chart-1 shadow-[0_0_6px_rgba(129,140,248,0.85)] z-20 rounded-full"
                       />
                     )}
                     <div
@@ -1206,8 +1206,8 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                         setRowDropTarget(null);
                       }}
                       className={`group flex items-center gap-1 px-2 sm:px-2.5 py-2 transition-colors select-none ${
-                        isSelected ? 'bg-[#172030]' : 'hover:bg-[#141a25]'
-                      } ${draggedSymbol === symbol ? 'opacity-45 bg-[#1b273b]' : ''}`}
+                        isSelected ? 'bg-accent' : 'hover:bg-accent/50'
+                      } ${draggedSymbol === symbol ? 'opacity-45 bg-accent/80' : ''}`}
                     >
                       {/* Drag handle (works on Desktop mouse & Mobile/Tablet touch) */}
                       {canReorder && (
@@ -1233,8 +1233,8 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                           onClick={(e) => e.stopPropagation()}
                           className={`w-6 h-7 lg:w-4 lg:h-6 inline-flex items-center justify-center rounded touch-none cursor-grab active:cursor-grabbing shrink-0 transition-colors ${
                             isSelected
-                              ? 'text-[#00e0ff] hover:bg-[#00e0ff]/15'
-                              : 'text-[#475569] opacity-60 group-hover:opacity-100 hover:text-[#93a7c8]'
+                              ? 'text-chart-1 hover:bg-chart-2/15'
+                              : 'text-muted-foreground/70 opacity-60 group-hover:opacity-100 hover:text-foreground'
                           }`}
                         >
                           <GripVertical className="w-3 h-3" aria-hidden="true" />
@@ -1258,7 +1258,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                         className={`w-5 h-6 inline-flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 ${
                           isFlagged
                             ? 'text-[#ff4d57]'
-                            : 'text-[#64748b] opacity-55 group-hover:opacity-100 hover:text-[#ff4d57]'
+                            : 'text-muted-foreground opacity-55 group-hover:opacity-100 hover:text-[#ff4d57]'
                         }`}
                       >
                         <RedTagFlagIcon className="w-3 h-3" />
@@ -1278,16 +1278,16 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                         aria-current={isSelected ? 'true' : undefined}
                         className="flex-1 grid grid-cols-[var(--watchlist-grid-cols,minmax(0,33fr)_minmax(0,25fr)_minmax(0,22fr)_minmax(0,20fr))] items-center gap-1.5 text-left min-w-0 cursor-pointer"
                       >
-                        <div className="min-w-0 flex items-center gap-1 font-sentinel text-[11px] font-bold tracking-wide text-[#e6edf3]">
+                        <div className="min-w-0 flex items-center gap-1 font-sans text-[11px] font-bold tracking-wide text-foreground">
                           <span className="truncate">{formatDisplaySymbol(symbol)}</span>
                           {isUsdtD && (
-                            <span className="px-1 py-px rounded bg-[#0ea5e9]/15 text-[#38bdf8] text-[8.5px] font-semibold shrink-0">
+                            <span className="px-1 py-px rounded bg-primary/20 text-chart-1 text-[8.5px] font-semibold shrink-0">
                               IDX
                             </span>
                           )}
                         </div>
 
-                        <div className="text-right text-[11px] font-medium text-[#e6edf3] font-mono-tabular truncate">
+                        <div className="text-right text-[11px] font-medium text-foreground font-mono-tabular truncate">
                           {isUsdtD && ticker?.lastPrice !== undefined
                             ? `${lastFormatted}%`
                             : lastFormatted}
@@ -1296,10 +1296,10 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                         <div
                           className={`text-right text-[11px] font-mono-tabular truncate ${
                             chg24h === undefined
-                              ? 'text-[#64748b]'
+                              ? 'text-muted-foreground'
                               : isChgUp
-                                ? 'text-[#22c55e]'
-                                : 'text-[#ef4444]'
+                                ? 'text-emerald-400'
+                                : 'text-rose-400'
                           }`}
                         >
                           {formatPriceChange(chg24h, priceScale)}
@@ -1308,10 +1308,10 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                         <div
                           className={`text-right text-[11px] font-mono-tabular truncate ${
                             ticker === undefined
-                              ? 'text-[#64748b]'
+                              ? 'text-muted-foreground'
                               : isUp
-                                ? 'text-[#22c55e]'
-                                : 'text-[#ef4444]'
+                                ? 'text-emerald-400'
+                                : 'text-rose-400'
                           }`}
                         >
                           {formatPercent(ticker?.price24hPcnt)}
@@ -1331,8 +1331,8 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                           title="Move to section"
                           className={`w-5 h-6 inline-flex items-center justify-center rounded transition-colors cursor-pointer shrink-0 ${
                             isMoveOpen
-                              ? 'text-[#00e0ff] bg-[#00e0ff]/15'
-                              : 'text-[#64748b] opacity-70 group-hover:opacity-100 hover:text-[#00e0ff]'
+                              ? 'text-chart-1 bg-chart-2/15'
+                              : 'text-muted-foreground opacity-70 group-hover:opacity-100 hover:text-chart-1'
                           }`}
                         >
                           <FolderInput className="w-3 h-3" aria-hidden="true" />
@@ -1344,7 +1344,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                           type="button"
                           onClick={() => onRemoveSymbol(symbol)}
                           aria-label={`Remove ${symbol} from watchlist`}
-                          className="w-5 h-6 inline-flex items-center justify-center opacity-60 group-hover:opacity-100 text-[#8b96a8] hover:text-[#ef4444] transition-opacity cursor-pointer shrink-0"
+                          className="w-5 h-6 inline-flex items-center justify-center opacity-60 group-hover:opacity-100 text-muted-foreground hover:text-rose-400 transition-opacity cursor-pointer shrink-0"
                         >
                           <X className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>
@@ -1355,9 +1355,9 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                     {isMoveOpen && onMoveSymbolToSection && (
                       <div
                         data-testid={`watchlist-move-menu-${symbol}`}
-                        className="px-3 py-1.5 bg-[#0a0f18] border-t border-[#1e293b] flex flex-wrap items-center gap-1"
+                        className="px-3 py-1.5 bg-background/80 border-t border-border flex flex-wrap items-center gap-1"
                       >
-                        <span className="text-[10px] text-[#64748b] mr-1">Move to:</span>
+                        <span className="text-[10px] text-muted-foreground mr-1">Move to:</span>
                         <button
                           type="button"
                           onClick={() => {
@@ -1366,8 +1366,8 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                           }}
                           className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-colors cursor-pointer ${
                             currentSectionId === null
-                              ? 'bg-[#00e0ff]/20 text-[#00e0ff] ring-1 ring-[#00e0ff]/50'
-                              : 'bg-[#141c2b] text-[#93a7c8] hover:text-[#e6edf3]'
+                              ? 'bg-chart-2/20 text-chart-1 ring-1 ring-chart-2/50'
+                              : 'bg-secondary text-muted-foreground hover:text-foreground'
                           }`}
                         >
                           Top
@@ -1384,8 +1384,8 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                               }}
                               className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide transition-colors cursor-pointer ${
                                 active
-                                  ? 'bg-[#00e0ff]/20 text-[#00e0ff] ring-1 ring-[#00e0ff]/50'
-                                  : 'bg-[#141c2b] text-[#cbd5e1] hover:bg-[#1e293b]'
+                                  ? 'bg-chart-2/20 text-chart-1 ring-1 ring-chart-2/50'
+                                  : 'bg-secondary text-foreground hover:bg-accent'
                               }`}
                             >
                               {sec.name}
@@ -1397,7 +1397,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                     {isDropAfter && (
                       <div
                         aria-hidden="true"
-                        className="pointer-events-none absolute bottom-0 inset-x-1 h-[2px] bg-[#00e0ff] shadow-[0_0_6px_rgba(0,224,255,0.85)] z-20 rounded-full"
+                        className="pointer-events-none absolute bottom-0 inset-x-1 h-[2px] bg-chart-1 shadow-[0_0_6px_rgba(129,140,248,0.85)] z-20 rounded-full"
                       />
                     )}
                   </div>
@@ -1421,8 +1421,8 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                       e.preventDefault();
                       handleDropOnSection(null);
                     }}
-                    className={`divide-y divide-[#18202e] ${
-                      dragOverTarget === '__top__' ? 'ring-1 ring-inset ring-[#00e0ff]/60 bg-[#00e0ff]/5' : ''
+                    className={`divide-y divide-border/60 ${
+                      dragOverTarget === '__top__' ? 'ring-1 ring-inset ring-chart-2/60 bg-chart-2/10' : ''
                     }`}
                   >
                     {ungroupedSymbols.map((sym) => renderSymbolRow(sym, null))}
@@ -1449,17 +1449,17 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                           e.preventDefault();
                           handleDropOnSection(sec.id);
                         }}
-                        className={`border-t border-[#1c2434] ${
-                          isDropHot ? 'ring-1 ring-inset ring-[#00e0ff]/70 bg-[#00e0ff]/8' : ''
+                        className={`border-t border-border ${
+                          isDropHot ? 'ring-1 ring-inset ring-chart-2/70 bg-chart-2/10' : ''
                         }`}
                       >
-                        <div className="group/sec flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-[#0c1018] hover:bg-[#101622] transition-colors">
+                        <div className="group/sec flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 bg-secondary/45 hover:bg-secondary/80 transition-colors">
                           <button
                             type="button"
                             onClick={() => onToggleSectionCollapsed?.(sec.id)}
                             aria-expanded={!sec.collapsed}
                             aria-label={`${sec.collapsed ? 'Expand' : 'Collapse'} section ${sec.name}`}
-                            className="w-5 h-5 inline-flex items-center justify-center text-[#64748b] hover:text-[#e6edf3] cursor-pointer shrink-0"
+                            className="w-5 h-5 inline-flex items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
                           >
                             {sec.collapsed ? (
                               <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1487,14 +1487,14 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                                   }
                                 }}
                                 aria-label={`Rename section ${sec.name}`}
-                                className="flex-1 min-w-0 bg-[#07090e] border border-[#00e0ff]/60 rounded px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[#e6edf3] focus:outline-none"
+                                className="flex-1 min-w-0 bg-background border border-chart-2/60 rounded px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-foreground focus:outline-none"
                               />
                               <button
                                 type="button"
                                 onMouseDown={(e) => e.preventDefault()}
                                 onClick={commitRenameSection}
                                 aria-label="Save section name"
-                                className="p-0.5 text-[#10b981] hover:text-[#34d399] cursor-pointer shrink-0"
+                                className="p-0.5 text-emerald-400 hover:text-emerald-300 cursor-pointer shrink-0"
                               >
                                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
@@ -1510,10 +1510,10 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                               title="Click to toggle · Double-click to rename"
                               className="flex-1 flex items-center gap-1.5 text-left min-w-0 cursor-pointer"
                             >
-                              <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8b96a8] group-hover/sec:text-[#cbd5e1] truncate">
+                              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground group-hover/sec:text-foreground truncate">
                                 {sec.name}
                               </span>
-                              <span className="text-[10px] font-mono-tabular text-[#475569] shrink-0">
+                              <span className="text-[10px] font-mono-tabular text-muted-foreground/70 shrink-0">
                                 {sec.sortedSymbols.length}
                               </span>
                             </button>
@@ -1526,7 +1526,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                               onClick={() => startRenameSection(sec.id, sec.name)}
                               aria-label={`Rename section ${sec.name}`}
                               title="Rename section"
-                              className="w-5 h-5 inline-flex items-center justify-center text-[#64748b] opacity-75 group-hover/sec:opacity-100 hover:text-[#00e0ff] cursor-pointer shrink-0"
+                              className="w-5 h-5 inline-flex items-center justify-center text-muted-foreground opacity-75 group-hover/sec:opacity-100 hover:text-chart-1 cursor-pointer shrink-0"
                             >
                               <Pencil className="w-3 h-3" aria-hidden="true" />
                             </button>
@@ -1539,7 +1539,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                               onClick={() => onDeleteSection(sec.id)}
                               aria-label={`Delete section ${sec.name}`}
                               title="Delete section (keeps symbols in watchlist)"
-                              className="w-5 h-5 inline-flex items-center justify-center text-[#64748b] opacity-75 group-hover/sec:opacity-100 hover:text-[#ef4444] cursor-pointer shrink-0"
+                              className="w-5 h-5 inline-flex items-center justify-center text-muted-foreground opacity-75 group-hover/sec:opacity-100 hover:text-rose-400 cursor-pointer shrink-0"
                             >
                               <Trash2 className="w-3 h-3" aria-hidden="true" />
                             </button>
@@ -1547,9 +1547,9 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                         </div>
 
                         {!sec.collapsed && (
-                          <div className="divide-y divide-[#18202e]">
+                          <div className="divide-y divide-border/60">
                             {sec.sortedSymbols.length === 0 ? (
-                              <div className="px-8 py-2 text-[10px] text-[#475569] italic">
+                              <div className="px-8 py-2 text-[10px] text-muted-foreground italic">
                                 Empty section — tap the move icon or drag pairs here
                               </div>
                             ) : (

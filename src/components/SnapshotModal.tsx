@@ -8,6 +8,14 @@ import {
   saveSnapshotImageToDevice,
   shareSnapshotImageToApps,
 } from '../lib/nativeBridge';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 
 interface SnapshotModalProps {
   open: boolean;
@@ -55,8 +63,6 @@ export function SnapshotModal({
   useEffect(() => {
     setUsernameDraft(snapshotUsername ?? '');
   }, [snapshotUsername]);
-
-  if (!open) return null;
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const filename = `sentinel-${symbol}-${INTERVAL_LABELS[interval]}-${stamp}.png`;
@@ -136,40 +142,37 @@ export function SnapshotModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Chart Snapshot Save and Share"
-      onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl bg-[#090f1e] border border-[#1e2d4a] rounded-xl overflow-hidden shadow-2xl flex flex-col max-h-[92dvh]"
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        aria-label="Chart Snapshot Save and Share"
+        className="sm:max-w-2xl bg-popover border border-border rounded-xl p-0 gap-0 overflow-hidden shadow-2xl flex flex-col max-h-[92dvh]"
       >
-        <div className="px-4 py-3 border-b border-[#18243c] flex items-center justify-between bg-[#0c1326]">
-          <div>
-            <h2 className="font-sentinel-brand text-xs sm:text-sm font-bold tracking-wider uppercase text-[#e6eefc]">
-              Chart Snapshot · <span className="text-[#00e0ff]">{symbol}</span> ({INTERVAL_LABELS[interval]})
-            </h2>
-            <p className="text-[11px] text-[#93a7c8]">
+        <DialogHeader className="px-4 py-3 border-b border-border flex-row items-center justify-between gap-2 space-y-0 bg-card/50">
+          <div className="min-w-0">
+            <DialogTitle className="text-xs sm:text-sm font-semibold tracking-wide text-foreground">
+              Chart Snapshot · <span className="text-chart-1">{symbol}</span> ({INTERVAL_LABELS[interval]})
+            </DialogTitle>
+            <p className="text-[11px] text-muted-foreground mt-0.5">
               {nativeAndroid
                 ? 'Save high-res Sentinel PNG to Gallery or share directly to other apps'
                 : 'Save high-res Sentinel PNG or share directly to other apps'}
             </p>
           </div>
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             onClick={onClose}
             aria-label="Close snapshot modal"
-            className="p-1 text-[#93a7c8] hover:text-[#00e0ff] cursor-pointer"
+            className="text-muted-foreground hover:text-foreground shrink-0"
           >
             <X className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </div>
+          </Button>
+        </DialogHeader>
 
-        <div className="p-4 overflow-y-auto space-y-3">
-          <div className="rounded-lg border border-[#18243c] bg-[#04060d] overflow-hidden flex items-center justify-center min-h-[180px] p-1">
+        <div className="p-4 overflow-y-auto overscroll-contain touch-pan-y space-y-3">
+          <div className="rounded-lg border border-border bg-background overflow-hidden flex items-center justify-center min-h-[180px] p-1">
             {dataUrl ? (
               <img
                 src={dataUrl}
@@ -177,16 +180,16 @@ export function SnapshotModal({
                 className="w-full h-auto max-h-[55dvh] object-contain rounded"
               />
             ) : (
-              <span className="text-xs text-[#93a7c8]">Capturing chart canvas...</span>
+              <span className="text-xs text-muted-foreground">Capturing chart canvas...</span>
             )}
           </div>
 
           {/* Firebase Snapshot Username Bar */}
-          <div className="rounded-lg border border-[#18243c] bg-[#070b16] px-3 py-2">
+          <div className="rounded-lg border border-border bg-background/70 px-3 py-2">
             {editingUsername && firebaseSignedIn && onSaveUsername ? (
               <form onSubmit={(e) => void handleSaveInlineUsername(e)} className="flex items-center gap-2">
-                <AtSign className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
-                <input
+                <AtSign className="w-3.5 h-3.5 text-chart-2 shrink-0" aria-hidden="true" />
+                <Input
                   type="text"
                   value={usernameDraft}
                   onChange={(e) => setUsernameDraft(e.target.value)}
@@ -194,34 +197,37 @@ export function SnapshotModal({
                   maxLength={32}
                   disabled={savingUsername}
                   autoFocus
-                  className="flex-1 min-w-0 px-2.5 py-1 rounded bg-[#04060d] border border-[#1e2d4a] focus:border-[#00e0ff] outline-none text-xs text-[#e6eefc] placeholder:text-[#64779a]"
+                  className="flex-1 min-w-0 h-7 bg-background text-xs text-foreground"
                 />
-                <button
+                <Button
                   type="submit"
+                  size="xs"
                   disabled={savingUsername}
-                  className="px-2.5 py-1 rounded sentinel-grad-btn text-xs font-semibold cursor-pointer shrink-0"
+                  className="bg-primary text-primary-foreground hover:bg-primary/90 font-semibold shrink-0"
                 >
                   {savingUsername ? 'Saving...' : 'Save'}
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="xs"
                   disabled={savingUsername}
                   onClick={() => {
                     setEditingUsername(false);
                     setUsernameDraft(snapshotUsername ?? '');
                   }}
-                  className="px-2 py-1 rounded text-xs text-[#93a7c8] hover:text-[#e6eefc] cursor-pointer shrink-0"
+                  className="text-muted-foreground hover:text-foreground shrink-0"
                 >
                   Cancel
-                </button>
+                </Button>
               </form>
             ) : (
               <div className="flex items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <AtSign className="w-3.5 h-3.5 text-[#00e0ff] shrink-0" aria-hidden="true" />
-                  <span className="text-[#93a7c8] truncate">
+                  <AtSign className="w-3.5 h-3.5 text-chart-2 shrink-0" aria-hidden="true" />
+                  <span className="text-muted-foreground truncate">
                     Snapshot username:{' '}
-                    <strong className="text-[#e6eefc]">
+                    <strong className="text-foreground">
                       {snapshotUsername ? snapshotUsername : 'None (Gmail name hidden)'}
                     </strong>
                   </span>
@@ -230,7 +236,7 @@ export function SnapshotModal({
                   <button
                     type="button"
                     onClick={() => setEditingUsername(true)}
-                    className="text-[#00e0ff] hover:underline font-medium shrink-0 cursor-pointer"
+                    className="text-chart-1 hover:underline font-medium shrink-0 cursor-pointer"
                   >
                     {snapshotUsername ? 'Edit Username' : 'Create Username'}
                   </button>
@@ -241,7 +247,7 @@ export function SnapshotModal({
                       onClose();
                       onOpenAuth();
                     }}
-                    className="text-[#00e0ff] hover:underline font-medium shrink-0 cursor-pointer"
+                    className="text-chart-1 hover:underline font-medium shrink-0 cursor-pointer"
                   >
                     Sign in to set username
                   </button>
@@ -251,64 +257,67 @@ export function SnapshotModal({
           </div>
 
           {status && (
-            <div className="flex items-center gap-2 text-xs text-[#00ff9d] bg-[#00ff9d]/10 border border-[#00ff9d]/35 rounded-md px-3 py-2">
+            <div className="flex items-center gap-2 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/35 rounded-md px-3 py-2">
               <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{status}</span>
             </div>
           )}
 
           {error && (
-            <div className="flex items-center gap-2 text-xs text-[#ff4d6d] bg-[#ff4d6d]/10 border border-[#ff4d6d]/35 rounded-md px-3 py-2">
+            <div className="flex items-center gap-2 text-xs text-destructive bg-destructive/10 border border-destructive/35 rounded-md px-3 py-2">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>{error}</span>
             </div>
           )}
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <button
+            <Button
               type="button"
               disabled={!dataUrl || copying}
               onClick={() => void handleCopyImage()}
-              className="py-2.5 px-3 rounded-lg sentinel-grad-btn font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-40 transition-all cursor-pointer"
+              className="h-9 bg-primary text-primary-foreground hover:bg-primary/90 font-semibold text-xs gap-1.5"
             >
               <Copy className="w-4 h-4" aria-hidden="true" />
               <span>{copying ? 'Copying...' : 'Copy Image'}</span>
-            </button>
+            </Button>
 
-            <button
+            <Button
               type="button"
+              variant="outline"
               disabled={!dataUrl || saving}
               onClick={() => void handleSaveImage()}
-              className="py-2.5 px-3 rounded-lg bg-[#0c1326] text-[#e6eefc] border border-[#1e2d4a] font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap hover:border-[#00e0ff] disabled:opacity-40 transition-colors cursor-pointer"
+              className="h-9 font-semibold text-xs gap-1.5"
             >
-              <Download className="w-4 h-4 text-[#00e0ff]" aria-hidden="true" />
+              <Download className="w-4 h-4 text-chart-2" aria-hidden="true" />
               <span>{saving ? 'Saving...' : nativeAndroid ? 'Save Gallery' : 'Save PNG'}</span>
-            </button>
+            </Button>
 
-            <button
+            <Button
               type="button"
+              variant="outline"
               disabled={!dataUrl || sharing}
               onClick={() => void handleShareImage()}
-              className="py-2.5 px-3 rounded-lg bg-[#0c1326] text-[#e6eefc] border border-[#1e2d4a] font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap hover:border-[#00e0ff] disabled:opacity-40 transition-colors cursor-pointer"
+              className="h-9 font-semibold text-xs gap-1.5"
             >
-              <Share2 className="w-4 h-4 text-[#00e0ff]" aria-hidden="true" />
-              <span>{sharing ? 'Sharing...' : 'Share Image'}</span>
-            </button>
+              <Share2 className="w-4 h-4 text-chart-2" aria-hidden="true" />
+              <span>{sharing ? 'Opening Share...' : 'Share Image'}</span>
+            </Button>
 
-            <button
+            <Button
               type="button"
+              variant="secondary"
               onClick={() => {
                 onClose();
                 onSaveToNote();
               }}
-              className="py-2.5 px-3 rounded-lg bg-[#04060d] text-[#cbd5e1] border border-[#18243c] font-semibold text-xs inline-flex items-center justify-center gap-1.5 whitespace-nowrap hover:border-[#00e0ff] hover:text-[#00e0ff] transition-colors cursor-pointer"
+              className="h-9 font-semibold text-xs gap-1.5"
             >
               <FileText className="w-4 h-4" aria-hidden="true" />
               <span>Attach Note</span>
-            </button>
+            </Button>
           </div>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

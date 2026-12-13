@@ -46,6 +46,9 @@ import {
 } from './SentinelLogoIcon';
 import { PWAInstallButton } from './PWAInstallButton';
 import type { WsStreamHealth } from '../lib/wsClient';
+import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
+import { Separator } from '@/components/ui/separator';
 
 interface WorkstationTopToolbarProps {
   symbol: string;
@@ -157,7 +160,6 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
   const tfMenuRef = useRef<HTMLDivElement | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
-  // Auto-hide all toolbar dropdown menus on outside click or Escape
   useEffect(() => {
     if (!chartTypeMenuOpen && !layoutMenuOpen && !tfMenuOpen && !accountMenuOpen) return;
     const handleOutside = (e: MouseEvent | TouchEvent) => {
@@ -201,12 +203,13 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
   const quickFavoriteIntervals = BYBIT_INTERVALS.filter((tf) => favoriteTimeframes.includes(tf));
 
   return (
-    <header className="h-11 lg:h-12 border-b border-[#1a2232] bg-[#0d1118] px-2 lg:px-2.5 flex items-center justify-between gap-2 shrink-0 select-none z-30">
-      {/* Left: Top-Left Sentinel Icon = Sign In / Sentinel Chart Terminal Account + Seamless Ghost Dropdown Controls */}
+    <header className="h-11 lg:h-12 border-b border-border bg-sidebar text-sidebar-foreground px-2 lg:px-2.5 flex items-center justify-between gap-2 shrink-0 select-none z-30">
       <div className="flex items-center gap-1 min-w-0 flex-1">
         <div ref={accountMenuRef} className="relative shrink-0">
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="sm"
             data-testid="sentinel-account-trigger"
             onClick={() => {
               if (user) {
@@ -228,110 +231,120 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
                 ? `Signed in as ${firebaseUsername || user.email || user.displayName} — Click for account`
                 : 'Sign In / Sentinel Chart Terminal Account'
             }
-            className="relative flex items-center gap-1.5 px-1.5 py-1 rounded-md hover:bg-[#141c2b] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="relative flex items-center gap-1.5 px-1.5 py-1 h-8 rounded-md hover:bg-accent transition-colors whitespace-nowrap shrink-0"
           >
             <span className="relative inline-flex">
               <SentinelBotLogo className="w-7 h-7 lg:w-6 lg:h-6 shrink-0" />
               <span
-                className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[#0d1118] ${
-                  user ? 'bg-[#10b981]' : 'bg-[#64748b]'
+                className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-sidebar ${
+                  user ? 'bg-emerald-500' : 'bg-muted-foreground'
                 }`}
                 aria-hidden="true"
               />
             </span>
-            <span className="hidden xl:inline font-sentinel-brand text-[13.5px] font-bold tracking-[0.12em] uppercase text-[#f1f5f9]">
+            <span className="hidden xl:inline text-[13.5px] font-bold tracking-[0.1em] uppercase text-foreground">
               SENTINEL CHART TERMINAL
             </span>
-          </button>
+          </Button>
 
           {user && accountMenuOpen && (
             <div
               role="menu"
               data-testid="sentinel-account-menu"
-              className="absolute left-0 top-full mt-1 w-60 bg-[#0d1118] border border-[#1e293b] rounded-lg p-2.5 shadow-2xl z-50 space-y-2"
+              className="absolute left-0 top-full mt-1 w-60 bg-popover text-popover-foreground border border-border rounded-lg p-2.5 shadow-2xl z-50 space-y-2"
             >
-              <div className="flex items-center gap-2 pb-2 border-b border-[#1a2232]">
-                <div className="w-8 h-8 rounded-full bg-[#10b981]/15 border border-[#10b981]/40 flex items-center justify-center text-[#10b981] shrink-0">
+              <div className="flex items-center gap-2 pb-2 border-b border-border">
+                <div className="w-8 h-8 rounded-full bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
                   <UserCheck className="w-4 h-4" aria-hidden="true" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[#f1f5f9] truncate">
+                  <div className="text-xs font-semibold text-foreground truncate">
                     {firebaseUsername ? `@${firebaseUsername}` : 'No snapshot username'}
                   </div>
-                  <div className="text-[10px] text-[#8b96a8] truncate">{user.email}</div>
+                  <div className="text-[10px] text-muted-foreground truncate">{user.email}</div>
                 </div>
               </div>
 
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="sm"
                 role="menuitem"
                 onClick={() => {
                   setAccountMenuOpen(false);
                   onOpenAuth();
                 }}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-xs font-medium text-[#00e0ff] hover:bg-[#00e0ff]/10 transition-colors cursor-pointer"
+                className="w-full justify-start text-xs font-medium text-chart-1 hover:bg-accent"
               >
                 <span>{firebaseUsername ? 'Change Snapshot Username' : 'Set Snapshot Username'}</span>
-              </button>
+              </Button>
 
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="sm"
                 role="menuitem"
                 onClick={() => {
                   setAccountMenuOpen(false);
                   onLogout();
                 }}
-                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-xs font-medium text-[#f43f5e] hover:bg-[#f43f5e]/10 transition-colors cursor-pointer"
+                className="w-full justify-start gap-2 text-xs font-medium text-destructive hover:bg-destructive/10"
               >
                 <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Sign Out</span>
-              </button>
+              </Button>
             </div>
           )}
         </div>
 
-        <span className="hidden lg:inline-block h-5 w-px bg-[#1a2232] mx-0.5 shrink-0" aria-hidden="true" />
+        <Separator orientation="vertical" className="hidden lg:inline-block h-5 mx-0.5 shrink-0" />
 
-        {/* Desktop Symbol Selector — clean borderless dropdown style matching 1x1 ▾ */}
-        <button
+        {/* Desktop Symbol Selector */}
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           data-testid="desktop-symbol-trigger"
           onClick={onOpenSymbolSearch}
           aria-label="Search perpetual symbols"
           title="Switch Symbol (or type any letter)"
-          className="hidden lg:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-[#f1f5f9] hover:bg-[#141c2b] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="hidden lg:inline-flex items-center gap-1 px-2 h-8 text-xs font-semibold text-foreground hover:bg-accent whitespace-nowrap shrink-0"
         >
-          <span className="font-sentinel text-[13px] tracking-wide">{symbol}</span>
-          <ChevronDown className="w-3 h-3 text-[#8b96a8]" aria-hidden="true" />
-        </button>
+          <span className="text-[13px] tracking-wide font-semibold">{symbol}</span>
+          <ChevronDown className="w-3 h-3 text-muted-foreground" aria-hidden="true" />
+        </Button>
 
-        <span className="hidden lg:inline-block h-4 w-px bg-[#1a2232] shrink-0" aria-hidden="true" />
+        <Separator orientation="vertical" className="hidden lg:inline-block h-4 shrink-0" />
 
-        {/* Quick Favorite Timeframe Strip (Desktop xl+) */}
+        {/* Quick Favorite Timeframe Strip */}
         <div role="group" aria-label="Favorite timeframes" className="hidden xl:flex items-center gap-0.5 shrink-0">
           {quickFavoriteIntervals.map((tf) => {
             const active = tf === interval;
             return (
-              <button
+              <Button
                 key={tf}
                 type="button"
+                variant={active ? 'default' : 'ghost'}
+                size="xs"
                 onClick={() => onChangeInterval(tf)}
-                className={`px-1.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-2 h-7 text-[11px] font-medium whitespace-nowrap shrink-0 ${
                   active
-                    ? 'bg-[#10b981] text-[#07090e] font-semibold'
-                    : 'text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#141c2b]'
+                    ? 'bg-primary text-primary-foreground font-semibold'
+                    : 'text-muted-foreground hover:text-foreground hover:bg-accent'
                 }`}
               >
                 {INTERVAL_LABELS[tf]}
-              </button>
+              </Button>
             );
           })}
         </div>
 
-        {/* Desktop Timeframe Dropdown — clean borderless style matching 1x1 ▾ with Favorite Stars */}
+        {/* Desktop Timeframe Dropdown */}
         <div ref={tfMenuRef} className="relative hidden lg:block shrink-0">
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="sm"
             data-testid="desktop-timeframe-trigger"
             onClick={() => {
               setTfMenuOpen((v) => !v);
@@ -342,19 +355,19 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
             aria-expanded={tfMenuOpen}
             aria-label="Select chart timeframe"
             title="Select Timeframe (or type a number)"
-            className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-mono-tabular font-medium text-[#cbd5e1] hover:text-[#f1f5f9] hover:bg-[#141c2b] rounded transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 h-8 text-xs font-mono-tabular font-medium text-foreground hover:bg-accent whitespace-nowrap"
           >
             <span>{INTERVAL_LABELS[interval]}</span>
-            <ChevronDown className="w-3 h-3 text-[#8b96a8]" aria-hidden="true" />
-          </button>
+            <ChevronDown className="w-3 h-3 text-muted-foreground" aria-hidden="true" />
+          </Button>
 
           {tfMenuOpen && (
             <div
               role="menu"
               data-testid="timeframe-dropdown-menu"
-              className="absolute left-0 top-full mt-1 w-44 max-h-72 overflow-y-auto bg-[#0d1118] border border-[#1e293b] rounded-md py-1 shadow-xl z-50"
+              className="absolute left-0 top-full mt-1 w-44 max-h-72 overflow-y-auto bg-popover text-popover-foreground border border-border rounded-md py-1 shadow-xl z-50"
             >
-              <div className="px-2.5 py-1 text-[10px] font-sentinel font-bold uppercase tracking-wider text-[#64748b] border-b border-[#1a2232]">
+              <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground border-b border-border">
                 Timeframes & Favorites
               </div>
               {BYBIT_INTERVALS.map((tf) => {
@@ -365,8 +378,8 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
                     key={tf}
                     className={`flex items-center justify-between px-2.5 py-1 text-xs transition-colors ${
                       selected
-                        ? 'bg-[#14231f] text-[#10b981] font-semibold'
-                        : 'text-[#cbd5e1] hover:bg-[#141c2b]'
+                        ? 'bg-primary/20 text-chart-1 font-semibold'
+                        : 'text-foreground hover:bg-accent'
                     }`}
                   >
                     <button
@@ -392,7 +405,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
                           : `Add ${INTERVAL_LABELS[tf]} to favorites`
                       }
                       className={`p-1 rounded cursor-pointer ${
-                        isFav ? 'text-[#00e0ff]' : 'text-[#475569] hover:text-[#cbd5e1]'
+                        isFav ? 'text-chart-2' : 'text-muted-foreground hover:text-foreground'
                       }`}
                     >
                       <Star
@@ -408,10 +421,12 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
           )}
         </div>
 
-        {/* Chart Type Popover (auto-closes on outside click) */}
+        {/* Chart Type Popover */}
         <div ref={chartTypeMenuRef} className="relative hidden lg:block shrink-0">
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="sm"
             onClick={() => {
               setChartTypeMenuOpen((v) => !v);
               setLayoutMenuOpen(false);
@@ -421,7 +436,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
             aria-expanded={chartTypeMenuOpen}
             aria-label="Select chart type"
             title={`Chart style: ${activeChartTypeLabel}`}
-            className="inline-flex items-center gap-1 px-1.5 py-1.5 text-xs font-medium text-[#cbd5e1] hover:text-[#f1f5f9] hover:bg-[#141c2b] rounded transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1 px-1.5 h-8 text-xs font-medium text-foreground hover:bg-accent whitespace-nowrap"
           >
             {chartType === 'bars' ? (
               <BarChart2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -429,14 +444,14 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
               <CandlestickChart className="w-3.5 h-3.5" aria-hidden="true" />
             )}
             <span className="hidden min-[1600px]:inline">{activeChartTypeLabel}</span>
-            <ChevronDown className="w-3 h-3 text-[#8b96a8]" aria-hidden="true" />
-          </button>
+            <ChevronDown className="w-3 h-3 text-muted-foreground" aria-hidden="true" />
+          </Button>
 
           {chartTypeMenuOpen && (
             <div
               role="menu"
               data-testid="chart-type-menu"
-              className="absolute left-0 top-full mt-1 w-44 bg-[#0d1118] border border-[#1e293b] rounded-md py-1 shadow-xl z-50"
+              className="absolute left-0 top-full mt-1 w-44 bg-popover text-popover-foreground border border-border rounded-md py-1 shadow-xl z-50"
             >
               {CHART_TYPES.map((ct) => (
                 <button
@@ -449,8 +464,8 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
                   }}
                   className={`w-full text-left px-3 py-1.5 text-xs transition-colors cursor-pointer ${
                     chartType === ct.id
-                      ? 'bg-[#14231f] text-[#10b981] font-medium'
-                      : 'text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#141c2b]'
+                      ? 'bg-primary/20 text-chart-1 font-medium'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-accent'
                   }`}
                 >
                   {ct.label}
@@ -460,25 +475,29 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
           )}
         </div>
 
-        {/* Indicators & SMC Button (TradingView-style Indicators icon) */}
-        <button
+        {/* Indicators & SMC Button */}
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           onClick={onOpenIndicators}
           aria-label="Open indicators and SMC settings"
           title="Indicators & SMC"
-          className="hidden lg:inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium text-[#cbd5e1] hover:text-[#f1f5f9] hover:bg-[#141c2b] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer h-8"
+          className="hidden lg:inline-flex items-center gap-1 px-1.5 h-8 text-xs font-medium text-foreground hover:bg-accent whitespace-nowrap shrink-0"
         >
-          <TradingViewIndicatorsIcon className="w-4 h-4 text-[#10b981]" />
+          <TradingViewIndicatorsIcon className="w-4 h-4 text-chart-2" />
           <span>Indicators</span>
-          <span className="text-[10px] font-mono-tabular text-[#8b96a8]">
+          <span className="text-[10px] font-mono-tabular text-muted-foreground">
             ({activeIndicatorCount})
           </span>
-        </button>
+        </Button>
 
-        {/* Multi-Chart Layout Switcher (auto-closes on outside click) */}
+        {/* Multi-Chart Layout Switcher */}
         <div ref={layoutMenuRef} className="relative hidden lg:flex items-center gap-0.5 shrink-0">
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="sm"
             data-testid="multi-chart-layout-trigger"
             onClick={() => {
               setLayoutMenuOpen((v) => !v);
@@ -488,19 +507,21 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
             }}
             aria-expanded={layoutMenuOpen}
             aria-label="Multi-chart layout"
-            className="inline-flex items-center gap-1 px-1.5 py-1.5 text-xs font-medium text-[#cbd5e1] hover:text-[#f1f5f9] hover:bg-[#141c2b] rounded transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1 px-1.5 h-8 text-xs font-medium text-foreground hover:bg-accent whitespace-nowrap"
           >
             {layoutType === '1x1' && <Square className="w-3.5 h-3.5" aria-hidden="true" />}
             {layoutType === '1x2' && <Columns2 className="w-3.5 h-3.5" aria-hidden="true" />}
             {layoutType === '2x1' && <Rows2 className="w-3.5 h-3.5" aria-hidden="true" />}
             {layoutType === '2x2' && <Grid2x2 className="w-3.5 h-3.5" aria-hidden="true" />}
             <span className="font-mono-tabular">{layoutType}</span>
-            <ChevronDown className="w-3 h-3 text-[#8b96a8]" aria-hidden="true" />
-          </button>
+            <ChevronDown className="w-3 h-3 text-muted-foreground" aria-hidden="true" />
+          </Button>
 
           {/* Direct Multi-Pane Crosshair Synchronization Toggle */}
-          <button
+          <Button
             type="button"
+            variant={syncConfig.crosshair ? 'outline' : 'ghost'}
+            size="sm"
             data-testid="crosshair-sync-toggle"
             onClick={() => onToggleSync('crosshair')}
             aria-pressed={syncConfig.crosshair}
@@ -514,20 +535,22 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
                 ? 'Crosshair Sync ON — Replicating crosshair movement across all open charts (Click to disable)'
                 : 'Crosshair Sync OFF — Click to synchronize crosshair movement across all open charts'
             }
-            className={`inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer h-8 ${
+            className={`px-1.5 h-8 text-xs font-medium whitespace-nowrap shrink-0 ${
               syncConfig.crosshair
-                ? 'bg-[#10b981]/15 border-[#10b981]/45 text-[#10b981] hover:bg-[#10b981]/25'
-                : 'border-transparent text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#141c2b]'
+                ? 'bg-primary/15 border-chart-2/60 text-chart-1 hover:bg-primary/25'
+                : 'text-muted-foreground hover:text-foreground hover:bg-accent'
             }`}
           >
             <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="hidden xl:inline text-[11px]">Sync</span>
-          </button>
+          </Button>
 
           {/* Multi-Pane Maximize / Restore Panel Toggle */}
           {(isMultiPane || isPaneMaximized) && onToggleMaximizePane && (
-            <button
+            <Button
               type="button"
+              variant={isPaneMaximized ? 'default' : 'ghost'}
+              size="sm"
               data-testid="pane-maximize-toolbar-toggle"
               onClick={onToggleMaximizePane}
               aria-pressed={isPaneMaximized}
@@ -537,10 +560,10 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
                   ? `Restore Panel Grid${maximizeShortcutHint ? ` (${maximizeShortcutHint})` : ''}`
                   : `Maximize Active Panel${maximizeShortcutHint ? ` (${maximizeShortcutHint})` : ''}`
               }
-              className={`inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer h-8 ${
+              className={`px-1.5 h-8 text-xs font-medium whitespace-nowrap shrink-0 ${
                 isPaneMaximized
-                  ? 'bg-[#00e0ff]/18 border-[#00e0ff]/55 text-[#00e0ff] hover:bg-[#00e0ff]/28'
-                  : 'border-transparent text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#141c2b]'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground hover:bg-accent'
               }`}
             >
               {isPaneMaximized ? (
@@ -551,39 +574,41 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
               <span className="hidden xl:inline text-[11px]">
                 {isPaneMaximized ? 'Restore' : 'Max Panel'}
               </span>
-            </button>
+            </Button>
           )}
 
           {layoutMenuOpen && (
             <div
               role="menu"
               data-testid="multi-chart-menu"
-              className="absolute left-0 top-full mt-1 w-60 bg-[#0d1118] border border-[#1e293b] rounded-md p-2.5 shadow-xl z-50 space-y-2.5"
+              className="absolute left-0 top-full mt-1 w-60 bg-popover text-popover-foreground border border-border rounded-md p-2.5 shadow-xl z-50 space-y-2.5"
             >
-              <div className="text-[11px] font-medium text-[#8b96a8]">Grid Layout</div>
+              <div className="text-[11px] font-medium text-muted-foreground">Grid Layout</div>
               <div className="grid grid-cols-4 gap-1">
                 {(['1x1', '1x2', '2x1', '2x2'] as const).map((lt) => (
-                  <button
+                  <Button
                     key={lt}
                     type="button"
+                    variant={layoutType === lt ? 'default' : 'outline'}
+                    size="xs"
                     data-testid={`layout-option-${lt}`}
                     onClick={() => {
                       onChangeLayoutType(lt);
                       setLayoutMenuOpen(false);
                     }}
-                    className={`py-1.5 text-xs font-mono-tabular rounded border cursor-pointer ${
+                    className={`h-8 text-xs font-mono-tabular ${
                       layoutType === lt
-                        ? 'bg-[#10b981] border-[#10b981] text-[#07090e] font-semibold'
-                        : 'bg-[#07090e] border-[#1e293b] text-[#8b96a8] hover:text-[#f1f5f9]'
+                        ? 'bg-primary text-primary-foreground border-primary font-semibold'
+                        : 'bg-background/60 border-border text-muted-foreground hover:text-foreground'
                     }`}
                   >
                     {lt}
-                  </button>
+                  </Button>
                 ))}
               </div>
 
-              <div className="border-t border-[#1a2232] pt-2 space-y-1.5">
-                <div className="text-[11px] font-medium text-[#8b96a8]">Sync Across Panes</div>
+              <div className="border-t border-border pt-2 space-y-1.5">
+                <div className="text-[11px] font-medium text-muted-foreground">Sync Across Panes</div>
                 {(
                   [
                     { key: 'crosshair', label: 'Sync Crosshair' },
@@ -593,28 +618,17 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
                 ).map((item) => {
                   const active = syncConfig[item.key];
                   return (
-                    <button
+                    <div
                       key={item.key}
-                      type="button"
                       role="menuitemcheckbox"
                       aria-checked={active}
                       data-testid={`multi-chart-sync-${item.key}`}
                       onClick={() => onToggleSync(item.key)}
-                      className="w-full flex items-center justify-between text-xs text-[#cbd5e1] hover:text-[#f1f5f9] cursor-pointer py-1 px-1.5 rounded hover:bg-[#141c2b] transition-colors"
+                      className="w-full flex items-center justify-between text-xs text-foreground cursor-pointer py-1 px-1.5 rounded hover:bg-accent transition-colors"
                     >
                       <span>{item.label}</span>
-                      <span
-                        className={`inline-flex items-center w-7 h-4 rounded-full p-0.5 transition-colors ${
-                          active ? 'bg-[#10b981]' : 'bg-[#1e293b]'
-                        }`}
-                      >
-                        <span
-                          className={`w-3 h-3 rounded-full bg-[#07090e] transition-transform ${
-                            active ? 'translate-x-3' : 'translate-x-0'
-                          }`}
-                        />
-                      </span>
-                    </button>
+                      <Switch checked={active} aria-hidden="true" className="pointer-events-none" />
+                    </div>
                   );
                 })}
               </div>
@@ -623,83 +637,95 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
         </div>
 
         {/* Bar Replay Toggle */}
-        <button
+        <Button
           type="button"
+          variant={replayActive ? 'default' : 'ghost'}
+          size="sm"
           onClick={onToggleReplay}
           aria-pressed={replayActive}
           title="Historical Bar Replay"
-          className={`hidden lg:inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium rounded border transition-colors whitespace-nowrap shrink-0 cursor-pointer h-8 ${
+          className={`hidden lg:inline-flex items-center gap-1 px-1.5 h-8 text-xs font-medium whitespace-nowrap shrink-0 ${
             replayActive
-              ? 'bg-[#00e0ff]/15 border-[#00e0ff] text-[#00e0ff]'
-              : 'border-transparent text-[#cbd5e1] hover:text-[#f1f5f9] hover:bg-[#141c2b]'
+              ? 'bg-primary text-primary-foreground'
+              : 'text-muted-foreground hover:text-foreground hover:bg-accent'
           }`}
         >
           <PlayCircle className="w-3.5 h-3.5" aria-hidden="true" />
           <span className="hidden min-[1200px]:inline">Replay</span>
-        </button>
+        </Button>
 
         {/* AI Chart Bot Trigger */}
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           onClick={onOpenAiBot}
           aria-label="Open Sentinel AI Chart Bot"
           title="Sentinel AI Chart Bot"
-          className="hidden lg:inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium text-[#38bdf8] hover:bg-[#38bdf8]/15 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer h-8"
+          className="hidden lg:inline-flex items-center gap-1 px-1.5 h-8 text-xs font-medium text-chart-1 hover:bg-accent whitespace-nowrap shrink-0"
         >
           <Bot className="w-3.5 h-3.5" aria-hidden="true" />
           <span className="hidden 2xl:inline">AI Bot</span>
-        </button>
+        </Button>
 
         {/* Trade Panel Trigger */}
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           onClick={onOpenTradePanel}
           aria-label="Open Trade Panel"
           title="Trade Panel (Paper & Bybit)"
-          className="hidden lg:inline-flex items-center gap-1 px-1.5 py-1 text-xs font-medium text-[#10b981] hover:bg-[#10b981]/15 rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer h-8"
+          className="hidden lg:inline-flex items-center gap-1 px-1.5 h-8 text-xs font-medium text-emerald-400 hover:bg-emerald-500/10 whitespace-nowrap shrink-0"
         >
           <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
           <span className="hidden 2xl:inline">Trade</span>
-        </button>
+        </Button>
       </div>
 
-      {/* Right: Mobile Icon-only Quick Actions + Desktop Live Mark/Funding, Cloud Save, Sidebar */}
-      <div className="flex items-center gap-1 lg:gap-1.5 shrink-0 bg-[#0d1118] pl-1">
-        {/* Mobile-only clean icon buttons */}
-        <button
+      {/* Right Quick Actions */}
+      <div className="flex items-center gap-1 lg:gap-1.5 shrink-0 pl-1">
+        {/* Mobile quick icon buttons */}
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={onOpenSymbolSearch}
           aria-label="Search perpetual symbols"
           title="Search Bybit Perps"
-          className="lg:hidden w-8 h-8 rounded flex items-center justify-center text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-[#141c2b] cursor-pointer"
+          className="lg:hidden text-muted-foreground hover:text-foreground"
         >
           <Search className="w-4 h-4" aria-hidden="true" />
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={onOpenIndicators}
           aria-label="Open indicators and SMC settings"
           title="SMC & Indicators"
-          className="lg:hidden w-8 h-8 rounded flex items-center justify-center text-[#10b981] hover:bg-[#10b981]/15 cursor-pointer"
+          className="lg:hidden text-chart-2 hover:bg-accent"
         >
           <TradingViewIndicatorsIcon className="w-[18px] h-[18px]" />
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={onOpenAlerts}
           aria-label="Open SMC Alerts"
           title="SMC Alerts"
-          className="lg:hidden relative w-8 h-8 rounded flex items-center justify-center text-[#00e0ff] hover:bg-[#141c2b] cursor-pointer"
+          className="lg:hidden relative text-chart-1 hover:bg-accent"
         >
           <SmcAlertsIcon className="w-[18px] h-[18px]" />
           {activeAlertCount > 0 && (
-            <span className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-[#10b981]" />
+            <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-400" />
           )}
-        </button>
+        </Button>
 
-        {/* WebSocket Stream Status Indicator Heartbeat (Detects live data flow vs. stalled socket vs. backoff retry) */}
+        {/* WebSocket Stream Status Indicator Heartbeat */}
         {(() => {
           const effState =
             streamHealth?.state ?? (streamConnected ? 'connected' : 'reconnecting');
@@ -724,25 +750,27 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
                     : ''
                 } — click to retry now`;
           const dotColor = isLive
-            ? 'bg-[#10b981]'
+            ? 'bg-emerald-500'
             : isStalled
-              ? 'bg-[#00e0ff]'
-              : 'bg-[#ef4444]';
+              ? 'bg-amber-400'
+              : 'bg-destructive';
           const borderTextClass = isLive
-            ? 'border-[#10b981]/30 text-[#10b981] bg-[#10b981]/10 hover:bg-[#10b981]/20'
+            ? 'border-emerald-500/35 text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20'
             : isStalled
-              ? 'border-[#00e0ff]/45 text-[#00e0ff] bg-[#00e0ff]/15 hover:bg-[#00e0ff]/25'
-              : 'border-[#ef4444]/45 text-[#f87171] bg-[#ef4444]/15 hover:bg-[#ef4444]/25';
+              ? 'border-amber-500/45 text-amber-300 bg-amber-500/15 hover:bg-amber-500/25'
+              : 'border-destructive/45 text-destructive bg-destructive/15 hover:bg-destructive/25';
 
           return (
-            <button
+            <Button
               type="button"
+              variant="outline"
+              size="xs"
               data-testid="ws-status-heartbeat"
               data-stream-state={isLive ? 'connected' : isStalled ? 'stalled' : effState}
               onClick={() => onReconnectStream?.()}
               title={badgeTitle}
               aria-label={badgeTitle}
-              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-[10px] font-semibold font-mono-tabular tracking-wider transition-colors cursor-pointer whitespace-nowrap ${borderTextClass}`}
+              className={`h-7 px-2 text-[10px] font-semibold font-mono-tabular tracking-wider whitespace-nowrap ${borderTextClass}`}
             >
               <span className="relative flex h-2 w-2">
                 {(isLive || isStalled) && (
@@ -754,25 +782,25 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
                 <span className={`relative inline-flex rounded-full h-2 w-2 ${dotColor}`} />
               </span>
               <span className="hidden sm:inline">{badgeLabel}</span>
-            </button>
+            </Button>
           );
         })()}
 
         {/* Ultra-wide Desktop live Mark & Funding or CRYPTOCAP Index Metadata */}
-        <div className="hidden min-[1660px]:flex items-center gap-2 text-[11px] font-mono-tabular text-[#8b96a8] whitespace-nowrap pr-1">
+        <div className="hidden min-[1660px]:flex items-center gap-2 text-[11px] font-mono-tabular text-muted-foreground whitespace-nowrap pr-1">
           {isCryptocapUsdtD(symbol) ? (
             <>
-              <span className="text-[#f1f5f9]">CRYPTOCAP</span>
+              <span className="text-foreground">CRYPTOCAP</span>
               <span aria-hidden="true">·</span>
-              <span className="text-[#38bdf8]">Index crypto · %</span>
+              <span className="text-chart-1">Index crypto · %</span>
             </>
           ) : (
             <>
-              <span className="text-[#f1f5f9]">Mark {formatPrice(ticker?.markPrice, priceScale)}</span>
+              <span className="text-foreground">Mark {formatPrice(ticker?.markPrice, priceScale)}</span>
               <span aria-hidden="true">·</span>
               <span
                 className={
-                  (ticker?.fundingRate ?? 0) >= 0 ? 'text-[#00e0ff]' : 'text-[#10b981]'
+                  (ticker?.fundingRate ?? 0) >= 0 ? 'text-chart-1' : 'text-emerald-400'
                 }
               >
                 Fund {formatFundingRate(ticker?.fundingRate)}
@@ -781,73 +809,85 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
           )}
         </div>
 
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={onOpenSnapshot}
           aria-label="Capture, save, or share chart snapshot"
           title="Chart Snapshot (Save / Share)"
-          className="hidden lg:inline-flex p-1.5 rounded text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#141c2b] transition-colors cursor-pointer"
+          className="hidden lg:inline-flex text-muted-foreground hover:text-foreground"
         >
           <Camera className="w-4 h-4" aria-hidden="true" />
-        </button>
+        </Button>
 
         {onOpenShortcuts && (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             data-testid="desktop-shortcuts-trigger"
             onClick={onOpenShortcuts}
             aria-label="Desktop keyboard shortcuts and panel options"
             title={`Desktop Shortcuts & Panel Options${shortcutsHint ? ` (${shortcutsHint})` : ''}`}
-            className="hidden lg:inline-flex p-1.5 rounded text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#141c2b] transition-colors cursor-pointer"
+            className="hidden lg:inline-flex text-muted-foreground hover:text-foreground"
           >
             <Keyboard className="w-4 h-4" aria-hidden="true" />
-          </button>
+          </Button>
         )}
 
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={onToggleFullscreen}
           aria-label="Enter chart full screen"
           title="Chart Full Screen"
-          className="hidden lg:inline-flex p-1.5 rounded text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#141c2b] transition-colors cursor-pointer"
+          className="hidden lg:inline-flex text-muted-foreground hover:text-foreground"
         >
           <Maximize2 className="w-4 h-4" aria-hidden="true" />
-        </button>
+        </Button>
 
         <PWAInstallButton compact />
 
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={onOpenSettings}
           aria-label="Workspace settings and JSON backup"
           title="Settings & Backup (JSON)"
-          className="inline-flex p-1.5 rounded text-[#8b96a8] hover:text-[#f1f5f9] hover:bg-[#141c2b] transition-colors cursor-pointer"
+          className="text-muted-foreground hover:text-foreground"
         >
           <Settings className="w-4 h-4" aria-hidden="true" />
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant="outline"
+          size="sm"
           onClick={onSaveLayout}
           title={saveStatus ?? 'Save current layout to cloud'}
-          className="hidden lg:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#cbd5e1] hover:text-[#f1f5f9] bg-[#07090e] border border-[#1e293b] rounded hover:border-[#10b981] transition-colors whitespace-nowrap cursor-pointer"
+          className="hidden lg:inline-flex items-center gap-1 px-2.5 h-8 text-xs font-medium border-border bg-background/60 hover:border-chart-2 whitespace-nowrap"
         >
-          <BookmarkCheck className="w-3.5 h-3.5 text-[#10b981]" aria-hidden="true" />
+          <BookmarkCheck className="w-3.5 h-3.5 text-chart-2" aria-hidden="true" />
           <span>{saveStatus ?? 'Save'}</span>
-        </button>
+        </Button>
 
-        <button
+        <Button
           type="button"
+          variant={rightSidebarOpen ? 'outline' : 'ghost'}
+          size="icon-sm"
           onClick={onToggleRightSidebar}
           aria-label={rightSidebarOpen ? 'Collapse right sidebar' : 'Expand right sidebar'}
-          className={`hidden lg:inline-flex p-1.5 rounded border transition-colors cursor-pointer ${
+          className={`hidden lg:inline-flex ${
             rightSidebarOpen
-              ? 'border-[#10b981] text-[#10b981] bg-[#11201c]'
-              : 'border-[#1e293b] text-[#8b96a8] hover:text-[#f1f5f9]'
+              ? 'border-chart-2 text-chart-1 bg-primary/15'
+              : 'text-muted-foreground hover:text-foreground'
           }`}
         >
           <PanelRight className="w-4 h-4" aria-hidden="true" />
-        </button>
+        </Button>
       </div>
     </header>
   );

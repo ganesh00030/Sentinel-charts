@@ -61,6 +61,8 @@ export interface EqualLevel {
   id: string;
   kind: 'EQH' | 'EQL';
   price: number;
+  startPrice: number;
+  endPrice: number;
   startTime: number;
   endTime: number;
 }
@@ -213,6 +215,8 @@ interface PivotState {
   lastLevel: number;
   crossed: boolean;
   barIndex: number;
+  time: number;
+  lastTime: number;
 }
 
 interface PivotHistoryItem {
@@ -225,8 +229,22 @@ interface PivotHistoryItem {
 class LegTracker {
   readonly size: number;
   leg: 0 | 1 = 0;
-  readonly high: PivotState = { level: Number.NaN, lastLevel: Number.NaN, crossed: false, barIndex: -1 };
-  readonly low: PivotState = { level: Number.NaN, lastLevel: Number.NaN, crossed: false, barIndex: -1 };
+  readonly high: PivotState = {
+    level: Number.NaN,
+    lastLevel: Number.NaN,
+    crossed: false,
+    barIndex: -1,
+    time: Number.NaN,
+    lastTime: Number.NaN,
+  };
+  readonly low: PivotState = {
+    level: Number.NaN,
+    lastLevel: Number.NaN,
+    crossed: false,
+    barIndex: -1,
+    time: Number.NaN,
+    lastTime: Number.NaN,
+  };
   readonly hist: PivotHistoryItem[] = [];
   totalPivots = 0;
 
@@ -255,7 +273,9 @@ class LegTracker {
     const change = this.leg - prev;
     if (change === 1) {
       this.low.lastLevel = this.low.level;
+      this.low.lastTime = this.low.time;
       this.low.level = l[i - s];
+      this.low.time = ts[i - s];
       this.low.crossed = false;
       this.low.barIndex = i - s;
       this.hist.push({ kind: 'low', barIndex: i - s, time: ts[i - s], price: l[i - s] });
@@ -263,7 +283,9 @@ class LegTracker {
       this.totalPivots += 1;
     } else if (change === -1) {
       this.high.lastLevel = this.high.level;
+      this.high.lastTime = this.high.time;
       this.high.level = h[i - s];
+      this.high.time = ts[i - s];
       this.high.crossed = false;
       this.high.barIndex = i - s;
       this.hist.push({ kind: 'high', barIndex: i - s, time: ts[i - s], price: h[i - s] });
@@ -1028,27 +1050,21 @@ export function computeSmcAnalysis(
       const currIdx = equalTracker.high.barIndex;
       const currLvl = equalTracker.high.level;
       const prevLvl = equalTracker.high.lastLevel;
-      if (!Number.isNaN(prevLvl)) {
-        const prevHist = equalTracker.high;
-        // Find matching previous high bar time from equalTracker.hist
-        let prevTime = ts[Math.max(0, currIdx - effEq)];
-        for (let k = equalTracker.hist.length - 2; k >= 0; k -= 1) {
-          if (equalTracker.hist[k].kind === 'high') {
-            prevTime = equalTracker.hist[k].time;
-            break;
-          }
-        }
+      const prevTime = equalTracker.high.lastTime;
+      const currTime = ts[currIdx];
+      if (!Number.isNaN(prevLvl) && Number.isFinite(prevTime)) {
         const tol = curAtr > 0 ? equalThreshold * curAtr : Math.abs(prevLvl) * eqTolPct;
         if (Math.abs(prevLvl - currLvl) < tol) {
           equalLevels.push({
-            id: `eqh-${prevTime}-${ts[currIdx]}`,
+            id: `eqh-${prevTime}-${currTime}`,
             kind: 'EQH',
             price: currLvl,
+            startPrice: prevLvl,
+            endPrice: currLvl,
             startTime: prevTime,
-            endTime: ts[currIdx],
+            endTime: currTime,
           });
         }
-        void prevHist;
       }
     }
 
@@ -1056,22 +1072,19 @@ export function computeSmcAnalysis(
       const currIdx = equalTracker.low.barIndex;
       const currLvl = equalTracker.low.level;
       const prevLvl = equalTracker.low.lastLevel;
-      if (!Number.isNaN(prevLvl)) {
-        let prevTime = ts[Math.max(0, currIdx - effEq)];
-        for (let k = equalTracker.hist.length - 2; k >= 0; k -= 1) {
-          if (equalTracker.hist[k].kind === 'low') {
-            prevTime = equalTracker.hist[k].time;
-            break;
-          }
-        }
+      const prevTime = equalTracker.low.lastTime;
+      const currTime = ts[currIdx];
+      if (!Number.isNaN(prevLvl) && Number.isFinite(prevTime)) {
         const tol = curAtr > 0 ? equalThreshold * curAtr : Math.abs(prevLvl) * eqTolPct;
         if (Math.abs(prevLvl - currLvl) < tol) {
           equalLevels.push({
-            id: `eql-${prevTime}-${ts[currIdx]}`,
+            id: `eql-${prevTime}-${currTime}`,
             kind: 'EQL',
             price: currLvl,
+            startPrice: prevLvl,
+            endPrice: currLvl,
             startTime: prevTime,
-            endTime: ts[currIdx],
+            endTime: currTime,
           });
         }
       }

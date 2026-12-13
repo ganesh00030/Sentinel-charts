@@ -7,6 +7,17 @@ import {
   RedTagFlagIcon,
   useLongPressRedListMenu,
 } from './RedTagFlagIcon';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ScrollArea } from '@/components/ui/scroll-area';
 
 interface SymbolSearchModalProps {
   open: boolean;
@@ -40,7 +51,6 @@ export function SymbolSearchModal({
   const [query, setQuery] = useState(initialQuery);
   const [exchangeFilter, setExchangeFilter] = useState<SymbolExchangeFilter>('all');
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const backdropPointerDownRef = useRef(false);
   const watchlistSet = useMemo(() => new Set(watchlist), [watchlist]);
   const redFlagSet = useMemo(() => new Set(redFlagSymbols), [redFlagSymbols]);
   const {
@@ -51,7 +61,6 @@ export function SymbolSearchModal({
   } = useLongPressRedListMenu();
 
   useEffect(() => {
-    backdropPointerDownRef.current = false;
     if (open) {
       setQuery(initialQuery);
       if (instruments.length <= 1 && onRetryLoadInstruments) {
@@ -69,67 +78,67 @@ export function SymbolSearchModal({
     }
   }, [open, initialQuery, closeRedListMenu, instruments.length, onRetryLoadInstruments]);
 
+  const hasTypedQuery = query.trim().length > 0;
   const filtered = useMemo(
     () =>
-      rankAndFilterInstruments(instruments, query, {
-        exchangeFilter,
-        limit: 80,
-        watchlist,
-      }),
-    [instruments, query, exchangeFilter, watchlist]
+      hasTypedQuery
+        ? rankAndFilterInstruments(instruments, query, {
+            exchangeFilter,
+            limit: 80,
+            watchlist,
+          })
+        : [],
+    [hasTypedQuery, instruments, query, exchangeFilter, watchlist]
   );
 
-  if (!open) return null;
-
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="symbol-search-title"
-      data-testid="symbol-search-modal"
-      onPointerDown={(e) => {
-        backdropPointerDownRef.current = e.target === e.currentTarget;
-      }}
-      onClick={(e) => {
-        const shouldClose = e.target === e.currentTarget && backdropPointerDownRef.current;
-        backdropPointerDownRef.current = false;
-        if (shouldClose) onClose();
-      }}
-      className="fixed inset-0 z-[70] bg-black/70 flex items-start justify-center pt-12 sm:pt-16 p-3 sm:p-4"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl bg-[#11161f] border border-[#242e40] rounded-lg overflow-hidden shadow-2xl flex flex-col max-h-[80dvh] sm:max-h-[75vh]"
+    <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        data-testid="symbol-search-modal"
+        className="w-full sm:max-w-xl p-0 gap-0 rounded-2xl border border-border bg-popover text-popover-foreground shadow-2xl overflow-hidden flex flex-col max-h-[82dvh] sm:max-h-[78vh] z-[70]"
       >
-        <div className="px-4 py-3 border-b border-[#1f2736] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <h2 id="symbol-search-title" className="text-sm font-semibold text-[#e6edf3]">
+        <DialogHeader className="px-4 py-3.5 border-b border-border flex flex-row items-center justify-between gap-3 space-y-0 shrink-0">
+          <div className="flex items-center gap-2.5">
+            <DialogTitle className="text-sm font-semibold text-foreground">
               Symbol Search
-            </h2>
+            </DialogTitle>
             {instrumentsLoading && (
               <RefreshCw
-                className="w-3.5 h-3.5 text-[#00e0ff] animate-spin"
+                className="w-3.5 h-3.5 text-chart-2 animate-spin"
                 aria-label="Loading USDT pairs"
               />
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close symbol search"
-            className="text-[#8b96a8] hover:text-[#e6edf3] p-1 cursor-pointer"
-          >
-            <X className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </div>
+          <div className="flex items-center gap-2">
+            {hasTypedQuery && (
+              <Badge
+                variant="outline"
+                className="font-mono-tabular text-[11px] bg-muted/60 text-foreground border-border px-2.5 py-0.5"
+              >
+                {filtered.length} {filtered.length === 1 ? 'pair' : 'pairs'}
+              </Badge>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              onClick={onClose}
+              aria-label="Close symbol search"
+              className="text-muted-foreground hover:text-foreground"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </Button>
+          </div>
+        </DialogHeader>
 
-        <div className="p-3 border-b border-[#1f2736] space-y-2.5">
+        <div className="p-3.5 border-b border-border space-y-2.5 shrink-0">
           <div className="relative flex-1">
             <Search
-              className="w-4 h-4 text-[#8b96a8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              className="w-4 h-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
               aria-hidden="true"
             />
-            <input
+            <Input
               ref={inputRef}
               type="text"
               autoFocus
@@ -149,173 +158,207 @@ export function SymbolSearchModal({
               }}
               placeholder="Search Bybit perps or CRYPTOCAP:USDT.D (BTC, ETH, USDT.D...)"
               aria-label="Search Bybit perpetual contracts and CRYPTOCAP:USDT.D"
-              className="w-full bg-[#0b0e14] border border-[#242e40] rounded pl-9 pr-9 py-2 text-sm text-[#e6edf3] focus:outline-none focus:border-[#00e0ff]"
+              className="h-9 bg-background/70 border-input pl-9 pr-9 text-sm text-foreground placeholder:text-muted-foreground"
             />
             {query && (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon-xs"
                 onClick={() => {
                   setQuery('');
                   inputRef.current?.focus();
                 }}
                 aria-label="Clear symbol search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-[#8b96a8] hover:text-[#e6edf3] cursor-pointer"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
+              </Button>
             )}
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            <div role="tablist" aria-label="Filter by exchange" className="flex items-center gap-1.5">
-              {(
-                [
-                  { id: 'all', label: 'All' },
-                  { id: 'bybit', label: 'Bybit' },
-                  { id: 'cryptocap', label: 'CRYPTOCAP' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={exchangeFilter === tab.id}
-                  onClick={() => setExchangeFilter(tab.id)}
-                  className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
-                    exchangeFilter === tab.id
-                      ? 'bg-[#00e0ff]/16 text-[#00e0ff] border border-[#00e0ff]/50'
-                      : 'bg-[#0b0e14] text-[#8b96a8] border border-[#1f2736] hover:text-[#e6edf3]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
+            <Tabs
+              value={exchangeFilter}
+              onValueChange={(val) => setExchangeFilter(val as SymbolExchangeFilter)}
+            >
+              <TabsList aria-label="Filter by exchange" className="h-8 bg-muted/80 p-0.5">
+                <TabsTrigger value="all" className="text-[11px] font-semibold px-3 h-7">
+                  All
+                </TabsTrigger>
+                <TabsTrigger value="bybit" className="text-[11px] font-semibold px-3 h-7">
+                  Bybit
+                </TabsTrigger>
+                <TabsTrigger value="cryptocap" className="text-[11px] font-semibold px-3 h-7">
+                  CRYPTOCAP
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
 
             {instruments.length <= 1 && onRetryLoadInstruments && (
-              <button
+              <Button
                 type="button"
+                variant="outline"
+                size="xs"
                 onClick={onRetryLoadInstruments}
                 disabled={instrumentsLoading}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium bg-[#0b0e14] border border-[#242e40] text-[#00e0ff] hover:border-[#00e0ff]/60 disabled:opacity-50 cursor-pointer"
+                className="text-[11px] font-medium text-chart-1 border-border"
               >
                 <RefreshCw
                   className={`w-3 h-3 ${instrumentsLoading ? 'animate-spin' : ''}`}
                   aria-hidden="true"
                 />
                 <span>{instrumentsLoading ? 'Loading pairs...' : 'Reload all pairs'}</span>
-              </button>
+              </Button>
             )}
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto divide-y divide-[#18202e] overscroll-contain">
-          {filtered.length === 0 ? (
-            <div className="p-8 text-center space-y-2.5">
-              <div className="text-xs text-[#8b96a8]">
-                {instrumentsLoading
-                  ? 'Loading Bybit USDT perpetual pairs...'
-                  : `No active contracts or CRYPTOCAP:USDT.D match "${query}".`}
-              </div>
-              {!instrumentsLoading && instruments.length <= 1 && onRetryLoadInstruments && (
-                <button
-                  type="button"
-                  onClick={onRetryLoadInstruments}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold bg-[#00e0ff]/15 border border-[#00e0ff]/45 text-[#00e0ff] hover:bg-[#00e0ff]/25 cursor-pointer"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Retry loading Bybit pairs</span>
-                </button>
-              )}
-            </div>
-          ) : (
-            filtered.map((inst) => {
-              const inWatchlist = watchlistSet.has(inst.symbol);
-              const isRedFlagged = redFlagSet.has(inst.symbol);
-              const isCryptocap = inst.exchange === 'CRYPTOCAP' || isCryptocapUsdtD(inst.symbol);
-              return (
-                <div
-                  key={inst.symbol}
-                  data-testid={`symbol-search-row-${inst.symbol}`}
-                  {...(onToggleRedFlagSymbol ? getRowPressProps(inst.symbol) : {})}
-                  className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-[#161e2e] transition-colors select-none"
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (shouldSuppressClick(inst.symbol)) return;
-                      onSelectSymbol(inst.symbol);
-                      onClose();
-                    }}
-                    className="flex-1 text-left min-w-0 cursor-pointer flex items-center justify-between gap-4"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-sm font-semibold text-[#e6edf3]">
-                        {isRedFlagged && (
-                          <RedTagFlagIcon className="w-3 h-3 text-[#ff4d57] shrink-0" />
-                        )}
-                        <span>{inst.symbol}</span>
-                        {isCryptocap && (
-                          <span className="px-1.5 py-0.5 rounded bg-[#0ea5e9]/15 border border-[#0ea5e9]/35 text-[#38bdf8] text-[10px] font-semibold">
-                            CRYPTOCAP
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[11px] text-[#8b96a8] truncate">
-                        {isCryptocap
-                          ? `${inst.instrumentType ?? 'Index crypto'} · ${inst.fullName ?? 'Market Cap USDT Dominance, %'}`
-                          : `Bybit Perpetual · ${inst.baseCoin}`}
-                      </div>
-                    </div>
-                    <div className="text-right text-[11px] font-mono-tabular text-[#8b96a8] shrink-0">
-                      <div>{isCryptocap ? 'Measure %' : `Max ${inst.maxLeverage}x`}</div>
-                      <div>{isCryptocap ? `Tick ${inst.tickSize}%` : `Tick ${inst.tickSize}`}</div>
-                    </div>
-                  </button>
+        {hasTypedQuery && (
+          <div className="px-4 py-2 text-xs font-medium text-muted-foreground shrink-0 border-b border-border/50">
+            Markets
+          </div>
+        )}
 
-                  <button
-                    type="button"
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (inWatchlist) {
-                        onRemoveFromWatchlist(inst.symbol);
-                      } else {
-                        onAddToWatchlist(inst.symbol);
-                      }
-                    }}
-                    disabled={inWatchlist && watchlist.length <= 1}
-                    aria-label={
-                      inWatchlist
-                        ? `Remove ${inst.symbol} from watchlist`
-                        : `Add ${inst.symbol} to watchlist`
-                    }
-                    className={`p-1.5 rounded border cursor-pointer disabled:opacity-40 ${
-                      inWatchlist
-                        ? 'border-[#242e40] text-[#8b96a8] hover:text-[#ef4444]'
-                        : 'border-[#00e0ff]/45 text-[#00e0ff] hover:bg-[#00e0ff]/12'
-                    }`}
-                  >
-                    {inWatchlist ? (
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    ) : (
-                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    )}
-                  </button>
+        <ScrollArea className="flex-1 min-h-0">
+          <div className="p-2 divide-y divide-border/50">
+            {!hasTypedQuery ? (
+              <div className="p-8 text-center space-y-2.5">
+                <div className="text-xs text-muted-foreground">
+                  {instrumentsLoading
+                    ? 'Loading Bybit USDT perpetual pairs...'
+                    : exchangeFilter === 'cryptocap'
+                      ? 'Type USDT.D or CRYPTOCAP to search dominance index.'
+                      : 'Type a ticker symbol to search (e.g. BTC, ETH, SOL, USDT.D).'}
                 </div>
-              );
-            })
-          )}
-        </div>
-      </div>
-      {onToggleRedFlagSymbol && (
-        <RedListContextMenu
-          menu={redListMenu}
-          isRedFlagged={redListMenu ? redFlagSet.has(redListMenu.symbol) : false}
-          onToggleRedFlag={onToggleRedFlagSymbol}
-          onClose={closeRedListMenu}
-        />
-      )}
-    </div>
+                {!instrumentsLoading && instruments.length <= 1 && onRetryLoadInstruments && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={onRetryLoadInstruments}
+                    className="text-xs font-semibold"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Retry loading Bybit pairs</span>
+                  </Button>
+                )}
+              </div>
+            ) : filtered.length === 0 ? (
+              <div className="p-8 text-center space-y-2.5">
+                <div className="text-xs text-muted-foreground">
+                  {instrumentsLoading
+                    ? 'Loading Bybit USDT perpetual pairs...'
+                    : `No active contracts or CRYPTOCAP:USDT.D match "${query}".`}
+                </div>
+                {!instrumentsLoading && instruments.length <= 1 && onRetryLoadInstruments && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={onRetryLoadInstruments}
+                    className="text-xs font-semibold"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Retry loading Bybit pairs</span>
+                  </Button>
+                )}
+              </div>
+            ) : (
+              filtered.map((inst) => {
+                const inWatchlist = watchlistSet.has(inst.symbol);
+                const isRedFlagged = redFlagSet.has(inst.symbol);
+                const isCryptocap = inst.exchange === 'CRYPTOCAP' || isCryptocapUsdtD(inst.symbol);
+                return (
+                  <div
+                    key={inst.symbol}
+                    data-testid={`symbol-search-row-${inst.symbol}`}
+                    {...(onToggleRedFlagSymbol ? getRowPressProps(inst.symbol) : {})}
+                    className="px-2.5 py-2.5 rounded-lg flex items-center justify-between gap-3 hover:bg-accent/70 transition-colors select-none"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (shouldSuppressClick(inst.symbol)) return;
+                        onSelectSymbol(inst.symbol);
+                        onClose();
+                      }}
+                      className="flex-1 text-left min-w-0 cursor-pointer flex items-center justify-between gap-4"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+                          {isRedFlagged && (
+                            <RedTagFlagIcon className="w-3 h-3 text-destructive shrink-0" />
+                          )}
+                          <span>{inst.symbol}</span>
+                          {isCryptocap && (
+                            <Badge
+                              variant="outline"
+                              className="px-1.5 py-0 text-[10px] border-chart-2/50 text-chart-1 bg-chart-2/15"
+                            >
+                              CRYPTOCAP
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground truncate">
+                          {isCryptocap
+                            ? `${inst.instrumentType ?? 'Index crypto'} · ${inst.fullName ?? 'Market Cap USDT Dominance, %'}`
+                            : `Bybit Perpetual · ${inst.baseCoin}`}
+                        </div>
+                      </div>
+                      <div className="text-right text-[11px] font-mono-tabular text-muted-foreground shrink-0">
+                        <div>{isCryptocap ? 'Measure %' : `Max ${inst.maxLeverage}x`}</div>
+                        <div>{isCryptocap ? `Tick ${inst.tickSize}%` : `Tick ${inst.tickSize}`}</div>
+                      </div>
+                    </button>
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon-sm"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (inWatchlist) {
+                          onRemoveFromWatchlist(inst.symbol);
+                        } else {
+                          onAddToWatchlist(inst.symbol);
+                        }
+                      }}
+                      disabled={inWatchlist && watchlist.length <= 1}
+                      aria-label={
+                        inWatchlist
+                          ? `Remove ${inst.symbol} from watchlist`
+                          : `Add ${inst.symbol} to watchlist`
+                      }
+                      className={
+                        inWatchlist
+                          ? 'text-muted-foreground hover:text-destructive border-border'
+                          : 'text-muted-foreground hover:text-foreground border-border'
+                      }
+                    >
+                      {inWatchlist ? (
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                    </Button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </ScrollArea>
+
+        {onToggleRedFlagSymbol && (
+          <RedListContextMenu
+            menu={redListMenu}
+            isRedFlagged={redListMenu ? redFlagSet.has(redListMenu.symbol) : false}
+            onToggleRedFlag={onToggleRedFlagSymbol}
+            onClose={closeRedListMenu}
+          />
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
