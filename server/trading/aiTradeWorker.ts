@@ -142,6 +142,7 @@ export class AiTradeWorker {
   private readonly reconciledKeys = new Map<string, number>();
   private readonly reconcileFailureAt = new Map<string, number>();
   private readonly executingIds = new Set<string>();
+  private readonly tappingIds = new Set<string>();
   private instrumentCache = new Map<string, BybitPerpInstrument>();
   private instrumentCacheUpdatedAt = 0;
 
@@ -336,11 +337,35 @@ export class AiTradeWorker {
     const last = list[list.length - 1];
     if (!last || bar.time > last.time) {
       list.push(bar);
-      if (list.length > MAX_CACHED_CANDLES) {
-        list.splice(0, list.length - MAX_CACHED_CANDLES);
-      }
     } else if (bar.time === last.time) {
       list[list.length - 1] = bar;
+    } else {
+      let existingIdx = -1;
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i].time === bar.time) {
+          existingIdx = i;
+          break;
+        }
+        if (list[i].time < bar.time) {
+          break;
+        }
+      }
+      if (existingIdx >= 0) {
+        list[existingIdx] = bar;
+      } else {
+        let insertIdx = list.length;
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+          if (list[i].time < bar.time) {
+            insertIdx = i + 1;
+            break;
+          }
+          insertIdx = i;
+        }
+        list.splice(insertIdx, 0, bar);
+      }
+    }
+    if (list.length > MAX_CACHED_CANDLES) {
+      list.splice(0, list.length - MAX_CACHED_CANDLES);
     }
     this.candleBuffers.set(key, list);
     return list;
@@ -405,9 +430,12 @@ export class AiTradeWorker {
       this.lastPrices.set(symbol, kline.close);
     }
 
-    // Check 1m wick tap recovery for conditional entries (only candles ending strictly after arm/tap)
+    // Check 1m wick tap recovery for conditional entries ONLY on 1m candles that opened
+    // at or after rule creation / tap time (so pre-creation or pre-tap wicks within the same
+    // minute never cause false immediate taps or false immediate triggers; live ticker ticks
+    // handle real-time intra-minute fills during the partial creation/tap minute).
     if (interval === '1') {
-      const candleCloseMs = computeCandleCloseMs(kline.time, '1');
+      const candleOpenMs = kline.time * 1000;
       const rules = this.activeRules.filter(
         (r) => r.symbol === symbol && r.kind === 'conditional_entry'
       );
@@ -415,8 +443,8 @@ export class AiTradeWorker {
         const inst = await this.getInstrument(symbol);
         for (const rule of rules) {
           const createdMs = Date.parse(rule.createdAt) || 0;
-          if (candleCloseMs <= createdMs) continue;
           if (rule.status === 'waiting_tap' && typeof rule.tapPrice === 'number' && rule.tapPrice > 0) {
+            if (candleOpenMs < createdMs) continue;
             if (
               hasCandleRangeTouchedTarget({
                 targetPrice: rule.tapPrice,
@@ -432,8 +460,8 @@ export class AiTradeWorker {
             rule.entryMode === 'price_then_price' &&
             typeof rule.triggerPrice === 'number' &&
             rule.triggerPrice > 0 &&
-            rule.tappedAtMs &&
-            candleCloseMs > rule.tappedAtMs
+            rule.tappedAtMs != null &&
+            candleOpenMs >= rule.tappedAtMs
           ) {
             if (
               hasCandleRangeTouchedTarget({
@@ -467,10 +495,14 @@ export class AiTradeWorker {
         bars = this.upsertCandleBuffer(symbol, interval, kline);
       }
     }
+    const confirmedIdx = bars.findIndex((b) => b.time === kline.time);
     const nowMs = Date.now();
-    const closedBars = bars.filter(
-      (b) => Boolean(b.confirm) || computeCandleCloseMs(b.time, interval) <= nowMs + 1000
-    );
+    const closedBars =
+      confirmedIdx >= 0
+        ? bars.slice(0, confirmedIdx + 1)
+        : bars.filter(
+            (b) => Boolean(b.confirm) || computeCandleCloseMs(b.time, interval) <= nowMs + 1000
+          );
     if (closedBars.length === 0) return;
 
     await this.evaluateClosedSliceForRules(matching, closedBars);
@@ -530,7 +562,12 @@ export class AiTradeWorker {
         if (nowMs - lastFail < RECONCILE_FAILURE_COOLDOWN_MS) continue;
 
         try {
-          const res = await this.bybitRest.getKlines({ symbol: bucket.symbol, interval: bucket.interval, limit: 300 });
+          const res = await this.bybitRest.getKlines({
+            symbol: bucket.symbol,
+            interval: bucket.interval,
+            limit: 300,
+            bypassCache: true,
+          });
           const raw = res.klines ?? [];
           const closedBars = raw.filter(
             (b: BybitKline) => computeCandleCloseMs(b.time, bucket.interval) <= boundary.closeMs + 1000
@@ -559,37 +596,46 @@ export class AiTradeWorker {
     tappedPrice: number,
     tappedAtMs: number
   ): Promise<void> {
-    const updated = this.db.updateAiTradeRule(
-      rule.id,
-      {
-        status: 'waiting_trigger',
-        tappedPrice,
-        tappedAtMs,
-      },
-      rule.userId
-    );
-    if (!updated) return;
-    this.refresh(rule.userId);
+    if (this.tappingIds.has(rule.id)) return;
+    this.tappingIds.add(rule.id);
+    try {
+      const current = this.db.getAiTradeRule(rule.userId, rule.id);
+      if (!current || current.status !== 'waiting_tap') return;
 
-    const nextStepText =
-      updated.entryMode === 'price_then_smc'
-        ? `waiting for ${formatBybitIntervalLabel(updated.timeframe)} ${formatSmcTriggerLabel(
-            updated.smcEvent ?? 'internal_choch'
-          )} close`
-        : `waiting for ${updated.triggerPrice}`;
+      const updated = this.db.updateAiTradeRule(
+        rule.id,
+        {
+          status: 'waiting_trigger',
+          tappedPrice,
+          tappedAtMs,
+        },
+        rule.userId
+      );
+      if (!updated) return;
+      this.refresh(rule.userId);
 
-    await this.alertWorker
-      ?.dispatchAiTradeNotification(updated.userId, {
-        ruleId: updated.id,
-        symbol: updated.symbol,
-        timeframe: updated.timeframe,
-        accountLabel: updated.accountLabel,
-        title: `Tap Confirmed · ${updated.symbol}`,
-        message: `Tapped ${updated.tapPrice} (${tappedPrice}); ${nextStepText}.`,
-        triggerPrice: tappedPrice,
-        direction: updated.side === 'Sell' ? 'bearish' : 'bullish',
-      })
-      .catch(() => {});
+      const nextStepText =
+        updated.entryMode === 'price_then_smc'
+          ? `waiting for ${formatBybitIntervalLabel(updated.timeframe)} ${formatSmcTriggerLabel(
+              updated.smcEvent ?? 'internal_choch'
+            )} close`
+          : `waiting for ${updated.triggerPrice}`;
+
+      await this.alertWorker
+        ?.dispatchAiTradeNotification(updated.userId, {
+          ruleId: updated.id,
+          symbol: updated.symbol,
+          timeframe: updated.timeframe,
+          accountLabel: updated.accountLabel,
+          title: `Tap Confirmed · ${updated.symbol}`,
+          message: `Tapped ${updated.tapPrice} (${tappedPrice}); ${nextStepText}.`,
+          triggerPrice: tappedPrice,
+          direction: updated.side === 'Sell' ? 'bearish' : 'bullish',
+        })
+        .catch(() => {});
+    } finally {
+      this.tappingIds.delete(rule.id);
+    }
   }
 
   public async executeRule(
@@ -645,6 +691,7 @@ export class AiTradeWorker {
           type: 'paper_account_updated',
           state: saved.state,
           updatedAt: saved.updatedAt,
+          sourceClientId: 'ai-trade-worker',
         });
         orderId = `paper-exit-${nowMs}`;
       } else {
@@ -804,6 +851,7 @@ export class AiTradeWorker {
           type: 'paper_account_updated',
           state: saved.state,
           updatedAt: saved.updatedAt,
+          sourceClientId: 'ai-trade-worker',
         });
       } else {
         const { creds, status } = resolveBybitTradeCredentials(this.db, rule.userId, rule.account);
@@ -811,15 +859,36 @@ export class AiTradeWorker {
           throw new Error(`${rule.accountLabel} API credentials are not connected.`);
         }
         const client = this.bybitClientFactory(creds);
-        const placed = await client.placeOrder({
+        const orderSide: 'Buy' | 'Sell' = side === 'Sell' ? 'Sell' : 'Buy';
+        const baseOrder = {
           symbol: rule.symbol,
-          side,
-          orderType: 'Market',
+          side: orderSide,
+          orderType: 'Market' as const,
           qty: sizing.qty,
           takeProfit: sizing.takeProfit,
           stopLoss: sizing.stopLoss,
           accountSlot: rule.account,
-        });
+        };
+        let placed: { orderId: string; orderLinkId: string };
+        try {
+          placed = await client.placeOrder(baseOrder);
+        } catch (orderErr) {
+          // Bybit Hedge Mode rejects positionIdx=0 with retCode 10001 ("position idx not match position mode");
+          // retry once with explicit hedge positionIdx (1=Buy, 2=Sell).
+          const retCode =
+            orderErr && typeof orderErr === 'object' && 'retCode' in orderErr
+              ? Number((orderErr as { retCode?: unknown }).retCode)
+              : NaN;
+          const msg = orderErr instanceof Error ? orderErr.message.toLowerCase() : '';
+          if (retCode === 10001 || msg.includes('position idx')) {
+            placed = await client.placeOrder({
+              ...baseOrder,
+              positionIdx: side === 'Buy' ? 1 : 2,
+            });
+          } else {
+            throw orderErr;
+          }
+        }
         orderId = placed.orderId;
       }
 

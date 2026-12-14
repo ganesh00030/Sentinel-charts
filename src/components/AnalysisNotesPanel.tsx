@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AnalysisNoteRecord, BybitInterval, UserProfile } from '../../shared/types';
+import { renderSymbolChartSnapshot } from '../chart/tradeJournalSnapshot';
 import { INTERVAL_LABELS } from '../lib/format';
 import { Card, CardContent } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -222,7 +223,9 @@ export const AnalysisNotesPanel = memo(function AnalysisNotesPanel({
   const [bias, setBias] = useState<NoteBias>('Bullish');
   const [tvLink, setTvLink] = useState('');
   const [snapshotUrl, setSnapshotUrl] = useState<string | null>(null);
+  const [capturingSnapshot, setCapturingSnapshot] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -302,8 +305,8 @@ export const AnalysisNotesPanel = memo(function AnalysisNotesPanel({
       }
     }
     setSelectedPair(normalized);
+    setScope('pair');
     setPairSearch('');
-    onSelectSymbol?.(normalized);
   };
 
   const handleImageFile = (file: File | null | undefined) => {
@@ -348,9 +351,10 @@ export const AnalysisNotesPanel = memo(function AnalysisNotesPanel({
     const restLines = lines.slice(1).join('\n').trim();
     const linkPart = tvLink.trim();
     const fullContent = [restLines, linkPart].filter(Boolean).join('\n');
-    const titleWithBias = `[${bias.toUpperCase()}] ${firstLine.slice(0, 120)}`;
+    const titleWithBias = `[${bias.toUpperCase()}] ${firstLine.slice(0, 105)}`.slice(0, 120);
 
     setSaving(true);
+    setSaveError(null);
     try {
       await onSaveNote({
         id: editingId ?? undefined,
@@ -361,6 +365,8 @@ export const AnalysisNotesPanel = memo(function AnalysisNotesPanel({
         snapshotDataUrl: snapshotUrl,
       });
       resetComposer();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Failed to save note');
     } finally {
       setSaving(false);
     }
@@ -502,7 +508,6 @@ export const AnalysisNotesPanel = memo(function AnalysisNotesPanel({
                   onClick={() => {
                     setSelectedPair(pair);
                     setScope('pair');
-                    onSelectSymbol?.(pair);
                   }}
                   title={`${pair} (${pairNoteCount} notes)`}
                   className="w-full h-8 px-1 font-mono-tabular text-[10px] font-bold flex-col gap-0.5"
@@ -622,12 +627,27 @@ export const AnalysisNotesPanel = memo(function AnalysisNotesPanel({
                     type="button"
                     variant="outline"
                     size="icon-xs"
+                    disabled={capturingSnapshot}
                     onClick={() => {
-                      const captured = onCaptureSnapshot();
-                      if (captured) setSnapshotUrl(captured);
+                      if (selectedPair === symbol) {
+                        const captured = onCaptureSnapshot();
+                        if (captured) {
+                          setSnapshotUrl(captured);
+                          return;
+                        }
+                      }
+                      setCapturingSnapshot(true);
+                      void renderSymbolChartSnapshot(
+                        selectedPair,
+                        noteTfToInterval(noteTf) as BybitInterval
+                      )
+                        .then((img) => {
+                          if (img) setSnapshotUrl(img);
+                        })
+                        .finally(() => setCapturingSnapshot(false));
                     }}
-                    title="Capture live chart canvas"
-                    aria-label="Capture live chart canvas"
+                    title={`Capture ${shortPairLabel(selectedPair)} chart snapshot`}
+                    aria-label={`Capture ${shortPairLabel(selectedPair)} chart snapshot`}
                     className="size-7 shrink-0"
                   >
                     <Camera className="size-3.5" aria-hidden="true" />
@@ -663,6 +683,10 @@ export const AnalysisNotesPanel = memo(function AnalysisNotesPanel({
                       <X className="size-3" aria-hidden="true" />
                     </Button>
                   </div>
+                )}
+
+                {saveError && (
+                  <p className="text-[11px] text-rose-400">{saveError}</p>
                 )}
 
                 <div className="flex items-center justify-end gap-1.5 pt-0.5">
@@ -789,7 +813,7 @@ export const AnalysisNotesPanel = memo(function AnalysisNotesPanel({
                                 type="button"
                                 onClick={() => {
                                   setSelectedPair(note.symbol);
-                                  onSelectSymbol?.(note.symbol);
+                                  setScope('pair');
                                 }}
                                 className="inline-block mb-0.5 text-[10px] font-mono-tabular font-bold text-primary hover:underline cursor-pointer"
                               >

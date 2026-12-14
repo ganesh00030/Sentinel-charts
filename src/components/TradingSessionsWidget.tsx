@@ -11,6 +11,7 @@ interface TradingSessionsWidgetProps {
   onToggleSessionBoxes: () => void;
   onHideClock: () => void;
   shiftLeft?: boolean;
+  rightOffsetPx?: number;
   mode?: 'inline' | 'floating';
 }
 
@@ -148,11 +149,11 @@ function SessionClockDial({
 
   return (
     <svg
-      width="124"
-      height="124"
+      width="88"
+      height="88"
       viewBox="0 0 128 128"
       aria-label={`UTC+5:30 24-hour trading sessions clock showing ${istClockLabel} UTC+5:30`}
-      className="shrink-0"
+      className="w-[86px] h-[86px] sm:w-[96px] sm:h-[96px] shrink-0"
     >
       <circle cx={cx} cy={cy} r="53" fill="none" stroke="currentColor" strokeOpacity="0.14" strokeWidth="4" />
       <circle cx={cx} cy={cy} r="46" fill="none" stroke="currentColor" strokeOpacity="0.12" strokeWidth="4" />
@@ -234,6 +235,7 @@ export function TradingSessionsWidget({
   onToggleSessionBoxes,
   onHideClock,
   shiftLeft = false,
+  rightOffsetPx,
   mode = 'floating',
 }: TradingSessionsWidgetProps) {
   const [open, setOpen] = useState(false);
@@ -276,11 +278,12 @@ export function TradingSessionsWidget({
     <div
       ref={containerRef}
       onClick={(e) => e.stopPropagation()}
+      style={!isInline && rightOffsetPx !== undefined ? { right: rightOffsetPx } : undefined}
       className={
         isInline
           ? 'relative inline-flex items-center gap-1.5 z-30'
-          : `lg:hidden absolute bottom-[34px] z-30 inline-flex items-center gap-1 transition-all ${
-              shiftLeft ? 'right-[126px]' : 'right-[72px]'
+          : `lg:hidden absolute bottom-[31px] z-30 inline-flex items-center gap-1 transition-all ${
+              rightOffsetPx === undefined ? (shiftLeft ? 'right-[114px]' : 'right-[72px]') : ''
             }`
       }
     >
@@ -290,18 +293,25 @@ export function TradingSessionsWidget({
           role="dialog"
           aria-label="Trading sessions details"
           data-testid="trading-sessions-popover"
-          className="absolute bottom-8 right-0 w-[308px] sm:w-[344px] max-w-[calc(100vw-24px)] bg-popover/98 backdrop-blur-md border border-border rounded-xl shadow-2xl p-3.5 text-foreground"
+          style={
+            !isInline
+              ? {
+                  right: -Math.max(0, (rightOffsetPx ?? (shiftLeft ? 114 : 72)) - 8),
+                }
+              : undefined
+          }
+          className="absolute bottom-7 right-0 w-[258px] sm:w-[292px] max-w-[calc(100vw-16px)] bg-popover/98 backdrop-blur-md border border-border rounded-lg shadow-2xl p-2.5 text-foreground select-none"
         >
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-semibold tracking-wide text-foreground">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-[11px] font-semibold tracking-wide text-foreground">
               Trading sessions
             </span>
-            <span className="text-[11px] font-mono-tabular text-muted-foreground">
+            <span className="text-[10px] font-mono-tabular text-muted-foreground">
               {snap.displayOffsetLabel}
             </span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             <SessionClockDial
               istClockLabel={snap.istClockLabel}
               istMinutesOfDay={snap.istMinutesOfDay}
@@ -309,14 +319,14 @@ export function TradingSessionsWidget({
               activeIds={activeIds}
             />
 
-            <div className="flex-1 min-w-0 space-y-2.5">
+            <div className="flex-1 min-w-0 space-y-1.5">
               {snap.sessions.map((s) => (
-                <div key={s.id} className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <SessionFlagIcon flag={s.flag} size={15} uid={`${baseUid}-row-${s.id}`} />
+                <div key={s.id} className="space-y-0.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1 min-w-0">
+                      <SessionFlagIcon flag={s.flag} size={12} uid={`${baseUid}-row-${s.id}`} />
                       <span
-                        className={`text-xs truncate ${
+                        className={`text-[11px] truncate ${
                           s.active ? 'font-semibold text-foreground' : 'font-medium text-muted-foreground'
                         }`}
                       >
@@ -324,13 +334,13 @@ export function TradingSessionsWidget({
                       </span>
                       <span
                         data-testid={`session-tz-badge-${s.id}`}
-                        className="px-1 py-[1px] rounded bg-muted text-[9px] font-mono-tabular text-muted-foreground uppercase shrink-0"
+                        className="px-1 py-[0.5px] rounded bg-muted text-[8px] font-mono-tabular text-muted-foreground uppercase shrink-0"
                       >
                         {s.tzAbbr}
                       </span>
                     </div>
                     <span
-                      className="text-[11px] font-mono-tabular whitespace-nowrap shrink-0"
+                      className="text-[10px] font-mono-tabular whitespace-nowrap shrink-0"
                       style={{ color: s.active ? s.color : '#a1a1aa' }}
                     >
                       {s.active
@@ -339,7 +349,7 @@ export function TradingSessionsWidget({
                     </span>
                   </div>
 
-                  <div className="flex items-center justify-between text-[10px] font-mono-tabular text-muted-foreground pl-5">
+                  <div className="flex items-center justify-between text-[9px] font-mono-tabular text-muted-foreground pl-4">
                     <span>{s.timeWindowLabel}</span>
                     {s.active && (
                       <span style={{ color: s.color }} className="font-semibold">
@@ -349,7 +359,7 @@ export function TradingSessionsWidget({
                   </div>
 
                   {s.active && (
-                    <div className="ml-5 h-[2px] rounded-full bg-muted overflow-hidden">
+                    <div className="ml-4 h-[2px] rounded-full bg-muted overflow-hidden">
                       <div
                         className="h-full rounded-full transition-all duration-500"
                         style={{
@@ -364,19 +374,19 @@ export function TradingSessionsWidget({
             </div>
           </div>
 
-          <p className="mt-3 pt-2.5 border-t border-border text-[11px] leading-relaxed text-muted-foreground">
+          <p className="mt-2 pt-2 border-t border-border text-[10px] leading-snug text-muted-foreground">
             {snap.summaryText}
           </p>
 
-          <div className="mt-2.5 pt-2.5 border-t border-border flex items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
+          <div className="mt-2 pt-2 border-t border-border flex items-center justify-between gap-2">
+            <label className="inline-flex items-center gap-1.5 text-[10px] text-foreground cursor-pointer select-none">
               <Switch
                 size="sm"
                 aria-label="Session boxes on chart"
                 checked={showSessionBoxes}
                 onCheckedChange={() => onToggleSessionBoxes()}
               />
-              <span className="text-[11px]">Session boxes on chart</span>
+              <span>Session boxes on chart</span>
             </label>
 
             <button
@@ -385,7 +395,7 @@ export function TradingSessionsWidget({
                 setOpen(false);
                 onHideClock();
               }}
-              className="text-[11px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+              className="text-[10px] text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
             >
               Hide clock
             </button>
@@ -393,7 +403,7 @@ export function TradingSessionsWidget({
         </div>
       )}
 
-      {/* Session Progress Pills */}
+      {/* Session Progress Micro-Bars */}
       {snap.pillSessions.map((pill) => (
         <button
           key={pill.id}
@@ -402,34 +412,42 @@ export function TradingSessionsWidget({
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
           aria-label={`${pill.name} session ${Math.round(pill.progressPct)}% elapsed, ${pill.timeLabel}. Click for trading sessions details`}
-          style={{
-            borderColor: `${pill.color}99`,
-          }}
-          className="relative overflow-hidden h-[14px] px-1.5 rounded-full bg-background/95 border shadow-sm inline-flex items-center gap-1 cursor-pointer hover:brightness-115 transition-all"
+          className={`relative overflow-hidden h-[18px] px-1.5 pb-[1px] rounded-[4px] border border-white/[0.08] inline-flex items-center gap-1 cursor-pointer transition-opacity touch-manipulation ${
+            isInline
+              ? 'bg-white/[0.03] hover:bg-white/[0.06] opacity-85 hover:opacity-100'
+              : 'bg-zinc-950/60 backdrop-blur-sm opacity-75 hover:opacity-100 active:opacity-100'
+          }`}
         >
+          {/* Razor-thin bottom progress rail */}
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 left-0 transition-all duration-500"
-            style={{
-              width: `${Math.max(4, Math.min(100, pill.progressPct))}%`,
-              backgroundColor: `${pill.color}30`,
-              borderRight: `1px solid ${pill.color}55`,
-            }}
-          />
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-[1.5px] bg-white/[0.06]"
+          >
+            <span
+              className="block h-full transition-all duration-500"
+              style={{
+                width: `${Math.max(4, Math.min(100, pill.progressPct))}%`,
+                backgroundColor: pill.color,
+                opacity: 0.8,
+              }}
+            />
+          </span>
 
           <span className="relative z-10 inline-flex items-center gap-1 whitespace-nowrap">
-            <SessionFlagIcon
-              flag={pill.flag}
-              size={9}
-              uid={`${baseUid}-pill-${pill.id}`}
-            />
-            <span className="text-[9px] font-semibold text-foreground leading-none">
+            <span className="opacity-85 inline-flex">
+              <SessionFlagIcon
+                flag={pill.flag}
+                size={8}
+                uid={`${baseUid}-pill-${pill.id}`}
+              />
+            </span>
+            <span className="text-[9px] font-medium text-foreground/85 leading-none">
               {snap.pillSessions.length > 1 ? pill.shortName : pill.name}
             </span>
-            <span className="text-[8.5px] font-mono-tabular text-muted-foreground leading-none">
+            <span className="text-[8px] font-mono-tabular text-muted-foreground/60 leading-none">
               {pill.tzAbbr}
             </span>
-            <span className="text-[9px] font-mono-tabular text-foreground/90 leading-none">
+            <span className="text-[9px] font-mono-tabular text-foreground/75 leading-none">
               {pill.timeLabel}
             </span>
           </span>

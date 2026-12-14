@@ -145,6 +145,8 @@ export const SMC_EVENT_LABELS: Record<string, string> = {
   swing_bos: 'Swing BOS',
   swing_bos_first: 'Swing 1st BOS',
   liquidity_sweep: 'Liquidity Sweep',
+  cisd: 'CISD',
+  cisd_after_sweep: 'CISD after Liquidity Sweep',
   fvg_tap: 'FVG tap',
   fvg_formed: 'New FVG',
   htf_fvg_dtap: 'HTF FVG D-Tap',
@@ -185,6 +187,8 @@ const ORDERED_CATEGORIES: Array<{ key: string; events: string[] }> = [
       'swing_bos',
       'swing_bos_first',
       'liquidity_sweep',
+      'cisd',
+      'cisd_after_sweep',
     ],
   },
   { key: 'fvg', events: ['fvg_tap', 'fvg_formed'] },
@@ -774,6 +778,9 @@ export function detectSmcSeriesEvents(params: {
     } else if (ev.event === 'three_drive_rsi') {
       pushUnique(ev.barIndex, ts, 'three_drive_rsi', dir);
       pushUnique(ev.barIndex, ts, 'three_drive', dir);
+    } else if (ev.event === 'cisd_after_sweep') {
+      pushUnique(ev.barIndex, ts, 'cisd_after_sweep', dir);
+      pushUnique(ev.barIndex, ts, 'cisd', dir);
     } else if (SMC_EVENT_LABELS[ev.event]) {
       pushUnique(ev.barIndex, ts, ev.event, dir);
     }

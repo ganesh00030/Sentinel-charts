@@ -318,24 +318,28 @@ export function createAiRouter(): Router {
             { account: 'bybit_1', label: 'Bybit 1', connected: false },
             { account: 'bybit_2', label: 'Bybit 2', connected: false },
           ];
+    const defaultAccount: 'paper' | 'bybit_1' | 'bybit_2' =
+      body?.defaultAccount === 'bybit_1' || body?.defaultAccount === 'bybit_2'
+        ? body.defaultAccount
+        : 'paper';
     const defaultRiskUsd =
       typeof body?.defaultRiskUsd === 'number' && Number.isFinite(body.defaultRiskUsd) && body.defaultRiskUsd > 0
         ? Number(body.defaultRiskUsd.toFixed(2))
         : 50;
 
     const systemInstruction = `You are Sentinel AI Chart Bot inside SENTINEL CHARTS, a Bybit V5 Linear Perpetual Futures charting terminal.
-You analyze ONLY Bybit Linear Perpetual Futures market structure (SMC: BOS, CHoCH, Order Blocks, Liquidity Sweeps, Volume Heatmap, Funding Rate, Open Interest), edit chart indicators, write custom JS indicators, and translate conditional trade automation instructions into structured suggestedTradeRules drafts (never executed without explicit trader confirmation).
+You analyze ONLY Bybit Linear Perpetual Futures market structure (SMC: BOS, CHoCH, CISD, Liquidity Sweeps, Order Blocks, Volume Heatmap, Funding Rate, Open Interest), edit chart indicators, write custom JS indicators, and translate conditional trade automation instructions into structured suggestedTradeRules drafts (never executed without explicit trader confirmation).
 
 If the user asks to toggle/edit indicators, populate indicatorPatch with the requested booleans (only include keys you want to change). Available indicatorPatch keys: ema20, ema50, ema200, sma50, vwap, bb, volume, priceHeatmap, rsi, macd, atr, smcEnabled.
 If the user asks to create or edit a custom indicator script, populate customScript with { name, sourceCode }.
 The custom indicator sandbox runs: new Function('candles', 'ema', 'sma', 'rsi', sourceCode) where candles is [{time, open, high, low, close, volume}] and the script MUST return { name: string, color: string, data: [{time, value}] }.
 
-If the user asks to automate a conditional trade exit or conditional trade entry (mentioning an account like Paper, Bybit 1, Bybit 2, or custom account label, timeframe, candle-close exit, tapping a level then reaching another level, or tapping a level then waiting for Internal/Swing CHoCH, BOS, or 1st BOS), populate suggestedTradeRules:
-- Match account against provided accountOptions (map custom labels or "paper"/"bybit 1"/"bybit 2" to account: 'paper' | 'bybit_1' | 'bybit_2').
+If the user asks to automate a conditional trade exit or conditional trade entry (mentioning an account like Paper, Bybit 1, Bybit 2, or custom account label, timeframe, candle-close exit, tapping a level then reaching another level, or tapping a level then waiting for Internal/Swing CHoCH, BOS, 1st BOS, CISD, or CISD after Liquidity Sweep), populate suggestedTradeRules:
+- Match account against provided accountOptions (map custom labels or "paper"/"bybit 1"/"bybit 2" to account: 'paper' | 'bybit_1' | 'bybit_2'). If user does not specify an account, default to defaultAccount ('${defaultAccount}').
 - Map timeframe to Bybit interval codes: '1' (1m), '3' (3m), '5' (5m), '15' (15m), '30' (30m), '60' (1H), '120' (2H), '240' (4H), '360' (6H), '720' (12H), 'D' (1D), 'W' (1W), 'M' (1M). Default to active chart interval if omitted.
 - For closing an existing position on a closed candle: kind='conditional_exit', exitCondition='candle_close_below' | 'candle_close_above', exitLevel=<price>.
 - For tapping price A then reaching price B to enter Market: kind='conditional_entry', entryMode='price_then_price', tapPrice=<A>, triggerPrice=<B>.
-- For tapping price A then waiting for closed-candle SMC structure: kind='conditional_entry', entryMode='price_then_smc', tapPrice=<A>, smcEvent='internal_choch' | 'internal_bos' | 'internal_bos_first' | 'swing_choch' | 'swing_bos' | 'swing_bos_first' ("1st BOS" => internal_bos_first or swing_bos_first).
+- For tapping price A then waiting for closed-candle SMC structure: kind='conditional_entry', entryMode='price_then_smc', tapPrice=<A>, smcEvent='internal_choch' | 'internal_bos' | 'internal_bos_first' | 'swing_choch' | 'swing_bos' | 'swing_bos_first' | 'cisd' | 'cisd_after_sweep' ("1st BOS" => internal_bos_first or swing_bos_first; "CISD" => cisd; "CISD after sweep/liquidity sweep" => cisd_after_sweep).
 - Stop Loss anchor: slAnchor='swing_low' | 'swing_high' | 'internal_swing_low' | 'internal_swing_high' | 'fixed_price' (set fixedSlPrice if fixed). Infer side='Buy' when SL is swing_low/internal_swing_low (or long), and side='Sell' when SL is swing_high/internal_swing_high (or short).
 - Risk & R:R: set rrRatio from ratios like 1:2.1 => 2.1 (default 2), and riskUsd from prompt or defaultRiskUsd (${defaultRiskUsd}).
 
@@ -349,6 +353,7 @@ Never output financial guarantees; frame setups as technical market structure an
       activeIndicators: body?.indicators ?? null,
       smcSummary: body?.smcSummary ?? null,
       accountOptions,
+      defaultAccount,
       defaultRiskUsd,
       recentCandles: compactCandles,
     };
@@ -466,6 +471,8 @@ Never output financial guarantees; frame setups as technical market structure an
                   'swing_choch',
                   'swing_bos',
                   'swing_bos_first',
+                  'cisd',
+                  'cisd_after_sweep',
                 ],
               },
               slAnchor: {
@@ -525,6 +532,8 @@ Never output financial guarantees; frame setups as technical market structure an
         'swing_choch',
         'swing_bos',
         'swing_bos_first',
+        'cisd',
+        'cisd_after_sweep',
       ]);
       const validSlSet = new Set<AiTradeSlAnchor>([
         'fixed_price',
@@ -540,10 +549,16 @@ Never output financial guarantees; frame setups as technical market structure an
         ? parsed.suggestedTradeRules
             .map((raw): AiTradeRuleDraft | null => {
               if (!raw || typeof raw !== 'object') return null;
+              const explicitAccount =
+                raw.account === 'paper' || raw.account === 'bybit_1' || raw.account === 'bybit_2'
+                  ? raw.account
+                  : typeof raw.accountLabel === 'string' && raw.accountLabel.trim()
+                    ? raw.accountLabel.trim()
+                    : undefined;
               const acctOpt = resolveAccountChoice(
-                raw.accountLabel ?? raw.account,
+                explicitAccount,
                 accountOptions,
-                'paper'
+                defaultAccount
               );
               const ruleSymbol =
                 typeof raw.symbol === 'string' && /^[A-Z0-9]{2,20}$/.test(raw.symbol.trim().toUpperCase())
@@ -551,9 +566,10 @@ Never output financial guarantees; frame setups as technical market structure an
                   : symbol;
               const ruleTf = normalizeBybitIntervalInput(raw.timeframe, fallbackInterval);
               const kind = raw.kind === 'conditional_exit' ? 'conditional_exit' : 'conditional_entry';
+              const parsedRisk = Number(raw.riskUsd);
               const riskUsd =
-                typeof raw.riskUsd === 'number' && Number.isFinite(raw.riskUsd) && raw.riskUsd > 0
-                  ? Number(raw.riskUsd.toFixed(2))
+                Number.isFinite(parsedRisk) && parsedRisk > 0
+                  ? Number(parsedRisk.toFixed(2))
                   : defaultRiskUsd;
               const rationale =
                 typeof raw.rationale === 'string' && raw.rationale.trim()
@@ -582,8 +598,13 @@ Never output financial guarantees; frame setups as technical market structure an
 
               const tapPrice = Number(raw.tapPrice);
               if (!Number.isFinite(tapPrice) || tapPrice <= 0) return null;
+              const parsedTrigger = Number(raw.triggerPrice);
+              const hasValidSmcEvent = validSmcSet.has(raw.smcEvent as AiTradeSmcTrigger);
               const entryMode =
-                raw.entryMode === 'price_then_smc' ? 'price_then_smc' : 'price_then_price';
+                raw.entryMode === 'price_then_smc' ||
+                (hasValidSmcEvent && (!Number.isFinite(parsedTrigger) || parsedTrigger <= 0))
+                  ? 'price_then_smc'
+                  : 'price_then_price';
               const slAnchor = validSlSet.has(raw.slAnchor as AiTradeSlAnchor)
                 ? (raw.slAnchor as AiTradeSlAnchor)
                 : entryMode === 'price_then_smc'
@@ -595,6 +616,8 @@ Never output financial guarantees; frame setups as technical market structure an
                   : slAnchor === 'swing_high' || slAnchor === 'internal_swing_high'
                     ? 'Sell'
                     : 'Buy';
+              const parsedRr = Number(raw.rrRatio);
+              const parsedFixedSl = Number(raw.fixedSlPrice);
 
               return {
                 account: acctOpt.account,
@@ -606,24 +629,24 @@ Never output financial guarantees; frame setups as technical market structure an
                 entryMode,
                 tapPrice,
                 triggerPrice:
-                  entryMode === 'price_then_price' && Number(raw.triggerPrice) > 0
-                    ? Number(raw.triggerPrice)
+                  entryMode === 'price_then_price' && Number.isFinite(parsedTrigger) && parsedTrigger > 0
+                    ? parsedTrigger
                     : null,
                 smcEvent:
                   entryMode === 'price_then_smc'
-                    ? validSmcSet.has(raw.smcEvent as AiTradeSmcTrigger)
+                    ? hasValidSmcEvent
                       ? (raw.smcEvent as AiTradeSmcTrigger)
                       : 'internal_choch'
                     : null,
                 slAnchor,
                 fixedSlPrice:
-                  slAnchor === 'fixed_price' && Number(raw.fixedSlPrice) > 0
-                    ? Number(raw.fixedSlPrice)
+                  slAnchor === 'fixed_price' && Number.isFinite(parsedFixedSl) && parsedFixedSl > 0
+                    ? parsedFixedSl
                     : null,
                 riskUsd,
                 rrRatio:
-                  typeof raw.rrRatio === 'number' && Number.isFinite(raw.rrRatio) && raw.rrRatio > 0
-                    ? Number(raw.rrRatio.toFixed(3))
+                  Number.isFinite(parsedRr) && parsedRr > 0
+                    ? Number(parsedRr.toFixed(3))
                     : 2,
                 rationale,
               };

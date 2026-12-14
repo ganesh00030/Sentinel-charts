@@ -2000,14 +2000,16 @@ export function renderChartOverlay(
     ctx.restore();
   }
 
-  // 5. Render Subtle Brand Signature in Bottom-Right of Main Candle Pane (just above RSI divider, left of price axis)
+  // 5. Render Brand Signature Hologram in Bottom-Left of Main Candle Pane (clear of bottom-right controls)
   if (width >= 140 && height >= 48) {
     ctx.save();
-    ctx.font = `500 8.25px ${SENTINEL_HUD_FONT}`;
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.62)';
-    ctx.textAlign = 'right';
+    ctx.font = `600 10px ${SENTINEL_HUD_FONT}`;
+    ctx.fillStyle = 'rgba(186, 200, 224, 0.72)';
+    ctx.shadowColor = 'rgba(129, 140, 248, 0.25)';
+    ctx.shadowBlur = 4;
+    ctx.textAlign = 'left';
     ctx.textBaseline = 'bottom';
-    ctx.fillText('® Gani Trades', width - 10, height - 10);
+    ctx.fillText('® Gani Trades', 10, height - 10);
     ctx.restore();
   }
 

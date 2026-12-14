@@ -272,12 +272,13 @@ export const ObjectTreePanel = memo(function ObjectTreePanel({
                         type="button"
                         variant="ghost"
                         size="icon-xs"
-                        disabled={isLocked}
                         onClick={() => onDelete(d.id)}
                         aria-label={
-                          isLocked ? `Unlock ${toolLabel} to delete` : `Delete ${toolLabel}`
+                          isLocked
+                            ? `Delete locked ${toolLabel} (asks confirmation)`
+                            : `Delete ${toolLabel}`
                         }
-                        title={isLocked ? 'Unlock to delete' : 'Delete'}
+                        title={isLocked ? 'Delete locked drawing (asks confirmation)' : 'Delete'}
                         className="hover:text-destructive"
                       >
                         <Trash2 className="size-3.5" aria-hidden="true" />

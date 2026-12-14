@@ -1000,3 +1000,170 @@ test('AlertWorker consolidates same-candle same-event waves into ONE Telegram me
   }
 });
 
+test('1st BOS fires after sharp V-bottom CHoCH when internal.leg stays 0 and when internal/swing pivots coincide', () => {
+  // Build a series where:
+  // 1) Downtrend establishes bearish internal bias (internalBias = -1, internal.leg = 0)
+  // 2) Sharp 2-bar V-bottom (< 5 bars so leg never flips to 1) rips above prior internal high -> Bullish CHoCH
+  // 3) Genuine 5-bar pullback high forms and then breaks -> MUST emit internal_bos_first
+  const bars: Array<{ o: number; h: number; l: number; c: number }> = [];
+  // Bars 0..19: initial rally & drop establishing bearish bias and internal high around 110
+  for (let i = 0; i < 6; i += 1) {
+    bars.push({ o: 100 + i, h: 102 + i, l: 99 + i, c: 101 + i });
+  }
+  // Pivot high at bar 6 (h=112)
+  bars.push({ o: 108, h: 112, l: 107, c: 110 });
+  // 6 bars down to establish internal high at 112 (leg -> 0) and break lower
+  for (let i = 0; i < 6; i += 1) {
+    const p = 109 - i * 1.5;
+    bars.push({ o: p + 0.5, h: p + 0.8, l: p - 1, c: p - 0.6 });
+  }
+  // Establish low pivot (6 bars above bar 13 low)
+  bars.push({ o: 99, h: 100, l: 96, c: 98 }); // bar 13 low=96
+  for (let i = 0; i < 6; i += 1) {
+    const p = 99 + i * 0.8;
+    bars.push({ o: p - 0.3, h: p + 0.8, l: 97.5, c: p + 0.4 });
+  }
+  // Break below 96 to force bearish bias = -1, then form lower internal high at 105
+  bars.push({ o: 98, h: 98.5, l: 93, c: 94 });
+  bars.push({ o: 95, h: 105, l: 94.5, c: 104 }); // high = 105
+  // 5 bars lower so 105 is confirmed as internal high (leg = 0)
+  bars.push({ o: 103, h: 103.5, l: 100, c: 101 });
+  bars.push({ o: 101, h: 102, l: 98, c: 99 });
+  bars.push({ o: 99, h: 100, l: 95, c: 96 });
+  bars.push({ o: 96, h: 97, l: 91, c: 92 });
+  bars.push({ o: 92, h: 94, l: 89, c: 93 }); // 5th bar after 105; confirms high=105 with leg=0
+  // Sharp V-bottom (<5 bars!) rips straight above 105 -> Bullish CHoCH while leg is STILL 0!
+  bars.push({ o: 93, h: 100, l: 92.5, c: 99.5 });
+  bars.push({ o: 99.5, h: 108, l: 99, c: 107 }); // Bullish Internal CHoCH!
+  // New high at 114 followed by 5-bar pullback (all highs < 114)
+  bars.push({ o: 107, h: 114, l: 106.5, c: 113 });
+  bars.push({ o: 112.5, h: 113, l: 110, c: 111 });
+  bars.push({ o: 111, h: 111.5, l: 109, c: 110 });
+  bars.push({ o: 110, h: 111, l: 108.5, c: 109.5 });
+  bars.push({ o: 109.5, h: 110.5, l: 108.5, c: 110 });
+  bars.push({ o: 110, h: 112, l: 109.5, c: 111.5 }); // 5th bar after 114 -> MUST register internal high=114!
+  // Breakout close above 114 -> MUST emit internal_bos_first!
+  bars.push({ o: 111.5, h: 116.5, l: 111, c: 116 });
+
+  const klines = makeCandles(bars.length, (i) => bars[i]);
+  const rule: SmcSentinelAlertRule = {
+    id: 'rule-vbottom-1st-bos',
+    name: '1st BOS V-Bottom',
+    enabled: true,
+    timeframes: ['15m'],
+    events: ['internal_bos_first'],
+    combine: 'all',
+    directions: ['bullish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: Date.now(),
+  };
+
+  const hits = evaluateSmcEventRulesForBar({
+    rules: [rule],
+    symbol: 'XRPUSDT',
+    timeframeLabel: '15m',
+    klines,
+    isConfirmedClose: true,
+  });
+
+  assert.equal(hits.length, 1, 'Expected internal_bos_first after sharp V-bottom CHoCH');
+  assert.equal(hits[0].direction, 'bullish');
+  assert.ok(hits[0].matchedEvents.includes('internal_bos_first'));
+});
+
+test('Market Structure events include cisd and cisd_after_sweep and fire strictly on closed bars', () => {
+  assert.ok(ALL_SMC_EVENTS_MAP['cisd'], 'cisd must be registered in ALL_SMC_EVENTS_MAP');
+  assert.ok(
+    ALL_SMC_EVENTS_MAP['cisd_after_sweep'],
+    'cisd_after_sweep must be registered in ALL_SMC_EVENTS_MAP'
+  );
+  assert.equal(ALL_SMC_EVENTS_MAP['cisd'].group, 'market_structure');
+  assert.equal(ALL_SMC_EVENTS_MAP['cisd_after_sweep'].group, 'market_structure');
+
+  // Build 32 bars:
+  // - Form a clear local low pool at 95.0 (bars 8..16)
+  // - Rally to 104, then bearish delivery run drops below 95.0 (sweeping liquidity at bar 29, low=93.5)
+  // - 2 candles later (bar 31), bullish candle closes above the bearish delivery sequence open -> Bullish CISD + CISD after Liquidity Sweep!
+  const bars: Array<{ o: number; h: number; l: number; c: number }> = [];
+  for (let i = 0; i < 8; i += 1) {
+    bars.push({ o: 102 - i * 0.4, h: 103 - i * 0.4, l: 101 - i * 0.4, c: 101.6 - i * 0.4 });
+  }
+  // Bar 8: local low at 95.0
+  bars.push({ o: 98, h: 98.5, l: 95.0, c: 97.5 });
+  // Bars 9..20: rise away from 95.0 so 95.0 is confirmed in localLowPools
+  for (let i = 0; i < 12; i += 1) {
+    const base = 98 + i * 0.5;
+    bars.push({ o: base, h: base + 1.2, l: base - 0.5, c: base + 0.8 });
+  }
+  // Bars 21..26: steady high range around 103..105
+  for (let i = 0; i < 6; i += 1) {
+    const base = 103 + (i % 2) * 0.6;
+    bars.push({ o: base, h: base + 1, l: base - 0.8, c: base + 0.4 });
+  }
+  // Bar 27: start bearish delivery sequence (open = 103.0, close = 99.0)
+  bars.push({ o: 103.0, h: 103.2, l: 98.5, c: 99.0 });
+  // Bar 28: bearish candle pushing down (open = 99.0, close = 96.0)
+  bars.push({ o: 99.0, h: 99.2, l: 95.6, c: 96.0 });
+  // Bar 29: sweeps below local low pool 95.0 (low = 93.2, long lower wick reclaiming 95.8) -> Liquidity Sweep!
+  bars.push({ o: 96.0, h: 96.4, l: 93.2, c: 95.8 });
+  // Bar 30: small consolidation candle (open = 95.8, close = 98.5, still < bearSeqOpen 103.0)
+  bars.push({ o: 95.8, h: 99.0, l: 95.4, c: 98.5 });
+  // Bar 31: strong bullish candle closing at 104.2 > bearSeqOpen (103.0) -> Bullish CISD + CISD after Liquidity Sweep!
+  bars.push({ o: 98.5, h: 104.8, l: 98.2, c: 104.2 });
+
+  const klines = makeCandles(bars.length, (i) => bars[i]);
+
+  const cisdRule: SmcSentinelAlertRule = {
+    id: 'rule-cisd',
+    name: 'CISD Test',
+    enabled: true,
+    timeframes: ['15m'],
+    events: ['cisd'],
+    combine: 'all',
+    directions: ['bullish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: Date.now(),
+  };
+
+  const cisdSweepRule: SmcSentinelAlertRule = {
+    id: 'rule-cisd-sweep',
+    name: 'CISD After Sweep Test',
+    enabled: true,
+    timeframes: ['15m'],
+    events: ['cisd_after_sweep'],
+    combine: 'all',
+    directions: ['bullish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: Date.now(),
+  };
+
+  // Must NOT fire on unconfirmed live candle (no repainting)
+  const unconfirmed = evaluateSmcEventRulesForBar({
+    rules: [cisdRule, cisdSweepRule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '15m',
+    klines,
+    isConfirmedClose: false,
+  });
+  assert.equal(unconfirmed.length, 0, 'CISD events must wait for confirmed candle close');
+
+  const confirmed = evaluateSmcEventRulesForBar({
+    rules: [cisdRule, cisdSweepRule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '15m',
+    klines,
+    isConfirmedClose: true,
+  });
+  assert.ok(confirmed.length >= 1, 'Expected confirmed CISD + CISD after Liquidity Sweep hit');
+  const allMatched = confirmed.flatMap((h) => h.matchedEvents);
+  assert.ok(allMatched.includes('cisd'), `Expected cisd in ${allMatched.join(',')}`);
+  assert.ok(
+    allMatched.includes('cisd_after_sweep'),
+    `Expected cisd_after_sweep in ${allMatched.join(',')}`
+  );
+});
+
+

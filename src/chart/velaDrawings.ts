@@ -6075,6 +6075,7 @@ export function installVelaAutoLockSupport(
   options: {
     getAutoLock: () => boolean;
     onToggleAutoLock: (nextOn: boolean) => void;
+    onRequestDeleteLocked?: (ids: string[], confirmDelete: () => void) => void;
   }
 ): VelaAutoLockControllerHandle {
   const native = getVelaNativeRenderer(chart) as
@@ -6096,6 +6097,7 @@ export function installVelaAutoLockSupport(
           };
           popup?: {
             el?: HTMLElement | null;
+            close?: () => void;
             open?: (
               drawings: Array<{ id: string; locked?: boolean }>,
               anchor: unknown,
@@ -6124,6 +6126,22 @@ export function installVelaAutoLockSupport(
   let activePopupTargets: Array<{ id: string; locked?: boolean }> = [];
   let activePopupDelBtn: HTMLButtonElement | null = null;
   let activePopupLockBtn: HTMLButtonElement | null = null;
+
+  const partitionExistingIds = (ids: string[]) => {
+    const byId = new Map((ud.drawings ?? []).map((d) => [d.id, d]));
+    const existingIds: string[] = [];
+    const seen = new Set<string>();
+    let hasLocked = false;
+    for (const id of ids) {
+      if (typeof id !== 'string' || seen.has(id)) continue;
+      const doc = byId.get(id);
+      if (!doc) continue;
+      seen.add(id);
+      existingIds.push(id);
+      if (doc.locked === true) hasLocked = true;
+    }
+    return { existingIds, hasLocked };
+  };
 
   const iconHitHtml = (svg: string) => {
     const sized = svg.replace('<svg ', '<svg width="100%" height="100%" ');
@@ -6206,18 +6224,29 @@ export function installVelaAutoLockSupport(
     const unlockedCount = liveTargets.filter((d) => d.locked !== true).length;
     const allLocked = liveTargets.length > 0 && unlockedCount === 0;
     const allUnlocked = liveTargets.length > 0 && unlockedCount === liveTargets.length;
+    const allowConfirmedLockedDelete = typeof options.onRequestDeleteLocked === 'function';
 
     if (activePopupDelBtn) {
-      activePopupDelBtn.disabled = allLocked;
-      activePopupDelBtn.style.opacity = allLocked ? '0.32' : '1';
-      activePopupDelBtn.style.cursor = allLocked ? 'not-allowed' : 'pointer';
-      if (allLocked) {
-        activePopupDelBtn.setAttribute('aria-disabled', 'true');
-        activePopupDelBtn.dataset.tip = 'Unlock drawing to delete';
-      } else {
+      if (allowConfirmedLockedDelete) {
+        activePopupDelBtn.disabled = false;
+        activePopupDelBtn.style.opacity = '1';
+        activePopupDelBtn.style.cursor = 'pointer';
         activePopupDelBtn.removeAttribute('aria-disabled');
-        activePopupDelBtn.dataset.tip =
-          activePopupDelBtn.dataset.origTip || 'Delete';
+        activePopupDelBtn.dataset.tip = allLocked
+          ? 'Delete locked drawing (asks confirmation)'
+          : activePopupDelBtn.dataset.origTip || 'Delete';
+      } else {
+        activePopupDelBtn.disabled = allLocked;
+        activePopupDelBtn.style.opacity = allLocked ? '0.32' : '1';
+        activePopupDelBtn.style.cursor = allLocked ? 'not-allowed' : 'pointer';
+        if (allLocked) {
+          activePopupDelBtn.setAttribute('aria-disabled', 'true');
+          activePopupDelBtn.dataset.tip = 'Unlock drawing to delete';
+        } else {
+          activePopupDelBtn.removeAttribute('aria-disabled');
+          activePopupDelBtn.dataset.tip =
+            activePopupDelBtn.dataset.origTip || 'Delete';
+        }
       }
     }
 
@@ -6255,10 +6284,25 @@ export function installVelaAutoLockSupport(
         return;
       }
       if (intent.kind === 'delete' && Array.isArray(intent.ids)) {
-        const deletable = filterDeletableDrawingIds(
-          intent.ids.filter((id): id is string => typeof id === 'string'),
-          ud.drawings ?? []
-        );
+        const rawIds = intent.ids.filter((id): id is string => typeof id === 'string');
+        if (intent._forceLocked === true) {
+          const { _forceLocked: _ignored, ...cleanIntent } = intent;
+          origEmit({ ...cleanIntent, ids: rawIds });
+          return;
+        }
+        if (typeof options.onRequestDeleteLocked === 'function') {
+          const { existingIds, hasLocked } = partitionExistingIds(rawIds);
+          if (existingIds.length === 0) return;
+          if (!hasLocked) {
+            origEmit({ ...intent, ids: existingIds });
+            return;
+          }
+          options.onRequestDeleteLocked(existingIds, () => {
+            origEmit({ ...intent, ids: existingIds });
+          });
+          return;
+        }
+        const deletable = filterDeletableDrawingIds(rawIds, ud.drawings ?? []);
         if (deletable.length === 0) {
           return;
         }
@@ -6274,11 +6318,13 @@ export function installVelaAutoLockSupport(
       ? ud.deletableSelection.bind(ud)
       : null;
   if (origDeletableSelection) {
-    ud.deletableSelection = () =>
-      filterDeletableDrawingIds(
-        Array.from(ud.selectedIds ?? []),
-        ud.drawings ?? []
-      );
+    ud.deletableSelection = () => {
+      const selected = Array.from(ud.selectedIds ?? []);
+      if (typeof options.onRequestDeleteLocked === 'function') {
+        return partitionExistingIds(selected).existingIds;
+      }
+      return filterDeletableDrawingIds(selected, ud.drawings ?? []);
+    };
   }
 
   const origHandleKey =
@@ -6305,9 +6351,20 @@ export function installVelaAutoLockSupport(
               ? [ud.hoveredId]
               : [];
         if (candidateIds.length > 0) {
-          const deletable = filterDeletableDrawingIds(candidateIds, ud.drawings ?? []);
-          if (deletable.length === 0) {
-            return true;
+          if (typeof options.onRequestDeleteLocked === 'function') {
+            const { existingIds, hasLocked } = partitionExistingIds(candidateIds);
+            if (existingIds.length > 0 && hasLocked) {
+              ud.popup?.close?.();
+              options.onRequestDeleteLocked(existingIds, () => {
+                origEmit?.({ kind: 'delete', ids: existingIds });
+              });
+              return true;
+            }
+          } else {
+            const deletable = filterDeletableDrawingIds(candidateIds, ud.drawings ?? []);
+            if (deletable.length === 0) {
+              return true;
+            }
           }
         }
       }
@@ -6328,6 +6385,19 @@ export function installVelaAutoLockSupport(
 
       if (origRemove) {
         wrappedActions.remove = () => {
+          if (typeof options.onRequestDeleteLocked === 'function') {
+            const { existingIds, hasLocked } = partitionExistingIds(targetIds);
+            if (existingIds.length === 0) return;
+            if (!hasLocked) {
+              origRemove();
+              return;
+            }
+            ud.popup?.close?.();
+            options.onRequestDeleteLocked(existingIds, () => {
+              origEmit?.({ kind: 'delete', ids: existingIds });
+            });
+            return;
+          }
           const deletable = filterDeletableDrawingIds(targetIds, ud.drawings ?? []);
           if (deletable.length === 0) {
             syncPopupControls();
@@ -7020,16 +7090,49 @@ interface VelaAxisScaleButtonsLike {
 interface VelaAxisNativeLike {
   rightAxisW?: number;
   coords?: { width?: number };
+  plot?: HTMLElement | null;
+  scrollButton?: HTMLElement | null;
+  onScrollProximityMove?: EventListener;
+  onScrollProximityLeave?: EventListener;
   refreshAxisWidth?: () => boolean;
   maxOwnScaleColumns?: () => number;
   publishGutters?: () => void;
   repositionScrollButton?: () => void;
+  updateScrollToRealtimeButton?: () => void;
   syncSize?: () => void;
   axisScaleButtons?: VelaAxisScaleButtonsLike;
   [DYNAMIC_PRICE_AXIS_SYMBOL]?: {
     masterWidth: number;
     hooked: boolean;
   };
+}
+
+/**
+ * Permanently disables Vela's built-in DOM scroll-to-latest button so Sentinel's
+ * single custom Scroll-to-Present control never has a duplicate/ghost button behind it.
+ */
+export function disableVelaNativeScrollButton(chart: unknown): void {
+  const native = getVelaNativeRenderer(chart) as VelaAxisNativeLike | null;
+  if (!native) return;
+
+  try {
+    if (native.plot) {
+      if (typeof native.onScrollProximityMove === 'function') {
+        native.plot.removeEventListener('pointermove', native.onScrollProximityMove);
+      }
+      if (typeof native.onScrollProximityLeave === 'function') {
+        native.plot.removeEventListener('pointerleave', native.onScrollProximityLeave);
+      }
+    }
+    if (native.scrollButton) {
+      native.scrollButton.remove();
+      native.scrollButton = null;
+    }
+    native.updateScrollToRealtimeButton = () => {};
+    native.repositionScrollButton = () => {};
+  } catch {
+    // Safe guard
+  }
 }
 
 function syncVelaAxisScaleButtonsWidth(
@@ -7504,3 +7607,659 @@ export function openVelaDrawingSettingsPanel(chart: unknown, drawingId: string):
     return false;
   }
 }
+
+export const VELA_TRENDLINE_ORTHO_STORAGE_KEY = 'sentinel_vela_trendline_ortho_v1';
+export const VELA_TRENDLINE_ORTHO_EVENT = 'sentinel:vela-trendline-ortho-updated';
+
+export const TRENDLINE_ORTHO_TYPES = new Set<string>([
+  'trendline',
+  'ray',
+  'extendedline',
+  'infoline',
+  'trendangle',
+  'arrow',
+]);
+
+export function isTrendlineOrthoType(type: unknown): boolean {
+  return typeof type === 'string' && TRENDLINE_ORTHO_TYPES.has(type);
+}
+
+export function loadVelaTrendlineOrthoLock(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    return localStorage.getItem(VELA_TRENDLINE_ORTHO_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveVelaTrendlineOrthoLock(enabled: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(VELA_TRENDLINE_ORTHO_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Safe guard
+  }
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    window.dispatchEvent(
+      new CustomEvent(VELA_TRENDLINE_ORTHO_EVENT, {
+        detail: { enabled },
+      })
+    );
+  }
+}
+
+export interface OrthoProjectorLike {
+  xOf: (time: number) => number;
+  yOf: (price: number, paneId: string) => number | null | undefined;
+  pxToPoint: (x: number, y: number, paneId: string) => { time: number; price: number };
+}
+
+/**
+ * Resolves a pointer pixel `(x, y)` around `pivot` to a strictly horizontal or strictly vertical
+ * data point in screen-pixel space (`|dx| >= |dy|` -> horizontal with exact `pivot.price`,
+ * `|dy| > |dx|` -> vertical with exact `pivot.time`).
+ */
+export function resolveOrthoSnappedPoint(
+  pivot: { time: number; price: number },
+  paneId: string,
+  x: number,
+  y: number,
+  proj: OrthoProjectorLike
+): { time: number; price: number } {
+  const px = proj.xOf(pivot.time);
+  const py = proj.yOf(pivot.price, paneId);
+  if (px == null || py == null || !Number.isFinite(px) || !Number.isFinite(py)) {
+    return proj.pxToPoint(x, y, paneId);
+  }
+  const dx = Math.abs(x - px);
+  const dy = Math.abs(y - py);
+  if (dx >= dy) {
+    const raw = proj.pxToPoint(x, py, paneId);
+    return {
+      time: Number.isFinite(raw.time) ? raw.time : pivot.time,
+      price: pivot.price,
+    };
+  }
+  const raw = proj.pxToPoint(px, y, paneId);
+  return {
+    time: pivot.time,
+    price: Number.isFinite(raw.price) ? raw.price : pivot.price,
+  };
+}
+
+/**
+ * Snaps `anchorB` relative to `anchorA` onto whichever axis (horizontal or vertical) is closer
+ * in screen-pixel space, preserving exact `anchorA.price` (horizontal) or exact `anchorA.time`
+ * (vertical).
+ */
+export function snapTrendlineAnchorsOrtho(
+  anchorA: { time: number; price: number },
+  anchorB: { time: number; price: number },
+  proj: Pick<OrthoProjectorLike, 'xOf' | 'yOf'>,
+  paneId = 'price'
+): { axis: 'horizontal' | 'vertical'; anchorB: { time: number; price: number } } {
+  const xA = proj.xOf(anchorA.time);
+  const yA = proj.yOf(anchorA.price, paneId);
+  const xB = proj.xOf(anchorB.time);
+  const yB = proj.yOf(anchorB.price, paneId);
+  if (
+    xA == null ||
+    yA == null ||
+    xB == null ||
+    yB == null ||
+    !Number.isFinite(xA) ||
+    !Number.isFinite(yA) ||
+    !Number.isFinite(xB) ||
+    !Number.isFinite(yB)
+  ) {
+    return {
+      axis: 'horizontal',
+      anchorB: { time: anchorB.time, price: anchorA.price },
+    };
+  }
+  const dx = Math.abs(xB - xA);
+  const dy = Math.abs(yB - yA);
+  if (dx >= dy) {
+    return {
+      axis: 'horizontal',
+      anchorB: { time: anchorB.time, price: anchorA.price },
+    };
+  }
+  return {
+    axis: 'vertical',
+    anchorB: { time: anchorA.time, price: anchorB.price },
+  };
+}
+
+const TRENDLINE_ORTHO_ICON_SVG =
+  '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 3.5V13.5H14.5"/><path d="M4.5 10.5H7.5V13.5" stroke-width="1.25" stroke-opacity="0.7"/><circle cx="4.5" cy="3.5" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13.5" r="1.25" fill="currentColor" stroke="none"/></svg>';
+
+const TRENDLINE_ORTHO_CHECK_SVG =
+  '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>';
+
+export interface VelaTrendlineOrthoControllerHandle {
+  isEnabled: () => boolean;
+  setEnabled: (nextOn: boolean, alignIds?: string[]) => void;
+  toggle: (alignIds?: string[]) => boolean;
+  snapDrawingIds: (ids: string[]) => boolean;
+  syncUi: () => void;
+  uninstall: () => void;
+}
+
+/**
+ * Installs Straight Horizontal/Vertical Lock support for Vela trendlines:
+ * 1. Injects a toggle item inside Vela's left drawing-toolbar Lines sub-menu (`.vela-dtb-flyout`).
+ * 2. Injects a toggle button inside Vela's floating trendline sub-menu (`.vela-dpop`).
+ * 3. When ON, locks both new trendline placement and endpoint handle dragging strictly to
+ *    Horizontal (exact pivot price) or Vertical (exact pivot time) in screen-pixel space.
+ * 4. When OFF, trendlines move freely at any user-intended angle.
+ */
+export function installVelaTrendlineOrthoSupport(
+  chart: unknown,
+  options?: {
+    getEnabled?: () => boolean;
+    onChange?: (nextOn: boolean) => void;
+    onDrawingsAligned?: () => void;
+  }
+): VelaTrendlineOrthoControllerHandle {
+  type LiveOrthoDrawing = {
+    id: string;
+    type?: string;
+    paneId?: string;
+    locked?: boolean;
+    anchors?: Array<{ time: number; price: number }>;
+    serialize?: () => SerializedDrawing;
+  };
+
+  type OrthoInteractionLike = {
+    state?: {
+      kind?: string;
+      id?: string;
+      handle?: number;
+      draft?: { type?: string; paneId?: string; anchors?: Array<{ time: number; price: number }> };
+    };
+    snapAt?: unknown;
+    deps?: {
+      projector?: () => OrthoProjectorLike | null;
+    };
+    byId?: (id: string) => LiveOrthoDrawing | undefined;
+    down?: (x: number, y: number, mode?: string, shift?: boolean, mod?: boolean) => void;
+    move?: (x: number, y: number, mode?: string, shift?: boolean) => void;
+    resolveAngleSnapped?: (
+      pivot: { time: number; price: number },
+      paneId: string,
+      x: number,
+      y: number
+    ) => { time: number; price: number };
+  };
+
+  type OrthoToolbarLike = {
+    flyout?: HTMLElement | null;
+    flyoutOwnerId?: string | null;
+    flyoutSeparator?: () => HTMLElement;
+    openGroupFlyout?: (group: {
+      id?: string;
+      tools?: Array<{ type?: string }>;
+      sections?: Array<{ tools?: Array<{ type?: string }> }>;
+    }) => void;
+  };
+
+  type OrthoPopupLike = {
+    el?: HTMLElement | null;
+    reposition?: () => void;
+    open?: (
+      drawings: Array<LiveOrthoDrawing>,
+      anchor: unknown,
+      actions: Record<string, unknown>,
+      onClose?: (e?: unknown) => void
+    ) => void;
+  };
+
+  const native = getVelaNativeRenderer(chart) as
+    | (VelaNativeRendererLike & {
+        userDrawings?: VelaNativeRendererLike['userDrawings'] & {
+          drawings?: LiveOrthoDrawing[];
+          emit?: (intent: Record<string, unknown>) => void;
+          interaction?: OrthoInteractionLike;
+          toolbar?: OrthoToolbarLike;
+          popup?: OrthoPopupLike;
+        };
+      })
+    | null;
+
+  const ud = native?.userDrawings;
+  let internalEnabled = options?.getEnabled ? Boolean(options.getEnabled()) : loadVelaTrendlineOrthoLock();
+
+  const readEnabled = (): boolean =>
+    options?.getEnabled ? Boolean(options.getEnabled()) : internalEnabled;
+
+  if (!ud) {
+    return {
+      isEnabled: readEnabled,
+      setEnabled: (nextOn: boolean) => {
+        internalEnabled = Boolean(nextOn);
+        saveVelaTrendlineOrthoLock(internalEnabled);
+        options?.onChange?.(internalEnabled);
+      },
+      toggle: () => {
+        internalEnabled = !readEnabled();
+        saveVelaTrendlineOrthoLock(internalEnabled);
+        options?.onChange?.(internalEnabled);
+        return internalEnabled;
+      },
+      snapDrawingIds: () => false,
+      syncUi: () => {},
+      uninstall: () => {},
+    };
+  }
+
+  let activeDpopBtn: HTMLButtonElement | null = null;
+  let activeDpopTargets: LiveOrthoDrawing[] = [];
+  let activeFlyoutBtn: HTMLButtonElement | null = null;
+  let orthoSnapActive = false;
+
+  const findDrawingById = (id: string): LiveOrthoDrawing | undefined => {
+    if (typeof ud.interaction?.byId === 'function') {
+      const hit = ud.interaction.byId(id);
+      if (hit) return hit;
+    }
+    const list = (ud.drawings ?? []) as unknown as LiveOrthoDrawing[];
+    return list.find((d) => d && d.id === id);
+  };
+
+  const resolveOrthoProjector = (): OrthoProjectorLike | null => {
+    const raw = (ud.deps?.projector?.() ?? ud.interaction?.deps?.projector?.() ?? null) as
+      | Partial<OrthoProjectorLike>
+      | null;
+    if (
+      raw &&
+      typeof raw.xOf === 'function' &&
+      typeof raw.yOf === 'function' &&
+      typeof raw.pxToPoint === 'function'
+    ) {
+      return raw as OrthoProjectorLike;
+    }
+    return null;
+  };
+
+  const snapDrawingIds = (ids: string[]): boolean => {
+    if (!Array.isArray(ids) || ids.length === 0) return false;
+    const proj = resolveOrthoProjector();
+    if (!proj) return false;
+
+    const c = chart as {
+      drawings?: {
+        update?: (id: string, patch: { anchors: Array<{ time: number; price: number }> }) => void;
+      };
+    };
+
+    let changed = false;
+    const updatedDocs: SerializedDrawing[] = [];
+
+    for (const id of ids) {
+      const d = findDrawingById(id);
+      if (!d || d.locked || !isTrendlineOrthoType(d.type)) continue;
+      if (!Array.isArray(d.anchors) || d.anchors.length < 2) continue;
+      const a0 = d.anchors[0];
+      const a1 = d.anchors[1];
+      if (
+        !a0 ||
+        !a1 ||
+        !Number.isFinite(a0.time) ||
+        !Number.isFinite(a0.price) ||
+        !Number.isFinite(a1.time) ||
+        !Number.isFinite(a1.price)
+      ) {
+        continue;
+      }
+      const snapped = snapTrendlineAnchorsOrtho(a0, a1, proj, d.paneId || 'price');
+      if (snapped.anchorB.time === a1.time && snapped.anchorB.price === a1.price) {
+        continue;
+      }
+      const nextAnchors = [
+        { time: a0.time, price: a0.price },
+        snapped.anchorB,
+        ...d.anchors.slice(2).map((a) => ({ time: a.time, price: a.price })),
+      ];
+      if (typeof c?.drawings?.update === 'function') {
+        try {
+          c.drawings.update(d.id, { anchors: nextAnchors });
+          changed = true;
+          continue;
+        } catch {
+          // Fall through to direct instance update
+        }
+      }
+      d.anchors = nextAnchors;
+      if (typeof d.serialize === 'function') {
+        updatedDocs.push(d.serialize());
+      }
+      changed = true;
+    }
+
+    if (updatedDocs.length > 0) {
+      ud.emit?.({ kind: 'update', docs: updatedDocs });
+    }
+    if (changed) {
+      options?.onDrawingsAligned?.();
+    }
+    return changed;
+  };
+
+  const paintDpopBtn = () => {
+    const btn = activeDpopBtn;
+    if (!btn) return;
+    const on = readEnabled();
+    const tip = on
+      ? 'Straight H / V Line: ON (Click for Free Angle)'
+      : 'Straight H / V Line: OFF (Click to lock Horizontal / Vertical)';
+    btn.dataset.active = on ? '1' : '';
+    btn.dataset.tip = tip;
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.setAttribute('aria-label', tip);
+    btn.style.color = on ? '#00e0ff' : '';
+  };
+
+  const paintFlyoutBtn = () => {
+    const btn = activeFlyoutBtn;
+    if (!btn) return;
+    const on = readEnabled();
+    btn.dataset.selected = on ? '1' : '';
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const checkEl = btn.querySelector<HTMLElement>('[data-ortho-check="1"]');
+    const badgeEl = btn.querySelector<HTMLElement>('[data-ortho-badge="1"]');
+    const stateEl = btn.querySelector<HTMLElement>('[data-ortho-state="1"]');
+    if (checkEl) {
+      checkEl.innerHTML = on ? TRENDLINE_ORTHO_CHECK_SVG : '';
+      checkEl.style.color = on ? '#00e0ff' : '';
+    }
+    if (badgeEl) {
+      badgeEl.style.color = on ? '#00e0ff' : '';
+    }
+    if (stateEl) {
+      stateEl.textContent = on ? 'ON' : 'OFF';
+      stateEl.style.color = on ? '#00e0ff' : 'var(--vela-fg-muted, #848e9c)';
+    }
+  };
+
+  const syncUi = () => {
+    paintDpopBtn();
+    paintFlyoutBtn();
+  };
+
+  const setEnabled = (nextOn: boolean, alignIds?: string[]) => {
+    const normalized = Boolean(nextOn);
+    internalEnabled = normalized;
+    saveVelaTrendlineOrthoLock(normalized);
+    options?.onChange?.(normalized);
+    if (normalized && alignIds && alignIds.length > 0) {
+      snapDrawingIds(alignIds);
+    }
+    syncUi();
+  };
+
+  const toggle = (alignIds?: string[]): boolean => {
+    const next = !readEnabled();
+    setEnabled(next, alignIds);
+    return next;
+  };
+
+  // 1. Hook Vela's DrawingInteraction so Straight H/V applies during both placement & handle dragging
+  const interaction = ud.interaction;
+  const origDown =
+    interaction && typeof interaction.down === 'function'
+      ? interaction.down.bind(interaction)
+      : null;
+  const origMove =
+    interaction && typeof interaction.move === 'function'
+      ? interaction.move.bind(interaction)
+      : null;
+  const origResolveAngleSnapped =
+    interaction && typeof interaction.resolveAngleSnapped === 'function'
+      ? interaction.resolveAngleSnapped.bind(interaction)
+      : null;
+
+  if (interaction && origResolveAngleSnapped) {
+    interaction.resolveAngleSnapped = (pivot, paneId, x, y) => {
+      if (orthoSnapActive) {
+        const proj = resolveOrthoProjector();
+        interaction.snapAt = null;
+        if (proj) {
+          return resolveOrthoSnappedPoint(pivot, paneId, x, y, proj);
+        }
+      }
+      return origResolveAngleSnapped(pivot, paneId, x, y);
+    };
+  }
+
+  if (interaction && origDown) {
+    interaction.down = (x, y, mode = 'off', shift = false, mod = false) => {
+      const shouldOrtho =
+        readEnabled() &&
+        !shift &&
+        interaction.state?.kind === 'placing' &&
+        isTrendlineOrthoType(interaction.state?.draft?.type);
+      if (!shouldOrtho) {
+        origDown(x, y, mode, shift, mod);
+        return;
+      }
+      orthoSnapActive = true;
+      try {
+        origDown(x, y, mode, true, mod);
+      } finally {
+        orthoSnapActive = false;
+      }
+    };
+  }
+
+  if (interaction && origMove) {
+    interaction.move = (x, y, mode = 'off', shift = false) => {
+      if (!readEnabled() || shift) {
+        origMove(x, y, mode, shift);
+        return;
+      }
+      const st = interaction.state;
+      let shouldOrtho = false;
+      if (st?.kind === 'placing' && isTrendlineOrthoType(st.draft?.type)) {
+        shouldOrtho = true;
+      } else if (st?.kind === 'pressed' && typeof st.handle === 'number' && st.handle >= 0 && st.id) {
+        const d = findDrawingById(st.id);
+        if (d && isTrendlineOrthoType(d.type)) {
+          shouldOrtho = true;
+        }
+      }
+      if (!shouldOrtho) {
+        origMove(x, y, mode, shift);
+        return;
+      }
+      orthoSnapActive = true;
+      try {
+        origMove(x, y, mode, true);
+      } finally {
+        orthoSnapActive = false;
+      }
+    };
+  }
+
+  // 2. Hook Vela's left toolbar Lines sub-menu (`.vela-dtb-flyout`) to expose Straight H/V toggle
+  const toolbar = ud.toolbar;
+  const origOpenGroupFlyout =
+    toolbar && typeof toolbar.openGroupFlyout === 'function'
+      ? toolbar.openGroupFlyout.bind(toolbar)
+      : null;
+
+  const groupContainsTrendline = (group: {
+    tools?: Array<{ type?: string }>;
+    sections?: Array<{ tools?: Array<{ type?: string }> }>;
+  }): boolean => {
+    if (Array.isArray(group.tools) && group.tools.some((t) => t?.type === 'trendline')) {
+      return true;
+    }
+    if (
+      Array.isArray(group.sections) &&
+      group.sections.some((sec) => Array.isArray(sec?.tools) && sec.tools.some((t) => t?.type === 'trendline'))
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  if (toolbar && origOpenGroupFlyout) {
+    toolbar.openGroupFlyout = (group) => {
+      activeFlyoutBtn = null;
+      origOpenGroupFlyout(group);
+      const fly = toolbar.flyout;
+      if (!fly || !group || !groupContainsTrendline(group)) return;
+      if (fly.querySelector('[data-sentinel-trendline-ortho-flyout="1"]')) return;
+
+      const sep =
+        typeof toolbar.flyoutSeparator === 'function'
+          ? toolbar.flyoutSeparator()
+          : (() => {
+              const div = document.createElement('div');
+              div.style.cssText = 'height:1px;margin:4px 8px;background:var(--vela-border, rgba(255,255,255,0.12));';
+              return div;
+            })();
+      fly.appendChild(sep);
+
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'vela-dtb-item';
+      item.dataset.sentinelTrendlineOrthoFlyout = '1';
+      item.dataset.testid = 'vela-flyout-trendline-ortho-btn';
+      item.setAttribute('aria-label', 'Straight H / V Line');
+      item.style.cssText =
+        'display:flex;align-items:center;gap:10px;padding:4px 10px 4px 6px;cursor:pointer;color:inherit;border-radius:var(--vela-radius-sm, 4px);font-size:13px;white-space:nowrap;min-width:148px;border:none;background:transparent;';
+
+      const badge = document.createElement('span');
+      badge.className = 'vela-dtb-badge';
+      badge.dataset.orthoBadge = '1';
+      badge.style.cssText = 'width:18px;height:18px;display:flex;align-items:center;justify-content:center;flex:none;';
+      badge.innerHTML = TRENDLINE_ORTHO_ICON_SVG.replace('<svg ', '<svg width="16" height="16" ');
+      item.appendChild(badge);
+
+      const label = document.createElement('span');
+      label.textContent = 'Straight H / V';
+      label.style.cssText = 'flex:1 1 auto;text-align:left;';
+      item.appendChild(label);
+
+      const check = document.createElement('span');
+      check.dataset.orthoCheck = '1';
+      check.style.cssText = 'width:14px;height:14px;display:flex;align-items:center;justify-content:center;flex:none;';
+      item.appendChild(check);
+
+      const stateTag = document.createElement('span');
+      stateTag.dataset.orthoState = '1';
+      stateTag.style.cssText =
+        'flex:none;font-size:10px;font-weight:700;letter-spacing:0.04em;min-width:22px;text-align:right;';
+      item.appendChild(stateTag);
+
+      item.addEventListener('pointerdown', (e) => e.stopPropagation());
+      item.addEventListener('click', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        toggle();
+      });
+
+      fly.appendChild(item);
+      activeFlyoutBtn = item;
+      paintFlyoutBtn();
+    };
+  }
+
+  // 3. Hook Vela's floating trendline sub-menu (`.vela-dpop`) to expose Straight H/V toggle
+  const popup = ud.popup;
+  const origPopupOpen =
+    popup && typeof popup.open === 'function' ? popup.open.bind(popup) : null;
+
+  if (popup && origPopupOpen) {
+    popup.open = (drawings, anchor, actions, onClose) => {
+      activeDpopBtn = null;
+      activeDpopTargets = [];
+      origPopupOpen(drawings, anchor, actions, onClose);
+      const el = popup.el;
+      if (!el || !Array.isArray(drawings) || drawings.length === 0) return;
+      if (!drawings.every((d) => isTrendlineOrthoType(d?.type))) return;
+      if (el.querySelector('[data-sentinel-trendline-ortho-dpop="1"]')) return;
+
+      const bar = el.firstElementChild as HTMLElement | null;
+      if (!bar) return;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'vela-dpop-btn';
+      btn.dataset.sentinelTrendlineOrthoDpop = '1';
+      btn.dataset.testid = 'vela-dpop-trendline-ortho-btn';
+      btn.style.cssText =
+        'width:28px;height:28px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:inherit;border:none;border-radius:5px;padding:0;';
+      btn.innerHTML = TRENDLINE_ORTHO_ICON_SVG.replace('<svg ', '<svg width="16" height="16" ');
+
+      btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        const ids = activeDpopTargets.map((d) => d.id);
+        toggle(ids);
+      });
+
+      // Insert right before the bar divider (or before Lock/Delete buttons) for natural grouping with line style controls
+      const barChildren = Array.from(bar.children) as HTMLElement[];
+      const divider = barChildren.find(
+        (child) => child.tagName === 'DIV' && (child.style.width === '1px' || child.offsetWidth === 1)
+      );
+      if (divider && divider.parentElement === bar) {
+        bar.insertBefore(btn, divider);
+      } else {
+        bar.appendChild(btn);
+      }
+
+      activeDpopBtn = btn;
+      activeDpopTargets = [...drawings];
+      paintDpopBtn();
+      popup.reposition?.();
+    };
+  }
+
+  const onSyncEvent = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ enabled?: boolean }>).detail;
+    if (typeof detail?.enabled === 'boolean') {
+      internalEnabled = detail.enabled;
+    }
+    syncUi();
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener(VELA_TRENDLINE_ORTHO_EVENT, onSyncEvent);
+  }
+
+  return {
+    isEnabled: readEnabled,
+    setEnabled,
+    toggle,
+    snapDrawingIds,
+    syncUi,
+    uninstall: () => {
+      try {
+        if (typeof window !== 'undefined') {
+          window.removeEventListener(VELA_TRENDLINE_ORTHO_EVENT, onSyncEvent);
+        }
+        if (interaction && origDown) interaction.down = origDown;
+        if (interaction && origMove) interaction.move = origMove;
+        if (interaction && origResolveAngleSnapped) {
+          interaction.resolveAngleSnapped = origResolveAngleSnapped;
+        }
+        if (toolbar && origOpenGroupFlyout) toolbar.openGroupFlyout = origOpenGroupFlyout;
+        if (popup && origPopupOpen) popup.open = origPopupOpen;
+        activeDpopBtn?.remove();
+        activeDpopBtn = null;
+        activeDpopTargets = [];
+        activeFlyoutBtn?.remove();
+        activeFlyoutBtn = null;
+      } catch {
+        // Safe guard
+      }
+    },
+  };
+}
+

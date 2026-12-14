@@ -725,6 +725,8 @@ const GROUP_EVENT_LABELS: Record<string, string> = {
   swing_bos: 'Swing BOS',
   swing_bos_first: 'Swing 1st BOS',
   liquidity_sweep: 'Liquidity Sweep',
+  cisd: 'CISD',
+  cisd_after_sweep: 'CISD after Liquidity Sweep',
   fvg_tap: 'FVG tap',
   fvg_formed: 'New FVG',
   htf_fvg_dtap: 'HTF FVG D-Tap',

@@ -450,13 +450,17 @@ export function subscribeFirebaseNotes(
       const list: AnalysisNoteRecord[] = snap.docs
         .map((docSnap) => {
           const d = docSnap.data();
+          const rawSnap =
+            typeof d.snapshotDataUrl === 'string' && d.snapshotDataUrl.startsWith('data:image/')
+              ? d.snapshotDataUrl
+              : null;
           return {
             id: docSnap.id,
             symbol: typeof d.symbol === 'string' ? sanitizeSymbol(d.symbol) : 'BTCUSDT',
             timeframe: typeof d.timeframe === 'string' ? sanitizeInterval(d.timeframe) : '15',
             title: typeof d.title === 'string' ? d.title : 'Note',
             content: typeof d.body === 'string' ? d.body : '',
-            snapshotDataUrl: null,
+            snapshotDataUrl: rawSnap,
             createdAt: timestampToIso(d.createdAt),
             updatedAt: timestampToIso(d.updatedAt),
           };
@@ -474,6 +478,8 @@ export function subscribeFirebaseNotes(
   );
 }
 
+const MAX_FIREBASE_NOTE_SNAPSHOT_CHARS = 480_000;
+
 export async function saveFirebaseNote(
   uid: string,
   note: {
@@ -482,6 +488,7 @@ export async function saveFirebaseNote(
     timeframe: string;
     title: string;
     content: string;
+    snapshotDataUrl?: string | null;
   }
 ): Promise<string> {
   const safeUid = sanitizeId(uid, 'u');
@@ -497,6 +504,12 @@ export async function saveFirebaseNote(
   const body = (note.content.trim() || '-').slice(0, MAX_NOTE_BODY_LENGTH);
   const symbol = sanitizeSymbol(note.symbol);
   const timeframe = sanitizeInterval(note.timeframe);
+  const snapshotDataUrl =
+    typeof note.snapshotDataUrl === 'string' &&
+    note.snapshotDataUrl.startsWith('data:image/') &&
+    note.snapshotDataUrl.length <= MAX_FIREBASE_NOTE_SNAPSHOT_CHARS
+      ? note.snapshotDataUrl
+      : null;
 
   try {
     const existing = await getDoc(noteRef);
@@ -507,6 +520,7 @@ export async function saveFirebaseNote(
         timeframe,
         title,
         body,
+        snapshotDataUrl,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -516,6 +530,7 @@ export async function saveFirebaseNote(
         timeframe,
         title,
         body,
+        snapshotDataUrl,
         updatedAt: serverTimestamp(),
       });
     }

@@ -146,6 +146,7 @@ export interface SmcSignalEvent {
     | 'fvg_formed'
     | 'fvg_tap'
     | 'cisd'
+    | 'cisd_after_sweep'
     | 'liquidity_sweep'
     | 'three_drive'
     | 'three_drive_rsi';
@@ -214,6 +215,7 @@ interface PivotState {
   level: number;
   lastLevel: number;
   crossed: boolean;
+  crossedBarIndex: number;
   barIndex: number;
   time: number;
   lastTime: number;
@@ -233,6 +235,7 @@ class LegTracker {
     level: Number.NaN,
     lastLevel: Number.NaN,
     crossed: false,
+    crossedBarIndex: -1,
     barIndex: -1,
     time: Number.NaN,
     lastTime: Number.NaN,
@@ -241,6 +244,7 @@ class LegTracker {
     level: Number.NaN,
     lastLevel: Number.NaN,
     crossed: false,
+    crossedBarIndex: -1,
     barIndex: -1,
     time: Number.NaN,
     lastTime: Number.NaN,
@@ -264,29 +268,48 @@ class LegTracker {
       if (l[k] < minAfter) minAfter = l[k];
     }
 
-    if (h[i - s] > maxAfter) {
+    const isPivotHigh = h[i - s] > maxAfter;
+    const isPivotLow = l[i - s] < minAfter;
+
+    if (isPivotHigh) {
       this.leg = 0;
-    } else if (l[i - s] < minAfter) {
+    } else if (isPivotLow) {
       this.leg = 1;
     }
 
     const change = this.leg - prev;
-    if (change === 1) {
+    const registerLow =
+      change === 1 ||
+      (isPivotLow &&
+        !isPivotHigh &&
+        this.low.crossed &&
+        this.low.crossedBarIndex >= 0 &&
+        i - s >= this.low.crossedBarIndex);
+    const registerHigh =
+      change === -1 ||
+      (isPivotHigh &&
+        this.high.crossed &&
+        this.high.crossedBarIndex >= 0 &&
+        i - s >= this.high.crossedBarIndex);
+
+    if (registerLow) {
       this.low.lastLevel = this.low.level;
       this.low.lastTime = this.low.time;
       this.low.level = l[i - s];
       this.low.time = ts[i - s];
       this.low.crossed = false;
+      this.low.crossedBarIndex = -1;
       this.low.barIndex = i - s;
       this.hist.push({ kind: 'low', barIndex: i - s, time: ts[i - s], price: l[i - s] });
       if (this.hist.length > 12) this.hist.shift();
       this.totalPivots += 1;
-    } else if (change === -1) {
+    } else if (registerHigh) {
       this.high.lastLevel = this.high.level;
       this.high.lastTime = this.high.time;
       this.high.level = h[i - s];
       this.high.time = ts[i - s];
       this.high.crossed = false;
+      this.high.crossedBarIndex = -1;
       this.high.barIndex = i - s;
       this.hist.push({ kind: 'high', barIndex: i - s, time: ts[i - s], price: h[i - s] });
       if (this.hist.length > 12) this.hist.shift();
@@ -706,6 +729,15 @@ export function computeSmcAnalysis(
   // Track recent un-swept local high/low liquidity pools for Liquidity Sweep (LS) detection
   const localHighPools: Array<{ price: number; time: number; barIdx: number; resolved: boolean }> = [];
   const localLowPools: Array<{ price: number; time: number; barIdx: number; resolved: boolean }> = [];
+  const sweepCandidates: Array<{
+    barIndex: number;
+    direction: 'bullish' | 'bearish';
+    level: number;
+    strictLs: boolean;
+    consumed: boolean;
+  }> = [];
+  const sweptPeriodHighKeys = new Set<string>();
+  const sweptPeriodLowKeys = new Set<string>();
 
   // Trailing swing extremes for Strong/Weak High & Strong/Weak Low lines & Premium/Discount zones
   let trailingTop = h[0];
@@ -767,21 +799,23 @@ export function computeSmcAnalysis(
     tier: 'internal' | 'swing',
     trk: LegTracker,
     extraHighOk: boolean,
-    extraLowOk: boolean
+    extraLowOk: boolean,
+    drawHighLine = true,
+    drawLowLine = true
   ) => {
     const pHigh = trk.high;
     if (
       !Number.isNaN(pHigh.level) &&
       !pHigh.crossed &&
       extraHighOk &&
-      c[i] > pHigh.level &&
-      c[i - 1] <= pHigh.level
+      c[i] > pHigh.level
     ) {
       const currentBias = tier === 'swing' ? swingBiasNum : internalBiasNum;
       const isChoch = currentBias === -1;
       const kind: 'BOS' | 'CHoCH' = isChoch ? 'CHoCH' : 'BOS';
       const tag: 'choch' | 'bos' = isChoch ? 'choch' : 'bos';
       pHigh.crossed = true;
+      pHigh.crossedBarIndex = i;
 
       if (tier === 'swing') swingBiasNum = 1;
       else internalBiasNum = 1;
@@ -803,19 +837,21 @@ export function computeSmcAnalysis(
         });
       }
 
-      const pivotTime = pHigh.barIndex >= 0 ? ts[pHigh.barIndex] : ts[Math.max(0, i - trk.size)];
-      const brk: StructureBreak = {
-        id: `${tier}-bull-${pivotTime}-${ts[i]}`,
-        tier,
-        kind,
-        direction: 'bull',
-        price: pHigh.level,
-        startTime: pivotTime,
-        endTime: ts[i],
-        isFirstBos,
-      };
-      if (tier === 'swing') swingBreaks.push(brk);
-      else internalBreaks.push(brk);
+      if (drawHighLine || isFirstBos) {
+        const pivotTime = pHigh.barIndex >= 0 ? ts[pHigh.barIndex] : ts[Math.max(0, i - trk.size)];
+        const brk: StructureBreak = {
+          id: `${tier}-bull-${pivotTime}-${ts[i]}`,
+          tier,
+          kind,
+          direction: 'bull',
+          price: pHigh.level,
+          startTime: pivotTime,
+          endTime: ts[i],
+          isFirstBos,
+        };
+        if (tier === 'swing') swingBreaks.push(brk);
+        else internalBreaks.push(brk);
+      }
 
       events.push({
         barIndex: i,
@@ -833,14 +869,14 @@ export function computeSmcAnalysis(
       !Number.isNaN(pLow.level) &&
       !pLow.crossed &&
       extraLowOk &&
-      c[i] < pLow.level &&
-      c[i - 1] >= pLow.level
+      c[i] < pLow.level
     ) {
       const currentBias = tier === 'swing' ? swingBiasNum : internalBiasNum;
       const isChoch = currentBias === 1;
       const kind: 'BOS' | 'CHoCH' = isChoch ? 'CHoCH' : 'BOS';
       const tag: 'choch' | 'bos' = isChoch ? 'choch' : 'bos';
       pLow.crossed = true;
+      pLow.crossedBarIndex = i;
 
       if (tier === 'swing') swingBiasNum = -1;
       else internalBiasNum = -1;
@@ -862,19 +898,21 @@ export function computeSmcAnalysis(
         });
       }
 
-      const pivotTime = pLow.barIndex >= 0 ? ts[pLow.barIndex] : ts[Math.max(0, i - trk.size)];
-      const brk: StructureBreak = {
-        id: `${tier}-bear-${pivotTime}-${ts[i]}`,
-        tier,
-        kind,
-        direction: 'bear',
-        price: pLow.level,
-        startTime: pivotTime,
-        endTime: ts[i],
-        isFirstBos,
-      };
-      if (tier === 'swing') swingBreaks.push(brk);
-      else internalBreaks.push(brk);
+      if (drawLowLine || isFirstBos) {
+        const pivotTime = pLow.barIndex >= 0 ? ts[pLow.barIndex] : ts[Math.max(0, i - trk.size)];
+        const brk: StructureBreak = {
+          id: `${tier}-bear-${pivotTime}-${ts[i]}`,
+          tier,
+          kind,
+          direction: 'bear',
+          price: pLow.level,
+          startTime: pivotTime,
+          endTime: ts[i],
+          isFirstBos,
+        };
+        if (tier === 'swing') swingBreaks.push(brk);
+        else internalBreaks.push(brk);
+      }
 
       events.push({
         barIndex: i,
@@ -981,10 +1019,14 @@ export function computeSmcAnalysis(
       const minWickAtrOk = curAtr <= 0 || barRange >= curAtr * 0.22;
 
       let bestBearSweep: { price: number; time: number } | null = null;
+      let bestBearPoolSweepPrice: number | null = null;
       for (const pool of localHighPools) {
         if (pool.resolved || pool.barIdx >= i) continue;
         if (h[i] > pool.price) {
           pool.resolved = true;
+          if (bestBearPoolSweepPrice === null || pool.price > bestBearPoolSweepPrice) {
+            bestBearPoolSweepPrice = pool.price;
+          }
           const isBearLs =
             minWickAtrOk &&
             c[i] < pool.price &&
@@ -1011,13 +1053,32 @@ export function computeSmcAnalysis(
           direction: 'bearish',
           level: bestBearSweep.price,
         });
+        sweepCandidates.push({
+          barIndex: i,
+          direction: 'bearish',
+          level: bestBearSweep.price,
+          strictLs: true,
+          consumed: false,
+        });
+      } else if (bestBearPoolSweepPrice !== null) {
+        sweepCandidates.push({
+          barIndex: i,
+          direction: 'bearish',
+          level: bestBearPoolSweepPrice,
+          strictLs: false,
+          consumed: false,
+        });
       }
 
       let bestBullSweep: { price: number; time: number } | null = null;
+      let bestBullPoolSweepPrice: number | null = null;
       for (const pool of localLowPools) {
         if (pool.resolved || pool.barIdx >= i) continue;
         if (l[i] < pool.price) {
           pool.resolved = true;
+          if (bestBullPoolSweepPrice === null || pool.price < bestBullPoolSweepPrice) {
+            bestBullPoolSweepPrice = pool.price;
+          }
           const isBullLs =
             minWickAtrOk &&
             c[i] > pool.price &&
@@ -1044,6 +1105,48 @@ export function computeSmcAnalysis(
           direction: 'bullish',
           level: bestBullSweep.price,
         });
+        sweepCandidates.push({
+          barIndex: i,
+          direction: 'bullish',
+          level: bestBullSweep.price,
+          strictLs: true,
+          consumed: false,
+        });
+      } else if (bestBullPoolSweepPrice !== null) {
+        sweepCandidates.push({
+          barIndex: i,
+          direction: 'bullish',
+          level: bestBullPoolSweepPrice,
+          strictLs: false,
+          consumed: false,
+        });
+      }
+
+      for (const pl of periodLevels) {
+        if (!Number.isFinite(pl.price)) continue;
+        const isHighLevel = pl.label === 'PDH' || pl.label === 'PWH' || pl.label === 'PMH';
+        const isLowLevel = pl.label === 'PDL' || pl.label === 'PWL' || pl.label === 'PML';
+        const pKey = `${pl.label}:${pl.price}`;
+        if (isHighLevel && !sweptPeriodHighKeys.has(pKey) && h[i] > pl.price && h[i - 1] <= pl.price) {
+          sweptPeriodHighKeys.add(pKey);
+          sweepCandidates.push({
+            barIndex: i,
+            direction: 'bearish',
+            level: pl.price,
+            strictLs: c[i] < pl.price,
+            consumed: false,
+          });
+        }
+        if (isLowLevel && !sweptPeriodLowKeys.has(pKey) && l[i] < pl.price && l[i - 1] >= pl.price) {
+          sweptPeriodLowKeys.add(pKey);
+          sweepCandidates.push({
+            barIndex: i,
+            direction: 'bullish',
+            level: pl.price,
+            strictLs: c[i] > pl.price,
+            consumed: false,
+          });
+        }
       }
     }
     if (equalTracker.high.barIndex !== prevEqHIdx && equalTracker.high.barIndex >= 0) {
@@ -1189,13 +1292,23 @@ export function computeSmcAnalysis(
       const bullishBar = !internalFilterConfluence || upperWick < lowerWick;
       const bearishBar = !internalFilterConfluence || upperWick > lowerWick;
 
-      const highDistinct =
-        (Number.isNaN(swing.high.level) || internal.high.level !== swing.high.level) && bullishBar;
-      const lowDistinct =
-        (Number.isNaN(swing.low.level) || internal.low.level !== swing.low.level) && bearishBar;
+      const highVisualDistinct =
+        Number.isNaN(swing.high.level) || internal.high.level !== swing.high.level;
+      const lowVisualDistinct =
+        Number.isNaN(swing.low.level) || internal.low.level !== swing.low.level;
 
-      checkStructure(i, 'internal', internal, highDistinct, lowDistinct);
-      checkStructure(i, 'swing', swing, true, true);
+      // Never suppress internal structure events/state when internal & swing share the same pivot price;
+      // only pass visualDistinct to avoid drawing duplicate non-1st-BOS lines over swing lines.
+      checkStructure(
+        i,
+        'internal',
+        internal,
+        bullishBar,
+        bearishBar,
+        highVisualDistinct,
+        lowVisualDistinct
+      );
+      checkStructure(i, 'swing', swing, true, true, true, true);
     }
 
     barBiases[i] = internalBiasNum;
@@ -1353,7 +1466,44 @@ export function computeSmcAnalysis(
   }
 
   const cisd = detectCisdLevels(ts, o, c);
-  for (const ev of cisd.events) events.push(ev);
+  const CISD_SWEEP_MAX_BARS = 8;
+  for (const ev of cisd.events) {
+    events.push(ev);
+    let matchedSweep = false;
+    for (let s = sweepCandidates.length - 1; s >= 0; s -= 1) {
+      const cand = sweepCandidates[s];
+      if (cand.consumed || cand.direction !== ev.direction) continue;
+      const deltaBars = ev.barIndex - cand.barIndex;
+      if (deltaBars < 0) continue;
+      if (deltaBars > CISD_SWEEP_MAX_BARS) break;
+      const reclaimed =
+        cand.strictLs ||
+        (ev.direction === 'bullish' ? c[ev.barIndex] > cand.level : c[ev.barIndex] < cand.level);
+      if (reclaimed) {
+        matchedSweep = true;
+        break;
+      }
+    }
+    if (matchedSweep) {
+      for (const cand of sweepCandidates) {
+        if (
+          !cand.consumed &&
+          cand.direction === ev.direction &&
+          cand.barIndex <= ev.barIndex &&
+          ev.barIndex - cand.barIndex <= CISD_SWEEP_MAX_BARS
+        ) {
+          cand.consumed = true;
+        }
+      }
+      events.push({
+        barIndex: ev.barIndex,
+        time: ev.time,
+        event: 'cisd_after_sweep',
+        direction: ev.direction,
+        level: ev.level,
+      });
+    }
+  }
   events.sort((a, b) => a.barIndex - b.barIndex);
 
   const oteZone = computeActiveOteZone(ts, h, l, swing, internal, oteLow, oteHigh);

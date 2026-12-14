@@ -112,6 +112,20 @@ export const SMC_EVENT_GROUPS: readonly SmcEventGroupDefinition[] = [
         group: 'market_structure',
         description: 'Long-wick sweep above/below local high/low followed by immediate reversal close.',
       },
+      {
+        id: 'cisd',
+        label: 'CISD',
+        shortLabel: 'CISD',
+        group: 'market_structure',
+        description: 'Change in State of Delivery: closed candle breaks the open of the preceding opposite candle delivery sequence.',
+      },
+      {
+        id: 'cisd_after_sweep',
+        label: 'CISD after Liquidity Sweep',
+        shortLabel: 'CISD + Sweep',
+        group: 'market_structure',
+        description: 'Confirmed CISD occurring within 0–8 closed candles after a matching-direction liquidity sweep.',
+      },
     ],
   },
   {

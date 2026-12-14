@@ -483,3 +483,136 @@ test('price_then_smc evaluates internal_choch strictly on closed bar after tappe
     db.close();
   }
 });
+
+test('validateAndNormalizeAiTradeRuleDraft prioritizes explicit account over stale accountLabel', () => {
+  const accountOptions = [
+    { account: 'paper' as const, label: 'Paper', connected: true },
+    { account: 'bybit_1' as const, label: 'Bybit 1k', connected: true },
+    { account: 'bybit_2' as const, label: 'Bybit Swing', connected: false },
+  ];
+  const res = validateAndNormalizeAiTradeRuleDraft(
+    {
+      account: 'bybit_1',
+      accountLabel: 'Paper',
+      symbol: 'BTCUSDT',
+      timeframe: '15',
+      kind: 'conditional_exit',
+      exitCondition: 'candle_close_below',
+      exitLevel: 95000,
+    },
+    { accountOptions }
+  );
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.draft.account, 'bybit_1');
+    assert.equal(res.draft.accountLabel, 'Bybit 1k');
+  }
+});
+
+test('AiTradeWorker ignores pre-creation 1m candle wicks and handles out-of-order confirmed closes + Bybit hedge-mode retry', async () => {
+  const db = new AppDatabase(':memory:');
+  try {
+    const user = db.createUser('orderfix@example.com', 'OrderFix', 'hash');
+    db.upsertTradeCredentials(user.id, {
+      apiKeyEnc: encryptVaultSecret('test-key-1234567890'),
+      apiSecretEnc: encryptVaultSecret('test-secret-1234567890123'),
+      apiKeyMask: 'test••••7890',
+      testnet: true,
+      environment: 'testnet',
+      accountSlot: 'bybit_1',
+    });
+
+    const rule = db.createAiTradeRule(user.id, {
+      account: 'bybit_1',
+      accountLabel: 'Bybit 1',
+      symbol: 'ETHUSDT',
+      timeframe: '15',
+      kind: 'conditional_entry',
+      side: 'Buy',
+      entryMode: 'price_then_price',
+      tapPrice: 3000,
+      triggerPrice: 3050,
+      slAnchor: 'fixed_price',
+      fixedSlPrice: 2950,
+      riskUsd: 50,
+      rrRatio: 2,
+      rationale: 'Tap 3000 then reach 3050 on Bybit Hedge Mode',
+      status: 'waiting_tap',
+      armReferencePrice: 3040,
+      tappedAtMs: null,
+      tappedPrice: null,
+      executedOrderId: null,
+      executedEntryPrice: null,
+      executedQty: null,
+      executedSl: null,
+      executedTp: null,
+      errorMessage: null,
+      executedAt: null,
+    });
+
+    const placedOrders: PlaceBybitOrderRequest[] = [];
+    const mockBybitClient = {
+      placeOrder: async (req: PlaceBybitOrderRequest) => {
+        placedOrders.push(req);
+        if (req.positionIdx === undefined) {
+          const err = new Error('Bybit API (10001): position idx not match position mode') as Error & {
+            retCode: number;
+          };
+          err.retCode = 10001;
+          throw err;
+        }
+        return { orderId: 'bybit-hedge-entry-1', orderLinkId: 'link-hedge-1' };
+      },
+    };
+
+    const mockRest = {
+      getLinearPerpInstruments: async () => [buildInstrument({ symbol: 'ETHUSDT', tickSize: 0.01, qtyStep: 0.01, minOrderQty: 0.01 })],
+      getKlines: async () => ({ klines: [] }),
+    } as unknown as BybitRestClient;
+
+    const wsHub = new BybitWsHub();
+    const mockPaperWorker = { refreshUser: () => {} } as unknown as PaperTradingWorker;
+    const worker = new AiTradeWorker(db, mockRest, wsHub, mockPaperWorker, undefined, {
+      bybitClientFactory: () => mockBybitClient as never,
+    });
+    worker.refresh(user.id);
+
+    // 1. A 1m candle that opened BEFORE rule creation (e.g., 30s earlier) whose wick touched 3000..3050
+    // MUST NOT falsely tap or trigger the rule!
+    const createdMs = Date.parse(rule.createdAt);
+    const preOpenSec = Math.floor((createdMs - 30_000) / 1000);
+    await worker.handleKlineUpdate('ETHUSDT', '1', {
+      time: preOpenSec,
+      startTimeMs: preOpenSec * 1000,
+      open: 3040,
+      high: 3060,
+      low: 2990,
+      close: 3045,
+      volume: 10,
+      turnover: 30000,
+      confirm: false,
+    });
+    assert.equal(db.getAiTradeRule(user.id, rule.id)?.status, 'waiting_tap');
+    assert.equal(placedOrders.length, 0);
+
+    // 2. Live ticker dips to 3000 -> taps rule
+    await worker.handleTickerTick('ETHUSDT', 3000);
+    assert.equal(db.getAiTradeRule(user.id, rule.id)?.status, 'waiting_trigger');
+
+    // 3. Live ticker reaches 3050 -> executes on Bybit, hits Hedge Mode 10001 on positionIdx=undefined,
+    // and automatically retries with positionIdx=1 (Buy)
+    await worker.handleTickerTick('ETHUSDT', 3050);
+    const executed = db.getAiTradeRule(user.id, rule.id);
+    assert.equal(executed?.status, 'executed');
+    assert.equal(executed?.executedOrderId, 'bybit-hedge-entry-1');
+    assert.equal(placedOrders.length, 2);
+    assert.equal(placedOrders[0].positionIdx, undefined);
+    assert.equal(placedOrders[1].positionIdx, 1);
+    assert.equal(placedOrders[1].side, 'Buy');
+    assert.equal(placedOrders[1].stopLoss, 2950);
+    assert.equal(placedOrders[1].takeProfit, 3250);
+  } finally {
+    db.close();
+  }
+});
+

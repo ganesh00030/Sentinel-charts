@@ -69,6 +69,7 @@ interface AiChartBotPanelProps {
   onCreateAiTradeRule?: (draft: AiTradeRuleDraft) => Promise<void> | void;
   onCancelAiTradeRule?: (ruleId: string) => Promise<void> | void;
   onDeleteAiTradeRule?: (ruleId: string) => Promise<void> | void;
+  onRefreshAiTradeRules?: () => Promise<void> | void;
   onOpenAuth?: () => void;
   onClose: () => void;
 }
@@ -96,6 +97,8 @@ const SMC_TRIGGER_OPTIONS: Array<{ value: AiTradeSmcTrigger; label: string }> = 
   { value: 'swing_choch', label: 'Swing CHoCH' },
   { value: 'swing_bos', label: 'Swing BOS' },
   { value: 'swing_bos_first', label: 'Swing 1st BOS' },
+  { value: 'cisd', label: 'CISD' },
+  { value: 'cisd_after_sweep', label: 'CISD after Liquidity Sweep' },
 ];
 
 const SL_ANCHOR_OPTIONS: Array<{ value: AiTradeSlAnchor; label: string }> = [
@@ -170,6 +173,7 @@ export function AiChartBotPanel({
   onCreateAiTradeRule,
   onCancelAiTradeRule,
   onDeleteAiTradeRule,
+  onRefreshAiTradeRules,
   onOpenAuth,
   onClose,
 }: AiChartBotPanelProps) {
@@ -192,9 +196,12 @@ export function AiChartBotPanel({
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AiChartBotResponse | null>(null);
   const [editableTradeRules, setEditableTradeRules] = useState<AiTradeRuleDraft[]>([]);
+  const [numericInputText, setNumericInputText] = useState<Record<string, string>>({});
   const [ruleArmBusy, setRuleArmBusy] = useState<Record<number, boolean>>({});
   const [ruleArmError, setRuleArmError] = useState<Record<number, string>>({});
   const [ruleManageBusy, setRuleManageBusy] = useState<Record<string, boolean>>({});
+  const [ruleManageError, setRuleManageError] = useState<string | null>(null);
+  const [refreshingRules, setRefreshingRules] = useState(false);
   const [appliedState, setAppliedState] = useState<{
     indicators?: boolean;
     script?: boolean;
@@ -205,6 +212,7 @@ export function AiChartBotPanel({
   useEffect(() => {
     if (!result?.suggestedTradeRules) {
       setEditableTradeRules([]);
+      setNumericInputText({});
       return;
     }
     setEditableTradeRules(
@@ -217,6 +225,7 @@ export function AiChartBotPanel({
             : defaultRiskUsd,
       }))
     );
+    setNumericInputText({});
     setRuleArmError({});
     setRuleArmBusy({});
   }, [result, defaultAccount, defaultRiskUsd]);
@@ -246,6 +255,7 @@ export function AiChartBotPanel({
         ticker,
         indicators,
         accountOptions: resolvedAccountOptions,
+        defaultAccount,
         defaultRiskUsd,
         recentCandles: klines.slice(-40).map((c) => ({
           time: c.time,
@@ -261,6 +271,30 @@ export function AiChartBotPanel({
       setError(err instanceof Error ? err.message : 'AI Chart Bot request failed');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const getNumericFieldValue = (idx: number, field: string, numericVal: number | null | undefined): string => {
+    const key = `${idx}:${field}`;
+    if (key in numericInputText) {
+      return numericInputText[key];
+    }
+    return typeof numericVal === 'number' && Number.isFinite(numericVal) && numericVal > 0
+      ? String(numericVal)
+      : '';
+  };
+
+  const handleNumericFieldChange = (
+    idx: number,
+    field: 'exitLevel' | 'tapPrice' | 'triggerPrice' | 'fixedSlPrice' | 'riskUsd' | 'rrRatio',
+    raw: string
+  ) => {
+    const key = `${idx}:${field}`;
+    setNumericInputText((prev) => ({ ...prev, [key]: raw }));
+    const trimmed = raw.trim();
+    const parsed = trimmed === '' ? 0 : Number(trimmed);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      patchDraft(idx, { [field]: parsed } as Partial<AiTradeRuleDraft>);
     }
   };
 
@@ -685,14 +719,12 @@ export function AiChartBotPanel({
                                       Exit Level
                                     </span>
                                     <Input
-                                      type="number"
-                                      step="any"
+                                      type="text"
+                                      inputMode="decimal"
                                       disabled={isArmed}
-                                      value={draft.exitLevel ?? ''}
+                                      value={getNumericFieldValue(idx, 'exitLevel', draft.exitLevel)}
                                       onChange={(e) =>
-                                        patchDraft(idx, {
-                                          exitLevel: Number(e.target.value) || 0,
-                                        })
+                                        handleNumericFieldChange(idx, 'exitLevel', e.target.value)
                                       }
                                       className="h-8 text-xs font-mono-tabular bg-card"
                                     />
@@ -702,17 +734,41 @@ export function AiChartBotPanel({
                                 <>
                                   <label className="space-y-1">
                                     <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">
+                                      Trigger Type
+                                    </span>
+                                    <select
+                                      disabled={isArmed}
+                                      value={draft.entryMode ?? 'price_then_smc'}
+                                      onChange={(e) => {
+                                        const nextMode =
+                                          e.target.value === 'price_then_price'
+                                            ? 'price_then_price'
+                                            : 'price_then_smc';
+                                        patchDraft(idx, {
+                                          entryMode: nextMode,
+                                          ...(nextMode === 'price_then_smc'
+                                            ? { smcEvent: draft.smcEvent ?? 'internal_choch' }
+                                            : {}),
+                                        });
+                                      }}
+                                      className="w-full h-8 rounded bg-card border border-border px-2 text-xs text-foreground"
+                                    >
+                                      <option value="price_then_smc">Tap + SMC Close</option>
+                                      <option value="price_then_price">Tap + Price Reach</option>
+                                    </select>
+                                  </label>
+
+                                  <label className="space-y-1">
+                                    <span className="text-[10px] uppercase tracking-wider text-muted-foreground block">
                                       1. Tap Level
                                     </span>
                                     <Input
-                                      type="number"
-                                      step="any"
+                                      type="text"
+                                      inputMode="decimal"
                                       disabled={isArmed}
-                                      value={draft.tapPrice ?? ''}
+                                      value={getNumericFieldValue(idx, 'tapPrice', draft.tapPrice)}
                                       onChange={(e) =>
-                                        patchDraft(idx, {
-                                          tapPrice: Number(e.target.value) || 0,
-                                        })
+                                        handleNumericFieldChange(idx, 'tapPrice', e.target.value)
                                       }
                                       className="h-8 text-xs font-mono-tabular bg-card"
                                     />
@@ -724,14 +780,12 @@ export function AiChartBotPanel({
                                         2. Reach Trigger
                                       </span>
                                       <Input
-                                        type="number"
-                                        step="any"
+                                        type="text"
+                                        inputMode="decimal"
                                         disabled={isArmed}
-                                        value={draft.triggerPrice ?? ''}
+                                        value={getNumericFieldValue(idx, 'triggerPrice', draft.triggerPrice)}
                                         onChange={(e) =>
-                                          patchDraft(idx, {
-                                            triggerPrice: Number(e.target.value) || 0,
-                                          })
+                                          handleNumericFieldChange(idx, 'triggerPrice', e.target.value)
                                         }
                                         className="h-8 text-xs font-mono-tabular bg-card"
                                       />
@@ -788,14 +842,12 @@ export function AiChartBotPanel({
                                         Fixed SL Price
                                       </span>
                                       <Input
-                                        type="number"
-                                        step="any"
+                                        type="text"
+                                        inputMode="decimal"
                                         disabled={isArmed}
-                                        value={draft.fixedSlPrice ?? ''}
+                                        value={getNumericFieldValue(idx, 'fixedSlPrice', draft.fixedSlPrice)}
                                         onChange={(e) =>
-                                          patchDraft(idx, {
-                                            fixedSlPrice: Number(e.target.value) || 0,
-                                          })
+                                          handleNumericFieldChange(idx, 'fixedSlPrice', e.target.value)
                                         }
                                         className="h-8 text-xs font-mono-tabular bg-card"
                                       />
@@ -807,15 +859,12 @@ export function AiChartBotPanel({
                                       Risk USD ($)
                                     </span>
                                     <Input
-                                      type="number"
-                                      min="1"
-                                      step="any"
+                                      type="text"
+                                      inputMode="decimal"
                                       disabled={isArmed}
-                                      value={draft.riskUsd ?? ''}
+                                      value={getNumericFieldValue(idx, 'riskUsd', draft.riskUsd)}
                                       onChange={(e) =>
-                                        patchDraft(idx, {
-                                          riskUsd: Number(e.target.value) || 0,
-                                        })
+                                        handleNumericFieldChange(idx, 'riskUsd', e.target.value)
                                       }
                                       className="h-8 text-xs font-mono-tabular bg-card border-emerald-500/40"
                                     />
@@ -826,15 +875,12 @@ export function AiChartBotPanel({
                                       TP Ratio (1 : X)
                                     </span>
                                     <Input
-                                      type="number"
-                                      min="0.1"
-                                      step="0.1"
+                                      type="text"
+                                      inputMode="decimal"
                                       disabled={isArmed}
-                                      value={draft.rrRatio ?? 2}
+                                      value={getNumericFieldValue(idx, 'rrRatio', draft.rrRatio ?? 2)}
                                       onChange={(e) =>
-                                        patchDraft(idx, {
-                                          rrRatio: Number(e.target.value) || 1,
-                                        })
+                                        handleNumericFieldChange(idx, 'rrRatio', e.target.value)
                                       }
                                       className="h-8 text-xs font-mono-tabular bg-card"
                                     />
@@ -994,6 +1040,53 @@ export function AiChartBotPanel({
                 </div>
               )}
 
+              {hasAuthenticatedSession && onRefreshAiTradeRules && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-muted-foreground">
+                    24/7 server-monitored conditional orders
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={refreshingRules}
+                    onClick={async () => {
+                      setRefreshingRules(true);
+                      setRuleManageError(null);
+                      try {
+                        await onRefreshAiTradeRules();
+                      } catch (err) {
+                        setRuleManageError(
+                          err instanceof Error ? err.message : 'Failed to refresh AI trade rules'
+                        );
+                      } finally {
+                        setRefreshingRules(false);
+                      }
+                    }}
+                    className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground gap-1"
+                  >
+                    <RotateCcw
+                      className={`w-3 h-3 ${refreshingRules ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>{refreshingRules ? 'Syncing...' : 'Refresh'}</span>
+                  </Button>
+                </div>
+              )}
+
+              {ruleManageError && (
+                <div className="text-[11px] text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded px-2.5 py-1.5 flex items-center justify-between gap-2">
+                  <span>{ruleManageError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setRuleManageError(null)}
+                    className="text-rose-300 hover:text-rose-200 text-[10px] underline shrink-0 cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
               {aiTradeRules.length === 0 ? (
                 <div className="bg-background/60 border border-border rounded-lg p-6 text-center space-y-1.5">
                   <p className="text-xs font-semibold text-foreground">No AI Trade Rules armed yet</p>
@@ -1006,6 +1099,7 @@ export function AiChartBotPanel({
                   const badge = statusBadgeMeta(rule.status);
                   const isActive =
                     rule.status === 'waiting_tap' || rule.status === 'waiting_trigger';
+                  const canRearm = rule.status === 'failed' || rule.status === 'cancelled';
                   const isBusy = Boolean(ruleManageBusy[rule.id]);
 
                   return (
@@ -1030,6 +1124,50 @@ export function AiChartBotPanel({
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">
+                          {canRearm && onCreateAiTradeRule && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              disabled={isBusy}
+                              onClick={async () => {
+                                setRuleManageBusy((p) => ({ ...p, [rule.id]: true }));
+                                setRuleManageError(null);
+                                try {
+                                  await onCreateAiTradeRule({
+                                    account: rule.account,
+                                    accountLabel: rule.accountLabel,
+                                    symbol: rule.symbol,
+                                    timeframe: rule.timeframe,
+                                    kind: rule.kind,
+                                    side: rule.side,
+                                    entryMode: rule.entryMode,
+                                    exitCondition: rule.exitCondition,
+                                    exitLevel: rule.exitLevel,
+                                    tapPrice: rule.tapPrice,
+                                    triggerPrice: rule.triggerPrice,
+                                    smcEvent: rule.smcEvent,
+                                    slAnchor: rule.slAnchor,
+                                    fixedSlPrice: rule.fixedSlPrice,
+                                    riskUsd: rule.riskUsd,
+                                    rrRatio: rule.rrRatio,
+                                    leverage: rule.leverage,
+                                    rationale: rule.rationale,
+                                  });
+                                } catch (err) {
+                                  setRuleManageError(
+                                    err instanceof Error ? err.message : 'Failed to re-arm rule'
+                                  );
+                                } finally {
+                                  setRuleManageBusy((p) => ({ ...p, [rule.id]: false }));
+                                }
+                              }}
+                              className="h-7 px-2 text-[11px] text-emerald-400 hover:text-emerald-300 gap-1"
+                            >
+                              <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                              <span>Re-arm</span>
+                            </Button>
+                          )}
                           {isActive && onCancelAiTradeRule && (
                             <Button
                               type="button"
@@ -1038,8 +1176,13 @@ export function AiChartBotPanel({
                               disabled={isBusy}
                               onClick={async () => {
                                 setRuleManageBusy((p) => ({ ...p, [rule.id]: true }));
+                                setRuleManageError(null);
                                 try {
                                   await onCancelAiTradeRule(rule.id);
+                                } catch (err) {
+                                  setRuleManageError(
+                                    err instanceof Error ? err.message : 'Failed to cancel rule'
+                                  );
                                 } finally {
                                   setRuleManageBusy((p) => ({ ...p, [rule.id]: false }));
                                 }
@@ -1059,8 +1202,13 @@ export function AiChartBotPanel({
                               aria-label="Delete rule"
                               onClick={async () => {
                                 setRuleManageBusy((p) => ({ ...p, [rule.id]: true }));
+                                setRuleManageError(null);
                                 try {
                                   await onDeleteAiTradeRule(rule.id);
+                                } catch (err) {
+                                  setRuleManageError(
+                                    err instanceof Error ? err.message : 'Failed to delete rule'
+                                  );
                                 } finally {
                                   setRuleManageBusy((p) => ({ ...p, [rule.id]: false }));
                                 }

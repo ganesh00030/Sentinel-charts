@@ -36,6 +36,8 @@ const VALID_SMC_TRIGGERS = new Set<AiTradeSmcTrigger>([
   'swing_choch',
   'swing_bos',
   'swing_bos_first',
+  'cisd',
+  'cisd_after_sweep',
 ]);
 
 export function countStepDecimals(step: number): number {
@@ -146,6 +148,10 @@ export function formatSmcTriggerLabel(event: AiTradeSmcTrigger): string {
       return 'Swing BOS';
     case 'swing_bos_first':
       return 'Swing 1st BOS';
+    case 'cisd':
+      return 'CISD';
+    case 'cisd_after_sweep':
+      return 'CISD after Liquidity Sweep';
     default:
       return event;
   }
@@ -216,7 +222,13 @@ export function validateAndNormalizeAiTradeRuleDraft(
     };
   }
 
-  const acct = resolveAccountChoice(draft.accountLabel ?? draft.account, options.accountOptions, 'paper');
+  const explicitAccountInput =
+    draft.account === 'paper' || draft.account === 'bybit_1' || draft.account === 'bybit_2'
+      ? draft.account
+      : typeof draft.accountLabel === 'string' && draft.accountLabel.trim()
+        ? draft.accountLabel.trim()
+        : draft.account;
+  const acct = resolveAccountChoice(explicitAccountInput, options.accountOptions, 'paper');
   if (!acct.connected) {
     return {
       ok: false,
@@ -520,15 +532,24 @@ export function resolveStopLossPriceFromRule(params: {
     rawSl = typeof rule.fixedSlPrice === 'number' && rule.fixedSlPrice > 0 ? rule.fixedSlPrice : null;
   } else {
     const extremes = extractLatestStructureExtremes(closedBars);
-    if (anchor === 'swing_low') {
-      rawSl = extremes.swingLow ?? extremes.confirmedSwingLow;
-    } else if (anchor === 'swing_high') {
-      rawSl = extremes.swingHigh ?? extremes.confirmedSwingHigh;
-    } else if (anchor === 'internal_swing_low') {
-      rawSl = extremes.internalSwingLow ?? extremes.confirmedInternalSwingLow ?? extremes.swingLow;
-    } else if (anchor === 'internal_swing_high') {
-      rawSl = extremes.internalSwingHigh ?? extremes.confirmedInternalSwingHigh ?? extremes.swingHigh;
-    }
+    const candidates: Array<number | null> =
+      anchor === 'swing_low'
+        ? [extremes.swingLow, extremes.confirmedSwingLow, extremes.internalSwingLow, extremes.confirmedInternalSwingLow]
+        : anchor === 'swing_high'
+          ? [extremes.swingHigh, extremes.confirmedSwingHigh, extremes.internalSwingHigh, extremes.confirmedInternalSwingHigh]
+          : anchor === 'internal_swing_low'
+            ? [extremes.internalSwingLow, extremes.confirmedInternalSwingLow, extremes.swingLow, extremes.confirmedSwingLow]
+            : [extremes.internalSwingHigh, extremes.confirmedInternalSwingHigh, extremes.swingHigh, extremes.confirmedSwingHigh];
+
+    const validSideCandidate = candidates.find((c): c is number => {
+      if (typeof c !== 'number' || !Number.isFinite(c) || c <= 0) return false;
+      const snapped = snapPriceToTick(c, tickSize);
+      return side === 'Buy' ? snapped < entryPrice : snapped > entryPrice;
+    });
+    rawSl =
+      validSideCandidate ??
+      candidates.find((c): c is number => typeof c === 'number' && Number.isFinite(c) && c > 0) ??
+      null;
   }
 
   if (rawSl === null || !Number.isFinite(rawSl) || rawSl <= 0) {

@@ -131,6 +131,10 @@ import {
   verifyTelegramWebhook,
 } from './lib/api';
 import {
+  compressSnapshotDataUrl,
+  renderTradeJournalSnapshot,
+} from './chart/tradeJournalSnapshot';
+import {
   applyAlertTriggeredToRules,
   mergeBackendAlertsSnapshot,
   mergeFirebaseAlertsSnapshot,
@@ -975,7 +979,38 @@ export default function App() {
   const hasRemoteDrawingTemplatesRef = useRef(false);
   const hasLocalDrawingTemplatesMutationRef = useRef(false);
   const legacyTemplatesPushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [notes, setNotes] = useState<AnalysisNoteRecord[]>([]);
+  const [notes, setNotes] = useState<AnalysisNoteRecord[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('sentinel_analysis_notes_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed as AnalysisNoteRecord[];
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return [];
+  });
+  const notesRef = useRef<AnalysisNoteRecord[]>(notes);
+  notesRef.current = notes;
+  const [firebaseNotesHydrated, setFirebaseNotesHydrated] = useState(false);
+  const journalingInFlightRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('sentinel_analysis_notes_v1', JSON.stringify(notes));
+    } catch {
+      // Quota fallback: keep snapshots on the 12 newest notes
+      try {
+        const compact = notes.map((n, idx) =>
+          idx < 12 ? n : { ...n, snapshotDataUrl: null }
+        );
+        window.localStorage.setItem('sentinel_analysis_notes_v1', JSON.stringify(compact));
+      } catch {
+        // Ignore storage quota errors
+      }
+    }
+  }, [notes]);
   const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>({
     telegramChatId: '',
     fcmToken: '',
@@ -1036,114 +1071,6 @@ export default function App() {
   paperAccountRef.current = paperAccount;
   const prevPaperFillSnapshotRef = useRef<PaperAccountState | null>(null);
   const seenLocalPaperFillIdsRef = useRef<Set<string>>(new Set());
-
-  // Automated Trade Journaling Effect
-  useEffect(() => {
-    try {
-      const journaledKey = 'sentinel_journaled_trades_v1';
-      const raw = localStorage.getItem(journaledKey);
-      const journaledIds: string[] = raw ? JSON.parse(raw) : [];
-
-      const toJournal: Array<{
-        id: string;
-        symbol: string;
-        side: string;
-        entryPrice: number;
-        exitPrice: number;
-        pnlUsdt: number;
-        pnlPct: number;
-        openedAtMs: number;
-        closedAtMs: number;
-        accountName: string;
-      }> = [];
-
-      if (paperAccount?.history) {
-        for (const t of paperAccount.history) {
-          const id = `paper-${t.id}`;
-          if (!journaledIds.includes(id)) {
-            const pnlUsdt = t.pnlUsd ?? 0;
-            const pnlPct = t.entryPrice > 0 ? ((t.exitPrice - t.entryPrice) / t.entryPrice) * (t.side === 'Buy' ? 1 : -1) * 100 : 0;
-            const openedAtMs = t.openedAt ?? t.orderCreatedAt ?? (t.closedAt - 60000);
-            const closedAtMs = t.closedAt;
-            toJournal.push({
-              id,
-              symbol: t.symbol,
-              side: t.side,
-              entryPrice: t.entryPrice,
-              exitPrice: t.exitPrice,
-              pnlUsdt,
-              pnlPct,
-              openedAtMs,
-              closedAtMs,
-              accountName: 'Paper',
-            });
-          }
-        }
-      }
-
-      if (replayClosedTrades) {
-        for (const t of replayClosedTrades) {
-          const id = `replay-${t.id}`;
-          if (!journaledIds.includes(id)) {
-            toJournal.push({
-              id,
-              symbol: t.symbol,
-              side: t.side,
-              entryPrice: t.entryPrice,
-              exitPrice: t.exitPrice,
-              pnlUsdt: t.pnlUsdt,
-              pnlPct: t.pnlPct,
-              openedAtMs: t.openedAtTime * 1000,
-              closedAtMs: t.closedAtTime * 1000,
-              accountName: 'Replay',
-            });
-          }
-        }
-      }
-
-      if (toJournal.length === 0) return;
-
-      const setupTypes = ['London Breakout', 'CHoCH Reversal', 'Order Block FVG', 'Momentum Continuation', 'Liquidation Sweep'];
-
-      for (const trade of toJournal) {
-        const hash = trade.id.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0);
-        const setupType = setupTypes[Math.abs(hash) % setupTypes.length];
-        const dateObj = new Date(trade.closedAtMs);
-        const utcHour = dateObj.getUTCHours();
-        let session = 'Asia';
-        if (utcHour >= 8 && utcHour < 13.5) session = 'London';
-        else if (utcHour >= 13.5 && utcHour < 16) session = 'New York / Overlap';
-        else if (utcHour >= 16 && utcHour < 21) session = 'New York';
-
-        const isWin = trade.pnlUsdt >= 0;
-        const title = `[Trade Journal] [${setupType}] ${trade.symbol} — ${isWin ? 'WIN' : 'LOSS'} (${isWin ? '+' : ''}$${trade.pnlUsdt.toFixed(2)})`;
-        const content = [
-          `**Account:** ${trade.accountName} | **Setup:** ${setupType} | **Session:** ${session}`,
-          `**Side:** ${trade.side.toUpperCase()} | **Entry:** ${trade.entryPrice} → **Exit:** ${trade.exitPrice}`,
-          `**Realized PnL:** ${isWin ? '+' : ''}$${trade.pnlUsdt.toFixed(2)} (${isWin ? '+' : ''}${trade.pnlPct.toFixed(2)}%)`,
-          `**Opened:** ${new Date(trade.openedAtMs).toLocaleString()} | **Closed:** ${new Date(trade.closedAtMs).toLocaleString()}`,
-          `---`,
-          `*Automated trade journal entry logged by Sentinel AI Trade Analyzer.*`,
-        ].join('\n');
-
-        const snapshotDataUrl = typeof captureActiveChartSnapshot === 'function' ? captureActiveChartSnapshot() : null;
-
-        void handleSaveNote({
-          symbol: trade.symbol,
-          timeframe: '1H',
-          title,
-          content,
-          snapshotDataUrl,
-        });
-
-        journaledIds.push(trade.id);
-      }
-
-      localStorage.setItem(journaledKey, JSON.stringify(journaledIds));
-    } catch {
-      // Ignore
-    }
-  }, [paperAccount?.history, replayClosedTrades]);
   // Shared Live Bybit Multi-Account State (2 simultaneous accounts: bybit_1 & bybit_2)
   const [activeBybitSlot, setActiveBybitSlot] = useState<BybitAccountSlot>(() => {
     try {
@@ -1176,6 +1103,9 @@ export default function App() {
   const bybitStatus = bybitStatuses[activeBybitSlot];
   const bybitDashboard = bybitDashboards[activeBybitSlot];
   const [aiTradeRules, setAiTradeRules] = useState<AiTradeRuleRecord[]>([]);
+  const aiTradeRulesRef = useRef<AiTradeRuleRecord[]>([]);
+  aiTradeRulesRef.current = aiTradeRules;
+  const refreshBybitAccountRef = useRef<(() => Promise<void>) | null>(null);
   const [tradeBrokerMode, setTradeBrokerMode] = useState<TradeBrokerMode>(() => {
     try {
       const saved = window.localStorage.getItem(TRADE_BROKER_MODE_STORAGE_KEY);
@@ -2189,13 +2119,17 @@ export default function App() {
         if (msg.sourceClientId && msg.sourceClientId === paperSyncClientIdRef.current) {
           return;
         }
+        const isAuthoritativeServerExec = msg.sourceClientId === 'ai-trade-worker';
+        const localTs = paperAccountRef.current.updatedAt ?? 0;
+        const rawIncomingTs = msg.updatedAt ?? msg.state?.updatedAt ?? Date.now();
         const incoming = sanitizePaperAccountState({
           ...msg.state,
-          updatedAt: msg.updatedAt ?? msg.state?.updatedAt ?? Date.now(),
+          updatedAt: isAuthoritativeServerExec
+            ? Math.max(rawIncomingTs, localTs + 1)
+            : rawIncomingTs,
         });
-        const localTs = paperAccountRef.current.updatedAt ?? 0;
         const incomingTs = incoming.updatedAt ?? 0;
-        if (localTs > 0 && incomingTs > 0 && incomingTs < localTs) {
+        if (!isAuthoritativeServerExec && localTs > 0 && incomingTs > 0 && incomingTs < localTs) {
           return;
         }
         const sig = paperAccountContentSig(incoming);
@@ -2222,7 +2156,18 @@ export default function App() {
       }
 
       if (msg.type === 'ai_trade_rules_updated') {
-        setAiTradeRules(Array.isArray(msg.rules) ? msg.rules : []);
+        const nextRules: AiTradeRuleRecord[] = Array.isArray(msg.rules) ? msg.rules : [];
+        const prevById = new Map(aiTradeRulesRef.current.map((r) => [r.id, r]));
+        const hasNewBybitExec = nextRules.some(
+          (r) =>
+            r.account !== 'paper' &&
+            r.status === 'executed' &&
+            prevById.get(r.id)?.status !== 'executed'
+        );
+        setAiTradeRules(nextRules);
+        if (hasNewBybitExec) {
+          void refreshBybitAccountRef.current?.();
+        }
         return;
       }
 
@@ -3083,11 +3028,41 @@ export default function App() {
   const defaultAiTradeAccount: TradeAutomationAccount =
     tradeBrokerMode === 'bybit' ? activeBybitSlot : 'paper';
 
+  const handleRefreshAiTradeRules = useCallback(async () => {
+    const hasToken = await ensureBackendTokenForAlert();
+    if (!hasToken) {
+      setAiTradeRules([]);
+      return;
+    }
+    const res = await fetchAiTradeRules();
+    if (Array.isArray(res.rules)) {
+      setAiTradeRules(res.rules);
+    }
+  }, [ensureBackendTokenForAlert]);
+
+  useEffect(() => {
+    if (!aiBotOpen) return;
+    if (!user && !firebaseUser) return;
+    void handleRefreshAiTradeRules().catch(() => {});
+  }, [aiBotOpen, user, firebaseUser, handleRefreshAiTradeRules]);
+
   const handleCreateAiTradeRule = useCallback(
     async (draft: AiTradeRuleDraft) => {
       const hasToken = await ensureBackendTokenForAlert();
       if (!hasToken) {
         throw new Error('Sign in to arm server-side AI trade automation rules.');
+      }
+      if (draft.account === 'paper') {
+        try {
+          const snapshot = {
+            ...paperAccountRef.current,
+            updatedAt: Math.max(paperAccountRef.current.updatedAt ?? 0, Date.now()),
+          };
+          await savePaperAccountCloud(snapshot, paperSyncClientIdRef.current);
+          lastSyncedPaperSigRef.current = paperAccountContentSig(snapshot);
+        } catch {
+          // Non-fatal: proceed to arm rule with existing server paper state
+        }
       }
       const res = await createAiTradeRule(draft);
       if (Array.isArray(res.rules)) {
@@ -3097,19 +3072,33 @@ export default function App() {
     [ensureBackendTokenForAlert]
   );
 
-  const handleCancelAiTradeRule = useCallback(async (ruleId: string) => {
-    const res = await updateAiTradeRule(ruleId, { status: 'cancelled' });
-    if (Array.isArray(res.rules)) {
-      setAiTradeRules(res.rules);
-    }
-  }, []);
+  const handleCancelAiTradeRule = useCallback(
+    async (ruleId: string) => {
+      const hasToken = await ensureBackendTokenForAlert();
+      if (!hasToken) {
+        throw new Error('Sign in to manage AI trade rules.');
+      }
+      const res = await updateAiTradeRule(ruleId, { status: 'cancelled' });
+      if (Array.isArray(res.rules)) {
+        setAiTradeRules(res.rules);
+      }
+    },
+    [ensureBackendTokenForAlert]
+  );
 
-  const handleDeleteAiTradeRule = useCallback(async (ruleId: string) => {
-    const res = await deleteAiTradeRule(ruleId);
-    if (Array.isArray(res.rules)) {
-      setAiTradeRules(res.rules);
-    }
-  }, []);
+  const handleDeleteAiTradeRule = useCallback(
+    async (ruleId: string) => {
+      const hasToken = await ensureBackendTokenForAlert();
+      if (!hasToken) {
+        throw new Error('Sign in to manage AI trade rules.');
+      }
+      const res = await deleteAiTradeRule(ruleId);
+      if (Array.isArray(res.rules)) {
+        setAiTradeRules(res.rules);
+      }
+    },
+    [ensureBackendTokenForAlert]
+  );
 
   const refreshBybitAccount = useCallback(async () => {
     if (!user) {
@@ -3194,6 +3183,7 @@ export default function App() {
       setBybitLoading(false);
     }
   }, [user, firebaseUid, activeBybitSlot, handleSyncBybitExecutions]);
+  refreshBybitAccountRef.current = refreshBybitAccount;
 
   // Proactively restore encrypted Bybit API keys & custom account names from Firebase Firestore after a fresh deploy/restart
   const restoredBybitVaultUidRef = useRef<string | null>(null);
@@ -3912,24 +3902,34 @@ export default function App() {
     content: string;
     snapshotDataUrl: string | null;
   }) => {
+    const safeTitle = (input.title.trim() || 'Chart Note').slice(0, 120);
+    const compressedSnapshot = await compressSnapshotDataUrl(input.snapshotDataUrl);
+    const normalizedInput = {
+      ...input,
+      symbol: input.symbol.trim().toUpperCase(),
+      title: safeTitle,
+      snapshotDataUrl: compressedSnapshot,
+    };
+
     if (firebaseUser && userDocReady) {
       const noteId = await saveFirebaseNote(firebaseUser.uid, {
-        id: input.id,
-        symbol: input.symbol,
-        timeframe: input.timeframe,
-        title: input.title,
-        content: input.content,
+        id: normalizedInput.id,
+        symbol: normalizedInput.symbol,
+        timeframe: normalizedInput.timeframe,
+        title: normalizedInput.title,
+        content: normalizedInput.content,
+        snapshotDataUrl: normalizedInput.snapshotDataUrl,
       });
       setSyncNotice('Note saved to Firebase');
       if (!user || user.id === firebaseUser.uid) {
         const now = new Date().toISOString();
         const syncedNote: AnalysisNoteRecord = {
           id: noteId,
-          symbol: input.symbol,
-          timeframe: input.timeframe,
-          title: input.title,
-          content: input.content,
-          snapshotDataUrl: input.snapshotDataUrl,
+          symbol: normalizedInput.symbol,
+          timeframe: normalizedInput.timeframe,
+          title: normalizedInput.title,
+          content: normalizedInput.content,
+          snapshotDataUrl: normalizedInput.snapshotDataUrl,
           createdAt: now,
           updatedAt: now,
         };
@@ -3942,7 +3942,7 @@ export default function App() {
     }
 
     if (user && (!firebaseUser || user.id !== firebaseUser.uid)) {
-      const res = await saveUserNote(input);
+      const res = await saveUserNote(normalizedInput);
       setNotes((prev) => {
         const exists = prev.some((n) => n.id === res.note.id);
         return exists ? prev.map((n) => (n.id === res.note.id ? res.note : n)) : [res.note, ...prev];
@@ -3951,14 +3951,14 @@ export default function App() {
     }
 
     const now = new Date().toISOString();
-    const id = input.id ?? makeId('note');
+    const id = normalizedInput.id ?? makeId('note');
     const localNote: AnalysisNoteRecord = {
       id,
-      symbol: input.symbol,
-      timeframe: input.timeframe,
-      title: input.title,
-      content: input.content,
-      snapshotDataUrl: input.snapshotDataUrl,
+      symbol: normalizedInput.symbol,
+      timeframe: normalizedInput.timeframe,
+      title: normalizedInput.title,
+      content: normalizedInput.content,
+      snapshotDataUrl: normalizedInput.snapshotDataUrl,
       createdAt: now,
       updatedAt: now,
     };
@@ -3967,6 +3967,9 @@ export default function App() {
       return exists ? prev.map((n) => (n.id === id ? localNote : n)) : [localNote, ...prev];
     });
   };
+
+  const handleSaveNoteRef = useRef(handleSaveNote);
+  handleSaveNoteRef.current = handleSaveNote;
 
   const handleDeleteNote = async (id: string) => {
     if (firebaseUser && userDocReady) {
@@ -3977,6 +3980,238 @@ export default function App() {
     }
     setNotes((prev) => prev.filter((n) => n.id !== id));
   };
+
+  // Automated Trade Journaling Effect:
+  // Generates a dedicated offscreen chart snapshot strictly for each closed trade's own symbol
+  // covering entry -> exit without ever switching or hijacking the user's active chart.
+  useEffect(() => {
+    if (!authReady) return;
+    if (firebaseUser && (!userDocReady || !firebaseNotesHydrated)) return;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const journaledKey = 'sentinel_journaled_trades_v2';
+        let journaledIds: string[] = [];
+        try {
+          const raw = window.localStorage.getItem(journaledKey);
+          const parsed = raw ? JSON.parse(raw) : [];
+          if (Array.isArray(parsed)) {
+            journaledIds = parsed.filter((x): x is string => typeof x === 'string');
+          }
+        } catch {
+          journaledIds = [];
+        }
+        const journaledSet = new Set<string>(journaledIds);
+        const existingNoteIds = new Set(notesRef.current.map((n) => n.id));
+
+        const toJournal: Array<{
+          noteId: string;
+          symbol: string;
+          side: string;
+          entryPrice: number;
+          exitPrice: number;
+          stopLoss?: number | null;
+          takeProfit?: number | null;
+          pnlUsdt: number;
+          pnlPct: number;
+          openedAtMs: number;
+          closedAtMs: number;
+          accountName: string;
+        }> = [];
+
+        const sanitizeNoteId = (rawId: string) =>
+          rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+
+        if (paperAccount?.history) {
+          for (const t of paperAccount.history.slice(0, 25)) {
+            const noteId = sanitizeNoteId(`journal_paper_${t.id}`);
+            if (
+              journaledSet.has(noteId) ||
+              existingNoteIds.has(noteId) ||
+              journalingInFlightRef.current.has(noteId)
+            ) {
+              continue;
+            }
+            const pnlUsdt = Number.isFinite(t.pnlUsd) ? t.pnlUsd : 0;
+            const pnlPct =
+              t.entryPrice > 0
+                ? ((t.exitPrice - t.entryPrice) / t.entryPrice) * (t.side === 'Buy' ? 1 : -1) * 100
+                : 0;
+            const openedAtMs = t.openedAt ?? t.orderCreatedAt ?? t.closedAt - 60_000;
+            const closedAtMs = t.closedAt;
+            toJournal.push({
+              noteId,
+              symbol: t.symbol.toUpperCase(),
+              side: t.side,
+              entryPrice: t.entryPrice,
+              exitPrice: t.exitPrice,
+              pnlUsdt,
+              pnlPct,
+              openedAtMs,
+              closedAtMs,
+              accountName: 'Paper',
+            });
+          }
+        }
+
+        if (replayClosedTrades) {
+          for (const t of replayClosedTrades.slice(0, 25)) {
+            const noteId = sanitizeNoteId(`journal_replay_${t.id}`);
+            if (
+              journaledSet.has(noteId) ||
+              existingNoteIds.has(noteId) ||
+              journalingInFlightRef.current.has(noteId)
+            ) {
+              continue;
+            }
+            toJournal.push({
+              noteId,
+              symbol: t.symbol.toUpperCase(),
+              side: t.side,
+              entryPrice: t.entryPrice,
+              exitPrice: t.exitPrice,
+              pnlUsdt: t.pnlUsdt,
+              pnlPct: t.pnlPct,
+              openedAtMs: t.openedAtTime * 1000,
+              closedAtMs: t.closedAtTime * 1000,
+              accountName: 'Replay',
+            });
+          }
+        }
+
+        const recentCutoffMs = Date.now() - 7 * 86_400_000;
+        for (const slot of BYBIT_ACCOUNT_SLOTS) {
+          const closedList = bybitDashboards[slot]?.closedPnl ?? [];
+          const acctLabel = bybitAccountNames[slot] || DEFAULT_BYBIT_ACCOUNT_NAMES[slot];
+          for (const t of closedList.slice(0, 10)) {
+            const closedAtMs = t.updatedTime || t.createdTime;
+            if (!closedAtMs || closedAtMs < recentCutoffMs) continue;
+            const noteId = sanitizeNoteId(`journal_${slot}_${t.id || t.orderId}`);
+            if (
+              journaledSet.has(noteId) ||
+              existingNoteIds.has(noteId) ||
+              journalingInFlightRef.current.has(noteId)
+            ) {
+              continue;
+            }
+            const pnlPct =
+              t.avgEntryPrice > 0
+                ? ((t.avgExitPrice - t.avgEntryPrice) / t.avgEntryPrice) *
+                  (t.side === 'Buy' ? 1 : -1) *
+                  100
+                : 0;
+            toJournal.push({
+              noteId,
+              symbol: t.symbol.toUpperCase(),
+              side: t.side,
+              entryPrice: t.avgEntryPrice,
+              exitPrice: t.avgExitPrice,
+              pnlUsdt: t.closedPnl,
+              pnlPct,
+              openedAtMs: t.createdTime || closedAtMs - 60_000,
+              closedAtMs,
+              accountName: acctLabel,
+            });
+          }
+        }
+
+        if (toJournal.length === 0) return;
+
+        const setupTypes = [
+          'London Breakout',
+          'CHoCH Reversal',
+          'Order Block FVG',
+          'Momentum Continuation',
+          'Liquidation Sweep',
+        ];
+
+        for (const trade of toJournal) {
+          if (cancelled) return;
+          if (journalingInFlightRef.current.has(trade.noteId)) continue;
+          journalingInFlightRef.current.add(trade.noteId);
+          try {
+            const hash = trade.noteId.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+            const setupType = setupTypes[Math.abs(hash) % setupTypes.length];
+            const dateObj = new Date(trade.closedAtMs);
+            const utcHour = dateObj.getUTCHours() + dateObj.getUTCMinutes() / 60;
+            let session = 'Asia';
+            if (utcHour >= 8 && utcHour < 13.5) session = 'London';
+            else if (utcHour >= 13.5 && utcHour < 16) session = 'New York / Overlap';
+            else if (utcHour >= 16 && utcHour < 21) session = 'New York';
+
+            const isWin = trade.pnlUsdt >= 0;
+            const sign = isWin ? '+' : '';
+            const title = `[Trade Journal] [${setupType}] ${trade.symbol} — ${isWin ? 'WIN' : 'LOSS'} (${sign}$${trade.pnlUsdt.toFixed(2)})`.slice(
+              0,
+              120
+            );
+            const content = [
+              `**Account:** ${trade.accountName} | **Setup:** ${setupType} | **Session:** ${session}`,
+              `**Side:** ${trade.side.toUpperCase()} | **Entry:** ${trade.entryPrice} → **Exit:** ${trade.exitPrice}`,
+              `**Realized PnL:** ${sign}$${trade.pnlUsdt.toFixed(2)} (${sign}${trade.pnlPct.toFixed(2)}%)`,
+              `**Opened:** ${new Date(trade.openedAtMs).toLocaleString()} | **Closed:** ${new Date(trade.closedAtMs).toLocaleString()}`,
+              `---`,
+              `*Automated trade journal entry — full trade chart captured for ${trade.symbol}.*`,
+            ].join('\n');
+
+            // Render a standalone candlestick chart strictly for trade.symbol (never switches active chart)
+            const { snapshotDataUrl, interval } = await renderTradeJournalSnapshot({
+              symbol: trade.symbol,
+              side: trade.side,
+              entryPrice: trade.entryPrice,
+              exitPrice: trade.exitPrice,
+              stopLoss: trade.stopLoss,
+              takeProfit: trade.takeProfit,
+              pnlUsdt: trade.pnlUsdt,
+              pnlPct: trade.pnlPct,
+              openedAtMs: trade.openedAtMs,
+              closedAtMs: trade.closedAtMs,
+              accountName: trade.accountName,
+              setupType,
+            });
+
+            if (cancelled) return;
+
+            await handleSaveNoteRef.current({
+              id: trade.noteId,
+              symbol: trade.symbol,
+              timeframe: interval,
+              title,
+              content,
+              snapshotDataUrl,
+            });
+
+            journaledSet.add(trade.noteId);
+            try {
+              window.localStorage.setItem(journaledKey, JSON.stringify(Array.from(journaledSet)));
+            } catch {
+              // Ignore localStorage quota errors
+            }
+          } catch {
+            // Do not mark as journaled if saving failed so it can retry cleanly
+          } finally {
+            journalingInFlightRef.current.delete(trade.noteId);
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    authReady,
+    firebaseUser,
+    userDocReady,
+    firebaseNotesHydrated,
+    paperAccount?.history,
+    replayClosedTrades,
+    bybitDashboards,
+    bybitAccountNames,
+  ]);
 
   const captureActiveChartSnapshot = useCallback((): string | null => {
     return snapshotCaptureRef.current ? snapshotCaptureRef.current() : null;
@@ -5867,6 +6102,7 @@ export default function App() {
       hasRemoteDrawingTemplatesRef.current = false;
       setFirebaseUsername(null);
       saveCachedFirebaseUsername(null, null);
+      setFirebaseNotesHydrated(false);
       return;
     }
 
@@ -5998,6 +6234,7 @@ export default function App() {
     });
 
     const unsubNotes = subscribeFirebaseNotes(uid, (cloudNotes) => {
+      setFirebaseNotesHydrated(true);
       setNotes((prev) =>
         JSON.stringify(prev) === JSON.stringify(cloudNotes) ? prev : cloudNotes
       );
@@ -8308,6 +8545,7 @@ export default function App() {
         onCreateAiTradeRule={handleCreateAiTradeRule}
         onCancelAiTradeRule={handleCancelAiTradeRule}
         onDeleteAiTradeRule={handleDeleteAiTradeRule}
+        onRefreshAiTradeRules={handleRefreshAiTradeRules}
         onOpenAuth={() => {
           setAiBotOpen(false);
           setAuthModalOpen(true);

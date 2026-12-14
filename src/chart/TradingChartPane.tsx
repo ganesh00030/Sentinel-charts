@@ -43,6 +43,7 @@ import {
   computeHandleReadoutPosition,
   computePriceScaleHoverLabel,
   computeVelaPlusButtonState,
+  disableVelaNativeScrollButton,
   drawingHasStyleSupport,
   enforceAutoLockOnDoc,
   extractDrawingTemplateSettings,
@@ -62,8 +63,10 @@ import {
   installVelaSmoothDragSupport,
   installVelaTemplateMenuSupport,
   installVelaTextDrawingFix,
+  installVelaTrendlineOrthoSupport,
   invalidateVelaScene,
   isEditableTextDrawingType,
+  isTrendlineOrthoType,
   isVelaChartDragging,
   isVelaPositionType,
   loadVelaAutoLock,
@@ -73,6 +76,7 @@ import {
   loadVelaStayMode,
   loadVelaToolDefaults,
   loadVelaToolTemplates,
+  loadVelaTrendlineOrthoLock,
   mergeDrawingTemplatesUnion,
   mergeVelaToolTemplatesPreservingText,
   normalizeVelaToolTemplatesMap,
@@ -99,12 +103,14 @@ import {
   sortDrawingTemplates,
   spreadSelectedAxisTagPositions,
   upsertDrawingTemplate,
+  VELA_TRENDLINE_ORTHO_EVENT,
   type VelaAutoLockControllerHandle,
   type VelaDrawingControllerHandle,
   type VelaDrawingUiState,
   type VelaToolTemplateSettings,
   type VelaToolTemplatesMap,
   type VelaToolbarMode,
+  type VelaTrendlineOrthoControllerHandle,
 } from './velaDrawings';
 import {
   ArrowDownToLine,
@@ -743,6 +749,12 @@ export const TradingChartPane = memo(function TradingChartPane({
   const lastBroadcastCrosshairRef = useRef<{ time: number | null; price: number | null } | null>(null);
   const autoLockRef = useRef<boolean>(loadVelaAutoLock());
   const autoLockSupportRef = useRef<VelaAutoLockControllerHandle | null>(null);
+  const [trendlineOrthoLock, setTrendlineOrthoLock] = useState<boolean>(() =>
+    loadVelaTrendlineOrthoLock()
+  );
+  const trendlineOrthoLockRef = useRef<boolean>(trendlineOrthoLock);
+  trendlineOrthoLockRef.current = trendlineOrthoLock;
+  const trendlineOrthoSupportRef = useRef<VelaTrendlineOrthoControllerHandle | null>(null);
   const suppressTemplatesBroadcastRef = useRef<boolean>(false);
   const lastTemplatesSigRef = useRef<string>('');
 
@@ -853,6 +865,12 @@ export const TradingChartPane = memo(function TradingChartPane({
     clientX: number;
     clientY: number;
     time: number;
+  } | null>(null);
+
+  const [lockedDeleteConfirm, setLockedDeleteConfirm] = useState<{
+    ids: string[];
+    count: number;
+    onConfirm: () => void;
   } | null>(null);
 
   const klinesRef = useRef<BybitKline[]>([]);
@@ -1477,9 +1495,26 @@ export const TradingChartPane = memo(function TradingChartPane({
         const chart = chartRef.current;
         if (!chart) return;
         const target = chart.drawings.all().find((d) => d.id === id);
-        if (!target || target.locked) return;
-        chart.drawings.remove(id);
-        emitDrawingUiState();
+        if (!target) return;
+        const executeDelete = () => {
+          try {
+            if (target.locked) chart.drawings.lock(id, false);
+            chart.drawings.remove(id);
+            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+            emitDrawingUiState();
+          } catch {
+            // Safe guard
+          }
+        };
+        if (target.locked) {
+          setLockedDeleteConfirm({
+            ids: [id],
+            count: 1,
+            onConfirm: executeDelete,
+          });
+          return;
+        }
+        executeDelete();
       },
       undo: () => {
         chartRef.current?.drawings.undo();
@@ -2738,10 +2773,32 @@ export const TradingChartPane = memo(function TradingChartPane({
     // Install Text drawing inline-editor fix & mobile floating toolbar positioning guard
     const uninstallTextDrawingFix = installVelaTextDrawingFix(chart);
 
-    // Install Auto-Lock left-toolbar button, creation auto-lock, and locked-drawing delete protection
+    // Install Auto-Lock left-toolbar button, creation auto-lock, and locked-drawing Yes/No delete confirmation
     const autoLockSupport = installVelaAutoLockSupport(chart, {
       getAutoLock: () => autoLockRef.current,
       onToggleAutoLock: (nextOn) => applyAutoLockState(nextOn),
+      onRequestDeleteLocked: (ids, confirmDelete) => {
+        setLockedDeleteConfirm({
+          ids,
+          count: ids.length,
+          onConfirm: () => {
+            try {
+              for (const id of ids) {
+                const found = chart.drawings.all().find((d) => d.id === id);
+                if (found?.locked) {
+                  chart.drawings.lock(id, false);
+                }
+              }
+              confirmDelete();
+              saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+              emitDrawingUiState();
+            } catch {
+              // Safe guard
+            }
+            void triggerHaptic('medium');
+          },
+        });
+      },
     });
     autoLockSupportRef.current = autoLockSupport;
 
@@ -2749,6 +2806,33 @@ export const TradingChartPane = memo(function TradingChartPane({
     const templateMenuSupport = installVelaTemplateMenuSupport(chart, {
       paneId: bridgeIdRef.current,
     });
+
+    // Install Straight Horizontal/Vertical Lock toggle in Vela's Lines flyout & floating trendline sub-menu
+    const trendlineOrthoSupport = installVelaTrendlineOrthoSupport(chart, {
+      getEnabled: () => trendlineOrthoLockRef.current,
+      onChange: (nextOn) => {
+        trendlineOrthoLockRef.current = nextOn;
+        setTrendlineOrthoLock(nextOn);
+      },
+      onDrawingsAligned: () => {
+        try {
+          saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+          emitDrawingUiState();
+        } catch {
+          // Safe guard
+        }
+        void triggerHaptic('light');
+      },
+    });
+    trendlineOrthoSupportRef.current = trendlineOrthoSupport;
+    const onExternalTrendlineOrthoSync = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ enabled?: boolean }>).detail;
+      if (typeof detail?.enabled === 'boolean') {
+        trendlineOrthoLockRef.current = detail.enabled;
+        setTrendlineOrthoLock(detail.enabled);
+      }
+    };
+    window.addEventListener(VELA_TRENDLINE_ORTHO_EVENT, onExternalTrendlineOrthoSync);
 
     // Stabilize Vela's native data-area double-click / touch double-tap pane maximize (maximizes
     // the chart panel and hides the RSI study panel, restoring on next double-click/tap) without
@@ -2798,6 +2882,9 @@ export const TradingChartPane = memo(function TradingChartPane({
       isAutoScaleLocked: () => autoScalePrefRef.current,
       isViewportLocked: () => Boolean(mobileCrosshairRef.current),
     });
+
+    // Remove Vela's built-in scroll-to-latest button so only Sentinel's single Scroll-to-Present control renders
+    disableVelaNativeScrollButton(chart);
 
     // Adaptive layout mode + default study pane sizing:
     // Vela creates study panes (like Dual RSI) asynchronously on first bar emit and fires `pane:changed`,
@@ -3139,25 +3226,41 @@ export const TradingChartPane = memo(function TradingChartPane({
             void triggerHaptic('light');
           },
         });
-        if (!isLocked) {
-          actions.push({
-            id: 'sentinel-mobile-delete',
-            icon: 'sentinel.trash',
-            label: 'Delete',
-            toolbar: false,
-            settings: true,
-            run: () => {
+        actions.push({
+          id: 'sentinel-mobile-delete',
+          icon: 'sentinel.trash',
+          label: isLocked ? 'Delete (Locked)' : 'Delete',
+          toolbar: false,
+          settings: true,
+          run: () => {
+            try {
+              const native = getVelaNativeRenderer(chart);
+              native?.userDrawings?.popup?.close?.();
+            } catch {
+              // Safe guard
+            }
+            const executeDelete = () => {
               try {
-                const native = getVelaNativeRenderer(chart);
-                native?.userDrawings?.popup?.close?.();
+                if (isLocked) chart.drawings.lock(drawing.id, false);
                 chart.drawings.remove(drawing.id);
+                saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+                emitDrawingUiState();
               } catch {
                 // Safe guard
               }
               void triggerHaptic('medium');
-            },
-          });
-        }
+            };
+            if (isLocked) {
+              setLockedDeleteConfirm({
+                ids: [drawing.id],
+                count: 1,
+                onConfirm: executeDelete,
+              });
+              return;
+            }
+            executeDelete();
+          },
+        });
       }
 
       return actions;
@@ -3902,9 +4005,14 @@ export const TradingChartPane = memo(function TradingChartPane({
       unsubCrosshair();
       window.removeEventListener('sentinel:vela-templates-updated', onExternalTemplatesSync);
       window.removeEventListener('sentinel:vela-autolock-updated', onExternalAutoLockSync);
+      window.removeEventListener(VELA_TRENDLINE_ORTHO_EVENT, onExternalTrendlineOrthoSync);
       for (const unsub of drawingUnsubs) unsub();
       uninstallSmoothDrag();
       uninstallDoubleTapGuard();
+      trendlineOrthoSupport.uninstall();
+      if (trendlineOrthoSupportRef.current === trendlineOrthoSupport) {
+        trendlineOrthoSupportRef.current = null;
+      }
       templateMenuSupport.uninstall();
       autoLockSupport.uninstall();
       if (autoLockSupportRef.current === autoLockSupport) {
@@ -9850,6 +9958,54 @@ export const TradingChartPane = memo(function TradingChartPane({
                 </button>
               )}
 
+              {isTrendlineOrthoType(targetDrawingType) && (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={trendlineOrthoLock}
+                  data-testid="mobile-trendline-menu-ortho"
+                  onClick={() =>
+                    runGuarded(() => {
+                      trendlineOrthoSupportRef.current?.toggle([targetDrawing.id]);
+                      void triggerHaptic('light');
+                    })
+                  }
+                  className={`w-full px-3 py-2 text-left hover:bg-accent active:bg-accent flex items-center justify-between gap-2 cursor-pointer ${
+                    trendlineOrthoLock ? 'text-chart-1 font-medium' : ''
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <svg
+                      viewBox="0 0 18 18"
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        trendlineOrthoLock ? 'text-chart-1' : 'text-muted-foreground'
+                      }`}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M4.5 3.5V13.5H14.5" />
+                      <path d="M4.5 10.5H7.5V13.5" strokeWidth="1.25" strokeOpacity="0.7" />
+                      <circle cx="4.5" cy="3.5" r="1.25" fill="currentColor" stroke="none" />
+                      <circle cx="14.5" cy="13.5" r="1.25" fill="currentColor" stroke="none" />
+                    </svg>
+                    <span className="truncate">Straight H / V</span>
+                  </span>
+                  <span
+                    className={`font-mono-tabular text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                      trendlineOrthoLock
+                        ? 'bg-chart-1/20 text-chart-1'
+                        : 'bg-secondary text-muted-foreground'
+                    }`}
+                  >
+                    {trendlineOrthoLock ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              )}
+
               {supportsTemplates && (
                 <>
                   <button
@@ -10006,17 +10162,33 @@ export const TradingChartPane = memo(function TradingChartPane({
                 type="button"
                 role="menuitem"
                 data-testid="mobile-pos-menu-delete"
-                disabled={isLocked}
-                title={isLocked ? 'Unlock drawing to delete' : 'Delete'}
+                title={isLocked ? 'Delete locked drawing (asks confirmation)' : 'Delete'}
                 onClick={() =>
                   runGuarded(() => {
-                    if (isLocked) return;
-                    chart.drawings.remove(targetDrawing.id);
                     setPositionLongPressMenu(null);
-                    void triggerHaptic('medium');
+                    const executeDelete = () => {
+                      try {
+                        if (isLocked) chart.drawings.lock(targetDrawing.id, false);
+                        chart.drawings.remove(targetDrawing.id);
+                        saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+                        emitDrawingUiState();
+                      } catch {
+                        // Safe guard
+                      }
+                      void triggerHaptic('medium');
+                    };
+                    if (isLocked) {
+                      setLockedDeleteConfirm({
+                        ids: [targetDrawing.id],
+                        count: 1,
+                        onConfirm: executeDelete,
+                      });
+                      return;
+                    }
+                    executeDelete();
                   })
                 }
-                className="w-full px-3 py-2 text-left hover:bg-rose-500/15 active:bg-rose-500/20 disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent flex items-center gap-2.5 text-rose-400 font-medium cursor-pointer"
+                className="w-full px-3 py-2 text-left hover:bg-rose-500/15 active:bg-rose-500/20 flex items-center gap-2.5 text-rose-400 font-medium cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>{isLocked ? 'Delete (Locked)' : 'Delete'}</span>
@@ -10045,11 +10217,12 @@ export const TradingChartPane = memo(function TradingChartPane({
           onToggleSessionBoxes={() => onToggleSessionBoxes?.()}
           onHideClock={() => onHideSessionClock?.()}
           shiftLeft={isViewingPast}
+          rightOffsetPx={isViewingPast ? priceAxisWidthPx + 42 : priceAxisWidthPx + 8}
         />
       )}
 
       {/* Floating Bottom-Right "Scroll to Present Candle" Button */}
-      {isViewingPast && (
+      {isViewingPast && (paneId === 'pane-0' || isActive) && (
         <button
           type="button"
           data-testid={`scroll-present-${paneId}`}
@@ -10059,57 +10232,61 @@ export const TradingChartPane = memo(function TradingChartPane({
           }}
           aria-label="Scroll to present candle"
           title="Scroll to present candle"
-          className="absolute bottom-[34px] lg:bottom-[66px] right-[86px] z-20 inline-flex items-center gap-1 px-2.5 h-7 rounded-md bg-popover/95 border border-chart-2/70 text-chart-1 hover:bg-primary hover:text-primary-foreground shadow-lg transition-colors cursor-pointer touch-manipulation"
+          style={{ right: priceAxisWidthPx + 8 }}
+          className="absolute bottom-[28px] lg:bottom-[64px] z-20 inline-flex items-center justify-center w-[26px] h-[24px] rounded-[5px] bg-zinc-950/75 backdrop-blur-sm border border-white/15 text-foreground/80 hover:text-foreground hover:bg-zinc-900/90 hover:border-white/25 transition-colors cursor-pointer touch-manipulation"
         >
-          <ChevronsRight className="w-4 h-4" aria-hidden="true" />
+          <ChevronsRight className="w-3.5 h-3.5" aria-hidden="true" />
         </button>
       )}
 
-      {/* Mobile-only Compact Auto-Scale (A) & Logarithmic Scale (L) Toggles */}
+      {/* Mobile-only Compact Auto-Scale (A) & Logarithmic Scale (L) Micro-Dock */}
       {chartSettings.scales.scaleModesVisibility !== 'hidden' && (
         <div
-          className={`lg:hidden absolute bottom-[34px] right-1.5 z-20 flex items-center gap-1 transition-opacity ${
+          style={{ width: priceAxisWidthPx }}
+          className={`lg:hidden absolute bottom-[24px] right-0 z-20 flex items-center justify-center pointer-events-none transition-opacity ${
             chartSettings.scales.scaleModesVisibility === 'hover'
-              ? 'opacity-30 hover:opacity-100'
-              : 'opacity-100'
+              ? 'opacity-25 hover:opacity-100 active:opacity-100'
+              : 'opacity-55 hover:opacity-100 active:opacity-100'
           }`}
         >
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              handleToggleAutoScale();
-            }}
-            aria-pressed={autoScale}
-            aria-label="Toggle auto-scale Y axis"
-            className={`w-6 h-6 rounded text-[11px] font-mono-tabular font-bold border transition-colors cursor-pointer touch-manipulation ${
-              autoScale
-                ? 'bg-primary text-primary-foreground border-primary'
-                : 'bg-popover/90 text-muted-foreground border-border hover:text-foreground'
-            }`}
-          >
-            A
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              handleToggleLogScale();
-            }}
-            aria-pressed={logScale}
-            aria-label="Toggle logarithmic price scale"
-            className={`w-6 h-6 rounded text-[11px] font-mono-tabular font-bold border transition-colors cursor-pointer touch-manipulation ${
-              logScale
-                ? 'bg-emerald-500 text-zinc-950 border-emerald-500'
-                : 'bg-popover/90 text-muted-foreground border-border hover:text-foreground'
-            }`}
-          >
-            L
-          </button>
+          <div className="pointer-events-auto inline-flex items-center gap-[1px] p-[1px] rounded-[4px] bg-zinc-950/55 backdrop-blur-xs border border-white/[0.07]">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleToggleAutoScale();
+              }}
+              aria-pressed={autoScale}
+              aria-label="Toggle auto-scale Y axis"
+              className={`w-[19px] h-[16px] rounded-[3px] text-[9px] font-mono-tabular font-semibold leading-none transition-colors cursor-pointer touch-manipulation ${
+                autoScale
+                  ? 'bg-indigo-500/22 text-indigo-300'
+                  : 'bg-transparent text-muted-foreground/65 hover:text-foreground'
+              }`}
+            >
+              A
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleToggleLogScale();
+              }}
+              aria-pressed={logScale}
+              aria-label="Toggle logarithmic price scale"
+              className={`w-[19px] h-[16px] rounded-[3px] text-[9px] font-mono-tabular font-semibold leading-none transition-colors cursor-pointer touch-manipulation ${
+                logScale
+                  ? 'bg-emerald-500/22 text-emerald-300'
+                  : 'bg-transparent text-muted-foreground/65 hover:text-foreground'
+              }`}
+            >
+              L
+            </button>
+          </div>
         </div>
       )}
 
-      {/* Mobile-only Futuristic Chart Settings Icon */}
+      {/* Mobile-only Frameless Corner Chart Settings Icon (centered in bottom-right axis cell) */}
       {onOpenChartSettings && (isActive || !isMultiPane) && (
         <button
           type="button"
@@ -10120,9 +10297,10 @@ export const TradingChartPane = memo(function TradingChartPane({
           }}
           aria-label="Open Chart Settings"
           title="Chart Settings"
-          className="lg:hidden absolute bottom-[3px] right-4 z-30 w-6 h-6 inline-flex items-center justify-center rounded border border-border bg-popover/95 text-muted-foreground hover:text-chart-1 hover:border-chart-2/80 transition-all cursor-pointer touch-manipulation"
+          style={{ width: priceAxisWidthPx }}
+          className="lg:hidden absolute bottom-0 right-0 z-30 h-[22px] inline-flex items-center justify-center bg-transparent text-muted-foreground/55 hover:text-foreground active:text-foreground opacity-70 hover:opacity-100 transition-opacity cursor-pointer touch-manipulation"
         >
-          <FuturisticSettingsIcon className="w-4 h-4" />
+          <FuturisticSettingsIcon className="w-3.5 h-3.5" />
         </button>
       )}
 
@@ -10281,7 +10459,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                 onClick={() => onOpenChartSettings()}
                 aria-label="Open Chart Settings"
                 title="Chart Settings (Symbol, Status line, Scales, Canvas, Trading, Alerts, Events)"
-                className="w-6 h-6 inline-flex items-center justify-center rounded-md border border-border bg-card/80 text-muted-foreground hover:text-foreground hover:bg-accent transition-all cursor-pointer"
+                className="w-6 h-6 inline-flex items-center justify-center rounded-md bg-transparent text-muted-foreground/65 hover:text-foreground hover:bg-accent/60 transition-colors cursor-pointer"
               >
                 <FuturisticSettingsIcon className="w-3.5 h-3.5" />
               </button>
@@ -10924,6 +11102,58 @@ export const TradingChartPane = memo(function TradingChartPane({
                   </div>
                 );
               })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {lockedDeleteConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="locked-delete-confirm-title"
+          data-testid="locked-drawing-delete-modal"
+          className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+          onClick={() => setLockedDeleteConfirm(null)}
+        >
+          <div
+            className="w-full max-w-[300px] rounded-xl border border-border bg-popover text-popover-foreground shadow-2xl p-4 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1">
+              <h3
+                id="locked-delete-confirm-title"
+                className="text-sm font-semibold text-foreground"
+              >
+                Delete locked {lockedDeleteConfirm.count > 1 ? `${lockedDeleteConfirm.count} drawings` : 'drawing'}?
+              </h3>
+              <p className="text-xs text-muted-foreground leading-relaxed">
+                {lockedDeleteConfirm.count > 1
+                  ? 'One or more selected drawings are locked. Are you sure you want to delete them?'
+                  : 'This drawing is locked. Are you sure you want to delete it?'}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                data-testid="locked-drawing-delete-no"
+                onClick={() => setLockedDeleteConfirm(null)}
+                className="px-3 py-1.5 rounded-md border border-border bg-secondary/60 hover:bg-secondary text-xs font-medium text-foreground cursor-pointer"
+              >
+                No
+              </button>
+              <button
+                type="button"
+                data-testid="locked-drawing-delete-yes"
+                onClick={() => {
+                  const confirmFn = lockedDeleteConfirm.onConfirm;
+                  setLockedDeleteConfirm(null);
+                  confirmFn();
+                }}
+                className="px-3 py-1.5 rounded-md bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white cursor-pointer"
+              >
+                Yes
+              </button>
             </div>
           </div>
         </div>

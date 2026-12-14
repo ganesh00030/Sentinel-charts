@@ -17,6 +17,9 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
   * {
     @apply border-border outline-ring/50;
@@ -26,6 +29,20 @@
   }
   html {
     @apply font-sans;
+  }
+  input,
+  textarea,
+  [contenteditable='true'],
+  [contenteditable=''],
+  .select-text {
+    user-select: text;
+    -webkit-user-select: text;
+    -webkit-touch-callout: default;
+  }
+  .select-all {
+    user-select: all;
+    -webkit-user-select: all;
+    -webkit-touch-callout: default;
   }
 }
 
@@ -100,6 +117,18 @@
   display: none !important;
   visibility: hidden !important;
   pointer-events: none !important;
+}
+
+/* Keep Vela desktop hover price-axis scale buttons (%, L, A) low-profile and sleek */
+.vela-axis-btn {
+  border-radius: 3px !important;
+  opacity: 0.72;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease !important;
+}
+
+.vela-axis-btn:hover,
+.vela-axis-btn.vela-axis-on {
+  opacity: 1;
 }
 
 /* Keep Vela floating drawing toolbar (.vela-dpop) visible and touch-friendly on BOTH desktop and mobile

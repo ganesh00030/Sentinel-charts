@@ -1194,7 +1194,9 @@ export type AiTradeSmcTrigger =
   | 'internal_bos_first'
   | 'swing_choch'
   | 'swing_bos'
-  | 'swing_bos_first';
+  | 'swing_bos_first'
+  | 'cisd'
+  | 'cisd_after_sweep';
 
 export type AiTradeSlAnchor =
   | 'fixed_price'
@@ -1277,6 +1279,7 @@ export interface AiChartBotRequest {
     lastBreak?: string;
   };
   accountOptions?: AiTradeAccountOption[];
+  defaultAccount?: TradeAutomationAccount;
   defaultRiskUsd?: number;
 }
 

@@ -47,13 +47,15 @@ const SMC_STRUCTURE_EVENT_IDS = new Set([
   'swing_choch',
   'swing_bos',
   'swing_bos_first',
+  'cisd',
+  'cisd_after_sweep',
   'smc_bos_bull',
   'smc_bos_bear',
   'smc_choch_bull',
   'smc_choch_bear',
 ]);
 
-const SMC_STRUCTURE_MESSAGE_RE = /\b(CHoCH|BOS|1st\s*BOS|Market\s*Structure)\b/i;
+const SMC_STRUCTURE_MESSAGE_RE = /\b(CHoCH|BOS|1st\s*BOS|CISD|Market\s*Structure)\b/i;
 
 /**
  * Returns true when `tf` represents a high timeframe (>= 1H: 1H, 2H, 4H, 6H, 12H, 1D, 1W, M).

@@ -1277,6 +1277,87 @@ test('installVelaAutoLockSupport auto-locks creates/clones and blocks deleting l
   handle.uninstall();
 });
 
+test('installVelaAutoLockSupport deletes unlocked drawings immediately and asks Yes/No confirmation for locked drawings when onRequestDeleteLocked is provided', () => {
+  let autoLockOn = true;
+  const emittedIntents: Array<Record<string, unknown>> = [];
+  const baseKeyCalls: string[] = [];
+  const confirmRequests: Array<{ ids: string[]; confirmDelete: () => void }> = [];
+
+  const drawingsList: Array<{ id: string; locked?: boolean }> = [
+    { id: 'locked-1', locked: true },
+    { id: 'unlocked-1', locked: false },
+  ];
+
+  const ud = {
+    drawings: drawingsList,
+    selectedIds: new Set<string>(['locked-1']),
+    hoveredId: null as string | null,
+    emit(intent: Record<string, unknown>) {
+      emittedIntents.push(intent);
+    },
+    deletableSelection() {
+      return Array.from(this.selectedIds);
+    },
+    handleKey(e: KeyboardEvent) {
+      baseKeyCalls.push(e.key);
+      return false;
+    },
+  };
+
+  const fakeChart = {
+    rendererPort: {
+      userDrawings: ud,
+    },
+  };
+
+  const handle = installVelaAutoLockSupport(fakeChart, {
+    getAutoLock: () => autoLockOn,
+    onToggleAutoLock: (next) => {
+      autoLockOn = next;
+    },
+    onRequestDeleteLocked: (ids, confirmDelete) => {
+      confirmRequests.push({ ids, confirmDelete });
+    },
+  });
+
+  // 1. Unlocked drawing deletes immediately via emit without asking confirmation
+  ud.emit({ kind: 'delete', ids: ['unlocked-1'] });
+  assert.equal(confirmRequests.length, 0);
+  assert.equal(emittedIntents.length, 1);
+  assert.deepEqual(emittedIntents[0]?.ids, ['unlocked-1']);
+
+  // 2. Unlocked drawing Delete key passes straight through without asking confirmation
+  ud.selectedIds = new Set(['unlocked-1']);
+  ud.handleKey({
+    key: 'Delete',
+    ctrlKey: false,
+    metaKey: false,
+    target: { tagName: 'DIV', isContentEditable: false },
+  } as unknown as KeyboardEvent);
+  assert.equal(confirmRequests.length, 0);
+  assert.deepEqual(baseKeyCalls, ['Delete']);
+
+  // 3. Locked drawing Delete key triggers Yes/No confirmation callback and does NOT delete until confirmed
+  ud.selectedIds = new Set(['locked-1']);
+  const consumed = ud.handleKey({
+    key: 'Delete',
+    ctrlKey: false,
+    metaKey: false,
+    target: { tagName: 'DIV', isContentEditable: false },
+  } as unknown as KeyboardEvent);
+  assert.equal(consumed, true);
+  assert.equal(confirmRequests.length, 1);
+  assert.deepEqual(confirmRequests[0].ids, ['locked-1']);
+  assert.equal(emittedIntents.length, 1, 'Locked drawing must not be deleted before user clicks Yes');
+
+  // 4. User clicks Yes -> confirmDelete() emits delete for locked-1
+  confirmRequests[0].confirmDelete();
+  assert.equal(emittedIntents.length, 2);
+  assert.deepEqual(emittedIntents[1]?.ids, ['locked-1']);
+
+  handle.uninstall();
+});
+
 test('renderChartOverlay renders OB and FVG boxes without drawing text labels on them', async () => {
   const { DEFAULT_SMC_CONFIG } = await import('../../shared/types.ts');
   const { renderChartOverlay } = await import('../../src/chart/canvasRenderer.ts');
@@ -4470,6 +4551,158 @@ test('firebaseUsername helpers normalize, validate, and sanitize custom snapshot
   assert.equal(sanitizeStoredFirebaseUsername('<bad>'), null);
   assert.equal(sanitizeStoredFirebaseUsername(123), null);
 });
+
+test('resolveOrthoSnappedPoint and snapTrendlineAnchorsOrtho snap strictly Horizontal or Vertical in screen space', async () => {
+  const { resolveOrthoSnappedPoint, snapTrendlineAnchorsOrtho } = await import(
+    '../../src/chart/velaDrawings.ts'
+  );
+
+  // Linear mock projector: 1 sec = 1 px on X, 1 price unit = 1 px inverted on Y (y = 500 - price)
+  const proj = {
+    xOf: (time: number) => time,
+    yOf: (price: number, _paneId: string) => 500 - price,
+    pxToPoint: (x: number, y: number, _paneId: string) => ({ time: x, price: 500 - y }),
+  };
+
+  const pivot = { time: 100, price: 200 }; // pixel (100, 300)
+
+  // Mostly horizontal drag: dx = 80, dy = 20 -> locks strictly horizontal (exact pivot.price = 200)
+  const horiz = resolveOrthoSnappedPoint(pivot, 'price', 180, 280, proj);
+  assert.deepEqual(horiz, { time: 180, price: 200 });
+
+  // Mostly vertical drag: dx = 15, dy = 90 -> locks strictly vertical (exact pivot.time = 100)
+  const vert = resolveOrthoSnappedPoint(pivot, 'price', 115, 210, proj);
+  assert.deepEqual(vert, { time: 100, price: 290 });
+
+  // Anchor snapping preserves exact anchorA price (horizontal) or time (vertical)
+  const snappedH = snapTrendlineAnchorsOrtho({ time: 100, price: 200 }, { time: 220, price: 215 }, proj);
+  assert.equal(snappedH.axis, 'horizontal');
+  assert.deepEqual(snappedH.anchorB, { time: 220, price: 200 });
+
+  const snappedV = snapTrendlineAnchorsOrtho({ time: 100, price: 200 }, { time: 112, price: 320 }, proj);
+  assert.equal(snappedV.axis, 'vertical');
+  assert.deepEqual(snappedV.anchorB, { time: 100, price: 320 });
+});
+
+test('installVelaTrendlineOrthoSupport locks trendline placement/handle drags when ON and allows free angles when OFF', async () => {
+  const { installVelaTrendlineOrthoSupport } = await import('../../src/chart/velaDrawings.ts');
+
+  const proj = {
+    xOf: (time: number) => time,
+    yOf: (price: number, _paneId: string) => 500 - price,
+    pxToPoint: (x: number, y: number, _paneId: string) => ({ time: x, price: 500 - y }),
+  };
+
+  let enabled = false;
+  let lastResolved: { time: number; price: number } | null = null;
+  let alignedCount = 0;
+
+  const liveTrendline = {
+    id: 'tl-1',
+    type: 'trendline',
+    paneId: 'price',
+    locked: false,
+    anchors: [
+      { time: 100, price: 200 },
+      { time: 200, price: 230 },
+    ],
+    serialize() {
+      return { id: this.id, type: this.type, anchors: this.anchors };
+    },
+  };
+
+  const interaction = {
+    state: {
+      kind: 'placing',
+      draft: {
+        type: 'trendline',
+        paneId: 'price',
+        anchors: [{ time: 100, price: 200 }],
+      },
+    } as Record<string, unknown>,
+    snapAt: null as unknown,
+    deps: { projector: () => proj },
+    byId: (id: string) => (id === 'tl-1' ? liveTrendline : undefined),
+    resolveAngleSnapped(_pivot: { time: number; price: number }, _paneId: string, x: number, y: number) {
+      // Native Vela 45° fallback (simulated)
+      return { time: x, price: 500 - y };
+    },
+    move(x: number, y: number, _mode = 'off', shift = false) {
+      const pivot = { time: 100, price: 200 };
+      lastResolved = shift
+        ? this.resolveAngleSnapped(pivot, 'price', x, y)
+        : proj.pxToPoint(x, y, 'price');
+    },
+    down(x: number, y: number, _mode = 'off', shift = false) {
+      const pivot = { time: 100, price: 200 };
+      lastResolved = shift
+        ? this.resolveAngleSnapped(pivot, 'price', x, y)
+        : proj.pxToPoint(x, y, 'price');
+    },
+  };
+
+  const updates: Array<{ id: string; anchors: Array<{ time: number; price: number }> }> = [];
+  const fakeChart = {
+    drawings: {
+      update(id: string, patch: { anchors: Array<{ time: number; price: number }> }) {
+        updates.push({ id, anchors: patch.anchors });
+        if (id === 'tl-1') liveTrendline.anchors = patch.anchors;
+      },
+    },
+    rendererPort: {
+      userDrawings: {
+        drawings: [liveTrendline],
+        interaction,
+        deps: { projector: () => proj },
+      },
+    },
+  };
+
+  const handle = installVelaTrendlineOrthoSupport(fakeChart, {
+    getEnabled: () => enabled,
+    onChange: (next) => {
+      enabled = next;
+    },
+    onDrawingsAligned: () => {
+      alignedCount += 1;
+    },
+  });
+
+  // 1. Unselected (OFF): moves freely at any user-intended angle (x=180, y=260 => time 180, price 240)
+  interaction.move(180, 260, 'off', false);
+  assert.deepEqual(lastResolved, { time: 180, price: 240 });
+
+  // 2. Toggle ON for selected trendline: aligns existing trendline strictly horizontal & locks future moves
+  assert.equal(handle.toggle(['tl-1']), true);
+  assert.equal(enabled, true);
+  assert.equal(alignedCount, 1);
+  assert.deepEqual(updates[0]?.anchors, [
+    { time: 100, price: 200 },
+    { time: 200, price: 200 },
+  ]);
+
+  // Placing with ON: mostly horizontal -> exact price 200
+  interaction.move(180, 260, 'off', false);
+  assert.deepEqual(lastResolved, { time: 180, price: 200 });
+
+  // Placing with ON: mostly vertical -> exact time 100
+  interaction.down(112, 180, 'off', false);
+  assert.deepEqual(lastResolved, { time: 100, price: 320 });
+
+  // Handle drag on existing trendline with ON: snaps strictly vertical
+  interaction.state = { kind: 'pressed', id: 'tl-1', handle: 1 };
+  interaction.move(110, 190, 'off', false);
+  assert.deepEqual(lastResolved, { time: 100, price: 310 });
+
+  // 3. Toggle OFF: returns immediately to free angle
+  assert.equal(handle.toggle(['tl-1']), false);
+  assert.equal(enabled, false);
+  interaction.move(180, 260, 'off', false);
+  assert.deepEqual(lastResolved, { time: 180, price: 240 });
+
+  handle.uninstall();
+});
+
 
 
 
