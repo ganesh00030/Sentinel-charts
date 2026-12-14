@@ -877,6 +877,8 @@ export default function App() {
     }
     return DEFAULT_CHART_SETTINGS;
   });
+  const chartSettingsRef = useRef<ChartSettings>(chartSettings);
+  chartSettingsRef.current = chartSettings;
   const [customScripts, setCustomScripts] = useState<CustomIndicatorScript[]>(INITIAL_SCRIPTS);
   const [activeKlinesState, setActiveKlinesState] = useState<{
     symbol: string;

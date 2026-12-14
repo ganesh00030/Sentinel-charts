@@ -1480,6 +1480,12 @@ export interface GoToDateRequest {
   nonce: number;
 }
 
+export interface ChartAlertSettings {
+  showAlertLines: boolean;
+  onlyActiveAlerts: boolean;
+  autoHideToasts: boolean;
+}
+
 export interface ChartSettings {
   symbol: {
     colorBarsOnPrevClose: boolean;
@@ -1544,12 +1550,7 @@ export interface ChartSettings {
     extendedPriceLines: boolean;
     orderPositionAlignment: 'left' | 'right';
   };
-  alerts: {
-    showAlertLines: boolean;
-    onlyActiveAlerts: boolean;
-    alertSoundVolume: number;
-    autoHideToasts: boolean;
-  };
+  alerts: ChartAlertSettings;
   events: {
     showSessionBreaks: boolean;
     sessionBreaksColor: string;
@@ -1634,7 +1635,6 @@ export const DEFAULT_CHART_SETTINGS: ChartSettings = {
   alerts: {
     showAlertLines: true,
     onlyActiveAlerts: true,
-    alertSoundVolume: 75,
     autoHideToasts: true,
   },
   events: {
@@ -1732,6 +1732,12 @@ export function mergeChartSettings(raw?: Partial<ChartSettings> | null): ChartSe
     }
   }
 
+  const rawAlerts = raw.alerts as Partial<ChartAlertSettings> | undefined;
+  const mergedAlerts: ChartAlertSettings = {
+    ...DEFAULT_CHART_SETTINGS.alerts,
+    ...(rawAlerts ?? {}),
+  };
+
   return {
     colorDefaultsVersion: CURRENT_CHART_COLOR_DEFAULTS_VERSION,
     symbol: mergedSymbol,
@@ -1739,7 +1745,7 @@ export function mergeChartSettings(raw?: Partial<ChartSettings> | null): ChartSe
     scales: { ...DEFAULT_CHART_SETTINGS.scales, ...(raw.scales ?? {}) },
     canvas: mergedCanvas,
     trading: mergedTrading,
-    alerts: { ...DEFAULT_CHART_SETTINGS.alerts, ...(raw.alerts ?? {}) },
+    alerts: mergedAlerts,
     events: { ...DEFAULT_CHART_SETTINGS.events, ...(raw.events ?? {}) },
   };
 }

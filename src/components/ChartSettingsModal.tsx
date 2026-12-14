@@ -727,22 +727,7 @@ export function ChartSettingsModal({
                   />
                   <span>Only active alerts</span>
                 </label>
-                <div className="grid grid-cols-[130px_1fr_36px] items-center gap-3">
-                  <span>Alert volume</span>
-                  <Slider
-                    min={0}
-                    max={100}
-                    value={[draft.alerts.alertSoundVolume]}
-                    onValueChange={(val) => {
-                      const v = Array.isArray(val) ? val[0] : val;
-                      if (typeof v === 'number') updateSection('alerts', { alertSoundVolume: v });
-                    }}
-                  />
-                  <span className="font-mono-tabular text-[11px] text-right text-muted-foreground">
-                    {draft.alerts.alertSoundVolume}%
-                  </span>
-                </div>
-                <label className="flex items-center gap-2.5 cursor-pointer">
+                <label className="flex items-center gap-2.5 cursor-pointer pt-1 border-t border-border/70">
                   <Checkbox
                     checked={draft.alerts.autoHideToasts}
                     onCheckedChange={(c) => updateSection('alerts', { autoHideToasts: Boolean(c) })}

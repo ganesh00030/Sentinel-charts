@@ -4582,6 +4582,33 @@ test('resolveOrthoSnappedPoint and snapTrendlineAnchorsOrtho snap strictly Horiz
   const snappedV = snapTrendlineAnchorsOrtho({ time: 100, price: 200 }, { time: 112, price: 320 }, proj);
   assert.equal(snappedV.axis, 'vertical');
   assert.deepEqual(snappedV.anchorB, { time: 100, price: 320 });
+
+  // Left-to-right endpoint snapping always anchors the left-most endpoint and moves the right-most endpoint,
+  // even when anchors[0] was placed on the right (e.g. aligning left endpoint to CISD at 343.75).
+  const { snapTrendlineEndpointsOrtho } = await import('../../src/chart/velaDrawings.ts');
+  const rtlHorizontal = snapTrendlineEndpointsOrtho(
+    { time: 220, price: 343.0 }, // right endpoint (anchors[0])
+    { time: 100, price: 343.75 }, // left endpoint (anchors[1])
+    proj
+  );
+  assert.equal(rtlHorizontal.axis, 'horizontal');
+  assert.equal(rtlHorizontal.leftIndex, 1);
+  assert.deepEqual(rtlHorizontal.anchors, [
+    { time: 220, price: 343.75 }, // right moves to match left
+    { time: 100, price: 343.75 }, // left stays anchored
+  ]);
+
+  const rtlVertical = snapTrendlineEndpointsOrtho(
+    { time: 112, price: 320 }, // right endpoint (anchors[0])
+    { time: 100, price: 200 }, // left endpoint (anchors[1])
+    proj
+  );
+  assert.equal(rtlVertical.axis, 'vertical');
+  assert.equal(rtlVertical.leftIndex, 1);
+  assert.deepEqual(rtlVertical.anchors, [
+    { time: 100, price: 320 }, // right moves horizontally onto left's time
+    { time: 100, price: 200 }, // left stays anchored
+  ]);
 });
 
 test('installVelaTrendlineOrthoSupport locks trendline placement/handle drags when ON and allows free angles when OFF', async () => {
@@ -4611,6 +4638,20 @@ test('installVelaTrendlineOrthoSupport locks trendline placement/handle drags wh
     },
   };
 
+  const rtlTrendline = {
+    id: 'tl-rtl',
+    type: 'trendline',
+    paneId: 'price',
+    locked: false,
+    anchors: [
+      { time: 220, price: 343.0 }, // right endpoint placed first
+      { time: 100, price: 343.75 }, // left endpoint aligned to CISD
+    ],
+    serialize() {
+      return { id: this.id, type: this.type, anchors: this.anchors };
+    },
+  };
+
   const interaction = {
     state: {
       kind: 'placing',
@@ -4622,7 +4663,8 @@ test('installVelaTrendlineOrthoSupport locks trendline placement/handle drags wh
     } as Record<string, unknown>,
     snapAt: null as unknown,
     deps: { projector: () => proj },
-    byId: (id: string) => (id === 'tl-1' ? liveTrendline : undefined),
+    byId: (id: string) =>
+      id === 'tl-1' ? liveTrendline : id === 'tl-rtl' ? rtlTrendline : undefined,
     resolveAngleSnapped(_pivot: { time: number; price: number }, _paneId: string, x: number, y: number) {
       // Native Vela 45° fallback (simulated)
       return { time: x, price: 500 - y };
@@ -4647,11 +4689,12 @@ test('installVelaTrendlineOrthoSupport locks trendline placement/handle drags wh
       update(id: string, patch: { anchors: Array<{ time: number; price: number }> }) {
         updates.push({ id, anchors: patch.anchors });
         if (id === 'tl-1') liveTrendline.anchors = patch.anchors;
+        if (id === 'tl-rtl') rtlTrendline.anchors = patch.anchors;
       },
     },
     rendererPort: {
       userDrawings: {
-        drawings: [liveTrendline],
+        drawings: [liveTrendline, rtlTrendline],
         interaction,
         deps: { projector: () => proj },
       },
@@ -4673,12 +4716,17 @@ test('installVelaTrendlineOrthoSupport locks trendline placement/handle drags wh
   assert.deepEqual(lastResolved, { time: 180, price: 240 });
 
   // 2. Toggle ON for selected trendline: aligns existing trendline strictly horizontal & locks future moves
-  assert.equal(handle.toggle(['tl-1']), true);
+  assert.equal(handle.toggle(['tl-1', 'tl-rtl']), true);
   assert.equal(enabled, true);
   assert.equal(alignedCount, 1);
   assert.deepEqual(updates[0]?.anchors, [
     { time: 100, price: 200 },
     { time: 200, price: 200 },
+  ]);
+  // Right-to-left trendline keeps left endpoint at 343.75 and moves right endpoint to 343.75
+  assert.deepEqual(updates[1]?.anchors, [
+    { time: 220, price: 343.75 },
+    { time: 100, price: 343.75 },
   ]);
 
   // Placing with ON: mostly horizontal -> exact price 200

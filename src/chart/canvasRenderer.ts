@@ -1529,7 +1529,7 @@ export function renderChartOverlay(
         ctx.setLineDash([]);
 
         ctx.fillStyle = color;
-        ctx.fillText('CISD', Math.max(2, x2 + 2), cisd.direction === 'bull' ? y - 3 : y + 9);
+        ctx.fillText('CD', Math.max(2, x2 + 2), cisd.direction === 'bull' ? y - 3 : y + 9);
       }
       ctx.restore();
     }

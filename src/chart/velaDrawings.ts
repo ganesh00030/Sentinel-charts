@@ -7732,6 +7732,43 @@ export function snapTrendlineAnchorsOrtho(
   };
 }
 
+/**
+ * Snaps a two-point trendline strictly Horizontal or Vertical while always keeping the
+ * left-most endpoint anchored and moving only the right-most endpoint (preserving original
+ * anchor array slot order for directional types like ray/arrow).
+ */
+export function snapTrendlineEndpointsOrtho(
+  a0: { time: number; price: number },
+  a1: { time: number; price: number },
+  proj: Pick<OrthoProjectorLike, 'xOf' | 'yOf'>,
+  paneId = 'price'
+): {
+  axis: 'horizontal' | 'vertical';
+  leftIndex: 0 | 1;
+  anchors: [{ time: number; price: number }, { time: number; price: number }];
+} {
+  const x0 = proj.xOf(a0.time);
+  const x1 = proj.xOf(a1.time);
+  const leftIndex: 0 | 1 =
+    Number.isFinite(x0) && Number.isFinite(x1) && x0 !== x1
+      ? x0 < x1
+        ? 0
+        : 1
+      : a0.time <= a1.time
+        ? 0
+        : 1;
+  const leftAnchor = leftIndex === 0 ? a0 : a1;
+  const rightAnchor = leftIndex === 0 ? a1 : a0;
+  const snapped = snapTrendlineAnchorsOrtho(leftAnchor, rightAnchor, proj, paneId);
+  const nextLeft = { time: leftAnchor.time, price: leftAnchor.price };
+  const nextRight = snapped.anchorB;
+  return {
+    axis: snapped.axis,
+    leftIndex,
+    anchors: leftIndex === 0 ? [nextLeft, nextRight] : [nextRight, nextLeft],
+  };
+}
+
 const TRENDLINE_ORTHO_ICON_SVG =
   '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 3.5V13.5H14.5"/><path d="M4.5 10.5H7.5V13.5" stroke-width="1.25" stroke-opacity="0.7"/><circle cx="4.5" cy="3.5" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.5" cy="13.5" r="1.25" fill="currentColor" stroke="none"/></svg>';
 
@@ -7913,13 +7950,19 @@ export function installVelaTrendlineOrthoSupport(
       ) {
         continue;
       }
-      const snapped = snapTrendlineAnchorsOrtho(a0, a1, proj, d.paneId || 'price');
-      if (snapped.anchorB.time === a1.time && snapped.anchorB.price === a1.price) {
+      const snapped = snapTrendlineEndpointsOrtho(a0, a1, proj, d.paneId || 'price');
+      const [nextA0, nextA1] = snapped.anchors;
+      if (
+        nextA0.time === a0.time &&
+        nextA0.price === a0.price &&
+        nextA1.time === a1.time &&
+        nextA1.price === a1.price
+      ) {
         continue;
       }
       const nextAnchors = [
-        { time: a0.time, price: a0.price },
-        snapped.anchorB,
+        nextA0,
+        nextA1,
         ...d.anchors.slice(2).map((a) => ({ time: a.time, price: a.price })),
       ];
       if (typeof c?.drawings?.update === 'function') {
