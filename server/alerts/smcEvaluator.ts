@@ -6,7 +6,7 @@ import type {
   SmcSentinelTimeframe,
 } from '../../shared/types.ts';
 import { computeEMA, computeRSI } from '../../src/chart/indicators.ts';
-import { computeSmcAnalysis, extractPeriodLevels } from '../../src/chart/smc.ts';
+import { computeSmcAnalysis, extractPeriodLevels, type SmcSignalEvent } from '../../src/chart/smc.ts';
 
 export const SMC_TF_TO_BYBIT: Record<SmcSentinelTimeframe, BybitInterval> = {
   '15m': '15',
@@ -163,16 +163,18 @@ export const SMC_EVENT_LABELS: Record<string, string> = {
   ema_cross_down: 'EMA200 Cross Down',
   ema_bull: 'EMA Bull (20/200)',
   ema_bear: 'EMA Bear (20/200)',
-  internal_ob_tap: 'Internal OB tap',
-  internal_ob_tap_choch: 'Internal OB tap · CHoCH',
-  internal_ob_tap_bos: 'Internal OB tap · BOS',
+  internal_ob_tap: 'OB tap',
+  internal_ob_tap_cisd: 'OB tap CISD',
+  internal_ob_tap_choch: 'OB tap · CHoCH',
+  internal_ob_tap_bos: 'OB tap · BOS',
   fib_tap_50: 'Fib 50 tap',
   fib_tap_62: 'Fib 62 tap',
   fib_tap_71: 'Fib 71 tap',
   fib_tap_79: 'Fib 79 tap',
   fib_zone: 'Fib 62–79 zone',
-  three_drive: '3 Drive (3 push)',
-  three_drive_rsi: '3 Drive + RSI divergence',
+  fib_zone_reversal: 'Fib 62–79 · Sharp Reversal',
+  three_drive: '3 Drive',
+  three_drive_rsi: '3 Drive RSI',
 };
 
 /** Exact smc_bot CATEGORIES order & grouping */
@@ -211,11 +213,18 @@ const ORDERED_CATEGORIES: Array<{ key: string; events: string[] }> = [
   },
   {
     key: 'ob',
-    events: ['internal_ob_tap', 'internal_ob_tap_choch', 'internal_ob_tap_bos'],
+    events: ['internal_ob_tap', 'internal_ob_tap_cisd', 'internal_ob_tap_choch', 'internal_ob_tap_bos'],
   },
   {
     key: 'fib',
-    events: ['fib_tap_50', 'fib_tap_62', 'fib_tap_71', 'fib_tap_79', 'fib_zone'],
+    events: [
+      'fib_tap_50',
+      'fib_tap_62',
+      'fib_tap_71',
+      'fib_tap_79',
+      'fib_zone',
+      'fib_zone_reversal',
+    ],
   },
   { key: 'three_drive', events: ['three_drive', 'three_drive_rsi'] },
 ];
@@ -307,12 +316,33 @@ export interface SmcRuleEvaluationHit {
 
 /**
  * Exact smc.py LegTracker for Swing Fib wave detection (swing_len=50, fallback adaptive)
+ * plus single-TF Fib 62–79% Sharp Reversal (CHoCH / CISD) detection strictly on closed candles.
  */
-function detectSwingFibSeriesEvents(klines: BybitKline[]): SmcSeriesEvent[] {
+function detectSwingFibSeriesEvents(
+  klines: BybitKline[],
+  smcEvents: Array<{ barIndex: number; event: string; direction: SmcDirection }> = []
+): SmcSeriesEvent[] {
   const n = klines.length;
   if (n < 12) return [];
   const size = Math.min(50, Math.max(5, Math.floor((n - 2) / 3)));
   const out: SmcSeriesEvent[] = [];
+
+  const chochCisdByBar = new Map<number, Set<SmcDirection>>();
+  for (const ev of smcEvents) {
+    if (
+      ev.event === 'internal_choch' ||
+      ev.event === 'swing_choch' ||
+      ev.event === 'cisd' ||
+      ev.event === 'cisd_after_sweep'
+    ) {
+      let dirs = chochCisdByBar.get(ev.barIndex);
+      if (!dirs) {
+        dirs = new Set<SmcDirection>();
+        chochCisdByBar.set(ev.barIndex, dirs);
+      }
+      dirs.add(ev.direction);
+    }
+  }
 
   let prevLeg = -1;
   let hiIdx: number | null = null;
@@ -326,6 +356,9 @@ function detectSwingFibSeriesEvents(klines: BybitKline[]): SmcSeriesEvent[] {
   let valid = false;
   let tapped = new Set<string>();
   let inZone = false;
+  let lastZoneTapIdx: number | null = null;
+  let lastZoneTapExtreme = 0;
+  let reversalFiredForTap = false;
 
   const fibRatios: Array<[string, number]> = [
     ['fib_tap_50', 0.5],
@@ -363,6 +396,11 @@ function detectSwingFibSeriesEvents(klines: BybitKline[]): SmcSeriesEvent[] {
         valid = true;
         tapped = new Set();
         inZone = false;
+        lastZoneTapIdx = null;
+        lastZoneTapExtreme = 0;
+        reversalFiredForTap = false;
+        const zLo = wb - 0.786 * (wb - wa);
+        const zHi = wb - 0.618 * (wb - wa);
         for (let k = hiIdx + 1; k < i; k += 1) {
           if (klines[k].low < wa || klines[k].high > wb) {
             valid = false;
@@ -372,9 +410,14 @@ function detectSwingFibSeriesEvents(klines: BybitKline[]): SmcSeriesEvent[] {
             const lvl = wb - ratio * (wb - wa);
             if (klines[k].low <= lvl && klines[k].high >= lvl) tapped.add(name);
           }
+          if (klines[k].low <= zHi && klines[k].high >= zLo) {
+            if (lastZoneTapIdx === null || k - lastZoneTapIdx > 6) {
+              reversalFiredForTap = false;
+            }
+            lastZoneTapIdx = k;
+            lastZoneTapExtreme = klines[k].low;
+          }
         }
-        const zLo = wb - 0.786 * (wb - wa);
-        const zHi = wb - 0.618 * (wb - wa);
         if (i - 1 >= 0) {
           inZone = zLo <= klines[i - 1].close && klines[i - 1].close <= zHi;
         }
@@ -389,6 +432,11 @@ function detectSwingFibSeriesEvents(klines: BybitKline[]): SmcSeriesEvent[] {
         valid = true;
         tapped = new Set();
         inZone = false;
+        lastZoneTapIdx = null;
+        lastZoneTapExtreme = 0;
+        reversalFiredForTap = false;
+        const zLo = wb + 0.618 * (wa - wb);
+        const zHi = wb + 0.786 * (wa - wb);
         for (let k = loIdx + 1; k < i; k += 1) {
           if (klines[k].high > wa || klines[k].low < wb) {
             valid = false;
@@ -398,9 +446,14 @@ function detectSwingFibSeriesEvents(klines: BybitKline[]): SmcSeriesEvent[] {
             const lvl = wb + ratio * (wa - wb);
             if (klines[k].low <= lvl && klines[k].high >= lvl) tapped.add(name);
           }
+          if (klines[k].low <= zHi && klines[k].high >= zLo) {
+            if (lastZoneTapIdx === null || k - lastZoneTapIdx > 6) {
+              reversalFiredForTap = false;
+            }
+            lastZoneTapIdx = k;
+            lastZoneTapExtreme = klines[k].high;
+          }
         }
-        const zLo = wb + 0.618 * (wa - wb);
-        const zHi = wb + 0.786 * (wa - wb);
         if (i - 1 >= 0) {
           inZone = zLo <= klines[i - 1].close && klines[i - 1].close <= zHi;
         }
@@ -432,11 +485,421 @@ function detectSwingFibSeriesEvents(klines: BybitKline[]): SmcSeriesEvent[] {
 
     const zLo = wdir === 1 ? wb - 0.786 * span : wb + 0.618 * span;
     const zHi = wdir === 1 ? wb - 0.618 * span : wb + 0.786 * span;
+    const touchedZone = kBar.low <= zHi && kBar.high >= zLo;
+    if (touchedZone) {
+      if (lastZoneTapIdx === null || i - lastZoneTapIdx > 6) {
+        reversalFiredForTap = false;
+      }
+      lastZoneTapIdx = i;
+      lastZoneTapExtreme = wdir === 1 ? kBar.low : kBar.high;
+    }
+
     const nowIn = zLo <= kBar.close && kBar.close <= zHi;
     if (nowIn && !inZone) {
       out.push({ barIndex: i, ts: kBar.time, event: 'fib_zone', direction: dir });
     }
     inZone = nowIn;
+
+    // Single-TF Fib 62-79% Sharp Reversal: price tapped 62-79 zone within last 6 bars
+    // and closed with a sharp directional displacement candle firing CHoCH or CISD.
+    if (
+      !reversalFiredForTap &&
+      lastZoneTapIdx !== null &&
+      i - lastZoneTapIdx <= 6 &&
+      chochCisdByBar.get(i)?.has(dir)
+    ) {
+      const range = Math.max(kBar.high - kBar.low, 1e-12);
+      const body = Math.abs(kBar.close - kBar.open);
+      const bodyRatio = body / range;
+      const isSharpBull =
+        wdir === 1 &&
+        kBar.close > kBar.open &&
+        kBar.close > lastZoneTapExtreme &&
+        (bodyRatio >= 0.4 || kBar.close >= zHi);
+      const isSharpBear =
+        wdir === -1 &&
+        kBar.close < kBar.open &&
+        kBar.close < lastZoneTapExtreme &&
+        (bodyRatio >= 0.4 || kBar.close <= zLo);
+      if (isSharpBull || isSharpBear) {
+        reversalFiredForTap = true;
+        out.push({ barIndex: i, ts: kBar.time, event: 'fib_zone_reversal', direction: dir });
+      }
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Single-TF 3-Drive & 3-Drive RSI Sharp Turn Reversal detector (strictly causal, zero lookahead):
+ * - Tracks 3-Drive exhaustion patterns on the current timeframe using the exact LegTracker(5) swing pivots
+ *   and Wilder RSI(14) divergence across Drives 1 -> 2 -> 3.
+ * - Supports BOTH immediate sharp V-turns after Drive 3 prints (5 confirmed pivots + live Drive-3 extreme)
+ *   AND post-pivot reversals after the 6th pivot confirms, without ever firing twice for the same setup.
+ * - Triggers ONLY on a closed candle printing a sharp directional CHoCH or CISD (`internal_choch`,
+ *   `swing_choch`, `cisd`, `cisd_after_sweep`) within 0-10 bars of the Drive 3 extreme.
+ */
+function detectThreeDriveReversalSeriesEvents(
+  klines: BybitKline[],
+  smcEvents: SmcSignalEvent[]
+): SmcSeriesEvent[] {
+  const n = klines.length;
+  if (n < 16) return [];
+
+  const chochCisdByBar = new Map<number, Set<SmcDirection>>();
+  for (const ev of smcEvents) {
+    if (
+      ev.event === 'internal_choch' ||
+      ev.event === 'swing_choch' ||
+      ev.event === 'cisd' ||
+      ev.event === 'cisd_after_sweep'
+    ) {
+      let set = chochCisdByBar.get(ev.barIndex);
+      if (!set) {
+        set = new Set<SmcDirection>();
+        chochCisdByBar.set(ev.barIndex, set);
+      }
+      set.add(ev.direction);
+    }
+  }
+  if (chochCisdByBar.size === 0) return [];
+
+  const rsiArr = new Array<number>(n).fill(Number.NaN);
+  const idxByTime = new Map<number, number>();
+  for (let i = 0; i < n; i += 1) idxByTime.set(klines[i].time, i);
+  for (const pt of computeRSI(klines, 14)) {
+    const idx = idxByTime.get(pt.time);
+    if (idx !== undefined) rsiArr[idx] = pt.value;
+  }
+
+  const tdLen = Math.min(5, Math.max(2, Math.floor(n / 8)));
+  const hist: Array<{ kind: 'high' | 'low'; barIndex: number; price: number }> = [];
+  let tdLeg = 0;
+
+  interface PendingThreeDrive {
+    anchorIdx: number;
+    d3Idx: number;
+    d3Extreme: number;
+    hasRsiDiv: boolean;
+  }
+
+  let pendingBull: PendingThreeDrive | null = null;
+  let pendingBear: PendingThreeDrive | null = null;
+  const firedAnchors = new Set<string>();
+  const MAX_TURN_BARS = 10;
+  const out: SmcSeriesEvent[] = [];
+
+  for (let i = 0; i < n; i += 1) {
+    let addedPivot = false;
+    if (i >= tdLen) {
+      const p = i - tdLen;
+      let maxAfter = -Infinity;
+      let minAfter = Infinity;
+      for (let k = p + 1; k <= i; k += 1) {
+        if (klines[k].high > maxAfter) maxAfter = klines[k].high;
+        if (klines[k].low < minAfter) minAfter = klines[k].low;
+      }
+      const prev = tdLeg;
+      if (klines[p].high > maxAfter) tdLeg = 0;
+      else if (klines[p].low < minAfter) tdLeg = 1;
+      const change = tdLeg - prev;
+      if (change === 1) {
+        hist.push({ kind: 'low', barIndex: p, price: klines[p].low });
+        if (hist.length > 12) hist.shift();
+        addedPivot = true;
+      } else if (change === -1) {
+        hist.push({ kind: 'high', barIndex: p, price: klines[p].high });
+        if (hist.length > 12) hist.shift();
+        addedPivot = true;
+      }
+    }
+
+    // Path A: Confirmed 6-pivot 3-Drive pattern
+    if (addedPivot && hist.length >= 6) {
+      const k6 = hist.slice(-6);
+      const px = k6.map((x) => x.price);
+      const ix = k6.map((x) => x.barIndex);
+      const last = k6[5];
+      const r1 = rsiArr[ix[1]];
+      const r2 = rsiArr[ix[3]];
+      const r3 = rsiArr[ix[5]];
+      const rsiReady = Number.isFinite(r1) && Number.isFinite(r2) && Number.isFinite(r3);
+
+      if (last.kind === 'low') {
+        const ok = px[0] > px[2] && px[2] > px[4] && px[1] > px[3] && px[3] > px[5];
+        if (ok && !firedAnchors.has(`bullish:${ix[4]}`)) {
+          pendingBull = {
+            anchorIdx: ix[4],
+            d3Idx: ix[5],
+            d3Extreme: px[5],
+            hasRsiDiv: rsiReady && r1 < r2 && r2 < r3,
+          };
+        }
+      } else {
+        const ok = px[0] < px[2] && px[2] < px[4] && px[1] < px[3] && px[3] < px[5];
+        if (ok && !firedAnchors.has(`bearish:${ix[4]}`)) {
+          pendingBear = {
+            anchorIdx: ix[4],
+            d3Idx: ix[5],
+            d3Extreme: px[5],
+            hasRsiDiv: rsiReady && r1 > r2 && r2 > r3,
+          };
+        }
+      }
+    }
+
+    // Path B: Confirmed 5-pivot structure + live Drive-3 extreme (catches sharp V-turns before tdLen lag)
+    if (hist.length >= 5) {
+      const k5 = hist.slice(-5);
+      const px = k5.map((x) => x.price);
+      const ix = k5.map((x) => x.barIndex);
+
+      if (
+        k5[4].kind === 'high' &&
+        px[0] > px[2] &&
+        px[2] > px[4] &&
+        px[1] > px[3] &&
+        !firedAnchors.has(`bullish:${ix[4]}`)
+      ) {
+        let minL = Infinity;
+        let minIdx = -1;
+        let brokeHighBeforeD3 = false;
+        for (let k = ix[4] + 1; k <= i; k += 1) {
+          if (klines[k].low < minL) {
+            minL = klines[k].low;
+            minIdx = k;
+          }
+          if (minL >= px[3] && klines[k].high > px[4]) {
+            brokeHighBeforeD3 = true;
+            break;
+          }
+        }
+        if (!brokeHighBeforeD3 && minIdx >= 0 && minL < px[3]) {
+          const r1 = rsiArr[ix[1]];
+          const r2 = rsiArr[ix[3]];
+          const r3 = rsiArr[minIdx];
+          const hasDiv =
+            Number.isFinite(r1) && Number.isFinite(r2) && Number.isFinite(r3) && r1 < r2 && r2 < r3;
+          pendingBull = {
+            anchorIdx: ix[4],
+            d3Idx: minIdx,
+            d3Extreme: minL,
+            hasRsiDiv: hasDiv,
+          };
+        }
+      } else if (
+        k5[4].kind === 'low' &&
+        px[0] < px[2] &&
+        px[2] < px[4] &&
+        px[1] < px[3] &&
+        !firedAnchors.has(`bearish:${ix[4]}`)
+      ) {
+        let maxH = -Infinity;
+        let maxIdx = -1;
+        let brokeLowBeforeD3 = false;
+        for (let k = ix[4] + 1; k <= i; k += 1) {
+          if (klines[k].high > maxH) {
+            maxH = klines[k].high;
+            maxIdx = k;
+          }
+          if (maxH <= px[3] && klines[k].low < px[4]) {
+            brokeLowBeforeD3 = true;
+            break;
+          }
+        }
+        if (!brokeLowBeforeD3 && maxIdx >= 0 && maxH > px[3]) {
+          const r1 = rsiArr[ix[1]];
+          const r2 = rsiArr[ix[3]];
+          const r3 = rsiArr[maxIdx];
+          const hasDiv =
+            Number.isFinite(r1) && Number.isFinite(r2) && Number.isFinite(r3) && r1 > r2 && r2 > r3;
+          pendingBear = {
+            anchorIdx: ix[4],
+            d3Idx: maxIdx,
+            d3Extreme: maxH,
+            hasRsiDiv: hasDiv,
+          };
+        }
+      }
+    }
+
+    const kBar = klines[i];
+    const range = Math.max(kBar.high - kBar.low, 1e-12);
+    const bodyRatio = Math.abs(kBar.close - kBar.open) / range;
+
+    // Evaluate Bullish 3-Drive sharp CHoCH / CISD reversal
+    if (pendingBull) {
+      if (
+        i - pendingBull.d3Idx > MAX_TURN_BARS ||
+        (i > pendingBull.d3Idx && kBar.close < pendingBull.d3Extreme)
+      ) {
+        pendingBull = null;
+      } else if (
+        !firedAnchors.has(`bullish:${pendingBull.anchorIdx}`) &&
+        i >= pendingBull.d3Idx &&
+        chochCisdByBar.get(i)?.has('bullish')
+      ) {
+        const d3Bar = klines[pendingBull.d3Idx];
+        const isSharp =
+          kBar.close > kBar.open &&
+          kBar.close > pendingBull.d3Extreme &&
+          (bodyRatio >= 0.4 || kBar.close >= d3Bar.high);
+        if (isSharp) {
+          firedAnchors.add(`bullish:${pendingBull.anchorIdx}`);
+          if (pendingBull.hasRsiDiv) {
+            out.push({ barIndex: i, ts: kBar.time, event: 'three_drive_rsi', direction: 'bullish' });
+          }
+          out.push({ barIndex: i, ts: kBar.time, event: 'three_drive', direction: 'bullish' });
+          pendingBull = null;
+        }
+      }
+    }
+
+    // Evaluate Bearish 3-Drive sharp CHoCH / CISD reversal
+    if (pendingBear) {
+      if (
+        i - pendingBear.d3Idx > MAX_TURN_BARS ||
+        (i > pendingBear.d3Idx && kBar.close > pendingBear.d3Extreme)
+      ) {
+        pendingBear = null;
+      } else if (
+        !firedAnchors.has(`bearish:${pendingBear.anchorIdx}`) &&
+        i >= pendingBear.d3Idx &&
+        chochCisdByBar.get(i)?.has('bearish')
+      ) {
+        const d3Bar = klines[pendingBear.d3Idx];
+        const isSharp =
+          kBar.close < kBar.open &&
+          kBar.close < pendingBear.d3Extreme &&
+          (bodyRatio >= 0.4 || kBar.close <= d3Bar.low);
+        if (isSharp) {
+          firedAnchors.add(`bearish:${pendingBear.anchorIdx}`);
+          if (pendingBear.hasRsiDiv) {
+            out.push({ barIndex: i, ts: kBar.time, event: 'three_drive_rsi', direction: 'bearish' });
+          }
+          out.push({ barIndex: i, ts: kBar.time, event: 'three_drive', direction: 'bearish' });
+          pendingBear = null;
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Single-TF OB Tap + Sharp Turn CISD detector (strictly causal, zero lookahead):
+ * - Watches every unmitigated internal Order Block tap (`internal_ob_tap`) on the current timeframe.
+ * - If price holds the OB (never closes beyond the OB outer boundary) and within 0-6 bars closes
+ *   with a sharp directional CISD (`cisd` or `cisd_after_sweep`), emits `internal_ob_tap_cisd` once.
+ */
+function detectObTapCisdSeriesEvents(
+  klines: BybitKline[],
+  smcEvents: SmcSignalEvent[]
+): SmcSeriesEvent[] {
+  const n = klines.length;
+  if (n < 16) return [];
+
+  const cisdByBar = new Map<number, Set<SmcDirection>>();
+  const tapsByBar = new Map<
+    number,
+    Array<{ direction: SmcDirection; top?: number; bottom?: number }>
+  >();
+
+  for (const ev of smcEvents) {
+    if (ev.event === 'cisd' || ev.event === 'cisd_after_sweep') {
+      let set = cisdByBar.get(ev.barIndex);
+      if (!set) {
+        set = new Set<SmcDirection>();
+        cisdByBar.set(ev.barIndex, set);
+      }
+      set.add(ev.direction);
+    } else if (ev.event === 'internal_ob_tap') {
+      let list = tapsByBar.get(ev.barIndex);
+      if (!list) {
+        list = [];
+        tapsByBar.set(ev.barIndex, list);
+      }
+      list.push({ direction: ev.direction, top: ev.top, bottom: ev.bottom });
+    }
+  }
+
+  if (cisdByBar.size === 0 || tapsByBar.size === 0) return [];
+
+  interface PendingObTap {
+    tapIdx: number;
+    direction: SmcDirection;
+    top?: number;
+    bottom?: number;
+    tapExtreme: number;
+    consumed: boolean;
+  }
+
+  const MAX_TURN_BARS = 6;
+  let pending: PendingObTap[] = [];
+  const out: SmcSeriesEvent[] = [];
+
+  for (let i = 0; i < n; i += 1) {
+    const kBar = klines[i];
+    const newTaps = tapsByBar.get(i);
+    if (newTaps) {
+      for (const tap of newTaps) {
+        pending.push({
+          tapIdx: i,
+          direction: tap.direction,
+          top: tap.top,
+          bottom: tap.bottom,
+          tapExtreme: tap.direction === 'bullish' ? kBar.low : kBar.high,
+          consumed: false,
+        });
+      }
+    }
+
+    if (pending.length === 0) continue;
+
+    // Expire old taps, invalidate if candle closes beyond OB outer boundary, and track deepest wick inside OB
+    pending = pending.filter((tap) => {
+      if (tap.consumed) return false;
+      if (i - tap.tapIdx > MAX_TURN_BARS) return false;
+      if (tap.direction === 'bullish') {
+        if (tap.bottom !== undefined && kBar.close < tap.bottom) return false;
+        if (kBar.low < tap.tapExtreme) tap.tapExtreme = kBar.low;
+      } else {
+        if (tap.top !== undefined && kBar.close > tap.top) return false;
+        if (kBar.high > tap.tapExtreme) tap.tapExtreme = kBar.high;
+      }
+      return true;
+    });
+
+    const barCisdDirs = cisdByBar.get(i);
+    if (!barCisdDirs || barCisdDirs.size === 0) continue;
+
+    const range = Math.max(kBar.high - kBar.low, 1e-12);
+    const bodyRatio = Math.abs(kBar.close - kBar.open) / range;
+
+    for (const dir of ['bullish', 'bearish'] as const) {
+      if (!barCisdDirs.has(dir)) continue;
+      const matchingTaps = pending.filter((t) => !t.consumed && t.direction === dir);
+      if (matchingTaps.length === 0) continue;
+
+      const isSharp = matchingTaps.some((tap) =>
+        dir === 'bullish'
+          ? kBar.close > kBar.open &&
+            kBar.close > tap.tapExtreme &&
+            (bodyRatio >= 0.4 || (tap.top !== undefined && kBar.close >= tap.top))
+          : kBar.close < kBar.open &&
+            kBar.close < tap.tapExtreme &&
+            (bodyRatio >= 0.4 || (tap.bottom !== undefined && kBar.close <= tap.bottom))
+      );
+
+      if (isSharp) {
+        out.push({ barIndex: i, ts: kBar.time, event: 'internal_ob_tap_cisd', direction: dir });
+        for (const tap of matchingTaps) {
+          tap.consumed = true;
+        }
+      }
+    }
   }
 
   return out;
@@ -553,15 +1016,16 @@ function detectLatestMtfStrategyEvents(params: {
   const out: SmcSeriesEvent[] = [];
 
   const ltfEventsLast = ltfSmc.events.filter((e) => e.barIndex === lastIdx);
+  const isLtfChochOrCisd = (event: string): boolean =>
+    event === 'internal_choch' ||
+    event === 'swing_choch' ||
+    event === 'cisd' ||
+    event === 'cisd_after_sweep';
   const hasBullConfirm = ltfEventsLast.some(
-    (e) =>
-      e.direction === 'bullish' &&
-      (e.event === 'internal_choch' || e.event === 'cisd' || e.event === 'internal_bos_first')
+    (e) => e.direction === 'bullish' && isLtfChochOrCisd(e.event)
   );
   const hasBearConfirm = ltfEventsLast.some(
-    (e) =>
-      e.direction === 'bearish' &&
-      (e.event === 'internal_choch' || e.event === 'cisd' || e.event === 'internal_bos_first')
+    (e) => e.direction === 'bearish' && isLtfChochOrCisd(e.event)
   );
 
   // Filter closed HTF candles strictly prior to or closing on latest LTF bar close (zero lookahead)
@@ -574,7 +1038,7 @@ function detectLatestMtfStrategyEvents(params: {
     return bars.filter((b) => computeCandleCloseMs(b.time, barTf) <= ltfCloseMs);
   };
 
-  // 1. PD / PW / PM Sweep (MTF): sweep of closed previous period High/Low within last 12 LTF bars + LTF confirmation on lastIdx
+  // 1. PD / PW / PM Sweep (MTF): sweep of closed previous period High/Low within last 12 LTF bars + LTF CHoCH/CISD on lastIdx
   const checkPeriodSweepMtf = (
     periodBars: BybitKline[] | undefined,
     periodTf: string,
@@ -608,24 +1072,78 @@ function detectLatestMtfStrategyEvents(params: {
 
   // 2. HTF FVG D-Tap, HTF Gap D-Tap, MTF Event 1, MTF OTE
   const closedHtf = htfBotTf ? closedBefore(mtfContext?.htfKlines, htfBotTf) : [];
-  if (closedHtf.length >= 10) {
+  if (closedHtf.length >= 10 && htfBotTf) {
     const htfSmc = computeSmcAnalysis(closedHtf, [], { mode: 'historical' });
-    const recentHtfWindow = closedHtf.slice(-6);
+
+    // Synthesize the currently forming HTF bar strictly from already-closed LTF candles up to ltfCloseMs
+    // (zero lookahead / non-repainting) so a 2nd tap inside a live HTF candle fires immediately on LTF CHoCH/CISD.
+    const lastClosedHtf = closedHtf[closedHtf.length - 1];
+    const lastClosedHtfCloseMs = computeCandleCloseMs(lastClosedHtf.time, htfBotTf);
+    const activeHtfBar = (mtfContext?.htfKlines ?? []).find(
+      (b) => b.time * 1000 < ltfCloseMs && computeCandleCloseMs(b.time, htfBotTf) > ltfCloseMs
+    );
+    const formingHtfOpenSec = activeHtfBar
+      ? activeHtfBar.time
+      : Math.floor(lastClosedHtfCloseMs / 1000);
+
+    let formingHtfBar: BybitKline | null = null;
+    if (ltfCloseMs > lastClosedHtfCloseMs) {
+      let fOpen = 0;
+      let fHigh = -Infinity;
+      let fLow = Infinity;
+      let fClose = 0;
+      let fVol = 0;
+      let fTurnover = 0;
+      let count = 0;
+      for (let i = 0; i <= lastIdx; i += 1) {
+        const lb = klines[i];
+        if (lb.time < formingHtfOpenSec) continue;
+        if (computeCandleCloseMs(lb.time, botTf) > ltfCloseMs) break;
+        if (count === 0) fOpen = lb.open;
+        if (lb.high > fHigh) fHigh = lb.high;
+        if (lb.low < fLow) fLow = lb.low;
+        fClose = lb.close;
+        fVol += lb.volume;
+        fTurnover += lb.turnover ?? 0;
+        count += 1;
+      }
+      if (count > 0) {
+        formingHtfBar = {
+          time: formingHtfOpenSec,
+          startTimeMs: formingHtfOpenSec * 1000,
+          open: fOpen,
+          high: fHigh,
+          low: fLow,
+          close: fClose,
+          volume: fVol,
+          turnover: fTurnover,
+        };
+      }
+    }
+
+    const recentHtfWindow = formingHtfBar
+      ? [...closedHtf.slice(-6), formingHtfBar]
+      : closedHtf.slice(-6);
     const lookStart = Math.max(0, lastIdx - 16);
 
     // HTF FVG D-Tap:
-    // 1st HTF candle taps unmitigated HTF FVG, subsequent HTF candle sweeps 1st candle's low/high
-    // without violating middle-candle open invalidation, followed by LTF CHoCH/CISD confirmation.
+    // 1st HTF candle taps unmitigated HTF FVG, subsequent HTF candle (closed or forming via closed LTF bars)
+    // sweeps 1st candle's low/high without invalidating the FVG, confirmed on LTF CHoCH or CISD.
     for (const fvg of htfSmc.fvgs) {
       if (fvg.mitigatedTime !== null) continue;
       const isBull = fvg.direction === 'bull';
       if (isBull && !hasBullConfirm) continue;
       if (!isBull && !hasBearConfirm) continue;
 
+      const fvgStartIdx = closedHtf.findIndex((b) => b.time === fvg.startTime);
+      const fvgFormedTime =
+        fvgStartIdx >= 0 && fvgStartIdx + 1 < closedHtf.length
+          ? closedHtf[fvgStartIdx + 1].time
+          : fvg.startTime;
       let firstTapIdx = -1;
       for (let k = 0; k < recentHtfWindow.length; k += 1) {
         const bar = recentHtfWindow[k];
-        if (bar.time <= fvg.startTime) continue;
+        if (bar.time <= fvgFormedTime) continue;
         const taps = isBull
           ? bar.low <= fvg.top && bar.close >= fvg.bottom
           : bar.high >= fvg.bottom && bar.close <= fvg.top;
@@ -639,6 +1157,8 @@ function detectLatestMtfStrategyEvents(params: {
         let doubleTapped = false;
         for (let k = firstTapIdx + 1; k < recentHtfWindow.length; k += 1) {
           const b = recentHtfWindow[k];
+          if (isBull && b.close < fvg.bottom) break;
+          if (!isBull && b.close > fvg.top) break;
           if (isBull && b.low < firstBar.low && b.close > fvg.bottom) {
             doubleTapped = true;
             break;
@@ -775,9 +1295,9 @@ export function detectSmcSeriesEvents(params: {
     } else if (ev.event === 'internal_ob_tap_choch') {
       pushUnique(ev.barIndex, ts, 'internal_ob_tap_choch', dir);
       pushUnique(ev.barIndex, ts, 'internal_ob_tap', dir);
-    } else if (ev.event === 'three_drive_rsi') {
-      pushUnique(ev.barIndex, ts, 'three_drive_rsi', dir);
-      pushUnique(ev.barIndex, ts, 'three_drive', dir);
+    } else if (ev.event === 'three_drive' || ev.event === 'three_drive_rsi') {
+      // Evaluated strictly after sharp single-TF CHoCH/CISD reversal in detectThreeDriveReversalSeriesEvents
+      continue;
     } else if (ev.event === 'cisd_after_sweep') {
       pushUnique(ev.barIndex, ts, 'cisd_after_sweep', dir);
       pushUnique(ev.barIndex, ts, 'cisd', dir);
@@ -791,8 +1311,18 @@ export function detectSmcSeriesEvents(params: {
     pushUnique(ev.barIndex, ev.ts, ev.event, ev.direction);
   }
 
-  const fibEvents = detectSwingFibSeriesEvents(klines);
+  const fibEvents = detectSwingFibSeriesEvents(klines, smc.events);
   for (const ev of fibEvents) {
+    pushUnique(ev.barIndex, ev.ts, ev.event, ev.direction);
+  }
+
+  const threeDriveEvents = detectThreeDriveReversalSeriesEvents(klines, smc.events);
+  for (const ev of threeDriveEvents) {
+    pushUnique(ev.barIndex, ev.ts, ev.event, ev.direction);
+  }
+
+  const obTapCisdEvents = detectObTapCisdSeriesEvents(klines, smc.events);
+  for (const ev of obTapCisdEvents) {
     pushUnique(ev.barIndex, ev.ts, ev.event, ev.direction);
   }
 
@@ -940,9 +1470,16 @@ export function evaluateSmcEventRulesForBar(params: {
       if (!useLooseRsi) {
         const barEvs = byBar.get(lastIdx);
         if (!barEvs || barEvs.length === 0) continue;
-        const fired = barEvs
+        const rawFired = barEvs
           .filter((e) => sel.has(e.event) && e.direction === dir)
           .map((e) => e.event);
+        const hasThreeDriveRsi = rawFired.includes('three_drive_rsi');
+        const hasObTapCisd = rawFired.includes('internal_ob_tap_cisd');
+        const fired = rawFired.filter((ev) => {
+          if (hasThreeDriveRsi && ev === 'three_drive') return false;
+          if (hasObTapCisd && ev === 'internal_ob_tap') return false;
+          return true;
+        });
         if (fired.length === 0) continue;
 
         if (needAll) {
@@ -985,7 +1522,7 @@ export function evaluateSmcEventRulesForBar(params: {
       for (let i = windowStart; i <= lastIdx; i += 1) {
         const barEvs = byBar.get(i);
         if (!barEvs) continue;
-        const firedOther = barEvs
+        const rawFiredOther = barEvs
           .filter(
             (e) =>
               sel.has(e.event) &&
@@ -993,6 +1530,13 @@ export function evaluateSmcEventRulesForBar(params: {
               (SMC_CATEGORY_OF[e.event] ?? e.event) !== 'rsi'
           )
           .map((e) => e.event);
+        const hasOtherThreeDriveRsi = rawFiredOther.includes('three_drive_rsi');
+        const hasOtherObTapCisd = rawFiredOther.includes('internal_ob_tap_cisd');
+        const firedOther = rawFiredOther.filter((ev) => {
+          if (hasOtherThreeDriveRsi && ev === 'three_drive') return false;
+          if (hasOtherObTapCisd && ev === 'internal_ob_tap') return false;
+          return true;
+        });
         if (firedOther.length === 0) continue;
 
         const firedOtherGroups = new Set(firedOther.map((x) => SMC_CATEGORY_OF[x] ?? x));
@@ -1020,6 +1564,26 @@ export function evaluateSmcEventRulesForBar(params: {
         if (doneIdx === lastIdx) {
           recordCombo(dir, [...firedOther, bestRsi.event], rule);
         }
+      }
+    }
+  }
+
+  // Prefer the more specific reversal alert when both specific and plain variants match on the same bar
+  // across rules, so users never get duplicate alerts for the same setup.
+  for (const dir of ['bullish', 'bearish'] as const) {
+    for (const [specific, plain] of [
+      ['three_drive_rsi', 'three_drive'],
+      ['internal_ob_tap_cisd', 'internal_ob_tap'],
+    ] as const) {
+      const specHit = deduped.get(`${dir}:${specific}`);
+      const plainHit = deduped.get(`${dir}:${plain}`);
+      if (specHit && plainHit) {
+        for (const r of plainHit.matchedRules) {
+          if (!specHit.matchedRules.some((x) => x.id === r.id)) {
+            specHit.matchedRules.push(r);
+          }
+        }
+        deduped.delete(`${dir}:${plain}`);
       }
     }
   }

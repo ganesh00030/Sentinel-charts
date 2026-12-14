@@ -61,6 +61,7 @@ const FIB_EVENTS = new Set<string>([
   'fib_tap_71',
   'fib_tap_79',
   'fib_zone',
+  'fib_zone_reversal',
 ]);
 
 const MTF_EVENTS = new Set<string>([

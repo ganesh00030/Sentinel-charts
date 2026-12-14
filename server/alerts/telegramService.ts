@@ -743,16 +743,18 @@ const GROUP_EVENT_LABELS: Record<string, string> = {
   ema_cross_down: 'EMA200 Cross Down',
   ema_bull: 'EMA Bull (20/200)',
   ema_bear: 'EMA Bear (20/200)',
-  internal_ob_tap: 'Internal OB tap',
-  internal_ob_tap_choch: 'Internal OB tap · CHoCH',
-  internal_ob_tap_bos: 'Internal OB tap · BOS',
+  internal_ob_tap: 'OB tap',
+  internal_ob_tap_cisd: 'OB tap CISD',
+  internal_ob_tap_choch: 'OB tap · CHoCH',
+  internal_ob_tap_bos: 'OB tap · BOS',
   fib_tap_50: 'Fib 50 tap',
   fib_tap_62: 'Fib 62 tap',
   fib_tap_71: 'Fib 71 tap',
   fib_tap_79: 'Fib 79 tap',
   fib_zone: 'Fib 62–79 zone',
-  three_drive: '3 Drive (3 push)',
-  three_drive_rsi: '3 Drive + RSI divergence',
+  fib_zone_reversal: 'Fib 62–79 · Sharp Reversal',
+  three_drive: '3 Drive',
+  three_drive_rsi: '3 Drive RSI',
 };
 
 const GROUP_FIXED_DIRECTION = new Set<string>([
@@ -770,6 +772,7 @@ const GROUP_FIB_EVENTS = new Set<string>([
   'fib_tap_71',
   'fib_tap_79',
   'fib_zone',
+  'fib_zone_reversal',
 ]);
 
 const GROUP_MTF_EVENTS = new Set<string>([

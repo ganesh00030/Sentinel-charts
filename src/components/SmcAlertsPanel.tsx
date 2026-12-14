@@ -46,6 +46,8 @@ import {
   describeSmcRule,
   loadAlertsWatchlist,
   loadSmcSentinelRules,
+  MTF_HTF_STRAT_EVENT_IDS,
+  MTF_LTF_TO_HTF_MAP,
   parseSmcSentinelBackupJson,
   saveAlertsWatchlist,
   saveSmcSentinelRules,
@@ -1271,28 +1273,65 @@ export const SmcAlertsPanel = memo(function SmcAlertsPanel({
               </p>
 
               {/* Timeframes Selector */}
-              <div className="space-y-1.5">
-                <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-muted-foreground">
-                  Timeframes
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {SMC_SENTINEL_TIMEFRAMES.map((tf) => {
-                    const selected = activeRule.timeframes.includes(tf);
-                    return (
-                      <Button
-                        key={tf}
-                        type="button"
-                        size="xs"
-                        variant={selected ? 'default' : 'outline'}
-                        onClick={() => toggleRuleTimeframe(tf)}
-                        className="min-h-[30px] min-w-[36px] px-2 font-mono-tabular text-[11px] font-bold"
-                      >
-                        {tf}
-                      </Button>
-                    );
-                  })}
-                </div>
-              </div>
+              {(() => {
+                const hasMtfHtfEvent = activeRule.events.some((ev) => MTF_HTF_STRAT_EVENT_IDS.has(ev));
+                const unmappedMtfTfs = hasMtfHtfEvent
+                  ? activeRule.timeframes.filter((tf) => !MTF_LTF_TO_HTF_MAP[tf])
+                  : [];
+                return (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-mono-tabular uppercase tracking-wider text-muted-foreground">
+                        {hasMtfHtfEvent ? 'LTF Trigger Timeframes (CHoCH / CISD)' : 'Timeframes'}
+                      </span>
+                      {hasMtfHtfEvent && (
+                        <span className="text-[9.5px] font-mono-tabular text-violet-300/90">
+                          Select LTF → auto-checks HTF
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {SMC_SENTINEL_TIMEFRAMES.map((tf) => {
+                        const selected = activeRule.timeframes.includes(tf);
+                        const pairedHtf = hasMtfHtfEvent ? MTF_LTF_TO_HTF_MAP[tf] : undefined;
+                        return (
+                          <Button
+                            key={tf}
+                            type="button"
+                            size="xs"
+                            variant={selected ? 'default' : 'outline'}
+                            onClick={() => toggleRuleTimeframe(tf)}
+                            title={
+                              pairedHtf
+                                ? `Trigger on ${tf} CHoCH/CISD using ${pairedHtf} HTF structure`
+                                : undefined
+                            }
+                            className={`min-h-[30px] min-w-[36px] px-2 font-mono-tabular text-[11px] font-bold ${
+                              hasMtfHtfEvent && !pairedHtf && !selected ? 'opacity-45' : ''
+                            }`}
+                          >
+                            <span>{tf}</span>
+                            {pairedHtf && (
+                              <span
+                                className={`ml-1 text-[9px] font-medium ${
+                                  selected ? 'opacity-85' : 'text-violet-300/80'
+                                }`}
+                              >
+                                →{pairedHtf}
+                              </span>
+                            )}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                    {hasMtfHtfEvent && unmappedMtfTfs.length > 0 && (
+                      <p className="text-[10px] leading-snug text-amber-300/90">
+                        {unmappedMtfTfs.join(', ')} has no paired HTF. Select LTF timeframes (15m→4H, 1H→1D, 4H→1W, 1D→M) to trigger on LTF CHoCH/CISD.
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* 8 SMC Sentinel Event Groups (Accordion) */}
               <div className="space-y-2">

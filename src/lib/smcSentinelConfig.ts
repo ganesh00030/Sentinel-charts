@@ -161,28 +161,31 @@ export const SMC_EVENT_GROUPS: readonly SmcEventGroupDefinition[] = [
         label: 'HTF FVG D-Tap',
         shortLabel: 'HTF FVG D-Tap',
         group: 'mtf_strategies',
-        description: '1st HTF candle taps FVG, next HTF candle sweeps its H/L, then LTF CHoCH or CISD confirms.',
+        description:
+          '1st HTF candle taps FVG, next HTF candle sweeps its H/L, triggers on LTF CHoCH or CISD. Select LTF (15m→4H, 1H→1D, 4H→1W, 1D→M).',
       },
       {
         id: 'htf_gap_dtap',
         label: 'HTF Gap D-Tap',
         shortLabel: 'HTF Gap D-Tap',
         group: 'mtf_strategies',
-        description: 'HTF open/liquidity gap double-tap sweep with LTF displacement shift.',
+        description:
+          'HTF open/liquidity gap double-tap sweep confirmed on LTF CHoCH or CISD. Select LTF (15m→4H, 1H→1D, 4H→1W, 1D→M).',
       },
       {
         id: 'mtf_event_1',
         label: 'MTF Event 1 (Core)',
         shortLabel: 'MTF Event 1',
         group: 'mtf_strategies',
-        description: '8-stage Core MTF SMC strategy (4H→15m, 1D→1H, 1W→4H, M→1D) with 1:2.1+ R:R.',
+        description: 'Core MTF SMC setup (15m→4H, 1H→1D, 4H→1W, 1D→M) confirmed on LTF CHoCH or CISD.',
       },
       {
         id: 'mtf_ote',
         label: 'MTF OTE',
         shortLabel: 'MTF OTE',
         group: 'mtf_strategies',
-        description: 'HTF 61.8%–79% Optimal Trade Entry zone retracement paired with LTF shift.',
+        description:
+          'HTF 61.8%–79% Optimal Trade Entry retracement confirmed on LTF CHoCH or CISD. Select LTF (15m→4H, 1H→1D, 4H→1W, 1D→M).',
       },
       {
         id: 'mtf_pd_sweep',
@@ -280,21 +283,29 @@ export const SMC_EVENT_GROUPS: readonly SmcEventGroupDefinition[] = [
     events: [
       {
         id: 'internal_ob_tap',
-        label: 'Internal OB tap',
-        shortLabel: 'Internal OB tap',
+        label: 'OB tap',
+        shortLabel: 'OB tap',
         group: 'ob',
-        description: 'Price taps one of the latest 5 unmitigated internal Order Blocks (hold mode).',
+        description: 'Single-TF tap of one of the latest 5 unmitigated internal Order Blocks (hold mode).',
+      },
+      {
+        id: 'internal_ob_tap_cisd',
+        label: 'OB tap CISD',
+        shortLabel: 'OB tap CISD',
+        group: 'ob',
+        description:
+          'Single-TF Order Block tap followed by a sharp CISD reversal candle close while holding the OB.',
       },
       {
         id: 'internal_ob_tap_bos',
-        label: 'Internal OB tap · BOS',
+        label: 'OB tap · BOS',
         shortLabel: 'OB tap · BOS',
         group: 'ob',
         description: 'Price taps an internal Order Block originated by a continuation BOS.',
       },
       {
         id: 'internal_ob_tap_choch',
-        label: 'Internal OB tap · CHoCH',
+        label: 'OB tap · CHoCH',
         shortLabel: 'OB tap · CHoCH',
         group: 'ob',
         description: 'Price taps an internal Order Block originated by a reversal CHoCH.',
@@ -342,6 +353,14 @@ export const SMC_EVENT_GROUPS: readonly SmcEventGroupDefinition[] = [
         group: 'fib',
         description: 'Candle enters the 0.618–0.786 Optimal Trade Entry zone.',
       },
+      {
+        id: 'fib_zone_reversal',
+        label: 'Fib 62–79 · Sharp Reversal',
+        shortLabel: 'Fib 62–79 Rev',
+        group: 'fib',
+        description:
+          'Single-timeframe tap of the 0.618–0.786 Fib zone followed by a sharp CHoCH or CISD reversal.',
+      },
     ],
   },
   {
@@ -352,17 +371,19 @@ export const SMC_EVENT_GROUPS: readonly SmcEventGroupDefinition[] = [
     events: [
       {
         id: 'three_drive',
-        label: '3 Drive (3 push)',
+        label: '3 Drive',
         shortLabel: '3 Drive',
         group: 'three_drive',
-        description: 'Three consecutive symmetrical pushes into exhaustion liquidity.',
+        description:
+          'Single-TF 3-Drive exhaustion followed by a sharp CHoCH or CISD reversal candle close.',
       },
       {
         id: 'three_drive_rsi',
-        label: '3 Drive + RSI divergence',
-        shortLabel: '3 Drive + RSI',
+        label: '3 Drive RSI',
+        shortLabel: '3 Drive RSI',
         group: 'three_drive',
-        description: 'Three Drive exhaustion pattern confirmed by regular RSI-14 divergence.',
+        description:
+          'Single-TF 3-Drive with Wilder RSI-14 divergence followed by a sharp CHoCH or CISD reversal candle close.',
       },
     ],
   },
@@ -500,7 +521,7 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
     id: 'al_mwpz6ii5',
     name: 'HTF fvg D-tap',
     enabled: true,
-    timeframes: ['4H', '1D', '1W', 'M'],
+    timeframes: ['15m', '1H', '4H', '1D'],
     events: ['htf_fvg_dtap'],
     combine: 'all',
     directions: ['bullish', 'bearish'],
@@ -512,7 +533,7 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
     id: 'al_mwpz7az0',
     name: 'MTF core',
     enabled: true,
-    timeframes: ['4H', '1D', '1W', 'M'],
+    timeframes: ['15m', '1H', '4H', '1D'],
     events: ['mtf_event_1'],
     combine: 'all',
     directions: ['bullish', 'bearish'],
@@ -524,7 +545,7 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
     id: 'al_mwpz86kd',
     name: 'MTF OTE',
     enabled: true,
-    timeframes: ['4H', '1D', '1W', 'M'],
+    timeframes: ['15m', '1H', '4H', '1D'],
     events: ['mtf_ote'],
     combine: 'all',
     directions: ['bullish', 'bearish'],
@@ -536,7 +557,7 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
     id: 'al_mwtpkael',
     name: 'HTF gap tap',
     enabled: true,
-    timeframes: ['4H', '1D', '1W', 'M'],
+    timeframes: ['15m', '1H', '4H', '1D'],
     events: ['htf_gap_dtap'],
     combine: 'all',
     directions: ['bullish', 'bearish'],
@@ -544,7 +565,53 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
     symbols: [],
     updatedAt: 1795896314676,
   },
+  {
+    id: 'al_fib_6279_rev',
+    name: 'Fib 62–79 Sharp Reversal',
+    enabled: true,
+    timeframes: ['15m', '1H', '4H', '1D'],
+    events: ['fib_zone_reversal'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: 1795896314675,
+  },
+  {
+    id: 'al_ob_tap_cisd',
+    name: 'OB Tap CISD',
+    enabled: true,
+    timeframes: ['15m', '1H', '4H', '1D'],
+    events: ['internal_ob_tap_cisd'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: 1795896314674,
+  },
 ];
+
+/** Exact LTF (selected in rule) -> HTF (automatically evaluated) pairs for MTF strategies */
+export const MTF_LTF_TO_HTF_MAP: Partial<Record<SmcSentinelTimeframe, SmcSentinelTimeframe>> = {
+  '15m': '4H',
+  '1H': '1D',
+  '4H': '1W',
+  '1D': 'M',
+};
+
+export const MTF_HTF_STRAT_EVENT_IDS = new Set<string>([
+  'htf_fvg_dtap',
+  'htf_gap_dtap',
+  'mtf_event_1',
+  'mtf_ote',
+]);
+
+const DEFAULT_MTF_RULE_IDS = new Set([
+  'al_mwpz6ii5',
+  'al_mwpz7az0',
+  'al_mwpz86kd',
+  'al_mwtpkael',
+]);
 
 const LEGACY_DEFAULT_RULE_IDS = new Set([
   'smc-rule-fvg-htf',
@@ -554,7 +621,13 @@ const LEGACY_DEFAULT_RULE_IDS = new Set([
 ]);
 
 const EVENT_LOOKUP_BY_TEXT: Record<string, string> = (() => {
-  const map: Record<string, string> = {};
+  const map: Record<string, string> = {
+    'internal ob tap': 'internal_ob_tap',
+    'internal ob tap · bos': 'internal_ob_tap_bos',
+    'internal ob tap · choch': 'internal_ob_tap_choch',
+    '3 drive (3 push)': 'three_drive',
+    '3 drive + rsi divergence': 'three_drive_rsi',
+  };
   for (const grp of SMC_EVENT_GROUPS) {
     for (const ev of grp.events) {
       map[ev.id.toLowerCase()] = ev.id;
@@ -661,6 +734,40 @@ export function upgradeDefaultSmcRulesIfNeeded(rules: SmcSentinelAlertRule[]): {
     rules.every((r) => LEGACY_DEFAULT_RULE_IDS.has(r.id))
   ) {
     return { rules: DEFAULT_SMC_SENTINEL_RULES.map((r) => ({ ...r })), upgraded: true };
+  }
+
+  // Migrate untouched default MTF rules that previously shipped with HTF timeframes ['4H', '1D', '1W', 'M']
+  // to their matching LTF confirmation timeframes ['15m', '1H', '4H', '1D'].
+  let migrated = false;
+  const nextRules = rules.map((r) => {
+    if (
+      DEFAULT_MTF_RULE_IDS.has(r.id) &&
+      r.events.length === 1 &&
+      MTF_HTF_STRAT_EVENT_IDS.has(r.events[0]) &&
+      r.timeframes.length === 4 &&
+      r.timeframes[0] === '4H' &&
+      r.timeframes[1] === '1D' &&
+      r.timeframes[2] === '1W' &&
+      r.timeframes[3] === 'M'
+    ) {
+      migrated = true;
+      return {
+        ...r,
+        timeframes: ['15m', '1H', '4H', '1D'] as SmcSentinelTimeframe[],
+      };
+    }
+    return r;
+  });
+
+  if (migrated) {
+    for (const defaultId of ['al_fib_6279_rev', 'al_ob_tap_cisd']) {
+      const exists = nextRules.some((r) => r.id === defaultId);
+      const defRule = DEFAULT_SMC_SENTINEL_RULES.find((r) => r.id === defaultId);
+      if (!exists && defRule) {
+        nextRules.push({ ...defRule });
+      }
+    }
+    return { rules: nextRules, upgraded: true };
   }
   return { rules, upgraded: false };
 }

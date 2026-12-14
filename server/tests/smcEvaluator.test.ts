@@ -152,8 +152,8 @@ test('AppDatabase stores and retrieves smc_event_configs and merges smc_event_lo
   }
 });
 
-test('DEFAULT_SMC_SENTINEL_RULES includes all 14 backup rules and 74 watchlist pairs with valid event IDs', () => {
-  assert.equal(DEFAULT_SMC_SENTINEL_RULES.length, 14);
+test('DEFAULT_SMC_SENTINEL_RULES includes all 16 default rules and 74 watchlist pairs with valid event IDs', () => {
+  assert.equal(DEFAULT_SMC_SENTINEL_RULES.length, 16);
   assert.equal(DEFAULT_ALERTS_WATCHLIST.length, 74);
   assert.ok(DEFAULT_ALERTS_WATCHLIST.includes('XAUUSDT'));
   assert.ok(DEFAULT_ALERTS_WATCHLIST.includes('ZROUSDT'));
@@ -203,7 +203,7 @@ test('DEFAULT_SMC_SENTINEL_RULES includes all 14 backup rules and 74 watchlist p
     { ...DEFAULT_SMC_SENTINEL_RULES[3], id: 'smc-rule-htf-fvg-dtap' },
   ]);
   assert.equal(upgraded.upgraded, true);
-  assert.equal(upgraded.rules.length, 14);
+  assert.equal(upgraded.rules.length, 16);
 
   const legacy73 = DEFAULT_ALERTS_WATCHLIST.filter((s) => s !== 'ZROUSDT');
   const upgraded73 = upgradeDefaultAlertsWatchlistIfNeeded(legacy73);
@@ -1165,5 +1165,649 @@ test('Market Structure events include cisd and cisd_after_sweep and fire strictl
     `Expected cisd_after_sweep in ${allMatched.join(',')}`
   );
 });
+
+test('HTF FVG D-Tap fires immediately on LTF CHoCH/CISD even during a forming HTF candle (zero lookahead)', () => {
+  const htfStep = 4 * 3600; // 4H
+  const ltfStep = 900; // 15m
+  const baseTime = 1_700_000_000 - (1_700_000_000 % htfStep);
+
+  // Build 18 closed 4H candles (>=16 required by computeSmcAnalysis):
+  // - Bars 0..14 steady base around 100
+  // - Bar 14 high = 101, Bar 15 strong bull impulse (101..114), Bar 16 low = 109 => Bullish FVG [101, 109]
+  // - Bar 17 (closed): 1st HTF tap into FVG [101, 109] with low=105, close=107
+  const htfKlines: BybitKline[] = [];
+  for (let i = 0; i < 15; i += 1) {
+    const t = baseTime + i * htfStep;
+    htfKlines.push({
+      time: t,
+      startTimeMs: t * 1000,
+      open: 99.5,
+      high: 101.0,
+      low: 99.0,
+      close: 100.5,
+      volume: 100,
+      turnover: 10_000,
+    });
+  }
+  const t15 = baseTime + 15 * htfStep;
+  htfKlines.push({
+    time: t15,
+    startTimeMs: t15 * 1000,
+    open: 100.5,
+    high: 114.0,
+    low: 100.5,
+    close: 113.5,
+    volume: 300,
+    turnover: 33_000,
+  });
+  const t16 = baseTime + 16 * htfStep;
+  htfKlines.push({
+    time: t16,
+    startTimeMs: t16 * 1000,
+    open: 113.5,
+    high: 115.0,
+    low: 109.0,
+    close: 112.0,
+    volume: 200,
+    turnover: 22_000,
+  });
+  const t17 = baseTime + 17 * htfStep; // 1st tap candle (closed)
+  htfKlines.push({
+    time: t17,
+    startTimeMs: t17 * 1000,
+    open: 112.0,
+    high: 112.2,
+    low: 105.0,
+    close: 107.0,
+    volume: 220,
+    turnover: 23_500,
+  });
+
+  // Forming 4H bar #18 starts at t18 = baseTime + 18 * htfStep (not closed yet!)
+  const t18 = baseTime + 18 * htfStep;
+  const ltfStart = t18 - 20 * ltfStep;
+  const ltfKlines: BybitKline[] = [];
+  for (let i = 0; i < 19; i += 1) {
+    const t = ltfStart + i * ltfStep;
+    const p = 111.0 - i * 0.2;
+    ltfKlines.push({
+      time: t,
+      startTimeMs: t * 1000,
+      open: p + 0.15,
+      high: p + 0.3,
+      low: p - 0.3,
+      close: p - 0.1,
+      volume: 50,
+      turnover: 5_000,
+    });
+  }
+  // Bullish pause bar just before t18 so the sweep leg begins a fresh bearish delivery sequence at t18
+  ltfKlines.push({
+    time: t18 - ltfStep,
+    startTimeMs: (t18 - ltfStep) * 1000,
+    open: 106.4,
+    high: 107.2,
+    low: 106.2,
+    close: 107.0,
+    volume: 60,
+    turnover: 6_400,
+  });
+  // Inside forming 4H bar #18: sweeps below 1st tap low (105.0 -> low 103.2, still > FVG bottom 101)
+  ltfKlines.push({
+    time: t18,
+    startTimeMs: t18 * 1000,
+    open: 107.0,
+    high: 107.2,
+    low: 103.2,
+    close: 105.8,
+    volume: 90,
+    turnover: 9_500,
+  });
+  ltfKlines.push({
+    time: t18 + ltfStep,
+    startTimeMs: (t18 + ltfStep) * 1000,
+    open: 105.8,
+    high: 106.0,
+    low: 103.5,
+    close: 104.2,
+    volume: 95,
+    turnover: 9_900,
+  });
+  // Sharp bullish CISD candle closing cleanly above bearSeqOpen (107.0)
+  ltfKlines.push({
+    time: t18 + 2 * ltfStep,
+    startTimeMs: (t18 + 2 * ltfStep) * 1000,
+    open: 104.2,
+    high: 108.2,
+    low: 104.0,
+    close: 107.8,
+    volume: 160,
+    turnover: 17_200,
+  });
+
+  const dtapRule: SmcSentinelAlertRule = {
+    id: 'rule-htf-fvg-dtap-ltf',
+    name: 'HTF FVG D-Tap LTF',
+    enabled: true,
+    timeframes: ['15m'],
+    events: ['htf_fvg_dtap'],
+    combine: 'all',
+    directions: ['bullish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: Date.now(),
+  };
+
+  // Without a 2nd sweep below 1st tap low (105.0), must NOT falsely fire using FVG forming candle as Tap 1
+  const noSweepLtf = ltfKlines.map((bar, idx) =>
+    idx >= ltfKlines.length - 3 ? { ...bar, low: Math.max(bar.low, 105.5) } : bar
+  );
+  const noSweepHits = evaluateSmcEventRulesForBar({
+    rules: [dtapRule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '15m',
+    klines: noSweepLtf,
+    mtfContext: { htfKlines },
+    isConfirmedClose: true,
+  });
+  assert.equal(noSweepHits.length, 0, 'Must NOT trigger htf_fvg_dtap without a genuine 2nd tap sweeping Tap 1 low');
+
+  const hits = evaluateSmcEventRulesForBar({
+    rules: [dtapRule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '15m',
+    klines: ltfKlines,
+    mtfContext: { htfKlines },
+    isConfirmedClose: true,
+  });
+
+  assert.equal(hits.length, 1, 'Expected htf_fvg_dtap to trigger immediately on 15m CISD during forming 4H candle');
+  assert.equal(hits[0].direction, 'bullish');
+  assert.ok(hits[0].matchedEvents.includes('htf_fvg_dtap'));
+
+  // Verify legacy default MTF rule migration switches ['4H','1D','1W','M'] -> ['15m','1H','4H','1D'] and adds al_fib_6279_rev once
+  const legacyMtfRules = DEFAULT_SMC_SENTINEL_RULES.filter((r) => r.id !== 'al_fib_6279_rev').map((r) =>
+    r.id === 'al_mwpz6ii5'
+      ? { ...r, timeframes: ['4H', '1D', '1W', 'M'] as SmcSentinelAlertRule['timeframes'] }
+      : r
+  );
+  const migrated = upgradeDefaultSmcRulesIfNeeded(legacyMtfRules);
+  assert.equal(migrated.upgraded, true);
+  const migratedDtap = migrated.rules.find((r) => r.id === 'al_mwpz6ii5');
+  assert.deepEqual(migratedDtap?.timeframes, ['15m', '1H', '4H', '1D']);
+  assert.ok(migrated.rules.some((r) => r.id === 'al_fib_6279_rev'));
+
+  // Subsequent run must be idempotent (will not re-add if user deletes al_fib_6279_rev)
+  const afterDelete = migrated.rules.filter((r) => r.id !== 'al_fib_6279_rev');
+  const secondRun = upgradeDefaultSmcRulesIfNeeded(afterDelete);
+  assert.equal(secondRun.upgraded, false);
+});
+
+test('Single-TF Fib 62-79 Sharp Reversal (fib_zone_reversal) triggers on closed CHoCH/CISD out of 0.618-0.786 zone', () => {
+  assert.ok(ALL_SMC_EVENTS_MAP['fib_zone_reversal'], 'fib_zone_reversal must be registered');
+  assert.equal(ALL_SMC_EVENTS_MAP['fib_zone_reversal'].group, 'fib');
+  assert.ok(
+    DEFAULT_SMC_SENTINEL_RULES.some(
+      (r) => r.id === 'al_fib_6279_rev' && r.enabled && r.events.includes('fib_zone_reversal')
+    ),
+    'Default enabled Fib 62-79 Sharp Reversal alert rule must exist'
+  );
+
+  // Build 32 bars (adaptive swing size = floor(30/3) = 10):
+  // - Initial high at idx 0 (160) -> sets leg=0 at i=10
+  // - Swing low at idx 8 (100) -> flips leg=1 at i=18 => loIdx=8, loVal=100
+  // - Swing high at idx 19 (200) -> flips leg=0 at i=29 => hiIdx=19, hiVal=200 => bull wave [100..200], 62-79 zone = [121.4..138.2]
+  // - Bar 29: bullish pause at 142 so next drop starts a fresh bearish delivery sequence
+  // - Bar 30: drops sharply into 62-79 zone (open 142, low 128, close 130)
+  // - Bar 31: sharp bullish CISD reversal candle closing cleanly above 142 (open 130, low 129, high 150, close 148)
+  const raw: Array<{ o: number; h: number; l: number; c: number }> = [
+    { o: 155, h: 160, l: 150, c: 152 }, // idx 0: initial high (160)
+    { o: 152, h: 154, l: 144, c: 146 },
+    { o: 146, h: 148, l: 138, c: 140 },
+    { o: 140, h: 142, l: 132, c: 134 },
+    { o: 134, h: 136, l: 124, c: 126 },
+    { o: 126, h: 128, l: 118, c: 120 },
+    { o: 120, h: 122, l: 110, c: 112 },
+    { o: 112, h: 114, l: 104, c: 106 },
+    { o: 106, h: 108, l: 100, c: 105 }, // idx 8: swing low (100)
+    { o: 105, h: 114, l: 104, c: 112 },
+    { o: 112, h: 122, l: 110, c: 120 },
+    { o: 120, h: 130, l: 118, c: 128 },
+    { o: 128, h: 138, l: 126, c: 136 },
+    { o: 136, h: 148, l: 134, c: 146 },
+    { o: 146, h: 158, l: 144, c: 156 },
+    { o: 156, h: 168, l: 154, c: 166 },
+    { o: 166, h: 178, l: 164, c: 176 },
+    { o: 176, h: 188, l: 174, c: 186 },
+    { o: 186, h: 196, l: 184, c: 194 },
+    { o: 194, h: 200, l: 190, c: 195 }, // idx 19: swing high (200)
+    { o: 195, h: 196, l: 184, c: 186 },
+    { o: 186, h: 188, l: 176, c: 178 },
+    { o: 178, h: 180, l: 168, c: 170 },
+    { o: 170, h: 172, l: 160, c: 162 },
+    { o: 162, h: 164, l: 154, c: 156 },
+    { o: 156, h: 158, l: 148, c: 150 },
+    { o: 150, h: 152, l: 144, c: 146 },
+    { o: 146, h: 148, l: 142, c: 144 },
+    { o: 144, h: 145, l: 140, c: 141 },
+    { o: 141, h: 144, l: 140, c: 142 }, // idx 29: confirms swing high at idx 19 (bull pause)
+    { o: 142, h: 143, l: 128, c: 130 }, // idx 30: taps 62-79 zone [121.4, 138.2]
+    { o: 130, h: 150, l: 129, c: 148 }, // idx 31: sharp bullish CISD reversal candle
+  ];
+
+  const klines = makeCandles(raw.length, (i) => raw[i]);
+
+  const fibRevRule: SmcSentinelAlertRule = {
+    id: 'rule-fib-rev-test',
+    name: 'Fib 62-79 Sharp Reversal',
+    enabled: true,
+    timeframes: ['15m'],
+    events: ['fib_zone_reversal'],
+    combine: 'all',
+    directions: ['bullish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: Date.now(),
+  };
+
+  // Must NOT fire on unconfirmed candle
+  const liveHits = evaluateSmcEventRulesForBar({
+    rules: [fibRevRule],
+    symbol: 'ETHUSDT',
+    timeframeLabel: '15m',
+    klines,
+    isConfirmedClose: false,
+  });
+  assert.equal(liveHits.length, 0);
+
+  // Must fire on confirmed candle close
+  const confirmedHits = evaluateSmcEventRulesForBar({
+    rules: [fibRevRule],
+    symbol: 'ETHUSDT',
+    timeframeLabel: '15m',
+    klines,
+    isConfirmedClose: true,
+  });
+  assert.equal(confirmedHits.length, 1, 'Expected single-TF Fib 62-79 Sharp Reversal hit on closed candle');
+  assert.equal(confirmedHits[0].direction, 'bullish');
+  assert.ok(confirmedHits[0].matchedEvents.includes('fib_zone_reversal'));
+});
+
+test('Single-TF 3 Drive and 3 Drive RSI trigger strictly after sharp CHoCH/CISD reversal without duplicate alerts', () => {
+  const buildWaveSeries = (
+    waypoints: Array<{ idx: number; price: number }>
+  ): BybitKline[] => {
+    const total = waypoints[waypoints.length - 1].idx + 1;
+    const closes = new Array<number>(total).fill(waypoints[0].price);
+    for (let w = 0; w < waypoints.length - 1; w += 1) {
+      const a = waypoints[w];
+      const b = waypoints[w + 1];
+      const steps = b.idx - a.idx;
+      for (let s = 0; s <= steps; s += 1) {
+        closes[a.idx + s] = a.price + ((b.price - a.price) * s) / steps;
+      }
+    }
+    return makeCandles(total, (i) => {
+      const open = i === 0 ? closes[0] - 0.5 : closes[i - 1];
+      const close = closes[i];
+      return {
+        o: open,
+        h: Math.max(open, close) + 0.4,
+        l: Math.min(open, close) - 0.4,
+        c: close,
+      };
+    });
+  };
+
+  const ruleBoth: SmcSentinelAlertRule = {
+    id: 'rule-3drive-both',
+    name: '3 Drive + 3 Drive RSI',
+    enabled: true,
+    timeframes: ['15m'],
+    events: ['three_drive', 'three_drive_rsi'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: Date.now(),
+  };
+
+  // 1) Bullish 3-Drive WITH Wilder RSI(14) divergence (steep Drive 1 -> moderate Drive 2 -> shallow Drive 3)
+  const divBase = buildWaveSeries([
+    { idx: 0, price: 180 },
+    { idx: 15, price: 200 }, // H0
+    { idx: 21, price: 132 }, // L1 (steep drop -> very low RSI)
+    { idx: 27, price: 162 }, // H2 (< H0)
+    { idx: 33, price: 126 }, // L3 (< L1, gentler -> higher RSI)
+    { idx: 39, price: 144 }, // H4 (< H2)
+    { idx: 45, price: 123 }, // L5 (< L3, shallowest -> highest RSI => bullish RSI div)
+  ]);
+
+  // At Drive 3 low (no sharp CHoCH/CISD yet), must NOT fire
+  const preTurnHits = evaluateSmcEventRulesForBar({
+    rules: [ruleBoth],
+    symbol: 'SOLUSDT',
+    timeframeLabel: '15m',
+    klines: divBase,
+    isConfirmedClose: true,
+  });
+  assert.equal(preTurnHits.length, 0, '3 Drive RSI must NOT fire before sharp CHoCH/CISD turn');
+
+  // Append sharp bullish CISD reversal candle closing cleanly above H4 bearish delivery open (144)
+  const lastDiv = divBase[divBase.length - 1];
+  const divSharpTurn: BybitKline[] = [
+    ...divBase,
+    {
+      time: lastDiv.time + 900,
+      startTimeMs: (lastDiv.time + 900) * 1000,
+      open: 123,
+      high: 147,
+      low: 122.5,
+      close: 146,
+      volume: 2500,
+      turnover: 146 * 2500,
+      confirm: true,
+    },
+  ];
+
+  // Unconfirmed candle must NOT fire
+  const liveDivHits = evaluateSmcEventRulesForBar({
+    rules: [ruleBoth],
+    symbol: 'SOLUSDT',
+    timeframeLabel: '15m',
+    klines: divSharpTurn,
+    isConfirmedClose: false,
+  });
+  assert.equal(liveDivHits.length, 0, 'Unconfirmed candle must not fire 3 Drive RSI');
+
+  // Confirmed sharp turn must fire ONLY three_drive_rsi (no duplicate three_drive alert)
+  const divHits = evaluateSmcEventRulesForBar({
+    rules: [ruleBoth],
+    symbol: 'SOLUSDT',
+    timeframeLabel: '15m',
+    klines: divSharpTurn,
+    isConfirmedClose: true,
+  });
+  assert.equal(divHits.length, 1, 'Expected single 3 Drive RSI alert (no duplicate 3 Drive)');
+  assert.equal(divHits[0].direction, 'bullish');
+  assert.deepEqual(divHits[0].matchedEvents, ['three_drive_rsi']);
+  assert.ok(divHits[0].message.includes('3 Drive RSI'), `Unexpected alert message: ${divHits[0].message}`);
+
+  // 2) Bullish 3-Drive WITHOUT RSI divergence (accelerating sell-off: shallow Drive 1 -> deeper Drive 2 -> washout Drive 3)
+  const plainBase = buildWaveSeries([
+    { idx: 0, price: 185 },
+    { idx: 15, price: 200 }, // H0
+    { idx: 21, price: 192 }, // L1 (mild dip -> high RSI)
+    { idx: 27, price: 197 }, // H2 (< H0)
+    { idx: 33, price: 176 }, // L3 (< L1 -> lower RSI)
+    { idx: 39, price: 184 }, // H4 (< H2)
+    { idx: 45, price: 132 }, // L5 (< L3, steep washout -> lowest RSI => NO RSI divergence)
+  ]);
+
+  const prePlainHits = evaluateSmcEventRulesForBar({
+    rules: [ruleBoth],
+    symbol: 'ETHUSDT',
+    timeframeLabel: '15m',
+    klines: plainBase,
+    isConfirmedClose: true,
+  });
+  assert.equal(prePlainHits.length, 0, '3 Drive must NOT fire before sharp CHoCH/CISD turn');
+
+  const lastPlain = plainBase[plainBase.length - 1];
+  const plainSharpTurn: BybitKline[] = [
+    ...plainBase,
+    {
+      time: lastPlain.time + 900,
+      startTimeMs: (lastPlain.time + 900) * 1000,
+      open: 132,
+      high: 187,
+      low: 131.5,
+      close: 186,
+      volume: 3200,
+      turnover: 186 * 3200,
+      confirm: true,
+    },
+  ];
+
+  const plainHits = evaluateSmcEventRulesForBar({
+    rules: [ruleBoth],
+    symbol: 'ETHUSDT',
+    timeframeLabel: '15m',
+    klines: plainSharpTurn,
+    isConfirmedClose: true,
+  });
+  assert.equal(plainHits.length, 1, 'Expected single 3 Drive alert on non-divergent 3-Drive sharp reversal');
+  assert.equal(plainHits[0].direction, 'bullish');
+  assert.deepEqual(plainHits[0].matchedEvents, ['three_drive']);
+  assert.ok(plainHits[0].message.includes('3 Drive'), `Unexpected alert message: ${plainHits[0].message}`);
+
+  // 3) One-shot check: a subsequent pullback + second CISD on the same 3-Drive must NOT re-trigger
+  const afterSecondCisd: BybitKline[] = [
+    ...plainSharpTurn,
+    {
+      time: lastPlain.time + 1800,
+      startTimeMs: (lastPlain.time + 1800) * 1000,
+      open: 186,
+      high: 186.5,
+      low: 179,
+      close: 180,
+      volume: 900,
+      turnover: 180 * 900,
+      confirm: true,
+    },
+    {
+      time: lastPlain.time + 2700,
+      startTimeMs: (lastPlain.time + 2700) * 1000,
+      open: 180,
+      high: 190,
+      low: 179.5,
+      close: 189,
+      volume: 1400,
+      turnover: 189 * 1400,
+      confirm: true,
+    },
+  ];
+  const repeatHits = evaluateSmcEventRulesForBar({
+    rules: [ruleBoth],
+    symbol: 'ETHUSDT',
+    timeframeLabel: '15m',
+    klines: afterSecondCisd,
+    isConfirmedClose: true,
+  });
+  assert.equal(repeatHits.length, 0, 'Same 3-Drive setup must fire at most once');
+});
+
+test('Single-TF OB tap fires OB tap alone and OB tap + sharp CISD fires OB tap CISD without duplicates', () => {
+  assert.ok(ALL_SMC_EVENTS_MAP['internal_ob_tap_cisd'], 'internal_ob_tap_cisd must be registered');
+  assert.equal(ALL_SMC_EVENTS_MAP['internal_ob_tap_cisd'].group, 'ob');
+  assert.ok(
+    DEFAULT_SMC_SENTINEL_RULES.some(
+      (r) => r.id === 'al_ob_tap_cisd' && r.enabled && r.events.includes('internal_ob_tap_cisd')
+    ),
+    'Default enabled OB Tap CISD rule must exist'
+  );
+
+  // Build deterministic 26-bar single-TF series (effInt = Math.min(5, floor(26/6)) = 4):
+  // - Pivot low at idx 3 (104) confirmed at idx 7 -> internal.leg = 1
+  // - Pivot high at idx 9 (113) confirmed at idx 13 -> internal.leg = 0 (internal.high = 113)
+  // - Lowest bar in leg at idx 14 (99.5..102.5)
+  // - Break above 113 at idx 19 -> creates bullish internal OB [99.5, 102.5]
+  // - Pullback tapping bullish OB on idx 24 without closing below 99.5
+  const raw: Array<{ o: number; h: number; l: number; c: number }> = [
+    { o: 112, h: 112.5, l: 110, c: 110.5 }, // 0
+    { o: 110.5, h: 111, l: 108, c: 108.5 }, // 1
+    { o: 108.5, h: 109, l: 106, c: 106.5 }, // 2
+    { o: 106.5, h: 107, l: 104, c: 105.5 }, // 3: internal low (104)
+    { o: 105.5, h: 108, l: 105, c: 107.5 }, // 4
+    { o: 107.5, h: 109.5, l: 107, c: 109 }, // 5
+    { o: 109, h: 111, l: 108.5, c: 110.5 }, // 6
+    { o: 110.5, h: 112, l: 110, c: 111.5 }, // 7: confirms pivot low at 3
+    { o: 111.5, h: 112.5, l: 111, c: 112 }, // 8
+    { o: 112, h: 113, l: 111, c: 111.5 },   // 9: internal high (113)
+    { o: 111.5, h: 112, l: 109, c: 109.5 }, // 10
+    { o: 109.5, h: 110, l: 106, c: 106.5 }, // 11
+    { o: 106.5, h: 107, l: 103, c: 103.5 }, // 12
+    { o: 103.5, h: 104, l: 101, c: 101.5 }, // 13: confirms pivot high at 9 (113)
+    { o: 101.5, h: 102.5, l: 99.5, c: 100.5 }, // 14: lowest bar -> bullish OB [99.5, 102.5]
+    { o: 100.5, h: 104, l: 100, c: 103.5 }, // 15
+    { o: 103.5, h: 107, l: 103, c: 106.5 }, // 16
+    { o: 106.5, h: 110, l: 106, c: 109.5 }, // 17
+    { o: 109.5, h: 112.5, l: 109, c: 112 }, // 18
+    { o: 112, h: 116, l: 111.5, c: 115.5 }, // 19: breaks above internal high 113 -> stores bullish OB [99.5, 102.5]
+    { o: 115.5, h: 117, l: 114, c: 115 },   // 20
+    { o: 115, h: 115.5, l: 111, c: 111.5 }, // 21
+    { o: 111.5, h: 112, l: 107, c: 107.5 }, // 22
+    { o: 107.5, h: 108, l: 104, c: 104.5 }, // 23
+    // 24: taps bullish OB (low 101.2 <= OB top 102.5, holds above OB bottom 99.5) — bearish tap candle (no CISD yet)
+    { o: 104.5, h: 105, l: 101.2, c: 101.8 },
+  ];
+
+  const tapOnlyKlines = makeCandles(raw.length, (i) => raw[i]);
+
+  const ruleObTap: SmcSentinelAlertRule = {
+    id: 'rule-ob-tap-only',
+    name: 'OB Tap',
+    enabled: true,
+    timeframes: ['15m'],
+    events: ['internal_ob_tap'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: Date.now(),
+  };
+
+  const ruleObTapCisd: SmcSentinelAlertRule = {
+    id: 'rule-ob-tap-cisd',
+    name: 'OB Tap CISD',
+    enabled: true,
+    timeframes: ['15m'],
+    events: ['internal_ob_tap_cisd'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: Date.now(),
+  };
+
+  // 1) Plain OB tap candle (no CISD yet) -> fires ONLY OB tap
+  const tapOnlyHits = evaluateSmcEventRulesForBar({
+    rules: [ruleObTap, ruleObTapCisd],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '15m',
+    klines: tapOnlyKlines,
+    isConfirmedClose: true,
+  });
+  assert.equal(tapOnlyHits.length, 1, 'Plain OB tap must fire ONLY OB tap (not OB tap CISD)');
+  assert.equal(tapOnlyHits[0].direction, 'bullish');
+  assert.deepEqual(tapOnlyHits[0].matchedEvents, ['internal_ob_tap']);
+  assert.ok(tapOnlyHits[0].message.includes('OB tap'), `Unexpected message: ${tapOnlyHits[0].message}`);
+
+  // 2) Next candle gives sharp bullish CISD closing above bearish pullback open (115.5) -> fires OB tap CISD
+  const lastTap = tapOnlyKlines[tapOnlyKlines.length - 1];
+  const withSharpCisd: BybitKline[] = [
+    ...tapOnlyKlines,
+    {
+      time: lastTap.time + 900,
+      startTimeMs: (lastTap.time + 900) * 1000,
+      open: 101.8,
+      high: 117.2,
+      low: 101.5,
+      close: 116.5,
+      volume: 3000,
+      turnover: 116.5 * 3000,
+      confirm: true,
+    },
+  ];
+
+  // Unconfirmed candle must NOT fire
+  assert.equal(
+    evaluateSmcEventRulesForBar({
+      rules: [ruleObTap, ruleObTapCisd],
+      symbol: 'BTCUSDT',
+      timeframeLabel: '15m',
+      klines: withSharpCisd,
+      isConfirmedClose: false,
+    }).length,
+    0,
+    'Unconfirmed candle must not fire OB tap CISD'
+  );
+
+  const cisdHits = evaluateSmcEventRulesForBar({
+    rules: [ruleObTap, ruleObTapCisd],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '15m',
+    klines: withSharpCisd,
+    isConfirmedClose: true,
+  });
+  assert.equal(cisdHits.length, 1, 'Expected OB tap CISD alert on sharp bullish CISD close');
+  assert.equal(cisdHits[0].direction, 'bullish');
+  assert.deepEqual(cisdHits[0].matchedEvents, ['internal_ob_tap_cisd']);
+  assert.ok(cisdHits[0].message.includes('OB tap CISD'), `Unexpected message: ${cisdHits[0].message}`);
+
+  // 3) Same-bar OB tap + sharp CISD -> collapses to ONE OB tap CISD alert (no duplicate OB tap)
+  const sameBarCisdKlines: BybitKline[] = [
+    ...tapOnlyKlines.slice(0, -1),
+    {
+      time: lastTap.time,
+      startTimeMs: lastTap.startTimeMs,
+      open: 104.5,
+      high: 117.5,
+      low: 101.2, // taps OB [99.5, 102.5] AND sharply reverses above bearish sequence open (115.5)
+      close: 116.8,
+      volume: 3400,
+      turnover: 116.8 * 3400,
+      confirm: true,
+    },
+  ];
+  const sameBarHits = evaluateSmcEventRulesForBar({
+    rules: [ruleObTap, ruleObTapCisd],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '15m',
+    klines: sameBarCisdKlines,
+    isConfirmedClose: true,
+  });
+  assert.equal(sameBarHits.length, 1, 'Same-bar OB tap + sharp CISD must emit only ONE OB tap CISD alert');
+  assert.deepEqual(sameBarHits[0].matchedEvents, ['internal_ob_tap_cisd']);
+
+  // 4) One-shot: subsequent pullback + second CISD on the same OB tap must NOT re-trigger
+  const afterSecondCisd: BybitKline[] = [
+    ...withSharpCisd,
+    {
+      time: lastTap.time + 1800,
+      startTimeMs: (lastTap.time + 1800) * 1000,
+      open: 116.5,
+      high: 116.8,
+      low: 112.5,
+      close: 113.0,
+      volume: 900,
+      turnover: 113.0 * 900,
+      confirm: true,
+    },
+    {
+      time: lastTap.time + 2700,
+      startTimeMs: (lastTap.time + 2700) * 1000,
+      open: 113.0,
+      high: 119.0,
+      low: 112.8,
+      close: 118.5,
+      volume: 1600,
+      turnover: 118.5 * 1600,
+      confirm: true,
+    },
+  ];
+  assert.equal(
+    evaluateSmcEventRulesForBar({
+      rules: [ruleObTapCisd],
+      symbol: 'BTCUSDT',
+      timeframeLabel: '15m',
+      klines: afterSecondCisd,
+      isConfirmedClose: true,
+    }).length,
+    0,
+    'OB tap CISD must fire at most once per OB tap'
+  );
+});
+
 
 
