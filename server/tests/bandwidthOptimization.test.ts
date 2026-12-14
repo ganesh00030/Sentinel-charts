@@ -210,8 +210,8 @@ test('PerpWsClient uses direct-bybit by default and isolates CRYPTOCAP:USDT.D + 
   (globalThis as unknown as { window: unknown }).window = {
     location: {
       protocol: 'https:',
-      host: 'sentinel-charts.onrender.com',
-      origin: 'https://sentinel-charts.onrender.com',
+      host: 'example-terminal.onrender.com',
+      origin: 'https://example-terminal.onrender.com',
     },
     addEventListener: () => {},
     removeEventListener: () => {},

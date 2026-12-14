@@ -33,6 +33,7 @@ import com.getcapacitor.annotation.PermissionCallback;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends BridgeActivity {
     @Override
@@ -387,7 +388,10 @@ public class MainActivity extends BridgeActivity {
                     } else {
                         editor.putString(AUTH_TOKEN_KEY, token.trim());
                         String existingUrl = prefs.getString(API_BASE_URL_KEY, null);
-                        if (existingUrl == null || existingUrl.trim().isEmpty()) {
+                        if (
+                            (existingUrl == null || existingUrl.trim().isEmpty()) &&
+                            !AlertNotificationHelper.DEFAULT_API_BASE_URL.isEmpty()
+                        ) {
                             editor.putString(API_BASE_URL_KEY, AlertNotificationHelper.DEFAULT_API_BASE_URL);
                         }
                     }
@@ -580,6 +584,273 @@ public class MainActivity extends BridgeActivity {
                 call.resolve(result);
             } catch (Throwable err) {
                 call.reject("Failed to save snapshot to Gallery: " + err.getMessage());
+            }
+        }
+
+        private static String sanitizeJsonFilename(String rawName) {
+            String base = rawName != null ? rawName.trim() : "";
+            base = base.replaceAll("[^a-zA-Z0-9._-]", "_");
+            while (base.startsWith(".")) {
+                base = base.substring(1);
+            }
+            if (base.isEmpty()) {
+                base = "sentinel-backup-" + System.currentTimeMillis() + ".json";
+            }
+            if (!base.toLowerCase().endsWith(".json")) {
+                base = base + ".json";
+            }
+            if (base.length() > 96) {
+                base = base.substring(0, 91) + ".json";
+            }
+            return base;
+        }
+
+        @PluginMethod
+        public void saveJsonBackupFile(PluginCall call) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && getPermissionState(STORAGE_ALIAS) != PermissionState.GRANTED) {
+                requestPermissionForAlias(STORAGE_ALIAS, call, "saveJsonBackupStorageCallback");
+                return;
+            }
+            performSaveJsonBackupFile(call);
+        }
+
+        @PermissionCallback
+        private void saveJsonBackupStorageCallback(PluginCall call) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && getPermissionState(STORAGE_ALIAS) != PermissionState.GRANTED) {
+                call.reject("Storage permission denied. Allow storage permission to save JSON backup.");
+                return;
+            }
+            performSaveJsonBackupFile(call);
+        }
+
+        @SuppressWarnings("deprecation")
+        private void performSaveJsonBackupFile(PluginCall call) {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Android context unavailable.");
+                return;
+            }
+            String jsonText = call.getString("jsonText", "");
+            if (jsonText == null || jsonText.trim().isEmpty()) {
+                call.reject("JSON backup payload is empty.");
+                return;
+            }
+            byte[] jsonBytes = jsonText.getBytes(StandardCharsets.UTF_8);
+            if (jsonBytes.length > MAX_SNAPSHOT_BYTES) {
+                call.reject("JSON backup file exceeds maximum size.");
+                return;
+            }
+            String filename = sanitizeJsonFilename(call.getString("filename", "sentinel-backup.json"));
+
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentResolver resolver = ctx.getContentResolver();
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
+                    values.put(MediaStore.Downloads.MIME_TYPE, "application/json");
+                    values.put(
+                        MediaStore.Downloads.RELATIVE_PATH,
+                        Environment.DIRECTORY_DOWNLOADS + File.separator + "Sentinel Chart"
+                    );
+                    values.put(MediaStore.Downloads.IS_PENDING, 1);
+
+                    Uri collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                    Uri itemUri = resolver.insert(collection, values);
+                    if (itemUri == null) {
+                        call.reject("Could not create Android Downloads entry.");
+                        return;
+                    }
+                    try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                        if (out == null) {
+                            resolver.delete(itemUri, null, null);
+                            call.reject("Could not open Downloads output stream.");
+                            return;
+                        }
+                        out.write(jsonBytes);
+                        out.flush();
+                    } catch (Throwable writeErr) {
+                        resolver.delete(itemUri, null, null);
+                        throw writeErr;
+                    }
+                    values.clear();
+                    values.put(MediaStore.Downloads.IS_PENDING, 0);
+                    resolver.update(itemUri, values, null, null);
+
+                    JSObject result = new JSObject();
+                    result.put("saved", true);
+                    result.put("uri", itemUri.toString());
+                    result.put("location", "Downloads/Sentinel Chart/" + filename);
+                    call.resolve(result);
+                    return;
+                }
+
+                File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                File appDownloadsDir = new File(downloadsDir, "Sentinel Chart");
+                if (!appDownloadsDir.exists() && !appDownloadsDir.mkdirs()) {
+                    call.reject("Could not create Downloads/Sentinel Chart directory.");
+                    return;
+                }
+                File outFile = new File(appDownloadsDir, filename);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(jsonBytes);
+                    fos.flush();
+                }
+                MediaScannerConnection.scanFile(
+                    ctx.getApplicationContext(),
+                    new String[] { outFile.getAbsolutePath() },
+                    new String[] { "application/json" },
+                    null
+                );
+
+                JSObject result = new JSObject();
+                result.put("saved", true);
+                result.put("uri", Uri.fromFile(outFile).toString());
+                result.put("location", "Downloads/Sentinel Chart/" + filename);
+                call.resolve(result);
+            } catch (Throwable err) {
+                call.reject("Failed to save JSON backup: " + err.getMessage());
+            }
+        }
+
+        private static String sanitizeWavFilename(String rawName) {
+            String base = rawName != null ? rawName.trim() : "";
+            base = base.replaceAll("[^a-zA-Z0-9._-]", "_");
+            while (base.startsWith(".")) {
+                base = base.substring(1);
+            }
+            if (base.isEmpty()) {
+                base = "sentinel-chime-" + System.currentTimeMillis() + ".wav";
+            }
+            if (!base.toLowerCase().endsWith(".wav")) {
+                base = base + ".wav";
+            }
+            if (base.length() > 96) {
+                base = base.substring(0, 91) + ".wav";
+            }
+            return base;
+        }
+
+        @PluginMethod
+        public void saveNotificationSoundFile(PluginCall call) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && getPermissionState(STORAGE_ALIAS) != PermissionState.GRANTED) {
+                requestPermissionForAlias(STORAGE_ALIAS, call, "saveNotificationSoundStorageCallback");
+                return;
+            }
+            performSaveNotificationSoundFile(call);
+        }
+
+        @PermissionCallback
+        private void saveNotificationSoundStorageCallback(PluginCall call) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && getPermissionState(STORAGE_ALIAS) != PermissionState.GRANTED) {
+                call.reject("Storage permission denied. Allow storage permission to save notification tone.");
+                return;
+            }
+            performSaveNotificationSoundFile(call);
+        }
+
+        @SuppressWarnings("deprecation")
+        private void performSaveNotificationSoundFile(PluginCall call) {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Android context unavailable.");
+                return;
+            }
+            String base64Wav = call.getString("base64Wav", "");
+            if (base64Wav == null || base64Wav.trim().isEmpty()) {
+                call.reject("Audio tone payload is empty.");
+                return;
+            }
+            byte[] wavBytes;
+            try {
+                wavBytes = Base64.decode(base64Wav.trim(), Base64.DEFAULT);
+            } catch (Throwable decodeErr) {
+                call.reject("Invalid audio tone payload.");
+                return;
+            }
+            if (wavBytes == null || wavBytes.length < 44 || wavBytes.length > MAX_SNAPSHOT_BYTES) {
+                call.reject("Audio tone data size is invalid.");
+                return;
+            }
+            String filename = sanitizeWavFilename(call.getString("filename", "sentinel-chime.wav"));
+            String title = call.getString("title", "Sentinel Alert Chime");
+            if (title == null || title.trim().isEmpty()) {
+                title = filename;
+            }
+
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentResolver resolver = ctx.getContentResolver();
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Audio.Media.DISPLAY_NAME, filename);
+                    values.put(MediaStore.Audio.Media.TITLE, title.trim());
+                    values.put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav");
+                    values.put(MediaStore.Audio.Media.IS_NOTIFICATION, 1);
+                    values.put(MediaStore.Audio.Media.IS_MUSIC, 0);
+                    values.put(
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        Environment.DIRECTORY_NOTIFICATIONS + File.separator + "Sentinel Chart"
+                    );
+                    values.put(MediaStore.Audio.Media.IS_PENDING, 1);
+
+                    Uri collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                    Uri itemUri = resolver.insert(collection, values);
+                    if (itemUri == null) {
+                        call.reject("Could not create Android Notifications audio entry.");
+                        return;
+                    }
+                    try (OutputStream out = resolver.openOutputStream(itemUri)) {
+                        if (out == null) {
+                            resolver.delete(itemUri, null, null);
+                            call.reject("Could not open audio output stream.");
+                            return;
+                        }
+                        out.write(wavBytes);
+                        out.flush();
+                    } catch (Throwable writeErr) {
+                        resolver.delete(itemUri, null, null);
+                        throw writeErr;
+                    }
+                    values.clear();
+                    values.put(MediaStore.Audio.Media.IS_PENDING, 0);
+                    resolver.update(itemUri, values, null, null);
+
+                    JSObject result = new JSObject();
+                    result.put("saved", true);
+                    result.put("uri", itemUri.toString());
+                    result.put("location", "Notifications/Sentinel Chart/" + filename);
+                    call.resolve(result);
+                    return;
+                }
+
+                File notifDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_NOTIFICATIONS);
+                File appNotifDir = new File(notifDir, "Sentinel Chart");
+                if (!appNotifDir.exists() && !appNotifDir.mkdirs()) {
+                    call.reject("Could not create Notifications/Sentinel Chart directory.");
+                    return;
+                }
+                File outFile = new File(appNotifDir, filename);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(wavBytes);
+                    fos.flush();
+                }
+                MediaScannerConnection.scanFile(
+                    ctx.getApplicationContext(),
+                    new String[] { outFile.getAbsolutePath() },
+                    new String[] { "audio/wav" },
+                    null
+                );
+
+                JSObject result = new JSObject();
+                result.put("saved", true);
+                result.put("uri", Uri.fromFile(outFile).toString());
+                result.put("location", "Notifications/Sentinel Chart/" + filename);
+                call.resolve(result);
+            } catch (Throwable err) {
+                call.reject("Failed to save notification tone: " + err.getMessage());
             }
         }
 

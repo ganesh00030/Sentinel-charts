@@ -17,6 +17,8 @@ import {
   ALL_SMC_EVENTS_MAP,
   DEFAULT_ALERTS_WATCHLIST,
   DEFAULT_SMC_SENTINEL_RULES,
+  SMC_JSON_REPLACEMENT_EPOCH,
+  dedupeSmcSentinelRules,
   parseSmcSentinelBackupJson,
   upgradeDefaultAlertsWatchlistIfNeeded,
   upgradeDefaultSmcRulesIfNeeded,
@@ -152,15 +154,21 @@ test('AppDatabase stores and retrieves smc_event_configs and merges smc_event_lo
   }
 });
 
-test('DEFAULT_SMC_SENTINEL_RULES includes all 14 default rules and 76 watchlist pairs with valid event IDs', () => {
-  assert.equal(DEFAULT_SMC_SENTINEL_RULES.length, 14);
+test('DEFAULT_SMC_SENTINEL_RULES matches the 12 JSON rules and 76 watchlist pairs with valid event IDs', () => {
+  assert.equal(DEFAULT_SMC_SENTINEL_RULES.length, 12);
+  assert.equal(DEFAULT_SMC_SENTINEL_RULES[0].id, 'al_fib_6279_rev');
   assert.ok(DEFAULT_SMC_SENTINEL_RULES.some((r) => r.id === 'al_fib_6279_rev' && r.enabled));
-  assert.ok(DEFAULT_SMC_SENTINEL_RULES.some((r) => r.id === 'al_ob_tap' && r.enabled));
-  assert.ok(DEFAULT_SMC_SENTINEL_RULES.some((r) => r.id === 'al_mwtpkael' && r.enabled));
+  const wd4Rule = DEFAULT_SMC_SENTINEL_RULES.find((r) => r.id === '6dc7fef7');
+  assert.equal(wd4Rule?.name, 'WD4 C/B + Rsi');
+  assert.deepEqual(wd4Rule?.timeframes, ['4H', '1D', '1W']);
+  assert.equal(
+    DEFAULT_SMC_SENTINEL_RULES.some((r) => r.id === 'al_ob_tap' || r.id === 'al_mwtpkael'),
+    false
+  );
   assert.equal(DEFAULT_ALERTS_WATCHLIST.length, 76);
   assert.equal(DEFAULT_ALERTS_WATCHLIST[0], 'OKBUSDT');
   assert.equal(DEFAULT_ALERTS_WATCHLIST[1], 'CLANKERUSDT');
-  assert.ok(DEFAULT_ALERTS_WATCHLIST.includes('XAUUSDT'));
+  assert.equal(DEFAULT_ALERTS_WATCHLIST[2], 'XAUUSDT');
   assert.ok(DEFAULT_ALERTS_WATCHLIST.includes('ZROUSDT'));
 
   for (const rule of DEFAULT_SMC_SENTINEL_RULES) {
@@ -169,6 +177,14 @@ test('DEFAULT_SMC_SENTINEL_RULES includes all 14 default rules and 76 watchlist 
       assert.ok(ALL_SMC_EVENTS_MAP[evId], `Unknown event ID ${evId} in ${rule.name}`);
     }
   }
+
+  const deduped = dedupeSmcSentinelRules([
+    DEFAULT_SMC_SENTINEL_RULES[0],
+    { ...DEFAULT_SMC_SENTINEL_RULES[0], name: 'Duplicate Copy' },
+    DEFAULT_SMC_SENTINEL_RULES[1],
+  ]);
+  assert.equal(deduped.length, 2);
+  assert.equal(deduped[0].name, DEFAULT_SMC_SENTINEL_RULES[0].name);
 
   const parsedV2 = parseSmcSentinelBackupJson(
     JSON.stringify({
@@ -182,6 +198,17 @@ test('DEFAULT_SMC_SENTINEL_RULES includes all 14 default rules and 76 watchlist 
             timeframes: ['15m'],
             events: ['Internal CHoCH', 'Internal 1st BOS', 'RSI Up', 'RSI Down'],
             directions: ['Bullish', 'Bearish'],
+            combine: 'all',
+            symbols: [],
+            trendFilter: 'any',
+          },
+          {
+            id: 'f2cqr8vy',
+            name: 'Duplicate V2',
+            enabled: false,
+            timeframes: ['1H'],
+            events: ['Internal CHoCH'],
+            directions: ['Bullish'],
             combine: 'all',
             symbols: [],
             trendFilter: 'any',
@@ -208,7 +235,7 @@ test('DEFAULT_SMC_SENTINEL_RULES includes all 14 default rules and 76 watchlist 
     { ...DEFAULT_SMC_SENTINEL_RULES[3], id: 'smc-rule-htf-fvg-dtap' },
   ]);
   assert.equal(upgraded.upgraded, true);
-  assert.equal(upgraded.rules.length, 14);
+  assert.equal(upgraded.rules.length, 12);
 
   const legacy74 = DEFAULT_ALERTS_WATCHLIST.filter((s) => s !== 'OKBUSDT' && s !== 'CLANKERUSDT');
   const upgraded74 = upgradeDefaultAlertsWatchlistIfNeeded(legacy74);
@@ -1338,9 +1365,9 @@ test('HTF FVG D-Tap fires immediately on LTF CHoCH/CISD even during a forming HT
   assert.equal(hits[0].direction, 'bullish');
   assert.ok(hits[0].matchedEvents.includes('htf_fvg_dtap'));
 
-  // Verify legacy default MTF rule migration switches ['4H','1D','1W','M'] -> ['15m','1H','4H','1D'] and adds missing defaults once
+  // Verify legacy default MTF rule migration switches ['4H','1D','1W','M'] -> ['15m','1H','4H','1D'] without re-adding deleted rules
   const legacyMtfRules = DEFAULT_SMC_SENTINEL_RULES.filter(
-    (r) => r.id !== 'al_fib_6279_rev' && r.id !== 'al_ob_tap' && r.id !== 'al_mwtpkael'
+    (r) => r.id !== 'al_fib_6279_rev'
   ).map((r) =>
     r.id === 'al_mwpz6ii5'
       ? { ...r, timeframes: ['4H', '1D', '1W', 'M'] as SmcSentinelAlertRule['timeframes'] }
@@ -1350,22 +1377,67 @@ test('HTF FVG D-Tap fires immediately on LTF CHoCH/CISD even during a forming HT
   assert.equal(migrated.upgraded, true);
   const migratedDtap = migrated.rules.find((r) => r.id === 'al_mwpz6ii5');
   assert.deepEqual(migratedDtap?.timeframes, ['15m', '1H', '4H', '1D']);
-  assert.ok(migrated.rules.some((r) => r.id === 'al_fib_6279_rev'));
-  assert.ok(migrated.rules.some((r) => r.id === 'al_ob_tap'));
-  assert.ok(migrated.rules.some((r) => r.id === 'al_mwtpkael'));
+  assert.equal(
+    migrated.rules.some((r) => r.id === 'al_fib_6279_rev'),
+    false,
+    'Deleted rules must stay deleted without backfill'
+  );
 
-  // Subsequent run must be idempotent (will not re-add if user deletes al_fib_6279_rev)
-  const afterDelete = migrated.rules.filter((r) => r.id !== 'al_fib_6279_rev');
-  const secondRun = upgradeDefaultSmcRulesIfNeeded(afterDelete);
+  // Subsequent run must be idempotent
+  const secondRun = upgradeDefaultSmcRulesIfNeeded(migrated.rules);
   assert.equal(secondRun.upgraded, false);
 
-  // Also upgrades 11-rule default set even when MTF timeframes were already migrated
-  const legacy11AlreadyMtf = DEFAULT_SMC_SENTINEL_RULES.filter(
-    (r) => r.id !== 'al_fib_6279_rev' && r.id !== 'al_ob_tap' && r.id !== 'al_mwtpkael'
-  );
-  const upgraded11 = upgradeDefaultSmcRulesIfNeeded(legacy11AlreadyMtf);
-  assert.equal(upgraded11.upgraded, true);
-  assert.equal(upgraded11.rules.length, 14);
+  // Verify AppDatabase runs strict one-time JSON epoch replacement for existing smc_event_configs without wiping later user edits
+  const epochTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-smc-epoch-'));
+  const epochDbPath = path.join(epochTmpDir, 'epoch.sqlite');
+  let epochDb = new AppDatabase(epochDbPath);
+  try {
+    const user = epochDb.createUser('epoch@sentinel.local', 'Epoch User', 'hash');
+    epochDb.upsertSmcEventConfig(user.id, [
+      { ...DEFAULT_SMC_SENTINEL_RULES[0], id: 'old-stale-rule', name: 'Old Stale Rule' },
+    ], ['BTCUSDT']);
+    // Simulate pre-epoch DB by clearing the epoch marker
+    (epochDb as unknown as { db: { prepare: (sql: string) => { run: () => void } } }).db
+      .prepare("DELETE FROM app_settings WHERE key = 'smc_json_replace_epoch'")
+      .run();
+    epochDb.close();
+
+    // Reopen triggers one-time strict replacement
+    epochDb = new AppDatabase(epochDbPath);
+    const replaced = epochDb.getSmcEventConfig(user.id);
+    assert.ok(replaced);
+    assert.equal(replaced.rules.length, 12);
+    assert.equal(replaced.rules[0].id, 'al_fib_6279_rev');
+    assert.equal(replaced.watchlist.length, 76);
+    assert.equal(replaced.watchlist[2], 'XAUUSDT');
+
+    // Subsequent user customization persists across reopen because epoch is marked complete
+    const customRule: SmcSentinelAlertRule = {
+      ...DEFAULT_SMC_SENTINEL_RULES[0],
+      id: 'user-custom-rule',
+      name: 'User Custom Rule',
+    };
+    epochDb.upsertSmcEventConfig(user.id, [customRule, customRule], ['ETHUSDT']);
+    epochDb.close();
+
+    epochDb = new AppDatabase(epochDbPath);
+    const persisted = epochDb.getSmcEventConfig(user.id);
+    assert.ok(persisted);
+    assert.equal(persisted.rules.length, 1, 'Duplicate custom rules must be deduped');
+    assert.equal(persisted.rules[0].id, 'user-custom-rule');
+    assert.deepEqual(persisted.watchlist, ['ETHUSDT']);
+    const epochSetting = (
+      epochDb as unknown as {
+        db: { prepare: (sql: string) => { get: () => { value: string } | undefined } };
+      }
+    ).db
+      .prepare("SELECT value FROM app_settings WHERE key = 'smc_json_replace_epoch'")
+      .get();
+    assert.equal(epochSetting?.value, SMC_JSON_REPLACEMENT_EPOCH);
+  } finally {
+    epochDb.close();
+    fs.rmSync(epochTmpDir, { recursive: true, force: true });
+  }
 });
 
 test('Single-TF Fib 62-79 Sharp Reversal (fib_zone_reversal) triggers on closed CHoCH/CISD out of 0.618-0.786 zone', () => {

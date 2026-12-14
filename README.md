@@ -17,9 +17,10 @@ Production-grade TradingView-class crypto futures terminal powered **exclusively
 - **SENTINEL Theme (`SENTINEL_THEME.md`):** Built on shadcn (`base-nova` / Base UI + Tailwind CSS v4) with dark OKLCH design tokens, `Roboto Variable` typography, and native `@luxalgo/vela` chart dialog bindings defined in `src/index.css` and `components.json`.
 
 ## Build the Android App (Capacitor + Gradle)
-1. Point the Android build to your live Render URL:
+1. Point the Android build to your own Render URL (via local env or GitHub Repository Secret `RENDER_API_BASE_URL`):
    ```bash
-   export VITE_API_BASE_URL="https://sentinelcharts.onrender.com"
+   export VITE_API_BASE_URL="https://your-service.onrender.com"
    npm run android:sync
    ```
-2. Open in Android Studio (`npm run android:open`) or push to `main` to trigger the GitHub Actions workflow **Build Sentinel Chart Terminal Android APK** (`.github/workflows/android-apk.yml`).
+2. Open in Android Studio (`npm run android:open`) or run the GitHub Actions workflow **Build Sentinel Chart Terminal Android APK** (`.github/workflows/android-apk.yml`) with your `render_url` input or `RENDER_API_BASE_URL` secret.
+

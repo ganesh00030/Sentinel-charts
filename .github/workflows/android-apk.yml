@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       render_url:
-        description: 'Render Web Service HTTPS URL (e.g., https://sentinelcharts.onrender.com)'
+        description: 'Render Web Service HTTPS URL (e.g., https://your-service.onrender.com)'
         required: false
         default: ''
       delete_old_apks:
@@ -45,7 +45,7 @@ jobs:
 
       - name: Build web assets & sync Capacitor Android
         env:
-          VITE_API_BASE_URL: ${{ github.event.inputs.render_url || vars.RENDER_API_BASE_URL || '' }}
+          VITE_API_BASE_URL: ${{ github.event.inputs.render_url || secrets.RENDER_API_BASE_URL || vars.RENDER_API_BASE_URL || '' }}
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY || vars.VITE_FIREBASE_API_KEY || '' }}
           VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN || vars.VITE_FIREBASE_AUTH_DOMAIN || '' }}
           VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID || vars.VITE_FIREBASE_PROJECT_ID || '' }}

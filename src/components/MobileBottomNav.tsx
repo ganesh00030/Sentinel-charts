@@ -1,5 +1,5 @@
 import { memo, type ComponentType } from 'react';
-import { BookOpen, Bookmark, Briefcase, Layers } from 'lucide-react';
+import { Bookmark, Briefcase, Layers } from 'lucide-react';
 import { triggerHaptic } from '../lib/nativeBridge';
 import {
   SmcAlertsIcon,
@@ -18,7 +18,6 @@ export type MobileViewTab =
   | 'presets'
   | 'alerts'
   | 'notes'
-  | 'depth'
   | 'replay';
 
 interface MobileBottomNavProps {
@@ -73,7 +72,6 @@ export const MobileBottomNav = memo(function MobileBottomNav({
       icon: SmcNotesIcon,
       badge: noteCount > 0 ? noteCount : undefined,
     },
-    { id: 'depth', label: 'DOM', icon: BookOpen },
     { id: 'replay', label: 'Replay', icon: SmcReplayIcon, badge: replayActive },
   ];
 

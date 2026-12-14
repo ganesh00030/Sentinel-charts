@@ -57,6 +57,17 @@ export default defineConfig(() => {
           if (fs.existsSync(distAistudio)) {
             fs.rmSync(distAistudio, {recursive: true, force: true});
           }
+          const offlineRetryPath = path.resolve(distDir, 'offline-retry.html');
+          if (fs.existsSync(offlineRetryPath)) {
+            const configuredBaseUrl = (process.env.VITE_API_BASE_URL?.trim() || '').replace(/\/+$/, '');
+            const safeLiteral = configuredBaseUrl.replace(/['"\\<>]/g, '');
+            const html = fs.readFileSync(offlineRetryPath, 'utf8');
+            fs.writeFileSync(
+              offlineRetryPath,
+              html.replace(/__VITE_API_BASE_URL__/g, safeLiteral),
+              'utf8'
+            );
+          }
         },
       },
     ],

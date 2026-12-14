@@ -879,9 +879,13 @@ export function createUserRouter(
     }
 
     const rules: SmcSentinelAlertRule[] = [];
+    const seenRuleIds = new Set<string>();
     for (const rawRule of req.body.rules.slice(0, 50)) {
       const cleaned = sanitizeSmcRule(rawRule);
-      if (cleaned) rules.push(cleaned);
+      if (cleaned && !seenRuleIds.has(cleaned.id)) {
+        seenRuleIds.add(cleaned.id);
+        rules.push(cleaned);
+      }
     }
     const watchlist = sanitizeSmcWatchlist(req.body.watchlist);
 

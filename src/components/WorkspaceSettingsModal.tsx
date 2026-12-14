@@ -6,6 +6,7 @@ import type {
 } from '../../shared/types';
 import { fetchAiBotStatus } from '../lib/api';
 import { ConnectivityDiagnosticsModal } from './ConnectivityDiagnosticsModal';
+import { NotificationSoundsCard } from './NotificationSoundsCard';
 import {
   Dialog,
   DialogContent,
@@ -33,7 +34,7 @@ interface WorkspaceSettingsModalProps {
   onToggleAutoSave: () => void;
   onTriggerAutoSaveNow: () => void;
   onChangeSessionSettings: (next: TradingSessionSettings) => void;
-  onDownloadBackup: () => void;
+  onDownloadBackup: () => Promise<string | void> | void;
   onRestoreBackup: (payload: WorkspaceBackupPayload) => void;
   onClose: () => void;
 }
@@ -329,9 +330,18 @@ export function WorkspaceSettingsModal({
                   type="button"
                   data-testid="workspace-backup-btn"
                   onClick={() => {
-                    onDownloadBackup();
-                    setError(null);
-                    setStatus('Workspace backup JSON downloaded.');
+                    void (async () => {
+                      try {
+                        const msg = await onDownloadBackup();
+                        setError(null);
+                        setStatus(msg || 'Workspace backup JSON downloaded.');
+                      } catch (err) {
+                        setStatus(null);
+                        setError(
+                          err instanceof Error ? err.message : 'Failed to save workspace backup JSON.'
+                        );
+                      }
+                    })();
                   }}
                   className="bg-emerald-500/15 border border-emerald-500/45 text-emerald-400 hover:bg-emerald-500/25 hover:text-emerald-300 text-xs font-semibold gap-1.5"
                 >
@@ -406,6 +416,9 @@ export function WorkspaceSettingsModal({
                 </button>
               </div>
             </section>
+
+            {/* Notification Chime Sounds (.wav Downloads) */}
+            <NotificationSoundsCard />
 
             {/* Connectivity Diagnostics Panel Link */}
             <section className="bg-background/70 border border-border rounded-lg p-3.5 flex items-center justify-between gap-2">

@@ -74,6 +74,7 @@ import {
   requestAndroidExactAlarmPermission,
   requestDeviceNotificationPermission,
   requestIgnoreAndroidBatteryOptimizations,
+  saveJsonBackupToDevice,
   syncAndroidBackgroundAlertPoller,
   type AndroidBackgroundAlertDiagnostics,
 } from '../lib/nativeBridge';
@@ -103,6 +104,7 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Switch } from '@/components/ui/switch';
+import { NotificationSoundsCard } from './NotificationSoundsCard';
 
 export interface TelegramVerifyResult {
   ok: boolean;
@@ -581,22 +583,21 @@ export const SmcAlertsPanel = memo(function SmcAlertsPanel({
     updateActiveRule({ directions: next.length > 0 ? next : [dir] });
   };
 
-  const handleExportBackup = () => {
+  const handleExportBackup = async () => {
     const payload = {
       exportedAt: new Date().toISOString(),
       source: 'SMC Sentinel',
       alertsWatchlist,
       smcRules,
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `smc-sentinel-alerts-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setSmcSavedNotice('Backup JSON exported');
-    setTimeout(() => setSmcSavedNotice(null), 2500);
+    const filename = `smc-sentinel-alerts-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    try {
+      const res = await saveJsonBackupToDevice(payload, filename);
+      setSmcSavedNotice(res.message);
+    } catch (err) {
+      setSmcSavedNotice(err instanceof Error ? err.message : 'Failed to export JSON backup');
+    }
+    setTimeout(() => setSmcSavedNotice(null), 3000);
   };
 
   const handleImportBackup = (file: File | null | undefined) => {
@@ -2726,6 +2727,8 @@ export const SmcAlertsPanel = memo(function SmcAlertsPanel({
               </div>
             )}
           </div>
+
+          <NotificationSoundsCard defaultOpen />
           </div>
         </div>
       )}

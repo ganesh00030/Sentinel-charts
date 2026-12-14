@@ -393,10 +393,25 @@ export const ALL_SMC_EVENTS_MAP: Record<string, SmcEventDefinition> = Object.fro
   SMC_EVENT_GROUPS.flatMap((g) => g.events.map((ev) => [ev.id, ev]))
 );
 
-/** Exact 76 Bybit USDT linear perpetual pairs shared as the default for Watchlist 1 & Events Watchlist */
+export const SMC_JSON_REPLACEMENT_EPOCH = '2026-12-14-json-12-v1';
+
+/** Exact 76 Bybit USDT linear perpetual pairs from the canonical alerts JSON */
 export const DEFAULT_ALERTS_WATCHLIST: string[] = [...DEFAULT_WATCHLIST_SYMBOLS];
 
 export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
+  {
+    id: 'al_fib_6279_rev',
+    name: 'Fib  V ch/csd',
+    enabled: true,
+    timeframes: ['15m', '1H', '4H', '1D'],
+    events: ['fib_zone_reversal'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    channels: ['in_app', 'telegram', 'fcm'],
+    updatedAt: 1797262868658,
+  },
   {
     id: 'smc-rule-1797187300790',
     name: 'D41 $$$ + csd',
@@ -438,16 +453,16 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
   },
   {
     id: '6dc7fef7',
-    name: 'WD41 C/B + Rsi',
+    name: 'WD4 C/B + Rsi',
     enabled: true,
-    timeframes: ['1H', '4H', '1D', '1W'],
+    timeframes: ['4H', '1D', '1W'],
     events: ['internal_choch', 'internal_bos', 'internal_bos_first', 'rsi_down', 'rsi_up'],
     combine: 'any',
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
     channels: ['in_app', 'telegram', 'fcm'],
-    updatedAt: 1797262666598,
+    updatedAt: 1797273193843,
   },
   {
     id: '4jxbizwm',
@@ -540,45 +555,6 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
     channels: ['in_app', 'telegram', 'fcm'],
     updatedAt: 1795896314677,
   },
-  {
-    id: 'al_fib_6279_rev',
-    name: 'Fib  V ch/csd',
-    enabled: true,
-    timeframes: ['15m', '1H', '4H', '1D'],
-    events: ['fib_zone_reversal'],
-    combine: 'all',
-    directions: ['bullish', 'bearish'],
-    trendFilter: 'any',
-    symbols: [],
-    channels: ['in_app', 'telegram', 'fcm'],
-    updatedAt: 1797262868658,
-  },
-  {
-    id: 'al_ob_tap',
-    name: 'OB Tap',
-    enabled: true,
-    timeframes: ['15m', '1H', '4H', '1D'],
-    events: ['internal_ob_tap'],
-    combine: 'all',
-    directions: ['bullish', 'bearish'],
-    trendFilter: 'any',
-    symbols: [],
-    channels: ['in_app', 'telegram', 'fcm'],
-    updatedAt: 1797263100000,
-  },
-  {
-    id: 'al_mwtpkael',
-    name: 'HTF gap D-tap',
-    enabled: true,
-    timeframes: ['15m', '1H', '4H', '1D'],
-    events: ['htf_gap_dtap'],
-    combine: 'all',
-    directions: ['bullish', 'bearish'],
-    trendFilter: 'any',
-    symbols: [],
-    channels: ['in_app', 'telegram', 'fcm'],
-    updatedAt: 1797263100001,
-  },
 ];
 
 /** Exact LTF (selected in rule) -> HTF (automatically evaluated) pairs for MTF strategies */
@@ -600,7 +576,6 @@ const DEFAULT_MTF_RULE_IDS = new Set([
   'al_mwpz6ii5',
   'al_mwpz7az0',
   'al_mwpz86kd',
-  'al_mwtpkael',
 ]);
 
 const LEGACY_DEFAULT_RULE_IDS = new Set([
@@ -715,34 +690,32 @@ export function normalizeSmcSentinelRule(raw: unknown): SmcSentinelAlertRule | n
   };
 }
 
-const NEWER_DEFAULT_RULE_IDS = ['al_fib_6279_rev', 'al_ob_tap', 'al_mwtpkael'] as const;
-
-export function mergeMissingDefaultSmcRules(rules: SmcSentinelAlertRule[]): {
-  rules: SmcSentinelAlertRule[];
-  addedCount: number;
-} {
-  const existingIds = new Set(rules.map((r) => r.id));
-  const nextRules = [...rules];
-  let addedCount = 0;
-  for (const defRule of DEFAULT_SMC_SENTINEL_RULES) {
-    if (!existingIds.has(defRule.id)) {
-      nextRules.push({ ...defRule });
-      addedCount += 1;
-    }
+export function dedupeSmcSentinelRules(
+  rules: readonly SmcSentinelAlertRule[]
+): SmcSentinelAlertRule[] {
+  const seen = new Set<string>();
+  const out: SmcSentinelAlertRule[] = [];
+  for (const r of rules) {
+    if (!r || !r.id || seen.has(r.id)) continue;
+    seen.add(r.id);
+    out.push(r);
   }
-  return { rules: nextRules, addedCount };
+  return out;
 }
 
 export function upgradeDefaultSmcRulesIfNeeded(
   rules: SmcSentinelAlertRule[],
-  options?: { backfillMissingDefaults?: boolean }
+  _options?: { backfillMissingDefaults?: boolean }
 ): {
   rules: SmcSentinelAlertRule[];
   upgraded: boolean;
 } {
+  const deduped = dedupeSmcSentinelRules(rules);
+  let upgraded = deduped.length !== rules.length;
+
   if (
-    rules.length === LEGACY_DEFAULT_RULE_IDS.size &&
-    rules.every((r) => LEGACY_DEFAULT_RULE_IDS.has(r.id))
+    deduped.length === LEGACY_DEFAULT_RULE_IDS.size &&
+    deduped.every((r) => LEGACY_DEFAULT_RULE_IDS.has(r.id))
   ) {
     return { rules: DEFAULT_SMC_SENTINEL_RULES.map((r) => ({ ...r })), upgraded: true };
   }
@@ -750,7 +723,7 @@ export function upgradeDefaultSmcRulesIfNeeded(
   // Migrate untouched default MTF rules that previously shipped with HTF timeframes ['4H', '1D', '1W', 'M']
   // to their matching LTF confirmation timeframes ['15m', '1H', '4H', '1D'].
   let migrated = false;
-  const nextRules = rules.map((r) => {
+  const nextRules = deduped.map((r) => {
     if (
       DEFAULT_MTF_RULE_IDS.has(r.id) &&
       r.events.length === 1 &&
@@ -770,31 +743,11 @@ export function upgradeDefaultSmcRulesIfNeeded(
     return r;
   });
 
-  // Also detect untouched pre-upgrade default rule sets (e.g. old 11-rule or 12-rule default missing OB Tap & HTF Gap D-Tap)
-  const hasCoreDefaultSet =
-    nextRules.some((r) => r.id === 'smc-rule-1797187300790') &&
-    nextRules.some((r) => r.id === '4jxbizwm') &&
-    nextRules.some((r) => r.id === 'al_mwpz6ii5');
-  const missingLegacyAdditions =
-    hasCoreDefaultSet &&
-    !nextRules.some((r) => r.id === 'al_ob_tap') &&
-    !nextRules.some((r) => r.id === 'al_mwtpkael');
-
-  if (migrated || missingLegacyAdditions || options?.backfillMissingDefaults) {
-    let changed = migrated;
-    for (const defaultId of NEWER_DEFAULT_RULE_IDS) {
-      const exists = nextRules.some((r) => r.id === defaultId);
-      const defRule = DEFAULT_SMC_SENTINEL_RULES.find((r) => r.id === defaultId);
-      if (!exists && defRule) {
-        nextRules.push({ ...defRule });
-        changed = true;
-      }
-    }
-    if (changed) {
-      return { rules: nextRules, upgraded: true };
-    }
+  if (migrated) {
+    upgraded = true;
   }
-  return { rules, upgraded: false };
+
+  return { rules: upgraded ? nextRules : rules, upgraded };
 }
 
 export function upgradeDefaultAlertsWatchlistIfNeeded(watchlist: string[]): {
@@ -850,9 +803,11 @@ export function parseSmcSentinelBackupJson(rawText: string): {
       : null;
 
   const smcRules = rawRules
-    ? rawRules
-        .map((r) => normalizeSmcSentinelRule(r))
-        .filter((r): r is SmcSentinelAlertRule => r !== null)
+    ? dedupeSmcSentinelRules(
+        rawRules
+          .map((r) => normalizeSmcSentinelRule(r))
+          .filter((r): r is SmcSentinelAlertRule => r !== null)
+      )
     : null;
 
   const rawWatchlist = Array.isArray(parsed.alertsWatchlist)
@@ -879,36 +834,51 @@ export function parseSmcSentinelBackupJson(rawText: string): {
 
 const RULES_STORAGE_KEY = 'sentinel_smc_event_rules_v1';
 const RULES_SCHEMA_VERSION_KEY = 'sentinel_smc_event_rules_schema_v2';
+const SMC_REPLACEMENT_EPOCH_KEY = 'sentinel_smc_json_replace_epoch_v1';
 const ALERTS_WATCHLIST_STORAGE_KEY = 'sentinel_smc_alerts_watchlist_v1';
 
+export function hasCompletedSmcJsonReplacementEpoch(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    return localStorage.getItem(SMC_REPLACEMENT_EPOCH_KEY) === SMC_JSON_REPLACEMENT_EPOCH;
+  } catch {
+    return false;
+  }
+}
+
+export function ensureStrictJsonSmcReplacementOnce(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (localStorage.getItem(SMC_REPLACEMENT_EPOCH_KEY) === SMC_JSON_REPLACEMENT_EPOCH) {
+      return;
+    }
+    const cleanRules = DEFAULT_SMC_SENTINEL_RULES.map((r) => ({ ...r }));
+    const cleanWatchlist = [...DEFAULT_ALERTS_WATCHLIST];
+    localStorage.setItem(RULES_STORAGE_KEY, JSON.stringify(cleanRules));
+    localStorage.setItem(ALERTS_WATCHLIST_STORAGE_KEY, JSON.stringify(cleanWatchlist));
+    localStorage.setItem(RULES_SCHEMA_VERSION_KEY, '1');
+    localStorage.setItem(SMC_REPLACEMENT_EPOCH_KEY, SMC_JSON_REPLACEMENT_EPOCH);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function loadSmcSentinelRules(): SmcSentinelAlertRule[] {
+  ensureStrictJsonSmcReplacementOnce();
   try {
     const raw = localStorage.getItem(RULES_STORAGE_KEY);
     if (!raw) {
-      try {
-        localStorage.setItem(RULES_SCHEMA_VERSION_KEY, '1');
-      } catch {
-        // Ignore storage errors
-      }
-      return DEFAULT_SMC_SENTINEL_RULES;
+      return DEFAULT_SMC_SENTINEL_RULES.map((r) => ({ ...r }));
     }
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      const normalized = parsed
-        .map((r) => normalizeSmcSentinelRule(r))
-        .filter((r): r is SmcSentinelAlertRule => r !== null);
+      const normalized = dedupeSmcSentinelRules(
+        parsed
+          .map((r) => normalizeSmcSentinelRule(r))
+          .filter((r): r is SmcSentinelAlertRule => r !== null)
+      );
       if (normalized.length > 0) {
-        const needsSchemaV2Backfill = localStorage.getItem(RULES_SCHEMA_VERSION_KEY) !== '1';
-        const { rules, upgraded } = upgradeDefaultSmcRulesIfNeeded(normalized, {
-          backfillMissingDefaults: needsSchemaV2Backfill,
-        });
-        if (needsSchemaV2Backfill) {
-          try {
-            localStorage.setItem(RULES_SCHEMA_VERSION_KEY, '1');
-          } catch {
-            // Ignore storage errors
-          }
-        }
+        const { rules, upgraded } = upgradeDefaultSmcRulesIfNeeded(normalized);
         if (upgraded) saveSmcSentinelRules(rules);
         return rules;
       }
@@ -916,25 +886,29 @@ export function loadSmcSentinelRules(): SmcSentinelAlertRule[] {
   } catch {
     // Ignore storage errors
   }
-  return DEFAULT_SMC_SENTINEL_RULES;
+  return DEFAULT_SMC_SENTINEL_RULES.map((r) => ({ ...r }));
 }
 
 export function saveSmcSentinelRules(rules: SmcSentinelAlertRule[]): void {
   try {
     const normalized = Array.isArray(rules)
-      ? rules
-          .map((r) => normalizeSmcSentinelRule(r))
-          .filter((r): r is SmcSentinelAlertRule => r !== null)
+      ? dedupeSmcSentinelRules(
+          rules
+            .map((r) => normalizeSmcSentinelRule(r))
+            .filter((r): r is SmcSentinelAlertRule => r !== null)
+        )
       : [];
     const finalRules =
       normalized.length > 0 ? upgradeDefaultSmcRulesIfNeeded(normalized).rules : rules;
     localStorage.setItem(RULES_STORAGE_KEY, JSON.stringify(finalRules));
+    localStorage.setItem(SMC_REPLACEMENT_EPOCH_KEY, SMC_JSON_REPLACEMENT_EPOCH);
   } catch {
     // Ignore storage errors
   }
 }
 
 export function loadAlertsWatchlist(): string[] {
+  ensureStrictJsonSmcReplacementOnce();
   try {
     const raw = localStorage.getItem(ALERTS_WATCHLIST_STORAGE_KEY);
     if (!raw) return [...DEFAULT_ALERTS_WATCHLIST];
@@ -967,6 +941,7 @@ export function saveAlertsWatchlist(symbols: string[]): void {
     const finalWl =
       deduped.length > 0 ? upgradeDefaultAlertsWatchlistIfNeeded(deduped).watchlist : symbols;
     localStorage.setItem(ALERTS_WATCHLIST_STORAGE_KEY, JSON.stringify(finalWl));
+    localStorage.setItem(SMC_REPLACEMENT_EPOCH_KEY, SMC_JSON_REPLACEMENT_EPOCH);
   } catch {
     // Ignore storage errors
   }

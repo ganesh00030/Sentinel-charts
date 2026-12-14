@@ -21,6 +21,12 @@ import {
   type TrendlineAlertGeometry,
   type UserProfile,
 } from '../../shared/types.ts';
+import {
+  DEFAULT_ALERTS_WATCHLIST,
+  DEFAULT_SMC_SENTINEL_RULES,
+  SMC_JSON_REPLACEMENT_EPOCH,
+  dedupeSmcSentinelRules,
+} from '../../src/lib/smcSentinelConfig.ts';
 
 export interface DbUserRow {
   id: string;
@@ -340,6 +346,29 @@ export class AppDatabase {
       SELECT user_id, 'bybit_1', api_key_enc, api_secret_enc, api_key_mask, testnet, environment, updated_at
       FROM bybit_trade_credentials;
     `);
+
+    // One-time strict replacement of legacy/duplicate SMC rules & watchlist with the canonical JSON backup
+    const smcEpochRow = this.db
+      .prepare("SELECT value FROM app_settings WHERE key = 'smc_json_replace_epoch'")
+      .get() as { value: string } | undefined;
+    if (smcEpochRow?.value !== SMC_JSON_REPLACEMENT_EPOCH) {
+      const now = new Date().toISOString();
+      const canonicalRulesJson = JSON.stringify(DEFAULT_SMC_SENTINEL_RULES);
+      const canonicalWatchlistJson = JSON.stringify(DEFAULT_ALERTS_WATCHLIST);
+      const tx = this.db.transaction(() => {
+        this.db
+          .prepare('UPDATE smc_event_configs SET rules_json = ?, watchlist_json = ?, updated_at = ?')
+          .run(canonicalRulesJson, canonicalWatchlistJson, now);
+        this.db
+          .prepare(
+            `INSERT INTO app_settings (key, value, updated_at)
+             VALUES ('smc_json_replace_epoch', ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+          )
+          .run(SMC_JSON_REPLACEMENT_EPOCH, now);
+      });
+      tx();
+    }
   }
 
   public createUser(email: string, displayName: string, passwordHash: string): UserProfile {
@@ -1081,6 +1110,7 @@ export class AppDatabase {
     updatedAt: string;
   } {
     const now = new Date().toISOString();
+    const dedupedRules = dedupeSmcSentinelRules(rules);
     const cleanWl = Array.from(
       new Set(watchlist.map((s) => String(s).trim().toUpperCase()).filter(Boolean))
     );
@@ -1093,9 +1123,9 @@ export class AppDatabase {
            watchlist_json = excluded.watchlist_json,
            updated_at = excluded.updated_at`
       )
-      .run(userId, JSON.stringify(rules), JSON.stringify(cleanWl), now);
+      .run(userId, JSON.stringify(dedupedRules), JSON.stringify(cleanWl), now);
     this.notifyMutated();
-    return { rules, watchlist: cleanWl, updatedAt: now };
+    return { rules: dedupedRules, watchlist: cleanWl, updatedAt: now };
   }
 
   public listAllSmcEventConfigs(): Array<{

@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   Bell,
   BellOff,
-  BookOpen,
   Bookmark,
   Briefcase,
   FileText,
@@ -49,6 +48,7 @@ import {
   type CandleStyleConfig,
   type ChartDrawing,
   type TrendlineAlertGeometry,
+  type ChartAlertSettings,
   type ChartPaneConfig,
   type ChartSettings,
   type ChartType,
@@ -129,6 +129,12 @@ import {
   mergeFirebaseAlertsSnapshot,
 } from './lib/alertMerge';
 import {
+  installAlertAudioUnlockListeners,
+  maybePlayAlertChimeForLog,
+} from './lib/alertAudio';
+import {
+  SMC_JSON_REPLACEMENT_EPOCH,
+  dedupeSmcSentinelRules,
   loadAlertsWatchlist,
   loadSmcSentinelRules,
   normalizeSmcSentinelRule,
@@ -153,6 +159,7 @@ import {
   registerAndroidFcmPush,
   registerWebPushSubscription,
   requestDeviceNotificationPermission,
+  saveJsonBackupToDevice,
   saveNativeAuthToken,
   syncAndroidBackgroundAlertPoller,
   triggerHaptic,
@@ -224,7 +231,6 @@ import {
   type WatchlistVisibleOrderSnapshot,
 } from './lib/watchlistSort';
 import { ObjectTreePanel } from './components/ObjectTreePanel';
-import { OrderbookAndLiqPanel } from './components/OrderbookAndLiqPanel';
 import {
   SmcAlertsPanel,
   getConditionMeta,
@@ -379,7 +385,6 @@ type RightTab =
   | 'alerts'
   | 'notes'
   | 'objects'
-  | 'depth'
   | 'presets';
 
 const AUTOSAVE_STORAGE_KEY = 'sentinel_chart_autosave_v1';
@@ -877,6 +882,8 @@ export default function App() {
     }
     return DEFAULT_CHART_SETTINGS;
   });
+  const chartSettingsRef = useRef<ChartSettings>(chartSettings);
+  chartSettingsRef.current = chartSettings;
   const [customScripts, setCustomScripts] = useState<CustomIndicatorScript[]>(INITIAL_SCRIPTS);
   const [activeKlinesState, setActiveKlinesState] = useState<{
     symbol: string;
@@ -1607,13 +1614,15 @@ export default function App() {
         triggeredAt: log.triggeredAt,
         allowForegroundWebNotification: view.isTest,
       });
+      void maybePlayAlertChimeForLog(log, chartSettingsRef.current.alerts);
     },
     [scheduleToastAutoDismiss, updateLastSeenAlertWatermark]
   );
 
-  // 0. Initialize Android native shell (OLED StatusBar + viewport / mobile-landscape fullscreen listener)
+  // 0. Initialize Android native shell (OLED StatusBar + viewport / mobile-landscape fullscreen listener + Web Audio unlock)
   useEffect(() => {
     void initNativeAndroidShell();
+    const removeAudioUnlock = installAlertAudioUnlockListeners();
     const updateOrientation = () => {
       const nextDesktop = window.innerWidth >= 1024;
       setIsDesktopViewport((prev) => (prev === nextDesktop ? prev : nextDesktop));
@@ -1630,6 +1639,7 @@ export default function App() {
     const screenOrientation = window.screen?.orientation;
     screenOrientation?.addEventListener?.('change', updateOrientation);
     return () => {
+      removeAudioUnlock();
       window.removeEventListener('resize', updateOrientation);
       window.removeEventListener('orientationchange', updateOrientation);
       screenOrientation?.removeEventListener?.('change', updateOrientation);
@@ -1684,6 +1694,16 @@ export default function App() {
       showClock: next.events.showSessionClock,
       showSessionBoxes: next.events.showSessionBoxes,
     });
+  }, []);
+
+  const handleChangeAlertAudioSettings = useCallback((patch: Partial<ChartAlertSettings>) => {
+    setChartSettings((prev) => ({
+      ...prev,
+      alerts: {
+        ...prev.alerts,
+        ...patch,
+      },
+    }));
   }, []);
 
   const handleUpdateCandleStyle = useCallback((next: CandleStyleConfig) => {
@@ -2254,7 +2274,7 @@ export default function App() {
     };
   }, [streamHealth.state, streamHealth.connected, monitoredSymbols]);
 
-  // Subscribe strictly to lightweight tickers (heavy 50-level orderbook depth disabled)
+  // Subscribe strictly to lightweight tickers (DOM / L2 depth removed)
   useEffect(() => {
     const topics = monitoredSymbols.map((sym) => `tickers.${sym}`);
     wsClient.subscribe(topics);
@@ -4731,17 +4751,11 @@ export default function App() {
     return () => clearInterval(id);
   }, [autoSaveEnabled]);
 
-  const handleDownloadWorkspaceBackup = useCallback(() => {
+  const handleDownloadWorkspaceBackup = useCallback(async () => {
     const payload = buildWorkspaceBackup();
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `sentinel-chart-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    const filename = `sentinel-chart-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const res = await saveJsonBackupToDevice(payload, filename);
+    return res.message;
   }, [buildWorkspaceBackup]);
 
   const handleRestoreWorkspaceBackup = useCallback(
@@ -5069,7 +5083,7 @@ export default function App() {
         }
         if (
           typeof rich.rightTab === 'string' &&
-          ['watchlist', 'trade', 'alerts', 'notes', 'objects', 'depth', 'presets'].includes(
+          ['watchlist', 'trade', 'alerts', 'notes', 'objects', 'presets'].includes(
             rich.rightTab
           )
         ) {
@@ -5207,10 +5221,16 @@ export default function App() {
             setPaperAccount(merged.state);
           }
         }
-        if (Array.isArray(rich.smcRules) && rich.smcRules.length > 0) {
-          const rawIncomingRules = (rich.smcRules as SmcSentinelAlertRule[])
-            .map((r) => normalizeSmcSentinelRule(r))
-            .filter((r): r is SmcSentinelAlertRule => r !== null);
+        if (
+          rich.smcConfigEpoch === SMC_JSON_REPLACEMENT_EPOCH &&
+          Array.isArray(rich.smcRules) &&
+          rich.smcRules.length > 0
+        ) {
+          const rawIncomingRules = dedupeSmcSentinelRules(
+            (rich.smcRules as SmcSentinelAlertRule[])
+              .map((r) => normalizeSmcSentinelRule(r))
+              .filter((r): r is SmcSentinelAlertRule => r !== null)
+          );
           const incomingRules =
             rawIncomingRules.length > 0
               ? upgradeDefaultSmcRulesIfNeeded(rawIncomingRules).rules
@@ -5540,11 +5560,11 @@ export default function App() {
       ) {
         const rawRules =
           ws.smcEventConfig.rules.length > 0
-            ? ws.smcEventConfig.rules
+            ? dedupeSmcSentinelRules(ws.smcEventConfig.rules)
             : loadSmcSentinelRules();
         const rawWl =
           ws.smcEventConfig.watchlist.length > 0
-            ? ws.smcEventConfig.watchlist
+            ? Array.from(new Set(ws.smcEventConfig.watchlist.map((s) => s.trim().toUpperCase()).filter(Boolean)))
             : loadAlertsWatchlist();
         const { rules: finalRules, upgraded: rulesUpgraded } =
           upgradeDefaultSmcRulesIfNeeded(rawRules);
@@ -5555,7 +5575,11 @@ export default function App() {
         saveAlertsWatchlist(finalWl);
         setSmcConfigSyncVersion((v) => v + 1);
 
-        if (rulesUpgraded || wlUpgraded) {
+        if (
+          rulesUpgraded ||
+          wlUpgraded ||
+          rawRules.length !== ws.smcEventConfig.rules.length
+        ) {
           void saveSmcEventConfig({
             rules: finalRules,
             watchlist: finalWl,
@@ -5674,6 +5698,7 @@ export default function App() {
       chartSettings,
       favoriteTimeframes,
       paperAccount,
+      smcConfigEpoch: SMC_JSON_REPLACEMENT_EPOCH,
       smcRules: loadSmcSentinelRules(),
       smcWatchlist: loadAlertsWatchlist(),
       ...(includeDrawingTemplates ? { drawingTemplates: localDrawingTemplates } : {}),
@@ -7063,6 +7088,8 @@ export default function App() {
                     onSaveNotificationSettings={handleSaveNotificationSettings}
                     onVerifyTelegram={handleVerifyTelegram}
                     onSetupTelegramTopics={handleSetupTelegramTopics}
+                    alertAudioSettings={chartSettings.alerts}
+                    onChangeAlertAudioSettings={handleChangeAlertAudioSettings}
                     onOpenAuth={() => setAuthModalOpen(true)}
                   />
                 }
@@ -7275,6 +7302,8 @@ export default function App() {
               onSaveNotificationSettings={handleSaveNotificationSettings}
               onVerifyTelegram={handleVerifyTelegram}
               onSetupTelegramTopics={handleSetupTelegramTopics}
+              alertAudioSettings={chartSettings.alerts}
+              onChangeAlertAudioSettings={handleChangeAlertAudioSettings}
               onOpenAuth={() => setAuthModalOpen(true)}
             />
           </div>
@@ -7294,18 +7323,6 @@ export default function App() {
               onOpenAuth={() => setAuthModalOpen(true)}
             />
           </div>
-        )}
-
-        {!isDesktopViewport && !chartFullscreen && mobileTab === 'depth' && (
-          <ScrollArea className="flex-1 w-full lg:hidden bg-background">
-            <div className="p-3">
-              <OrderbookAndLiqPanel
-                symbol={activeSymbol}
-                priceScale={activePriceScale}
-                ticker={tickers[activeSymbol]}
-              />
-            </div>
-          </ScrollArea>
         )}
 
         {/* Desktop Drag-Resizable Chart / Right Sidebar Splitter + Spring-Animated Collapsible Panel Drawer */}
@@ -7374,9 +7391,7 @@ export default function App() {
                             ? 'Sentinel Notes'
                             : rightTab === 'objects'
                               ? 'Object Tree'
-                              : rightTab === 'presets'
-                                ? 'Indicator Presets'
-                                : 'Orderbook & DOM'}
+                              : 'Indicator Presets'}
                   </span>
                   <Button
                     variant="ghost"
@@ -7515,6 +7530,8 @@ export default function App() {
                   onSaveNotificationSettings={handleSaveNotificationSettings}
                   onVerifyTelegram={handleVerifyTelegram}
                   onSetupTelegramTopics={handleSetupTelegramTopics}
+                  alertAudioSettings={chartSettings.alerts}
+                  onChangeAlertAudioSettings={handleChangeAlertAudioSettings}
                   onOpenAuth={() => setAuthModalOpen(true)}
                 />
               )}
@@ -7555,16 +7572,6 @@ export default function App() {
                 />
               )}
 
-              {rightTab === 'depth' && (
-                <div className="flex-1 overflow-y-auto p-3">
-                  <OrderbookAndLiqPanel
-                    symbol={activeSymbol}
-                    priceScale={activePriceScale}
-                    ticker={tickers[activeSymbol]}
-                  />
-                </div>
-              )}
-
               {rightTab === 'presets' && (
                 <IndicatorPresetsSidebar
                   presets={indicatorPresets}
@@ -7598,7 +7605,6 @@ export default function App() {
                     { id: 'alerts', label: 'Alerts', icon: Bell, badge: activeAlertCount },
                     { id: 'notes', label: 'Notes', icon: FileText },
                     { id: 'objects', label: 'Obj', icon: Layers },
-                    { id: 'depth', label: 'DOM', icon: BookOpen },
                     { id: 'presets', label: 'Presets', icon: Bookmark, badge: indicatorPresets.length },
                   ] as const
                 ).map((tab) => {

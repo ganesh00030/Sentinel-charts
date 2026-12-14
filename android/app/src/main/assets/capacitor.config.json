@@ -4,13 +4,7 @@
 	"webDir": "dist",
 	"backgroundColor": "#07090e",
 	"server": {
-		"url": "https://sentinelcharts.onrender.com",
-		"cleartext": false,
-		"androidScheme": "https",
-		"allowNavigation": [
-			"sentinelcharts.onrender.com"
-		],
-		"errorPath": "offline-retry.html"
+		"androidScheme": "https"
 	},
 	"android": {
 		"backgroundColor": "#07090e",

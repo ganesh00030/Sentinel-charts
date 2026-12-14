@@ -170,7 +170,7 @@ export const DESKTOP_SHORTCUT_METADATA: readonly DesktopShortcutMeta[] = [
     id: 'toggleRightSidebar',
     category: 'workspace',
     label: 'Toggle Right Sidebar',
-    description: 'Show or collapse the watchlist / orderbook / notes panel',
+    description: 'Show or collapse the watchlist / trade / notes panel',
     defaultCombo: 'Alt+R',
   },
   {

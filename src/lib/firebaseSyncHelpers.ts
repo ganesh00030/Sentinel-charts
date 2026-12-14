@@ -8,6 +8,7 @@ import {
   type WatchlistCollection,
 } from '../../shared/types';
 import {
+  dedupeSmcSentinelRules,
   normalizeSmcSentinelRule,
   upgradeDefaultAlertsWatchlistIfNeeded,
   upgradeDefaultSmcRulesIfNeeded,
@@ -446,9 +447,11 @@ export function buildCanonicalWorkspaceSig(ws: WorkspaceSigInput): string {
           : copy.smcWatchlist;
     }
     if (Array.isArray(copy.smcRules) && copy.smcRules.length > 0) {
-      const normalizedRules = (copy.smcRules as unknown[])
-        .map((r) => normalizeSmcSentinelRule(r))
-        .filter((r): r is SmcSentinelAlertRule => r !== null);
+      const normalizedRules = dedupeSmcSentinelRules(
+        (copy.smcRules as unknown[])
+          .map((r) => normalizeSmcSentinelRule(r))
+          .filter((r): r is SmcSentinelAlertRule => r !== null)
+      );
       const upgradedRules =
         normalizedRules.length > 0
           ? upgradeDefaultSmcRulesIfNeeded(normalizedRules).rules
