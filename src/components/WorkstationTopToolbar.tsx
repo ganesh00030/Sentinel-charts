@@ -25,7 +25,6 @@ import {
 } from 'lucide-react';
 import {
   BYBIT_INTERVALS,
-  isCryptocapUsdtD,
   type BybitInterval,
   type BybitPerpInstrument,
   type BybitTicker,
@@ -34,11 +33,7 @@ import {
   type MultiChartLayoutType,
   type UserProfile,
 } from '../../shared/types';
-import {
-  formatFundingRate,
-  formatPrice,
-  INTERVAL_LABELS,
-} from '../lib/format';
+import { INTERVAL_LABELS } from '../lib/format';
 import {
   SentinelBotLogo,
   SmcAlertsIcon,
@@ -111,8 +106,6 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
   interval,
   favoriteTimeframes = ['1', '5', '15', '60', '240', 'D'],
   chartType,
-  instrument,
-  ticker,
   streamConnected,
   streamHealth,
   onReconnectStream,
@@ -196,7 +189,6 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
     };
   }, [chartTypeMenuOpen, layoutMenuOpen, tfMenuOpen, accountMenuOpen]);
 
-  const priceScale = instrument?.priceScale ?? (isCryptocapUsdtD(symbol) ? 3 : 2);
   const activeChartTypeLabel =
     CHART_TYPES.find((c) => c.id === chartType)?.label ?? 'Candles';
 
@@ -242,7 +234,10 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
                 aria-hidden="true"
               />
             </span>
-            <span className="hidden xl:inline text-[13.5px] font-bold tracking-[0.1em] uppercase text-foreground">
+            <span className="hidden xl:inline min-[1680px]:hidden text-[12.5px] font-bold tracking-[0.12em] uppercase text-foreground">
+              SENTINEL
+            </span>
+            <span className="hidden min-[1680px]:inline text-[13px] font-bold tracking-[0.1em] uppercase text-foreground">
               SENTINEL CHART TERMINAL
             </span>
           </Button>
@@ -684,7 +679,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
       </div>
 
       {/* Right Quick Actions */}
-      <div className="flex items-center gap-1 lg:gap-1.5 shrink-0 pl-1">
+      <div className="flex items-center gap-1 lg:gap-1.5 shrink-0 pl-1.5 lg:pl-2.5 lg:border-l lg:border-border/50 bg-sidebar relative z-10">
         {/* Mobile quick icon buttons */}
         <Button
           type="button"
@@ -797,29 +792,6 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
             </Button>
           );
         })()}
-
-        {/* Ultra-wide Desktop live Mark & Funding or CRYPTOCAP Index Metadata */}
-        <div className="hidden min-[1660px]:flex items-center gap-2 text-[11px] font-mono-tabular text-muted-foreground whitespace-nowrap pr-1">
-          {isCryptocapUsdtD(symbol) ? (
-            <>
-              <span className="text-foreground">CRYPTOCAP</span>
-              <span aria-hidden="true">·</span>
-              <span className="text-chart-1">Index crypto · %</span>
-            </>
-          ) : (
-            <>
-              <span className="text-foreground">Mark {formatPrice(ticker?.markPrice, priceScale)}</span>
-              <span aria-hidden="true">·</span>
-              <span
-                className={
-                  (ticker?.fundingRate ?? 0) >= 0 ? 'text-chart-1' : 'text-emerald-400'
-                }
-              >
-                Fund {formatFundingRate(ticker?.fundingRate)}
-              </span>
-            </>
-          )}
-        </div>
 
         <Button
           type="button"

@@ -1121,54 +1121,86 @@ function detectLatestMtfStrategyEvents(params: {
       }
     }
 
-    const recentHtfWindow = formingHtfBar
-      ? [...closedHtf.slice(-6), formingHtfBar]
-      : closedHtf.slice(-6);
+    const allHtf = formingHtfBar ? [...closedHtf, formingHtfBar] : closedHtf;
+    const lastHtfIdx = allHtf.length - 1;
+    const recentHtfWindow = allHtf.slice(-6);
     const lookStart = Math.max(0, lastIdx - 16);
 
+    // Helper: inspect full post-formation HTF history for an FVG so previously tapped/mitigated
+    // ancient FVGs (e.g. tapped days ago without breaking the far outer edge) are strictly rejected.
+    const analyzeFreshHtfFvg = (fvg: (typeof htfSmc.fvgs)[number]) => {
+      if (fvg.mitigatedTime !== null) return null;
+      const isBull = fvg.direction === 'bull';
+      const fvgStartIdx = closedHtf.findIndex((b) => b.time === fvg.startTime);
+      if (fvgStartIdx < 0) return null;
+      const fvgFormedIdx = fvgStartIdx + 1;
+      if (fvgFormedIdx >= closedHtf.length) return null;
+
+      let firstTapIdx = -1;
+      for (let idx = fvgFormedIdx + 1; idx <= lastHtfIdx; idx += 1) {
+        const bar = allHtf[idx];
+        // Any wick/price beyond the far edge mitigates/invalidates the FVG
+        if (isBull ? bar.low < fvg.bottom : bar.high > fvg.top) {
+          return null;
+        }
+        if (firstTapIdx === -1) {
+          const touches = isBull ? bar.low <= fvg.top : bar.high >= fvg.bottom;
+          if (touches) {
+            firstTapIdx = idx;
+          }
+        }
+      }
+      return { isBull, fvgFormedIdx, firstTapIdx };
+    };
+
     // HTF FVG D-Tap:
-    // 1st HTF candle taps unmitigated HTF FVG, subsequent HTF candle (closed or forming via closed LTF bars)
-    // sweeps 1st candle's low/high without invalidating the FVG, confirmed on LTF CHoCH or CISD.
+    // Strictly requires a FRESH / UNMITIGATED HTF FVG (never tapped prior to this recent D-Tap sequence):
+    // 1st HTF candle taps the untouched HTF FVG (within last 3 HTF bars), a subsequent active HTF candle
+    // (closed just now or currently forming via closed LTF bars) sweeps Tap 1's extreme without mitigating
+    // the FVG, and LTF confirms with CHoCH or CISD after interacting with the FVG.
+    const MAX_FRESH_DTAP_AGE = 3;
     for (const fvg of htfSmc.fvgs) {
-      if (fvg.mitigatedTime !== null) continue;
       const isBull = fvg.direction === 'bull';
       if (isBull && !hasBullConfirm) continue;
       if (!isBull && !hasBearConfirm) continue;
 
-      const fvgStartIdx = closedHtf.findIndex((b) => b.time === fvg.startTime);
-      const fvgFormedTime =
-        fvgStartIdx >= 0 && fvgStartIdx + 1 < closedHtf.length
-          ? closedHtf[fvgStartIdx + 1].time
-          : fvg.startTime;
-      let firstTapIdx = -1;
-      for (let k = 0; k < recentHtfWindow.length; k += 1) {
-        const bar = recentHtfWindow[k];
-        if (bar.time <= fvgFormedTime) continue;
-        const taps = isBull
-          ? bar.low <= fvg.top && bar.close >= fvg.bottom
-          : bar.high >= fvg.bottom && bar.close <= fvg.top;
-        if (taps) {
-          firstTapIdx = k;
+      const fresh = analyzeFreshHtfFvg(fvg);
+      if (!fresh) continue;
+      const { firstTapIdx } = fresh;
+      if (firstTapIdx < 0 || firstTapIdx >= lastHtfIdx) continue;
+      // Reject FVGs that were already tapped earlier in history (already mitigated/stale)
+      if (lastHtfIdx - firstTapIdx > MAX_FRESH_DTAP_AGE) continue;
+
+      const firstBar = allHtf[firstTapIdx];
+      let secondTapIdx = -1;
+      for (let k = firstTapIdx + 1; k <= lastHtfIdx; k += 1) {
+        const b = allHtf[k];
+        if (isBull && (b.low < fvg.bottom || b.close <= fvg.bottom)) {
+          secondTapIdx = -1;
           break;
         }
+        if (!isBull && (b.high > fvg.top || b.close >= fvg.top)) {
+          secondTapIdx = -1;
+          break;
+        }
+        if (isBull && b.low < firstBar.low && b.close > fvg.bottom) {
+          secondTapIdx = k;
+        } else if (!isBull && b.high > firstBar.high && b.close < fvg.top) {
+          secondTapIdx = k;
+        }
       }
-      if (firstTapIdx >= 0 && firstTapIdx < recentHtfWindow.length - 1) {
-        const firstBar = recentHtfWindow[firstTapIdx];
-        let doubleTapped = false;
-        for (let k = firstTapIdx + 1; k < recentHtfWindow.length; k += 1) {
-          const b = recentHtfWindow[k];
-          if (isBull && b.close < fvg.bottom) break;
-          if (!isBull && b.close > fvg.top) break;
-          if (isBull && b.low < firstBar.low && b.close > fvg.bottom) {
-            doubleTapped = true;
-            break;
-          }
-          if (!isBull && b.high > firstBar.high && b.close < fvg.top) {
-            doubleTapped = true;
+
+      // D-Tap must be active on the current or immediately preceding HTF bar
+      if (secondTapIdx >= lastHtfIdx - 1) {
+        let ltfTouchedFvg = false;
+        for (let i = lookStart; i <= lastIdx; i += 1) {
+          const lb = klines[i];
+          if (lb.low <= fvg.top && lb.high >= fvg.bottom) {
+            ltfTouchedFvg = true;
             break;
           }
         }
-        if (doubleTapped) {
+        if (ltfTouchedFvg) {
           out.push({
             barIndex: lastIdx,
             ts: latest.time,
@@ -1192,12 +1224,16 @@ function detectLatestMtfStrategyEvents(params: {
       }
     }
 
-    // MTF Event 1 (Core): HTF bias aligned + price touched an unmitigated HTF FVG or HTF OB recently + LTF CHoCH/CISD
+    // MTF Event 1 (Core): HTF bias aligned + price touched a FRESH unmitigated HTF FVG or HTF OB recently + LTF CHoCH/CISD
     const touchedHtfZone = (dir: 'bull' | 'bear'): boolean => {
       for (let i = lookStart; i <= lastIdx; i += 1) {
         const bar = klines[i];
         for (const fvg of htfSmc.fvgs) {
-          if (fvg.mitigatedTime === null && fvg.direction === dir && bar.low <= fvg.top && bar.high >= fvg.bottom) {
+          if (fvg.direction !== dir) continue;
+          const fresh = analyzeFreshHtfFvg(fvg);
+          if (!fresh) continue;
+          if (fresh.firstTapIdx >= 0 && lastHtfIdx - fresh.firstTapIdx > 2) continue;
+          if (bar.low <= fvg.top && bar.high >= fvg.bottom) {
             return true;
           }
         }

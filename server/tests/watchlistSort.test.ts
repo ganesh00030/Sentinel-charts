@@ -192,7 +192,7 @@ test('watchlist section helpers create, rename, collapse, move symbols, and dele
   assert.deepEqual(normalized.sections?.[1].symbols, []);
 });
 
-test('Watchlist 1 defaults to all 74 USDT pairs from Events Watchlist and auto-upgrades legacy 4-pair default', async () => {
+test('Watchlist 1 defaults to all 76 USDT pairs from Events Watchlist and auto-upgrades legacy 4-pair default', async () => {
   const {
     DEFAULT_WATCHLIST_COLLECTIONS,
     DEFAULT_WATCHLIST_SYMBOLS,
@@ -202,7 +202,7 @@ test('Watchlist 1 defaults to all 74 USDT pairs from Events Watchlist and auto-u
   } = await import('../../shared/types.ts');
   const { DEFAULT_ALERTS_WATCHLIST } = await import('../../src/lib/smcSentinelConfig.ts');
 
-  assert.equal(DEFAULT_WATCHLIST_SYMBOLS.length, 74);
+  assert.equal(DEFAULT_WATCHLIST_SYMBOLS.length, 76);
   assert.deepEqual([...DEFAULT_WATCHLIST_SYMBOLS], DEFAULT_ALERTS_WATCHLIST);
 
   const list1 = DEFAULT_WATCHLIST_COLLECTIONS.find((c) => c.id === 'list-1');

@@ -152,9 +152,11 @@ test('AppDatabase stores and retrieves smc_event_configs and merges smc_event_lo
   }
 });
 
-test('DEFAULT_SMC_SENTINEL_RULES includes all 16 default rules and 74 watchlist pairs with valid event IDs', () => {
-  assert.equal(DEFAULT_SMC_SENTINEL_RULES.length, 16);
-  assert.equal(DEFAULT_ALERTS_WATCHLIST.length, 74);
+test('DEFAULT_SMC_SENTINEL_RULES includes all 12 default rules and 76 watchlist pairs with valid event IDs', () => {
+  assert.equal(DEFAULT_SMC_SENTINEL_RULES.length, 12);
+  assert.equal(DEFAULT_ALERTS_WATCHLIST.length, 76);
+  assert.equal(DEFAULT_ALERTS_WATCHLIST[0], 'OKBUSDT');
+  assert.equal(DEFAULT_ALERTS_WATCHLIST[1], 'CLANKERUSDT');
   assert.ok(DEFAULT_ALERTS_WATCHLIST.includes('XAUUSDT'));
   assert.ok(DEFAULT_ALERTS_WATCHLIST.includes('ZROUSDT'));
 
@@ -203,18 +205,23 @@ test('DEFAULT_SMC_SENTINEL_RULES includes all 16 default rules and 74 watchlist 
     { ...DEFAULT_SMC_SENTINEL_RULES[3], id: 'smc-rule-htf-fvg-dtap' },
   ]);
   assert.equal(upgraded.upgraded, true);
-  assert.equal(upgraded.rules.length, 16);
+  assert.equal(upgraded.rules.length, 12);
 
-  const legacy73 = DEFAULT_ALERTS_WATCHLIST.filter((s) => s !== 'ZROUSDT');
-  const upgraded73 = upgradeDefaultAlertsWatchlistIfNeeded(legacy73);
-  assert.equal(upgraded73.upgraded, true);
-  assert.equal(upgraded73.watchlist.length, 74);
-  assert.ok(upgraded73.watchlist.includes('ZROUSDT'));
+  const legacy74 = DEFAULT_ALERTS_WATCHLIST.filter((s) => s !== 'OKBUSDT' && s !== 'CLANKERUSDT');
+  const upgraded74 = upgradeDefaultAlertsWatchlistIfNeeded(legacy74);
+  assert.equal(upgraded74.upgraded, true);
+  assert.equal(upgraded74.watchlist.length, 76);
+  assert.equal(upgraded74.watchlist[0], 'OKBUSDT');
+  assert.equal(upgraded74.watchlist[1], 'CLANKERUSDT');
 
-  const legacy72 = DEFAULT_ALERTS_WATCHLIST.filter((s) => s !== 'XAUUSDT' && s !== 'ZROUSDT');
+  const legacy72 = DEFAULT_ALERTS_WATCHLIST.filter(
+    (s) => s !== 'OKBUSDT' && s !== 'CLANKERUSDT' && s !== 'XAUUSDT' && s !== 'ZROUSDT'
+  );
   const upgraded72 = upgradeDefaultAlertsWatchlistIfNeeded(legacy72);
   assert.equal(upgraded72.upgraded, true);
-  assert.equal(upgraded72.watchlist.length, 74);
+  assert.equal(upgraded72.watchlist.length, 76);
+  assert.ok(upgraded72.watchlist.includes('OKBUSDT'));
+  assert.ok(upgraded72.watchlist.includes('CLANKERUSDT'));
   assert.ok(upgraded72.watchlist.includes('XAUUSDT'));
   assert.ok(upgraded72.watchlist.includes('ZROUSDT'));
 
@@ -431,7 +438,7 @@ test('AlertWorker enables 24/7 env-only fallback when TELEGRAM_BOT_TOKEN and TEL
 
     const diag = worker.getDiagnostics();
     assert.equal(diag.envFallbackActive, true);
-    assert.equal(diag.smcEventRules, DEFAULT_SMC_SENTINEL_RULES.length);
+    assert.equal(diag.smcEventRules, DEFAULT_SMC_SENTINEL_RULES.filter((r) => r.enabled).length);
     assert.ok(pinnedTopics.includes('kline.60.BTCUSDT'));
 
     // Let background preload queue settle, ensure BTCUSDT:60 buffer is ready, then feed internal structure-break bar
@@ -747,7 +754,10 @@ test('AlertWorker recovers missed 15m 1st BOS via UTC boundary sweeper and live 
   const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
   try {
     const user = db.createUser('reconcile@test.local', 'hash', 'Reconcile User');
-    const rule = DEFAULT_SMC_SENTINEL_RULES.find((r) => r.id === 'fbmibhbd')!;
+    const rule: SmcSentinelAlertRule = {
+      ...DEFAULT_SMC_SENTINEL_RULES.find((r) => r.id === 'fbmibhbd')!,
+      timeframes: ['15m'],
+    };
     db.upsertSmcEventConfig(user.id, [rule], ['API3USDT']);
 
     const closeBarOpenSec = Date.UTC(2026, 10, 29, 16, 45, 0) / 1000;
@@ -1622,7 +1632,7 @@ test('Single-TF OB tap fires OB tap alone and OB tap + sharp CISD fires OB tap C
   assert.equal(ALL_SMC_EVENTS_MAP['internal_ob_tap_cisd'].group, 'ob');
   assert.ok(
     DEFAULT_SMC_SENTINEL_RULES.some(
-      (r) => r.id === 'al_ob_tap_cisd' && r.enabled && r.events.includes('internal_ob_tap_cisd')
+      (r) => r.enabled && r.events.includes('internal_ob_tap_cisd')
     ),
     'Default enabled OB Tap CISD rule must exist'
   );
@@ -1806,6 +1816,114 @@ test('Single-TF OB tap fires OB tap alone and OB tap + sharp CISD fires OB tap C
     }).length,
     0,
     'OB tap CISD must fire at most once per OB tap'
+  );
+});
+
+test('HTF FVG D-Tap strictly ignores previously tapped/mitigated HTF FVGs (ZENUSDT Dec 5 -> Dec 14 regression)', () => {
+  const htfStep = 4 * 3600;
+  const ltfStep = 15 * 60;
+  const baseSec = Date.UTC(2026, 11, 4, 0, 0, 0) / 1000;
+
+  const mkHtf = (idx: number, o: number, h: number, l: number, c: number): BybitKline => ({
+    time: baseSec + idx * htfStep,
+    startTimeMs: (baseSec + idx * htfStep) * 1000,
+    open: o,
+    high: h,
+    low: l,
+    close: c,
+    volume: 1000,
+    turnover: c * 1000,
+  });
+
+  // 28 closed 4H candles:
+  // - Bars 0..10: range around 3.60
+  // - Bars 11..13: giant Bearish 4H FVG [3.20, 3.58] (bar 11 low = 3.58, bar 12 huge dump, bar 13 high = 3.20)
+  // - Bars 14..18: ALREADY taps deep inside [3.20, 3.58] (up to 3.50 without breaking 3.58!)
+  // - Bars 19..25: drops away below 3.20 (3.10..3.18)
+  // - Bar 26: pokes 3.22 (touching old Dec 5 FVG bottom 3.20)
+  // - Bar 27 (forming via 15m): pokes 3.24 (> 3.22) and reverses with 15m bearish CISD
+  const htfKlines: BybitKline[] = [];
+  for (let i = 0; i <= 10; i += 1) {
+    htfKlines.push(mkHtf(i, 3.60, 3.65, 3.58, 3.62));
+  }
+  htfKlines.push(mkHtf(11, 3.62, 3.64, 3.58, 3.59)); // bar i-2: low = 3.58 (FVG top)
+  htfKlines.push(mkHtf(12, 3.59, 3.59, 3.16, 3.18)); // bar i-1: giant bearish impulse
+  htfKlines.push(mkHtf(13, 3.18, 3.20, 3.06, 3.12)); // bar i: high = 3.20 (FVG bottom -> Bear FVG [3.20, 3.58])
+  // Earlier historical taps into that Bear FVG (never exceeding 3.58, so mitigatedTime remains null)
+  htfKlines.push(mkHtf(14, 3.12, 3.30, 3.10, 3.28)); // ALREADY TAPPED here!
+  htfKlines.push(mkHtf(15, 3.28, 3.45, 3.26, 3.42));
+  htfKlines.push(mkHtf(16, 3.42, 3.50, 3.35, 3.36));
+  htfKlines.push(mkHtf(17, 3.36, 3.38, 3.22, 3.24));
+  htfKlines.push(mkHtf(18, 3.24, 3.26, 3.15, 3.16));
+  // Moves away below 3.20 for 7 HTF bars
+  for (let i = 19; i <= 25; i += 1) {
+    htfKlines.push(mkHtf(i, 3.16, 3.18, 3.12, 3.15));
+  }
+  // Bar 26: comes back to poke 3.22 inside the old Bear FVG [3.20, 3.58]
+  htfKlines.push(mkHtf(26, 3.15, 3.22, 3.14, 3.18));
+
+  const t27 = baseSec + 27 * htfStep;
+  const ltfKlines: BybitKline[] = [];
+  for (let i = 0; i < 18; i += 1) {
+    const t = t27 - (18 - i) * ltfStep;
+    ltfKlines.push({
+      time: t,
+      startTimeMs: t * 1000,
+      open: 3.16,
+      high: 3.19,
+      low: 3.15,
+      close: 3.18,
+      volume: 100,
+      turnover: 318,
+    });
+  }
+  // Inside forming 4H bar #27: rallies to 3.24 (> bar 26 high 3.22) then fires sharp bearish 15m CISD
+  ltfKlines.push({
+    time: t27,
+    startTimeMs: t27 * 1000,
+    open: 3.18,
+    high: 3.24,
+    low: 3.17,
+    close: 3.22,
+    volume: 120,
+    turnover: 386,
+  });
+  ltfKlines.push({
+    time: t27 + ltfStep,
+    startTimeMs: (t27 + ltfStep) * 1000,
+    open: 3.22,
+    high: 3.23,
+    low: 3.15,
+    close: 3.16, // closes sharply below bullish open 3.18 -> bearish CISD
+    volume: 180,
+    turnover: 568,
+  });
+
+  const bearDtapRule: SmcSentinelAlertRule = {
+    id: 'rule-zen-stale-fvg',
+    name: 'HTF FVG D-Tap Bear',
+    enabled: true,
+    timeframes: ['15m'],
+    events: ['htf_fvg_dtap'],
+    combine: 'all',
+    directions: ['bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: Date.now(),
+  };
+
+  const staleHits = evaluateSmcEventRulesForBar({
+    rules: [bearDtapRule],
+    symbol: 'ZENUSDT',
+    timeframeLabel: '15m',
+    klines: ltfKlines,
+    mtfContext: { htfKlines },
+    isConfirmedClose: true,
+  });
+  assert.equal(
+    staleHits.length,
+    0,
+    'Previously tapped/mitigated ancient HTF FVG must NOT trigger htf_fvg_dtap days later'
   );
 });
 

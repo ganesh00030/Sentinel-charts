@@ -37,6 +37,8 @@ export const LEGACY_DEFAULT_WATCHLIST_SYMBOLS: readonly string[] = [
 ] as const;
 
 export const DEFAULT_WATCHLIST_SYMBOLS: readonly string[] = [
+  'OKBUSDT',
+  'CLANKERUSDT',
   'BTCUSDT',
   'ETHUSDT',
   'SOLUSDT',
@@ -131,14 +133,24 @@ export function upgradeDefaultWatchlistSymbolsIfNeeded(symbols: string[]): {
   if (isLegacyDefaultWatchlistSymbols(symbols)) {
     return { symbols: [...DEFAULT_WATCHLIST_SYMBOLS], upgraded: true };
   }
-  const isLegacy72Or73 = symbols.length === 72 || symbols.length === 73;
+  const isLegacyDefaultSize =
+    symbols.length === 72 ||
+    symbols.length === 73 ||
+    symbols.length === 74 ||
+    symbols.length === 75;
   const hasDefaultMarkers =
     symbols.includes('BTCUSDT') &&
     symbols.includes('WLDUSDT') &&
     symbols.includes('FLUIDUSDT');
-  if (isLegacy72Or73 && hasDefaultMarkers) {
+  if (isLegacyDefaultSize && hasDefaultMarkers) {
     const next = [...symbols];
     let changed = false;
+    for (const sym of ['CLANKERUSDT', 'OKBUSDT']) {
+      if (!next.includes(sym)) {
+        next.unshift(sym);
+        changed = true;
+      }
+    }
     for (const sym of ['XAUUSDT', 'ZROUSDT']) {
       if (!next.includes(sym)) {
         next.push(sym);

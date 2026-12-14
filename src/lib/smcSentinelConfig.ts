@@ -393,117 +393,100 @@ export const ALL_SMC_EVENTS_MAP: Record<string, SmcEventDefinition> = Object.fro
   SMC_EVENT_GROUPS.flatMap((g) => g.events.map((ev) => [ev.id, ev]))
 );
 
-/** Exact 74 Bybit USDT linear perpetual pairs shared as the default for Watchlist 1 & Events Watchlist */
+/** Exact 76 Bybit USDT linear perpetual pairs shared as the default for Watchlist 1 & Events Watchlist */
 export const DEFAULT_ALERTS_WATCHLIST: string[] = [...DEFAULT_WATCHLIST_SYMBOLS];
 
 export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
   {
+    id: 'smc-rule-1797187300790',
+    name: 'D41 $$$ + csd',
+    enabled: true,
+    timeframes: ['1H', '4H', '1D'],
+    events: ['cisd', 'cisd_after_sweep'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    channels: ['in_app', 'telegram', 'fcm'],
+    updatedAt: 1797263001020,
+  },
+  {
     id: 'c5c0af6e',
     name: 'FVG taps on HTFs',
-    enabled: true,
+    enabled: false,
     timeframes: ['4H', '1D', '1W', 'M'],
     events: ['fvg_tap'],
     combine: 'all',
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
-    updatedAt: 1795896314689,
+    channels: ['in_app', 'telegram', 'fcm'],
+    updatedAt: 1797262181398,
   },
   {
     id: 'f2cqr8vy',
-    name: '15m C/B vt Rsi',
+    name: '115m C/B vt Rsi',
     enabled: true,
-    timeframes: ['15m'],
-    events: ['internal_choch', 'internal_bos_first', 'rsi_up', 'rsi_down'],
+    timeframes: ['15m', '1H'],
+    events: ['internal_choch', 'rsi_up', 'rsi_down', 'internal_bos', 'internal_bos_first'],
     combine: 'all',
     directions: ['bullish', 'bearish'],
-    trendFilter: 'any',
+    trendFilter: 'strong_65',
     symbols: [],
-    updatedAt: 1795896314688,
+    channels: ['in_app', 'telegram', 'fcm'],
+    updatedAt: 1797262225605,
   },
   {
     id: '6dc7fef7',
     name: 'WD41 C/B + Rsi',
     enabled: true,
     timeframes: ['1H', '4H', '1D', '1W'],
-    events: ['internal_choch', 'internal_bos', 'internal_bos_first', 'rsi_up', 'rsi_down'],
-    combine: 'all',
+    events: ['internal_choch', 'internal_bos', 'internal_bos_first', 'rsi_down', 'rsi_up'],
+    combine: 'any',
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
-    updatedAt: 1795896314687,
-  },
-  {
-    id: '6r392a4o',
-    name: '3 Drive 4115',
-    enabled: true,
-    timeframes: ['1H', '4H', '1D'],
-    events: ['three_drive', 'three_drive_rsi'],
-    combine: 'all',
-    directions: ['bullish', 'bearish'],
-    trendFilter: 'any',
-    symbols: [],
-    updatedAt: 1795896314686,
-  },
-  {
-    id: '1127wuhz',
-    name: 'FIB D4115 C/B',
-    enabled: true,
-    timeframes: ['15m', '1H', '4H', '1D'],
-    events: ['internal_choch', 'internal_bos_first', 'fib_zone'],
-    combine: 'all',
-    directions: ['bullish', 'bearish'],
-    trendFilter: 'any',
-    symbols: [],
-    updatedAt: 1795896314685,
+    channels: ['in_app', 'telegram', 'fcm'],
+    updatedAt: 1797262666598,
   },
   {
     id: '4jxbizwm',
-    name: 'OB Tap WD41',
+    name: 'OB Tap + ch/csd',
     enabled: true,
-    timeframes: ['1H', '4H', '1D', '1W'],
-    events: ['internal_ob_tap'],
+    timeframes: ['4H', '1D', '1W', '1H', '15m'],
+    events: ['internal_ob_tap_cisd'],
     combine: 'all',
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
-    updatedAt: 1795896314684,
+    channels: ['in_app', 'telegram', 'fcm'],
+    updatedAt: 1797262962702,
   },
   {
     id: 'fbmibhbd',
-    name: '15m 1st bos only',
+    name: '4115  1st bos only',
     enabled: true,
-    timeframes: ['15m'],
+    timeframes: ['15m', '1H', '4H'],
     events: ['internal_bos_first'],
     combine: 'all',
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
-    updatedAt: 1795896314683,
+    channels: ['in_app', 'telegram', 'fcm'],
+    updatedAt: 1797185217385,
   },
   {
     id: 'mxauoet1',
     name: 'WD4115 3drv',
     enabled: true,
     timeframes: ['15m', '1H', '4H', '1D', '1W'],
-    events: ['three_drive', 'three_drive_rsi'],
+    events: ['three_drive_rsi', 'three_drive'],
     combine: 'all',
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
-    updatedAt: 1795896314682,
-  },
-  {
-    id: 'al_mwp6sdrv',
-    name: 'WD41 C/B',
-    enabled: true,
-    timeframes: ['1H', '4H', '1D', '1W'],
-    events: ['internal_choch', 'internal_bos', 'internal_bos_first'],
-    combine: 'all',
-    directions: ['bullish', 'bearish'],
-    trendFilter: 'any',
-    symbols: [],
-    updatedAt: 1795896314681,
+    channels: ['in_app', 'telegram', 'fcm'],
+    updatedAt: 1797262449702,
   },
   {
     id: 'al_mwpz4uyg',
@@ -515,19 +498,21 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
+    channels: ['in_app', 'telegram', 'fcm'],
     updatedAt: 1795896314680,
   },
   {
     id: 'al_mwpz6ii5',
     name: 'HTF fvg D-tap',
     enabled: true,
-    timeframes: ['15m', '1H', '4H', '1D'],
+    timeframes: ['4H', '1D', '15m', '1H'],
     events: ['htf_fvg_dtap'],
     combine: 'all',
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
-    updatedAt: 1795896314679,
+    channels: ['in_app', 'telegram', 'fcm'],
+    updatedAt: 1797262716840,
   },
   {
     id: 'al_mwpz7az0',
@@ -539,6 +524,7 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
+    channels: ['in_app', 'telegram', 'fcm'],
     updatedAt: 1795896314678,
   },
   {
@@ -551,23 +537,12 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
+    channels: ['in_app', 'telegram', 'fcm'],
     updatedAt: 1795896314677,
   },
   {
-    id: 'al_mwtpkael',
-    name: 'HTF gap tap',
-    enabled: true,
-    timeframes: ['15m', '1H', '4H', '1D'],
-    events: ['htf_gap_dtap'],
-    combine: 'all',
-    directions: ['bullish', 'bearish'],
-    trendFilter: 'any',
-    symbols: [],
-    updatedAt: 1795896314676,
-  },
-  {
     id: 'al_fib_6279_rev',
-    name: 'Fib 62–79 Sharp Reversal',
+    name: 'Fib  V ch/csd',
     enabled: true,
     timeframes: ['15m', '1H', '4H', '1D'],
     events: ['fib_zone_reversal'],
@@ -575,19 +550,8 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
-    updatedAt: 1795896314675,
-  },
-  {
-    id: 'al_ob_tap_cisd',
-    name: 'OB Tap CISD',
-    enabled: true,
-    timeframes: ['15m', '1H', '4H', '1D'],
-    events: ['internal_ob_tap_cisd'],
-    combine: 'all',
-    directions: ['bullish', 'bearish'],
-    trendFilter: 'any',
-    symbols: [],
-    updatedAt: 1795896314674,
+    channels: ['in_app', 'telegram', 'fcm'],
+    updatedAt: 1797262868658,
   },
 ];
 
@@ -776,7 +740,11 @@ export function upgradeDefaultAlertsWatchlistIfNeeded(watchlist: string[]): {
   watchlist: string[];
   upgraded: boolean;
 } {
-  const isLegacyDefaultSize = watchlist.length === 72 || watchlist.length === 73;
+  const isLegacyDefaultSize =
+    watchlist.length === 72 ||
+    watchlist.length === 73 ||
+    watchlist.length === 74 ||
+    watchlist.length === 75;
   const hasDefaultMarkers =
     watchlist.includes('BTCUSDT') &&
     watchlist.includes('WLDUSDT') &&
@@ -785,6 +753,12 @@ export function upgradeDefaultAlertsWatchlistIfNeeded(watchlist: string[]): {
   if (isLegacyDefaultSize && hasDefaultMarkers) {
     const next = [...watchlist];
     let changed = false;
+    for (const sym of ['CLANKERUSDT', 'OKBUSDT']) {
+      if (!next.includes(sym)) {
+        next.unshift(sym);
+        changed = true;
+      }
+    }
     for (const sym of ['XAUUSDT', 'ZROUSDT']) {
       if (!next.includes(sym)) {
         next.push(sym);
