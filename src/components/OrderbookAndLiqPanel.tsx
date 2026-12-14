@@ -1,18 +1,10 @@
-import { memo, useEffect, useMemo, useState } from 'react';
-import { Layers } from 'lucide-react';
+import { memo } from 'react';
 import {
   CRYPTOCAP_USDTD_INSTRUMENT,
   isCryptocapUsdtD,
   type BybitTicker,
-  type OrderbookLevel,
 } from '../../shared/types';
 import { formatPercent, formatPrice, formatQty } from '../lib/format';
-import {
-  formatTickSizeLabel,
-  getDecimalsForTickSize,
-  getSelectableTickSizes,
-  groupOrderbookLevels,
-} from '../lib/orderbookGrouping';
 import {
   Card,
   CardAction,
@@ -22,110 +14,19 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
-import { Progress } from '@/components/ui/progress';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Skeleton } from '@/components/ui/skeleton';
-import { Toggle } from '@/components/ui/toggle';
 
 interface OrderbookAndLiqPanelProps {
   symbol: string;
   priceScale: number;
-  tickSize?: number;
   ticker?: BybitTicker;
-  bids: OrderbookLevel[];
-  asks: OrderbookLevel[];
 }
 
 export const OrderbookAndLiqPanel = memo(function OrderbookAndLiqPanel({
   symbol,
   priceScale,
-  tickSize,
   ticker,
-  bids,
-  asks,
 }: OrderbookAndLiqPanelProps) {
-  const referencePrice = ticker?.lastPrice ?? bids[0]?.price ?? asks[0]?.price;
-  const priceMagnitude =
-    referencePrice !== undefined && Number.isFinite(referencePrice) && referencePrice > 0
-      ? Math.pow(10, Math.floor(Math.log10(referencePrice)))
-      : 0;
-  const tickSizeOptions = useMemo(
-    () =>
-      getSelectableTickSizes(
-        tickSize,
-        priceScale,
-        priceMagnitude > 0 ? priceMagnitude * 5 : undefined
-      ),
-    [tickSize, priceScale, priceMagnitude]
-  );
-
-  const [groupingEnabled, setGroupingEnabled] = useState(false);
-  const [selectedTickSize, setSelectedTickSize] = useState<number>(() => {
-    const initial = getSelectableTickSizes(
-      tickSize,
-      priceScale,
-      priceMagnitude > 0 ? priceMagnitude * 5 : undefined
-    );
-    return initial[Math.min(1, initial.length - 1)] ?? initial[0] ?? 0.1;
-  });
-
-  useEffect(() => {
-    setSelectedTickSize((prev) => {
-      if (tickSizeOptions.some((opt) => Math.abs(opt - prev) < 1e-12)) {
-        return prev;
-      }
-      return tickSizeOptions[Math.min(1, tickSizeOptions.length - 1)] ?? tickSizeOptions[0] ?? 0.1;
-    });
-  }, [symbol, tickSizeOptions]);
-
-  const effectivePriceScale = groupingEnabled
-    ? getDecimalsForTickSize(selectedTickSize, priceScale)
-    : priceScale;
-
-  const displayAsks = useMemo(() => {
-    const source = groupingEnabled
-      ? groupOrderbookLevels(asks, selectedTickSize, 'ask', 10)
-      : asks.slice(0, 10);
-    return source.slice(0, 10).reverse();
-  }, [asks, groupingEnabled, selectedTickSize]);
-
-  const displayBids = useMemo(() => {
-    const source = groupingEnabled
-      ? groupOrderbookLevels(bids, selectedTickSize, 'bid', 10)
-      : bids.slice(0, 10);
-    return source.slice(0, 10);
-  }, [bids, groupingEnabled, selectedTickSize]);
-
-  const maxDepth = Math.max(
-    1,
-    ...displayAsks.map((l) => l.size),
-    ...displayBids.map((l) => l.size)
-  );
-
-  const totalBidVol = displayBids.reduce((acc, l) => acc + l.size, 0);
-  const totalAskVol = displayAsks.reduce((acc, l) => acc + l.size, 0);
-  const bidRatioPct =
-    totalBidVol + totalAskVol > 0
-      ? Math.round((totalBidVol / (totalBidVol + totalAskVol)) * 100)
-      : 50;
-
-  const bestAsk = asks[0]?.price;
-  const bestBid = bids[0]?.price;
-  const spread =
-    bestAsk !== undefined && bestBid !== undefined ? bestAsk - bestBid : undefined;
-  const spreadBps =
-    spread !== undefined && bestBid ? (spread / bestBid) * 10_000 : undefined;
-
   if (isCryptocapUsdtD(symbol)) {
     return (
       <div className="space-y-4">
@@ -148,242 +49,155 @@ export const OrderbookAndLiqPanel = memo(function OrderbookAndLiqPanel({
             <div>
               <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Symbol</div>
               <div className="font-semibold text-foreground mt-0.5">
-                {CRYPTOCAP_USDTD_INSTRUMENT.symbol}
-              </div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Last</div>
-              <div className="font-mono-tabular font-semibold text-foreground mt-0.5">
-                {ticker?.lastPrice !== undefined
-                  ? `${formatPrice(ticker.lastPrice, 3)}% (${formatPercent(ticker.price24hPcnt)})`
-                  : '—'}
+                {CRYPTOCAP_USDTD_INSTRUMENT.baseCoin}
               </div>
             </div>
             <div>
               <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Type</div>
-              <div className="text-foreground/90 mt-0.5">{CRYPTOCAP_USDTD_INSTRUMENT.instrumentType}</div>
+              <div className="font-semibold text-foreground mt-0.5">Dominance Index (%)</div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Point value</div>
-              <div className="font-mono-tabular text-foreground/90 mt-0.5">1</div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Last</div>
+              <div className="font-mono-tabular font-semibold text-foreground mt-0.5">
+                {ticker?.lastPrice ? `${formatPrice(ticker.lastPrice, priceScale)}%` : '--'}
+              </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Listed exchange</div>
-              <div className="text-foreground/90 mt-0.5">CRYPTOCAP</div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">24h Change</div>
+              <div
+                className={`font-mono-tabular font-semibold mt-0.5 ${
+                  (ticker?.price24hPcnt ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {ticker ? formatPercent(ticker.price24hPcnt * 100) : '--'}
+              </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Exchange</div>
-              <div className="text-foreground/90 mt-0.5">CRYPTOCAP</div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">24h High</div>
+              <div className="font-mono-tabular text-foreground mt-0.5">
+                {ticker?.highPrice24h ? `${formatPrice(ticker.highPrice24h, priceScale)}%` : '--'}
+              </div>
             </div>
             <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Measure</div>
-              <div className="text-foreground/90 mt-0.5">Percent</div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Pip size</div>
-              <div className="font-mono-tabular text-foreground/90 mt-0.5">0.001</div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Tick size</div>
-              <div className="font-mono-tabular text-foreground/90 mt-0.5">0.001%</div>
-            </div>
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Timezone</div>
-              <div className="text-foreground/90 mt-0.5">UTC · All sessions</div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">24h Low</div>
+              <div className="font-mono-tabular text-foreground mt-0.5">
+                {ticker?.lowPrice24h ? `${formatPrice(ticker.lowPrice24h, priceScale)}%` : '--'}
+              </div>
             </div>
           </CardContent>
-          <CardFooter className="text-[11px] text-muted-foreground">
-            Index feeds do not carry an exchange orderbook; dominance price &amp; candles stream live in UTC.
+
+          <CardFooter className="border-t border-border bg-muted/20 text-[11px] text-muted-foreground">
+            USDT.D is a market-cap dominance index refreshed every 15 minutes — orderbook depth is disabled.
           </CardFooter>
         </Card>
       </div>
     );
   }
 
+  const bestBid = ticker?.bid1Price && ticker.bid1Price > 0 ? ticker.bid1Price : undefined;
+  const bestAsk = ticker?.ask1Price && ticker.ask1Price > 0 ? ticker.ask1Price : undefined;
+  const spread =
+    bestAsk !== undefined && bestBid !== undefined && bestAsk >= bestBid
+      ? bestAsk - bestBid
+      : undefined;
+  const spreadBps =
+    spread !== undefined && bestBid && bestBid > 0 ? (spread / bestBid) * 10_000 : undefined;
+
   return (
-    <div className="space-y-4">
-      <Card size="sm" aria-label="Live Orderbook Depth" className="gap-0 py-0 overflow-hidden">
-        <CardHeader className="px-3.5 py-2.5 border-b border-border space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <CardTitle className="font-sentinel text-xs font-bold tracking-wider uppercase whitespace-nowrap">
-                {groupingEnabled ? 'Orderbook' : 'Orderbook (50)'}
-              </CardTitle>
-              {groupingEnabled && (
-                <Badge
-                  data-testid="orderbook-grouped-badge"
-                  variant="secondary"
-                  className="text-[10px] h-4 px-1.5 font-mono-tabular text-emerald-500"
-                >
-                  {formatTickSizeLabel(selectedTickSize)}
-                </Badge>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              <Toggle
-                size="sm"
-                variant="outline"
-                data-testid="orderbook-group-toggle"
-                pressed={groupingEnabled}
-                onPressedChange={setGroupingEnabled}
-                aria-label={
-                  groupingEnabled
-                    ? 'Disable orderbook tick size grouping'
-                    : 'Enable orderbook tick size grouping'
-                }
-                className="h-7 px-2 text-[10px] font-semibold gap-1"
-              >
-                <Layers className="size-3" aria-hidden="true" />
-                <span>Group</span>
-              </Toggle>
-
-              <NativeSelect
-                size="sm"
-                data-testid="orderbook-tick-select"
-                aria-label="Orderbook grouping tick size"
-                value={String(selectedTickSize)}
-                onChange={(e) => {
-                  const nextTick = Number(e.target.value);
-                  if (Number.isFinite(nextTick) && nextTick > 0) {
-                    setSelectedTickSize(nextTick);
-                    if (!groupingEnabled) setGroupingEnabled(true);
-                  }
-                }}
-                className="w-20 font-mono-tabular text-[11px]"
-              >
-                {tickSizeOptions.map((step) => (
-                  <NativeSelectOption key={step} value={String(step)}>
-                    {formatTickSizeLabel(step)}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            </div>
-          </div>
-
-          {groupingEnabled && (
-            <div
-              role="group"
-              aria-label="Quick tick size presets"
-              className="flex items-center gap-1 flex-wrap"
-            >
-              <span className="text-[10px] text-muted-foreground mr-1">Tick:</span>
-              {tickSizeOptions.map((step) => {
-                const isActive = Math.abs(step - selectedTickSize) < 1e-12;
-                return (
-                  <Button
-                    key={step}
-                    type="button"
-                    size="xs"
-                    variant={isActive ? 'default' : 'outline'}
-                    data-testid={`orderbook-tick-option-${formatTickSizeLabel(step)}`}
-                    onClick={() => setSelectedTickSize(step)}
-                    className="h-5 px-1.5 text-[10px] font-mono-tabular"
-                  >
-                    {formatTickSizeLabel(step)}
-                  </Button>
-                );
-              })}
-            </div>
-          )}
+    <div className="space-y-3">
+      <Card size="sm" aria-label="Lightweight Top-of-Book and Market Summary">
+        <CardHeader className="border-b border-border pb-3">
+          <CardTitle className="font-sentinel text-xs font-bold tracking-wider uppercase">
+            Top of Book
+          </CardTitle>
+          <CardDescription className="text-[11px] font-mono-tabular">
+            {symbol} · Lightweight Ticker BBO
+          </CardDescription>
+          <CardAction>
+            <Badge variant="outline" className="text-[10px] font-mono-tabular">
+              Low Bandwidth
+            </Badge>
+          </CardAction>
         </CardHeader>
 
-        <CardContent className="p-0">
-          <Table className="text-xs font-mono-tabular">
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead className="h-7 px-3.5 text-[11px]">Price</TableHead>
-                <TableHead className="h-7 px-3.5 text-right text-[11px]">Size</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {displayAsks.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={2} className="p-3 space-y-1.5">
-                    {Array.from({ length: 5 }).map((_, i) => (
-                      <Skeleton key={i} className="h-4 w-full" />
-                    ))}
-                  </TableCell>
-                </TableRow>
-              ) : (
-                displayAsks.map((level) => {
-                  const widthPct = Math.min(100, (level.size / maxDepth) * 100);
-                  return (
-                    <TableRow
-                      key={`ask-${level.price}`}
-                      className="border-0 hover:bg-muted/40 relative"
-                      style={{
-                        backgroundImage: `linear-gradient(to left, rgba(244, 63, 94, 0.14) ${widthPct}%, transparent ${widthPct}%)`,
-                      }}
-                    >
-                      <TableCell className="py-1 px-3.5 text-rose-500">
-                        {formatPrice(level.price, effectivePriceScale)}
-                      </TableCell>
-                      <TableCell className="py-1 px-3.5 text-right text-foreground">
-                        {formatQty(level.size)}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })
-              )}
-            </TableBody>
-          </Table>
-
-          <div className="px-3.5 py-2 bg-muted/40 border-y border-border space-y-1.5">
-            <div className="flex items-center justify-between text-xs font-mono-tabular">
-              <span className="text-muted-foreground">Spread</span>
-              <span className="text-foreground font-medium">
-                {spread !== undefined
-                  ? `${formatPrice(spread, priceScale)} (${spreadBps?.toFixed(2)} bps)`
-                  : '—'}
-              </span>
-            </div>
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[10px] font-mono-tabular">
-                <span className="text-emerald-500">Bid {bidRatioPct}%</span>
-                <span className="text-rose-500">Ask {100 - bidRatioPct}%</span>
+        <CardContent className="p-3.5 space-y-3">
+          {/* Best Bid / Best Ask / Spread */}
+          <div className="grid grid-cols-2 gap-2">
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5">
+              <div className="text-[10px] uppercase tracking-wider text-emerald-300/80">Best Bid</div>
+              <div className="font-mono-tabular text-sm font-bold text-emerald-400 mt-0.5">
+                {bestBid !== undefined ? formatPrice(bestBid, priceScale) : '--'}
               </div>
-              <Progress
-                value={bidRatioPct}
-                className="[&_[data-slot=progress-track]]:bg-rose-500/35 [&_[data-slot=progress-indicator]]:bg-emerald-500"
-              />
+            </div>
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5">
+              <div className="text-[10px] uppercase tracking-wider text-rose-300/80">Best Ask</div>
+              <div className="font-mono-tabular text-sm font-bold text-rose-400 mt-0.5">
+                {bestAsk !== undefined ? formatPrice(bestAsk, priceScale) : '--'}
+              </div>
             </div>
           </div>
 
-          <Table className="text-xs font-mono-tabular">
-            <TableBody>
-              {displayBids.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={2} className="p-3 space-y-1.5">
-                    {Array.from({ length: 5 }).map((_, i) => (
-                      <Skeleton key={i} className="h-4 w-full" />
-                    ))}
-                  </TableCell>
-                </TableRow>
-              ) : (
-                displayBids.map((level) => {
-                  const widthPct = Math.min(100, (level.size / maxDepth) * 100);
-                  return (
-                    <TableRow
-                      key={`bid-${level.price}`}
-                      className="border-0 hover:bg-muted/40 relative"
-                      style={{
-                        backgroundImage: `linear-gradient(to left, rgba(16, 185, 129, 0.14) ${widthPct}%, transparent ${widthPct}%)`,
-                      }}
-                    >
-                      <TableCell className="py-1 px-3.5 text-emerald-500">
-                        {formatPrice(level.price, effectivePriceScale)}
-                      </TableCell>
-                      <TableCell className="py-1 px-3.5 text-right text-foreground">
-                        {formatQty(level.size)}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })
+          <div className="flex items-center justify-between rounded-md border border-border bg-muted/25 px-3 py-2 text-xs">
+            <span className="text-muted-foreground">Last / Spread</span>
+            <span className="font-mono-tabular font-semibold text-foreground">
+              {ticker?.lastPrice ? formatPrice(ticker.lastPrice, priceScale) : '--'}
+              {spread !== undefined && (
+                <span className="text-[11px] text-muted-foreground ml-1.5">
+                  ({formatPrice(spread, priceScale)}
+                  {spreadBps !== undefined ? ` / ${spreadBps.toFixed(2)} bps` : ''})
+                </span>
               )}
-            </TableBody>
-          </Table>
+            </span>
+          </div>
+
+          {/* Lightweight 24h Market Stats from existing ticker */}
+          <div className="grid grid-cols-2 gap-3 pt-1 text-xs">
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">24h Change</div>
+              <div
+                className={`font-mono-tabular font-semibold mt-0.5 ${
+                  (ticker?.price24hPcnt ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {ticker ? formatPercent(ticker.price24hPcnt * 100) : '--'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">24h Volume</div>
+              <div className="font-mono-tabular text-foreground mt-0.5">
+                {ticker?.volume24h ? formatQty(ticker.volume24h) : '--'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">24h High</div>
+              <div className="font-mono-tabular text-foreground mt-0.5">
+                {ticker?.highPrice24h ? formatPrice(ticker.highPrice24h, priceScale) : '--'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">24h Low</div>
+              <div className="font-mono-tabular text-foreground mt-0.5">
+                {ticker?.lowPrice24h ? formatPrice(ticker.lowPrice24h, priceScale) : '--'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Open Interest</div>
+              <div className="font-mono-tabular text-foreground mt-0.5">
+                {ticker?.openInterestValue ? `$${formatQty(ticker.openInterestValue)}` : '--'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] uppercase tracking-wider text-muted-foreground">24h Turnover</div>
+              <div className="font-mono-tabular text-foreground mt-0.5">
+                {ticker?.turnover24h ? `$${formatQty(ticker.turnover24h)}` : '--'}
+              </div>
+            </div>
+          </div>
         </CardContent>
+
+        <CardFooter className="border-t border-border bg-muted/20 text-[11px] text-muted-foreground">
+          Heavy 50-level L2 orderbook depth streaming is disabled to conserve bandwidth.
+        </CardFooter>
       </Card>
     </div>
   );

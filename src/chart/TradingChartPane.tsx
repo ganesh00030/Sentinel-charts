@@ -1739,7 +1739,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         [],
         null,
         null,
-        { enabled: !hideAll && curInd.priceHeatmap, klines: klinesRef.current },
+        undefined,
         null,
         { enabled: !hideAll && showSessionBoxesRef.current, klines: klinesRef.current },
         {
@@ -5968,7 +5968,6 @@ export const TradingChartPane = memo(function TradingChartPane({
   }, [
     smcResult,
     indicators.smc,
-    indicators.priceHeatmap,
     indicators.volumeProfile,
     indicators.volume,
     indicators.tickLevel,

@@ -1,6 +1,5 @@
 import { createSign } from 'node:crypto';
 import {
-  DEFAULT_HEATMAP_ALERT_CONFIG,
   evaluateTrendlinePriceAt,
   isTrendlineAlertCondition,
   type AlertLogRecord,
@@ -8,8 +7,6 @@ import {
   type BybitInterval,
   type BybitKline,
   type BybitTicker,
-  type HeatmapAlertConfig,
-  type LiquidationHeatmapResponse,
   type OrderFillNotificationInput,
   type SmcDirection,
   type SmcSentinelAlertRule,
@@ -28,6 +25,7 @@ import {
   DEFAULT_ALERTS_WATCHLIST,
   DEFAULT_SMC_SENTINEL_RULES,
   upgradeDefaultAlertsWatchlistIfNeeded,
+  upgradeDefaultSmcRulesIfNeeded,
 } from '../../src/lib/smcSentinelConfig.ts';
 import { evaluateCandleAlert, evaluatePriceAlert } from './evaluator.ts';
 import {
@@ -44,7 +42,6 @@ import {
 } from './smcEvaluator.ts';
 import {
   TelegramService,
-  TELEGRAM_HEATMAP_TOPIC_SPEC,
   buildTopicKey,
   buildTopicName,
   isSupergroupChatId,
@@ -55,19 +52,10 @@ import {
   type TelegramTopicSpec,
 } from './telegramService.ts';
 import { WebPushService } from './webPushService.ts';
-import { getLiquidationHeatmapData } from '../market/coinglassHeatmap.ts';
-import {
-  buildHeatmapAlertMessage,
-  evaluateHeatmapSnapshotForUser,
-  formatHeatmapAlertPrice,
-  formatHeatmapAlertUsd,
-  type HeatmapAlertTrigger,
-  type HeatmapSideTrackerState,
-} from './heatmapEvaluator.ts';
 
 const ALERT_COOLDOWN_MS = 60_000;
-const MAX_CACHED_CANDLES = 500;
-const PRELOAD_CANDLE_LIMIT = 500;
+const MAX_CACHED_CANDLES = 300;
+const PRELOAD_CANDLE_LIMIT = 250;
 const BUFFER_PRELOAD_CONCURRENCY = 4;
 const PRELOAD_RETRY_BACKOFF_MS = 30_000;
 const DEFAULT_SMC_BATCH_WINDOW_MS = 6_500;
@@ -79,8 +67,6 @@ const RECONCILE_AFTER_CLOSE_DELAY_MS = 4_500;
 const RECONCILE_MAX_AGE_MS = 240_000;
 const RECONCILE_FAILURE_COOLDOWN_MS = 45_000;
 const RECONCILE_CONCURRENCY = 10;
-const HEATMAP_POLL_MS = 120_000;
-const HEATMAP_FETCH_CONCURRENCY = 3;
 const ROLLOVER_RECONCILE_DEBOUNCE_MS = 1_500;
 const ENV_DEFAULT_USER_ID = '__env_default__';
 
@@ -231,11 +217,6 @@ export class AlertWorker {
   private activeRules: Array<AlertRuleRecord & { userId: string }> = [];
   private smcConfigs: Array<{ userId: string; rules: SmcSentinelAlertRule[]; watchlist: string[] }> = [];
   private smcIndexByKey = new Map<string, IndexedSmcRule[]>();
-  private heatmapConfigs: Array<{ userId: string; config: HeatmapAlertConfig }> = [];
-  private readonly latestHeatmapByKey = new Map<string, LiquidationHeatmapResponse>();
-  private readonly heatmapSideStates = new Map<string, HeatmapSideTrackerState>();
-  private heatmapPollTimer: ReturnType<typeof setInterval> | null = null;
-  private heatmapPollInFlight: Promise<void> | null = null;
   private envFallbackActive = false;
 
   private readonly lastPriceBySymbol = new Map<string, number>();
@@ -307,12 +288,6 @@ export class AlertWorker {
     }, RECONCILE_POLL_MS);
     this.reconcileTimer.unref?.();
 
-    if (this.heatmapPollTimer) clearInterval(this.heatmapPollTimer);
-    this.heatmapPollTimer = setInterval(() => {
-      void this.pollHeatmapAlerts();
-    }, HEATMAP_POLL_MS);
-    this.heatmapPollTimer.unref?.();
-
     this.refresh(false);
 
     const byUser = new Map<string, number>();
@@ -357,11 +332,6 @@ export class AlertWorker {
       clearInterval(this.reconcileTimer);
       this.reconcileTimer = null;
     }
-    if (this.heatmapPollTimer) {
-      clearInterval(this.heatmapPollTimer);
-      this.heatmapPollTimer = null;
-    }
-    this.heatmapPollInFlight = null;
     for (const timer of this.rolloverTimers.values()) {
       clearTimeout(timer);
     }
@@ -408,9 +378,14 @@ export class AlertWorker {
   public refresh(syncTopics = false): void {
     this.activeRules = this.db.listAllActiveAlerts();
     const dbConfigs = this.db.listAllSmcEventConfigs().map((cfg) => {
+      const ruleUpgrade = upgradeDefaultSmcRulesIfNeeded(cfg.rules);
       const wlUpgrade = upgradeDefaultAlertsWatchlistIfNeeded(cfg.watchlist);
-      if (wlUpgrade.upgraded) {
-        return { ...cfg, watchlist: wlUpgrade.watchlist };
+      if (ruleUpgrade.upgraded || wlUpgrade.upgraded) {
+        return {
+          ...cfg,
+          rules: ruleUpgrade.upgraded ? ruleUpgrade.rules : cfg.rules,
+          watchlist: wlUpgrade.upgraded ? wlUpgrade.watchlist : cfg.watchlist,
+        };
       }
       return cfg;
     });
@@ -512,16 +487,6 @@ export class AlertWorker {
       }
     }
 
-    this.heatmapConfigs = this.db
-      .listAllHeatmapAlertConfigs()
-      .filter((entry) => entry.config.enabled && (entry.config.alertMaxLong || entry.config.alertMaxShort));
-
-    for (const entry of this.heatmapConfigs) {
-      for (const sym of entry.config.symbols) {
-        if (sym) topics.add(`tickers.${sym}`);
-      }
-    }
-
     // Hydrate shortest timeframes first (15m before 1H/4H/1D/1W/M) so fast candle closes
     // like 15m 1st BOS never wait behind hundreds of HTF preloads after server startup/refresh.
     this.pendingPreloadKeys.sort(
@@ -530,10 +495,6 @@ export class AlertWorker {
 
     this.wsHub.pinServerTopics('alert-worker', Array.from(topics));
     this.drainPreloadQueue();
-
-    if (this.startedAtMs !== null && this.heatmapConfigs.length > 0) {
-      void this.pollHeatmapAlerts();
-    }
 
     if (syncTopics && this.telegram.isServerConfigured()) {
       void this.syncTelegramTopicsForActiveRules();
@@ -588,8 +549,7 @@ export class AlertWorker {
     if (defaultChat && isSupergroupChatId(defaultChat) && this.telegram.isEnvAutoTopicsEnabled()) {
       const ruleSpecs = this.telegram.collectTopicSpecsFromRules(this.activeRules);
       const smcSpecs = this.collectSmcTopicSpecs(this.smcConfigs.flatMap((c) => c.rules));
-      const heatmapSpecs = this.heatmapConfigs.length > 0 ? [{ ...TELEGRAM_HEATMAP_TOPIC_SPEC }] : [];
-      addSpecs(defaultChat, true, [...ruleSpecs, ...smcSpecs, ...heatmapSpecs]);
+      addSpecs(defaultChat, true, [...ruleSpecs, ...smcSpecs]);
     }
 
     for (const entry of this.db.listConfiguredTelegramChats()) {
@@ -597,11 +557,9 @@ export class AlertWorker {
       const userRules = this.activeRules.filter((r) => r.userId === entry.userId);
       const userSmcRules =
         this.smcConfigs.find((c) => c.userId === entry.userId)?.rules ?? [];
-      const hasUserHeatmap = this.heatmapConfigs.some((h) => h.userId === entry.userId);
       const specs = [
         ...this.telegram.collectTopicSpecsFromRules(userRules),
         ...this.collectSmcTopicSpecs(userSmcRules),
-        ...(hasUserHeatmap ? [{ ...TELEGRAM_HEATMAP_TOPIC_SPEC }] : []),
       ];
       addSpecs(entry.telegramChatId, true, specs);
     }
@@ -725,28 +683,6 @@ export class AlertWorker {
       );
       if (result?.triggered) {
         void this.dispatchAlert(rule, result.triggerPrice, result.message);
-      }
-    }
-
-    // Real-time sub-second 24h Heatmap Max Long/Short liquidation proximity & sweep evaluation
-    if (this.heatmapConfigs.length > 0) {
-      for (const entry of this.heatmapConfigs) {
-        if (!entry.config.enabled || !entry.config.symbols.includes(symbol)) continue;
-        const cacheKey = `${symbol}:${entry.config.model}:${entry.config.scope}`;
-        const cachedHeatmap = this.latestHeatmapByKey.get(cacheKey);
-        if (!cachedHeatmap) continue;
-        const triggers = evaluateHeatmapSnapshotForUser({
-          config: entry.config,
-          heatmap: cachedHeatmap,
-          livePrice: price,
-          nowMs,
-          stateMap: this.heatmapSideStates,
-          statePrefix: entry.userId,
-          tickOnly: true,
-        });
-        for (const trigger of triggers) {
-          void this.dispatchHeatmapAlert(entry.userId, entry.config, trigger, false);
-        }
       }
     }
   }
@@ -2039,288 +1975,6 @@ export class AlertWorker {
   }
 
   /**
-   * 24/7 Periodic 24h Liquidation Heatmap monitor:
-   * Fetches deduplicated 24h heatmaps across all users with automatic heatmap alerts enabled
-   * and evaluates both Max Short Liquidation (above) and Max Long Liquidation (below) levels.
-   */
-  public async pollHeatmapAlerts(): Promise<void> {
-    if (this.heatmapPollInFlight) return this.heatmapPollInFlight;
-    if (this.heatmapConfigs.length === 0) return;
-
-    const jobKeys = new Map<
-      string,
-      {
-        symbol: string;
-        model: HeatmapAlertConfig['model'];
-        scope: HeatmapAlertConfig['scope'];
-        subscribers: Array<{ userId: string; config: HeatmapAlertConfig }>;
-      }
-    >();
-
-    for (const entry of this.heatmapConfigs) {
-      if (!entry.config.enabled) continue;
-      for (const symbol of entry.config.symbols) {
-        const key = `${symbol}:${entry.config.model}:${entry.config.scope}`;
-        const existing = jobKeys.get(key);
-        if (existing) {
-          existing.subscribers.push(entry);
-        } else {
-          jobKeys.set(key, {
-            symbol,
-            model: entry.config.model,
-            scope: entry.config.scope,
-            subscribers: [entry],
-          });
-        }
-      }
-    }
-
-    const jobs = Array.from(jobKeys.entries());
-    if (jobs.length === 0) return;
-
-    const run = (async () => {
-      let cursor = 0;
-      const workerCount = Math.min(HEATMAP_FETCH_CONCURRENCY, jobs.length);
-      const workers = Array.from({ length: workerCount }, async () => {
-        while (cursor < jobs.length) {
-          const idx = cursor;
-          cursor += 1;
-          const [cacheKey, job] = jobs[idx];
-          try {
-            const heatmap = await getLiquidationHeatmapData(this.bybitRest, {
-              symbol: job.symbol,
-              model: job.model,
-              scope: job.scope,
-              range: '24h',
-              forceRefresh: false,
-            });
-            this.latestHeatmapByKey.set(cacheKey, heatmap);
-            const livePrice = this.lastPriceBySymbol.get(job.symbol) ?? heatmap.currentPrice;
-            const nowMs = Date.now();
-            for (const sub of job.subscribers) {
-              const triggers = evaluateHeatmapSnapshotForUser({
-                config: sub.config,
-                heatmap,
-                livePrice,
-                nowMs,
-                stateMap: this.heatmapSideStates,
-                statePrefix: sub.userId,
-                tickOnly: false,
-              });
-              for (const trigger of triggers) {
-                await this.dispatchHeatmapAlert(sub.userId, sub.config, trigger, false);
-              }
-            }
-          } catch {
-            // Non-fatal single-symbol failure; next cycle retries cleanly
-          }
-        }
-      });
-      await Promise.all(workers);
-    })();
-
-    this.heatmapPollInFlight = run;
-    try {
-      await run;
-    } finally {
-      if (this.heatmapPollInFlight === run) {
-        this.heatmapPollInFlight = null;
-      }
-    }
-  }
-
-  public async dispatchHeatmapAlert(
-    userId: string,
-    config: HeatmapAlertConfig,
-    trigger: HeatmapAlertTrigger,
-    isTest = false
-  ): Promise<AlertLogRecord> {
-    const requestedChannels =
-      Array.isArray(config.channels) && config.channels.length > 0
-        ? config.channels
-        : ['in_app', 'telegram', 'fcm'];
-
-    const deliveredChannels: string[] = [];
-    if (requestedChannels.includes('in_app')) {
-      deliveredChannels.push('in_app');
-    }
-
-    const pushConfig = this.db.getUserPushConfig(userId);
-    const effectiveMessage = isTest
-      ? buildHeatmapAlertMessage({
-          symbol: trigger.symbol,
-          side: trigger.side,
-          triggerKind: trigger.triggerKind,
-          levelPrice: trigger.levelPrice,
-          levelValueUsd: trigger.levelValueUsd,
-          currentPrice: trigger.currentPrice,
-          distancePct: trigger.distancePct,
-          isTest: true,
-        })
-      : trigger.message;
-
-    if (requestedChannels.includes('telegram')) {
-      try {
-        const effectiveAutoTopics = pushConfig.telegramChatId.trim()
-          ? pushConfig.telegramAutoTopics
-          : this.telegram.isEnvAutoTopicsEnabled();
-        const tgRes = await this.telegram.deliverHeatmapAlert({
-          chatId: pushConfig.telegramChatId,
-          autoTopics: effectiveAutoTopics,
-          payload: {
-            symbol: trigger.symbol,
-            coin: trigger.coin,
-            side: trigger.side,
-            triggerKind: trigger.triggerKind,
-            levelPrice: trigger.levelPrice,
-            levelValueUsd: trigger.levelValueUsd,
-            currentPrice: trigger.currentPrice,
-            distancePct: trigger.distancePct,
-            opposingLevel: trigger.opposingLevel
-              ? {
-                  side: trigger.opposingLevel.side,
-                  price: trigger.opposingLevel.price,
-                  valueUsd: trigger.opposingLevel.valueUsd,
-                  distancePct: trigger.opposingLevel.distancePct,
-                }
-              : null,
-            model: trigger.model,
-            scope: trigger.scope,
-            isTest,
-          },
-        });
-        if (tgRes.ok) deliveredChannels.push('telegram');
-      } catch (err) {
-        console.warn('[AlertWorker] Telegram heatmap alert delivery failed:', err);
-      }
-    }
-
-    const sideTitle =
-      trigger.side === 'short' ? '24h Max Short Liquidation' : '24h Max Long Liquidation';
-    const pushTitle = `${isTest ? '[TEST] ' : ''}SENTINEL ${sideTitle} · ${trigger.symbol}`;
-    const pushBody = `${trigger.side === 'short' ? 'Max Short Liq' : 'Max Long Liq'} @ $${formatHeatmapAlertPrice(
-      trigger.levelPrice
-    )} (${formatHeatmapAlertUsd(trigger.levelValueUsd)}) · Mark $${formatHeatmapAlertPrice(
-      trigger.currentPrice
-    )}`;
-
-    if (requestedChannels.includes('fcm')) {
-      try {
-        const ok = await this.sendFcmAlert(pushConfig.fcmToken, trigger.symbol, effectiveMessage);
-        if (ok) deliveredChannels.push('fcm');
-      } catch (err) {
-        console.warn('[AlertWorker] FCM heatmap alert delivery failed:', err);
-      }
-    }
-
-    if (requestedChannels.includes('fcm') || requestedChannels.includes('in_app')) {
-      try {
-        const wpRes = await this.webPush.sendToUser(userId, {
-          id: `heatmap_${trigger.symbol}_${trigger.side}_${Date.now()}`,
-          title: pushTitle,
-          body: pushBody,
-          symbol: trigger.symbol,
-          triggeredAt: new Date().toISOString(),
-          url: `/?symbol=${encodeURIComponent(trigger.symbol)}&tab=heatmap`,
-        });
-        if (wpRes.delivered > 0 && !deliveredChannels.includes('web_push')) {
-          deliveredChannels.push('web_push');
-        }
-      } catch (err) {
-        console.warn('[AlertWorker] Web Push heatmap alert delivery failed:', err);
-      }
-    }
-
-    const baseLog = this.db.recordSmcEventTrigger({
-      ruleId: trigger.ruleId,
-      userId,
-      symbol: trigger.symbol,
-      triggerPrice: trigger.levelPrice,
-      message: effectiveMessage,
-      deliveredChannels: deliveredChannels.length > 0 ? deliveredChannels : ['in_app'],
-    });
-
-    const enrichedLog: AlertLogRecord = {
-      ...baseLog,
-      ruleName: trigger.ruleName,
-      ruleIds: [trigger.ruleId],
-      eventIds: [trigger.ruleId],
-      timeframe: '24h',
-      direction: trigger.side === 'short' ? 'bearish' : 'bullish',
-      symbols: [trigger.symbol],
-    };
-
-    this.wsHub.sendToUser(userId, {
-      type: 'alert_triggered',
-      log: enrichedLog,
-    });
-
-    return enrichedLog;
-  }
-
-  public async triggerTestHeatmapAlert(
-    userId: string,
-    symbol = 'BTCUSDT',
-    side: 'long' | 'short' | 'both' = 'both'
-  ): Promise<AlertLogRecord[]> {
-    const savedConfig = this.db.getHeatmapAlertConfig(userId) ?? { ...DEFAULT_HEATMAP_ALERT_CONFIG };
-    const cleanSymbol = symbol.trim().toUpperCase() || savedConfig.symbols[0] || 'BTCUSDT';
-    const heatmap = await getLiquidationHeatmapData(this.bybitRest, {
-      symbol: cleanSymbol,
-      model: savedConfig.model,
-      scope: savedConfig.scope,
-      range: '24h',
-      forceRefresh: true,
-    });
-
-    const logs: AlertLogRecord[] = [];
-    const targets: Array<'short' | 'long'> =
-      side === 'both' ? ['short', 'long'] : [side];
-
-    for (const targetSide of targets) {
-      const level = targetSide === 'short' ? heatmap.maxShortLevel : heatmap.maxLongLevel;
-      const opposing = targetSide === 'short' ? heatmap.maxLongLevel : heatmap.maxShortLevel;
-      if (!level) continue;
-      const distancePct =
-        heatmap.currentPrice > 0
-          ? ((level.price - heatmap.currentPrice) / heatmap.currentPrice) * 100
-          : 0;
-      const trigger: HeatmapAlertTrigger = {
-        symbol: heatmap.symbol,
-        coin: heatmap.coin,
-        side: targetSide,
-        triggerKind: 'snapshot',
-        levelPrice: level.price,
-        levelValueUsd: level.valueUsd,
-        currentPrice: heatmap.currentPrice,
-        distancePct,
-        opposingLevel: opposing,
-        model: heatmap.model,
-        scope: heatmap.scope,
-        ruleId: targetSide === 'short' ? 'heatmap_24h_max_short' : 'heatmap_24h_max_long',
-        ruleName:
-          targetSide === 'short'
-            ? `${heatmap.symbol} 24h Max Short Liquidation`
-            : `${heatmap.symbol} 24h Max Long Liquidation`,
-        message: buildHeatmapAlertMessage({
-          symbol: heatmap.symbol,
-          side: targetSide,
-          triggerKind: 'snapshot',
-          levelPrice: level.price,
-          levelValueUsd: level.valueUsd,
-          currentPrice: heatmap.currentPrice,
-          distancePct,
-          isTest: true,
-        }),
-      };
-      const log = await this.dispatchHeatmapAlert(userId, savedConfig, trigger, true);
-      logs.push(log);
-    }
-
-    return logs;
-  }
-
-  /**
    * Dispatches idempotent In-App (alert_logs + live WS) and Push (FCM + Web Push)
    * notifications whenever a Limit or Stop order fills on Sentinel Paper or Bybit accounts.
    */
@@ -2411,95 +2065,6 @@ export class AlertWorker {
       ],
       direction: content.side === 'Buy' ? 'bullish' : 'bearish',
       symbols: [content.symbol],
-    };
-
-    this.wsHub.sendToUser(userId, {
-      type: 'alert_triggered',
-      log: enrichedLog,
-    });
-
-    return enrichedLog;
-  }
-
-  public async dispatchAiTradeNotification(
-    userId: string,
-    input: {
-      ruleId: string;
-      symbol: string;
-      timeframe: BybitInterval;
-      accountLabel: string;
-      title: string;
-      message: string;
-      triggerPrice: number;
-      direction: 'bullish' | 'bearish' | 'neutral';
-    }
-  ): Promise<AlertLogRecord | null> {
-    if (!userId || !input.symbol) return null;
-    const nowMs = Date.now();
-    const deliveredChannels: string[] = ['in_app'];
-    const pushConfig = this.db.getUserPushConfig(userId);
-    const hasRealFcmToken =
-      Boolean(pushConfig.fcmToken) && !pushConfig.fcmToken.startsWith('web-session-');
-    const chatId = (pushConfig.telegramChatId || this.telegram.getDefaultChatId()).trim();
-
-    const escapeHtml = (str: string): string =>
-      str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-    const telegramHtml = [
-      `🤖 <b>${escapeHtml(input.title)}</b>`,
-      `🏦 <b>Account:</b> ${escapeHtml(input.accountLabel)} · <b>Pair:</b> ${escapeHtml(input.symbol)} · <b>TF:</b> ${escapeHtml(input.timeframe)}`,
-      escapeHtml(input.message),
-    ].join('\n');
-
-    const [tgOk, fcmOk, wpRes] = await Promise.all([
-      this.telegram.isServerConfigured() && chatId
-        ? this.telegram
-            .sendMessage(chatId, telegramHtml)
-            .then((r) => r.ok)
-            .catch(() => false)
-        : Promise.resolve(false),
-      hasRealFcmToken
-        ? this.sendFcmAlert(
-            pushConfig.fcmToken,
-            input.symbol,
-            input.message,
-            null,
-            input.title
-          ).catch(() => false)
-        : Promise.resolve(false),
-      this.webPush
-        .sendToUser(userId, {
-          id: `ai-trade:${input.ruleId}:${nowMs}`,
-          tag: `ai-trade-${input.ruleId}`,
-          title: input.title,
-          body: input.message,
-          symbol: input.symbol,
-          triggeredAt: new Date(nowMs).toISOString(),
-          url: `/?symbol=${encodeURIComponent(input.symbol)}`,
-        })
-        .catch(() => ({ attempted: 0, delivered: 0, removed: 0, failed: 0 })),
-    ]);
-
-    if (tgOk) deliveredChannels.push('telegram');
-    if (fcmOk) deliveredChannels.push('fcm');
-    if (wpRes.delivered > 0) deliveredChannels.push('web_push');
-
-    const baseLog = this.db.recordSmcEventTrigger({
-      ruleId: `ai_trade:${input.ruleId}`,
-      userId,
-      symbol: input.symbol,
-      triggerPrice: input.triggerPrice,
-      message: `${input.title} — ${input.message}`,
-      deliveredChannels,
-    });
-
-    const enrichedLog: AlertLogRecord = {
-      ...baseLog,
-      ruleName: input.title,
-      ruleIds: [`ai-trade-${input.ruleId}`],
-      eventIds: ['ai_trade_rule'],
-      direction: input.direction === 'neutral' ? undefined : input.direction,
-      symbols: [input.symbol],
     };
 
     this.wsHub.sendToUser(userId, {

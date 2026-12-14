@@ -1,5 +1,5 @@
 import { memo, type ComponentType } from 'react';
-import { BookOpen, Bookmark, Briefcase, Flame, Layers, Bot } from 'lucide-react';
+import { BookOpen, Bookmark, Briefcase, Layers } from 'lucide-react';
 import { triggerHaptic } from '../lib/nativeBridge';
 import {
   SmcAlertsIcon,
@@ -17,7 +17,6 @@ export type MobileViewTab =
   | 'positions'
   | 'presets'
   | 'alerts'
-  | 'heatmap'
   | 'notes'
   | 'depth'
   | 'replay';
@@ -62,12 +61,6 @@ export const MobileBottomNav = memo(function MobileBottomNav({
       icon: SmcAlertsIcon,
       badge: alertCount > 0 ? alertCount : undefined,
     },
-    {
-      id: 'heatmap',
-      label: 'Heatmap',
-      icon: Flame,
-    },
-
     {
       id: 'presets',
       label: 'Presets',

@@ -607,10 +607,6 @@ export type ServerWsMessage =
       updatedAt: string;
       updatedAtMs?: number;
       sourceClientId?: string;
-    }
-  | {
-      type: 'ai_trade_rules_updated';
-      rules: AiTradeRuleRecord[];
     };
 
 export type ChartType =
@@ -1005,7 +1001,6 @@ export interface IndicatorSettings {
   bb: boolean;
   volume: boolean;
   volumeProfile: boolean;
-  priceHeatmap: boolean;
   tickLevel?: boolean;
   rsi: boolean;
   rsiConfig?: RsiConfig;
@@ -1192,85 +1187,6 @@ export interface PlaceBybitOrderRequest {
   accountSlot?: BybitAccountSlot;
 }
 
-export type TradeAutomationAccount = OrderFillAccountSlot;
-
-export type AiTradeRuleKind = 'conditional_exit' | 'conditional_entry';
-
-export type AiTradeEntryMode = 'price_then_price' | 'price_then_smc';
-
-export type AiTradeExitCondition = 'candle_close_below' | 'candle_close_above';
-
-export type AiTradeSmcTrigger =
-  | 'internal_choch'
-  | 'internal_bos'
-  | 'internal_bos_first'
-  | 'swing_choch'
-  | 'swing_bos'
-  | 'swing_bos_first'
-  | 'cisd'
-  | 'cisd_after_sweep';
-
-export type AiTradeSlAnchor =
-  | 'fixed_price'
-  | 'swing_low'
-  | 'swing_high'
-  | 'internal_swing_low'
-  | 'internal_swing_high';
-
-export type AiTradeRuleStatus =
-  | 'waiting_tap'
-  | 'waiting_trigger'
-  | 'executing'
-  | 'executed'
-  | 'failed'
-  | 'cancelled';
-
-export interface AiTradeAccountOption {
-  account: TradeAutomationAccount;
-  label: string;
-  connected: boolean;
-}
-
-export interface AiTradeRuleDraft {
-  account: TradeAutomationAccount;
-  accountLabel?: string;
-  symbol: string;
-  timeframe: BybitInterval;
-  kind: AiTradeRuleKind;
-  side?: 'Buy' | 'Sell' | null;
-  entryMode?: AiTradeEntryMode | null;
-  exitCondition?: AiTradeExitCondition | null;
-  exitLevel?: number | null;
-  tapPrice?: number | null;
-  triggerPrice?: number | null;
-  smcEvent?: AiTradeSmcTrigger | null;
-  slAnchor?: AiTradeSlAnchor | null;
-  fixedSlPrice?: number | null;
-  riskUsd: number;
-  rrRatio?: number | null;
-  leverage?: number | null;
-  rationale: string;
-}
-
-export interface AiTradeRuleRecord extends AiTradeRuleDraft {
-  id: string;
-  userId: string;
-  accountLabel: string;
-  status: AiTradeRuleStatus;
-  armReferencePrice: number | null;
-  tappedAtMs: number | null;
-  tappedPrice: number | null;
-  executedOrderId: string | null;
-  executedEntryPrice: number | null;
-  executedQty: number | null;
-  executedSl: number | null;
-  executedTp: number | null;
-  errorMessage: string | null;
-  createdAt: string;
-  updatedAt: string;
-  executedAt: string | null;
-}
-
 export interface AiChartBotRequest {
   prompt: string;
   symbol: string;
@@ -1290,9 +1206,6 @@ export interface AiChartBotRequest {
     orderBlocksCount: number;
     lastBreak?: string;
   };
-  accountOptions?: AiTradeAccountOption[];
-  defaultAccount?: TradeAutomationAccount;
-  defaultRiskUsd?: number;
 }
 
 export interface AiChartBotResponse {
@@ -1311,7 +1224,6 @@ export interface AiChartBotResponse {
     thresholdValue: number;
     rationale: string;
   }>;
-  suggestedTradeRules?: AiTradeRuleDraft[];
   model: string;
 }
 
@@ -1853,94 +1765,6 @@ export interface WorkspaceBackupPayload {
   customScripts: CustomIndicatorScript[];
   drawings: ChartDrawing[];
 }
-
-export type CoinglassHeatmapModel = 'model1' | 'model2' | 'model3';
-export type CoinglassHeatmapScope = 'pair' | 'coin';
-export type CoinglassHeatmapRange = '12h' | '24h' | '3d' | '7d' | '30d' | '90d' | '1y';
-
-export interface LiquidationHeatmapLevel {
-  price: number;
-  valueUsd: number;
-  distancePct: number;
-  side: 'short' | 'long';
-}
-
-export interface LiquidationHeatmapCandle {
-  time: number;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-}
-
-export interface LiquidationHeatmapOverview {
-  totalOpenUsd: number;
-  longsBelowUsd: number;
-  shortsAboveUsd: number;
-  longsPct: number;
-  shortsPct: number;
-  liquidated24hUsd: number;
-  liquidated24hLongsUsd: number;
-  liquidated24hShortsUsd: number;
-  largestSingleLevelUsd: number;
-}
-
-export interface LiquidationHeatmapResponse {
-  source: 'coinglass_v4' | 'bybit_live_model';
-  coin: string;
-  symbol: string;
-  exchange: string;
-  model: CoinglassHeatmapModel;
-  scope: CoinglassHeatmapScope;
-  range: CoinglassHeatmapRange;
-  updatedAt: number;
-  currentPrice: number;
-  priceStep: number;
-  columnPeriodLabel: string;
-  yAxis: number[];
-  candlesticks: LiquidationHeatmapCandle[];
-  matrix: Array<[number, number, number]>;
-  maxCellValue: number;
-  maxShortLevel: LiquidationHeatmapLevel | null;
-  maxLongLevel: LiquidationHeatmapLevel | null;
-  aboveLevels: LiquidationHeatmapLevel[];
-  belowLevels: LiquidationHeatmapLevel[];
-  overview: LiquidationHeatmapOverview;
-}
-
-export type HeatmapAlertTriggerMode = 'both' | 'approach' | 'shift';
-
-export interface HeatmapAlertConfig {
-  enabled: boolean;
-  range: '24h';
-  model: CoinglassHeatmapModel;
-  scope: CoinglassHeatmapScope;
-  symbols: string[];
-  alertMaxLong: boolean;
-  alertMaxShort: boolean;
-  proximityPct: number;
-  shiftThresholdPct: number;
-  triggerMode: HeatmapAlertTriggerMode;
-  cooldownMinutes: number;
-  channels: string[];
-  updatedAt?: string;
-}
-
-export const DEFAULT_HEATMAP_ALERT_CONFIG: HeatmapAlertConfig = {
-  enabled: false,
-  range: '24h',
-  model: 'model1',
-  scope: 'coin',
-  symbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'],
-  alertMaxLong: true,
-  alertMaxShort: true,
-  proximityPct: 0.5,
-  shiftThresholdPct: 0.35,
-  triggerMode: 'both',
-  cooldownMinutes: 15,
-  channels: ['in_app', 'telegram', 'fcm'],
-};
 
 
 

@@ -32,8 +32,8 @@ const USER_RECONCILE_TIMEOUT_MS = 2_500;
  * Continuously evaluates every user's resting Limit/Stop orders and open TP/SL positions
  * across ALL symbols — even while the user's phone/browser is locked, backgrounded, or
  * viewing a different chart pair:
- *  - Pins `tickers.<SYM>` and `kline.1.<SYM>` on BybitWsHub for every active paper symbol
- *  - Evaluates sub-second live ticks (`onTicker`) and 1-minute candle OHLC (`onKline`)
+ *  - Pins `tickers.<SYM>` on BybitWsHub ONLY for symbols with active resting orders or open positions
+ *  - Evaluates sub-second live ticks (`onTicker`) and 1-minute candle OHLC (`onKline`) when available
  *  - Reconciles missed wicks via REST 1m/15m/60m candles on startup, reconnect, periodic sweep,
  *    and on-demand when a client fetches `/api/user/paper-account` or `/api/user/workspace`
  *  - Commits atomically to SQLite and broadcasts `paper_account_updated` to all user devices
@@ -187,6 +187,9 @@ export class PaperTradingWorker {
   public async reconcileAllActiveSymbols(skipFreshWs = false): Promise<void> {
     if (this.reconcileAllInFlight) {
       return this.reconcileAllInFlight;
+    }
+    if (skipFreshWs && this.symbolUsers.size === 0) {
+      return;
     }
 
     const activeAccounts = this.db.listActivePaperAccounts();
@@ -497,7 +500,7 @@ export class PaperTradingWorker {
 
     const topics: string[] = [];
     for (const sym of sortedSymbols) {
-      topics.push(`tickers.${sym}`, `kline.1.${sym}`);
+      topics.push(`tickers.${sym}`);
     }
     this.wsHub.pinServerTopics(PAPER_PIN_OWNER_ID, topics);
   }

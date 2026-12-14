@@ -8,9 +8,6 @@ import {
 import type { AppDatabase } from '../db/database.ts';
 
 export const TELEGRAM_PRICE_TOPIC_COLOR = 16766590; // yellow
-export const TELEGRAM_HEATMAP_TOPIC_COLOR = 13338331; // violet/purple (official Telegram forum topic color)
-export const TELEGRAM_HEATMAP_TOPIC_KEY = 'heatmap';
-export const TELEGRAM_HEATMAP_TOPIC_NAME = 'Liquidation Heatmap';
 export const TELEGRAM_TOPIC_COLORS = {
   bullish: 9367192, // green
   bearish: 16478047, // red
@@ -19,20 +16,13 @@ export const TELEGRAM_TOPIC_COLORS = {
 export type TelegramDirection = 'bullish' | 'bearish';
 
 export interface TelegramTopicSpec {
-  kind: 'price' | 'tf_dir' | 'heatmap';
+  kind: 'price' | 'tf_dir';
   key: string;
   name: string;
   color: number;
   tf?: string;
   direction?: TelegramDirection;
 }
-
-export const TELEGRAM_HEATMAP_TOPIC_SPEC: TelegramTopicSpec = {
-  kind: 'heatmap',
-  key: TELEGRAM_HEATMAP_TOPIC_KEY,
-  name: TELEGRAM_HEATMAP_TOPIC_NAME,
-  color: TELEGRAM_HEATMAP_TOPIC_COLOR,
-};
 
 export interface TelegramTopicRecord {
   threadId: number;
@@ -291,18 +281,6 @@ function normalizeParsedTopicKey(rawKey: string): string | null {
     return 'price';
   }
 
-  if (
-    lowerKey === 'heatmap' ||
-    lowerKey === 'liquidation_heatmap' ||
-    lowerKey === 'liquidationheatmap' ||
-    lowerKey === 'liq_heatmap' ||
-    lowerKey === 'liqheatmap' ||
-    lowerKey === 'heatmap_24h' ||
-    lowerKey === 'liquidations'
-  ) {
-    return TELEGRAM_HEATMAP_TOPIC_KEY;
-  }
-
   const sepIdx = cleanKey.lastIndexOf('_');
   if (sepIdx <= 0) return null;
   const rawTf = cleanKey.slice(0, sepIdx);
@@ -384,8 +362,6 @@ export const SENTINEL_TOPIC_REGISTRY_HEADER = 'Sentinel Topic Registry';
 
 function sortTopicKeysCanonical(keys: string[]): string[] {
   return [...keys].sort((a, b) => {
-    if (a === TELEGRAM_HEATMAP_TOPIC_KEY && b !== TELEGRAM_HEATMAP_TOPIC_KEY) return 1;
-    if (b === TELEGRAM_HEATMAP_TOPIC_KEY && a !== TELEGRAM_HEATMAP_TOPIC_KEY) return -1;
     if (a === 'price' && b !== 'price') return 1;
     if (b === 'price' && a !== 'price') return -1;
     const sepA = a.lastIndexOf('_');
@@ -498,7 +474,6 @@ export function formatPinnedTopicsRegistryHtml(
 
 function resolveTopicDisplayName(key: string): string {
   if (key === 'price') return 'Price Alerts';
-  if (key === TELEGRAM_HEATMAP_TOPIC_KEY) return TELEGRAM_HEATMAP_TOPIC_NAME;
   const idx = key.lastIndexOf('_');
   if (idx <= 0) return key;
   const tf = key.slice(0, idx);
@@ -851,66 +826,6 @@ export function formatTelegramSmcGroupHtml(params: {
     chunks.push(`${header}\n\n${rows.slice(k, k + 80).join(sep)}\n\n${footer}`);
   }
   return chunks;
-}
-
-function formatUsdCompactTelegram(val: number): string {
-  const abs = Math.abs(val);
-  if (abs >= 1e9) return `$${(val / 1e9).toFixed(2)}B`;
-  if (abs >= 1e6) return `$${(val / 1e6).toFixed(1)}M`;
-  if (abs >= 1e3) return `$${(val / 1e3).toFixed(1)}K`;
-  return `$${val.toFixed(0)}`;
-}
-
-export interface TelegramHeatmapAlertPayload {
-  symbol: string;
-  coin: string;
-  side: 'long' | 'short';
-  triggerKind: 'hit' | 'approach' | 'shift' | 'snapshot';
-  levelPrice: number;
-  levelValueUsd: number;
-  currentPrice: number;
-  distancePct: number;
-  opposingLevel?: { side: 'long' | 'short'; price: number; valueUsd: number; distancePct: number } | null;
-  model: string;
-  scope: string;
-  isTest?: boolean;
-}
-
-export function formatTelegramHeatmapAlertHtml(params: TelegramHeatmapAlertPayload): string {
-  const isShort = params.side === 'short';
-  const icon = isShort ? '🔴' : '🟢';
-  const sideLabel = isShort ? 'MAX SHORT LIQUIDATION' : 'MAX LONG LIQUIDATION';
-  const testTag = params.isTest ? ' [TEST]' : '';
-  const triggerLabel =
-    params.triggerKind === 'hit'
-      ? 'Price Sweeping / Hit Level'
-      : params.triggerKind === 'approach'
-        ? 'Price Approaching Level'
-        : params.triggerKind === 'shift'
-          ? 'New 24h Max Cluster Formed'
-          : '24h Heatmap Snapshot';
-
-  const distSign = params.distancePct >= 0 ? '+' : '';
-  const lines = [
-    `${icon} <u><b>24H HEATMAP · ${escapeTelegramHtml(sideLabel)}${testTag}</b></u>`,
-    '',
-    `Pair: <b>${escapeTelegramHtml(params.symbol)}.P</b> (${escapeTelegramHtml(params.coin)} · ${escapeTelegramHtml(params.scope.toUpperCase())})`,
-    `Event: <b>${escapeTelegramHtml(triggerLabel)}</b>`,
-    `${isShort ? 'Max Short Liq' : 'Max Long Liq'} Price: <b>$${escapeTelegramHtml(formatPriceNum(params.levelPrice))}</b>`,
-    `Cluster Size: <b>${escapeTelegramHtml(formatUsdCompactTelegram(params.levelValueUsd))}</b>`,
-    `Mark Price: <b>$${escapeTelegramHtml(formatPriceNum(params.currentPrice))}</b> (${distSign}${params.distancePct.toFixed(2)}%)`,
-  ];
-
-  if (params.opposingLevel && Number.isFinite(params.opposingLevel.price)) {
-    const oppLabel = params.opposingLevel.side === 'short' ? 'Max Short Liq' : 'Max Long Liq';
-    const oppSign = params.opposingLevel.distancePct >= 0 ? '+' : '';
-    lines.push(
-      `${oppLabel}: <b>$${escapeTelegramHtml(formatPriceNum(params.opposingLevel.price))}</b> · ${escapeTelegramHtml(formatUsdCompactTelegram(params.opposingLevel.valueUsd))} (${oppSign}${params.opposingLevel.distancePct.toFixed(2)}%)`
-    );
-  }
-
-  lines.push('', `🕒 ${escapeTelegramHtml(formatDisplayTime())}`);
-  return lines.join('\n');
 }
 
 export interface TelegramTopicDiagnostics {
@@ -1900,8 +1815,6 @@ export class TelegramService {
         }
 
         const ordered = Array.from(uniqueSpecs.values()).sort((a, b) => {
-          if (a.kind === 'heatmap' && b.kind !== 'heatmap') return 1;
-          if (b.kind === 'heatmap' && a.kind !== 'heatmap') return -1;
           if (a.kind === 'price' && b.kind !== 'price') return 1;
           if (b.kind === 'price' && a.kind !== 'price') return -1;
           const msA = TF_SORT_MS[a.tf ?? '15m'] ?? 900_000;
@@ -2025,8 +1938,7 @@ export class TelegramService {
 
   public buildSetupTopicSpecs(
     timeframes?: string[],
-    includePrice = true,
-    includeHeatmap = false
+    includePrice = true
   ): TelegramTopicSpec[] {
     const tfs =
       timeframes && timeframes.length > 0
@@ -2053,9 +1965,6 @@ export class TelegramService {
         name: 'Price Alerts',
         color: TELEGRAM_PRICE_TOPIC_COLOR,
       });
-    }
-    if (includeHeatmap) {
-      specs.push({ ...TELEGRAM_HEATMAP_TOPIC_SPEC });
     }
     return specs;
   }
@@ -2415,95 +2324,6 @@ export class TelegramService {
     }
 
     return sent.ok;
-  }
-
-  public async deliverHeatmapAlert(params: {
-    chatId: string;
-    autoTopics: boolean;
-    payload: TelegramHeatmapAlertPayload;
-  }): Promise<{ ok: boolean; chatId: string; threadId: number | null }> {
-    const trimmedChat = (params.chatId || this.getDefaultChatId()).trim();
-    if (!this.isServerConfigured() || !trimmedChat) {
-      return { ok: false, chatId: trimmedChat, threadId: null };
-    }
-
-    const spec = TELEGRAM_HEATMAP_TOPIC_SPEC;
-    const canUseTopics = params.autoTopics && isSupergroupChatId(trimmedChat);
-    let topics = this.getMergedTopics(trimmedChat);
-
-    if (!topics[spec.key] && isSupergroupChatId(trimmedChat)) {
-      if (canUseTopics) {
-        const ensured = await this.ensureTopics(trimmedChat, [spec], {
-          allowAuto: true,
-          forceRetry: true,
-        });
-        topics = ensured.topics;
-      } else if (!this.hydratedChats.has(trimmedChat)) {
-        await this.hydrateTopicsFromTelegram(trimmedChat);
-        topics = this.getMergedTopics(trimmedChat);
-      }
-    }
-
-    let threadId = topics[spec.key]?.threadId ?? null;
-    if (!threadId) {
-      const reason = !isSupergroupChatId(trimmedChat)
-        ? `chatId '${trimmedChat}' is not a supergroup (-100...)`
-        : !params.autoTopics
-          ? `autoTopics disabled and '${spec.key}' missing from TELEGRAM_TOPICS`
-          : this.lastTopicError?.error ?? 'topic creation failed';
-      console.warn(
-        `[Telegram] Routing '${spec.name}' (${spec.key}) to General in ${trimmedChat}: ${reason}`
-      );
-    }
-
-    const html = formatTelegramHeatmapAlertHtml(params.payload);
-
-    if (threadId && canUseTopics) {
-      const firstTry = await this.sendMessage(trimmedChat, html, {
-        topicId: threadId,
-        topicKey: spec.key,
-        allowFallbackToMain: false,
-      });
-      if (firstTry.ok) {
-        return { ok: true, chatId: trimmedChat, threadId };
-      }
-      if (firstTry.staleTopic) {
-        const failoverCandidate = this.getMergedTopics(trimmedChat)[spec.key]?.threadId ?? null;
-        if (failoverCandidate && failoverCandidate !== threadId) {
-          threadId = failoverCandidate;
-        } else {
-          const recreated = await this.ensureTopics(trimmedChat, [spec], {
-            allowAuto: true,
-            forceRetry: true,
-          });
-          threadId = recreated.topics[spec.key]?.threadId ?? null;
-        }
-        if (threadId) {
-          const secondTry = await this.sendMessage(trimmedChat, html, {
-            topicId: threadId,
-            topicKey: spec.key,
-            allowFallbackToMain: true,
-          });
-          if (secondTry.ok && !secondTry.fellBackToMain) {
-            this.db.upsertTelegramTopic(trimmedChat, spec.key, threadId, spec.name);
-            if (failoverCandidate && failoverCandidate === threadId) {
-              void this.persistTopicsToTelegram(trimmedChat).catch(() => {});
-            }
-          }
-          return { ok: secondTry.ok, chatId: trimmedChat, threadId };
-        }
-      }
-    }
-
-    const sent = await this.sendMessage(trimmedChat, html, {
-      topicId: threadId,
-      topicKey: spec.key,
-      allowFallbackToMain: true,
-    });
-    if (sent.fellBackToMain && sent.staleTopic && canUseTopics) {
-      void this.ensureTopics(trimmedChat, [spec], { allowAuto: true, forceRetry: true });
-    }
-    return { ok: sent.ok, chatId: trimmedChat, threadId };
   }
 
   public async sendSmcGroupAlert(params: {

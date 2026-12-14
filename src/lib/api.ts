@@ -5,8 +5,6 @@ import {
   normalizeBybitAccountSlot,
   type AiChartBotRequest,
   type AiChartBotResponse,
-  type AiTradeRuleDraft,
-  type AiTradeRuleRecord,
   type AlertConditionType,
   type AlertLogRecord,
   type AlertRuleRecord,
@@ -16,17 +14,11 @@ import {
   type BybitAccountSlot,
   type BybitInterval,
   type BybitKline,
-  type BybitOrderbookSnapshot,
   type BybitPerpInstrument,
   type BybitTicker,
   type BybitTradeDashboard,
   type BybitTradePrint,
   type BybitTradeStatus,
-  type CoinglassHeatmapModel,
-  type CoinglassHeatmapRange,
-  type CoinglassHeatmapScope,
-  type HeatmapAlertConfig,
-  type LiquidationHeatmapResponse,
   type NotificationSettings,
   type TrendlineAlertGeometry,
   type PaperAccountState,
@@ -48,7 +40,6 @@ import {
   computeNextScrollBackEndMs,
   parseFullTicker,
   parseLinearPerpInstruments,
-  parseOrderbookLevels,
   parseRestKlines,
   parseRestRecentTrades,
   type RawBybitInstrument,
@@ -490,48 +481,6 @@ export async function fetchKlines(params: {
   }
 }
 
-export async function fetchOrderbook(symbol: string, limit = 50): Promise<BybitOrderbookSnapshot> {
-  if (isCryptocapUsdtD(symbol)) {
-    return {
-      symbol: CRYPTOCAP_USDTD_SYMBOL,
-      bids: [],
-      asks: [],
-      updateId: 0,
-      timestamp: Date.now(),
-    };
-  }
-  const clampedLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
-  try {
-    const result = await fetchBybitPublicJson<{
-      s?: string;
-      b?: unknown;
-      a?: unknown;
-      u?: number;
-      ts?: number;
-    }>(
-      `/v5/market/orderbook?category=linear&symbol=${encodeURIComponent(symbol)}&limit=${clampedLimit}`,
-      4_500
-    );
-    return {
-      symbol,
-      bids: parseOrderbookLevels(result.b),
-      asks: parseOrderbookLevels(result.a),
-      updateId: Number(result.u ?? 0),
-      timestamp: Number(result.ts ?? Date.now()),
-    };
-  } catch {
-    const qs = new URLSearchParams({ symbol, limit: String(limit) });
-    const res = await apiFetch<Partial<BybitOrderbookSnapshot>>(`/api/market/orderbook?${qs.toString()}`);
-    return {
-      symbol: typeof res?.symbol === 'string' ? res.symbol : symbol,
-      bids: Array.isArray(res?.bids) ? res.bids : [],
-      asks: Array.isArray(res?.asks) ? res.asks : [],
-      updateId: typeof res?.updateId === 'number' ? res.updateId : 0,
-      timestamp: typeof res?.timestamp === 'number' ? res.timestamp : Date.now(),
-    };
-  }
-}
-
 export async function fetchRecentTrades(symbol: string, limit = 1000): Promise<BybitTradePrint[]> {
   if (isCryptocapUsdtD(symbol)) return [];
   const clampedLimit = Math.max(1, Math.min(1000, Math.trunc(limit)));
@@ -548,62 +497,6 @@ export async function fetchRecentTrades(symbol: string, limit = 1000): Promise<B
     );
     return Array.isArray(res?.trades) ? res.trades : [];
   }
-}
-
-export async function fetchLiquidationHeatmap(params: {
-  symbol: string;
-  model: CoinglassHeatmapModel;
-  scope: CoinglassHeatmapScope;
-  range: CoinglassHeatmapRange;
-  refresh?: boolean;
-}): Promise<LiquidationHeatmapResponse> {
-  const qs = new URLSearchParams({
-    symbol: params.symbol,
-    model: params.model,
-    scope: params.scope,
-    range: params.range,
-  });
-  if (params.refresh) qs.set('refresh', '1');
-  return apiFetch<LiquidationHeatmapResponse>(
-    `/api/market/coinglass/liquidation-heatmap?${qs.toString()}`
-  );
-}
-
-export interface HeatmapAlertConfigResponse {
-  heatmapAlertConfig: HeatmapAlertConfig;
-  telegramHeatmapTopic: { threadId: number; topicName: string } | null;
-  telegramServerConfigured: boolean;
-}
-
-export async function fetchHeatmapAlertConfig(
-  token: string
-): Promise<HeatmapAlertConfigResponse> {
-  return apiFetch<HeatmapAlertConfigResponse>('/api/user/heatmap-alerts', {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-}
-
-export async function saveHeatmapAlertConfig(
-  token: string,
-  config: HeatmapAlertConfig
-): Promise<HeatmapAlertConfigResponse> {
-  return apiFetch<HeatmapAlertConfigResponse>('/api/user/heatmap-alerts', {
-    method: 'PUT',
-    headers: { Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ config }),
-  });
-}
-
-export async function testHeatmapAlert(
-  token: string,
-  symbol: string,
-  side: 'long' | 'short' | 'both' = 'both'
-): Promise<{ ok: boolean; logs: AlertLogRecord[] }> {
-  return apiFetch<{ ok: boolean; logs: AlertLogRecord[] }>('/api/user/heatmap-alerts/test', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ symbol, side }),
-  });
 }
 
 export async function registerUser(input: {
@@ -1191,43 +1084,15 @@ export async function updateBybitTradingStop(input: {
   });
 }
 
-// --- Phase 5: Sentinel AI Chart Bot (Server-Side Gemini 4) ---
+// --- Phase 5: Sentinel AI Chart Bot (Server-Side Gemini) ---
+export async function fetchAiBotStatus(): Promise<{ configured: boolean }> {
+  return apiFetch('/api/ai/status');
+}
+
 export async function askAiChartBot(payload: AiChartBotRequest): Promise<AiChartBotResponse> {
   return apiFetch('/api/ai/chart-bot', {
     method: 'POST',
     body: JSON.stringify(payload),
-  });
-}
-
-// --- AI Conditional Trade Automation Rules ---
-export async function fetchAiTradeRules(): Promise<{ rules: AiTradeRuleRecord[] }> {
-  return apiFetch('/api/trade/ai-rules');
-}
-
-export async function createAiTradeRule(
-  draft: AiTradeRuleDraft
-): Promise<{ rule: AiTradeRuleRecord; rules: AiTradeRuleRecord[] }> {
-  return apiFetch('/api/trade/ai-rules', {
-    method: 'POST',
-    body: JSON.stringify(draft),
-  });
-}
-
-export async function updateAiTradeRule(
-  ruleId: string,
-  patch: { status?: 'cancelled'; riskUsd?: number; rrRatio?: number }
-): Promise<{ rule: AiTradeRuleRecord; rules: AiTradeRuleRecord[] }> {
-  return apiFetch(`/api/trade/ai-rules/${encodeURIComponent(ruleId)}`, {
-    method: 'PATCH',
-    body: JSON.stringify(patch),
-  });
-}
-
-export async function deleteAiTradeRule(
-  ruleId: string
-): Promise<{ ok: boolean; rules: AiTradeRuleRecord[] }> {
-  return apiFetch(`/api/trade/ai-rules/${encodeURIComponent(ruleId)}`, {
-    method: 'DELETE',
   });
 }
 

@@ -381,7 +381,6 @@ test('indicatorPresets Quick Save derives unique named presets and matches activ
     bb: false,
     volume: false,
     volumeProfile: false,
-    priceHeatmap: false,
     rsi: false,
     rsiConfig: { ...DEFAULT_RSI_CONFIG },
     macd: false,

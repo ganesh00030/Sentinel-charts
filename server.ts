@@ -18,7 +18,6 @@ import { AlertWorker } from './server/alerts/alertWorker.ts';
 import { TelegramService } from './server/alerts/telegramService.ts';
 import { PaperTradingWorker } from './server/trading/paperTradingWorker.ts';
 import { BybitOrderFillMonitor } from './server/trading/bybitOrderFillMonitor.ts';
-import { AiTradeWorker } from './server/trading/aiTradeWorker.ts';
 import { CryptocapUsdtDFeed } from './server/market/cryptocapFeed.ts';
 import {
   renderRuntimeFirebaseConfigScript,
@@ -122,7 +121,6 @@ async function startServer(): Promise<void> {
       await alertWorker.dispatchOrderFillNotification(userId, payload);
     },
   });
-  const aiTradeWorker = new AiTradeWorker(db, bybitRest, wsHub, paperTradingWorker, alertWorker);
 
   app.get('/healthz', (_req, res) => {
     res.status(200).json({ ok: true, service: 'sentinel-chart-bybit-backend' });
@@ -142,7 +140,6 @@ async function startServer(): Promise<void> {
       subscribedTopics: wsStatus.subscribedTopics.length,
       activeAlertRules: alertWorker.getActiveCount(),
       activePaperSymbols: paperTradingWorker.getActiveTrackedSymbolCount(),
-      activeAiTradeRules: aiTradeWorker.getActiveCount(),
       ...alertDiag,
       hasRegisteredAccounts: db.hasAnyUsers(),
       timestamp: new Date().toISOString(),
@@ -155,7 +152,7 @@ async function startServer(): Promise<void> {
     '/api/user',
     createUserRouter(db, bybitRest, alertWorker, telegramService, wsHub, paperTradingWorker)
   );
-  app.use('/api/trade', createTradeRouter(db, bybitRest, bybitOrderFillMonitor, aiTradeWorker));
+  app.use('/api/trade', createTradeRouter(db, bybitRest, bybitOrderFillMonitor));
   app.use('/api/ai', createAiRouter());
 
   // Expose strictly public Firebase Web SDK identifiers at runtime so Render deployments
@@ -391,14 +388,12 @@ async function startServer(): Promise<void> {
       alertWorker.start();
       paperTradingWorker.start();
       bybitOrderFillMonitor.start();
-      aiTradeWorker.start();
     });
   });
 
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    aiTradeWorker.stop();
     bybitOrderFillMonitor.stop();
     paperTradingWorker.stop();
     alertWorker.stop();

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, AtSign, Check, Clock, Download, Globe, HardDrive, Upload, X } from 'lucide-react';
+import { Activity, AtSign, Bot, Check, Clock, Download, Globe, HardDrive, Upload, X } from 'lucide-react';
 import type {
   TradingSessionSettings,
   WorkspaceBackupPayload,
 } from '../../shared/types';
+import { fetchAiBotStatus } from '../lib/api';
 import { ConnectivityDiagnosticsModal } from './ConnectivityDiagnosticsModal';
 import {
   Dialog,
@@ -25,6 +26,8 @@ interface WorkspaceSettingsModalProps {
   hasBackendSession?: boolean;
   firebaseSignedIn?: boolean;
   firebaseUsername?: string | null;
+  aiBotEnabled: boolean;
+  onToggleAiBot: (enabled: boolean) => void;
   onSaveFirebaseUsername?: (username: string | null) => Promise<string | null>;
   onOpenAuth?: () => void;
   onToggleAutoSave: () => void;
@@ -43,6 +46,8 @@ export function WorkspaceSettingsModal({
   userEmail,
   firebaseSignedIn = false,
   firebaseUsername = null,
+  aiBotEnabled,
+  onToggleAiBot,
   onSaveFirebaseUsername,
   onOpenAuth,
   onToggleAutoSave,
@@ -58,12 +63,24 @@ export function WorkspaceSettingsModal({
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [usernameInput, setUsernameInput] = useState(firebaseUsername ?? '');
   const [savingUsername, setSavingUsername] = useState(false);
+  const [aiKeyConfigured, setAiKeyConfigured] = useState<boolean | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setUsernameInput(firebaseUsername ?? '');
     setStatus(null);
     setError(null);
+    let cancelled = false;
+    void fetchAiBotStatus()
+      .then((res) => {
+        if (!cancelled) setAiKeyConfigured(Boolean(res?.configured));
+      })
+      .catch(() => {
+        if (!cancelled) setAiKeyConfigured(null);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [open, firebaseUsername]);
 
   const handleSaveUsername = async () => {
@@ -249,6 +266,49 @@ export function WorkspaceSettingsModal({
                     }
                   />
                 </label>
+              </div>
+            </section>
+
+            {/* AI Chart Bot (Server-Side API Key) */}
+            <section className="bg-background/70 border border-border rounded-lg p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Bot className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-semibold text-foreground">AI Chart Bot</h3>
+                    <p className="text-[11px] text-muted-foreground">
+                      Disabled by default to keep the terminal lightweight.
+                    </p>
+                  </div>
+                </div>
+                <Switch
+                  size="sm"
+                  data-testid="toggle-ai-chart-bot"
+                  aria-label="Enable AI Chart Bot"
+                  checked={aiBotEnabled}
+                  onCheckedChange={onToggleAiBot}
+                />
+              </div>
+
+              <div className="pt-2 border-t border-border flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-muted-foreground">
+                  Gemini API key stays securely in server environment secrets.
+                </span>
+                <span
+                  className={`font-mono-tabular font-semibold shrink-0 ${
+                    aiKeyConfigured === true
+                      ? 'text-emerald-400'
+                      : aiKeyConfigured === false
+                        ? 'text-amber-300'
+                        : 'text-muted-foreground'
+                  }`}
+                >
+                  {aiKeyConfigured === true
+                    ? 'Configured on Server'
+                    : aiKeyConfigured === false
+                      ? 'Add GEMINI_API_KEY in Render Env'
+                      : 'Checking...'}
+                </span>
               </div>
             </section>
 

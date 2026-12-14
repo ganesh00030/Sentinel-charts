@@ -18,9 +18,9 @@ import {
 import { isBybitPositionTpSlOrder } from '../../src/lib/bybitPnl.ts';
 
 const POLL_TICK_MS = 10_000;
-const ACTIVE_POLL_INTERVAL_MS = 12_000;
-const IDLE_POLL_INTERVAL_MS = 90_000;
-const IDLE_EXEC_SWEEP_MS = 90_000;
+const ACTIVE_POLL_INTERVAL_MS = 15_000;
+const IDLE_POLL_INTERVAL_MS = 5 * 60_000;
+const IDLE_EXEC_SWEEP_MS = 5 * 60_000;
 const PENDING_DISAPPEARED_GRACE_MS = 25_000;
 const PLACED_ORDER_TTL_MS = 60 * 60_000;
 const MAX_CONCURRENT_POLLS = 3;
@@ -347,7 +347,8 @@ export class BybitOrderFillMonitor {
       const isActive =
         state.openOrders.size > 0 ||
         state.pendingDisappeared.size > 0 ||
-        state.placedOrders.size > 0;
+        state.placedOrders.size > 0 ||
+        state.positions.some((p) => p.size > 0);
       const interval = isActive ? ACTIVE_POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS;
       return nowMs - state.lastPolledAtMs >= interval;
     });
@@ -543,11 +544,16 @@ export class BybitOrderFillMonitor {
         }
       }
 
+      const hasActiveOrdersOrPos =
+        openOrders.length > 0 ||
+        state.openOrders.size > 0 ||
+        positions.some((p) => p.size > 0);
+
       const needsExecFetch =
         !state.initialized ||
         hasDisappeared ||
         state.placedOrders.size > 0 ||
-        nowMs - state.lastExecSweepAtMs >= IDLE_EXEC_SWEEP_MS;
+        (hasActiveOrdersOrPos && nowMs - state.lastExecSweepAtMs >= IDLE_EXEC_SWEEP_MS);
 
       let executions: BybitExecutionFill[] | null = null;
       if (needsExecFetch) {

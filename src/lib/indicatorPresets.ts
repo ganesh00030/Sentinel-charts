@@ -17,7 +17,6 @@ const INDICATOR_LABELS: ReadonlyArray<{
   { key: 'bb', shortLabel: 'BB' },
   { key: 'volume', shortLabel: 'Vol' },
   { key: 'volumeProfile', shortLabel: 'VPVR' },
-  { key: 'priceHeatmap', shortLabel: 'Heatmap' },
   { key: 'tickLevel', shortLabel: 'Tick Δ' },
   { key: 'rsi', shortLabel: 'RSI' },
   { key: 'macd', shortLabel: 'MACD' },

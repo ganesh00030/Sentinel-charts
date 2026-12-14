@@ -154,7 +154,7 @@ test('TradingChartPane guards cross-pane drawing template sync against re-entran
 
 test('App gates mobile dedicated views and desktop right sidebar on isDesktopViewport', () => {
   const appSrc = fs.readFileSync(path.join(SRC_DIR, 'App.tsx'), 'utf8');
-  for (const tab of ['markets', 'trade', 'positions', 'presets', 'alerts', 'heatmap', 'notes', 'depth']) {
+  for (const tab of ['markets', 'trade', 'positions', 'presets', 'alerts', 'notes', 'depth']) {
     assert.match(
       appSrc,
       new RegExp(`!isDesktopViewport && (!chartFullscreen && )?mobileTab === '${tab}'`),

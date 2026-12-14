@@ -8,7 +8,6 @@ import {
   Briefcase,
   FileText,
   Filter,
-  Flame,
   Layers,
   List,
   Plus,
@@ -36,9 +35,6 @@ import {
   type AlertConditionType,
   type AlertLogRecord,
   type AlertRuleRecord,
-  type AiTradeAccountOption,
-  type AiTradeRuleDraft,
-  type AiTradeRuleRecord,
   type AnalysisNoteRecord,
   type AuthResponse,
   type BybitAccountSlot,
@@ -65,13 +61,11 @@ import {
   type LayoutSyncConfig,
   type MultiChartLayoutType,
   type NotificationSettings,
-  type OrderbookLevel,
   type PaperAccountState,
   type PaperOrder,
   type PaperPosition,
   type ReplayClosedTrade,
   type ReplayPosition,
-  type TradeAutomationAccount,
   type TradeBrokerMode,
   type TradeChartPreview,
   type TradeExecutionMarker,
@@ -84,18 +78,14 @@ import {
 import {
   amendBybitOrder,
   cancelBybitOrder,
-  createAiTradeRule,
   createUserAlert,
-  deleteAiTradeRule,
   deleteUserAlert,
   deleteUserNote,
   deleteUserScript,
   exchangeFirebaseSession,
-  fetchAiTradeRules,
   fetchInstruments,
   fetchKlines,
   fetchNotificationSettings,
-  fetchOrderbook,
   fetchPaperAccount,
   fetchTickers,
   fetchTradeAccounts,
@@ -125,7 +115,6 @@ import {
   testUserAlert,
   toggleUserAlert,
   triggerSessionRefresh,
-  updateAiTradeRule,
   updateBybitAccountName,
   updateBybitTradingStop,
   verifyTelegramWebhook,
@@ -283,7 +272,6 @@ import { IntervalQuickInputModal } from './components/IntervalQuickInputModal';
 import { DesktopShortcutsModal } from './components/DesktopShortcutsModal';
 import { MobileAllSettingsSheet } from './components/MobileAllSettingsSheet';
 import { FloatingFavoritesBar } from './components/FloatingFavoritesBar';
-import { LiquidationHeatmapPanel } from './components/LiquidationHeatmapPanel';
 import { Button } from '@/components/ui/button';
 import {
   ContextMenu,
@@ -389,7 +377,6 @@ type RightTab =
   | 'watchlist'
   | 'trade'
   | 'alerts'
-  | 'heatmap'
   | 'notes'
   | 'objects'
   | 'depth'
@@ -406,6 +393,7 @@ const FAVORITE_TIMEFRAMES_STORAGE_KEY = 'sentinel_favorite_timeframes_v1';
 const SHOW_FLOATING_FAVS_DESKTOP_KEY = 'sentinel_show_floating_favs_desktop_v1';
 const SHOW_FLOATING_FAVS_MOBILE_KEY = 'sentinel_show_floating_favs_mobile_v1';
 const RIGHT_SIDEBAR_WIDTH_STORAGE_KEY = 'sentinel_right_sidebar_width_v1';
+const AI_BOT_ENABLED_STORAGE_KEY = 'sentinel_ai_bot_enabled_v1';
 const TRADE_BROKER_MODE_STORAGE_KEY = 'sentinel_trade_broker_mode_v1';
 const BYBIT_ACTIVE_SLOT_STORAGE_KEY = 'sentinel_bybit_active_slot_v1';
 const BYBIT_ACCOUNT_NAMES_STORAGE_KEY = 'sentinel_bybit_account_names_v1';
@@ -427,7 +415,6 @@ const INITIAL_INDICATORS: IndicatorSettings = {
   bb: false,
   volume: false,
   volumeProfile: false,
-  priceHeatmap: false,
   tickLevel: false,
   rsi: false,
   rsiConfig: { ...DEFAULT_RSI_CONFIG },
@@ -452,23 +439,6 @@ const INITIAL_SCRIPTS: CustomIndicatorScript[] = [
     updatedAt: new Date().toISOString(),
   },
 ];
-
-function applyOrderbookDelta(
-  current: OrderbookLevel[],
-  updates: OrderbookLevel[],
-  sortDir: 'asc' | 'desc'
-): OrderbookLevel[] {
-  const map = new Map<number, number>();
-  for (const level of current) map.set(level.price, level.size);
-  for (const level of updates) {
-    if (level.size <= 0) map.delete(level.price);
-    else map.set(level.price, level.size);
-  }
-  return Array.from(map.entries())
-    .map(([price, size]) => ({ price, size }))
-    .sort((a, b) => (sortDir === 'asc' ? a.price - b.price : b.price - a.price))
-    .slice(0, 50);
-}
 
 function getVisiblePaneCount(layout: MultiChartLayoutType): number {
   if (layout === '1x1') return 1;
@@ -1043,9 +1013,6 @@ export default function App() {
   replayPositionsRef.current = replayPositions;
   const [replayClosedTrades, setReplayClosedTrades] = useState<ReplayClosedTrade[]>([]);
 
-  // Live Depth for active symbol
-  const [bids, setBids] = useState<OrderbookLevel[]>([]);
-  const [asks, setAsks] = useState<OrderbookLevel[]>([]);
   const [streamConnected, setStreamConnected] = useState(false);
 
   // Responsive Chrome Panels & Modals (Desktop right panel starts collapsed/hidden by default)
@@ -1102,9 +1069,6 @@ export default function App() {
   >({ bybit_1: null, bybit_2: null });
   const bybitStatus = bybitStatuses[activeBybitSlot];
   const bybitDashboard = bybitDashboards[activeBybitSlot];
-  const [aiTradeRules, setAiTradeRules] = useState<AiTradeRuleRecord[]>([]);
-  const aiTradeRulesRef = useRef<AiTradeRuleRecord[]>([]);
-  aiTradeRulesRef.current = aiTradeRules;
   const refreshBybitAccountRef = useRef<(() => Promise<void>) | null>(null);
   const [tradeBrokerMode, setTradeBrokerMode] = useState<TradeBrokerMode>(() => {
     try {
@@ -1353,7 +1317,25 @@ export default function App() {
   const [snapshotDataUrl, setSnapshotDataUrl] = useState<string | null>(null);
   const [pnlSnapshotPayload, setPnlSnapshotPayload] = useState<PnlSnapshotPayload | null>(null);
   const [tradeModalOpen, setTradeModalOpen] = useState(false);
+  const [aiBotEnabled, setAiBotEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(AI_BOT_ENABLED_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [aiBotOpen, setAiBotOpen] = useState(false);
+  const handleToggleAiBotEnabled = useCallback((enabled: boolean) => {
+    setAiBotEnabled(enabled);
+    if (!enabled) {
+      setAiBotOpen(false);
+    }
+    try {
+      window.localStorage.setItem(AI_BOT_ENABLED_STORAGE_KEY, String(enabled));
+    } catch {
+      // ignore storage quota
+    }
+  }, []);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [chartSettingsModalOpen, setChartSettingsModalOpen] = useState(false);
   const [goToDateModalOpen, setGoToDateModalOpen] = useState(false);
@@ -1390,21 +1372,8 @@ export default function App() {
   wsRef.current = wsClient;
   const [streamHealth, setStreamHealth] = useState<WsStreamHealth>(() => wsClient.getHealth());
   const snapshotCaptureRef = useRef<(() => string | null) | null>(null);
-  const lastLiveOrderbookWsAtRef = useRef<{ symbol: string; atMs: number } | null>(null);
-  const orderbookBufferRef = useRef<{
-    symbol: string;
-    bids: OrderbookLevel[];
-    asks: OrderbookLevel[];
-    dirty: boolean;
-  }>({ symbol: '', bids: [], asks: [], dirty: false });
-  const orderbookFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingTickersRef = useRef<Record<string, Partial<BybitTicker>>>({});
   const tickerFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const depthPanelVisible = isDesktopViewport
-    ? rightSidebarOpen && rightTab === 'depth' && !chartFullscreen
-    : mobileTab === 'depth';
-  const depthPanelVisibleRef = useRef(depthPanelVisible);
-  depthPanelVisibleRef.current = depthPanelVisible;
 
   const handleToggleSync = useCallback((key: keyof LayoutSyncConfig) => {
     setSyncConfig((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -1459,7 +1428,6 @@ export default function App() {
       'bb',
       'volume',
       'volumeProfile',
-      'priceHeatmap',
       'tickLevel',
       'rsi',
       'macd',
@@ -1986,75 +1954,7 @@ export default function App() {
     };
   }, [monitoredSymbols]);
 
-  // 3. Hydrate Orderbook snapshot ONLY when Depth panel is visible to eliminate background 10Hz DOM re-renders
-  useEffect(() => {
-    let cancelled = false;
-    let orderbookInFlight = false;
-    if (orderbookFlushTimerRef.current) {
-      clearTimeout(orderbookFlushTimerRef.current);
-      orderbookFlushTimerRef.current = null;
-    }
-    orderbookBufferRef.current = { symbol: activeSymbol, bids: [], asks: [], dirty: false };
-    lastLiveOrderbookWsAtRef.current = null;
-
-    if (!depthPanelVisible || isCryptocapUsdtD(activeSymbol)) {
-      setBids((prev) => (prev.length === 0 ? prev : []));
-      setAsks((prev) => (prev.length === 0 ? prev : []));
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    setBids([]);
-    setAsks([]);
-
-    const syncOrderbookSnapshot = () => {
-      if (cancelled || orderbookInFlight || !depthPanelVisibleRef.current) return;
-      orderbookInFlight = true;
-      fetchOrderbook(activeSymbol, 50)
-        .then((snap) => {
-          if (cancelled || activeSymbolRef.current !== activeSymbol || !depthPanelVisibleRef.current) return;
-          const safeBids = Array.isArray(snap?.bids) ? snap.bids : [];
-          const safeAsks = Array.isArray(snap?.asks) ? snap.asks : [];
-          orderbookBufferRef.current = {
-            symbol: activeSymbol,
-            bids: safeBids,
-            asks: safeAsks,
-            dirty: false,
-          };
-          setBids(safeBids);
-          setAsks(safeAsks);
-        })
-        .catch(() => {})
-        .finally(() => {
-          orderbookInFlight = false;
-        });
-    };
-
-    syncOrderbookSnapshot();
-
-    // Live DOM REST backfill only when WS orderbook stream has been quiet >4s and tab is visible
-    const domSyncTimer = setInterval(() => {
-      if (cancelled || orderbookInFlight || !depthPanelVisibleRef.current) return;
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const lastWs = lastLiveOrderbookWsAtRef.current;
-      const elapsedSinceWs =
-        lastWs && lastWs.symbol === activeSymbol
-          ? nowPerf - lastWs.atMs
-          : Number.POSITIVE_INFINITY;
-      if (elapsedSinceWs > 4_000) {
-        syncOrderbookSnapshot();
-      }
-    }, 2_500);
-
-    return () => {
-      cancelled = true;
-      clearInterval(domSyncTimer);
-    };
-  }, [activeSymbol, depthPanelVisible]);
-
-  // 4. Mount multiplexed Bybit V5 WebSocket client (+ real-time alert_triggered & stream health listener)
+  // 3. Mount multiplexed Bybit V5 WebSocket client (+ real-time alert_triggered & stream health listener)
   useEffect(() => {
     wsRef.current = wsClient;
 
@@ -2119,7 +2019,7 @@ export default function App() {
         if (msg.sourceClientId && msg.sourceClientId === paperSyncClientIdRef.current) {
           return;
         }
-        const isAuthoritativeServerExec = msg.sourceClientId === 'ai-trade-worker';
+        const isAuthoritativeServerExec = msg.sourceClientId === 'paper-trading-worker';
         const localTs = paperAccountRef.current.updatedAt ?? 0;
         const rawIncomingTs = msg.updatedAt ?? msg.state?.updatedAt ?? Date.now();
         const incoming = sanitizePaperAccountState({
@@ -2152,22 +2052,6 @@ export default function App() {
               : Date.parse(msg.updatedAt) || Date.now(),
           sourceLabel: 'Synced across devices',
         });
-        return;
-      }
-
-      if (msg.type === 'ai_trade_rules_updated') {
-        const nextRules: AiTradeRuleRecord[] = Array.isArray(msg.rules) ? msg.rules : [];
-        const prevById = new Map(aiTradeRulesRef.current.map((r) => [r.id, r]));
-        const hasNewBybitExec = nextRules.some(
-          (r) =>
-            r.account !== 'paper' &&
-            r.status === 'executed' &&
-            prevById.get(r.id)?.status !== 'executed'
-        );
-        setAiTradeRules(nextRules);
-        if (hasNewBybitExec) {
-          void refreshBybitAccountRef.current?.();
-        }
         return;
       }
 
@@ -2263,54 +2147,11 @@ export default function App() {
         }
         return;
       }
-
-      if (msg.type === 'orderbook') {
-        if (!depthPanelVisibleRef.current || msg.symbol !== activeSymbolRef.current) return;
-        lastLiveOrderbookWsAtRef.current = {
-          symbol: msg.symbol,
-          atMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
-        };
-        const buf = orderbookBufferRef.current;
-        if (buf.symbol !== msg.symbol) {
-          buf.symbol = msg.symbol;
-          buf.bids = [];
-          buf.asks = [];
-        }
-        if (msg.mode === 'snapshot') {
-          buf.bids = msg.bids.slice().sort((a, b) => b.price - a.price).slice(0, 50);
-          buf.asks = msg.asks.slice().sort((a, b) => a.price - b.price).slice(0, 50);
-        } else {
-          buf.bids = applyOrderbookDelta(buf.bids, msg.bids, 'desc');
-          buf.asks = applyOrderbookDelta(buf.asks, msg.asks, 'asc');
-        }
-        buf.dirty = true;
-        if (!orderbookFlushTimerRef.current) {
-          orderbookFlushTimerRef.current = setTimeout(() => {
-            orderbookFlushTimerRef.current = null;
-            const current = orderbookBufferRef.current;
-            if (
-              !depthPanelVisibleRef.current ||
-              !current.dirty ||
-              current.symbol !== activeSymbolRef.current
-            ) {
-              return;
-            }
-            current.dirty = false;
-            setBids(current.bids);
-            setAsks(current.asks);
-          }, 120);
-        }
-        return;
-      }
     });
 
     wsClient.connect();
 
     return () => {
-      if (orderbookFlushTimerRef.current) {
-        clearTimeout(orderbookFlushTimerRef.current);
-        orderbookFlushTimerRef.current = null;
-      }
       if (tickerFlushTimerRef.current) {
         clearTimeout(tickerFlushTimerRef.current);
         tickerFlushTimerRef.current = null;
@@ -2413,17 +2254,14 @@ export default function App() {
     };
   }, [streamHealth.state, streamHealth.connected, monitoredSymbols]);
 
-  // Subscribe to tickers + active orderbook depth (only when Depth panel is visible)
+  // Subscribe strictly to lightweight tickers (heavy 50-level orderbook depth disabled)
   useEffect(() => {
     const topics = monitoredSymbols.map((sym) => `tickers.${sym}`);
-    if (depthPanelVisible && !isCryptocapUsdtD(activeSymbol)) {
-      topics.push(`orderbook.50.${activeSymbol}`);
-    }
     wsClient.subscribe(topics);
     return () => {
       wsClient.unsubscribe(topics);
     };
-  }, [wsClient, monitoredSymbols, activeSymbol, depthPanelVisible]);
+  }, [wsClient, monitoredSymbols]);
 
   // --- Phase 3: Bar Replay Mechanics & Paper Trading ---
   const replayCandle = useMemo(() => {
@@ -2581,6 +2419,8 @@ export default function App() {
     }
     const pollId = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      const cur = paperAccountRef.current;
+      if (cur.orders.length === 0 && cur.positions.length === 0) return;
       pullRemotePaperAccount();
     }, 60_000);
 
@@ -2779,7 +2619,7 @@ export default function App() {
     const pollId = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       void reconcileAllTrackedPaperSymbols();
-    }, 20_000);
+    }, 60_000);
 
     return () => {
       disposed = true;
@@ -2968,24 +2808,6 @@ export default function App() {
     };
   }, [user, firebaseUid]);
 
-  useEffect(() => {
-    if (!user) {
-      setAiTradeRules([]);
-      return;
-    }
-    let cancelled = false;
-    void fetchAiTradeRules()
-      .then((res) => {
-        if (!cancelled && Array.isArray(res.rules)) {
-          setAiTradeRules(res.rules);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [user]);
-
   const ensureBackendTokenForAlert = useCallback(async (): Promise<boolean> => {
     if (getAccessToken()) return true;
     if (!firebaseUser) return false;
@@ -3007,98 +2829,6 @@ export default function App() {
       return false;
     }
   }, [firebaseUser]);
-
-  const aiTradeAccountOptions = useMemo<AiTradeAccountOption[]>(
-    () => [
-      { account: 'paper', label: 'Paper', connected: true },
-      {
-        account: 'bybit_1',
-        label: bybitAccountNames.bybit_1,
-        connected: Boolean(bybitStatuses.bybit_1?.connected),
-      },
-      {
-        account: 'bybit_2',
-        label: bybitAccountNames.bybit_2,
-        connected: Boolean(bybitStatuses.bybit_2?.connected),
-      },
-    ],
-    [bybitAccountNames, bybitStatuses]
-  );
-
-  const defaultAiTradeAccount: TradeAutomationAccount =
-    tradeBrokerMode === 'bybit' ? activeBybitSlot : 'paper';
-
-  const handleRefreshAiTradeRules = useCallback(async () => {
-    const hasToken = await ensureBackendTokenForAlert();
-    if (!hasToken) {
-      setAiTradeRules([]);
-      return;
-    }
-    const res = await fetchAiTradeRules();
-    if (Array.isArray(res.rules)) {
-      setAiTradeRules(res.rules);
-    }
-  }, [ensureBackendTokenForAlert]);
-
-  useEffect(() => {
-    if (!aiBotOpen) return;
-    if (!user && !firebaseUser) return;
-    void handleRefreshAiTradeRules().catch(() => {});
-  }, [aiBotOpen, user, firebaseUser, handleRefreshAiTradeRules]);
-
-  const handleCreateAiTradeRule = useCallback(
-    async (draft: AiTradeRuleDraft) => {
-      const hasToken = await ensureBackendTokenForAlert();
-      if (!hasToken) {
-        throw new Error('Sign in to arm server-side AI trade automation rules.');
-      }
-      if (draft.account === 'paper') {
-        try {
-          const snapshot = {
-            ...paperAccountRef.current,
-            updatedAt: Math.max(paperAccountRef.current.updatedAt ?? 0, Date.now()),
-          };
-          await savePaperAccountCloud(snapshot, paperSyncClientIdRef.current);
-          lastSyncedPaperSigRef.current = paperAccountContentSig(snapshot);
-        } catch {
-          // Non-fatal: proceed to arm rule with existing server paper state
-        }
-      }
-      const res = await createAiTradeRule(draft);
-      if (Array.isArray(res.rules)) {
-        setAiTradeRules(res.rules);
-      }
-    },
-    [ensureBackendTokenForAlert]
-  );
-
-  const handleCancelAiTradeRule = useCallback(
-    async (ruleId: string) => {
-      const hasToken = await ensureBackendTokenForAlert();
-      if (!hasToken) {
-        throw new Error('Sign in to manage AI trade rules.');
-      }
-      const res = await updateAiTradeRule(ruleId, { status: 'cancelled' });
-      if (Array.isArray(res.rules)) {
-        setAiTradeRules(res.rules);
-      }
-    },
-    [ensureBackendTokenForAlert]
-  );
-
-  const handleDeleteAiTradeRule = useCallback(
-    async (ruleId: string) => {
-      const hasToken = await ensureBackendTokenForAlert();
-      if (!hasToken) {
-        throw new Error('Sign in to manage AI trade rules.');
-      }
-      const res = await deleteAiTradeRule(ruleId);
-      if (Array.isArray(res.rules)) {
-        setAiTradeRules(res.rules);
-      }
-    },
-    [ensureBackendTokenForAlert]
-  );
 
   const refreshBybitAccount = useCallback(async () => {
     if (!user) {
@@ -3265,14 +2995,21 @@ export default function App() {
     bybitStatuses.bybit_1?.connected || bybitStatuses.bybit_2?.connected
   );
 
+  const hasBybitActiveOrdersOrPositions = BYBIT_ACCOUNT_SLOTS.some((slot) => {
+    const dash = bybitDashboards[slot];
+    if (!dash) return false;
+    return dash.openOrders.length > 0 || dash.positions.some((p) => p.size > 0 && p.side !== 'None');
+  });
+
   useEffect(() => {
     if (tradeBrokerMode !== 'bybit' || !user || !anyBybitConnected) return;
+    const intervalMs = hasBybitActiveOrdersOrPositions ? 15_000 : 180_000;
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void refreshBybitAccount();
-    }, 15_000);
+    }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [tradeBrokerMode, user, anyBybitConnected, refreshBybitAccount]);
+  }, [tradeBrokerMode, user, anyBybitConnected, hasBybitActiveOrdersOrPositions, refreshBybitAccount]);
 
   const handleCloseBybitPosition = useCallback(
     async (pos: BybitPosition) => {
@@ -5332,7 +5069,7 @@ export default function App() {
         }
         if (
           typeof rich.rightTab === 'string' &&
-          ['watchlist', 'trade', 'alerts', 'heatmap', 'notes', 'objects', 'depth', 'presets'].includes(
+          ['watchlist', 'trade', 'alerts', 'notes', 'objects', 'depth', 'presets'].includes(
             rich.rightTab
           )
         ) {
@@ -6991,19 +6728,7 @@ export default function App() {
     ? formatShortcutCombo(shortcutConfig.bindings.openShortcuts)
     : undefined;
 
-  const effectiveRightSidebarWidth =
-    rightTab === 'heatmap'
-      ? Math.max(
-          rightSidebarWidth,
-          Math.min(
-            940,
-            Math.max(
-              680,
-              typeof window !== 'undefined' ? window.innerWidth - 360 : 840
-            )
-          )
-        )
-      : rightSidebarWidth;
+  const effectiveRightSidebarWidth = rightSidebarWidth;
 
   return (
     <div className="relative h-[100dvh] w-screen overflow-hidden flex flex-col bg-background text-foreground">
@@ -7025,6 +6750,7 @@ export default function App() {
           activeAlertCount={activeAlertCount}
           replayActive={replayActive}
           rightSidebarOpen={rightSidebarOpen}
+          aiBotEnabled={aiBotEnabled}
           saveStatus={saveStatus}
           user={user}
           isMultiPane={visiblePanes.length > 1}
@@ -7554,19 +7280,6 @@ export default function App() {
           </div>
         )}
 
-        {!isDesktopViewport && !chartFullscreen && mobileTab === 'heatmap' && (
-          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-background">
-            <LiquidationHeatmapPanel
-              activeSymbol={activeSymbol}
-              instruments={instruments}
-              compact
-              user={user}
-              alertLogs={alertLogs}
-              onOpenAuth={() => setAuthModalOpen(true)}
-            />
-          </div>
-        )}
-
         {!isDesktopViewport && !chartFullscreen && mobileTab === 'notes' && (
           <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-background">
             <AnalysisNotesPanel
@@ -7589,10 +7302,7 @@ export default function App() {
               <OrderbookAndLiqPanel
                 symbol={activeSymbol}
                 priceScale={activePriceScale}
-                tickSize={activeInstrument?.tickSize}
                 ticker={tickers[activeSymbol]}
-                bids={bids}
-                asks={asks}
               />
             </div>
           </ScrollArea>
@@ -7660,15 +7370,13 @@ export default function App() {
                         ? 'Bybit Trade'
                         : rightTab === 'alerts'
                           ? 'SMC Sentinel Alerts'
-                          : rightTab === 'heatmap'
-                            ? 'Liquidation Heatmap'
-                            : rightTab === 'notes'
-                              ? 'Sentinel Notes'
-                              : rightTab === 'objects'
-                                ? 'Object Tree'
-                                : rightTab === 'presets'
-                                  ? 'Indicator Presets'
-                                  : 'Orderbook & DOM'}
+                          : rightTab === 'notes'
+                            ? 'Sentinel Notes'
+                            : rightTab === 'objects'
+                              ? 'Object Tree'
+                              : rightTab === 'presets'
+                                ? 'Indicator Presets'
+                                : 'Orderbook & DOM'}
                   </span>
                   <Button
                     variant="ghost"
@@ -7811,16 +7519,6 @@ export default function App() {
                 />
               )}
 
-              {rightTab === 'heatmap' && (
-                <LiquidationHeatmapPanel
-                  activeSymbol={activeSymbol}
-                  instruments={instruments}
-                  user={user}
-                  alertLogs={alertLogs}
-                  onOpenAuth={() => setAuthModalOpen(true)}
-                />
-              )}
-
               {rightTab === 'notes' && (
                 <AnalysisNotesPanel
                   symbol={activeSymbol}
@@ -7862,10 +7560,7 @@ export default function App() {
                   <OrderbookAndLiqPanel
                     symbol={activeSymbol}
                     priceScale={activePriceScale}
-                    tickSize={activeInstrument?.tickSize}
                     ticker={tickers[activeSymbol]}
-                    bids={bids}
-                    asks={asks}
                   />
                 </div>
               )}
@@ -7901,7 +7596,6 @@ export default function App() {
                     { id: 'watchlist', label: 'Watch', icon: List },
                     { id: 'trade', label: 'Trade', icon: Briefcase },
                     { id: 'alerts', label: 'Alerts', icon: Bell, badge: activeAlertCount },
-                    { id: 'heatmap', label: 'LiqMap', icon: Flame },
                     { id: 'notes', label: 'Notes', icon: FileText },
                     { id: 'objects', label: 'Obj', icon: Layers },
                     { id: 'depth', label: 'DOM', icon: BookOpen },
@@ -8069,7 +7763,6 @@ export default function App() {
           onSelectInterval={handleChangeInterval}
           onOpenDrawings={() => setDrawingsSheetOpen(true)}
           onTogglePriceAlertTool={handleTogglePriceAlertTool}
-          onOpenAiBot={() => setAiBotOpen(true)}
           onToggleFullscreen={() => setChartFullscreen((v) => !v)}
           onOpenSnapshot={handleOpenSnapshotModal}
           onOpenGoToDate={() => setGoToDateModalOpen(true)}
@@ -8359,7 +8052,6 @@ export default function App() {
         onOpenIndicators={() => setIndicatorsModalOpen(true)}
         onOpenDrawings={() => setDrawingsSheetOpen(true)}
         onOpenTradePanel={() => setTradeModalOpen(true)}
-        onOpenAiBot={() => setAiBotOpen(true)}
         onOpenSnapshot={handleOpenSnapshotModal}
         onToggleReplay={toggleReplayMode}
         onToggleFullscreen={() => setChartFullscreen((v) => !v)}
@@ -8526,32 +8218,21 @@ export default function App() {
         </SheetContent>
       </Sheet>
 
-      <AiChartBotPanel
-        open={aiBotOpen}
-        symbol={activeSymbol}
-        interval={activePane.interval}
-        priceScale={activePriceScale}
-        ticker={tickers[activeSymbol]}
-        indicators={indicators}
-        klines={activeKlines}
-        accountOptions={aiTradeAccountOptions}
-        defaultAccount={defaultAiTradeAccount}
-        defaultRiskUsd={50}
-        hasAuthenticatedSession={Boolean(user || firebaseUser)}
-        aiTradeRules={aiTradeRules}
-        onApplyIndicatorPatch={handleApplyAiIndicatorPatch}
-        onInstallCustomScript={handleInstallAiCustomScript}
-        onCreateAlert={handleCreateAlert}
-        onCreateAiTradeRule={handleCreateAiTradeRule}
-        onCancelAiTradeRule={handleCancelAiTradeRule}
-        onDeleteAiTradeRule={handleDeleteAiTradeRule}
-        onRefreshAiTradeRules={handleRefreshAiTradeRules}
-        onOpenAuth={() => {
-          setAiBotOpen(false);
-          setAuthModalOpen(true);
-        }}
-        onClose={() => setAiBotOpen(false)}
-      />
+      {aiBotEnabled && (
+        <AiChartBotPanel
+          open={aiBotOpen}
+          symbol={activeSymbol}
+          interval={activePane.interval}
+          priceScale={activePriceScale}
+          ticker={tickers[activeSymbol]}
+          indicators={indicators}
+          klines={activeKlines}
+          onApplyIndicatorPatch={handleApplyAiIndicatorPatch}
+          onInstallCustomScript={handleInstallAiCustomScript}
+          onCreateAlert={handleCreateAlert}
+          onClose={() => setAiBotOpen(false)}
+        />
+      )}
 
       <WorkspaceSettingsModal
         open={settingsModalOpen}
@@ -8562,6 +8243,8 @@ export default function App() {
         hasBackendSession={Boolean(user && getAccessToken())}
         firebaseSignedIn={Boolean(firebaseUser)}
         firebaseUsername={firebaseUsername}
+        aiBotEnabled={aiBotEnabled}
+        onToggleAiBot={handleToggleAiBotEnabled}
         onSaveFirebaseUsername={handleSaveFirebaseUsername}
         onOpenAuth={() => setAuthModalOpen(true)}
         onToggleAutoSave={() => setAutoSaveEnabled((v) => !v)}

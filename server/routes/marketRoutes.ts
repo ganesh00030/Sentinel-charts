@@ -5,12 +5,6 @@ import { isValidInterval, normalizeSymbol } from '../bybit/parser.ts';
 import { verifyAccessToken } from '../auth/authService.ts';
 import type { AppDatabase } from '../db/database.ts';
 import { CRYPTOCAP_USDTD_INSTRUMENT } from '../../shared/types.ts';
-import {
-  getLiquidationHeatmapData,
-  parseHeatmapModel,
-  parseHeatmapRange,
-  parseHeatmapScope,
-} from '../market/coinglassHeatmap.ts';
 
 function sendMarketError(res: Response, err: unknown, fallbackMessage: string): void {
   const message = err instanceof Error ? err.message : fallbackMessage;
@@ -146,29 +140,6 @@ export function createMarketRouter(
       res.json({ symbol, count: trades.length, trades });
     } catch (err) {
       sendMarketError(res, err, 'Failed to fetch recent Bybit trades');
-    }
-  });
-
-  router.get('/coinglass/liquidation-heatmap', async (req, res) => {
-    const symbol = normalizeSymbol(req.query.symbol) ?? 'BTCUSDT';
-    const model = parseHeatmapModel(req.query.model);
-    const scope = parseHeatmapScope(req.query.scope);
-    const range = parseHeatmapRange(req.query.range);
-    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
-
-    try {
-      const isPerp = await bybitRest.isKnownLinearPerp(symbol);
-      const resolvedSymbol = isPerp ? symbol : 'BTCUSDT';
-      const data = await getLiquidationHeatmapData(bybitRest, {
-        symbol: resolvedSymbol,
-        model,
-        scope,
-        range,
-        forceRefresh,
-      });
-      res.json(data);
-    } catch (err) {
-      sendMarketError(res, err, 'Failed to fetch liquidation heatmap');
     }
   });
 

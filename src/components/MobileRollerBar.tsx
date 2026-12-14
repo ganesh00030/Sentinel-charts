@@ -1,7 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BellPlus,
-  Bot,
   Calendar,
   Camera,
   Check,
@@ -41,7 +40,6 @@ interface MobileRollerBarProps {
   onSelectInterval: (interval: BybitInterval) => void;
   onOpenDrawings: () => void;
   onTogglePriceAlertTool: () => void;
-  onOpenAiBot: () => void;
   onToggleFullscreen: () => void;
   onOpenSnapshot: () => void;
   onOpenGoToDate: () => void;
@@ -79,7 +77,6 @@ export const MobileRollerBar = memo(function MobileRollerBar({
   onSelectInterval,
   onOpenDrawings,
   onTogglePriceAlertTool,
-  onOpenAiBot,
   onToggleFullscreen,
   onOpenSnapshot,
   onOpenGoToDate,
@@ -343,18 +340,6 @@ export const MobileRollerBar = memo(function MobileRollerBar({
             className="w-7 h-7 shrink-0 text-muted-foreground hover:text-foreground"
           >
             <Camera className="w-[14px] h-[14px]" aria-hidden="true" />
-          </Button>
-
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            onClick={onOpenAiBot}
-            aria-label="Open Sentinel AI Chart Bot"
-            title="AI Chart Bot"
-            className="w-7 h-7 shrink-0 text-primary"
-          >
-            <Bot className="w-[14px] h-[14px]" aria-hidden="true" />
           </Button>
 
           <Button

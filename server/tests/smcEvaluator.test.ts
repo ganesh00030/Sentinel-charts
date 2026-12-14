@@ -152,8 +152,11 @@ test('AppDatabase stores and retrieves smc_event_configs and merges smc_event_lo
   }
 });
 
-test('DEFAULT_SMC_SENTINEL_RULES includes all 12 default rules and 76 watchlist pairs with valid event IDs', () => {
-  assert.equal(DEFAULT_SMC_SENTINEL_RULES.length, 12);
+test('DEFAULT_SMC_SENTINEL_RULES includes all 14 default rules and 76 watchlist pairs with valid event IDs', () => {
+  assert.equal(DEFAULT_SMC_SENTINEL_RULES.length, 14);
+  assert.ok(DEFAULT_SMC_SENTINEL_RULES.some((r) => r.id === 'al_fib_6279_rev' && r.enabled));
+  assert.ok(DEFAULT_SMC_SENTINEL_RULES.some((r) => r.id === 'al_ob_tap' && r.enabled));
+  assert.ok(DEFAULT_SMC_SENTINEL_RULES.some((r) => r.id === 'al_mwtpkael' && r.enabled));
   assert.equal(DEFAULT_ALERTS_WATCHLIST.length, 76);
   assert.equal(DEFAULT_ALERTS_WATCHLIST[0], 'OKBUSDT');
   assert.equal(DEFAULT_ALERTS_WATCHLIST[1], 'CLANKERUSDT');
@@ -205,7 +208,7 @@ test('DEFAULT_SMC_SENTINEL_RULES includes all 12 default rules and 76 watchlist 
     { ...DEFAULT_SMC_SENTINEL_RULES[3], id: 'smc-rule-htf-fvg-dtap' },
   ]);
   assert.equal(upgraded.upgraded, true);
-  assert.equal(upgraded.rules.length, 12);
+  assert.equal(upgraded.rules.length, 14);
 
   const legacy74 = DEFAULT_ALERTS_WATCHLIST.filter((s) => s !== 'OKBUSDT' && s !== 'CLANKERUSDT');
   const upgraded74 = upgradeDefaultAlertsWatchlistIfNeeded(legacy74);
@@ -230,7 +233,7 @@ test('DEFAULT_SMC_SENTINEL_RULES includes all 12 default rules and 76 watchlist 
   assert.equal(customRes.upgraded, false);
 });
 
-test('AlertWorker preloads 500 historical candles and merges early live WS kline without stalling', async () => {
+test('AlertWorker preloads 250 historical candles and merges early live WS kline without stalling', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-worker-preload-'));
   const dbPath = path.join(tmpDir, 'test.sqlite');
   const db = new AppDatabase(dbPath);
@@ -302,7 +305,7 @@ test('AlertWorker preloads 500 historical candles and merges early live WS kline
     // Wait for initial preload queued by refresh(), then simulate an early live kline before hydration on a fresh rule
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(restCalls.length >= 1);
-    assert.equal(restCalls[0].limit, 500);
+    assert.equal(restCalls[0].limit, 250);
 
     // Now simulate an unhydrated key receiving a live WS kline BEFORE REST completes
     const ethRule: SmcSentinelAlertRule = {
@@ -1335,8 +1338,10 @@ test('HTF FVG D-Tap fires immediately on LTF CHoCH/CISD even during a forming HT
   assert.equal(hits[0].direction, 'bullish');
   assert.ok(hits[0].matchedEvents.includes('htf_fvg_dtap'));
 
-  // Verify legacy default MTF rule migration switches ['4H','1D','1W','M'] -> ['15m','1H','4H','1D'] and adds al_fib_6279_rev once
-  const legacyMtfRules = DEFAULT_SMC_SENTINEL_RULES.filter((r) => r.id !== 'al_fib_6279_rev').map((r) =>
+  // Verify legacy default MTF rule migration switches ['4H','1D','1W','M'] -> ['15m','1H','4H','1D'] and adds missing defaults once
+  const legacyMtfRules = DEFAULT_SMC_SENTINEL_RULES.filter(
+    (r) => r.id !== 'al_fib_6279_rev' && r.id !== 'al_ob_tap' && r.id !== 'al_mwtpkael'
+  ).map((r) =>
     r.id === 'al_mwpz6ii5'
       ? { ...r, timeframes: ['4H', '1D', '1W', 'M'] as SmcSentinelAlertRule['timeframes'] }
       : r
@@ -1346,11 +1351,21 @@ test('HTF FVG D-Tap fires immediately on LTF CHoCH/CISD even during a forming HT
   const migratedDtap = migrated.rules.find((r) => r.id === 'al_mwpz6ii5');
   assert.deepEqual(migratedDtap?.timeframes, ['15m', '1H', '4H', '1D']);
   assert.ok(migrated.rules.some((r) => r.id === 'al_fib_6279_rev'));
+  assert.ok(migrated.rules.some((r) => r.id === 'al_ob_tap'));
+  assert.ok(migrated.rules.some((r) => r.id === 'al_mwtpkael'));
 
   // Subsequent run must be idempotent (will not re-add if user deletes al_fib_6279_rev)
   const afterDelete = migrated.rules.filter((r) => r.id !== 'al_fib_6279_rev');
   const secondRun = upgradeDefaultSmcRulesIfNeeded(afterDelete);
   assert.equal(secondRun.upgraded, false);
+
+  // Also upgrades 11-rule default set even when MTF timeframes were already migrated
+  const legacy11AlreadyMtf = DEFAULT_SMC_SENTINEL_RULES.filter(
+    (r) => r.id !== 'al_fib_6279_rev' && r.id !== 'al_ob_tap' && r.id !== 'al_mwtpkael'
+  );
+  const upgraded11 = upgradeDefaultSmcRulesIfNeeded(legacy11AlreadyMtf);
+  assert.equal(upgraded11.upgraded, true);
+  assert.equal(upgraded11.rules.length, 14);
 });
 
 test('Single-TF Fib 62-79 Sharp Reversal (fib_zone_reversal) triggers on closed CHoCH/CISD out of 0.618-0.786 zone', () => {

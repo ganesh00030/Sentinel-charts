@@ -1,18 +1,6 @@
 import { Router } from 'express';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import type {
-  AiChartBotRequest,
-  AiChartBotResponse,
-  AiTradeAccountOption,
-  AiTradeRuleDraft,
-  AiTradeSlAnchor,
-  AiTradeSmcTrigger,
-  BybitInterval,
-} from '../../shared/types.ts';
-import {
-  normalizeBybitIntervalInput,
-  resolveAccountChoice,
-} from '../trading/aiTradeRulesEngine.ts';
+import type { AiChartBotRequest, AiChartBotResponse } from '../../shared/types.ts';
 
 const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
@@ -263,6 +251,12 @@ export async function runWithModelFallbackAndRetry<T>(
 export function createAiRouter(): Router {
   const router = Router();
 
+  router.get('/status', (_req, res) => {
+    res.json({
+      configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    });
+  });
+
   router.post('/chart-bot', async (req, res) => {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
@@ -305,43 +299,12 @@ export function createAiRouter(): Router {
       },
     });
 
-    const accountOptions: AiTradeAccountOption[] =
-      Array.isArray(body?.accountOptions) && body.accountOptions.length > 0
-        ? body.accountOptions.map((opt) => ({
-            account:
-              opt.account === 'bybit_1' || opt.account === 'bybit_2' ? opt.account : 'paper',
-            label: typeof opt.label === 'string' && opt.label.trim() ? opt.label.trim() : opt.account,
-            connected: Boolean(opt.connected),
-          }))
-        : [
-            { account: 'paper', label: 'Paper', connected: true },
-            { account: 'bybit_1', label: 'Bybit 1', connected: false },
-            { account: 'bybit_2', label: 'Bybit 2', connected: false },
-          ];
-    const defaultAccount: 'paper' | 'bybit_1' | 'bybit_2' =
-      body?.defaultAccount === 'bybit_1' || body?.defaultAccount === 'bybit_2'
-        ? body.defaultAccount
-        : 'paper';
-    const defaultRiskUsd =
-      typeof body?.defaultRiskUsd === 'number' && Number.isFinite(body.defaultRiskUsd) && body.defaultRiskUsd > 0
-        ? Number(body.defaultRiskUsd.toFixed(2))
-        : 50;
-
     const systemInstruction = `You are Sentinel AI Chart Bot inside SENTINEL CHARTS, a Bybit V5 Linear Perpetual Futures charting terminal.
-You analyze ONLY Bybit Linear Perpetual Futures market structure (SMC: BOS, CHoCH, CISD, Liquidity Sweeps, Order Blocks, Volume Heatmap, Funding Rate, Open Interest), edit chart indicators, write custom JS indicators, and translate conditional trade automation instructions into structured suggestedTradeRules drafts (never executed without explicit trader confirmation).
+You analyze ONLY Bybit Linear Perpetual Futures market structure (SMC: BOS, CHoCH, CISD, Liquidity Sweeps, Order Blocks, Funding Rate, Open Interest), edit chart indicators, write custom JS indicators, and suggest price/candle-close alerts.
 
-If the user asks to toggle/edit indicators, populate indicatorPatch with the requested booleans (only include keys you want to change). Available indicatorPatch keys: ema20, ema50, ema200, sma50, vwap, bb, volume, priceHeatmap, rsi, macd, atr, smcEnabled.
+If the user asks to toggle/edit indicators, populate indicatorPatch with the requested booleans (only include keys you want to change). Available indicatorPatch keys: ema20, ema50, ema200, sma50, vwap, bb, volume, rsi, macd, atr, smcEnabled.
 If the user asks to create or edit a custom indicator script, populate customScript with { name, sourceCode }.
 The custom indicator sandbox runs: new Function('candles', 'ema', 'sma', 'rsi', sourceCode) where candles is [{time, open, high, low, close, volume}] and the script MUST return { name: string, color: string, data: [{time, value}] }.
-
-If the user asks to automate a conditional trade exit or conditional trade entry (mentioning an account like Paper, Bybit 1, Bybit 2, or custom account label, timeframe, candle-close exit, tapping a level then reaching another level, or tapping a level then waiting for Internal/Swing CHoCH, BOS, 1st BOS, CISD, or CISD after Liquidity Sweep), populate suggestedTradeRules:
-- Match account against provided accountOptions (map custom labels or "paper"/"bybit 1"/"bybit 2" to account: 'paper' | 'bybit_1' | 'bybit_2'). If user does not specify an account, default to defaultAccount ('${defaultAccount}').
-- Map timeframe to Bybit interval codes: '1' (1m), '3' (3m), '5' (5m), '15' (15m), '30' (30m), '60' (1H), '120' (2H), '240' (4H), '360' (6H), '720' (12H), 'D' (1D), 'W' (1W), 'M' (1M). Default to active chart interval if omitted.
-- For closing an existing position on a closed candle: kind='conditional_exit', exitCondition='candle_close_below' | 'candle_close_above', exitLevel=<price>.
-- For tapping price A then reaching price B to enter Market: kind='conditional_entry', entryMode='price_then_price', tapPrice=<A>, triggerPrice=<B>.
-- For tapping price A then waiting for closed-candle SMC structure: kind='conditional_entry', entryMode='price_then_smc', tapPrice=<A>, smcEvent='internal_choch' | 'internal_bos' | 'internal_bos_first' | 'swing_choch' | 'swing_bos' | 'swing_bos_first' | 'cisd' | 'cisd_after_sweep' ("1st BOS" => internal_bos_first or swing_bos_first; "CISD" => cisd; "CISD after sweep/liquidity sweep" => cisd_after_sweep).
-- Stop Loss anchor: slAnchor='swing_low' | 'swing_high' | 'internal_swing_low' | 'internal_swing_high' | 'fixed_price' (set fixedSlPrice if fixed). Infer side='Buy' when SL is swing_low/internal_swing_low (or long), and side='Sell' when SL is swing_high/internal_swing_high (or short).
-- Risk & R:R: set rrRatio from ratios like 1:2.1 => 2.1 (default 2), and riskUsd from prompt or defaultRiskUsd (${defaultRiskUsd}).
 
 Never output financial guarantees; frame setups as technical market structure analysis.`;
 
@@ -352,9 +315,6 @@ Never output financial guarantees; frame setups as technical market structure an
       ticker: body?.ticker ?? null,
       activeIndicators: body?.indicators ?? null,
       smcSummary: body?.smcSummary ?? null,
-      accountOptions,
-      defaultAccount,
-      defaultRiskUsd,
       recentCandles: compactCandles,
     };
 
@@ -393,7 +353,6 @@ Never output financial guarantees; frame setups as technical market structure an
             vwap: { type: Type.BOOLEAN },
             bb: { type: Type.BOOLEAN },
             volume: { type: Type.BOOLEAN },
-            priceHeatmap: { type: Type.BOOLEAN },
             rsi: { type: Type.BOOLEAN },
             macd: { type: Type.BOOLEAN },
             atr: { type: Type.BOOLEAN },
@@ -428,71 +387,6 @@ Never output financial guarantees; frame setups as technical market structure an
             required: ['conditionType', 'thresholdValue', 'rationale'],
           },
         },
-        suggestedTradeRules: {
-          type: Type.ARRAY,
-          items: {
-            type: Type.OBJECT,
-            properties: {
-              account: {
-                type: Type.STRING,
-                enum: ['paper', 'bybit_1', 'bybit_2'],
-              },
-              accountLabel: { type: Type.STRING },
-              symbol: { type: Type.STRING },
-              timeframe: {
-                type: Type.STRING,
-                enum: ['1', '3', '5', '15', '30', '60', '120', '240', '360', '720', 'D', 'W', 'M'],
-              },
-              kind: {
-                type: Type.STRING,
-                enum: ['conditional_exit', 'conditional_entry'],
-              },
-              side: {
-                type: Type.STRING,
-                enum: ['Buy', 'Sell'],
-              },
-              entryMode: {
-                type: Type.STRING,
-                enum: ['price_then_price', 'price_then_smc'],
-              },
-              exitCondition: {
-                type: Type.STRING,
-                enum: ['candle_close_below', 'candle_close_above'],
-              },
-              exitLevel: { type: Type.NUMBER },
-              tapPrice: { type: Type.NUMBER },
-              triggerPrice: { type: Type.NUMBER },
-              smcEvent: {
-                type: Type.STRING,
-                enum: [
-                  'internal_choch',
-                  'internal_bos',
-                  'internal_bos_first',
-                  'swing_choch',
-                  'swing_bos',
-                  'swing_bos_first',
-                  'cisd',
-                  'cisd_after_sweep',
-                ],
-              },
-              slAnchor: {
-                type: Type.STRING,
-                enum: [
-                  'fixed_price',
-                  'swing_low',
-                  'swing_high',
-                  'internal_swing_low',
-                  'internal_swing_high',
-                ],
-              },
-              fixedSlPrice: { type: Type.NUMBER },
-              riskUsd: { type: Type.NUMBER },
-              rrRatio: { type: Type.NUMBER },
-              rationale: { type: Type.STRING },
-            },
-            required: ['account', 'symbol', 'timeframe', 'kind', 'riskUsd', 'rationale'],
-          },
-        },
       },
       required: ['analysis', 'bias', 'keyLevels'],
     };
@@ -524,135 +418,6 @@ Never output financial guarantees; frame setups as technical market structure an
       }
 
       const parsed = JSON.parse(extractJsonPayload(rawText)) as Omit<AiChartBotResponse, 'model'>;
-      const fallbackInterval = normalizeBybitIntervalInput(interval, '15') as BybitInterval;
-      const validSmcSet = new Set<AiTradeSmcTrigger>([
-        'internal_choch',
-        'internal_bos',
-        'internal_bos_first',
-        'swing_choch',
-        'swing_bos',
-        'swing_bos_first',
-        'cisd',
-        'cisd_after_sweep',
-      ]);
-      const validSlSet = new Set<AiTradeSlAnchor>([
-        'fixed_price',
-        'swing_low',
-        'swing_high',
-        'internal_swing_low',
-        'internal_swing_high',
-      ]);
-
-      const normalizedTradeRules: AiTradeRuleDraft[] | undefined = Array.isArray(
-        parsed.suggestedTradeRules
-      )
-        ? parsed.suggestedTradeRules
-            .map((raw): AiTradeRuleDraft | null => {
-              if (!raw || typeof raw !== 'object') return null;
-              const explicitAccount =
-                raw.account === 'paper' || raw.account === 'bybit_1' || raw.account === 'bybit_2'
-                  ? raw.account
-                  : typeof raw.accountLabel === 'string' && raw.accountLabel.trim()
-                    ? raw.accountLabel.trim()
-                    : undefined;
-              const acctOpt = resolveAccountChoice(
-                explicitAccount,
-                accountOptions,
-                defaultAccount
-              );
-              const ruleSymbol =
-                typeof raw.symbol === 'string' && /^[A-Z0-9]{2,20}$/.test(raw.symbol.trim().toUpperCase())
-                  ? raw.symbol.trim().toUpperCase()
-                  : symbol;
-              const ruleTf = normalizeBybitIntervalInput(raw.timeframe, fallbackInterval);
-              const kind = raw.kind === 'conditional_exit' ? 'conditional_exit' : 'conditional_entry';
-              const parsedRisk = Number(raw.riskUsd);
-              const riskUsd =
-                Number.isFinite(parsedRisk) && parsedRisk > 0
-                  ? Number(parsedRisk.toFixed(2))
-                  : defaultRiskUsd;
-              const rationale =
-                typeof raw.rationale === 'string' && raw.rationale.trim()
-                  ? raw.rationale.trim()
-                  : 'AI Conditional Trade Rule';
-
-              if (kind === 'conditional_exit') {
-                const exitLevel = Number(raw.exitLevel);
-                if (!Number.isFinite(exitLevel) || exitLevel <= 0) return null;
-                return {
-                  account: acctOpt.account,
-                  accountLabel: acctOpt.label,
-                  symbol: ruleSymbol,
-                  timeframe: ruleTf,
-                  kind: 'conditional_exit',
-                  side: raw.side === 'Buy' || raw.side === 'Sell' ? raw.side : null,
-                  exitCondition:
-                    raw.exitCondition === 'candle_close_above'
-                      ? 'candle_close_above'
-                      : 'candle_close_below',
-                  exitLevel,
-                  riskUsd,
-                  rationale,
-                };
-              }
-
-              const tapPrice = Number(raw.tapPrice);
-              if (!Number.isFinite(tapPrice) || tapPrice <= 0) return null;
-              const parsedTrigger = Number(raw.triggerPrice);
-              const hasValidSmcEvent = validSmcSet.has(raw.smcEvent as AiTradeSmcTrigger);
-              const entryMode =
-                raw.entryMode === 'price_then_smc' ||
-                (hasValidSmcEvent && (!Number.isFinite(parsedTrigger) || parsedTrigger <= 0))
-                  ? 'price_then_smc'
-                  : 'price_then_price';
-              const slAnchor = validSlSet.has(raw.slAnchor as AiTradeSlAnchor)
-                ? (raw.slAnchor as AiTradeSlAnchor)
-                : entryMode === 'price_then_smc'
-                  ? 'internal_swing_low'
-                  : 'swing_low';
-              const inferredSide: 'Buy' | 'Sell' =
-                raw.side === 'Sell' || raw.side === 'Buy'
-                  ? raw.side
-                  : slAnchor === 'swing_high' || slAnchor === 'internal_swing_high'
-                    ? 'Sell'
-                    : 'Buy';
-              const parsedRr = Number(raw.rrRatio);
-              const parsedFixedSl = Number(raw.fixedSlPrice);
-
-              return {
-                account: acctOpt.account,
-                accountLabel: acctOpt.label,
-                symbol: ruleSymbol,
-                timeframe: ruleTf,
-                kind: 'conditional_entry',
-                side: inferredSide,
-                entryMode,
-                tapPrice,
-                triggerPrice:
-                  entryMode === 'price_then_price' && Number.isFinite(parsedTrigger) && parsedTrigger > 0
-                    ? parsedTrigger
-                    : null,
-                smcEvent:
-                  entryMode === 'price_then_smc'
-                    ? hasValidSmcEvent
-                      ? (raw.smcEvent as AiTradeSmcTrigger)
-                      : 'internal_choch'
-                    : null,
-                slAnchor,
-                fixedSlPrice:
-                  slAnchor === 'fixed_price' && Number.isFinite(parsedFixedSl) && parsedFixedSl > 0
-                    ? parsedFixedSl
-                    : null,
-                riskUsd,
-                rrRatio:
-                  Number.isFinite(parsedRr) && parsedRr > 0
-                    ? Number(parsedRr.toFixed(3))
-                    : 2,
-                rationale,
-              };
-            })
-            .filter((item): item is AiTradeRuleDraft => Boolean(item))
-        : undefined;
 
       const result: AiChartBotResponse = {
         analysis: String(parsed.analysis ?? ''),
@@ -673,9 +438,6 @@ Never output financial guarantees; frame setups as technical market structure an
               (a) => Number.isFinite(Number(a?.thresholdValue)) && Number(a.thresholdValue) > 0
             )
           : undefined,
-        ...(normalizedTradeRules && normalizedTradeRules.length > 0
-          ? { suggestedTradeRules: normalizedTradeRules }
-          : {}),
         model: usedModel,
       };
 

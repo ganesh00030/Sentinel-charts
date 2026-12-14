@@ -26,8 +26,9 @@ const SCANNER_COLUMNS = [
   'type',
 ] as const;
 
-const LIVE_TICKER_TTL_MS = 1_500;
-const HISTORICAL_CACHE_TTL_MS = 60_000;
+const USDT_D_REFRESH_INTERVAL_MS = 15 * 60_000;
+const LIVE_TICKER_TTL_MS = USDT_D_REFRESH_INTERVAL_MS;
+const HISTORICAL_CACHE_TTL_MS = USDT_D_REFRESH_INTERVAL_MS;
 const WS_QUERY_TIMEOUT_MS = 10_000;
 
 export type CryptocapTickerCallback = (delta: Partial<BybitTicker>) => void;
@@ -195,21 +196,13 @@ export class CryptocapUsdtDFeed {
   >();
   private readonly historyInFlight = new Map<string, Promise<CryptocapKlinesResult>>();
 
-  // Persistent streaming socket state
-  private streamWs: WebSocket | null = null;
-  private streamConnected = false;
-  private streamHasConnected = false;
-  private lastStreamActivityAt = 0;
-  private streamBuf = '';
-  private reconnectAttempt = 0;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private scannerFallbackTimer: ReturnType<typeof setInterval> | null = null;
+  // 15-minute scheduled refresh state (no persistent WebSocket streaming)
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private refreshInFlight = false;
   private disposed = false;
 
   private wantTickerStream = false;
   private readonly desiredIntervals = new Set<BybitInterval>();
-  private readonly activeChartSessions = new Map<string, BybitInterval>(); // csId -> interval
-  private quoteSubscribed = false;
 
   public onTicker(cb: CryptocapTickerCallback): () => void {
     this.tickerListeners.add(cb);
@@ -247,6 +240,7 @@ export class CryptocapUsdtDFeed {
 
   /**
    * Called by BybitWsHub whenever downstream clients or AlertWorker pin/subscribe/unsubscribe topics.
+   * Updates CRYPTOCAP:USDT.D strictly every 15 minutes (no persistent TradingView WebSocket stream).
    */
   public syncDesiredTopics(topics: readonly string[]): void {
     let wantTicker = false;
@@ -263,10 +257,8 @@ export class CryptocapUsdtDFeed {
       }
     }
 
-    const changed =
-      wantTicker !== this.wantTickerStream ||
-      nextIntervals.size !== this.desiredIntervals.size ||
-      Array.from(nextIntervals).some((iv) => !this.desiredIntervals.has(iv));
+    const hadInterest = this.wantTickerStream || this.desiredIntervals.size > 0;
+    const addedIntervals = Array.from(nextIntervals).filter((iv) => !this.desiredIntervals.has(iv));
 
     this.wantTickerStream = wantTicker;
     this.desiredIntervals.clear();
@@ -277,342 +269,94 @@ export class CryptocapUsdtDFeed {
       return;
     }
 
-    if (!this.streamWs || (this.streamWs.readyState !== WebSocket.OPEN && this.streamWs.readyState !== WebSocket.CONNECTING)) {
-      this.connectStream();
-    } else if (changed && this.streamConnected) {
-      this.syncActiveStreamSubscriptions();
+    if (!this.refreshTimer) {
+      this.scheduleNext15mRefresh();
+    }
+
+    // Hydrate once on fresh subscribe (or if cache is older than 15m); subsequent updates run strictly every 15m
+    const now = Date.now();
+    const tickerStale = !this.cachedTicker || now - this.cachedTicker.updatedAt >= USDT_D_REFRESH_INTERVAL_MS;
+    if ((!hadInterest && tickerStale) || addedIntervals.length > 0) {
+      void this.refreshSubscribedSnapshot(false).catch(() => {});
+    } else if (this.cachedTicker && wantTicker && !hadInterest) {
+      this.emitTicker(this.cachedTicker);
     }
   }
 
-  private connectStream(): void {
+  private scheduleNext15mRefresh(): void {
     if (this.disposed) return;
-    if (
-      this.streamWs &&
-      (this.streamWs.readyState === WebSocket.OPEN ||
-        this.streamWs.readyState === WebSocket.CONNECTING)
-    ) {
-      return;
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = null;
     }
+    if (!this.wantTickerStream && this.desiredIntervals.size === 0) return;
 
-    let ws: WebSocket;
-    try {
-      ws = new WebSocket(TRADINGVIEW_WS_URL, {
-        origin: TRADINGVIEW_ORIGIN,
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-      });
-    } catch {
-      this.scheduleReconnect();
-      return;
-    }
+    const now = Date.now();
+    const elapsedInBucket = now % USDT_D_REFRESH_INTERVAL_MS;
+    const delayMs = Math.max(5_000, USDT_D_REFRESH_INTERVAL_MS - elapsedInBucket + 3_000);
 
-    this.streamWs = ws;
-    this.streamBuf = '';
-
-    ws.on('open', () => {
-      if (this.streamWs !== ws) return;
-      this.streamConnected = true;
-      this.streamHasConnected = true;
-      this.lastStreamActivityAt = Date.now();
-      this.reconnectAttempt = 0;
-      this.quoteSubscribed = false;
-      this.activeChartSessions.clear();
-
-      this.sendStreamPacket(ws, 'set_auth_token', ['unauthorized_user_token']);
-      this.syncActiveStreamSubscriptions();
-    });
-
-    ws.on('message', (raw) => {
-      if (this.streamWs !== ws) return;
-      this.lastStreamActivityAt = Date.now();
-      this.streamBuf += raw.toString();
-      const { frames, remainder } = decodeTradingViewFrames(this.streamBuf);
-      this.streamBuf = remainder;
-      for (const body of frames) {
-        if (body.startsWith('~h~')) {
-          try {
-            ws.send(`~m~${body.length}~m~${body}`);
-          } catch {
-            // ignore
-          }
-          continue;
-        }
-        this.handleStreamPayload(body);
-      }
-    });
-
-    ws.on('close', () => {
-      if (this.streamWs !== ws) return;
-      this.streamWs = null;
-      this.streamConnected = false;
-      this.quoteSubscribed = false;
-      this.activeChartSessions.clear();
-      if (!this.disposed && (this.wantTickerStream || this.desiredIntervals.size > 0)) {
-        this.scheduleReconnect();
-      }
-    });
-
-    ws.on('error', () => {
-      if (this.streamWs !== ws) return;
-      this.streamConnected = false;
-    });
-
-    // Keep ticker hydrated periodically while subscribers are active and recover from silent TV socket stalls
-    if (!this.scannerFallbackTimer) {
-      this.scannerFallbackTimer = setInterval(() => {
-        if (!this.wantTickerStream && this.desiredIntervals.size === 0) return;
-        const now = Date.now();
-        if (
-          this.streamWs &&
-          this.streamConnected &&
-          this.lastStreamActivityAt > 0 &&
-          now - this.lastStreamActivityAt > 65_000
-        ) {
-          const stalledWs = this.streamWs;
-          this.streamWs = null;
-          this.streamConnected = false;
-          this.quoteSubscribed = false;
-          this.activeChartSessions.clear();
-          safeCloseWebSocket(stalledWs);
-          this.scheduleReconnect();
-        }
-        const streamFresh =
-          this.streamConnected &&
-          this.lastStreamActivityAt > 0 &&
-          now - this.lastStreamActivityAt <= 65_000;
-        const staleThresholdMs = streamFresh ? 120_000 : 25_000;
-        const stale =
-          !this.cachedTicker || now - this.cachedTicker.updatedAt > staleThresholdMs;
-        if (stale) {
-          void this.getTicker(true).catch(() => {});
-        }
-      }, 20_000);
-      this.scannerFallbackTimer.unref?.();
-    }
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null;
+      if (this.disposed || (!this.wantTickerStream && this.desiredIntervals.size === 0)) return;
+      void this.refreshSubscribedSnapshot(true)
+        .catch(() => {})
+        .finally(() => {
+          this.scheduleNext15mRefresh();
+        });
+    }, delayMs);
+    this.refreshTimer.unref?.();
   }
 
-  private scheduleReconnect(): void {
-    if (this.disposed || this.reconnectTimer) return;
+  private async refreshSubscribedSnapshot(forceRefresh: boolean): Promise<void> {
+    if (this.disposed || this.refreshInFlight) return;
     if (!this.wantTickerStream && this.desiredIntervals.size === 0) return;
-    const delayMs = Math.min(20_000, (this.streamHasConnected ? 1_000 : 1_500) * Math.pow(2, this.reconnectAttempt));
-    this.reconnectAttempt += 1;
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      if (!this.disposed && (this.wantTickerStream || this.desiredIntervals.size > 0)) {
-        this.connectStream();
+
+    this.refreshInFlight = true;
+    try {
+      const ticker = await this.getTicker(forceRefresh);
+      if (ticker && (this.wantTickerStream || this.desiredIntervals.size > 0)) {
+        this.emitTicker(ticker);
       }
-    }, delayMs);
-    this.reconnectTimer.unref?.();
+
+      const intervals = Array.from(this.desiredIntervals);
+      for (const iv of intervals) {
+        if (this.disposed || !this.desiredIntervals.has(iv)) continue;
+        try {
+          const page = await this.getKlines({
+            interval: iv,
+            limit: 50,
+            bypassCache: forceRefresh,
+          });
+          if (page.klines.length === 0) continue;
+
+          const latest = page.klines[page.klines.length - 1];
+          const prevBar = page.klines.length >= 2 ? page.klines[page.klines.length - 2] : null;
+          const prevTracked = this.lastLiveBarByInterval.get(iv);
+
+          if (prevTracked && latest.time > prevTracked.time) {
+            const finalizedPrev: BybitKline = {
+              ...(prevBar && prevBar.time === prevTracked.time ? prevBar : prevTracked),
+              confirm: true,
+            };
+            this.emitKline(iv, finalizedPrev);
+          }
+
+          const liveBar: BybitKline = { ...latest, confirm: false };
+          this.lastLiveBarByInterval.set(iv, liveBar);
+          this.emitKline(iv, liveBar);
+        } catch {
+          // Keep last cached bars until next 15m tick
+        }
+      }
+    } finally {
+      this.refreshInFlight = false;
+    }
   }
 
   private teardownStream(): void {
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.scannerFallbackTimer) {
-      clearInterval(this.scannerFallbackTimer);
-      this.scannerFallbackTimer = null;
-    }
-    if (this.streamWs) {
-      const ws = this.streamWs;
-      this.streamWs = null;
-      safeCloseWebSocket(ws);
-    }
-    this.streamConnected = false;
-    this.quoteSubscribed = false;
-    this.activeChartSessions.clear();
-  }
-
-  private sendStreamPacket(ws: WebSocket, method: string, params: unknown[]): void {
-    if (ws.readyState !== WebSocket.OPEN) return;
-    try {
-      ws.send(encodeTradingViewPacket(method, params));
-    } catch {
-      // ignore send errors; close handler reconnects
-    }
-  }
-
-  private syncActiveStreamSubscriptions(): void {
-    const ws = this.streamWs;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-
-    if ((this.wantTickerStream || this.desiredIntervals.size > 0) && !this.quoteSubscribed) {
-      const qs = 'qs_cryptocap_usdtd';
-      this.sendStreamPacket(ws, 'quote_create_session', [qs]);
-      this.sendStreamPacket(ws, 'quote_set_fields', [
-        qs,
-        'ch',
-        'chp',
-        'lp',
-        'high_price',
-        'low_price',
-        'open_price',
-        'prev_close_price',
-        'volume',
-      ]);
-      this.sendStreamPacket(ws, 'quote_add_symbols', [qs, CRYPTOCAP_USDTD_SYMBOL]);
-      this.sendStreamPacket(ws, 'quote_fast_symbols', [qs, CRYPTOCAP_USDTD_SYMBOL]);
-      this.quoteSubscribed = true;
-    }
-
-    // Remove chart sessions no longer desired
-    for (const [csId, iv] of Array.from(this.activeChartSessions.entries())) {
-      if (!this.desiredIntervals.has(iv)) {
-        this.sendStreamPacket(ws, 'chart_delete_session', [csId]);
-        this.activeChartSessions.delete(csId);
-      }
-    }
-
-    // Add chart sessions newly desired
-    const subscribedIntervals = new Set(this.activeChartSessions.values());
-    for (const iv of this.desiredIntervals) {
-      if (subscribedIntervals.has(iv)) continue;
-      const csId = `cs_usdtd_${iv}`;
-      const symId = `sym_usdtd_${iv}`;
-      this.activeChartSessions.set(csId, iv);
-      this.sendStreamPacket(ws, 'chart_create_session', [csId, '']);
-      this.sendStreamPacket(ws, 'resolve_symbol', [
-        csId,
-        symId,
-        `={"adjustment":"splits","symbol":"${CRYPTOCAP_USDTD_SYMBOL}"}`,
-      ]);
-      this.sendStreamPacket(ws, 'create_series', [
-        csId,
-        'sds_1',
-        's1',
-        symId,
-        toTradingViewInterval(iv),
-        300,
-      ]);
-    }
-  }
-
-  private handleStreamPayload(body: string): void {
-    let msg: { m?: string; p?: unknown[] };
-    try {
-      msg = JSON.parse(body) as { m?: string; p?: unknown[] };
-    } catch {
-      return;
-    }
-    if (!msg || typeof msg.m !== 'string' || !Array.isArray(msg.p)) return;
-
-    if (msg.m === 'qsd') {
-      const payload = msg.p[1] as { n?: string; v?: Record<string, unknown> } | undefined;
-      if (!payload || payload.n !== CRYPTOCAP_USDTD_SYMBOL || !payload.v) return;
-      const v = payload.v;
-      const now = Date.now();
-      const prev = this.cachedTicker;
-      const delta: Partial<BybitTicker> = {
-        symbol: CRYPTOCAP_USDTD_SYMBOL,
-        updatedAt: now,
-      };
-      if (typeof v.lp === 'number' && Number.isFinite(v.lp)) {
-        delta.lastPrice = v.lp;
-        delta.markPrice = v.lp;
-        delta.indexPrice = v.lp;
-        delta.bid1Price = v.lp;
-        delta.ask1Price = v.lp;
-      }
-      if (typeof v.chp === 'number' && Number.isFinite(v.chp)) {
-        delta.price24hPcnt = v.chp / 100;
-      }
-      if (typeof v.prev_close_price === 'number' && Number.isFinite(v.prev_close_price)) {
-        delta.prevPrice24h = v.prev_close_price;
-      }
-      if (typeof v.high_price === 'number' && Number.isFinite(v.high_price)) {
-        delta.highPrice24h = v.high_price;
-      }
-      if (typeof v.low_price === 'number' && Number.isFinite(v.low_price)) {
-        delta.lowPrice24h = v.low_price;
-      }
-      if (typeof v.volume === 'number' && Number.isFinite(v.volume)) {
-        delta.volume24h = v.volume;
-      }
-
-      this.cachedTicker = {
-        symbol: CRYPTOCAP_USDTD_SYMBOL,
-        lastPrice: prev?.lastPrice ?? 0,
-        markPrice: prev?.markPrice ?? 0,
-        indexPrice: prev?.indexPrice ?? 0,
-        price24hPcnt: prev?.price24hPcnt ?? 0,
-        ...(prev?.prevPrice24h !== undefined ? { prevPrice24h: prev.prevPrice24h } : {}),
-        highPrice24h: prev?.highPrice24h ?? 0,
-        lowPrice24h: prev?.lowPrice24h ?? 0,
-        volume24h: prev?.volume24h ?? 0,
-        turnover24h: 0,
-        openInterest: 0,
-        openInterestValue: 0,
-        fundingRate: 0,
-        nextFundingTime: 0,
-        bid1Price: prev?.bid1Price ?? 0,
-        ask1Price: prev?.ask1Price ?? 0,
-        ...delta,
-        updatedAt: now,
-      };
-      this.emitTicker(delta);
-      return;
-    }
-
-    if (msg.m === 'timescale_update' || msg.m === 'du') {
-      const csId = typeof msg.p[0] === 'string' ? msg.p[0] : '';
-      const iv = this.activeChartSessions.get(csId);
-      if (!iv) return;
-      const obj = msg.p[1] as { sds_1?: { s?: TvRawBarEntry[] } } | undefined;
-      const entries = obj?.sds_1?.s;
-      if (!Array.isArray(entries) || entries.length === 0) return;
-      const bars = parseTradingViewBars(entries);
-      if (bars.length === 0) return;
-
-      let map = this.liveSeriesByInterval.get(iv);
-      if (!map) {
-        map = new Map<number, BybitKline>();
-        this.liveSeriesByInterval.set(iv, map);
-      }
-
-      const prevLast = this.lastLiveBarByInterval.get(iv);
-      for (const bar of bars) {
-        map.set(bar.time, bar);
-      }
-      if (map.size > 1000) {
-        const sortedTimes = Array.from(map.keys()).sort((a, b) => a - b);
-        for (const oldTime of sortedTimes.slice(0, map.size - 1000)) {
-          map.delete(oldTime);
-        }
-      }
-
-      if (msg.m === 'du') {
-        for (const bar of bars) {
-          if (prevLast && bar.time > prevLast.time && !prevLast.confirm) {
-            const finalizedPrev: BybitKline = { ...prevLast, confirm: true };
-            map.set(finalizedPrev.time, finalizedPrev);
-            this.emitKline(iv, finalizedPrev);
-          }
-          const liveBar: BybitKline = { ...bar, confirm: false };
-          this.lastLiveBarByInterval.set(iv, liveBar);
-          this.emitKline(iv, liveBar);
-
-          // Also keep cachedTicker synchronized with latest live price tick
-          if (this.cachedTicker && bar.close > 0) {
-            const delta: Partial<BybitTicker> = {
-              symbol: CRYPTOCAP_USDTD_SYMBOL,
-              lastPrice: bar.close,
-              markPrice: bar.close,
-              indexPrice: bar.close,
-              updatedAt: Date.now(),
-            };
-            if (this.cachedTicker.prevPrice24h && this.cachedTicker.prevPrice24h > 0) {
-              delta.price24hPcnt =
-                (bar.close - this.cachedTicker.prevPrice24h) /
-                this.cachedTicker.prevPrice24h;
-            }
-            this.cachedTicker = { ...this.cachedTicker, ...delta };
-            this.emitTicker(delta);
-          }
-        }
-      } else {
-        const latest = bars[bars.length - 1];
-        this.lastLiveBarByInterval.set(iv, { ...latest, confirm: false });
-      }
+    if (this.refreshTimer) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = null;
     }
   }
 
@@ -682,23 +426,6 @@ export class CryptocapUsdtDFeed {
       return cached.data;
     }
 
-    // Fast path for latest bars when streaming session already holds >= limit fresh bars
-    if (!options.bypassCache && endMs === undefined) {
-      const liveMap = this.liveSeriesByInterval.get(options.interval);
-      if (liveMap && liveMap.size >= limit && this.streamConnected) {
-        const sorted = Array.from(liveMap.values()).sort((a, b) => a.time - b.time);
-        const sliced = sorted.slice(-limit);
-        const nextEndMs = sliced.length > 0 && sliced[0].startTimeMs > 1 ? sliced[0].startTimeMs - 1 : null;
-        return {
-          symbol: CRYPTOCAP_USDTD_SYMBOL,
-          interval: options.interval,
-          klines: sliced,
-          nextEndMs,
-          hasMore: sliced.length >= Math.min(limit, 20) && nextEndMs !== null,
-        };
-      }
-    }
-
     const existingFlight = this.historyInFlight.get(cacheKey);
     if (existingFlight) return existingFlight;
 
@@ -725,7 +452,7 @@ export class CryptocapUsdtDFeed {
           hasMore,
         };
 
-        // Keep live buffer warm with latest query bars
+        // Keep latest bar cache warm
         if (endMs === undefined && bars.length > 0) {
           let liveMap = this.liveSeriesByInterval.get(options.interval);
           if (!liveMap) {
@@ -735,7 +462,7 @@ export class CryptocapUsdtDFeed {
           for (const b of bars) liveMap.set(b.time, b);
         }
 
-        const ttlMs = endMs !== undefined ? HISTORICAL_CACHE_TTL_MS : 1_200;
+        const ttlMs = HISTORICAL_CACHE_TTL_MS;
         this.historyCache.set(cacheKey, { data: page, fetchedAt: Date.now(), ttlMs });
         if (this.historyCache.size > 150) {
           const oldest = this.historyCache.keys().next().value;

@@ -61,6 +61,7 @@ interface WorkstationTopToolbarProps {
   activeAlertCount: number;
   replayActive: boolean;
   rightSidebarOpen: boolean;
+  aiBotEnabled?: boolean;
   saveStatus: string | null;
   user: UserProfile | null;
   firebaseUsername?: string | null;
@@ -115,6 +116,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
   activeAlertCount,
   replayActive,
   rightSidebarOpen,
+  aiBotEnabled = false,
   saveStatus,
   user,
   firebaseUsername = null,
@@ -309,6 +311,22 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
           <ChevronDown className="w-3 h-3 text-muted-foreground" aria-hidden="true" />
         </Button>
 
+        {/* AI Chart Bot Button (enabled via Settings — placed beside search) */}
+        {aiBotEnabled && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onOpenAiBot}
+            aria-label="Open Sentinel AI Chart Bot"
+            title="Sentinel AI Chart Bot"
+            className="hidden lg:inline-flex items-center gap-1 px-1.5 h-8 text-xs font-medium text-chart-1 hover:bg-accent whitespace-nowrap shrink-0"
+          >
+            <Bot className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden 2xl:inline">AI Bot</span>
+          </Button>
+        )}
+
         <Separator orientation="vertical" className="hidden lg:inline-block h-4 shrink-0" />
 
         {/* Quick Favorite Timeframe Strip */}
@@ -469,20 +487,6 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
             </div>
           )}
         </div>
-
-        {/* AI Chart Bot Button */}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={onOpenAiBot}
-          aria-label="Open Sentinel AI Chart Bot"
-          title="Sentinel AI Chart Bot"
-          className="hidden lg:inline-flex items-center gap-1 px-1.5 h-8 text-xs font-medium text-chart-1 hover:bg-accent whitespace-nowrap shrink-0"
-        >
-          <Bot className="w-3.5 h-3.5" aria-hidden="true" />
-          <span className="hidden 2xl:inline">AI Bot</span>
-        </Button>
 
         {/* Indicators & SMC Button */}
         <Button
@@ -693,17 +697,19 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
           <Search className="w-4 h-4" aria-hidden="true" />
         </Button>
 
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          onClick={onOpenAiBot}
-          aria-label="Open Sentinel AI Chart Bot"
-          title="Sentinel AI Chart Bot"
-          className="lg:hidden text-chart-1 hover:bg-accent"
-        >
-          <Bot className="w-4 h-4" aria-hidden="true" />
-        </Button>
+        {aiBotEnabled && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={onOpenAiBot}
+            aria-label="Open Sentinel AI Chart Bot"
+            title="Sentinel AI Chart Bot"
+            className="lg:hidden text-chart-1 hover:bg-accent"
+          >
+            <Bot className="w-4 h-4" aria-hidden="true" />
+          </Button>
+        )}
 
         <Button
           type="button"

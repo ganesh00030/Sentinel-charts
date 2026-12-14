@@ -1,7 +1,6 @@
 import {
   ArrowLeftRight,
   Bell,
-  Bot,
   Calendar,
   Camera,
   CandlestickChart,
@@ -41,7 +40,6 @@ interface MobileAllSettingsSheetProps {
   onOpenIndicators: () => void;
   onOpenDrawings: () => void;
   onOpenTradePanel: () => void;
-  onOpenAiBot: () => void;
   onOpenSnapshot: () => void;
   onToggleReplay: () => void;
   onToggleFullscreen: () => void;
@@ -80,7 +78,6 @@ export function MobileAllSettingsSheet({
   onOpenIndicators,
   onOpenDrawings,
   onOpenTradePanel,
-  onOpenAiBot,
   onOpenSnapshot,
   onToggleReplay,
   onToggleFullscreen,
@@ -270,16 +267,6 @@ export function MobileAllSettingsSheet({
                 >
                   <PenTool className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
                   <span className="truncate">Drawings & Favs</span>
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => runAndClose(onOpenAiBot)}
-                  className="justify-start gap-2 px-3 py-2 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
-                >
-                  <Bot className="w-4 h-4 text-chart-1 shrink-0" aria-hidden="true" />
-                  <span className="truncate">AI Chart Bot</span>
                 </Button>
 
                 <Button

@@ -83,11 +83,6 @@ export interface SnapIndicator {
   price: number;
 }
 
-export interface PriceHeatmapOptions {
-  enabled: boolean;
-  klines: BybitKline[];
-}
-
 export interface VolumeProfileOptions {
   enabled: boolean;
   klines: BybitKline[];
@@ -178,137 +173,6 @@ function drawZoneMidLine(
   ctx.moveTo(left + 1, midY);
   ctx.lineTo(right - 1, midY);
   ctx.stroke();
-  ctx.restore();
-}
-
-function heatmapColorForIntensity(intensity: number): { band: string; bar: string } {
-  const t = Math.max(0, Math.min(1, intensity));
-  if (t < 0.35) {
-    // Deep Indigo -> Cyan
-    const p = t / 0.35;
-    const r = Math.round(30 + p * 8);
-    const g = Math.round(58 + p * 124);
-    const b = Math.round(138 + p * 74);
-    return {
-      band: `rgba(${r}, ${g}, ${b}, ${(0.04 + t * 0.14).toFixed(3)})`,
-      bar: `rgba(${r}, ${g}, ${b}, ${(0.25 + t * 0.35).toFixed(3)})`,
-    };
-  }
-  if (t < 0.7) {
-    // Cyan -> Amber
-    const p = (t - 0.35) / 0.35;
-    const r = Math.round(38 + p * 207);
-    const g = Math.round(182 - p * 24);
-    const b = Math.round(212 - p * 201);
-    return {
-      band: `rgba(${r}, ${g}, ${b}, ${(0.09 + p * 0.1).toFixed(3)})`,
-      bar: `rgba(${r}, ${g}, ${b}, ${(0.45 + p * 0.25).toFixed(3)})`,
-    };
-  }
-  // Amber -> Hot Coral / Emerald-Gold peak
-  const p = (t - 0.7) / 0.3;
-  const r = Math.round(245 + p * 6);
-  const g = Math.round(158 - p * 78);
-  const b = Math.round(11 + p * 35);
-  return {
-    band: `rgba(${r}, ${g}, ${b}, ${(0.18 + p * 0.14).toFixed(3)})`,
-    bar: `rgba(${r}, ${g}, ${b}, ${(0.72 + p * 0.22).toFixed(3)})`,
-  };
-}
-
-function renderPriceHeatmap(
-  ctx: CanvasRenderingContext2D,
-  mapper: CoordMapper,
-  klines: BybitKline[]
-): void {
-  if (klines.length < 5) return;
-  const { width, height, priceToY } = mapper;
-  const recent = klines.slice(-180);
-
-  let minP = Infinity;
-  let maxP = -Infinity;
-  for (const c of recent) {
-    if (c.low < minP) minP = c.low;
-    if (c.high > maxP) maxP = c.high;
-  }
-  if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) return;
-
-  const bucketCount = 36;
-  const step = (maxP - minP) / bucketCount;
-  const volumes = new Float64Array(bucketCount);
-
-  for (const c of recent) {
-    const startIdx = Math.max(0, Math.min(bucketCount - 1, Math.floor((c.low - minP) / step)));
-    const endIdx = Math.max(0, Math.min(bucketCount - 1, Math.floor((c.high - minP) / step)));
-    const span = Math.max(1, endIdx - startIdx + 1);
-    const perBucket = (c.volume || 1) / span;
-    for (let i = startIdx; i <= endIdx; i += 1) {
-      volumes[i] += perBucket;
-    }
-  }
-
-  let maxVol = 0;
-  let pocIndex = 0;
-  for (let i = 0; i < bucketCount; i += 1) {
-    if (volumes[i] > maxVol) {
-      maxVol = volumes[i];
-      pocIndex = i;
-    }
-  }
-  if (maxVol <= 0) return;
-
-  ctx.save();
-  const maxBarW = Math.min(110, Math.max(44, width * 0.18));
-
-  for (let i = 0; i < bucketCount; i += 1) {
-    const intensity = volumes[i] / maxVol;
-    if (intensity < 0.08) continue;
-
-    const pLow = minP + i * step;
-    const pHigh = pLow + step;
-    const yTop = priceToY(pHigh);
-    const yBot = priceToY(pLow);
-    if (yTop === null || yBot === null) continue;
-    if (yBot < 0 || yTop > height) continue;
-
-    const bandTop = Math.min(yTop, yBot);
-    const bandH = Math.max(1.5, Math.abs(yBot - yTop));
-    const { band, bar } = heatmapColorForIntensity(intensity);
-
-    // Subtle full-width heat band for high-density zones
-    if (intensity >= 0.22) {
-      ctx.fillStyle = band;
-      ctx.fillRect(0, bandTop, width, bandH);
-    }
-
-    // Crisp right-aligned volume density profile bar
-    const barW = Math.max(3, intensity * maxBarW);
-    ctx.fillStyle = bar;
-    ctx.fillRect(width - barW, bandTop + 0.5, barW, Math.max(1, bandH - 1));
-  }
-
-  // Highlight Point of Control (highest volume density price level)
-  const pocPrice = minP + (pocIndex + 0.5) * step;
-  const pocY = priceToY(pocPrice);
-  if (pocY !== null && pocY > 8 && pocY < height - 8) {
-    ctx.strokeStyle = 'rgba(251, 191, 36, 0.72)';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([3, 3]);
-    ctx.beginPath();
-    ctx.moveTo(0, Math.round(pocY) + 0.5);
-    ctx.lineTo(width, Math.round(pocY) + 0.5);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.font = '600 9px "JetBrains Mono", monospace';
-    const label = `POC ${formatPrice(pocPrice, mapper.priceScale)}`;
-    const tw = ctx.measureText(label).width;
-    ctx.fillStyle = 'rgba(0, 224, 255, 0.92)';
-    ctx.fillRect(width - tw - 12, pocY - 13, tw + 8, 13);
-    ctx.fillStyle = '#07090e';
-    ctx.fillText(label, width - tw - 8, pocY - 3);
-  }
-
   ctx.restore();
 }
 
@@ -1303,7 +1167,7 @@ export function renderChartOverlay(
   drawings: ChartDrawing[],
   selectedDrawingId: string | null,
   draft: ActiveDraft | null,
-  heatmap?: PriceHeatmapOptions,
+  _reservedOverlay?: unknown,
   snapIndicator?: SnapIndicator | null,
   sessionBoxes?: SessionBoxesOptions,
   sessionBreaks?: SessionBreaksOptions,
@@ -1319,7 +1183,7 @@ export function renderChartOverlay(
   const { width, height, priceScale, timeToX, priceToY } = mapper;
   ctx.clearRect(0, 0, width, height);
 
-  // 0a. Render UTC Trading Session Boxes (behind heatmap, candles, SMC & drawings)
+  // 0a. Render UTC Trading Session Boxes (behind candles, SMC & drawings)
   if (sessionBoxes?.enabled && sessionBoxes.klines.length > 1) {
     renderSessionBoxes(ctx, mapper, sessionBoxes.klines);
   }
@@ -1327,11 +1191,6 @@ export function renderChartOverlay(
   // 0a-2. Render Vertical Session Breaks (UTC 00:00 boundaries)
   if (sessionBreaks?.enabled && sessionBreaks.klines.length > 1) {
     renderSessionBreaks(ctx, mapper, sessionBreaks.klines, sessionBreaks.color);
-  }
-
-  // 0b. Render Price Heatmap Overlay (behind candles, SMC & drawings)
-  if (heatmap?.enabled && heatmap.klines.length > 0) {
-    renderPriceHeatmap(ctx, mapper, heatmap.klines);
   }
 
   // 0b-1. Render Visible-Range Volume Profile Histogram & HVN on right axis
