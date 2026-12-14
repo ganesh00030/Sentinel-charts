@@ -48,7 +48,6 @@ import {
   type CandleStyleConfig,
   type ChartDrawing,
   type TrendlineAlertGeometry,
-  type ChartAlertSettings,
   type ChartPaneConfig,
   type ChartSettings,
   type ChartType,
@@ -128,10 +127,6 @@ import {
   mergeBackendAlertsSnapshot,
   mergeFirebaseAlertsSnapshot,
 } from './lib/alertMerge';
-import {
-  installAlertAudioUnlockListeners,
-  maybePlayAlertChimeForLog,
-} from './lib/alertAudio';
 import {
   SMC_JSON_REPLACEMENT_EPOCH,
   dedupeSmcSentinelRules,
@@ -882,8 +877,6 @@ export default function App() {
     }
     return DEFAULT_CHART_SETTINGS;
   });
-  const chartSettingsRef = useRef<ChartSettings>(chartSettings);
-  chartSettingsRef.current = chartSettings;
   const [customScripts, setCustomScripts] = useState<CustomIndicatorScript[]>(INITIAL_SCRIPTS);
   const [activeKlinesState, setActiveKlinesState] = useState<{
     symbol: string;
@@ -1614,15 +1607,13 @@ export default function App() {
         triggeredAt: log.triggeredAt,
         allowForegroundWebNotification: view.isTest,
       });
-      void maybePlayAlertChimeForLog(log, chartSettingsRef.current.alerts);
     },
     [scheduleToastAutoDismiss, updateLastSeenAlertWatermark]
   );
 
-  // 0. Initialize Android native shell (OLED StatusBar + viewport / mobile-landscape fullscreen listener + Web Audio unlock)
+  // 0. Initialize Android native shell (OLED StatusBar + viewport / mobile-landscape fullscreen listener)
   useEffect(() => {
     void initNativeAndroidShell();
-    const removeAudioUnlock = installAlertAudioUnlockListeners();
     const updateOrientation = () => {
       const nextDesktop = window.innerWidth >= 1024;
       setIsDesktopViewport((prev) => (prev === nextDesktop ? prev : nextDesktop));
@@ -1639,7 +1630,6 @@ export default function App() {
     const screenOrientation = window.screen?.orientation;
     screenOrientation?.addEventListener?.('change', updateOrientation);
     return () => {
-      removeAudioUnlock();
       window.removeEventListener('resize', updateOrientation);
       window.removeEventListener('orientationchange', updateOrientation);
       screenOrientation?.removeEventListener?.('change', updateOrientation);
@@ -1694,16 +1684,6 @@ export default function App() {
       showClock: next.events.showSessionClock,
       showSessionBoxes: next.events.showSessionBoxes,
     });
-  }, []);
-
-  const handleChangeAlertAudioSettings = useCallback((patch: Partial<ChartAlertSettings>) => {
-    setChartSettings((prev) => ({
-      ...prev,
-      alerts: {
-        ...prev.alerts,
-        ...patch,
-      },
-    }));
   }, []);
 
   const handleUpdateCandleStyle = useCallback((next: CandleStyleConfig) => {
@@ -7088,8 +7068,6 @@ export default function App() {
                     onSaveNotificationSettings={handleSaveNotificationSettings}
                     onVerifyTelegram={handleVerifyTelegram}
                     onSetupTelegramTopics={handleSetupTelegramTopics}
-                    alertAudioSettings={chartSettings.alerts}
-                    onChangeAlertAudioSettings={handleChangeAlertAudioSettings}
                     onOpenAuth={() => setAuthModalOpen(true)}
                   />
                 }
@@ -7302,8 +7280,6 @@ export default function App() {
               onSaveNotificationSettings={handleSaveNotificationSettings}
               onVerifyTelegram={handleVerifyTelegram}
               onSetupTelegramTopics={handleSetupTelegramTopics}
-              alertAudioSettings={chartSettings.alerts}
-              onChangeAlertAudioSettings={handleChangeAlertAudioSettings}
               onOpenAuth={() => setAuthModalOpen(true)}
             />
           </div>
@@ -7530,8 +7506,6 @@ export default function App() {
                   onSaveNotificationSettings={handleSaveNotificationSettings}
                   onVerifyTelegram={handleVerifyTelegram}
                   onSetupTelegramTopics={handleSetupTelegramTopics}
-                  alertAudioSettings={chartSettings.alerts}
-                  onChangeAlertAudioSettings={handleChangeAlertAudioSettings}
                   onOpenAuth={() => setAuthModalOpen(true)}
                 />
               )}

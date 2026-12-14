@@ -6,7 +6,6 @@ import type {
 } from '../../shared/types';
 import { fetchAiBotStatus } from '../lib/api';
 import { ConnectivityDiagnosticsModal } from './ConnectivityDiagnosticsModal';
-import { NotificationSoundsCard } from './NotificationSoundsCard';
 import {
   Dialog,
   DialogContent,
@@ -416,9 +415,6 @@ export function WorkspaceSettingsModal({
                 </button>
               </div>
             </section>
-
-            {/* Notification Chime Sounds (.wav Downloads) */}
-            <NotificationSoundsCard />
 
             {/* Connectivity Diagnostics Panel Link */}
             <section className="bg-background/70 border border-border rounded-lg p-3.5 flex items-center justify-between gap-2">

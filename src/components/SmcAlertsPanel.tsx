@@ -104,7 +104,6 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Switch } from '@/components/ui/switch';
-import { NotificationSoundsCard } from './NotificationSoundsCard';
 
 export interface TelegramVerifyResult {
   ok: boolean;
@@ -2727,8 +2726,6 @@ export const SmcAlertsPanel = memo(function SmcAlertsPanel({
               </div>
             )}
           </div>
-
-          <NotificationSoundsCard defaultOpen />
           </div>
         </div>
       )}

@@ -51,11 +51,6 @@ interface SentinelDevicePlugin {
     jsonText: string;
     filename: string;
   }): Promise<{ saved: boolean; uri?: string; location?: string }>;
-  saveNotificationSoundFile(options: {
-    base64Wav: string;
-    filename: string;
-    title?: string;
-  }): Promise<{ saved: boolean; uri?: string; location?: string }>;
   shareSnapshotImage(options: {
     dataUrl: string;
     filename: string;
@@ -792,42 +787,6 @@ export async function saveJsonBackupToDevice(
   return {
     saved: true,
     message: `Backup JSON downloaded (${filename})`,
-  };
-}
-
-export async function saveAudioChimeWavToDevice(
-  wavBytes: Uint8Array,
-  filename: string,
-  title: string
-): Promise<{ saved: boolean; message: string }> {
-  if (isNativeAndroid()) {
-    let binary = '';
-    const chunkSize = 0x8000;
-    for (let i = 0; i < wavBytes.length; i += chunkSize) {
-      binary += String.fromCharCode(...wavBytes.subarray(i, i + chunkSize));
-    }
-    const base64Wav = btoa(binary);
-    const res = await SentinelDevice.saveNotificationSoundFile({
-      base64Wav,
-      filename,
-      title,
-    });
-    if (!res?.saved) {
-      throw new Error('Could not save notification sound to Android Notifications folder.');
-    }
-    const loc = res.location || `Notifications/Sentinel Chart/${filename}`;
-    return {
-      saved: true,
-      message: `Saved to ${loc} — pick it in Android App Info -> Notifications -> Sound.`,
-    };
-  }
-
-  const copy = wavBytes.slice();
-  const blob = new Blob([copy], { type: 'audio/wav' });
-  triggerBrowserBlobDownload(blob, filename);
-  return {
-    saved: true,
-    message: `Downloaded ${filename} — copy to your phone Notifications folder to set as app sound.`,
   };
 }
 

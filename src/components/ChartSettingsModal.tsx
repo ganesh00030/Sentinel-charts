@@ -5,19 +5,15 @@ import {
   CandlestickChart,
   LineChart,
   Paintbrush,
-  Play,
   RotateCcw,
   SlidersHorizontal,
   TrendingUp,
-  Volume2,
   X,
 } from 'lucide-react';
 import {
   DEFAULT_CHART_SETTINGS,
-  type AlertChimeSoundId,
   type ChartSettings,
 } from '../../shared/types';
-import { ALERT_CHIME_SOUND_OPTIONS, playAlertChime } from '../lib/alertAudio';
 import { TIMEZONE_OPTIONS } from '../lib/timezones';
 import {
   Dialog,
@@ -731,115 +727,22 @@ export function ChartSettingsModal({
                   />
                   <span>Only active alerts</span>
                 </label>
-                <div className="pt-1 border-t border-border/70 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="flex items-center gap-2.5 cursor-pointer">
-                      <Checkbox
-                        data-testid="chart-settings-chime-enabled"
-                        checked={draft.alerts.alertChimeEnabled}
-                        onCheckedChange={(c) =>
-                          updateSection('alerts', { alertChimeEnabled: Boolean(c) })
-                        }
-                      />
-                      <span className="inline-flex items-center gap-1.5">
-                        <Volume2 className="w-3.5 h-3.5 text-primary shrink-0" aria-hidden="true" />
-                        <span>Audio alert chime</span>
-                      </span>
-                    </label>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      data-testid="chart-settings-chime-test"
-                      disabled={
-                        !draft.alerts.alertChimeEnabled ||
-                        draft.alerts.alertChimeSound === 'none' ||
-                        draft.alerts.alertSoundVolume <= 0
-                      }
-                      onClick={() =>
-                        void playAlertChime(
-                          draft.alerts.alertChimeSound,
-                          draft.alerts.alertSoundVolume
-                        )
-                      }
-                      className="h-7 px-2.5 text-[11px] font-semibold gap-1"
-                    >
-                      <Play className="w-3 h-3 fill-current" aria-hidden="true" />
-                      <span>Test</span>
-                    </Button>
-                  </div>
-
-                  <div className="grid grid-cols-[130px_1fr] items-center gap-3">
-                    <span className={!draft.alerts.alertChimeEnabled ? 'text-muted-foreground' : ''}>
-                      Chime tone
-                    </span>
-                    <NativeSelect
-                      aria-label="Audio alert chime tone"
-                      disabled={!draft.alerts.alertChimeEnabled}
-                      value={draft.alerts.alertChimeSound}
-                      onChange={(e) =>
-                        updateSection('alerts', {
-                          alertChimeSound: e.target.value as AlertChimeSoundId,
-                        })
-                      }
-                      className="h-8 text-xs"
-                    >
-                      {ALERT_CHIME_SOUND_OPTIONS.map((opt) => (
-                        <NativeSelectOption key={opt.id} value={opt.id}>
-                          {opt.label}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                  </div>
-
-                  <div className="grid grid-cols-[130px_1fr_36px] items-center gap-3">
-                    <span className={!draft.alerts.alertChimeEnabled ? 'text-muted-foreground' : ''}>
-                      Alert volume
-                    </span>
-                    <Slider
-                      min={0}
-                      max={100}
-                      disabled={!draft.alerts.alertChimeEnabled}
-                      value={[draft.alerts.alertSoundVolume]}
-                      onValueChange={(val) => {
-                        const v = Array.isArray(val) ? val[0] : val;
-                        if (typeof v === 'number') updateSection('alerts', { alertSoundVolume: v });
-                      }}
-                    />
-                    <span className="font-mono-tabular text-[11px] text-right text-muted-foreground">
-                      {draft.alerts.alertSoundVolume}%
-                    </span>
-                  </div>
-
-                  <div className="pl-6 space-y-2">
-                    <label className="flex items-center gap-2.5 cursor-pointer text-[11.5px]">
-                      <Checkbox
-                        disabled={!draft.alerts.alertChimeEnabled}
-                        checked={draft.alerts.alertChimeUserAlerts}
-                        onCheckedChange={(c) =>
-                          updateSection('alerts', { alertChimeUserAlerts: Boolean(c) })
-                        }
-                      />
-                      <span className={!draft.alerts.alertChimeEnabled ? 'text-muted-foreground' : ''}>
-                        Play chime on user-defined price &amp; indicator alerts
-                      </span>
-                    </label>
-                    <label className="flex items-center gap-2.5 cursor-pointer text-[11.5px]">
-                      <Checkbox
-                        disabled={!draft.alerts.alertChimeEnabled}
-                        checked={draft.alerts.alertChimeSmcAlerts}
-                        onCheckedChange={(c) =>
-                          updateSection('alerts', { alertChimeSmcAlerts: Boolean(c) })
-                        }
-                      />
-                      <span className={!draft.alerts.alertChimeEnabled ? 'text-muted-foreground' : ''}>
-                        Play chime on SMC Sentinel condition triggers
-                      </span>
-                    </label>
-                  </div>
+                <div className="grid grid-cols-[130px_1fr_36px] items-center gap-3">
+                  <span>Alert volume</span>
+                  <Slider
+                    min={0}
+                    max={100}
+                    value={[draft.alerts.alertSoundVolume]}
+                    onValueChange={(val) => {
+                      const v = Array.isArray(val) ? val[0] : val;
+                      if (typeof v === 'number') updateSection('alerts', { alertSoundVolume: v });
+                    }}
+                  />
+                  <span className="font-mono-tabular text-[11px] text-right text-muted-foreground">
+                    {draft.alerts.alertSoundVolume}%
+                  </span>
                 </div>
-
-                <label className="flex items-center gap-2.5 cursor-pointer pt-1 border-t border-border/70">
+                <label className="flex items-center gap-2.5 cursor-pointer">
                   <Checkbox
                     checked={draft.alerts.autoHideToasts}
                     onCheckedChange={(c) => updateSection('alerts', { autoHideToasts: Boolean(c) })}

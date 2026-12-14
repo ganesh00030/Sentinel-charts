@@ -1480,24 +1480,6 @@ export interface GoToDateRequest {
   nonce: number;
 }
 
-export type AlertChimeSoundId =
-  | 'sentinel_chime'
-  | 'soft_bell'
-  | 'triple_pulse'
-  | 'radar_ping'
-  | 'none';
-
-export interface ChartAlertSettings {
-  showAlertLines: boolean;
-  onlyActiveAlerts: boolean;
-  alertSoundVolume: number;
-  alertChimeEnabled: boolean;
-  alertChimeSound: AlertChimeSoundId;
-  alertChimeUserAlerts: boolean;
-  alertChimeSmcAlerts: boolean;
-  autoHideToasts: boolean;
-}
-
 export interface ChartSettings {
   symbol: {
     colorBarsOnPrevClose: boolean;
@@ -1562,7 +1544,12 @@ export interface ChartSettings {
     extendedPriceLines: boolean;
     orderPositionAlignment: 'left' | 'right';
   };
-  alerts: ChartAlertSettings;
+  alerts: {
+    showAlertLines: boolean;
+    onlyActiveAlerts: boolean;
+    alertSoundVolume: number;
+    autoHideToasts: boolean;
+  };
   events: {
     showSessionBreaks: boolean;
     sessionBreaksColor: string;
@@ -1648,10 +1635,6 @@ export const DEFAULT_CHART_SETTINGS: ChartSettings = {
     showAlertLines: true,
     onlyActiveAlerts: true,
     alertSoundVolume: 75,
-    alertChimeEnabled: true,
-    alertChimeSound: 'sentinel_chime',
-    alertChimeUserAlerts: true,
-    alertChimeSmcAlerts: true,
     autoHideToasts: true,
   },
   events: {
@@ -1749,28 +1732,6 @@ export function mergeChartSettings(raw?: Partial<ChartSettings> | null): ChartSe
     }
   }
 
-  const rawAlerts = raw.alerts as Partial<ChartAlertSettings> | undefined;
-  const validSounds = new Set<AlertChimeSoundId>([
-    'sentinel_chime',
-    'soft_bell',
-    'triple_pulse',
-    'radar_ping',
-    'none',
-  ]);
-  const mergedAlerts: ChartAlertSettings = {
-    ...DEFAULT_CHART_SETTINGS.alerts,
-    ...(rawAlerts ?? {}),
-    alertSoundVolume:
-      typeof rawAlerts?.alertSoundVolume === 'number' &&
-      Number.isFinite(rawAlerts.alertSoundVolume)
-        ? Math.max(0, Math.min(100, Math.round(rawAlerts.alertSoundVolume)))
-        : DEFAULT_CHART_SETTINGS.alerts.alertSoundVolume,
-    alertChimeSound:
-      rawAlerts?.alertChimeSound && validSounds.has(rawAlerts.alertChimeSound)
-        ? rawAlerts.alertChimeSound
-        : DEFAULT_CHART_SETTINGS.alerts.alertChimeSound,
-  };
-
   return {
     colorDefaultsVersion: CURRENT_CHART_COLOR_DEFAULTS_VERSION,
     symbol: mergedSymbol,
@@ -1778,7 +1739,7 @@ export function mergeChartSettings(raw?: Partial<ChartSettings> | null): ChartSe
     scales: { ...DEFAULT_CHART_SETTINGS.scales, ...(raw.scales ?? {}) },
     canvas: mergedCanvas,
     trading: mergedTrading,
-    alerts: mergedAlerts,
+    alerts: { ...DEFAULT_CHART_SETTINGS.alerts, ...(raw.alerts ?? {}) },
     events: { ...DEFAULT_CHART_SETTINGS.events, ...(raw.events ?? {}) },
   };
 }
