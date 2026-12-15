@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import type { BybitTicker, WatchlistCollection } from '../../shared/types.ts';
 import {
   computeTickerChange24h,
+  computeTickerDayChange,
+  computeTickerDayChangePcnt,
   createWatchlistSection,
   deleteWatchlistSection,
   formatPriceChange,
@@ -18,6 +20,10 @@ import {
 } from '../../src/lib/watchlistSort.ts';
 import { shouldAllowHapticTick } from '../../src/lib/nativeBridge.ts';
 import { parseFullTicker } from '../bybit/parser.ts';
+import {
+  getUtcDayStartMs,
+  resolvePrevDayCloseFromDailyKlines,
+} from '../../shared/dailyBaseline.ts';
 
 function makeTicker(
   symbol: string,
@@ -406,6 +412,157 @@ test('computeWheelDrumSlots renders 7-slot 3D perspective curve without duplicat
   assert.equal(new Set(shortSlots.map((s) => s.item)).size, 5);
   assert.equal(shortSlots.find((s) => s.slotOffset === 0)?.item, '5');
   assert.equal(shortSlots.find((s) => s.slotOffset === -1)?.item, 'D');
+});
+
+test('resolvePrevDayCloseFromDailyKlines aligns strictly to UTC 00:00 Day candle boundary', () => {
+  const nowMs = Date.UTC(2026, 11, 15, 4, 30, 0); // 2026-12-15 04:30 UTC
+  const todayStart = getUtcDayStartMs(nowMs);
+  assert.equal(todayStart, Date.UTC(2026, 11, 15, 0, 0, 0));
+
+  const prevStart = todayStart - 86_400_000;
+  const twoBars = [
+    {
+      time: prevStart / 1000,
+      startTimeMs: prevStart,
+      open: 1469.64,
+      high: 1480,
+      low: 1370,
+      close: 1383.68,
+      volume: 100,
+      turnover: 1000,
+    },
+    {
+      time: todayStart / 1000,
+      startTimeMs: todayStart,
+      open: 1383.7,
+      high: 1390,
+      low: 1372,
+      close: 1375.84,
+      volume: 50,
+      turnover: 500,
+    },
+  ];
+  assert.equal(resolvePrevDayCloseFromDailyKlines(twoBars, nowMs), 1383.68);
+
+  // Immediately after UTC midnight before today's candle arrives: picks latest closed candle
+  assert.equal(resolvePrevDayCloseFromDailyKlines([twoBars[0]], nowMs), 1383.68);
+
+  // New listing with only today's candle: falls back to today's open
+  assert.equal(resolvePrevDayCloseFromDailyKlines([twoBars[1]], nowMs), 1383.7);
+});
+
+test('computeTickerDayChange and computeTickerDayChangePcnt prefer prevDayClose over rolling 24h and drive sorting', () => {
+  // ETH rolling 24h was -6.38% (prevPrice24h=1469.64), while UTC Day candle is -0.57% (prevDayClose=1383.68)
+  const eth: BybitTicker = {
+    ...makeTicker('ETHUSDT', 1375.84, -0.0638, 1469.64),
+    prevDayClose: 1383.68,
+  };
+  const btc: BybitTicker = {
+    ...makeTicker('BTCUSDT', 44797.2, -0.0511, 47209.16),
+    prevDayClose: 45718.9,
+  };
+  const fallbackOnly = makeTicker('SOLUSDT', 55.01, -0.0476, 57.76);
+
+  assert.ok(Math.abs((computeTickerDayChange(eth) ?? 0) - -7.84) < 1e-6);
+  assert.ok(Math.abs(((computeTickerDayChangePcnt(eth) ?? 0) * 100) - -0.566605) < 1e-4);
+
+  assert.ok(Math.abs((computeTickerDayChange(btc) ?? 0) - -921.7) < 1e-6);
+  assert.ok(Math.abs(((computeTickerDayChangePcnt(btc) ?? 0) * 100) - -2.016015) < 1e-4);
+
+  // Fallback when prevDayClose has not hydrated yet
+  assert.ok(Math.abs((computeTickerDayChange(fallbackOnly) ?? 0) - -2.75) < 1e-6);
+  assert.equal(computeTickerDayChangePcnt(fallbackOnly), -0.0476);
+
+  // Watchlist sort by chgPct uses Day-candle % (-0.57% ETH > -2.02% BTC > -4.76% SOL)
+  const tickers: Record<string, BybitTicker> = {
+    BTCUSDT: btc,
+    SOLUSDT: fallbackOnly,
+    ETHUSDT: eth,
+  };
+  assert.deepEqual(
+    sortWatchlistSymbols(['BTCUSDT', 'SOLUSDT', 'ETHUSDT'], tickers, { key: 'chgPct', dir: 'desc' }),
+    ['ETHUSDT', 'BTCUSDT', 'SOLUSDT']
+  );
+  // Watchlist sort by chg uses Day-candle change (-7.84 ETH > -921.7 BTC)
+  assert.deepEqual(
+    sortWatchlistSymbols(['BTCUSDT', 'ETHUSDT'], tickers, { key: 'chg', dir: 'desc' }),
+    ['ETHUSDT', 'BTCUSDT']
+  );
+});
+
+test('BybitRestClient.getTickers with includePrevDayClose enriches and caches UTC Day baseline once per day', async () => {
+  const { BybitRestClient } = await import('../bybit/restClient.ts');
+  const originalFetch = globalThis.fetch;
+  let klineFetchCount = 0;
+
+  const todayStart = getUtcDayStartMs(Date.now());
+  const prevStart = todayStart - 86_400_000;
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url.includes('/v5/market/kline')) {
+      klineFetchCount += 1;
+      return new Response(
+        JSON.stringify({
+          retCode: 0,
+          retMsg: 'OK',
+          time: Date.now(),
+          result: {
+            list: [
+              [String(todayStart), '1383.68', '1390', '1370', '1375.84', '100', '137584'],
+              [String(prevStart), '1469.64', '1475', '1375', '1383.68', '200', '280000'],
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        retCode: 0,
+        retMsg: 'OK',
+        time: Date.now(),
+        result: {
+          list: [
+            {
+              symbol: 'ETHUSDT',
+              lastPrice: '1375.84',
+              markPrice: '1375.84',
+              indexPrice: '1375.84',
+              price24hPcnt: '-0.0638',
+              prevPrice24h: '1469.64',
+              highPrice24h: '1475',
+              lowPrice24h: '1370',
+              turnover24h: '500000',
+              volume24h: '350',
+              openInterest: '1000',
+              openInterestValue: '1375840',
+              fundingRate: '0.0001',
+              nextFundingTime: String(Date.now() + 3600_000),
+              bid1Price: '1375.8',
+              ask1Price: '1375.9',
+            },
+          ],
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    );
+  }) as typeof fetch;
+
+  try {
+    const client = new BybitRestClient();
+    const first = await client.getTickers(['ETHUSDT'], { includePrevDayClose: true });
+    assert.equal(first.length, 1);
+    assert.equal(first[0].prevDayClose, 1383.68);
+    assert.equal(klineFetchCount, 1);
+
+    // Subsequent call within same UTC day reuses cached prevDayClose without extra kline requests
+    const second = await client.getTickers(['ETHUSDT'], { includePrevDayClose: true });
+    assert.equal(second[0].prevDayClose, 1383.68);
+    assert.equal(klineFetchCount, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 

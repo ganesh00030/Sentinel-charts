@@ -37,6 +37,10 @@ import {
   resolveApiUrl,
 } from './nativeBridge';
 import {
+  getUtcDayStartMs,
+  resolvePrevDayCloseFromDailyKlines,
+} from '../../shared/dailyBaseline';
+import {
   computeNextScrollBackEndMs,
   parseFullTicker,
   parseLinearPerpInstruments,
@@ -247,6 +251,93 @@ let preferredBybitBaseIdx = 0;
 let cachedDirectInstruments: { list: BybitPerpInstrument[]; fetchedAt: number } | null = null;
 const DIRECT_INSTRUMENTS_TTL_MS = 15 * 60 * 1000;
 
+const PREV_DAY_CLOSE_STORAGE_KEY = 'sentinel_prev_day_close_v1';
+const PREV_DAY_CLOSE_RETRY_COOLDOWN_MS = 60_000;
+let prevDayCloseStore: { utcDayStartMs: number; baselines: Map<string, number> } | null = null;
+const prevDayCloseRetryAfter = new Map<string, number>();
+const prevDayCloseInFlight = new Map<string, Promise<number | null>>();
+
+function getPrevDayCloseStore(nowMs = Date.now()): {
+  utcDayStartMs: number;
+  baselines: Map<string, number>;
+} {
+  const currentDayMs = getUtcDayStartMs(nowMs);
+  if (prevDayCloseStore && prevDayCloseStore.utcDayStartMs === currentDayMs) {
+    return prevDayCloseStore;
+  }
+
+  const baselines = new Map<string, number>();
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(PREV_DAY_CLOSE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          utcDayStartMs?: number;
+          baselines?: Record<string, unknown>;
+        } | null;
+        if (parsed && parsed.utcDayStartMs === currentDayMs && parsed.baselines) {
+          for (const [sym, val] of Object.entries(parsed.baselines)) {
+            if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+              baselines.set(sym, val);
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+
+  prevDayCloseStore = { utcDayStartMs: currentDayMs, baselines };
+  prevDayCloseRetryAfter.clear();
+  return prevDayCloseStore;
+}
+
+function persistPrevDayCloseStore(): void {
+  if (!prevDayCloseStore) return;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(
+        PREV_DAY_CLOSE_STORAGE_KEY,
+        JSON.stringify({
+          utcDayStartMs: prevDayCloseStore.utcDayStartMs,
+          baselines: Object.fromEntries(prevDayCloseStore.baselines.entries()),
+        })
+      );
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getCachedPrevDayClose(symbol: string, nowMs = Date.now()): number | undefined {
+  const norm = symbol.trim().toUpperCase();
+  if (!norm || isCryptocapUsdtD(norm)) return undefined;
+  return getPrevDayCloseStore(nowMs).baselines.get(norm);
+}
+
+export function cachePrevDayCloseEntries(
+  entries: ReadonlyArray<readonly [string, number]>,
+  nowMs = Date.now()
+): void {
+  if (entries.length === 0) return;
+  const store = getPrevDayCloseStore(nowMs);
+  let dirty = false;
+  for (const [rawSym, val] of entries) {
+    const sym = rawSym.trim().toUpperCase();
+    if (!sym || isCryptocapUsdtD(sym)) continue;
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      if (store.baselines.get(sym) !== val) {
+        store.baselines.set(sym, val);
+        dirty = true;
+      }
+    }
+  }
+  if (dirty) {
+    persistPrevDayCloseStore();
+  }
+}
+
 async function fetchBybitPublicJson<T>(pathWithQuery: string, timeoutMs = 6_000): Promise<T> {
   let lastErr: unknown = null;
   for (let attempt = 0; attempt < DIRECT_BYBIT_PUBLIC_BASES.length; attempt += 1) {
@@ -374,6 +465,10 @@ export async function fetchTickers(symbols: string[]): Promise<{
       const parsed = parseFullTicker(raw, now);
       if (!parsed) continue;
       if (!allowSet || allowSet.has(parsed.symbol)) {
+        const cachedPrevDay = getCachedPrevDayClose(parsed.symbol, now);
+        if (cachedPrevDay !== undefined) {
+          parsed.prevDayClose = cachedPrevDay;
+        }
         tickers.push(parsed);
       }
     }
@@ -389,12 +484,166 @@ export async function fetchTickers(symbols: string[]): Promise<{
       count?: number;
       tickers?: BybitTicker[];
     }>(`/api/market/tickers${query}`);
-    const tickers = Array.isArray(res?.tickers) ? res.tickers : [];
+    const now = Date.now();
+    const rawTickers = Array.isArray(res?.tickers) ? res.tickers : [];
+    const learned: Array<[string, number]> = [];
+    const tickers = rawTickers.map((t) => {
+      if (!t?.symbol) return t;
+      if (typeof t.prevDayClose === 'number' && Number.isFinite(t.prevDayClose) && t.prevDayClose > 0) {
+        learned.push([t.symbol, t.prevDayClose]);
+        return t;
+      }
+      const cachedPrevDay = getCachedPrevDayClose(t.symbol, now);
+      return cachedPrevDay !== undefined ? { ...t, prevDayClose: cachedPrevDay } : t;
+    });
+    if (learned.length > 0) {
+      cachePrevDayCloseEntries(learned, now);
+    }
     return {
       count: typeof res?.count === 'number' ? res.count : tickers.length,
       tickers,
     };
   }
+}
+
+async function fetchSinglePrevDayClose(symbol: string): Promise<number | null> {
+  const norm = symbol.trim().toUpperCase();
+  if (!norm || isCryptocapUsdtD(norm)) return null;
+
+  const now = Date.now();
+  const cached = getCachedPrevDayClose(norm, now);
+  if (cached !== undefined) return cached;
+
+  const retryAt = prevDayCloseRetryAfter.get(norm);
+  if (retryAt && now < retryAt) {
+    return null;
+  }
+
+  const existing = prevDayCloseInFlight.get(norm);
+  if (existing) return existing;
+
+  const flight = (async (): Promise<number | null> => {
+    try {
+      const qs = new URLSearchParams({
+        category: 'linear',
+        symbol: norm,
+        interval: 'D',
+        limit: '2',
+      });
+      let klines: BybitKline[] = [];
+      try {
+        const result = await fetchBybitPublicJson<{ list?: string[][] }>(
+          `/v5/market/kline?${qs.toString()}`,
+          5_000
+        );
+        klines = parseRestKlines(Array.isArray(result.list) ? result.list : []);
+      } catch {
+        const fallback = await apiFetch<{ klines?: BybitKline[] }>(
+          `/api/market/klines?symbol=${encodeURIComponent(norm)}&interval=D&limit=2`
+        );
+        klines = Array.isArray(fallback?.klines) ? fallback.klines : [];
+      }
+
+      const prevDayClose = resolvePrevDayCloseFromDailyKlines(klines, Date.now());
+      if (typeof prevDayClose === 'number' && Number.isFinite(prevDayClose) && prevDayClose > 0) {
+        prevDayCloseRetryAfter.delete(norm);
+        cachePrevDayCloseEntries([[norm, prevDayClose]], Date.now());
+        return prevDayClose;
+      }
+      prevDayCloseRetryAfter.set(norm, Date.now() + PREV_DAY_CLOSE_RETRY_COOLDOWN_MS);
+      return null;
+    } catch {
+      prevDayCloseRetryAfter.set(norm, Date.now() + PREV_DAY_CLOSE_RETRY_COOLDOWN_MS);
+      return null;
+    } finally {
+      prevDayCloseInFlight.delete(norm);
+    }
+  })();
+
+  prevDayCloseInFlight.set(norm, flight);
+  return flight;
+}
+
+/**
+ * Resolves missing UTC Day-candle `prevDayClose` baselines for the requested linear symbols
+ * using bounded concurrency, UTC-day localStorage caching, and progressive batch callbacks.
+ */
+export async function fetchMissingPrevDayCloses(
+  symbols: readonly string[],
+  onBatchResolved?: (updates: Record<string, number>) => void,
+  signal?: AbortSignal
+): Promise<Record<string, number>> {
+  const now = Date.now();
+  const pending: string[] = [];
+  const seen = new Set<string>();
+  const resolved: Record<string, number> = {};
+
+  for (const rawSym of symbols) {
+    const norm = rawSym.trim().toUpperCase();
+    if (!norm || seen.has(norm) || isCryptocapUsdtD(norm)) continue;
+    seen.add(norm);
+    const cached = getCachedPrevDayClose(norm, now);
+    if (cached !== undefined) {
+      resolved[norm] = cached;
+      continue;
+    }
+    const retryAt = prevDayCloseRetryAfter.get(norm);
+    if (retryAt && now < retryAt) continue;
+    pending.push(norm);
+  }
+
+  if (Object.keys(resolved).length > 0 && onBatchResolved) {
+    onBatchResolved({ ...resolved });
+  }
+
+  if (pending.length === 0) {
+    return resolved;
+  }
+
+  let cursor = 0;
+  let staged: Record<string, number> = {};
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const flushStaged = () => {
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    const keys = Object.keys(staged);
+    if (keys.length === 0) return;
+    const batch = staged;
+    staged = {};
+    if (onBatchResolved && !signal?.aborted) {
+      onBatchResolved(batch);
+    }
+  };
+
+  const scheduleFlush = () => {
+    if (flushTimer || !onBatchResolved) return;
+    flushTimer = setTimeout(flushStaged, 120);
+  };
+
+  const workerCount = Math.min(6, pending.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < pending.length && !signal?.aborted) {
+      const sym = pending[cursor];
+      cursor += 1;
+      const val = await fetchSinglePrevDayClose(sym);
+      if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+        resolved[sym] = val;
+        staged[sym] = val;
+        if (Object.keys(staged).length >= 6) {
+          flushStaged();
+        } else {
+          scheduleFlush();
+        }
+      }
+    }
+  });
+
+  await Promise.all(workers);
+  flushStaged();
+  return resolved;
 }
 
 export async function fetchKlines(params: {

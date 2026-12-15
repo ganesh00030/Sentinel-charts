@@ -69,6 +69,42 @@ export function computeTickerChange24h(ticker: BybitTicker | undefined): number 
   return undefined;
 }
 
+/**
+ * Computes the UTC Day-candle price change (`lastPrice - prevDayClose`) matching TradingView,
+ * falling back to 24h change until `prevDayClose` is resolved.
+ */
+export function computeTickerDayChange(ticker: BybitTicker | undefined): number | undefined {
+  if (!ticker || !Number.isFinite(ticker.lastPrice) || ticker.lastPrice <= 0) {
+    return undefined;
+  }
+  if (
+    typeof ticker.prevDayClose === 'number' &&
+    Number.isFinite(ticker.prevDayClose) &&
+    ticker.prevDayClose > 0
+  ) {
+    return ticker.lastPrice - ticker.prevDayClose;
+  }
+  return computeTickerChange24h(ticker);
+}
+
+/**
+ * Computes the UTC Day-candle fractional change (`(lastPrice - prevDayClose) / prevDayClose`),
+ * falling back to `price24hPcnt` until `prevDayClose` is resolved.
+ */
+export function computeTickerDayChangePcnt(ticker: BybitTicker | undefined): number | undefined {
+  if (!ticker) return undefined;
+  if (
+    Number.isFinite(ticker.lastPrice) &&
+    ticker.lastPrice > 0 &&
+    typeof ticker.prevDayClose === 'number' &&
+    Number.isFinite(ticker.prevDayClose) &&
+    ticker.prevDayClose > 0
+  ) {
+    return (ticker.lastPrice - ticker.prevDayClose) / ticker.prevDayClose;
+  }
+  return Number.isFinite(ticker.price24hPcnt) ? ticker.price24hPcnt : undefined;
+}
+
 export function formatPriceChange(change: number | undefined, priceScale = 2): string {
   if (change === undefined || !Number.isFinite(change)) return '—';
   const normalized = Object.is(change, -0) ? 0 : change;
@@ -112,9 +148,9 @@ function getNumericMetric(
     return Number.isFinite(ticker.lastPrice) && ticker.lastPrice > 0 ? ticker.lastPrice : undefined;
   }
   if (key === 'chg') {
-    return computeTickerChange24h(ticker);
+    return computeTickerDayChange(ticker);
   }
-  return Number.isFinite(ticker.price24hPcnt) ? ticker.price24hPcnt : undefined;
+  return computeTickerDayChangePcnt(ticker);
 }
 
 export function sortWatchlistSymbols(

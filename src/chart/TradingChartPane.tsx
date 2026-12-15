@@ -5934,8 +5934,17 @@ export const TradingChartPane = memo(function TradingChartPane({
       );
     }
     if (scales.showPrevDayClose && ticker && ticker.lastPrice > 0) {
-      const denom = 1 + ticker.price24hPcnt;
-      const prevClose = denom > 0 ? ticker.lastPrice / denom : 0;
+      let prevClose = 0;
+      if (
+        typeof ticker.prevDayClose === 'number' &&
+        Number.isFinite(ticker.prevDayClose) &&
+        ticker.prevDayClose > 0
+      ) {
+        prevClose = ticker.prevDayClose;
+      } else {
+        const denom = 1 + ticker.price24hPcnt;
+        prevClose = denom > 0 ? ticker.lastPrice / denom : 0;
+      }
       if (prevClose > 0 && Number.isFinite(prevClose)) {
         nextLines.push({
           price: prevClose,
@@ -5958,6 +5967,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     ticker?.ask1Price,
     ticker?.lastPrice,
     ticker?.price24hPcnt,
+    ticker?.prevDayClose,
     seriesVersion,
     scheduleOverlayDraw,
   ]);

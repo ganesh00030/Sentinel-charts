@@ -147,7 +147,7 @@ export function scannerRowToTicker(row: unknown[], now = Date.now()): BybitTicke
     markPrice: close,
     indexPrice: close,
     price24hPcnt: changePct,
-    ...(prevPrice24h !== undefined ? { prevPrice24h } : {}),
+    ...(prevPrice24h !== undefined ? { prevPrice24h, prevDayClose: prevPrice24h } : {}),
     highPrice24h: high,
     lowPrice24h: low,
     volume24h: volume,

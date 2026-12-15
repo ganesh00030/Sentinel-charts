@@ -6,7 +6,11 @@ import {
   resolveInstrumentPricePrecision,
 } from '../lib/format';
 import { getTimezoneOption } from '../lib/timezones';
-import { computeTickerChange24h, formatPriceChange } from '../lib/watchlistSort';
+import {
+  computeTickerDayChange,
+  computeTickerDayChangePcnt,
+  formatPriceChange,
+} from '../lib/watchlistSort';
 
 export interface SentinelSnapshotMetadata {
   symbol: string;
@@ -120,8 +124,8 @@ export function buildSnapshotPairSummary(meta: {
     precisionSetting: meta.precisionSetting,
   });
   const priceText = formatPrice(lastPrice, priceScale);
-  const chg24h = computeTickerChange24h(meta.ticker);
-  const pcnt = meta.ticker?.price24hPcnt;
+  const chg24h = computeTickerDayChange(meta.ticker);
+  const pcnt = computeTickerDayChangePcnt(meta.ticker);
   const hasChange = typeof chg24h === 'number' && Number.isFinite(chg24h);
   const hasPcnt = typeof pcnt === 'number' && Number.isFinite(pcnt);
 

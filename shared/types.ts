@@ -237,6 +237,8 @@ export interface BybitTicker {
   indexPrice: number;
   price24hPcnt: number;
   prevPrice24h?: number;
+  /** Previous UTC Day candle close (or today's 00:00 UTC open if newly listed), used for Day Change & Change % */
+  prevDayClose?: number;
   highPrice24h: number;
   lowPrice24h: number;
   volume24h: number;

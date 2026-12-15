@@ -20,6 +20,10 @@ import {
   type BybitTicker,
   type BybitTradePrint,
 } from '../../shared/types.ts';
+import {
+  getUtcDayStartMs,
+  resolvePrevDayCloseFromDailyKlines,
+} from '../../shared/dailyBaseline.ts';
 import type { CryptocapUsdtDFeed } from '../market/cryptocapFeed.ts';
 
 const PRIMARY_BYBIT_REST_BASE =
@@ -36,6 +40,8 @@ const MAX_KLINES_CACHE_ENTRIES = 300;
 const MAX_CONCURRENT_REQUESTS = 3;
 const MIN_REQUEST_GAP_MS = 65;
 const MAX_RETRY_ATTEMPTS = 4;
+const DAILY_BASELINE_RETRY_MS = 60_000;
+const MAX_DAILY_BASELINE_CACHE_ENTRIES = 500;
 
 const LINEAR_PERP_FALLBACK_RE = /^[A-Z0-9]{2,20}(USDT|USDC|PERP)$/;
 
@@ -104,6 +110,12 @@ export class BybitRestClient {
     { data: BybitTradePrint[]; fetchedAt: number }
   >();
   private readonly recentTradesInFlight = new Map<string, Promise<BybitTradePrint[]>>();
+
+  private readonly dailyBaselineCache = new Map<
+    string,
+    { utcDayStartMs: number; prevDayClose: number | null; fetchedAt: number }
+  >();
+  private readonly dailyBaselineInFlight = new Map<string, Promise<number | null>>();
 
   private activeRequests = 0;
   private lastRequestStartAt = 0;
@@ -429,7 +441,108 @@ export class BybitRestClient {
     return promise;
   }
 
-  public async getTickers(symbols?: string[]): Promise<BybitTicker[]> {
+  public async getPrevDayClose(symbol: string): Promise<number | null> {
+    const norm = normalizeSymbol(symbol);
+    if (!norm || isCryptocapUsdtD(norm)) return null;
+
+    const now = Date.now();
+    const utcDayStartMs = getUtcDayStartMs(now);
+    const cached = this.dailyBaselineCache.get(norm);
+    if (cached && cached.utcDayStartMs === utcDayStartMs) {
+      if (cached.prevDayClose !== null) {
+        return cached.prevDayClose;
+      }
+      if (now - cached.fetchedAt < DAILY_BASELINE_RETRY_MS) {
+        return null;
+      }
+    }
+
+    const inFlight = this.dailyBaselineInFlight.get(norm);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const flight = (async (): Promise<number | null> => {
+      try {
+        const page = await this.getKlines({ symbol: norm, interval: 'D', limit: 2 });
+        const resolved = resolvePrevDayCloseFromDailyKlines(page.klines, Date.now());
+        const prevDayClose =
+          typeof resolved === 'number' && Number.isFinite(resolved) && resolved > 0 ? resolved : null;
+        this.dailyBaselineCache.set(norm, {
+          utcDayStartMs: getUtcDayStartMs(Date.now()),
+          prevDayClose,
+          fetchedAt: Date.now(),
+        });
+        while (this.dailyBaselineCache.size > MAX_DAILY_BASELINE_CACHE_ENTRIES) {
+          const oldest = this.dailyBaselineCache.keys().next().value;
+          if (oldest === undefined) break;
+          this.dailyBaselineCache.delete(oldest);
+        }
+        return prevDayClose;
+      } catch {
+        this.dailyBaselineCache.set(norm, {
+          utcDayStartMs: getUtcDayStartMs(Date.now()),
+          prevDayClose: null,
+          fetchedAt: Date.now(),
+        });
+        return null;
+      } finally {
+        this.dailyBaselineInFlight.delete(norm);
+      }
+    })();
+
+    this.dailyBaselineInFlight.set(norm, flight);
+    return flight;
+  }
+
+  public async enrichTickersWithPrevDayClose(tickers: BybitTicker[]): Promise<BybitTicker[]> {
+    if (tickers.length === 0) return tickers;
+
+    const targets = Array.from(
+      new Set(
+        tickers
+          .filter(
+            (t) =>
+              t &&
+              !isCryptocapUsdtD(t.symbol) &&
+              !(typeof t.prevDayClose === 'number' && Number.isFinite(t.prevDayClose) && t.prevDayClose > 0)
+          )
+          .map((t) => t.symbol)
+      )
+    );
+
+    if (targets.length === 0) return tickers;
+
+    const resolvedMap = new Map<string, number>();
+    let cursor = 0;
+    const workerCount = Math.min(3, targets.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (cursor < targets.length) {
+        const sym = targets[cursor];
+        cursor += 1;
+        const val = await this.getPrevDayClose(sym);
+        if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+          resolvedMap.set(sym, val);
+        }
+      }
+    });
+    await Promise.all(workers);
+
+    if (resolvedMap.size === 0) return tickers;
+    return tickers.map((t) => {
+      const prevDayClose = resolvedMap.get(t.symbol);
+      if (prevDayClose !== undefined) {
+        return { ...t, prevDayClose };
+      }
+      return t;
+    });
+  }
+
+  public async getTickers(
+    symbols?: string[],
+    options?: { includePrevDayClose?: boolean }
+  ): Promise<BybitTicker[]> {
+    const includePrevDayClose = Boolean(options?.includePrevDayClose);
     const normalizedRequested = symbols
       ? symbols.map((s) => normalizeSymbol(s)).filter((s): s is string => s !== null)
       : null;
@@ -462,7 +575,8 @@ export class BybitRestClient {
           ? this.tickersCache.data.get(targetSym)
           : undefined;
       if (allCached) {
-        return cryptocapTicker ? [allCached, cryptocapTicker] : [allCached];
+        const fastOut = cryptocapTicker ? [allCached, cryptocapTicker] : [allCached];
+        return includePrevDayClose ? this.enrichTickersWithPrevDayClose(fastOut) : fastOut;
       }
 
       const cachedSingle = this.singleTickerCache.get(targetSym);
@@ -511,7 +625,7 @@ export class BybitRestClient {
           out.push(resolvedSingle);
         }
       }
-      return out;
+      return includePrevDayClose ? this.enrichTickersWithPrevDayClose(out) : out;
     }
 
     let tickerMap: Map<string, BybitTicker>;
@@ -568,7 +682,7 @@ export class BybitRestClient {
         const found = tickerMap.get(norm);
         if (found) result.push(found);
       }
-      return result;
+      return includePrevDayClose ? this.enrichTickersWithPrevDayClose(result) : result;
     }
 
     const combined = Array.from(tickerMap.values());

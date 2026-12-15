@@ -72,7 +72,9 @@ export function createMarketRouter(
             .slice(0, 100)
         : undefined;
 
-      const tickers = await bybitRest.getTickers(symbols);
+      const tickers = await bybitRest.getTickers(symbols, {
+        includePrevDayClose: Boolean(symbols && symbols.length > 0),
+      });
       res.json({ count: tickers.length, tickers });
     } catch (err) {
       sendMarketError(res, err, 'Failed to load Bybit tickers');

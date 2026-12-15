@@ -40,6 +40,7 @@ import {
   type UserProfile,
 } from '../../shared/types';
 import { formatPrice, INTERVAL_LABELS } from '../lib/format';
+import { computeTickerDayChangePcnt } from '../lib/watchlistSort';
 import { saveSmcEventConfig, testSmcEventRule } from '../lib/api';
 import {
   ALL_SMC_EVENTS_MAP,
@@ -1756,7 +1757,8 @@ export const SmcAlertsPanel = memo(function SmcAlertsPanel({
           >
             {filteredWatchlist.map((pair) => {
               const t = tickers[pair];
-              const chg = t ? t.price24hPcnt * 100 : null;
+              const dayPct = computeTickerDayChangePcnt(t);
+              const chg = dayPct !== undefined ? dayPct * 100 : null;
               return (
                 <div
                   key={pair}

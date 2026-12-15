@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  BarChart3,
   Bell,
   BellOff,
   Bookmark,
   Briefcase,
+  ChevronDown,
   FileText,
   Filter,
   Layers,
@@ -74,6 +76,7 @@ import {
   type WatchlistCollection,
   type WorkspaceBackupPayload,
 } from '../shared/types';
+import { getUtcDayStartMs, UTC_DAY_MS } from '../shared/dailyBaseline';
 import {
   amendBybitOrder,
   cancelBybitOrder,
@@ -84,6 +87,7 @@ import {
   exchangeFirebaseSession,
   fetchInstruments,
   fetchKlines,
+  fetchMissingPrevDayCloses,
   fetchNotificationSettings,
   fetchPaperAccount,
   fetchTickers,
@@ -264,6 +268,11 @@ import { SnapshotModal } from './components/SnapshotModal';
 import { PnlSnapshotModal } from './components/PnlSnapshotModal';
 import type { PnlSnapshotPayload } from './chart/pnlSnapshotComposer';
 import { TradePanel, type TradeLevelDragPatch } from './components/TradePanel';
+import {
+  RightSidebarAccountSwitcher,
+  RightSidebarStatsDrawer,
+  RightSidebarStatusBadge,
+} from './components/RightSidebarHeaderControls';
 import { AiChartBotPanel } from './components/AiChartBotPanel';
 import { WorkspaceSettingsModal } from './components/WorkspaceSettingsModal';
 import { ChartSettingsModal } from './components/ChartSettingsModal';
@@ -1020,6 +1029,8 @@ export default function App() {
   // Responsive Chrome Panels & Modals (Desktop right panel starts collapsed/hidden by default)
   const [rightSidebarOpen, setRightSidebarOpen] = useState(false);
   const [rightTab, setRightTab] = useState<RightTab>('watchlist');
+  const [sidebarStatsExpanded, setSidebarStatsExpanded] = useState(false);
+  const [sidebarAccountMenuOpen, setSidebarAccountMenuOpen] = useState(false);
   const [rightSidebarWidth, setRightSidebarWidth] = useState<number>(() => {
     try {
       const raw = Number(window.localStorage.getItem(RIGHT_SIDEBAR_WIDTH_STORAGE_KEY));
@@ -1956,6 +1967,51 @@ export default function App() {
     };
   }, [monitoredSymbols]);
 
+  const [utcDayStartMs, setUtcDayStartMs] = useState<number>(() => getUtcDayStartMs());
+
+  // Automatically roll over UTC Day-candle baseline right after 00:00:00 UTC
+  useEffect(() => {
+    const nextMidnightMs = utcDayStartMs + UTC_DAY_MS + 1_500;
+    const delayMs = Math.max(1_000, nextMidnightMs - Date.now());
+    const timer = setTimeout(() => {
+      setUtcDayStartMs(getUtcDayStartMs());
+    }, Math.min(delayMs, 2_147_483_647));
+    return () => clearTimeout(timer);
+  }, [utcDayStartMs]);
+
+  // Progressively hydrate UTC Day-candle prevDayClose baselines (active chart + watchlist first)
+  useEffect(() => {
+    const targets = Array.from(new Set([activeSymbol, ...monitoredSymbols].filter(Boolean)));
+    if (targets.length === 0) return;
+
+    const controller = new AbortController();
+    fetchMissingPrevDayCloses(
+      targets,
+      (updates) => {
+        if (controller.signal.aborted) return;
+        setTickers((prev) => {
+          let changed = false;
+          let next: Record<string, BybitTicker> | null = null;
+          for (const [sym, prevDayClose] of Object.entries(updates)) {
+            const existing = prev[sym];
+            if (!existing || existing.prevDayClose === prevDayClose) continue;
+            if (!next) next = { ...prev };
+            next[sym] = { ...existing, prevDayClose };
+            changed = true;
+          }
+          if (!changed || !next) return prev;
+          writeCachedTickers(next);
+          return next;
+        });
+      },
+      controller.signal
+    ).catch(() => {});
+
+    return () => {
+      controller.abort();
+    };
+  }, [activeSymbol, monitoredSymbols, utcDayStartMs]);
+
   // 3. Mount multiplexed Bybit V5 WebSocket client (+ real-time alert_triggered & stream health listener)
   useEffect(() => {
     wsRef.current = wsClient;
@@ -2128,6 +2184,8 @@ export default function App() {
                   markPrice: existing?.markPrice ?? 0,
                   indexPrice: existing?.indexPrice ?? 0,
                   price24hPcnt: existing?.price24hPcnt ?? 0,
+                  ...(existing?.prevPrice24h !== undefined ? { prevPrice24h: existing.prevPrice24h } : {}),
+                  ...(existing?.prevDayClose !== undefined ? { prevDayClose: existing.prevDayClose } : {}),
                   highPrice24h: existing?.highPrice24h ?? 0,
                   lowPrice24h: existing?.lowPrice24h ?? 0,
                   volume24h: existing?.volume24h ?? 0,
@@ -2222,6 +2280,7 @@ export default function App() {
                 !cur ||
                 cur.lastPrice !== t.lastPrice ||
                 cur.price24hPcnt !== t.price24hPcnt ||
+                cur.prevDayClose !== t.prevDayClose ||
                 cur.markPrice !== t.markPrice ||
                 cur.highPrice24h !== t.highPrice24h ||
                 cur.lowPrice24h !== t.lowPrice24h
@@ -7356,31 +7415,99 @@ export default function App() {
               }
               className="hidden lg:flex border-l border-border bg-card text-card-foreground flex-col min-h-0 min-w-0 shrink-0 overflow-hidden"
             >
-              <ContextMenu>
-                <ContextMenuTrigger className="px-3.5 py-2 border-b border-border bg-sidebar flex items-center justify-between shrink-0">
-                  <span className="text-xs font-semibold tracking-wide text-foreground truncate">
-                    {rightTab === 'watchlist'
-                      ? 'Charts Watchlist'
-                      : rightTab === 'trade'
-                        ? 'Bybit Trade'
-                        : rightTab === 'alerts'
-                          ? 'SMC Sentinel Alerts'
-                          : rightTab === 'notes'
-                            ? 'Sentinel Notes'
-                            : rightTab === 'objects'
-                              ? 'Object Tree'
-                              : 'Indicator Presets'}
-                  </span>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    onClick={() => setRightSidebarOpen(false)}
-                    aria-label="Collapse right sidebar"
-                    title="Hide panel"
-                    className="shrink-0"
+              <ContextMenu key={rightTab}>
+                <ContextMenuTrigger
+                  render={
+                    <motion.div
+                      initial={{ opacity: 0, x: 10, y: -4, scale: 0.975 }}
+                      animate={{ opacity: 1, x: 0, y: 0, scale: 1 }}
+                      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                    />
+                  }
+                  className="sentinel-sidebar-header relative z-20 px-3 py-2 border-b border-transparent bg-sidebar/75 backdrop-blur-md backdrop-saturate-150 flex items-center justify-between gap-1.5 shrink-0 origin-right will-change-transform"
+                >
+                  <button
+                    type="button"
+                    data-testid="sidebar-header-stats-trigger"
+                    aria-expanded={sidebarStatsExpanded}
+                    title={sidebarStatsExpanded ? 'Hide quick stats' : 'Expand quick stats'}
+                    onClick={() => {
+                      setSidebarAccountMenuOpen(false);
+                      setSidebarStatsExpanded((v) => !v);
+                    }}
+                    className="group/stats flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer py-0.5 rounded transition-colors hover:text-chart-1"
                   >
-                    <X className="size-3.5" aria-hidden="true" />
-                  </Button>
+                    <span className="text-xs font-semibold tracking-wide text-foreground group-hover/stats:text-chart-1 truncate transition-colors">
+                      {rightTab === 'watchlist'
+                        ? 'Charts Watchlist'
+                        : rightTab === 'trade'
+                          ? 'Bybit Trade'
+                          : rightTab === 'alerts'
+                            ? 'SMC Sentinel Alerts'
+                            : rightTab === 'notes'
+                              ? 'Sentinel Notes'
+                              : rightTab === 'objects'
+                                ? 'Object Tree'
+                                : 'Indicator Presets'}
+                    </span>
+                    <BarChart3
+                      className={`size-3 shrink-0 transition-colors ${
+                        sidebarStatsExpanded
+                          ? 'text-chart-1'
+                          : 'text-muted-foreground group-hover/stats:text-chart-1'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <ChevronDown
+                      className={`size-3 text-muted-foreground shrink-0 transition-transform duration-150 ${
+                        sidebarStatsExpanded ? 'rotate-180 text-chart-1' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <RightSidebarStatusBadge
+                      brokerMode={tradeBrokerMode}
+                      bybitStatus={bybitStatus}
+                      streamHealth={streamHealth}
+                    />
+                    <RightSidebarAccountSwitcher
+                      open={sidebarAccountMenuOpen}
+                      onToggleOpen={() => setSidebarAccountMenuOpen((v) => !v)}
+                      onClose={() => setSidebarAccountMenuOpen(false)}
+                      brokerMode={tradeBrokerMode}
+                      activeBybitSlot={activeBybitSlot}
+                      bybitAccountNames={bybitAccountNames}
+                      bybitStatuses={bybitStatuses}
+                      bybitDashboards={bybitDashboards}
+                      onSelectPaper={() => setTradeBrokerMode('paper')}
+                      onSelectBybitSlot={(slot) => {
+                        setActiveBybitSlot(slot);
+                        setTradeBrokerMode('bybit');
+                      }}
+                      onRenameBybitAccount={handleRenameBybitAccount}
+                    />
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSidebarAccountMenuOpen(false);
+                        setRightSidebarOpen(false);
+                      }}
+                      aria-label="Collapse right sidebar"
+                      title="Hide panel"
+                      className="shrink-0"
+                    >
+                      <X className="size-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
+
+                  <span
+                    aria-hidden="true"
+                    className="sentinel-sidebar-header-border pointer-events-none absolute inset-x-0 bottom-0 h-px opacity-85 bg-gradient-to-r from-border/30 via-chart-1/70 to-border/30"
+                  />
                 </ContextMenuTrigger>
                 <ContextMenuContent className="w-52">
                   <ContextMenuLabel>Workspace Actions</ContextMenuLabel>
@@ -7417,6 +7544,21 @@ export default function App() {
                   </ContextMenuItem>
                 </ContextMenuContent>
               </ContextMenu>
+
+              <RightSidebarStatsDrawer
+                expanded={sidebarStatsExpanded}
+                brokerMode={tradeBrokerMode}
+                activeBybitSlot={activeBybitSlot}
+                bybitAccountNames={bybitAccountNames}
+                bybitStatus={bybitStatus}
+                bybitDashboard={bybitDashboard}
+                paperAccount={paperAccount}
+                activeSymbol={activeSymbol}
+                activePriceScale={activePriceScale}
+                ticker={tickers[activeSymbol]}
+                currentPricesBySymbol={currentPricesBySymbol}
+                alerts={alerts}
+              />
 
               {rightTab === 'watchlist' && (
                 <WatchlistPanel

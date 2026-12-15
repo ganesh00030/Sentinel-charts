@@ -1,4 +1,5 @@
 import type { BybitTicker, OrderbookLevel } from '../../shared/types';
+import { computeTickerDayChangePcnt } from './watchlistSort';
 
 export interface MarketSentimentResult {
   longPct: number;
@@ -35,7 +36,7 @@ export function computeMarketSentiment(
   // 2. Open-interest weighted positioning bias (funding + 24h momentum scaled by OI participation)
   const oiValue = ticker?.openInterestValue ?? 0;
   const funding = ticker?.fundingRate ?? 0;
-  const chg24h = ticker?.price24hPcnt ?? 0;
+  const chg24h = computeTickerDayChangePcnt(ticker) ?? ticker?.price24hPcnt ?? 0;
 
   // Normalize funding rate around ±0.03% (0.0003) and 24h change around ±5% (0.05)
   const fundingSignal = Math.max(-1, Math.min(1, funding / 0.0003));

@@ -31,7 +31,8 @@ import {
 import { formatPercent, formatPrice } from '../lib/format';
 import { rankAndFilterInstruments } from '../lib/symbolSearch';
 import {
-  computeTickerChange24h,
+  computeTickerDayChange,
+  computeTickerDayChangePcnt,
   formatPriceChange,
   getUngroupedWatchlistSymbols,
   loadSavedWatchlistSort,
@@ -1058,14 +1059,14 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                     nextKey: 'chgPct' as WatchlistColumnKey,
                     label: 'Chg',
                     align: 'justify-end text-right',
-                    title: 'Sort by 24h price change',
+                    title: 'Sort by Day price change',
                   },
                   {
                     key: 'chgPct',
                     nextKey: null,
                     label: 'Chg%',
                     align: 'justify-end text-right',
-                    title: 'Sort by 24h percentage change',
+                    title: 'Sort by Day percentage change',
                   },
                 ] as const
               ).map((col) => {
@@ -1138,10 +1139,10 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                 const isUsdtD = isCryptocapUsdtD(symbol) || inst?.exchange === 'CRYPTOCAP';
                 const priceScale = inst?.priceScale ?? (isUsdtD ? 3 : 2);
                 const isSelected = symbol === activeSymbol;
-                const chg24h = computeTickerChange24h(ticker);
-                const pct = ticker?.price24hPcnt ?? 0;
-                const isUp = pct >= 0;
-                const isChgUp = (chg24h ?? pct) >= 0;
+                const dayChg = computeTickerDayChange(ticker);
+                const dayPct = computeTickerDayChangePcnt(ticker);
+                const isUp = (dayPct ?? 0) >= 0;
+                const isChgUp = (dayChg ?? dayPct ?? 0) >= 0;
                 const isFlagged = redFlagSet.has(symbol);
                 const isMoveOpen = movingSymbol === symbol;
                 const lastFormatted = formatPrice(ticker?.lastPrice, priceScale);
@@ -1295,14 +1296,14 @@ export const WatchlistPanel = memo(function WatchlistPanel({
 
                         <div
                           className={`text-right text-[11px] font-mono-tabular truncate ${
-                            chg24h === undefined
+                            dayChg === undefined
                               ? 'text-muted-foreground'
                               : isChgUp
                                 ? 'text-emerald-400'
                                 : 'text-rose-400'
                           }`}
                         >
-                          {formatPriceChange(chg24h, priceScale)}
+                          {formatPriceChange(dayChg, priceScale)}
                         </div>
 
                         <div
@@ -1314,7 +1315,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
                                 : 'text-rose-400'
                           }`}
                         >
-                          {formatPercent(ticker?.price24hPcnt)}
+                          {formatPercent(dayPct)}
                         </div>
                       </button>
 
