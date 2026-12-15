@@ -257,6 +257,27 @@ export function getSortedWatchlistCollectionSymbols(
   return [...ungrouped, ...sectioned];
 }
 
+/**
+ * Resolves the next (`'next'` / below) or previous (`'prev'` / above) ticker in the
+ * currently displayed watchlist order, wrapping cleanly at list boundaries.
+ */
+export function resolveAdjacentWatchlistSymbol(
+  orderedSymbols: readonly string[],
+  currentSymbol: string,
+  direction: 'next' | 'prev'
+): string | null {
+  if (orderedSymbols.length === 0) return null;
+  const idx = orderedSymbols.indexOf(currentSymbol);
+  let target: string;
+  if (idx === -1) {
+    target = direction === 'next' ? orderedSymbols[0] : orderedSymbols[orderedSymbols.length - 1];
+  } else {
+    const step = direction === 'next' ? 1 : -1;
+    target = orderedSymbols[(idx + step + orderedSymbols.length) % orderedSymbols.length];
+  }
+  return target && target !== currentSymbol ? target : null;
+}
+
 export function createWatchlistSection(
   col: WatchlistCollection,
   rawName: string,

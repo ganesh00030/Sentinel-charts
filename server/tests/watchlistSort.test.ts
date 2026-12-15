@@ -15,6 +15,7 @@ import {
   normalizeWatchlistCollection,
   removeSymbolFromWatchlistCollection,
   renameWatchlistSection,
+  resolveAdjacentWatchlistSymbol,
   sortWatchlistSymbols,
   toggleWatchlistSectionCollapsed,
 } from '../../src/lib/watchlistSort.ts';
@@ -563,6 +564,30 @@ test('BybitRestClient.getTickers with includePrevDayClose enriches and caches UT
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('resolveAdjacentWatchlistSymbol steps down/up through present watchlist and wraps cleanly', () => {
+  const ordered = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT'];
+
+  // Spacebar / ArrowDown -> below ticker
+  assert.equal(resolveAdjacentWatchlistSymbol(ordered, 'BTCUSDT', 'next'), 'ETHUSDT');
+  assert.equal(resolveAdjacentWatchlistSymbol(ordered, 'ETHUSDT', 'next'), 'SOLUSDT');
+  // Wraps from bottom back to top
+  assert.equal(resolveAdjacentWatchlistSymbol(ordered, 'BNBUSDT', 'next'), 'BTCUSDT');
+
+  // ArrowUp -> above ticker
+  assert.equal(resolveAdjacentWatchlistSymbol(ordered, 'SOLUSDT', 'prev'), 'ETHUSDT');
+  // Wraps from top to bottom
+  assert.equal(resolveAdjacentWatchlistSymbol(ordered, 'BTCUSDT', 'prev'), 'BNBUSDT');
+
+  // Symbol not in current watchlist jumps to top (next) or bottom (prev)
+  assert.equal(resolveAdjacentWatchlistSymbol(ordered, 'XRPUSDT', 'next'), 'BTCUSDT');
+  assert.equal(resolveAdjacentWatchlistSymbol(ordered, 'XRPUSDT', 'prev'), 'BNBUSDT');
+
+  // Empty or single matching symbol returns null
+  assert.equal(resolveAdjacentWatchlistSymbol([], 'BTCUSDT', 'next'), null);
+  assert.equal(resolveAdjacentWatchlistSymbol(['BTCUSDT'], 'BTCUSDT', 'next'), null);
+  assert.equal(resolveAdjacentWatchlistSymbol(['BTCUSDT'], 'BTCUSDT', 'prev'), null);
 });
 
 

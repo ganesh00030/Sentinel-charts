@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  BarChart3,
   Bell,
   BellOff,
   Bookmark,
   Briefcase,
-  ChevronDown,
   FileText,
   Filter,
   Layers,
@@ -224,6 +222,7 @@ import {
   removeSymbolFromWatchlistCollection,
   renameWatchlistSection,
   reorderSymbolInWatchlistCollection,
+  resolveAdjacentWatchlistSymbol,
   saveWatchlistSort,
   toggleWatchlistSectionCollapsed,
   type WatchlistSortState,
@@ -268,11 +267,6 @@ import { SnapshotModal } from './components/SnapshotModal';
 import { PnlSnapshotModal } from './components/PnlSnapshotModal';
 import type { PnlSnapshotPayload } from './chart/pnlSnapshotComposer';
 import { TradePanel, type TradeLevelDragPatch } from './components/TradePanel';
-import {
-  RightSidebarAccountSwitcher,
-  RightSidebarStatsDrawer,
-  RightSidebarStatusBadge,
-} from './components/RightSidebarHeaderControls';
 import { AiChartBotPanel } from './components/AiChartBotPanel';
 import { WorkspaceSettingsModal } from './components/WorkspaceSettingsModal';
 import { ChartSettingsModal } from './components/ChartSettingsModal';
@@ -283,16 +277,6 @@ import { DesktopShortcutsModal } from './components/DesktopShortcutsModal';
 import { MobileAllSettingsSheet } from './components/MobileAllSettingsSheet';
 import { FloatingFavoritesBar } from './components/FloatingFavoritesBar';
 import { Button } from '@/components/ui/button';
-import {
-  ContextMenu,
-  ContextMenuCheckboxItem,
-  ContextMenuContent,
-  ContextMenuItem,
-  ContextMenuLabel,
-  ContextMenuSeparator,
-  ContextMenuShortcut,
-  ContextMenuTrigger,
-} from '@/components/ui/context-menu';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import {
@@ -1029,8 +1013,6 @@ export default function App() {
   // Responsive Chrome Panels & Modals (Desktop right panel starts collapsed/hidden by default)
   const [rightSidebarOpen, setRightSidebarOpen] = useState(false);
   const [rightTab, setRightTab] = useState<RightTab>('watchlist');
-  const [sidebarStatsExpanded, setSidebarStatsExpanded] = useState(false);
-  const [sidebarAccountMenuOpen, setSidebarAccountMenuOpen] = useState(false);
   const [rightSidebarWidth, setRightSidebarWidth] = useState<number>(() => {
     try {
       const raw = Number(window.localStorage.getItem(RIGHT_SIDEBAR_WIDTH_STORAGE_KEY));
@@ -6718,6 +6700,38 @@ export default function App() {
         return;
       }
 
+      // Desktop-only: Spacebar / ArrowDown -> next (below) ticker; ArrowUp -> previous (above) ticker in present watchlist
+      if (
+        isDesktopViewport &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (e.code === 'Space' || e.key === ' ' || e.key === 'ArrowDown' || e.key === 'ArrowUp')
+      ) {
+        const inInteractiveOverlay = Boolean(
+          target?.closest?.(
+            '[role="dialog"], [role="menu"], [role="listbox"], [role="combobox"], [role="slider"], [role="spinbutton"], .vela-dialog, .vela-popover, [data-slot="select-content"], [data-slot="popover-content"], [data-slot="context-menu-content"]'
+          ) ||
+            document.querySelector(
+              '.vela-dialog, [role="dialog"], [role="menu"], [role="listbox"], [data-slot="select-content"]'
+            )
+        );
+        if (!inInteractiveOverlay && sortedWatchlist.length > 0) {
+          const direction = e.key === 'ArrowUp' ? 'prev' : 'next';
+          const nextSymbol = resolveAdjacentWatchlistSymbol(
+            sortedWatchlist,
+            activeSymbol,
+            direction
+          );
+          if (nextSymbol) {
+            consume();
+            handleSelectSymbol(nextSymbol);
+            return;
+          }
+        }
+      }
+
       // Desktop Home View: Typing a digit (0-9) opens TradingView-style "Change interval" modal;
       // Typing any letter (A-Z) opens symbol search pre-seeded with that letter!
       if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.length === 1) {
@@ -6750,6 +6764,10 @@ export default function App() {
     visiblePanes,
     panes,
     activePaneId,
+    isDesktopViewport,
+    sortedWatchlist,
+    activeSymbol,
+    handleSelectSymbol,
     setLayoutType,
     setActivePaneId,
     handleToggleMaximizePane,
@@ -7415,151 +7433,6 @@ export default function App() {
               }
               className="hidden lg:flex border-l border-border bg-card text-card-foreground flex-col min-h-0 min-w-0 shrink-0 overflow-hidden"
             >
-              <ContextMenu key={rightTab}>
-                <ContextMenuTrigger
-                  render={
-                    <motion.div
-                      initial={{ opacity: 0, x: 10, y: -4, scale: 0.975 }}
-                      animate={{ opacity: 1, x: 0, y: 0, scale: 1 }}
-                      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                    />
-                  }
-                  className="sentinel-sidebar-header relative z-20 px-3 py-2 border-b border-transparent bg-sidebar/75 backdrop-blur-md backdrop-saturate-150 flex items-center justify-between gap-1.5 shrink-0 origin-right will-change-transform"
-                >
-                  <button
-                    type="button"
-                    data-testid="sidebar-header-stats-trigger"
-                    aria-expanded={sidebarStatsExpanded}
-                    title={sidebarStatsExpanded ? 'Hide quick stats' : 'Expand quick stats'}
-                    onClick={() => {
-                      setSidebarAccountMenuOpen(false);
-                      setSidebarStatsExpanded((v) => !v);
-                    }}
-                    className="group/stats flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer py-0.5 rounded transition-colors hover:text-chart-1"
-                  >
-                    <span className="text-xs font-semibold tracking-wide text-foreground group-hover/stats:text-chart-1 truncate transition-colors">
-                      {rightTab === 'watchlist'
-                        ? 'Charts Watchlist'
-                        : rightTab === 'trade'
-                          ? 'Bybit Trade'
-                          : rightTab === 'alerts'
-                            ? 'SMC Sentinel Alerts'
-                            : rightTab === 'notes'
-                              ? 'Sentinel Notes'
-                              : rightTab === 'objects'
-                                ? 'Object Tree'
-                                : 'Indicator Presets'}
-                    </span>
-                    <BarChart3
-                      className={`size-3 shrink-0 transition-colors ${
-                        sidebarStatsExpanded
-                          ? 'text-chart-1'
-                          : 'text-muted-foreground group-hover/stats:text-chart-1'
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <ChevronDown
-                      className={`size-3 text-muted-foreground shrink-0 transition-transform duration-150 ${
-                        sidebarStatsExpanded ? 'rotate-180 text-chart-1' : ''
-                      }`}
-                      aria-hidden="true"
-                    />
-                  </button>
-
-                  <div className="flex items-center gap-1 shrink-0">
-                    <RightSidebarStatusBadge
-                      brokerMode={tradeBrokerMode}
-                      bybitStatus={bybitStatus}
-                      streamHealth={streamHealth}
-                    />
-                    <RightSidebarAccountSwitcher
-                      open={sidebarAccountMenuOpen}
-                      onToggleOpen={() => setSidebarAccountMenuOpen((v) => !v)}
-                      onClose={() => setSidebarAccountMenuOpen(false)}
-                      brokerMode={tradeBrokerMode}
-                      activeBybitSlot={activeBybitSlot}
-                      bybitAccountNames={bybitAccountNames}
-                      bybitStatuses={bybitStatuses}
-                      bybitDashboards={bybitDashboards}
-                      onSelectPaper={() => setTradeBrokerMode('paper')}
-                      onSelectBybitSlot={(slot) => {
-                        setActiveBybitSlot(slot);
-                        setTradeBrokerMode('bybit');
-                      }}
-                      onRenameBybitAccount={handleRenameBybitAccount}
-                    />
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSidebarAccountMenuOpen(false);
-                        setRightSidebarOpen(false);
-                      }}
-                      aria-label="Collapse right sidebar"
-                      title="Hide panel"
-                      className="shrink-0"
-                    >
-                      <X className="size-3.5" aria-hidden="true" />
-                    </Button>
-                  </div>
-
-                  <span
-                    aria-hidden="true"
-                    className="sentinel-sidebar-header-border pointer-events-none absolute inset-x-0 bottom-0 h-px opacity-85 bg-gradient-to-r from-border/30 via-chart-1/70 to-border/30"
-                  />
-                </ContextMenuTrigger>
-                <ContextMenuContent className="w-52">
-                  <ContextMenuLabel>Workspace Actions</ContextMenuLabel>
-                  <ContextMenuSeparator />
-                  <ContextMenuItem onClick={() => setSymbolSearchOpen(true)}>
-                    Switch Symbol
-                    <ContextMenuShortcut>/</ContextMenuShortcut>
-                  </ContextMenuItem>
-                  <ContextMenuItem onClick={() => setIndicatorsModalOpen(true)}>
-                    Indicators & SMC
-                  </ContextMenuItem>
-                  <ContextMenuItem onClick={handleOpenSnapshotModal}>
-                    Capture Snapshot
-                  </ContextMenuItem>
-                  <ContextMenuSeparator />
-                  <ContextMenuCheckboxItem
-                    checked={syncConfig.crosshair}
-                    onCheckedChange={() => handleToggleSync('crosshair')}
-                  >
-                    Sync Crosshair
-                  </ContextMenuCheckboxItem>
-                  <ContextMenuCheckboxItem
-                    checked={replayActive}
-                    onCheckedChange={toggleReplayMode}
-                  >
-                    Bar Replay Mode
-                  </ContextMenuCheckboxItem>
-                  <ContextMenuSeparator />
-                  <ContextMenuItem onClick={() => setRightSidebarWidth(DEFAULT_RIGHT_SIDEBAR_WIDTH)}>
-                    Reset Sidebar Width
-                  </ContextMenuItem>
-                  <ContextMenuItem onClick={() => setRightSidebarOpen(false)}>
-                    Collapse Sidebar
-                  </ContextMenuItem>
-                </ContextMenuContent>
-              </ContextMenu>
-
-              <RightSidebarStatsDrawer
-                expanded={sidebarStatsExpanded}
-                brokerMode={tradeBrokerMode}
-                activeBybitSlot={activeBybitSlot}
-                bybitAccountNames={bybitAccountNames}
-                bybitStatus={bybitStatus}
-                bybitDashboard={bybitDashboard}
-                paperAccount={paperAccount}
-                activeSymbol={activeSymbol}
-                activePriceScale={activePriceScale}
-                ticker={tickers[activeSymbol]}
-                currentPricesBySymbol={currentPricesBySymbol}
-                alerts={alerts}
-              />
-
               {rightTab === 'watchlist' && (
                 <WatchlistPanel
                   watchlists={watchlists}

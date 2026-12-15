@@ -455,6 +455,14 @@ export const WatchlistPanel = memo(function WatchlistPanel({
     });
   };
 
+  useEffect(() => {
+    if (pointerDragging || !activeSymbol || typeof CSS === 'undefined' || !CSS.escape) return;
+    const rowEl = listScrollRef.current?.querySelector<HTMLElement>(
+      `[data-watchlist-row-symbol="${CSS.escape(activeSymbol)}"]`
+    );
+    rowEl?.scrollIntoView({ block: 'nearest' });
+  }, [activeSymbol, pointerDragging]);
+
   // Unified pointer-based drag-to-reorder on the grip handle (works smoothly on mobile touch, tablet, and desktop)
   useEffect(() => {
     if (!pointerDragging) return;

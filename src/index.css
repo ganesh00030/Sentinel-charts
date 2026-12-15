@@ -111,47 +111,6 @@
   }
 }
 
-@keyframes sentinel-sidebar-border-glow {
-  0%,
-  100% {
-    opacity: 0.8;
-    background-position: 0% 50%;
-    box-shadow: 0 1px 10px -1px rgba(129, 140, 248, 0.36), 0 0 14px rgba(99, 102, 241, 0.18);
-  }
-  50% {
-    opacity: 1;
-    background-position: 100% 50%;
-    box-shadow: 0 1px 14px 0px rgba(129, 140, 248, 0.62), 0 0 20px rgba(99, 102, 241, 0.34);
-  }
-}
-
-.sentinel-sidebar-header {
-  transition: box-shadow 260ms ease, background-color 260ms ease, border-color 260ms ease;
-}
-
-.sentinel-sidebar-header:hover {
-  box-shadow:
-    inset 0 1px 0 0 rgba(129, 140, 248, 0.2),
-    inset 0 -1px 0 0 rgba(129, 140, 248, 0.24);
-}
-
-.sentinel-sidebar-header-border {
-  background-size: 200% 100%;
-  transition: opacity 260ms ease, box-shadow 260ms ease;
-}
-
-.sentinel-sidebar-header:hover .sentinel-sidebar-header-border {
-  opacity: 1;
-  animation: sentinel-sidebar-border-glow 2.4s ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sentinel-sidebar-header:hover .sentinel-sidebar-header-border {
-    animation: none;
-    box-shadow: 0 1px 10px -1px rgba(129, 140, 248, 0.45);
-  }
-}
-
 /* Remove Vela watermark/logo across all layouts (desktop, mobile, multi-pane, fullscreen) */
 .vela-attribution,
 .vela-attribution-custom {
