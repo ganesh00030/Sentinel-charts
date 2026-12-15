@@ -261,6 +261,7 @@ import { IndicatorsModal } from './components/IndicatorsModal';
 import { IndicatorPresetsSidebar } from './components/IndicatorPresetsSidebar';
 import { SymbolSearchModal } from './components/SymbolSearchModal';
 import { AuthModal } from './components/AuthModal';
+import { ProfileSettingsModal } from './components/ProfileSettingsModal';
 import { GoogleHandoffOverlay } from './components/GoogleHandoffOverlay';
 import { MobileDrawingsSheet } from './components/MobileDrawingsSheet';
 import { SnapshotModal } from './components/SnapshotModal';
@@ -1269,6 +1270,7 @@ export default function App() {
   const [intervalQuickInitialValue, setIntervalQuickInitialValue] = useState('');
   const [mobileAllSettingsOpen, setMobileAllSettingsOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [profileSettingsOpen, setProfileSettingsOpen] = useState(false);
   const [drawingsSheetOpen, setDrawingsSheetOpen] = useState(false);
   const [showFloatingFavoritesDesktop, setShowFloatingFavoritesDesktop] = useState<boolean>(() => {
     try {
@@ -6416,6 +6418,7 @@ export default function App() {
     intervalQuickOpen ||
     indicatorsModalOpen ||
     authModalOpen ||
+    profileSettingsOpen ||
     drawingsSheetOpen ||
     snapshotModalOpen ||
     aiBotOpen ||
@@ -6878,7 +6881,9 @@ export default function App() {
           onOpenSettings={() => setSettingsModalOpen(true)}
           onSaveLayout={() => void handleSaveLayout()}
           onToggleRightSidebar={() => setRightSidebarOpen((v) => !v)}
+          photoUrl={firebaseUser?.photoURL ?? null}
           firebaseUsername={firebaseUsername}
+          onOpenProfileSettings={() => setProfileSettingsOpen(true)}
           onOpenAuth={() => setAuthModalOpen(true)}
           onLogout={handleLogout}
         />
@@ -8077,7 +8082,13 @@ export default function App() {
           setSymbolSearchInitialQuery('');
           setSymbolSearchOpen(true);
         }}
-        onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenAuth={() => {
+          if (user) {
+            setProfileSettingsOpen(true);
+          } else {
+            setAuthModalOpen(true);
+          }
+        }}
         onClose={() => setMobileAllSettingsOpen(false)}
       />
 
@@ -8104,6 +8115,56 @@ export default function App() {
         userEmail={user?.email ?? firebaseUser?.email ?? null}
         onSaveFirebaseUsername={handleSaveFirebaseUsername}
         onLogout={handleLogout}
+      />
+
+      <ProfileSettingsModal
+        open={profileSettingsOpen}
+        user={user}
+        photoUrl={firebaseUser?.photoURL ?? null}
+        firebaseSignedIn={Boolean(firebaseUser)}
+        userDocReady={userDocReady}
+        firebaseUsername={firebaseUsername}
+        timezone={chartSettings.symbol.timezone}
+        timeHoursFormat={chartSettings.scales.timeHoursFormat}
+        tradeBrokerMode={tradeBrokerMode}
+        bybitStatuses={bybitStatuses}
+        lastAutoSaveAt={lastAutoSaveAt}
+        saveStatus={saveStatus}
+        onSaveFirebaseUsername={handleSaveFirebaseUsername}
+        onChangeTimezone={(tz) =>
+          handleUpdateChartSettings({
+            ...chartSettings,
+            symbol: { ...chartSettings.symbol, timezone: tz },
+          })
+        }
+        onChangeTimeHoursFormat={(fmt) =>
+          handleUpdateChartSettings({
+            ...chartSettings,
+            scales: { ...chartSettings.scales, timeHoursFormat: fmt },
+          })
+        }
+        onChangeTradeBrokerMode={setTradeBrokerMode}
+        onSaveLayoutNow={() => void handleSaveLayout()}
+        onOpenTradePanel={() => {
+          if (isDesktopViewport) {
+            setRightSidebarOpen(true);
+            setRightTab('trade');
+          } else {
+            setTradeModalOpen(true);
+          }
+        }}
+        onOpenAlerts={() => {
+          if (isDesktopViewport) {
+            setBottomTab('alerts');
+            setBottomDrawerOpen(true);
+          } else {
+            setMobileTab('alerts');
+          }
+        }}
+        onOpenWorkspaceSettings={() => setSettingsModalOpen(true)}
+        onOpenAuth={() => setAuthModalOpen(true)}
+        onLogout={handleLogout}
+        onClose={() => setProfileSettingsOpen(false)}
       />
 
       <GoogleHandoffOverlay
@@ -8236,14 +8297,8 @@ export default function App() {
         lastAutoSaveAt={lastAutoSaveAt}
         autoSaveEnabled={autoSaveEnabled}
         sessionSettings={sessionSettings}
-        userEmail={user?.email ?? firebaseUser?.email ?? null}
-        hasBackendSession={Boolean(user && getAccessToken())}
-        firebaseSignedIn={Boolean(firebaseUser)}
-        firebaseUsername={firebaseUsername}
         aiBotEnabled={aiBotEnabled}
         onToggleAiBot={handleToggleAiBotEnabled}
-        onSaveFirebaseUsername={handleSaveFirebaseUsername}
-        onOpenAuth={() => setAuthModalOpen(true)}
         onToggleAutoSave={() => setAutoSaveEnabled((v) => !v)}
         onTriggerAutoSaveNow={performBackgroundAutoSave}
         onChangeSessionSettings={setSessionSettings}

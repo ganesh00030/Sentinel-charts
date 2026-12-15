@@ -343,8 +343,8 @@ export function MobileAllSettingsSheet({
                 <span>
                   {user
                     ? firebaseUsername
-                      ? `@${firebaseUsername} · Set Username`
-                      : 'Firebase Account · Set Username'
+                      ? `@${firebaseUsername} · Profile Settings`
+                      : 'Profile Settings'
                     : 'Sign In / Cloud Sync'}
                 </span>
               </span>

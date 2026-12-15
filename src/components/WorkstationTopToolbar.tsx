@@ -22,6 +22,7 @@ import {
   Square,
   Star,
   UserCheck,
+  UserCog,
 } from 'lucide-react';
 import {
   BYBIT_INTERVALS,
@@ -64,6 +65,7 @@ interface WorkstationTopToolbarProps {
   aiBotEnabled?: boolean;
   saveStatus: string | null;
   user: UserProfile | null;
+  photoUrl?: string | null;
   firebaseUsername?: string | null;
   onOpenSymbolSearch: () => void;
   onChangeInterval: (interval: BybitInterval) => void;
@@ -81,6 +83,7 @@ interface WorkstationTopToolbarProps {
   onOpenSettings: () => void;
   onSaveLayout: () => void;
   onToggleRightSidebar: () => void;
+  onOpenProfileSettings: () => void;
   onOpenAuth: () => void;
   onLogout: () => void;
   isMultiPane?: boolean;
@@ -119,6 +122,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
   aiBotEnabled = false,
   saveStatus,
   user,
+  photoUrl = null,
   firebaseUsername = null,
   onOpenSymbolSearch,
   onChangeInterval,
@@ -136,6 +140,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
   onOpenSettings,
   onSaveLayout,
   onToggleRightSidebar,
+  onOpenProfileSettings,
   onOpenAuth,
   onLogout,
   isMultiPane = false,
@@ -248,33 +253,100 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
             <div
               role="menu"
               data-testid="sentinel-account-menu"
-              className="absolute left-0 top-full mt-1 w-60 bg-popover text-popover-foreground border border-border rounded-lg p-2.5 shadow-2xl z-50 space-y-2"
+              className="absolute left-0 top-full mt-1 w-64 bg-popover text-popover-foreground border border-border rounded-xl p-2 shadow-2xl z-50 space-y-1.5"
             >
-              <div className="flex items-center gap-2 pb-2 border-b border-border">
-                <div className="w-8 h-8 rounded-full bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
-                  <UserCheck className="w-4 h-4" aria-hidden="true" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-foreground truncate">
-                    {firebaseUsername ? `@${firebaseUsername}` : 'No snapshot username'}
+              <div className="flex items-center gap-2.5 px-1.5 pb-2 border-b border-border">
+                {photoUrl ? (
+                  <img
+                    src={photoUrl}
+                    alt={firebaseUsername || user.displayName || 'Profile'}
+                    referrerPolicy="no-referrer"
+                    className="w-9 h-9 rounded-full object-cover border border-emerald-500/40 shrink-0"
+                  />
+                ) : (
+                  <div className="w-9 h-9 rounded-full bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0">
+                    <UserCheck className="w-4 h-4" aria-hidden="true" />
                   </div>
-                  <div className="text-[10px] text-muted-foreground truncate">{user.email}</div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-foreground truncate">
+                    {firebaseUsername ? `@${firebaseUsername}` : user.displayName || 'No username set'}
+                  </div>
+                  <div className="text-[10.5px] text-muted-foreground truncate">{user.email}</div>
                 </div>
               </div>
 
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                role="menuitem"
-                onClick={() => {
-                  setAccountMenuOpen(false);
-                  onOpenAuth();
-                }}
-                className="w-full justify-start text-xs font-medium text-chart-1 hover:bg-accent"
-              >
-                <span>{firebaseUsername ? 'Change Snapshot Username' : 'Set Snapshot Username'}</span>
-              </Button>
+              <div className="space-y-0.5">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  role="menuitem"
+                  data-testid="open-profile-settings-item"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onOpenProfileSettings();
+                  }}
+                  className="w-full justify-between px-2 h-8 text-xs font-medium text-foreground hover:bg-accent"
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <UserCog className="w-3.5 h-3.5 text-chart-1 shrink-0" aria-hidden="true" />
+                    <span className="truncate">Profile Settings</span>
+                  </span>
+                  <span className="text-[10px] font-mono-tabular text-chart-1 truncate max-w-[84px]">
+                    {firebaseUsername ? `@${firebaseUsername}` : 'Set handle'}
+                  </span>
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onOpenSettings();
+                  }}
+                  className="w-full justify-start gap-2 px-2 h-8 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-accent"
+                >
+                  <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Workspace Settings</span>
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onSaveLayout();
+                  }}
+                  className="w-full justify-start gap-2 px-2 h-8 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-accent"
+                >
+                  <BookmarkCheck className="w-3.5 h-3.5 text-chart-2 shrink-0" aria-hidden="true" />
+                  <span>{saveStatus ?? 'Sync Layout Now'}</span>
+                </Button>
+
+                {onOpenShortcuts && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onOpenShortcuts();
+                    }}
+                    className="hidden lg:inline-flex w-full justify-start gap-2 px-2 h-8 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-accent"
+                  >
+                    <Keyboard className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Keyboard Shortcuts</span>
+                  </Button>
+                )}
+              </div>
+
+              <Separator />
 
               <Button
                 type="button"
@@ -285,7 +357,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
                   setAccountMenuOpen(false);
                   onLogout();
                 }}
-                className="w-full justify-start gap-2 text-xs font-medium text-destructive hover:bg-destructive/10"
+                className="w-full justify-start gap-2 px-2 h-8 text-xs font-medium text-destructive hover:text-destructive hover:bg-destructive/10"
               >
                 <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Sign Out</span>

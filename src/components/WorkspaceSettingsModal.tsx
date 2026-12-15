@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, AtSign, Bot, Check, Clock, Download, Globe, HardDrive, Upload, X } from 'lucide-react';
+import { Activity, Bot, Check, Clock, Download, Globe, HardDrive, Upload, X } from 'lucide-react';
 import type {
   TradingSessionSettings,
   WorkspaceBackupPayload,
@@ -13,7 +13,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Separator } from '@/components/ui/separator';
 
@@ -22,14 +21,8 @@ interface WorkspaceSettingsModalProps {
   lastAutoSaveAt: string | null;
   autoSaveEnabled: boolean;
   sessionSettings: TradingSessionSettings;
-  userEmail?: string | null;
-  hasBackendSession?: boolean;
-  firebaseSignedIn?: boolean;
-  firebaseUsername?: string | null;
   aiBotEnabled: boolean;
   onToggleAiBot: (enabled: boolean) => void;
-  onSaveFirebaseUsername?: (username: string | null) => Promise<string | null>;
-  onOpenAuth?: () => void;
   onToggleAutoSave: () => void;
   onTriggerAutoSaveNow: () => void;
   onChangeSessionSettings: (next: TradingSessionSettings) => void;
@@ -43,13 +36,8 @@ export function WorkspaceSettingsModal({
   lastAutoSaveAt,
   autoSaveEnabled,
   sessionSettings,
-  userEmail,
-  firebaseSignedIn = false,
-  firebaseUsername = null,
   aiBotEnabled,
   onToggleAiBot,
-  onSaveFirebaseUsername,
-  onOpenAuth,
   onToggleAutoSave,
   onTriggerAutoSaveNow,
   onChangeSessionSettings,
@@ -61,13 +49,10 @@ export function WorkspaceSettingsModal({
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
-  const [usernameInput, setUsernameInput] = useState(firebaseUsername ?? '');
-  const [savingUsername, setSavingUsername] = useState(false);
   const [aiKeyConfigured, setAiKeyConfigured] = useState<boolean | null>(null);
 
   useEffect(() => {
     if (!open) return;
-    setUsernameInput(firebaseUsername ?? '');
     setStatus(null);
     setError(null);
     let cancelled = false;
@@ -81,27 +66,7 @@ export function WorkspaceSettingsModal({
     return () => {
       cancelled = true;
     };
-  }, [open, firebaseUsername]);
-
-  const handleSaveUsername = async () => {
-    if (!onSaveFirebaseUsername || savingUsername) return;
-    setError(null);
-    setStatus(null);
-    setSavingUsername(true);
-    try {
-      const saved = await onSaveFirebaseUsername(usernameInput);
-      setUsernameInput(saved ?? '');
-      setStatus(
-        saved
-          ? `Firebase snapshot username saved as "${saved}".`
-          : 'Firebase snapshot username cleared.'
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update Firebase username.');
-    } finally {
-      setSavingUsername(false);
-    }
-  };
+  }, [open]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -154,76 +119,6 @@ export function WorkspaceSettingsModal({
           </DialogHeader>
 
           <div className="p-4 space-y-3.5 overflow-y-auto overscroll-contain touch-pan-y">
-            {/* Firebase Snapshot Username */}
-            <section className="bg-background/70 border border-border rounded-lg p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <AtSign className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
-                  <div>
-                    <h3 className="text-xs font-semibold text-foreground">
-                      Firebase Snapshot Username
-                    </h3>
-                    <p className="text-[11px] text-muted-foreground">
-                      Shown on exported chart snapshots instead of Gmail full name.
-                    </p>
-                  </div>
-                </div>
-                {firebaseUsername && (
-                  <span className="text-[11px] font-mono-tabular text-chart-1 shrink-0">
-                    @{firebaseUsername}
-                  </span>
-                )}
-              </div>
-
-              {firebaseSignedIn ? (
-                <div className="space-y-2 pt-2 border-t border-border">
-                  {userEmail && (
-                    <div className="text-[10.5px] text-muted-foreground truncate">{userEmail}</div>
-                  )}
-                  <div className="flex items-center gap-2">
-                    <Input
-                      type="text"
-                      value={usernameInput}
-                      onChange={(e) => setUsernameInput(e.target.value)}
-                      placeholder="e.g. Gani_Trades"
-                      maxLength={32}
-                      disabled={savingUsername}
-                      className="flex-1 min-w-0 h-8 bg-background/80 border-input text-xs text-foreground"
-                    />
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={savingUsername || !onSaveFirebaseUsername}
-                      onClick={() => void handleSaveUsername()}
-                      className="bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold shrink-0"
-                    >
-                      {savingUsername ? 'Saving...' : 'Save'}
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <div className="pt-2 border-t border-border flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-muted-foreground">
-                    Sign in with Firebase to save your snapshot username.
-                  </span>
-                  {onOpenAuth && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      onClick={() => {
-                        onClose();
-                        onOpenAuth();
-                      }}
-                      className="text-chart-1 border-border hover:border-chart-2 shrink-0"
-                    >
-                      Sign In
-                    </Button>
-                  )}
-                </div>
-              )}
-            </section>
-
             {/* Trading Sessions Overlay & Progress Pill */}
             <section className="bg-background/70 border border-border rounded-lg p-3.5 space-y-3">
               <div className="flex items-center gap-2">
