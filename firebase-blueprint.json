@@ -87,6 +87,11 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$",
           "description": "Owner Firebase Auth UID."
         },
+        "accountSlot": {
+          "type": "string",
+          "enum": ["bybit_1", "bybit_2"],
+          "description": "Logical Bybit account slot identifier."
+        },
         "version": {
           "type": "number",
           "description": "Encryption envelope schema version (1)."
@@ -145,6 +150,66 @@
         "ciphertextB64",
         "updatedAt"
       ]
+    },
+    "BybitAccountNames": {
+      "title": "Bybit Account Display Names",
+      "description": "Custom labels for Bybit account slots stored in the owner's private subcollection.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "bybit_1": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "bybit_2": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "updatedAtMs": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "bybit_1", "bybit_2", "updatedAt"]
+    },
+    "DrawingsWorkspace": {
+      "title": "Drawings Workspace Snapshot",
+      "description": "Synchronized per-symbol chart drawings JSON document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "drawingsBySymbolJson": {
+          "type": "string",
+          "maxLength": 450000
+        },
+        "sourceClientId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "updatedAtMs": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "drawingsBySymbolJson", "updatedAt"]
     },
     "TradingWorkspace": {
       "title": "Trading Workspace",
@@ -254,6 +319,11 @@
           "maxLength": 4000,
           "description": "Analysis note markdown/text body."
         },
+        "snapshotDataUrl": {
+          "type": ["string", "null"],
+          "maxLength": 480000,
+          "description": "Optional embedded chart snapshot data URL."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -331,11 +401,20 @@
           "type": "object",
           "description": "Optional trendline anchor geometry (t1Ms, p1, t2Ms, p2, extendLeft, extendRight) for trendline drawing alerts."
         },
+        "channels": {
+          "type": "array",
+          "description": "Delivery channels (in_app, telegram, fcm)."
+        },
         "message": {
           "type": "string",
           "minLength": 1,
           "maxLength": 240,
           "description": "Alert notification message."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional user note attached to the alert."
         },
         "active": {
           "type": "boolean",

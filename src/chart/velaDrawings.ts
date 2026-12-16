@@ -8306,3 +8306,321 @@ export function installVelaTrendlineOrthoSupport(
   };
 }
 
+export interface VelaCursorResolutionInput {
+  phase: 'hover' | 'down' | 'move' | 'up' | 'leave';
+  pointerType?: string;
+  dragging: boolean;
+  region?: string | null;
+  drawingsInteractive?: boolean;
+  activeTool?: string | null;
+  eraserMode?: boolean;
+  isMagnifierChipHovered?: boolean;
+  isMarkGlyphHovered?: boolean;
+  interactionKind?: string | null;
+  hoveredDrawingLocked?: boolean | null;
+  pressedDrawingLocked?: boolean | null;
+}
+
+/**
+ * Resolves the exact CSS cursor for Vela's chart canvas (`dataCanvas` / `input.el`):
+ * - Hovering or dragging an editable (unlocked) drawing or its handles -> `'default'` (arrow)
+ * - Hovering or dragging a locked drawing -> `''` (inherits plot `'crosshair'`)
+ * - Actively dragging/panning the chart (`region === 'data'`) -> `'grabbing'` (hand hold)
+ * - Price/time/separator axes -> `'ns-resize' | 'ew-resize' | 'row-resize'`
+ * - Default chart hover / placing -> `''` (inherits plot `'crosshair'`)
+ */
+export function resolveVelaCanvasCursor(input: VelaCursorResolutionInput): string {
+  if (input.pointerType === 'touch') return '';
+  if (input.phase === 'leave') return '';
+
+  const region = input.region ?? 'data';
+
+  if (input.dragging && input.phase !== 'up') {
+    if (region === 'drawing') {
+      if (input.eraserMode) return 'pointer';
+      if (input.interactionKind === 'pressed' && input.pressedDrawingLocked === false) {
+        return 'default';
+      }
+      return '';
+    }
+    if (region === 'price') return 'ns-resize';
+    if (region === 'time') return 'ew-resize';
+    if (region === 'separator') return 'row-resize';
+    if (region === 'data' && input.phase === 'move') {
+      return 'grabbing';
+    }
+    return '';
+  }
+
+  // Hover or post-release cursor evaluation
+  if (input.eraserMode) return 'pointer';
+  if (input.drawingsInteractive !== false && input.activeTool == null) {
+    if (input.isMagnifierChipHovered) return 'pointer';
+    if (input.hoveredDrawingLocked === false) return 'default';
+  }
+  if (input.isMarkGlyphHovered) return 'pointer';
+  if (region === 'price') return 'ns-resize';
+  if (region === 'time') return 'ew-resize';
+  if (region === 'separator') return 'row-resize';
+  return '';
+}
+
+interface VelaCursorInteractionLike {
+  state?: {
+    kind?: string;
+    id?: string;
+  };
+  deps?: {
+    activeTool?: () => string | null | undefined;
+  };
+  hitAt?: (x: number, y: number) => { id?: string; locked?: boolean } | null;
+  byId?: (id: string) => { id?: string; locked?: boolean } | null;
+  cursorAt?: (x: number, y: number) => string | null;
+}
+
+interface VelaCursorUserDrawingsLike {
+  eraserMode?: boolean;
+  activeTool?: string | null;
+  interaction?: VelaCursorInteractionLike;
+  magnifierChipAt?: (x: number, y: number) => boolean;
+  cursorAt?: (x: number, y: number) => string | null;
+}
+
+interface VelaCursorInputLike {
+  el?: HTMLElement | null;
+  dragging?: boolean;
+  region?: string;
+  local?: (e: PointerEvent) => { x: number; y: number };
+  regionAt?: (x: number, y: number) => string;
+  onDown?: (e: PointerEvent) => void;
+  onMove?: (e: PointerEvent) => void;
+  onUp?: (e: PointerEvent) => void;
+  onCancel?: (e: PointerEvent) => void;
+  onLeave?: (e: PointerEvent) => void;
+  attach?: (el: HTMLElement) => void;
+  detach?: () => void;
+}
+
+interface VelaCursorNativeLike {
+  input?: VelaCursorInputLike;
+  userDrawings?: VelaCursorUserDrawingsLike;
+  drawingsInteractive?: boolean;
+  chrome?: {
+    markGlyphAt?: (x: number, y: number) => boolean;
+  };
+}
+
+/**
+ * Installs crisp TradingView-style canvas cursors on Vela:
+ * - Arrow (`default`) when hovering or dragging editable/unlocked drawings & handles
+ * - Hand-hold (`grabbing`) while dragging/panning the chart plot
+ * - Cleanly restores hover cursor immediately on `pointerup` / `pointercancel` / `pointerleave`
+ */
+export function installVelaCursorSupport(chart: unknown): () => void {
+  const native = getVelaNativeRenderer(chart) as VelaCursorNativeLike | null;
+  const input = native?.input;
+  const ud = native?.userDrawings;
+  const interaction = ud?.interaction;
+
+  if (!native || !input) {
+    return () => {};
+  }
+
+  const origInteractionCursorAt =
+    interaction && typeof interaction.cursorAt === 'function'
+      ? interaction.cursorAt.bind(interaction)
+      : null;
+
+  if (interaction && origInteractionCursorAt) {
+    interaction.cursorAt = (x: number, y: number): string | null => {
+      if (interaction.deps?.activeTool?.() != null) return null;
+      const hit = typeof interaction.hitAt === 'function' ? interaction.hitAt(x, y) : null;
+      if (!hit || hit.locked) return null;
+      return 'default';
+    };
+  }
+
+  const getLocalCoords = (e: PointerEvent): { x: number; y: number } | null => {
+    if (typeof input.local === 'function') {
+      try {
+        const pt = input.local(e);
+        if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) return pt;
+      } catch {
+        // Fallback below
+      }
+    }
+    const el = input.el;
+    if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+    const rect = el.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
+
+  const applyCursor = (
+    phase: VelaCursorResolutionInput['phase'],
+    e?: PointerEvent
+  ): void => {
+    const el = input.el;
+    if (!el || !el.style) return;
+    if (e?.pointerType === 'touch') return;
+
+    if (phase === 'leave') {
+      el.style.cursor = '';
+      return;
+    }
+
+    const pt = e ? getLocalCoords(e) : null;
+    const x = pt?.x ?? 0;
+    const y = pt?.y ?? 0;
+    const dragging = Boolean(input.dragging);
+    const region =
+      dragging && phase !== 'up'
+        ? input.region ?? 'data'
+        : pt && typeof input.regionAt === 'function'
+          ? input.regionAt(x, y)
+          : input.region ?? 'data';
+
+    const drawingsInteractive = native.drawingsInteractive !== false;
+    const activeTool =
+      ud?.activeTool ?? interaction?.deps?.activeTool?.() ?? null;
+    const eraserMode = Boolean(ud?.eraserMode);
+    const interactionKind = interaction?.state?.kind ?? 'idle';
+
+    let pressedDrawingLocked: boolean | null = null;
+    if (interactionKind === 'pressed' && interaction?.state?.id) {
+      const pressed = interaction.byId?.(interaction.state.id) ?? null;
+      pressedDrawingLocked = pressed ? Boolean(pressed.locked) : null;
+    }
+
+    let hoveredDrawingLocked: boolean | null = null;
+    if (
+      (!dragging || phase === 'up') &&
+      pt &&
+      drawingsInteractive &&
+      activeTool == null &&
+      !eraserMode
+    ) {
+      const hit = interaction?.hitAt?.(x, y) ?? null;
+      hoveredDrawingLocked = hit ? Boolean(hit.locked) : null;
+    }
+
+    const isMagnifierChipHovered =
+      (!dragging || phase === 'up') &&
+      Boolean(
+        pt &&
+          drawingsInteractive &&
+          activeTool == null &&
+          ud?.magnifierChipAt?.(x, y)
+      );
+    const isMarkGlyphHovered =
+      (!dragging || phase === 'up') &&
+      Boolean(pt && native.chrome?.markGlyphAt?.(x, y));
+
+    el.style.cursor = resolveVelaCanvasCursor({
+      phase,
+      pointerType: e?.pointerType,
+      dragging,
+      region,
+      drawingsInteractive,
+      activeTool,
+      eraserMode,
+      isMagnifierChipHovered,
+      isMarkGlyphHovered,
+      interactionKind,
+      hoveredDrawingLocked,
+      pressedDrawingLocked,
+    });
+  };
+
+  const attachedEl = input.el ?? null;
+  const canRebindEl =
+    Boolean(attachedEl) &&
+    typeof input.detach === 'function' &&
+    typeof input.attach === 'function';
+  if (canRebindEl) {
+    input.detach!();
+  }
+
+  const origOnDown = typeof input.onDown === 'function' ? input.onDown : null;
+  const origOnMove = typeof input.onMove === 'function' ? input.onMove : null;
+  const origOnUp = typeof input.onUp === 'function' ? input.onUp : null;
+  const origOnCancel = typeof input.onCancel === 'function' ? input.onCancel : null;
+  const origOnLeave = typeof input.onLeave === 'function' ? input.onLeave : null;
+
+  if (origOnDown) {
+    input.onDown = (e: PointerEvent) => {
+      origOnDown.call(input, e);
+      if (input.dragging && input.region === 'drawing') {
+        applyCursor('down', e);
+      }
+    };
+  }
+
+  if (origOnMove) {
+    input.onMove = (e: PointerEvent) => {
+      origOnMove.call(input, e);
+      if (input.dragging) {
+        applyCursor('move', e);
+      }
+    };
+  }
+
+  if (origOnUp) {
+    input.onUp = (e: PointerEvent) => {
+      origOnUp.call(input, e);
+      if (!input.dragging) {
+        applyCursor('up', e);
+      }
+    };
+  }
+
+  if (origOnCancel) {
+    input.onCancel = (e: PointerEvent) => {
+      origOnCancel.call(input, e);
+      if (!input.dragging) {
+        applyCursor('up', e);
+      }
+    };
+  }
+
+  if (origOnLeave) {
+    input.onLeave = (e: PointerEvent) => {
+      origOnLeave.call(input, e);
+      if (!input.dragging) {
+        applyCursor('leave', e);
+      }
+    };
+  }
+
+  if (canRebindEl && attachedEl) {
+    input.attach!(attachedEl);
+  }
+
+  return () => {
+    try {
+      if (interaction && origInteractionCursorAt) {
+        interaction.cursorAt = origInteractionCursorAt;
+      }
+      const currentEl = input.el ?? null;
+      const canRestoreEl =
+        Boolean(currentEl) &&
+        typeof input.detach === 'function' &&
+        typeof input.attach === 'function';
+      if (canRestoreEl) {
+        input.detach!();
+      }
+      if (origOnDown) input.onDown = origOnDown;
+      if (origOnMove) input.onMove = origOnMove;
+      if (origOnUp) input.onUp = origOnUp;
+      if (origOnCancel) input.onCancel = origOnCancel;
+      if (origOnLeave) input.onLeave = origOnLeave;
+      if (canRestoreEl && currentEl) {
+        input.attach!(currentEl);
+        if (currentEl.style) currentEl.style.cursor = '';
+      }
+    } catch {
+      // Safe guard
+    }
+  };
+}
+
+

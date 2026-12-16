@@ -28,22 +28,22 @@ export const firebaseApp: FirebaseApp | null = isFirebaseConfigured
 
 function createFirestoreDb(app: FirebaseApp | null): Firestore | null {
   if (!app) return null;
-  const databaseId = resolvedFirebaseConfig.firestoreDatabaseId;
+  const rawDatabaseId = resolvedFirebaseConfig.firestoreDatabaseId?.trim();
+  const databaseId = rawDatabaseId && rawDatabaseId !== '(default)' ? rawDatabaseId : undefined;
   if (typeof window === 'undefined') {
     return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
   }
+  const settings = {
+    experimentalForceLongPolling: true,
+    experimentalLongPollingOptions: {
+      timeoutSeconds: 20,
+    },
+    ignoreUndefinedProperties: true,
+  };
   try {
-    return initializeFirestore(
-      app,
-      {
-        experimentalForceLongPolling: true,
-        experimentalLongPollingOptions: {
-          timeoutSeconds: 20,
-        },
-        ignoreUndefinedProperties: true,
-      },
-      databaseId
-    );
+    return databaseId
+      ? initializeFirestore(app, settings, databaseId)
+      : initializeFirestore(app, settings);
   } catch {
     // Already initialized (e.g. hot reload)
     return databaseId ? getFirestore(app, databaseId) : getFirestore(app);

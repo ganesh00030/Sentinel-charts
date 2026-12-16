@@ -4751,6 +4751,253 @@ test('installVelaTrendlineOrthoSupport locks trendline placement/handle drags wh
   handle.uninstall();
 });
 
+test('resolveVelaCanvasCursor returns arrow for editable drawings, grabbing for chart drag, and crosshair otherwise', async () => {
+  const { resolveVelaCanvasCursor } = await import('../../src/chart/velaDrawings.ts');
+
+  // 1. Hovering an editable (unlocked) drawing -> arrow ('default')
+  assert.equal(
+    resolveVelaCanvasCursor({
+      phase: 'hover',
+      pointerType: 'mouse',
+      dragging: false,
+      region: 'data',
+      drawingsInteractive: true,
+      activeTool: null,
+      eraserMode: false,
+      hoveredDrawingLocked: false,
+    }),
+    'default'
+  );
+
+  // 2. Pressing & dragging an editable drawing or its handles -> arrow ('default')
+  assert.equal(
+    resolveVelaCanvasCursor({
+      phase: 'down',
+      pointerType: 'mouse',
+      dragging: true,
+      region: 'drawing',
+      interactionKind: 'pressed',
+      pressedDrawingLocked: false,
+    }),
+    'default'
+  );
+  assert.equal(
+    resolveVelaCanvasCursor({
+      phase: 'move',
+      pointerType: 'mouse',
+      dragging: true,
+      region: 'drawing',
+      interactionKind: 'pressed',
+      pressedDrawingLocked: false,
+    }),
+    'default'
+  );
+
+  // 3. Locked drawings cannot be edited/dragged -> stay crosshair ('')
+  assert.equal(
+    resolveVelaCanvasCursor({
+      phase: 'hover',
+      pointerType: 'mouse',
+      dragging: false,
+      region: 'data',
+      drawingsInteractive: true,
+      activeTool: null,
+      hoveredDrawingLocked: true,
+    }),
+    ''
+  );
+  assert.equal(
+    resolveVelaCanvasCursor({
+      phase: 'move',
+      pointerType: 'mouse',
+      dragging: true,
+      region: 'drawing',
+      interactionKind: 'pressed',
+      pressedDrawingLocked: true,
+    }),
+    ''
+  );
+
+  // 4. Armed/placing drawing tool -> stays crosshair ('')
+  assert.equal(
+    resolveVelaCanvasCursor({
+      phase: 'hover',
+      pointerType: 'mouse',
+      dragging: false,
+      region: 'data',
+      drawingsInteractive: true,
+      activeTool: 'trendline',
+      hoveredDrawingLocked: false,
+    }),
+    ''
+  );
+  assert.equal(
+    resolveVelaCanvasCursor({
+      phase: 'move',
+      pointerType: 'mouse',
+      dragging: true,
+      region: 'drawing',
+      interactionKind: 'placing',
+    }),
+    ''
+  );
+
+  // 5. Dragging/panning the chart plot -> hand-hold ('grabbing')
+  assert.equal(
+    resolveVelaCanvasCursor({
+      phase: 'move',
+      pointerType: 'mouse',
+      dragging: true,
+      region: 'data',
+    }),
+    'grabbing'
+  );
+
+  // 6. Releasing chart drag restores hover cursor (crosshair over empty chart, arrow if over editable drawing)
+  assert.equal(
+    resolveVelaCanvasCursor({
+      phase: 'up',
+      pointerType: 'mouse',
+      dragging: false,
+      region: 'data',
+      hoveredDrawingLocked: null,
+    }),
+    ''
+  );
+  assert.equal(
+    resolveVelaCanvasCursor({
+      phase: 'up',
+      pointerType: 'mouse',
+      dragging: false,
+      region: 'data',
+      hoveredDrawingLocked: false,
+    }),
+    'default'
+  );
+
+  // 7. Axes & separators keep resize cursors
+  assert.equal(
+    resolveVelaCanvasCursor({
+      phase: 'hover',
+      pointerType: 'mouse',
+      dragging: false,
+      region: 'price',
+    }),
+    'ns-resize'
+  );
+  assert.equal(
+    resolveVelaCanvasCursor({
+      phase: 'move',
+      pointerType: 'mouse',
+      dragging: true,
+      region: 'time',
+    }),
+    'ew-resize'
+  );
+});
+
+test('installVelaCursorSupport updates Vela interaction cursorAt and canvas cursor across drag lifecycle', async () => {
+  const { installVelaCursorSupport } = await import('../../src/chart/velaDrawings.ts');
+
+  const canvasEl = { style: { cursor: '' } } as unknown as HTMLElement;
+  let activeTool: string | null = null;
+  let hitDrawing: { id: string; locked: boolean } | null = { id: 'd1', locked: false };
+
+  const interaction = {
+    state: { kind: 'idle', id: undefined as string | undefined },
+    deps: { activeTool: () => activeTool },
+    hitAt: () => hitDrawing,
+    byId: (id: string) => (id === 'd1' ? hitDrawing : null),
+    cursorAt(_x: number, _y: number) {
+      return activeTool == null && hitDrawing ? 'pointer' : null;
+    },
+  };
+
+  const input = {
+    el: canvasEl,
+    dragging: false,
+    region: 'data',
+    local: (e: PointerEvent) => ({ x: e.clientX, y: e.clientY }),
+    regionAt: (x: number, _y: number) => (x > 500 ? 'price' : 'data'),
+    detach() {},
+    attach(el: HTMLElement) {
+      this.el = el;
+    },
+    onDown(e: PointerEvent) {
+      this.dragging = true;
+      if (hitDrawing && !hitDrawing.locked && e.clientX < 200) {
+        this.region = 'drawing';
+        interaction.state = { kind: 'pressed', id: hitDrawing.id };
+      } else {
+        this.region = 'data';
+        interaction.state = { kind: 'idle', id: undefined };
+      }
+    },
+    onMove(e: PointerEvent) {
+      if (!this.dragging && this.el) {
+        const dc = interaction.cursorAt(e.clientX, e.clientY);
+        const r = this.regionAt(e.clientX, e.clientY);
+        this.el.style.cursor = dc ?? (r === 'price' ? 'ns-resize' : '');
+      }
+    },
+    onUp(_e: PointerEvent) {
+      this.dragging = false;
+      interaction.state = { kind: 'idle', id: undefined };
+    },
+    onCancel(_e: PointerEvent) {
+      this.dragging = false;
+      interaction.state = { kind: 'idle', id: undefined };
+    },
+    onLeave() {},
+  };
+
+  const fakeChart = {
+    rendererPort: {
+      drawingsInteractive: true,
+      input,
+      userDrawings: {
+        eraserMode: false,
+        activeTool: null,
+        interaction,
+        magnifierChipAt: () => false,
+      },
+      chrome: {
+        markGlyphAt: () => false,
+      },
+    },
+  };
+
+  const uninstall = installVelaCursorSupport(fakeChart);
+
+  // Hovering editable drawing -> arrow ('default')
+  input.onMove({ clientX: 100, clientY: 100, pointerType: 'mouse' } as PointerEvent);
+  assert.equal(canvasEl.style.cursor, 'default');
+
+  // Dragging editable drawing -> stays arrow ('default')
+  input.onDown({ clientX: 100, clientY: 100, pointerType: 'mouse' } as PointerEvent);
+  assert.equal(canvasEl.style.cursor, 'default');
+  input.onMove({ clientX: 120, clientY: 110, pointerType: 'mouse' } as PointerEvent);
+  assert.equal(canvasEl.style.cursor, 'default');
+  input.onUp({ clientX: 120, clientY: 110, pointerType: 'mouse' } as PointerEvent);
+  assert.equal(canvasEl.style.cursor, 'default');
+
+  // Hovering locked drawing -> crosshair ('')
+  hitDrawing = { id: 'd1', locked: true };
+  input.onMove({ clientX: 100, clientY: 100, pointerType: 'mouse' } as PointerEvent);
+  assert.equal(canvasEl.style.cursor, '');
+
+  // Dragging empty chart -> hand-hold ('grabbing'), release -> crosshair ('')
+  hitDrawing = null;
+  input.onDown({ clientX: 300, clientY: 200, pointerType: 'mouse' } as PointerEvent);
+  input.onMove({ clientX: 325, clientY: 205, pointerType: 'mouse' } as PointerEvent);
+  assert.equal(canvasEl.style.cursor, 'grabbing');
+  input.onUp({ clientX: 325, clientY: 205, pointerType: 'mouse' } as PointerEvent);
+  assert.equal(canvasEl.style.cursor, '');
+
+  uninstall();
+});
+
+
 
 
 

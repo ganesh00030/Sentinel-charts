@@ -58,6 +58,7 @@ import {
   getVelaNativeRenderer,
   installVelaAutoLockSupport,
   installVelaCrosshairSmoothing,
+  installVelaCursorSupport,
   installVelaDoubleTapGuard,
   installVelaPositionPainter,
   installVelaSmoothDragSupport,
@@ -2883,6 +2884,9 @@ export const TradingChartPane = memo(function TradingChartPane({
       isViewportLocked: () => Boolean(mobileCrosshairRef.current),
     });
 
+    // Enforce arrow cursor when hovering/dragging editable drawings and hand-hold ('grabbing') while dragging charts
+    const uninstallCursorSupport = installVelaCursorSupport(chart);
+
     // Remove Vela's built-in scroll-to-latest button so only Sentinel's single Scroll-to-Present control renders
     disableVelaNativeScrollButton(chart);
 
@@ -4007,6 +4011,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       window.removeEventListener('sentinel:vela-autolock-updated', onExternalAutoLockSync);
       window.removeEventListener(VELA_TRENDLINE_ORTHO_EVENT, onExternalTrendlineOrthoSync);
       for (const unsub of drawingUnsubs) unsub();
+      uninstallCursorSupport();
       uninstallSmoothDrag();
       uninstallDoubleTapGuard();
       trendlineOrthoSupport.uninstall();

@@ -79,3 +79,23 @@ test('runtime firebase config endpoint serves non-cacheable JS script with publi
     await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
   }
 });
+
+test('resolveFirebaseConfigFromSources drops stale baseConfig databaseId when override switches projectId', () => {
+  const resolved = resolveFirebaseConfigFromSources(
+    SAMPLE_CONFIG,
+    {
+      VITE_FIREBASE_CONFIG_JSON: JSON.stringify({
+        projectId: 'sentinel-charts-terminal',
+        apiKey: 'AIzaSyTestOverrideKey123456',
+        appId: '1:230346090546:web:8e0497790982fb86e4f42b',
+      }),
+    },
+    {}
+  );
+
+  assert.equal(resolved.projectId, 'sentinel-charts-terminal');
+  assert.equal(resolved.authDomain, 'sentinel-charts-terminal.firebaseapp.com');
+  assert.equal(resolved.firestoreDatabaseId, undefined);
+  assert.equal(resolved.oAuthClientId, undefined);
+});
+

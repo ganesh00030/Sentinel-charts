@@ -127,6 +127,17 @@ export function resolveFirebaseConfigFromSources(
   const fromViteJsonEnv = parseFirebaseConfigJson(env.VITE_FIREBASE_CONFIG_JSON);
   const fromServerJsonEnv = parseFirebaseConfigJson(env.FIREBASE_CONFIG_JSON);
 
+  const baseProjectId = readTrimmedConfigString(baseConfig.projectId);
+  const overrideProjectId =
+    readTrimmedConfigString(env.VITE_FIREBASE_PROJECT_ID) ??
+    readTrimmedConfigString(env.FIREBASE_PROJECT_ID) ??
+    readTrimmedConfigString(fromViteJsonEnv.projectId) ??
+    readTrimmedConfigString(fromServerJsonEnv.projectId) ??
+    readTrimmedConfigString(runtimeConfig.projectId);
+
+  const effectiveBaseConfig: ResolvedFirebaseConfig =
+    overrideProjectId && baseProjectId && overrideProjectId !== baseProjectId ? {} : baseConfig;
+
   const pick = (
     envKeys: string[],
     field: keyof ResolvedFirebaseConfig
@@ -139,7 +150,7 @@ export function resolveFirebaseConfigFromSources(
       readTrimmedConfigString(fromViteJsonEnv[field]) ??
       readTrimmedConfigString(fromServerJsonEnv[field]) ??
       readTrimmedConfigString(runtimeConfig[field]) ??
-      readTrimmedConfigString(baseConfig[field])
+      readTrimmedConfigString(effectiveBaseConfig[field])
     );
   };
 

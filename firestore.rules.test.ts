@@ -36,6 +36,15 @@ const VALID_LAYOUTS = new Set(['1x1', '2x1', '1x2', '2x2']);
 const VALID_CONDITIONS = new Set([
   'price_above',
   'price_below',
+  'rect_enter',
+  'rect_exit',
+  'rect_inside',
+  'rect_outside',
+  'trendline_cross',
+  'trendline_cross_up',
+  'trendline_cross_down',
+  'trendline_above',
+  'trendline_below',
   'rsi_above',
   'rsi_below',
   'ema_cross_bull',
@@ -51,6 +60,15 @@ const VALID_CONDITIONS = new Set([
 
 function isValidId(id: unknown): boolean {
   return typeof id === 'string' && id.length >= 1 && id.length <= 128 && /^[a-zA-Z0-9_\-]+$/.test(id);
+}
+
+function isValidSymbol(sym: unknown): boolean {
+  return (
+    typeof sym === 'string' &&
+    sym.length >= 3 &&
+    sym.length <= 24 &&
+    /^(CRYPTOCAP:USDT\.D|[A-Z0-9]+)$/.test(sym)
+  );
 }
 
 function hasAll(obj: Record<string, unknown>, keys: string[]): boolean {
@@ -88,12 +106,17 @@ function evaluateRule(params: {
     if (!incoming || !isVerified || !isValidId(userId) || !isOwner) return 'PERMISSION_DENIED';
     const valid =
       hasAll(incoming, ['uid', 'displayName', 'createdAt', 'updatedAt']) &&
-      hasOnly(incoming, ['uid', 'displayName', 'photoURL', 'createdAt', 'updatedAt']) &&
+      hasOnly(incoming, ['uid', 'displayName', 'username', 'photoURL', 'createdAt', 'updatedAt']) &&
       isValidId(incoming.uid) &&
       incoming.uid === ctx.auth!.uid &&
       typeof incoming.displayName === 'string' &&
       incoming.displayName.length >= 1 &&
       incoming.displayName.length <= 80 &&
+      (!('username' in incoming) ||
+        (typeof incoming.username === 'string' &&
+          incoming.username.length >= 2 &&
+          incoming.username.length <= 32 &&
+          /^[a-zA-Z0-9._ -]+$/.test(incoming.username))) &&
       (!('photoURL' in incoming) || (typeof incoming.photoURL === 'string' && incoming.photoURL.length <= 512)) &&
       typeof incoming.createdAt === 'number' &&
       typeof incoming.updatedAt === 'number';
@@ -103,7 +126,7 @@ function evaluateRule(params: {
     }
     if (!existing) return 'PERMISSION_DENIED';
     const diff = affectedKeys(incoming, existing);
-    const allowedDiff = new Set(['displayName', 'photoURL', 'updatedAt']);
+    const allowedDiff = new Set(['displayName', 'username', 'photoURL', 'updatedAt']);
     return incoming.uid === existing.uid &&
       incoming.createdAt === existing.createdAt &&
       incoming.updatedAt === ctx.time &&
@@ -114,42 +137,101 @@ function evaluateRule(params: {
 
   if (collection === 'private') {
     if (op === 'list') return 'PERMISSION_DENIED';
-    if (op === 'get') return isOwner && isValidId(userId) && docId === 'info' ? 'ALLOW' : 'PERMISSION_DENIED';
-    if (op === 'delete') return isVerified && isValidId(userId) && docId === 'info' && isOwner ? 'ALLOW' : 'PERMISSION_DENIED';
-    if (!incoming || !isVerified || !isValidId(userId) || docId !== 'info' || !isOwner || !ctx.parentUserExists) {
+    const validPrivateDoc =
+      docId === 'info' || docId === 'bybit_vault' || docId === 'bybit_vault_2' || docId === 'bybit_account_names';
+    if (op === 'get') return isOwner && isValidId(userId) && validPrivateDoc ? 'ALLOW' : 'PERMISSION_DENIED';
+    if (op === 'delete') return isVerified && isValidId(userId) && validPrivateDoc && isOwner ? 'ALLOW' : 'PERMISSION_DENIED';
+    if (!incoming || !isVerified || !isValidId(userId) || !validPrivateDoc || !isOwner || !ctx.parentUserExists) {
       return 'PERMISSION_DENIED';
     }
+    if (docId === 'info') {
+      const valid =
+        hasAll(incoming, ['uid', 'email', 'createdAt', 'updatedAt']) &&
+        hasOnly(incoming, ['uid', 'email', 'createdAt', 'updatedAt']) &&
+        isValidId(incoming.uid) &&
+        incoming.uid === ctx.auth!.uid &&
+        typeof incoming.email === 'string' &&
+        incoming.email.length >= 3 &&
+        incoming.email.length <= 160 &&
+        typeof incoming.createdAt === 'number' &&
+        typeof incoming.updatedAt === 'number';
+      if (!valid) return 'PERMISSION_DENIED';
+      if (op === 'create') {
+        return incoming.createdAt === ctx.time && incoming.updatedAt === ctx.time ? 'ALLOW' : 'PERMISSION_DENIED';
+      }
+      if (!existing) return 'PERMISSION_DENIED';
+      const diff = affectedKeys(incoming, existing);
+      return incoming.uid === existing.uid &&
+        incoming.createdAt === existing.createdAt &&
+        incoming.updatedAt === ctx.time &&
+        diff.every((k) => k === 'email' || k === 'updatedAt')
+        ? 'ALLOW'
+        : 'PERMISSION_DENIED';
+    }
+    if (docId === 'bybit_vault' || docId === 'bybit_vault_2') {
+      const valid =
+        hasAll(incoming, ['uid', 'version', 'environment', 'testnet', 'apiKeyMask', 'saltB64', 'ivB64', 'ciphertextB64', 'updatedAt']) &&
+        hasOnly(incoming, ['uid', 'accountSlot', 'version', 'environment', 'testnet', 'apiKeyMask', 'saltB64', 'ivB64', 'ciphertextB64', 'updatedAtMs', 'updatedAt']) &&
+        isValidId(incoming.uid) &&
+        incoming.uid === ctx.auth!.uid &&
+        (!('accountSlot' in incoming) || incoming.accountSlot === 'bybit_1' || incoming.accountSlot === 'bybit_2') &&
+        incoming.version === 1 &&
+        ['mainnet', 'demo', 'testnet'].includes(String(incoming.environment)) &&
+        typeof incoming.testnet === 'boolean' &&
+        typeof incoming.apiKeyMask === 'string' &&
+        incoming.apiKeyMask.length >= 4 &&
+        incoming.apiKeyMask.length <= 40 &&
+        typeof incoming.saltB64 === 'string' &&
+        incoming.saltB64.length >= 16 &&
+        incoming.saltB64.length <= 64 &&
+        typeof incoming.ivB64 === 'string' &&
+        incoming.ivB64.length >= 12 &&
+        incoming.ivB64.length <= 48 &&
+        typeof incoming.ciphertextB64 === 'string' &&
+        incoming.ciphertextB64.length >= 24 &&
+        incoming.ciphertextB64.length <= 2048 &&
+        (!('updatedAtMs' in incoming) || typeof incoming.updatedAtMs === 'number') &&
+        typeof incoming.updatedAt === 'number';
+      if (!valid || incoming.updatedAt !== ctx.time) return 'PERMISSION_DENIED';
+      if (op === 'create') return 'ALLOW';
+      if (!existing) return 'PERMISSION_DENIED';
+      return incoming.uid === existing.uid ? 'ALLOW' : 'PERMISSION_DENIED';
+    }
+    // bybit_account_names
     const valid =
-      hasAll(incoming, ['uid', 'email', 'createdAt', 'updatedAt']) &&
-      hasOnly(incoming, ['uid', 'email', 'createdAt', 'updatedAt']) &&
+      hasAll(incoming, ['uid', 'bybit_1', 'bybit_2', 'updatedAt']) &&
+      hasOnly(incoming, ['uid', 'bybit_1', 'bybit_2', 'updatedAtMs', 'updatedAt']) &&
       isValidId(incoming.uid) &&
       incoming.uid === ctx.auth!.uid &&
-      typeof incoming.email === 'string' &&
-      incoming.email.length >= 3 &&
-      incoming.email.length <= 160 &&
-      typeof incoming.createdAt === 'number' &&
+      typeof incoming.bybit_1 === 'string' &&
+      incoming.bybit_1.length >= 1 &&
+      incoming.bybit_1.length <= 40 &&
+      typeof incoming.bybit_2 === 'string' &&
+      incoming.bybit_2.length >= 1 &&
+      incoming.bybit_2.length <= 40 &&
       typeof incoming.updatedAt === 'number';
-    if (!valid) return 'PERMISSION_DENIED';
-    if (op === 'create') {
-      return incoming.createdAt === ctx.time && incoming.updatedAt === ctx.time ? 'ALLOW' : 'PERMISSION_DENIED';
-    }
-    if (!existing) return 'PERMISSION_DENIED';
-    const diff = affectedKeys(incoming, existing);
-    return incoming.uid === existing.uid &&
-      incoming.createdAt === existing.createdAt &&
-      incoming.updatedAt === ctx.time &&
-      diff.every((k) => k === 'email' || k === 'updatedAt')
-      ? 'ALLOW'
-      : 'PERMISSION_DENIED';
+    if (!valid || incoming.updatedAt !== ctx.time) return 'PERMISSION_DENIED';
+    if (op === 'create') return 'ALLOW';
+    return existing && incoming.uid === existing.uid ? 'ALLOW' : 'PERMISSION_DENIED';
   }
 
   if (op === 'list') {
     return isOwner && existing && existing.uid === ctx.auth!.uid ? 'ALLOW' : 'PERMISSION_DENIED';
   }
   if (op === 'get') {
+    if (collection === 'workspaces') {
+      return isOwner && isValidId(userId) && (docId === 'default' || docId === 'drawings')
+        ? 'ALLOW'
+        : 'PERMISSION_DENIED';
+    }
     return isOwner && isValidId(userId) && isValidId(docId) ? 'ALLOW' : 'PERMISSION_DENIED';
   }
   if (op === 'delete') {
+    if (collection === 'workspaces') {
+      return isVerified && isValidId(userId) && (docId === 'default' || docId === 'drawings') && isOwner
+        ? 'ALLOW'
+        : 'PERMISSION_DENIED';
+    }
     return isVerified && isValidId(userId) && isValidId(docId) && isOwner ? 'ALLOW' : 'PERMISSION_DENIED';
   }
 
@@ -158,35 +240,60 @@ function evaluateRule(params: {
   }
 
   if (collection === 'workspaces') {
+    if (docId === 'drawings') {
+      const valid =
+        hasAll(incoming, ['uid', 'drawingsBySymbolJson', 'updatedAt']) &&
+        hasOnly(incoming, ['uid', 'drawingsBySymbolJson', 'sourceClientId', 'updatedAtMs', 'createdAt', 'updatedAt']) &&
+        isValidId(incoming.uid) &&
+        incoming.uid === ctx.auth!.uid &&
+        typeof incoming.drawingsBySymbolJson === 'string' &&
+        incoming.drawingsBySymbolJson.length <= 450000 &&
+        (!('sourceClientId' in incoming) || (typeof incoming.sourceClientId === 'string' && incoming.sourceClientId.length <= 80)) &&
+        (!('updatedAtMs' in incoming) || typeof incoming.updatedAtMs === 'number') &&
+        typeof incoming.updatedAt === 'number';
+      if (!valid || incoming.updatedAt !== ctx.time) return 'PERMISSION_DENIED';
+      if (op === 'create') {
+        return !('createdAt' in incoming) || incoming.createdAt === ctx.time ? 'ALLOW' : 'PERMISSION_DENIED';
+      }
+      if (!existing) return 'PERMISSION_DENIED';
+      const diff = affectedKeys(incoming, existing);
+      const allowedFull = new Set(['drawingsBySymbolJson', 'sourceClientId', 'updatedAtMs', 'updatedAt']);
+      return incoming.uid === existing.uid &&
+        (!('createdAt' in existing) || incoming.createdAt === existing.createdAt) &&
+        diff.every((k) => allowedFull.has(k))
+        ? 'ALLOW'
+        : 'PERMISSION_DENIED';
+    }
+    if (docId !== 'default') return 'PERMISSION_DENIED';
     const wl = incoming.watchlistSymbols;
     const rl = incoming.redFlagSymbols;
     const validList = (arr: unknown) =>
       Array.isArray(arr) &&
-      arr.length <= 60 &&
+      arr.length <= 200 &&
       (arr.length === 0 || (typeof arr[0] === 'string' && arr[0].length >= 3 && arr[0].length <= 24));
     const valid =
-      hasAll(incoming, ['uid', 'activeSymbol', 'activeInterval', 'layoutType', 'watchlistSymbols', 'redFlagSymbols', 'createdAt', 'updatedAt']) &&
-      hasOnly(incoming, ['uid', 'activeSymbol', 'activeInterval', 'layoutType', 'watchlistSymbols', 'redFlagSymbols', 'createdAt', 'updatedAt']) &&
+      hasAll(incoming, ['uid', 'activeSymbol', 'activeInterval', 'layoutType', 'watchlistSymbols', 'redFlagSymbols', 'updatedAt']) &&
+      hasOnly(incoming, ['uid', 'activeSymbol', 'activeInterval', 'layoutType', 'watchlistSymbols', 'redFlagSymbols', 'uiStateJson', 'sourceClientId', 'updatedAtMs', 'createdAt', 'updatedAt']) &&
       isValidId(incoming.uid) &&
       incoming.uid === ctx.auth!.uid &&
-      typeof incoming.activeSymbol === 'string' &&
-      /^[A-Z0-9]{3,24}$/.test(incoming.activeSymbol) &&
+      isValidSymbol(incoming.activeSymbol) &&
       VALID_INTERVALS.has(String(incoming.activeInterval)) &&
       VALID_LAYOUTS.has(String(incoming.layoutType)) &&
       validList(wl) &&
       validList(rl) &&
-      typeof incoming.createdAt === 'number' &&
+      (!('uiStateJson' in incoming) || (typeof incoming.uiStateJson === 'string' && incoming.uiStateJson.length <= 450000)) &&
+      (!('sourceClientId' in incoming) || (typeof incoming.sourceClientId === 'string' && incoming.sourceClientId.length <= 80)) &&
+      (!('updatedAtMs' in incoming) || typeof incoming.updatedAtMs === 'number') &&
       typeof incoming.updatedAt === 'number';
-    if (!valid) return 'PERMISSION_DENIED';
+    if (!valid || incoming.updatedAt !== ctx.time) return 'PERMISSION_DENIED';
     if (op === 'create') {
-      return incoming.createdAt === ctx.time && incoming.updatedAt === ctx.time ? 'ALLOW' : 'PERMISSION_DENIED';
+      return !('createdAt' in incoming) || incoming.createdAt === ctx.time ? 'ALLOW' : 'PERMISSION_DENIED';
     }
     if (!existing) return 'PERMISSION_DENIED';
     const diff = affectedKeys(incoming, existing);
-    const allowedFull = new Set(['activeSymbol', 'activeInterval', 'layoutType', 'watchlistSymbols', 'redFlagSymbols', 'updatedAt']);
+    const allowedFull = new Set(['activeSymbol', 'activeInterval', 'layoutType', 'watchlistSymbols', 'redFlagSymbols', 'uiStateJson', 'sourceClientId', 'updatedAtMs', 'updatedAt']);
     return incoming.uid === existing.uid &&
-      incoming.createdAt === existing.createdAt &&
-      incoming.updatedAt === ctx.time &&
+      (!('createdAt' in existing) || incoming.createdAt === existing.createdAt) &&
       diff.every((k) => allowedFull.has(k))
       ? 'ALLOW'
       : 'PERMISSION_DENIED';
@@ -195,11 +302,10 @@ function evaluateRule(params: {
   if (collection === 'notes') {
     const valid =
       hasAll(incoming, ['uid', 'symbol', 'timeframe', 'title', 'body', 'createdAt', 'updatedAt']) &&
-      hasOnly(incoming, ['uid', 'symbol', 'timeframe', 'title', 'body', 'createdAt', 'updatedAt']) &&
+      hasOnly(incoming, ['uid', 'symbol', 'timeframe', 'title', 'body', 'snapshotDataUrl', 'createdAt', 'updatedAt']) &&
       isValidId(incoming.uid) &&
       incoming.uid === ctx.auth!.uid &&
-      typeof incoming.symbol === 'string' &&
-      /^[A-Z0-9]{3,24}$/.test(incoming.symbol) &&
+      isValidSymbol(incoming.symbol) &&
       VALID_INTERVALS.has(String(incoming.timeframe)) &&
       typeof incoming.title === 'string' &&
       incoming.title.length >= 1 &&
@@ -207,6 +313,9 @@ function evaluateRule(params: {
       typeof incoming.body === 'string' &&
       incoming.body.length >= 1 &&
       incoming.body.length <= 4000 &&
+      (!('snapshotDataUrl' in incoming) ||
+        incoming.snapshotDataUrl === null ||
+        (typeof incoming.snapshotDataUrl === 'string' && incoming.snapshotDataUrl.length <= 480000)) &&
       typeof incoming.createdAt === 'number' &&
       typeof incoming.updatedAt === 'number';
     if (!valid) return 'PERMISSION_DENIED';
@@ -215,7 +324,7 @@ function evaluateRule(params: {
     }
     if (!existing) return 'PERMISSION_DENIED';
     const diff = affectedKeys(incoming, existing);
-    const allowedFull = new Set(['symbol', 'timeframe', 'title', 'body', 'updatedAt']);
+    const allowedFull = new Set(['symbol', 'timeframe', 'title', 'body', 'snapshotDataUrl', 'updatedAt']);
     return incoming.uid === existing.uid &&
       incoming.createdAt === existing.createdAt &&
       incoming.updatedAt === ctx.time &&
@@ -227,14 +336,22 @@ function evaluateRule(params: {
   // alerts
   const valid =
     hasAll(incoming, ['uid', 'symbol', 'interval', 'conditionType', 'message', 'active', 'createdAt', 'updatedAt']) &&
-    hasOnly(incoming, ['uid', 'symbol', 'interval', 'conditionType', 'targetPrice', 'message', 'active', 'createdAt', 'updatedAt']) &&
+    hasOnly(incoming, ['uid', 'symbol', 'interval', 'conditionType', 'targetPrice', 'targetPriceUpper', 'trendline', 'channels', 'frequency', 'message', 'note', 'active', 'createdAt', 'updatedAt']) &&
     isValidId(incoming.uid) &&
     incoming.uid === ctx.auth!.uid &&
-    typeof incoming.symbol === 'string' &&
-    /^[A-Z0-9]{3,24}$/.test(incoming.symbol) &&
+    isValidSymbol(incoming.symbol) &&
     VALID_INTERVALS.has(String(incoming.interval)) &&
     VALID_CONDITIONS.has(String(incoming.conditionType)) &&
     (!('targetPrice' in incoming) || typeof incoming.targetPrice === 'number') &&
+    (!('targetPriceUpper' in incoming) || typeof incoming.targetPriceUpper === 'number') &&
+    (!('trendline' in incoming) || (typeof incoming.trendline === 'object' && incoming.trendline !== null && !Array.isArray(incoming.trendline))) &&
+    (!('channels' in incoming) ||
+      (Array.isArray(incoming.channels) &&
+        incoming.channels.length >= 1 &&
+        incoming.channels.length <= 3 &&
+        ['in_app', 'telegram', 'fcm'].includes(String(incoming.channels[0])))) &&
+    (!('frequency' in incoming) || incoming.frequency === 'once' || incoming.frequency === 'every_time') &&
+    (!('note' in incoming) || (typeof incoming.note === 'string' && incoming.note.length <= 240)) &&
     typeof incoming.message === 'string' &&
     incoming.message.length >= 1 &&
     incoming.message.length <= 240 &&
@@ -247,7 +364,7 @@ function evaluateRule(params: {
   }
   if (!existing) return 'PERMISSION_DENIED';
   const diff = affectedKeys(incoming, existing);
-  const allowedFull = new Set(['symbol', 'interval', 'conditionType', 'targetPrice', 'message', 'active', 'updatedAt']);
+  const allowedFull = new Set(['symbol', 'interval', 'conditionType', 'targetPrice', 'targetPriceUpper', 'trendline', 'channels', 'frequency', 'message', 'note', 'active', 'updatedAt']);
   return incoming.uid === existing.uid &&
     incoming.createdAt === existing.createdAt &&
     incoming.updatedAt === ctx.time &&
@@ -394,7 +511,7 @@ test('Dirty Dozen Payloads: All 12 Adversarial Attacks Return PERMISSION_DENIED'
     'PERMISSION_DENIED'
   );
 
-  // 10. Array exhaustion (> 60 symbols)
+  // 10. Array exhaustion (> 200 symbols)
   assert.equal(
     evaluateRule({
       collection: 'workspaces',
@@ -406,9 +523,8 @@ test('Dirty Dozen Payloads: All 12 Adversarial Attacks Return PERMISSION_DENIED'
         activeSymbol: 'BTCUSDT',
         activeInterval: '15',
         layoutType: '1x1',
-        watchlistSymbols: Array.from({ length: 65 }, (_, i) => `COIN${i}USDT`),
+        watchlistSymbols: Array.from({ length: 205 }, (_, i) => `COIN${i}USDT`),
         redFlagSymbols: [],
-        createdAt: now,
         updatedAt: now,
       },
       ctx: verifiedUser,
@@ -466,6 +582,19 @@ test('Legitimate Verified Owner Operations Are Allowed', () => {
     'ALLOW'
   );
 
+  // Username update via merge
+  assert.equal(
+    evaluateRule({
+      collection: 'users',
+      op: 'update',
+      userId: 'user_alpha',
+      existing: { uid: 'user_alpha', displayName: 'Ganesh', createdAt: now - 1000, updatedAt: now - 1000 },
+      incoming: { uid: 'user_alpha', displayName: 'Ganesh', username: 'Gani Trades', createdAt: now - 1000, updatedAt: now },
+      ctx: verifiedUser,
+    }),
+    'ALLOW'
+  );
+
   assert.equal(
     evaluateRule({
       collection: 'private',
@@ -478,6 +607,50 @@ test('Legitimate Verified Owner Operations Are Allowed', () => {
     'ALLOW'
   );
 
+  // Bybit encrypted vaults (bybit_1 & bybit_2) & account names
+  assert.equal(
+    evaluateRule({
+      collection: 'private',
+      op: 'create',
+      userId: 'user_alpha',
+      docId: 'bybit_vault_2',
+      incoming: {
+        uid: 'user_alpha',
+        accountSlot: 'bybit_2',
+        version: 1,
+        environment: 'mainnet',
+        testnet: false,
+        apiKeyMask: 'ab12****ef89',
+        saltB64: '1234567890123456',
+        ivB64: '123456789012',
+        ciphertextB64: '123456789012345678901234',
+        updatedAtMs: now,
+        updatedAt: now,
+      },
+      ctx: verifiedUser,
+    }),
+    'ALLOW'
+  );
+
+  assert.equal(
+    evaluateRule({
+      collection: 'private',
+      op: 'create',
+      userId: 'user_alpha',
+      docId: 'bybit_account_names',
+      incoming: {
+        uid: 'user_alpha',
+        bybit_1: 'Bybit Main',
+        bybit_2: 'Bybit Scalp',
+        updatedAtMs: now,
+        updatedAt: now,
+      },
+      ctx: verifiedUser,
+    }),
+    'ALLOW'
+  );
+
+  // Workspace default (setDoc merge without createdAt) & drawings doc
   assert.equal(
     evaluateRule({
       collection: 'workspaces',
@@ -491,6 +664,74 @@ test('Legitimate Verified Owner Operations Are Allowed', () => {
         layoutType: '1x1',
         watchlistSymbols: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'],
         redFlagSymbols: ['BTCUSDT'],
+        uiStateJson: '{"panes":[]}',
+        sourceClientId: 'client-1',
+        updatedAtMs: now,
+        updatedAt: now,
+      },
+      ctx: verifiedUser,
+    }),
+    'ALLOW'
+  );
+
+  assert.equal(
+    evaluateRule({
+      collection: 'workspaces',
+      op: 'create',
+      userId: 'user_alpha',
+      docId: 'drawings',
+      incoming: {
+        uid: 'user_alpha',
+        drawingsBySymbolJson: '{}',
+        sourceClientId: 'client-1',
+        updatedAtMs: now,
+        updatedAt: now,
+      },
+      ctx: verifiedUser,
+    }),
+    'ALLOW'
+  );
+
+  // Notes with snapshotDataUrl & Alerts with channels + note
+  assert.equal(
+    evaluateRule({
+      collection: 'notes',
+      op: 'create',
+      userId: 'user_alpha',
+      docId: 'note_1',
+      incoming: {
+        uid: 'user_alpha',
+        symbol: 'BTCUSDT',
+        timeframe: '15',
+        title: 'OB Setup',
+        body: 'Sweep + CHoCH',
+        snapshotDataUrl: 'data:image/png;base64,AAA',
+        createdAt: now,
+        updatedAt: now,
+      },
+      ctx: verifiedUser,
+    }),
+    'ALLOW'
+  );
+
+  assert.equal(
+    evaluateRule({
+      collection: 'alerts',
+      op: 'create',
+      userId: 'user_alpha',
+      docId: 'alert_1',
+      incoming: {
+        uid: 'user_alpha',
+        symbol: 'ETHUSDT',
+        interval: '15',
+        conditionType: 'rect_enter',
+        targetPrice: 1242,
+        targetPriceUpper: 1377,
+        channels: ['in_app', 'telegram', 'fcm'],
+        frequency: 'once',
+        message: 'ETHUSDT 15 rect_enter',
+        note: '4H Demand Zone',
+        active: true,
         createdAt: now,
         updatedAt: now,
       },
@@ -499,3 +740,4 @@ test('Legitimate Verified Owner Operations Are Allowed', () => {
     'ALLOW'
   );
 });
+
