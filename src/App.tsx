@@ -3805,63 +3805,6 @@ export default function App() {
         const sanitizeNoteId = (rawId: string) =>
           rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
 
-        if (paperAccount?.history) {
-          for (const t of paperAccount.history.slice(0, 25)) {
-            const noteId = sanitizeNoteId(`journal_paper_${t.id}`);
-            if (
-              journaledSet.has(noteId) ||
-              existingNoteIds.has(noteId) ||
-              journalingInFlightRef.current.has(noteId)
-            ) {
-              continue;
-            }
-            const pnlUsdt = Number.isFinite(t.pnlUsd) ? t.pnlUsd : 0;
-            const pnlPct =
-              t.entryPrice > 0
-                ? ((t.exitPrice - t.entryPrice) / t.entryPrice) * (t.side === 'Buy' ? 1 : -1) * 100
-                : 0;
-            const openedAtMs = t.openedAt ?? t.orderCreatedAt ?? t.closedAt - 60_000;
-            const closedAtMs = t.closedAt;
-            toJournal.push({
-              noteId,
-              symbol: t.symbol.toUpperCase(),
-              side: t.side,
-              entryPrice: t.entryPrice,
-              exitPrice: t.exitPrice,
-              pnlUsdt,
-              pnlPct,
-              openedAtMs,
-              closedAtMs,
-              accountName: 'Paper',
-            });
-          }
-        }
-
-        if (replayClosedTrades) {
-          for (const t of replayClosedTrades.slice(0, 25)) {
-            const noteId = sanitizeNoteId(`journal_replay_${t.id}`);
-            if (
-              journaledSet.has(noteId) ||
-              existingNoteIds.has(noteId) ||
-              journalingInFlightRef.current.has(noteId)
-            ) {
-              continue;
-            }
-            toJournal.push({
-              noteId,
-              symbol: t.symbol.toUpperCase(),
-              side: t.side,
-              entryPrice: t.entryPrice,
-              exitPrice: t.exitPrice,
-              pnlUsdt: t.pnlUsdt,
-              pnlPct: t.pnlPct,
-              openedAtMs: t.openedAtTime * 1000,
-              closedAtMs: t.closedAtTime * 1000,
-              accountName: 'Replay',
-            });
-          }
-        }
-
         const recentCutoffMs = Date.now() - 7 * 86_400_000;
         for (const slot of BYBIT_ACCOUNT_SLOTS) {
           const closedList = bybitDashboards[slot]?.closedPnl ?? [];
@@ -3989,8 +3932,6 @@ export default function App() {
     firebaseUser,
     userDocReady,
     firebaseNotesHydrated,
-    paperAccount?.history,
-    replayClosedTrades,
     bybitDashboards,
     bybitAccountNames,
   ]);

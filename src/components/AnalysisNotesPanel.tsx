@@ -738,7 +738,7 @@ export const AnalysisNotesPanel = memo(function AnalysisNotesPanel({
                 <div className="space-y-2">
                   <h3 className="text-xs font-sentinel font-bold text-foreground uppercase tracking-wider">Strategy Setup Breakdown</h3>
                   {journalMetrics.setupStats.length === 0 ? (
-                    <div className="text-xs text-muted-foreground p-3 bg-muted/30 rounded border border-border">No automated trade setups logged yet. Place paper or replay trades to build journal analytics.</div>
+                    <div className="text-xs text-muted-foreground p-3 bg-muted/30 rounded border border-border">No automated trade setups logged yet. Closed Bybit trades (bybit_1 / bybit_2) will appear here to build journal analytics.</div>
                   ) : (
                     journalMetrics.setupStats.map((st) => (
                       <div key={st.name} className="flex items-center justify-between p-2 rounded bg-muted/20 border border-border text-xs">
