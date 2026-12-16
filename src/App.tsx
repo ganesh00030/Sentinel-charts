@@ -1212,7 +1212,7 @@ export default function App() {
   const paperCloudHydratedRef = useRef(false);
   const lastSyncedPaperSigRef = useRef<string>('');
   const paperCloudPushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const { firebaseUser, authReady, userDocReady, signOutFirebase } = useFirebase();
+  const { firebaseUser, authReady, userDocReady, firebaseError, signOutFirebase } = useFirebase();
   const firebaseUserRef = useRef(firebaseUser);
   firebaseUserRef.current = firebaseUser;
   const userDocReadyRef = useRef(userDocReady);
@@ -5917,7 +5917,26 @@ export default function App() {
       };
     });
 
-    if (!userDocReady) return;
+    if (!userDocReady) {
+      if (firebaseError) {
+        setSyncNotice(`Firebase sync blocked: ${firebaseError.slice(0, 120)}`);
+      }
+      return;
+    }
+
+    const reportFirestoreSyncError = (err: unknown) => {
+      const raw = err instanceof Error ? err.message : String(err ?? '');
+      let detail = raw;
+      try {
+        const parsed = JSON.parse(raw) as { error?: string; path?: string };
+        if (parsed?.error) {
+          detail = parsed.path ? `${parsed.error} (${parsed.path})` : parsed.error;
+        }
+      } catch {
+        // Keep raw error message
+      }
+      setSyncNotice(`Firebase sync error: ${detail.slice(0, 120)}`);
+    };
 
     const uid = firebaseUser.uid;
     const unsubProfile = subscribeFirebaseUserProfile(
@@ -5940,7 +5959,7 @@ export default function App() {
           if (seedPayload) {
             lastFirebaseWsSigRef.current = buildCanonicalWorkspaceSig(seedPayload);
             lastAppliedFirebaseWsTsRef.current = seedPayload.updatedAtMs ?? Date.now();
-            void saveFirebaseWorkspace(uid, seedPayload).catch(() => {});
+            void saveFirebaseWorkspace(uid, seedPayload).catch(reportFirestoreSyncError);
           }
           firebaseWorkspaceHydratedRef.current = true;
           setFirebaseWorkspaceHydrated((prev) => (prev ? prev : true));
@@ -5972,40 +5991,46 @@ export default function App() {
       }
     );
 
-    const unsubDrawings = subscribeFirebaseDrawings(uid, (snap) => {
-      if (!snap) {
-        firebaseDrawingsHydratedRef.current = true;
-        const localDocs = loadAllVelaDrawingsDocs();
-        if (Object.keys(localDocs).length > 0) {
-          lastFirebaseDrawingsSigRef.current = buildCanonicalDrawingsSig(localDocs);
-          void saveFirebaseDrawings(uid, localDocs, paperSyncClientIdRef.current).catch(() => {});
+    const unsubDrawings = subscribeFirebaseDrawings(
+      uid,
+      (snap) => {
+        if (!snap) {
+          firebaseDrawingsHydratedRef.current = true;
+          const localDocs = loadAllVelaDrawingsDocs();
+          if (Object.keys(localDocs).length > 0) {
+            lastFirebaseDrawingsSigRef.current = buildCanonicalDrawingsSig(localDocs);
+            void saveFirebaseDrawings(uid, localDocs, paperSyncClientIdRef.current).catch(
+              reportFirestoreSyncError
+            );
+          }
+          return;
         }
-        return;
-      }
-      const wasHydrated = firebaseDrawingsHydratedRef.current;
-      firebaseDrawingsHydratedRef.current = true;
-      if (wasHydrated && snap.sourceClientId === paperSyncClientIdRef.current) return;
-      try {
-        const parsed = JSON.parse(snap.drawingsBySymbolJson) as Record<
-          string,
-          Parameters<typeof saveVelaDrawingsDoc>[1]
-        >;
-        if (!parsed || typeof parsed !== 'object') return;
-        const incomingSig = buildCanonicalDrawingsSig(parsed);
-        if (incomingSig === lastFirebaseDrawingsSigRef.current) return;
-        lastFirebaseDrawingsSigRef.current = incomingSig;
-        for (const [sym, docVal] of Object.entries(parsed)) {
-          if (docVal && Array.isArray(docVal.drawings)) {
-            saveVelaDrawingsDoc(sym, docVal, { silent: true });
-            if (sym === activeSymbolRef.current) {
-              drawingControllerRef.current?.fromJSON(docVal, { silent: true });
+        const wasHydrated = firebaseDrawingsHydratedRef.current;
+        firebaseDrawingsHydratedRef.current = true;
+        if (wasHydrated && snap.sourceClientId === paperSyncClientIdRef.current) return;
+        try {
+          const parsed = JSON.parse(snap.drawingsBySymbolJson) as Record<
+            string,
+            Parameters<typeof saveVelaDrawingsDoc>[1]
+          >;
+          if (!parsed || typeof parsed !== 'object') return;
+          const incomingSig = buildCanonicalDrawingsSig(parsed);
+          if (incomingSig === lastFirebaseDrawingsSigRef.current) return;
+          lastFirebaseDrawingsSigRef.current = incomingSig;
+          for (const [sym, docVal] of Object.entries(parsed)) {
+            if (docVal && Array.isArray(docVal.drawings)) {
+              saveVelaDrawingsDoc(sym, docVal, { silent: true });
+              if (sym === activeSymbolRef.current) {
+                drawingControllerRef.current?.fromJSON(docVal, { silent: true });
+              }
             }
           }
+        } catch {
+          // Ignore malformed cloud drawings snapshot
         }
-      } catch {
-        // Ignore malformed cloud drawings snapshot
-      }
-    });
+      },
+      reportFirestoreSyncError
+    );
 
     let drawingsPushTimer: ReturnType<typeof setTimeout> | null = null;
     const unsubLocalDrawings = onVelaDrawingsSaved(() => {
@@ -6016,37 +6041,47 @@ export default function App() {
         const sig = buildCanonicalDrawingsSig(allDocs);
         if (sig === lastFirebaseDrawingsSigRef.current) return;
         lastFirebaseDrawingsSigRef.current = sig;
-        void saveFirebaseDrawings(uid, allDocs, paperSyncClientIdRef.current).catch(() => {});
+        void saveFirebaseDrawings(uid, allDocs, paperSyncClientIdRef.current).catch(
+          reportFirestoreSyncError
+        );
       }, 800);
     });
 
-    const unsubNotes = subscribeFirebaseNotes(uid, (cloudNotes) => {
-      setFirebaseNotesHydrated(true);
-      setNotes((prev) =>
-        JSON.stringify(prev) === JSON.stringify(cloudNotes) ? prev : cloudNotes
-      );
-    });
+    const unsubNotes = subscribeFirebaseNotes(
+      uid,
+      (cloudNotes) => {
+        setFirebaseNotesHydrated(true);
+        setNotes((prev) =>
+          JSON.stringify(prev) === JSON.stringify(cloudNotes) ? prev : cloudNotes
+        );
+      },
+      reportFirestoreSyncError
+    );
 
-    const unsubAlerts = subscribeFirebaseAlerts(uid, (cloudAlerts) => {
-      const preview = mergeFirebaseAlertsSnapshot(
-        alertsRef.current,
-        cloudAlerts,
-        backendAlertIdsRef.current,
-        disarmedOnceAlertIdsRef.current
-      );
-      setAlerts((prev) => {
-        const mergedRes = mergeFirebaseAlertsSnapshot(
-          prev,
+    const unsubAlerts = subscribeFirebaseAlerts(
+      uid,
+      (cloudAlerts) => {
+        const preview = mergeFirebaseAlertsSnapshot(
+          alertsRef.current,
           cloudAlerts,
           backendAlertIdsRef.current,
           disarmedOnceAlertIdsRef.current
         );
-        return JSON.stringify(prev) === JSON.stringify(mergedRes.next) ? prev : mergedRes.next;
-      });
-      if (preview.staleActiveCloudIds.length > 0) {
-        syncDisarmedAlertsToFirebaseRef.current(preview.staleActiveCloudIds);
-      }
-    });
+        setAlerts((prev) => {
+          const mergedRes = mergeFirebaseAlertsSnapshot(
+            prev,
+            cloudAlerts,
+            backendAlertIdsRef.current,
+            disarmedOnceAlertIdsRef.current
+          );
+          return JSON.stringify(prev) === JSON.stringify(mergedRes.next) ? prev : mergedRes.next;
+        });
+        if (preview.staleActiveCloudIds.length > 0) {
+          syncDisarmedAlertsToFirebaseRef.current(preview.staleActiveCloudIds);
+        }
+      },
+      reportFirestoreSyncError
+    );
 
     return () => {
       if (drawingsPushTimer) clearTimeout(drawingsPushTimer);
@@ -6057,7 +6092,7 @@ export default function App() {
       unsubNotes();
       unsubAlerts();
     };
-  }, [authReady, firebaseUser, userDocReady]);
+  }, [authReady, firebaseUser, userDocReady, firebaseError]);
 
   // Real-time debounced Firestore sync whenever any workspace/UI/chart/watchlist/indicator/paper setting changes
   useEffect(() => {
@@ -6079,7 +6114,10 @@ export default function App() {
       }
       lastFirebaseWsSigRef.current = contentSig;
       lastAppliedFirebaseWsTsRef.current = payload.updatedAtMs ?? Date.now();
-      void saveFirebaseWorkspace(firebaseUser.uid, payload).catch(() => {});
+      void saveFirebaseWorkspace(firebaseUser.uid, payload).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err ?? '');
+        setSyncNotice(`Firebase workspace sync error: ${msg.slice(0, 100)}`);
+      });
     }, 600);
 
     return () => clearTimeout(timer);
