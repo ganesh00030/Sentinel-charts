@@ -1,6 +1,7 @@
 export interface ResolvedFirebaseConfig {
   apiKey?: string;
   authDomain?: string;
+  databaseURL?: string;
   projectId?: string;
   storageBucket?: string;
   messagingSenderId?: string;
@@ -14,6 +15,7 @@ export interface ResolvedFirebaseConfig {
 export const FIREBASE_PUBLIC_CONFIG_FIELDS: readonly (keyof ResolvedFirebaseConfig)[] = [
   'apiKey',
   'authDomain',
+  'databaseURL',
   'projectId',
   'storageBucket',
   'messagingSenderId',
@@ -57,6 +59,13 @@ function mapObjectToFirebaseConfig(parsed: Record<string, unknown>): ResolvedFir
   return {
     apiKey: getAny('apiKey', 'api_key', 'VITE_FIREBASE_API_KEY', 'FIREBASE_API_KEY'),
     authDomain: getAny('authDomain', 'auth_domain', 'VITE_FIREBASE_AUTH_DOMAIN', 'FIREBASE_AUTH_DOMAIN'),
+    databaseURL: getAny(
+      'databaseURL',
+      'databaseUrl',
+      'database_url',
+      'VITE_FIREBASE_DATABASE_URL',
+      'FIREBASE_DATABASE_URL'
+    ),
     projectId: getAny('projectId', 'project_id', 'VITE_FIREBASE_PROJECT_ID', 'FIREBASE_PROJECT_ID'),
     storageBucket: getAny(
       'storageBucket',
@@ -162,6 +171,7 @@ export function resolveFirebaseConfigFromSources(
   const resolved: ResolvedFirebaseConfig = {
     apiKey: pick(['VITE_FIREBASE_API_KEY', 'FIREBASE_API_KEY'], 'apiKey'),
     authDomain,
+    databaseURL: pick(['VITE_FIREBASE_DATABASE_URL', 'FIREBASE_DATABASE_URL'], 'databaseURL'),
     projectId,
     storageBucket: pick(['VITE_FIREBASE_STORAGE_BUCKET', 'FIREBASE_STORAGE_BUCKET'], 'storageBucket'),
     messagingSenderId: pick(

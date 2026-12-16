@@ -6,6 +6,7 @@ declare module 'virtual:firebase-applet-config' {
     appId?: string;
     apiKey?: string;
     authDomain?: string;
+    databaseURL?: string;
     firestoreDatabaseId?: string;
     storageBucket?: string;
     messagingSenderId?: string;
