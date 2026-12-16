@@ -469,7 +469,8 @@ test('AlertWorker enables 24/7 env-only fallback when TELEGRAM_BOT_TOKEN and TEL
     const diag = worker.getDiagnostics();
     assert.equal(diag.envFallbackActive, true);
     assert.equal(diag.smcEventRules, DEFAULT_SMC_SENTINEL_RULES.filter((r) => r.enabled).length);
-    assert.ok(pinnedTopics.includes('kline.60.BTCUSDT'));
+    assert.ok(!pinnedTopics.includes('kline.60.BTCUSDT'), 'Hybrid mode must not pin 24/7 WS kline streams for SMC watchlist');
+    assert.ok(diag.queuedPreloads + diag.loadingBuffers + diag.hydratedBuffers > 0, 'Expected SMC preload buffers to be registered');
 
     // Let background preload queue settle, ensure BTCUSDT:60 buffer is ready, then feed internal structure-break bar
     await new Promise((resolve) => setTimeout(resolve, 40));

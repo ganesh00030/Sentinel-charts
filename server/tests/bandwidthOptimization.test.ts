@@ -434,3 +434,154 @@ test('BybitOrderFillMonitor skips getPositions when no open orders exist', async
   }
 });
 
+test('AlertWorker best-hybrid pins WS only for price/non-SMC rules, polls SMC on 5-minute sweeps with limit=5, and auto-heals >4 bar gaps', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-hybrid-alerts-'));
+  const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
+  try {
+    const user = db.createUser('hybrid@test.local', 'hash', 'HybridUser');
+    const smcRule: SmcSentinelAlertRule = {
+      id: 'hybrid-smc-15m',
+      name: '15m SMC',
+      enabled: true,
+      timeframes: ['15m'],
+      events: ['internal_bos_first'],
+      combine: 'all',
+      directions: ['bullish', 'bearish'],
+      trendFilter: 'any',
+      symbols: [],
+      channels: ['in_app'],
+      updatedAt: Date.now(),
+    };
+    db.upsertSmcEventConfig(user.id, [smcRule], ['BTCUSDT']);
+
+    db.createAlert(user.id, {
+      symbol: 'ETHUSDT',
+      timeframe: '15',
+      conditionType: 'price_above',
+      thresholdValue: 4000,
+      channels: ['in_app'],
+      frequency: 'once',
+    });
+    db.createAlert(user.id, {
+      symbol: 'SOLUSDT',
+      timeframe: '15',
+      conditionType: 'rsi_above',
+      thresholdValue: 70,
+      channels: ['in_app'],
+      frequency: 'once',
+    });
+
+    const { openSec, closeMs } = getLastClosedBarBoundary('15', Date.UTC(2026, 11, 16, 10, 15, 0));
+    const buildBars = (endSec: number, count: number): BybitKline[] => {
+      const list: BybitKline[] = [];
+      for (let i = count - 1; i >= 0; i -= 1) {
+        const t = endSec - i * 900;
+        list.push({
+          time: t,
+          startTimeMs: t * 1000,
+          open: 100,
+          high: 101,
+          low: 99,
+          close: 100.5,
+          volume: 100,
+          turnover: 10050,
+          confirm: true,
+        });
+      }
+      return list;
+    };
+
+    let currentEndSec = openSec - 900;
+    const restCalls: Array<{ symbol: string; interval: BybitInterval; limit?: number; bypassCache?: boolean }> = [];
+    const mockRest = {
+      getKlines: async (params: {
+        symbol: string;
+        interval: BybitInterval;
+        limit?: number;
+        bypassCache?: boolean;
+      }) => {
+        restCalls.push(params);
+        return {
+          symbol: params.symbol,
+          interval: params.interval,
+          klines: buildBars(currentEndSec, 60),
+          nextEndMs: null,
+          hasMore: false,
+        };
+      },
+      getTickers: async () => [],
+    } as unknown as BybitRestClient;
+
+    const pinnedTopics: string[] = [];
+    const mockWsHub = {
+      onTicker: () => () => {},
+      onKline: () => () => {},
+      pinServerTopics: (_source: string, topics: string[]) => {
+        pinnedTopics.splice(0, pinnedTopics.length, ...topics);
+      },
+      sendToUser: () => {},
+    } as unknown as BybitWsHub;
+
+    const worker = new AlertWorker(db, mockRest, mockWsHub, undefined, { batchWindowMs: 5 });
+    (worker as unknown as { startedAtMs: number }).startedAtMs = closeMs - 900_000;
+    worker.refresh(false);
+
+    // 1. Selective WS pinning: tickers.ETHUSDT & kline.15.SOLUSDT pinned; SMC BTCUSDT NOT pinned 24/7
+    assert.ok(pinnedTopics.includes('tickers.ETHUSDT'), 'Price/drawing alert must keep live WS ticker pin');
+    assert.ok(pinnedTopics.includes('kline.15.SOLUSDT'), 'Non-SMC candle alert keeps WS kline pin');
+    assert.ok(!pinnedTopics.includes('kline.15.BTCUSDT'), 'SMC watchlist pair must not pin 24/7 WS kline');
+
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(
+      restCalls.some((c) => c.symbol === 'BTCUSDT' && c.limit === 250 && !c.bypassCache),
+      'Initial preload should hydrate BTCUSDT:15 once'
+    );
+    restCalls.length = 0;
+
+    // 2. Non-SMC only sweep (30s fallback) must NOT query BTCUSDT
+    await worker.reconcileMissedCandleCloses(closeMs + 6_000, {
+      includeSmc: false,
+      includeActiveRules: true,
+    });
+    assert.ok(
+      !restCalls.some((c) => c.symbol === 'BTCUSDT'),
+      'includeSmc=false sweep must skip SMC watchlist REST polling'
+    );
+
+    // 3. 5-minute hybrid SMC sweep (1 bar newer than hydrated tail) uses lightweight limit=5
+    restCalls.length = 0;
+    currentEndSec = openSec;
+    await worker.reconcileMissedCandleCloses(closeMs + 6_000, {
+      includeSmc: true,
+      includeActiveRules: true,
+    });
+    const smallCatchup = restCalls.find((c) => c.symbol === 'BTCUSDT' && c.bypassCache);
+    assert.ok(smallCatchup, '5-minute sweep should evaluate due BTCUSDT close');
+    assert.equal(smallCatchup.limit, 5, 'Contiguous 5-minute catch-up should only request limit=5');
+
+    // Repeat call for same closed bar makes 0 REST calls
+    restCalls.length = 0;
+    await worker.reconcileMissedCandleCloses(closeMs + 12_000, {
+      includeSmc: true,
+      includeActiveRules: true,
+    });
+    assert.equal(restCalls.length, 0, 'Already evaluated bar must make 0 repeat REST calls');
+
+    // 4. Gap > 4 bars auto-heals by falling back to limit=250
+    const sixBarsLaterOpenSec = openSec + 6 * 900;
+    const sixBarsLaterCloseMs = closeMs + 6 * 900 * 1000;
+    currentEndSec = sixBarsLaterOpenSec;
+    await worker.reconcileMissedCandleCloses(sixBarsLaterCloseMs + 6_000, {
+      includeSmc: true,
+      includeActiveRules: true,
+    });
+    const gapHeal = restCalls.find((c) => c.symbol === 'BTCUSDT' && c.bypassCache);
+    assert.ok(gapHeal, 'Expected gap-heal REST fetch for BTCUSDT');
+    assert.equal(gapHeal.limit, 250, 'Gap >4 bars must auto-heal with PRELOAD_CANDLE_LIMIT (250)');
+  } finally {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+

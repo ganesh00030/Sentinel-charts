@@ -13,14 +13,14 @@ import java.util.concurrent.Executors;
 
 /**
  * Doze-resilient AlarmManager background alert wakeup (ZERO persistent notification).
- * Uses setExactAndAllowWhileIdle every 30s when permitted (Android <12 or SCHEDULE_EXACT_ALARM
- * granted), falling back to setAndAllowWhileIdle every 60s so ColorOS/OxygenOS/Android 12+
+ * Uses setExactAndAllowWhileIdle every 5m when permitted (Android <12 or SCHEDULE_EXACT_ALARM
+ * granted), falling back to setAndAllowWhileIdle every 5m so ColorOS/OxygenOS/Android 12+
  * deliver Sentinel price and SMC alerts reliably in background without a status-bar monitor card.
  */
 public class AlertPollAlarmReceiver extends BroadcastReceiver {
     private static final int ALARM_REQUEST_CODE = 4403;
-    private static final long ALARM_INTERVAL_EXACT_MS = 30L * 1000L;
-    private static final long ALARM_INTERVAL_FALLBACK_MS = 60L * 1000L;
+    private static final long ALARM_INTERVAL_EXACT_MS = 5L * 60L * 1000L;
+    private static final long ALARM_INTERVAL_FALLBACK_MS = 5L * 60L * 1000L;
     private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
 
     private static PendingIntent buildPendingIntent(Context ctx, int flags) {

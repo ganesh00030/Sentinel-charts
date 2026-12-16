@@ -62,9 +62,11 @@ const DEFAULT_SMC_BATCH_WINDOW_MS = 6_500;
 const DEFAULT_SMC_BATCH_DEBOUNCE_MS = 1_500;
 const DEFAULT_SMC_BATCH_MAX_WAIT_MS = 25_000;
 const SENT_SMC_BATCH_TTL_MS = 15 * 60_000;
-const RECONCILE_POLL_MS = 3_000;
+const RECONCILE_ACTIVE_RULE_POLL_MS = 30_000;
+const SMC_HYBRID_POLL_INTERVAL_MS = 5 * 60_000;
+const SMC_HYBRID_SETTLE_OFFSET_MS = 6_000;
 const RECONCILE_AFTER_CLOSE_DELAY_MS = 4_500;
-const RECONCILE_MAX_AGE_MS = 240_000;
+const RECONCILE_MAX_AGE_MS = 10 * 60_000;
 const RECONCILE_FAILURE_COOLDOWN_MS = 45_000;
 const RECONCILE_CONCURRENCY = 10;
 const ROLLOVER_RECONCILE_DEBOUNCE_MS = 1_500;
@@ -217,6 +219,7 @@ export class AlertWorker {
   private activeRules: Array<AlertRuleRecord & { userId: string }> = [];
   private smcConfigs: Array<{ userId: string; rules: SmcSentinelAlertRule[]; watchlist: string[] }> = [];
   private smcIndexByKey = new Map<string, IndexedSmcRule[]>();
+  private smcExtraBufferKeys = new Set<string>();
   private envFallbackActive = false;
 
   private readonly lastPriceBySymbol = new Map<string, number>();
@@ -247,7 +250,8 @@ export class AlertWorker {
   private unsubTicker: (() => void) | null = null;
   private unsubKline: (() => void) | null = null;
   private unsubReconnect: (() => void) | null = null;
-  private reconcileTimer: ReturnType<typeof setInterval> | null = null;
+  private activeRuleReconcileTimer: ReturnType<typeof setInterval> | null = null;
+  private smcHybridTimer: ReturnType<typeof setTimeout> | null = null;
   private startedAtMs: number | null = null;
   private cachedFcmAccessToken: { token: string; expiresAtMs: number; clientEmail: string } | null = null;
 
@@ -279,14 +283,22 @@ export class AlertWorker {
     });
     if (typeof this.wsHub.onUpstreamReconnect === 'function') {
       this.unsubReconnect = this.wsHub.onUpstreamReconnect(() => {
-        void this.reconcileMissedCandleCloses();
+        void this.reconcileMissedCandleCloses(Date.now(), {
+          includeSmc: true,
+          includeActiveRules: true,
+        });
       });
     }
-    if (this.reconcileTimer) clearInterval(this.reconcileTimer);
-    this.reconcileTimer = setInterval(() => {
-      void this.reconcileMissedCandleCloses();
-    }, RECONCILE_POLL_MS);
-    this.reconcileTimer.unref?.();
+    if (this.activeRuleReconcileTimer) clearInterval(this.activeRuleReconcileTimer);
+    this.activeRuleReconcileTimer = setInterval(() => {
+      void this.reconcileMissedCandleCloses(Date.now(), {
+        includeSmc: false,
+        includeActiveRules: true,
+      });
+    }, RECONCILE_ACTIVE_RULE_POLL_MS);
+    this.activeRuleReconcileTimer.unref?.();
+
+    this.scheduleNextSmcHybridSweep();
 
     this.refresh(false);
 
@@ -328,9 +340,13 @@ export class AlertWorker {
     this.unsubTicker = null;
     this.unsubKline = null;
     this.unsubReconnect = null;
-    if (this.reconcileTimer) {
-      clearInterval(this.reconcileTimer);
-      this.reconcileTimer = null;
+    if (this.activeRuleReconcileTimer) {
+      clearInterval(this.activeRuleReconcileTimer);
+      this.activeRuleReconcileTimer = null;
+    }
+    if (this.smcHybridTimer) {
+      clearTimeout(this.smcHybridTimer);
+      this.smcHybridTimer = null;
     }
     for (const timer of this.rolloverTimers.values()) {
       clearTimeout(timer);
@@ -344,6 +360,35 @@ export class AlertWorker {
     this.sentTelegramSmcGroups.clear();
     this.startedAtMs = null;
     this.wsHub.pinServerTopics('alert-worker', []);
+  }
+
+  private scheduleNextSmcHybridSweep(): void {
+    if (this.smcHybridTimer) {
+      clearTimeout(this.smcHybridTimer);
+      this.smcHybridTimer = null;
+    }
+    if (this.startedAtMs === null) return;
+    const nowMs = Date.now();
+    const slotMs = SMC_HYBRID_POLL_INTERVAL_MS;
+    const currentSlotStart = Math.floor(nowMs / slotMs) * slotMs;
+    let nextRunAt = currentSlotStart + SMC_HYBRID_SETTLE_OFFSET_MS;
+    if (nextRunAt <= nowMs + 1_000) {
+      nextRunAt += slotMs;
+    }
+    const delayMs = Math.max(250, nextRunAt - nowMs);
+    this.smcHybridTimer = setTimeout(() => {
+      this.smcHybridTimer = null;
+      if (this.startedAtMs === null) return;
+      void this.reconcileMissedCandleCloses(Date.now(), {
+        includeSmc: true,
+        includeActiveRules: true,
+      }).finally(() => {
+        if (this.startedAtMs !== null) {
+          this.scheduleNextSmcHybridSweep();
+        }
+      });
+    }, delayMs);
+    this.smcHybridTimer.unref?.();
   }
 
   public getActiveCount(): number {
@@ -420,6 +465,7 @@ export class AlertWorker {
     }
 
     this.smcIndexByKey.clear();
+    this.smcExtraBufferKeys.clear();
     this.pendingPreloadKeys.length = 0;
 
     const topics = new Set<string>();
@@ -449,6 +495,10 @@ export class AlertWorker {
       }
     }
 
+    // Best-hybrid bandwidth optimization:
+    // SMC watchlist scans run on 5-minute UTC-aligned closed-bar REST sweeps instead of pinning
+    // 24/7 WebSocket kline streams for every coin/timeframe, while Price/Trendline/Rect alerts
+    // remain pinned on live WS tickers for instant triggers.
     for (const cfg of this.smcConfigs) {
       const enabledRules = cfg.rules.filter((r) => r.enabled && r.events.length > 0);
       if (enabledRules.length === 0) continue;
@@ -467,10 +517,9 @@ export class AlertWorker {
           const extraIntervals = getRequiredExtraIntervalsForEvents(bybitTf, rule.events);
 
           for (const sym of symbolSet) {
-            topics.add(`kline.${bybitTf}.${sym}`);
             queuePreload(sym, bybitTf);
             for (const extraTf of extraIntervals) {
-              topics.add(`kline.${extraTf}.${sym}`);
+              this.smcExtraBufferKeys.add(`${sym}:${extraTf}`);
               queuePreload(sym, extraTf);
             }
             const idxKey = `${sym}:${bybitTf}`;
@@ -879,8 +928,15 @@ export class AlertWorker {
     this.reconcilingKeys.add(flightKey);
     this.activeReconcilesByBarKey.set(barKey, (this.activeReconcilesByBarKey.get(barKey) ?? 0) + 1);
     try {
+      const existingBuf = this.candleBuffers.get(key);
+      const lastBufBar = existingBuf && existingBuf.length > 0 ? existingBuf[existingBuf.length - 1] : null;
+      const barStepMs = (INTERVAL_DURATION_SEC[interval] ?? 900) * 1000;
+      const lastBufBarMs = lastBufBar ? (lastBufBar.startTimeMs || lastBufBar.time * 1000) : 0;
+      const hasGap = !lastBufBar || closedBarTime * 1000 - lastBufBarMs > 4 * barStepMs;
       const alreadyHydrated =
-        this.hydratedBufferKeys.has(key) && (this.candleBuffers.get(key)?.length ?? 0) >= 50;
+        this.hydratedBufferKeys.has(key) &&
+        (existingBuf?.length ?? 0) >= 50 &&
+        !hasGap;
       await this.ensureCandleBuffer(symbol, interval, {
         force: true,
         bypassCache: true,
@@ -922,10 +978,16 @@ export class AlertWorker {
   /**
    * Periodic UTC candle-close reconciler:
    * - Makes 0 REST calls for symbols whose WS `confirm: true` already arrived and evaluated.
-   * - Automatically catches up any symbol/interval that missed its `confirm: true` packet due to
-   *   WS reconnect, zombie socket, startup hydration lag, or low-volume tick gap.
+   * - In hybrid mode, evaluates SMC watchlist rules once per UTC 5-minute aligned sweep
+   *   while keeping per-symbol WS candle rules caught up on dropped confirm packets.
    */
-  public async reconcileMissedCandleCloses(nowMs = Date.now()): Promise<number> {
+  public async reconcileMissedCandleCloses(
+    nowMs = Date.now(),
+    options?: { includeSmc?: boolean; includeActiveRules?: boolean }
+  ): Promise<number> {
+    const includeSmc = options?.includeSmc ?? true;
+    const includeActiveRules = options?.includeActiveRules ?? true;
+
     // Re-queue any previously failed preloads once their retry backoff has elapsed
     for (const [key, retryAt] of this.failedPreloadUntil.entries()) {
       if (nowMs >= retryAt && !this.hydratedBufferKeys.has(key) && !this.loadingKeys.has(key)) {
@@ -944,21 +1006,34 @@ export class AlertWorker {
       this.drainPreloadQueue();
     }
 
-    const targets = new Map<string, { symbol: string; interval: BybitInterval }>();
-    for (const key of this.smcIndexByKey.keys()) {
-      const sep = key.lastIndexOf(':');
-      if (sep <= 0) continue;
-      const symbol = key.slice(0, sep);
-      const interval = key.slice(sep + 1) as BybitInterval;
-      if (isValidInterval(interval)) {
-        targets.set(key, { symbol, interval });
+    const targets = new Map<string, { symbol: string; interval: BybitInterval; isExtraContext: boolean }>();
+    if (includeSmc) {
+      for (const key of this.smcExtraBufferKeys) {
+        const sep = key.lastIndexOf(':');
+        if (sep <= 0) continue;
+        const symbol = key.slice(0, sep);
+        const interval = key.slice(sep + 1) as BybitInterval;
+        if (isValidInterval(interval)) {
+          targets.set(key, { symbol, interval, isExtraContext: true });
+        }
+      }
+      for (const key of this.smcIndexByKey.keys()) {
+        const sep = key.lastIndexOf(':');
+        if (sep <= 0) continue;
+        const symbol = key.slice(0, sep);
+        const interval = key.slice(sep + 1) as BybitInterval;
+        if (isValidInterval(interval)) {
+          targets.set(key, { symbol, interval, isExtraContext: false });
+        }
       }
     }
-    for (const rule of this.activeRules) {
-      if (PRICE_CONDITIONS.has(rule.conditionType) || !isValidInterval(rule.timeframe)) continue;
-      const key = `${rule.symbol}:${rule.timeframe}`;
-      if (!targets.has(key)) {
-        targets.set(key, { symbol: rule.symbol, interval: rule.timeframe });
+    if (includeActiveRules) {
+      for (const rule of this.activeRules) {
+        if (PRICE_CONDITIONS.has(rule.conditionType) || !isValidInterval(rule.timeframe)) continue;
+        const key = `${rule.symbol}:${rule.timeframe}`;
+        if (!targets.has(key)) {
+          targets.set(key, { symbol: rule.symbol, interval: rule.timeframe, isExtraContext: false });
+        }
       }
     }
 
@@ -968,7 +1043,7 @@ export class AlertWorker {
       }
     }
 
-    const due: Array<{ symbol: string; interval: BybitInterval; openSec: number }> = [];
+    const due: Array<{ symbol: string; interval: BybitInterval; openSec: number; isExtraContext: boolean }> = [];
     for (const [key, target] of targets.entries()) {
       const { openSec, closeMs } = getLastClosedBarBoundary(target.interval, nowMs);
       if (this.startedAtMs !== null && closeMs < this.startedAtMs) {
@@ -985,17 +1060,23 @@ export class AlertWorker {
       if (nowMs < (this.failedPreloadUntil.get(key) ?? 0)) continue;
       if (nowMs < (this.reconcileCooldownUntil.get(`${key}:${openSec}`) ?? 0)) continue;
       if (this.reconcilingKeys.has(`${key}:${openSec}`)) continue;
-      due.push({ symbol: target.symbol, interval: target.interval, openSec });
+      due.push({
+        symbol: target.symbol,
+        interval: target.interval,
+        openSec,
+        isExtraContext: target.isExtraContext,
+      });
     }
 
     if (due.length === 0) return 0;
 
-    due.sort(
-      (a, b) => (INTERVAL_DURATION_SEC[a.interval] ?? 900) - (INTERVAL_DURATION_SEC[b.interval] ?? 900)
-    );
+    // Fetch HTF/MTF context buffers before LTF rule evaluations if both closed together
+    due.sort((a, b) => {
+      if (a.isExtraContext !== b.isExtraContext) return a.isExtraContext ? -1 : 1;
+      return (INTERVAL_DURATION_SEC[a.interval] ?? 900) - (INTERVAL_DURATION_SEC[b.interval] ?? 900);
+    });
 
     let reconciled = 0;
-    let cursor = 0;
     // Register the entire due set per (interval, openSec) before spawning workers so
     // flushSmcBatch waits until the whole candle-close wave finishes reconciling.
     const barCounts = new Map<string, number>();
@@ -1004,14 +1085,16 @@ export class AlertWorker {
       barCounts.set(bk, (barCounts.get(bk) ?? 0) + 1);
       this.activeReconcilesByBarKey.set(bk, (this.activeReconcilesByBarKey.get(bk) ?? 0) + 1);
     }
-    try {
+    const runBatch = async (items: typeof due) => {
+      if (items.length === 0) return;
+      let cursor = 0;
       const workers: Array<Promise<void>> = [];
-      const workerCount = Math.min(RECONCILE_CONCURRENCY, due.length);
+      const workerCount = Math.min(RECONCILE_CONCURRENCY, items.length);
       for (let w = 0; w < workerCount; w += 1) {
         workers.push(
           (async () => {
-            while (cursor < due.length) {
-              const item = due[cursor];
+            while (cursor < items.length) {
+              const item = items[cursor];
               cursor += 1;
               const ok = await this.reconcileClosedBar(item.symbol, item.interval, item.openSec);
               if (ok) reconciled += 1;
@@ -1020,6 +1103,12 @@ export class AlertWorker {
         );
       }
       await Promise.all(workers);
+    };
+    try {
+      const extraDue = due.filter((d) => d.isExtraContext);
+      const ruleDue = due.filter((d) => !d.isExtraContext);
+      await runBatch(extraDue);
+      await runBatch(ruleDue);
       return reconciled;
     } finally {
       for (const [bk, count] of barCounts.entries()) {

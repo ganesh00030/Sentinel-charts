@@ -6343,7 +6343,7 @@ export default function App() {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         pullMissedAlertLogs();
       }
-    }, 25_000);
+    }, 5 * 60_000);
 
     window.addEventListener('focus', onResume);
     window.addEventListener('online', onResume);

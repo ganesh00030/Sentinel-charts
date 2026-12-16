@@ -25,15 +25,15 @@ import org.json.JSONObject;
  *
  * Keeps a lightweight authenticated Server-Sent Events (/api/market/stream?requireAuth=1)
  * connection alive while the app process is permitted to run in the background (with
- * Background Activity / Unrestricted Battery enabled), paired with a 30-second REST catch-up
+ * Background Activity / Unrestricted Battery enabled), paired with a 5-minute REST catch-up
  * check and ConnectivityManager NetworkCallback for instant Wi-Fi <-> Mobile Data handover.
  *
- * If Android Doze suspends or reclaims the process, AlertPollAlarmReceiver (30s/60s Doze-aware
+ * If Android Doze suspends or reclaims the process, AlertPollAlarmReceiver (5m Doze-aware
  * wakeup) and AlertPollJobService (JobScheduler watchdog) continue delivering alerts silently
  * and automatically revive this stream on wakeup without ever showing an ongoing notification.
  */
 public final class BackgroundAlertStreamManager {
-    private static final long REST_CATCHUP_INTERVAL_SEC = 30L;
+    private static final long REST_CATCHUP_INTERVAL_SEC = 300L;
     private static final int SSE_CONNECT_TIMEOUT_MS = 20_000;
     private static final int SSE_READ_TIMEOUT_MS = 75_000;
     private static final long[] RECONNECT_BACKOFF_MS = new long[] { 3_000L, 6_000L, 15_000L, 30_000L };
