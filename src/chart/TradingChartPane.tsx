@@ -498,6 +498,7 @@ export const TradingChartPane = memo(function TradingChartPane({
   const temporarilyAutoScalingRef = useRef(false);
   const marketSwitchingRef = useRef(false);
   const marketFrameGenRef = useRef(0);
+  const lastRenderedMarketKeyRef = useRef(`${symbol}:${interval}`);
 
   // Magic clean-chart toggle: hides ALL indicators & ALL Vela drawings on this chart pane
   const [magicHidden, setMagicHidden] = useState(false);
@@ -1159,6 +1160,12 @@ export const TradingChartPane = memo(function TradingChartPane({
     chartSettings.scales.timeHoursFormat,
   ]);
 
+  const renderedMarketKey = `${symbol}:${interval}`;
+  if (lastRenderedMarketKeyRef.current !== renderedMarketKey) {
+    lastRenderedMarketKeyRef.current = renderedMarketKey;
+    marketSwitchingRef.current = true;
+  }
+
   // In Replay mode, slice historical Bybit candles to the current stepped bar index
   const displayedKlines = useMemo(() => {
     if (replayActive && typeof replayVisibleCount === 'number' && klines.length > 0) {
@@ -1213,7 +1220,8 @@ export const TradingChartPane = memo(function TradingChartPane({
     indicators.smc.enabled,
     displayedKlines,
     periodLevels,
-    smcEngineOptions
+    smcEngineOptions,
+    renderedMarketKey
   );
 
   const rsiCfg: RsiConfig = useMemo(
@@ -1722,10 +1730,21 @@ export const TradingChartPane = memo(function TradingChartPane({
       const cfg = chartSettingsRef.current;
       const curInd = indicatorsRef.current;
       const hideAll = magicHiddenRef.current;
+      const chartReadyForOverlays =
+        !hideAll &&
+        vp.barCount >= 2 &&
+        klinesRef.current.length >= 2 &&
+        !initialLoadPendingRef.current &&
+        !marketSwitchingRef.current;
+
+      if (!chartReadyForOverlays) {
+        renderedExecutionArrowsRef.current = [];
+        return;
+      }
 
       const pulseNowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const activeSmcPulse =
-        !hideAll && curInd.smc.enabled && smcPulseMapRef.current.size > 0
+        curInd.smc.enabled && smcPulseMapRef.current.size > 0
           ? { pulsesByBreakId: smcPulseMapRef.current, nowMs: pulseNowMs }
           : null;
 
@@ -5016,6 +5035,8 @@ export const TradingChartPane = memo(function TradingChartPane({
 
   // 4. Fetch real Bybit D/W/M period levels + MTF SMC trend biases when SMC is enabled (staggered to avoid Bybit 10006 rate-limit bursts)
   useEffect(() => {
+    setPeriodLevels((prev) => (prev.length === 0 ? prev : []));
+    setMtfBias((prev) => (Object.keys(prev).length === 0 ? prev : {}));
     if (!indicators.smc.enabled) return;
     let cancelled = false;
     htfBuffersRef.current = {
@@ -5500,6 +5521,7 @@ export const TradingChartPane = memo(function TradingChartPane({
           requestAnimationFrame(() => {
             if (chartRef.current !== chart || marketFrameGenRef.current !== frameGen) return;
             marketSwitchingRef.current = false;
+            scheduleOverlayDraw();
 
             requestAnimationFrame(() => {
               if (chartRef.current !== chart || marketFrameGenRef.current !== frameGen) return;
@@ -5514,6 +5536,13 @@ export const TradingChartPane = memo(function TradingChartPane({
               temporarilyAutoScalingRef.current = false;
             });
           });
+        })
+        .catch(() => {
+          if (chartRef.current === chart && marketFrameGenRef.current === frameGen) {
+            marketSwitchingRef.current = false;
+            temporarilyAutoScalingRef.current = false;
+            scheduleOverlayDraw();
+          }
         });
     }
 
@@ -7598,7 +7627,11 @@ export const TradingChartPane = memo(function TradingChartPane({
       )}
 
       {/* Multi-Timeframe SMC Sentinel Bias — Vertical compact stack flush to top-right corner on Mobile */}
-      {!magicHidden && indicators.smc.enabled && indicators.smc.showMtfTable && (
+      {!magicHidden &&
+        displayedKlines.length >= 2 &&
+        !(loading && klines.length === 0) &&
+        indicators.smc.enabled &&
+        indicators.smc.showMtfTable && (
         <div
           data-testid={`mobile-smc-bias-${paneId}`}
           aria-label="SMC Sentinel Bias"
@@ -7632,7 +7665,11 @@ export const TradingChartPane = memo(function TradingChartPane({
       )}
 
       {/* Multi-Timeframe SMC Sentinel Bias — Positioned below Vela's top-right pane control cluster on Desktop so fullscreen/maximize never flickers behind BIAS */}
-      {!magicHidden && indicators.smc.enabled && indicators.smc.showMtfTable && (
+      {!magicHidden &&
+        displayedKlines.length >= 2 &&
+        !(loading && klines.length === 0) &&
+        indicators.smc.enabled &&
+        indicators.smc.showMtfTable && (
         <div
           data-testid={`desktop-smc-bias-${paneId}`}
           aria-label="SMC Multi-Timeframe Trend Table"
@@ -11032,7 +11069,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       })()}
 
       {loading && klines.length === 0 && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-background/75 text-xs text-muted-foreground">
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-background/90 text-xs text-muted-foreground">
           Loading {symbol} Bybit perpetual candles...
         </div>
       )}

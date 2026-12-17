@@ -215,16 +215,19 @@ import {
   appendSymbolToWatchlistCollection,
   createWatchlistSection,
   deleteWatchlistSection,
+  getDefaultWatchlistSortForId,
   getSortedWatchlistCollectionSymbols,
-  loadSavedWatchlistSort,
+  loadSavedWatchlistSortMap,
   moveSymbolToWatchlistSection,
   nudgeSymbolInWatchlistCollection,
   removeSymbolFromWatchlistCollection,
   renameWatchlistSection,
   reorderSymbolInWatchlistCollection,
   resolveAdjacentWatchlistSymbol,
-  saveWatchlistSort,
+  resolveWatchlistSortForId,
+  saveWatchlistSortMap,
   toggleWatchlistSectionCollapsed,
+  type WatchlistSortMap,
   type WatchlistSortState,
   type WatchlistVisibleOrderSnapshot,
 } from './lib/watchlistSort';
@@ -477,12 +480,12 @@ export default function App() {
     return 'list-1';
   });
 
-  const [watchlistSort, setWatchlistSort] = useState<WatchlistSortState | null>(() =>
-    loadSavedWatchlistSort()
+  const [watchlistSortById, setWatchlistSortById] = useState<WatchlistSortMap>(() =>
+    loadSavedWatchlistSortMap()
   );
   useEffect(() => {
-    saveWatchlistSort(watchlistSort);
-  }, [watchlistSort]);
+    saveWatchlistSortMap(watchlistSortById);
+  }, [watchlistSortById]);
 
   const activeWatchlistCollection = useMemo(
     () =>
@@ -492,6 +495,23 @@ export default function App() {
       watchlists[0] ??
       null,
     [watchlists, activeWatchlistId]
+  );
+
+  const effectiveActiveWatchlistId = activeWatchlistCollection?.id ?? activeWatchlistId;
+
+  const watchlistSort = useMemo(
+    () => resolveWatchlistSortForId(watchlistSortById, effectiveActiveWatchlistId),
+    [watchlistSortById, effectiveActiveWatchlistId]
+  );
+
+  const setWatchlistSort = useCallback(
+    (next: WatchlistSortState | null) => {
+      setWatchlistSortById((prev) => ({
+        ...prev,
+        [effectiveActiveWatchlistId]: next,
+      }));
+    },
+    [effectiveActiveWatchlistId]
   );
 
   const watchlist = useMemo(() => {
@@ -1693,22 +1713,6 @@ export default function App() {
       showClock: next.events.showSessionClock,
       showSessionBoxes: next.events.showSessionBoxes,
     });
-  }, []);
-
-  const handleUpdateCandleStyle = useCallback((next: CandleStyleConfig) => {
-    setCandleStyle(next);
-    setChartSettings((prev) => ({
-      ...prev,
-      symbol: {
-        ...prev.symbol,
-        bodyUpColor: next.upColor,
-        bodyDownColor: next.downColor,
-        borderUpColor: next.upColor,
-        borderDownColor: next.downColor,
-        wickUpColor: next.upColor,
-        wickDownColor: next.downColor,
-      },
-    }));
   }, []);
 
   // Clear chart trade preview overlay when Trade Panel is closed on both Desktop & Mobile
@@ -4373,7 +4377,10 @@ export default function App() {
       return next;
     });
     setActiveWatchlistId('list-1');
-    setWatchlistSort(null);
+    setWatchlistSortById((prev) => ({
+      ...prev,
+      'list-1': getDefaultWatchlistSortForId('list-1'),
+    }));
     persistWatchlistIfSignedIn(defaultSymbols);
   }, [persistWatchlistIfSignedIn]);
 
@@ -4519,7 +4526,7 @@ export default function App() {
       );
       setWatchlistSort(null);
     },
-    [activeWatchlistId]
+    [activeWatchlistId, setWatchlistSort]
   );
 
   const handleNudgeWatchlistSymbol = useCallback(
@@ -4537,7 +4544,7 @@ export default function App() {
       );
       setWatchlistSort(null);
     },
-    [activeWatchlistId]
+    [activeWatchlistId, setWatchlistSort]
   );
 
   // Cloud Save Layout (supports both Firebase Cloud Firestore and Express backend accounts)
@@ -8087,10 +8094,8 @@ export default function App() {
       <IndicatorsModal
         open={indicatorsModalOpen}
         indicators={indicators}
-        candleStyle={candleStyle}
         presets={indicatorPresets}
         onChangeIndicators={setIndicators}
-        onChangeCandleStyle={handleUpdateCandleStyle}
         onSavePreset={handleSaveIndicatorPreset}
         onApplyPreset={handleApplyIndicatorPreset}
         onSetDefaultPreset={handleSetDefaultIndicatorPreset}

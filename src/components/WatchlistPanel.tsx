@@ -35,12 +35,14 @@ import {
   computeTickerDayChangePcnt,
   formatPriceChange,
   getUngroupedWatchlistSymbols,
-  loadSavedWatchlistSort,
+  loadSavedWatchlistSortMap,
   nextWatchlistSort,
   normalizeWatchlistCollection,
-  saveWatchlistSort,
+  resolveWatchlistSortForId,
+  saveWatchlistSortMap,
   sortWatchlistSymbols,
   type WatchlistSortKey,
+  type WatchlistSortMap,
   type WatchlistSortState,
   type WatchlistVisibleOrderSnapshot,
 } from '../lib/watchlistSort';
@@ -128,11 +130,22 @@ export const WatchlistPanel = memo(function WatchlistPanel({
   const [searchQuery, setSearchQuery] = useState('');
   const [manageOpen, setManageOpen] = useState(false);
   const [newListName, setNewListName] = useState('');
-  const [uncontrolledSortState, setUncontrolledSortState] = useState<WatchlistSortState | null>(() =>
-    loadSavedWatchlistSort()
+  const [uncontrolledSortById, setUncontrolledSortById] = useState<WatchlistSortMap>(() =>
+    loadSavedWatchlistSortMap()
   );
   const isControlledSort = onChangeSortState !== undefined;
-  const sortState = isControlledSort ? (controlledSortState ?? null) : uncontrolledSortState;
+  const activeList = useMemo(
+    () =>
+      watchlists.find((w) => w.id === activeWatchlistId) ??
+      watchlists.find((w) => w.id === 'list-1') ??
+      watchlists.find((w) => !w.isRedFlag) ??
+      watchlists[0],
+    [watchlists, activeWatchlistId]
+  );
+  const resolvedWatchlistId = activeList?.id ?? activeWatchlistId;
+  const sortState = isControlledSort
+    ? (controlledSortState ?? null)
+    : resolveWatchlistSortForId(uncontrolledSortById, resolvedWatchlistId);
   const [addingSection, setAddingSection] = useState(false);
   const [newSectionName, setNewSectionName] = useState('');
   const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
@@ -316,8 +329,8 @@ export const WatchlistPanel = memo(function WatchlistPanel({
 
   useEffect(() => {
     if (isControlledSort) return;
-    saveWatchlistSort(uncontrolledSortState);
-  }, [isControlledSort, uncontrolledSortState]);
+    saveWatchlistSortMap(uncontrolledSortById);
+  }, [isControlledSort, uncontrolledSortById]);
 
   useEffect(() => {
     if (addingSection) {
@@ -344,7 +357,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
     if (isControlledSort) {
       onChangeSortState?.(next);
     } else {
-      setUncontrolledSortState(next);
+      setUncontrolledSortById((prev) => ({ ...prev, [resolvedWatchlistId]: next }));
     }
   };
 
@@ -353,15 +366,6 @@ export const WatchlistPanel = memo(function WatchlistPanel({
     const red = watchlists.find((w) => w.isRedFlag || w.id === 'red');
     return new Set(red?.symbols ?? []);
   }, [watchlists]);
-
-  const activeList = useMemo(
-    () =>
-      watchlists.find((w) => w.id === activeWatchlistId) ??
-      watchlists.find((w) => w.id === 'list-1') ??
-      watchlists.find((w) => !w.isRedFlag) ??
-      watchlists[0],
-    [watchlists, activeWatchlistId]
-  );
 
   const normalizedActiveList = useMemo(
     () => (activeList ? normalizeWatchlistCollection(activeList) : null),
@@ -443,7 +447,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
     if (direction === 'up' && !activeSymbolBounds.canMoveUp) return;
     if (direction === 'down' && !activeSymbolBounds.canMoveDown) return;
     if (!isControlledSort && sortState !== null) {
-      setUncontrolledSortState(null);
+      setUncontrolledSortById((prev) => ({ ...prev, [resolvedWatchlistId]: null }));
     }
     onNudgeSymbol(activeSymbol, direction, visibleOrderRef.current);
     triggerHaptic('light');
@@ -537,7 +541,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
 
       if (state.targetSymbol && state.targetSymbol !== state.sourceSymbol && onReorderSymbol) {
         if (!isControlledSort && sortState !== null) {
-          setUncontrolledSortState(null);
+          setUncontrolledSortById((prev) => ({ ...prev, [resolvedWatchlistId]: null }));
         }
         onReorderSymbol(
           state.sourceSymbol,
@@ -564,7 +568,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerUp);
     };
-  }, [pointerDragging, onReorderSymbol, onMoveSymbolToSection, isControlledSort, sortState]);
+  }, [pointerDragging, onReorderSymbol, onMoveSymbolToSection, isControlledSort, sortState, resolvedWatchlistId]);
 
   const commitAddSection = () => {
     if (!onCreateSection) return;
@@ -596,7 +600,7 @@ export const WatchlistPanel = memo(function WatchlistPanel({
   ) => {
     if (draggedSymbol && draggedSymbol !== targetSymbol && onReorderSymbol) {
       if (!isControlledSort && sortState !== null) {
-        setUncontrolledSortState(null);
+        setUncontrolledSortById((prev) => ({ ...prev, [resolvedWatchlistId]: null }));
       }
       onReorderSymbol(
         draggedSymbol,

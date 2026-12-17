@@ -333,29 +333,27 @@ export function mapEpochSecToX(
   sec: number,
   klines: readonly BybitKline[]
 ): number | null {
-  if (!Number.isFinite(sec)) return null;
+  if (!Number.isFinite(sec) || klines.length < 2 || coords.barCount < 2) return null;
   const ms = sec * 1000;
-  if (klines.length >= 2) {
-    const firstSec = klines[0].time;
-    const lastSec = klines[klines.length - 1].time;
-    if (sec > lastSec || sec < firstSec) {
-      const barSec = Math.max(
-        1,
-        Math.round(
-          (klines[klines.length - 1].time - klines[klines.length - 2].time) ||
-            coords.barInterval / 1000 ||
-            60
-        )
-      );
-      if (sec > lastSec) {
-        const logical = klines.length - 1 + (sec - lastSec) / barSec;
-        const x = coords.logicalToX(logical);
-        return Number.isFinite(x) ? x : null;
-      } else {
-        const logical = (sec - firstSec) / barSec;
-        const x = coords.logicalToX(logical);
-        return Number.isFinite(x) ? x : null;
-      }
+  const firstSec = klines[0].time;
+  const lastSec = klines[klines.length - 1].time;
+  if (sec > lastSec || sec < firstSec) {
+    const barSec = Math.max(
+      1,
+      Math.round(
+        (klines[klines.length - 1].time - klines[klines.length - 2].time) ||
+          coords.barInterval / 1000 ||
+          60
+      )
+    );
+    if (sec > lastSec) {
+      const logical = klines.length - 1 + (sec - lastSec) / barSec;
+      const x = coords.logicalToX(logical);
+      return Number.isFinite(x) ? x : null;
+    } else {
+      const logical = (sec - firstSec) / barSec;
+      const x = coords.logicalToX(logical);
+      return Number.isFinite(x) ? x : null;
     }
   }
   const x = coords.timeToX(ms);
@@ -461,26 +459,24 @@ function mapEpochMsToCanvasX(
   ms: number,
   bars: readonly OHLCV[]
 ): number | null {
-  if (!Number.isFinite(ms)) return null;
-  if (bars.length >= 2) {
-    const firstMs = bars[0].time;
-    const lastMs = bars[bars.length - 1].time;
-    const barMs = Math.max(
-      1000,
-      Math.round(bars[bars.length - 1].time - bars[bars.length - 2].time) ||
-        coords.barInterval ||
-        60_000
-    );
-    if (ms > lastMs) {
-      const logical = bars.length - 1 + (ms - lastMs) / barMs;
-      const x = coords.logicalToX(logical);
-      return Number.isFinite(x) ? x : null;
-    }
-    if (ms < firstMs) {
-      const logical = (ms - firstMs) / barMs;
-      const x = coords.logicalToX(logical);
-      return Number.isFinite(x) ? x : null;
-    }
+  if (!Number.isFinite(ms) || bars.length < 2 || coords.barCount < 2) return null;
+  const firstMs = bars[0].time;
+  const lastMs = bars[bars.length - 1].time;
+  const barMs = Math.max(
+    1000,
+    Math.round(bars[bars.length - 1].time - bars[bars.length - 2].time) ||
+      coords.barInterval ||
+      60_000
+  );
+  if (ms > lastMs) {
+    const logical = bars.length - 1 + (ms - lastMs) / barMs;
+    const x = coords.logicalToX(logical);
+    return Number.isFinite(x) ? x : null;
+  }
+  if (ms < firstMs) {
+    const logical = (ms - firstMs) / barMs;
+    const x = coords.logicalToX(logical);
+    return Number.isFinite(x) ? x : null;
   }
   const x = coords.timeToX(ms);
   return Number.isFinite(x) ? x : null;
@@ -681,14 +677,16 @@ function createOverlayLayerInstance(): RendererLayerInstance {
       ctx.clip();
       ctx.translate(0, args.bounds.top);
 
-      if (bridge.showVolume()) {
+      const hasBars = args.bars.length >= 2 && args.coords.barCount >= 2;
+
+      if (hasBars && bridge.showVolume()) {
         const volColors = bridge.getVolumeColors();
         drawVolumeHistogramOnCanvas(ctx, vp, args.bars, volColors.up, volColors.down);
       }
 
       bridge.renderOverlay(ctx, vp);
 
-      const guideLines = bridge.getGuideLines();
+      const guideLines = hasBars ? bridge.getGuideLines() : [];
       if (guideLines.length > 0) {
         drawGuideLinesOnCanvas(ctx, vp, guideLines, args.bars);
       }
@@ -724,7 +722,7 @@ function createDualRsiLayerInstance(): RendererLayerInstance {
       if (!bridge) return;
 
       const rsiData = bridge.getRsiData();
-      if (!rsiData) return;
+      if (!rsiData || args.bars.length < 2 || args.coords.barCount < 2) return;
 
       const plotWidth = canvas.width / dpr;
       const width = Math.max(1, Math.floor(args.coords.width));

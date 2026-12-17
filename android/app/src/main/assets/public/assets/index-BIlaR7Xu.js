@@ -1,7 +1,7 @@
 import { a as __toESM, t as __commonJSMin } from "./rolldown-runtime-DQp2zzRu.js";
 import { i as require_react, n as require_client, r as require_react_dom, t as require_jsx_runtime } from "./vendor-react-B0Bbs7Lj.js";
 import { n as AnimatePresence, t as motion } from "./vendor-motion-Cyk1yqad.js";
-import { $ as Maximize2, $t as BookmarkCheck, A as Server, At as Copy, B as Plus, Bt as ChevronRight, C as SkipBack, Ct as Eye, D as Share2, Dt as Ellipsis, E as Share, Et as Eraser, F as Rows2, Ft as CirclePlay, G as PenLine, Gt as ChartLine, H as Pin, Ht as ChevronDown, I as RotateCcw, It as CircleCheck, J as Paintbrush, Jt as Camera, K as Pause, Kt as ChartColumn, L as RefreshCw, Lt as CircleAlert, M as Search, Mt as CodeXml, N as Save, Nt as Clock, O as Settings, Ot as Download, P as Ruler, Pt as CircleQuestionMark, Q as Menu, Qt as Bookmark, R as Redo2, Rt as ChevronsRight, S as SkipForward, St as FileText, T as ShieldAlert, Tt as ExternalLink, U as Pencil, Ut as Check, V as Play, Vt as ChevronLeft, W as PenTool, Wt as ChartNoAxesColumn, X as Minus, Xt as Briefcase, Y as MousePointer2, Yt as Calendar, Z as Minimize2, Zt as Bot, _ as Star, _t as Grid2x2, a as Wallet, an as ArrowUpToLine, at as List, b as Smartphone, bt as FolderPlus, c as UserCheck, cn as ArrowDown, ct as Layers, d as Undo2, dt as Info, en as Bell, et as Magnet, f as Type, ft as ImagePlus, g as Trash2, gt as GripHorizontal, h as TrendingDown, ht as GripVertical, i as WandSparkles, in as ArrowUp, it as LoaderCircle, j as Send, jt as Columns2, k as Settings2, kt as Crosshair, l as Upload, ln as ArrowDownToLine, lt as Keyboard, m as TrendingUp, mt as HardDrive, n as X$1, nn as BellOff, nt as Lock, o as User$1, on as ArrowUpDown, ot as ListChecks, p as TriangleAlert, pt as History, q as PanelRight, qt as ChartCandlestick, r as Wifi, rn as AtSign, rt as LockOpen, s as UserCog, sn as ArrowLeftRight, st as LayoutGrid, t as Zap, tn as BellPlus, tt as LogOut, u as Unplug, un as Activity, ut as KeyRound, v as Square, vt as Globe, w as ShieldCheck, wt as EyeOff, x as SlidersHorizontal, xt as FolderInput, y as Sparkles, yt as Funnel, z as Radio, zt as ChevronUp } from "./vendor-icons-06iqCsQE.js";
+import { $ as Magnet, $t as Bell, A as Server, At as Columns2, B as Play, Bt as ChevronLeft, C as SkipBack, Ct as EyeOff, D as Share2, Dt as Download, E as Share, Et as Ellipsis, F as RotateCcw, Ft as CircleCheck, G as Pause, Gt as ChartColumn, H as Pencil, Ht as Check, I as RefreshCw, It as CircleAlert, J as MousePointer2, Jt as Calendar, K as PanelRight, Kt as ChartCandlestick, L as Redo2, Lt as ChevronsRight, M as Search, Mt as Clock, N as Ruler, Nt as CircleQuestionMark, O as Settings, Ot as Crosshair, P as Rows2, Pt as CirclePlay, Q as Maximize2, Qt as BookmarkCheck, R as Radio, Rt as ChevronUp, S as SkipForward, St as Eye, T as ShieldAlert, Tt as Eraser, U as PenTool, Ut as ChartNoAxesColumn, V as Pin, Vt as ChevronDown, W as PenLine, Wt as ChartLine, X as Minimize2, Xt as Bot, Y as Minus, Yt as Briefcase, Z as Menu, Zt as Bookmark, _ as Star, _t as Globe, a as Wallet, an as ArrowUpDown, at as ListChecks, b as Smartphone, bt as FolderInput, c as UserCheck, cn as ArrowDown, ct as Keyboard, d as Undo2, dt as ImagePlus, en as BellPlus, et as LogOut, f as Type, ft as History, g as Trash2, gt as Grid2x2, h as TrendingDown, ht as GripHorizontal, i as WandSparkles, in as ArrowUpToLine, it as List, j as Send, jt as CodeXml, k as Settings2, kt as Copy, l as Upload, ln as ArrowDownToLine, lt as KeyRound, m as TrendingUp, mt as GripVertical, n as X$1, nn as AtSign, nt as LockOpen, o as User$1, on as ArrowLeft, ot as LayoutGrid, p as TriangleAlert, pt as HardDrive, q as Paintbrush, qt as Camera, r as Wifi, rn as ArrowUp, rt as LoaderCircle, s as UserCog, sn as ArrowLeftRight, st as Layers, t as Zap, tn as BellOff, tt as Lock, u as Unplug, un as Activity, ut as Info, v as Square, vt as Funnel, w as ShieldCheck, wt as ExternalLink, x as SlidersHorizontal, xt as FileText, y as Sparkles, yt as FolderPlus, z as Plus, zt as ChevronRight } from "./vendor-icons-B3oHCqO7.js";
 import { a as ImpactStyle, i as Haptics, n as StatusBar, o as Capacitor, r as Style, s as registerPlugin, t as PushNotifications } from "./vendor-capacitor-D780gdNx.js";
 import { A as getDrawingType, C as getAlignment, D as getSide, E as getPaddingObject, F as registerIcon, I as svg16, M as registerNativeIndicator, N as registerRendererLayer, O as getSideAxis, P as stableSeriesId, S as evaluate$1, T as getAxisLength, _ as isLastTraversableNode, a as flip$2, b as isShadowRoot, c as platform$1, d as getComputedStyle$1, f as getNodeName, g as isHTMLElement, h as isElement, i as computePosition, j as registerDrawingType, k as rectToClientRect, l as shift$2, m as getWindow, n as defaultToolbar, o as limitShift$2, p as getParentNode, r as autoUpdate, s as offset$2, t as Vela, u as size$2, v as isNode$1, w as getAlignmentAxis, x as clamp$1, y as isOverflowElement } from "./vendor-vela-Cv0IQrUJ.js";
 // \0vite/modulepreload-polyfill.js
@@ -11562,22 +11562,20 @@ function toAlignedSeriesPoints(bars, points) {
 * supporting future/past whitespace timestamps via linear bar-step extrapolation.
 */
 function mapEpochSecToX(coords, sec, klines) {
-	if (!Number.isFinite(sec)) return null;
+	if (!Number.isFinite(sec) || klines.length < 2 || coords.barCount < 2) return null;
 	const ms = sec * 1e3;
-	if (klines.length >= 2) {
-		const firstSec = klines[0].time;
-		const lastSec = klines[klines.length - 1].time;
-		if (sec > lastSec || sec < firstSec) {
-			const barSec = Math.max(1, Math.round(klines[klines.length - 1].time - klines[klines.length - 2].time || coords.barInterval / 1e3 || 60));
-			if (sec > lastSec) {
-				const logical = klines.length - 1 + (sec - lastSec) / barSec;
-				const x = coords.logicalToX(logical);
-				return Number.isFinite(x) ? x : null;
-			} else {
-				const logical = (sec - firstSec) / barSec;
-				const x = coords.logicalToX(logical);
-				return Number.isFinite(x) ? x : null;
-			}
+	const firstSec = klines[0].time;
+	const lastSec = klines[klines.length - 1].time;
+	if (sec > lastSec || sec < firstSec) {
+		const barSec = Math.max(1, Math.round(klines[klines.length - 1].time - klines[klines.length - 2].time || coords.barInterval / 1e3 || 60));
+		if (sec > lastSec) {
+			const logical = klines.length - 1 + (sec - lastSec) / barSec;
+			const x = coords.logicalToX(logical);
+			return Number.isFinite(x) ? x : null;
+		} else {
+			const logical = (sec - firstSec) / barSec;
+			const x = coords.logicalToX(logical);
+			return Number.isFinite(x) ? x : null;
 		}
 	}
 	const x = coords.timeToX(ms);
@@ -11653,21 +11651,19 @@ function drawAlertPinBadge(ctx, vp, crispY, color, direction, pinText) {
 	ctx.restore();
 }
 function mapEpochMsToCanvasX(coords, ms, bars) {
-	if (!Number.isFinite(ms)) return null;
-	if (bars.length >= 2) {
-		const firstMs = bars[0].time;
-		const lastMs = bars[bars.length - 1].time;
-		const barMs = Math.max(1e3, Math.round(bars[bars.length - 1].time - bars[bars.length - 2].time) || coords.barInterval || 6e4);
-		if (ms > lastMs) {
-			const logical = bars.length - 1 + (ms - lastMs) / barMs;
-			const x = coords.logicalToX(logical);
-			return Number.isFinite(x) ? x : null;
-		}
-		if (ms < firstMs) {
-			const logical = (ms - firstMs) / barMs;
-			const x = coords.logicalToX(logical);
-			return Number.isFinite(x) ? x : null;
-		}
+	if (!Number.isFinite(ms) || bars.length < 2 || coords.barCount < 2) return null;
+	const firstMs = bars[0].time;
+	const lastMs = bars[bars.length - 1].time;
+	const barMs = Math.max(1e3, Math.round(bars[bars.length - 1].time - bars[bars.length - 2].time) || coords.barInterval || 6e4);
+	if (ms > lastMs) {
+		const logical = bars.length - 1 + (ms - lastMs) / barMs;
+		const x = coords.logicalToX(logical);
+		return Number.isFinite(x) ? x : null;
+	}
+	if (ms < firstMs) {
+		const logical = (ms - firstMs) / barMs;
+		const x = coords.logicalToX(logical);
+		return Number.isFinite(x) ? x : null;
 	}
 	const x = coords.timeToX(ms);
 	return Number.isFinite(x) ? x : null;
@@ -11813,12 +11809,13 @@ function createOverlayLayerInstance() {
 			ctx.rect(0, args.bounds.top, width, height);
 			ctx.clip();
 			ctx.translate(0, args.bounds.top);
-			if (bridge.showVolume()) {
+			const hasBars = args.bars.length >= 2 && args.coords.barCount >= 2;
+			if (hasBars && bridge.showVolume()) {
 				const volColors = bridge.getVolumeColors();
 				drawVolumeHistogramOnCanvas(ctx, vp, args.bars, volColors.up, volColors.down);
 			}
 			bridge.renderOverlay(ctx, vp);
-			const guideLines = bridge.getGuideLines();
+			const guideLines = hasBars ? bridge.getGuideLines() : [];
 			if (guideLines.length > 0) drawGuideLinesOnCanvas(ctx, vp, guideLines, args.bars);
 			ctx.restore();
 			bridge.onAfterOverlayRender(vp);
@@ -11846,7 +11843,7 @@ function createDualRsiLayerInstance() {
 			const bridge = bridges.get(payload.bridgeId);
 			if (!bridge) return;
 			const rsiData = bridge.getRsiData();
-			if (!rsiData) return;
+			if (!rsiData || args.bars.length < 2 || args.coords.barCount < 2) return;
 			const plotWidth = canvas.width / dpr;
 			const width = Math.max(1, Math.floor(args.coords.width));
 			const height = Math.max(0, Math.floor(args.bounds.height));
@@ -15446,21 +15443,41 @@ function computeSmcAnalysis(klines, periodLevels = [], options = {}) {
 }
 // src/chart/useSmcWorker.ts
 /**
+* Pure selector that guarantees SMC shapes from a previous symbol/timeframe never render
+* onto a newly switched or empty chart while async worker math is still running.
+*/
+function resolveVisibleSmcResult(enabled, klineCount, marketKey, envelope) {
+	if (!enabled || klineCount === 0) return null;
+	if (envelope.marketKey !== marketKey) return null;
+	return envelope.result;
+}
+/**
 * Runs heavy SMC indicator math (OB/FVG/Structure/CISD/OTE/RSI Divergence) inside a
 * dedicated Web Worker with in-flight coalescing so rapid Bybit tick bursts drop stale
 * intermediate jobs and keep the charting UI thread locked at 60fps.
 */
-function useSmcWorker(enabled, klines, periodLevels, options) {
-	const [result, setResult] = (0, import_react.useState)(null);
+function useSmcWorker(enabled, klines, periodLevels, options, marketKey = "default") {
+	const [envelope, setEnvelope] = (0, import_react.useState)(() => ({
+		marketKey,
+		result: null
+	}));
 	const workerRef = (0, import_react.useRef)(null);
 	const workerFailedRef = (0, import_react.useRef)(false);
 	const inFlightRef = (0, import_react.useRef)(false);
 	const requestIdRef = (0, import_react.useRef)(0);
 	const latestAcceptedIdRef = (0, import_react.useRef)(0);
+	const activeMarketKeyRef = (0, import_react.useRef)(marketKey);
+	activeMarketKeyRef.current = marketKey;
+	const requestMarketMapRef = (0, import_react.useRef)(/* @__PURE__ */ new Map());
 	const pendingJobRef = (0, import_react.useRef)(null);
 	(0, import_react.useEffect)(() => {
 		if (!enabled) {
-			setResult((prev) => prev === null ? prev : null);
+			latestAcceptedIdRef.current = ++requestIdRef.current;
+			requestMarketMapRef.current.clear();
+			setEnvelope((prev) => prev.result === null && prev.marketKey === marketKey ? prev : {
+				marketKey,
+				result: null
+			});
 			pendingJobRef.current = null;
 			inFlightRef.current = false;
 			if (workerRef.current) {
@@ -15478,22 +15495,30 @@ function useSmcWorker(enabled, klines, periodLevels, options) {
 			), { type: "module" });
 			worker.onmessage = (event) => {
 				const { requestId, result: nextResult } = event.data;
+				const jobMarketKey = requestMarketMapRef.current.get(requestId);
+				requestMarketMapRef.current.delete(requestId);
 				inFlightRef.current = false;
-				if (requestId >= latestAcceptedIdRef.current) {
+				if (requestId >= latestAcceptedIdRef.current && jobMarketKey === activeMarketKeyRef.current) {
 					latestAcceptedIdRef.current = requestId;
-					setResult(nextResult);
+					setEnvelope({
+						marketKey: jobMarketKey,
+						result: nextResult
+					});
 				}
 				if (pendingJobRef.current) {
-					const nextJob = pendingJobRef.current;
+					const nextPending = pendingJobRef.current;
 					pendingJobRef.current = null;
-					inFlightRef.current = true;
-					worker.postMessage(nextJob);
+					if (nextPending.marketKey === activeMarketKeyRef.current) {
+						inFlightRef.current = true;
+						worker.postMessage(nextPending.job);
+					}
 				}
 			};
 			worker.onerror = () => {
 				workerFailedRef.current = true;
 				inFlightRef.current = false;
 				pendingJobRef.current = null;
+				requestMarketMapRef.current.clear();
 				worker.terminate();
 				workerRef.current = null;
 			};
@@ -15508,14 +15533,26 @@ function useSmcWorker(enabled, klines, periodLevels, options) {
 			}
 			inFlightRef.current = false;
 			pendingJobRef.current = null;
+			requestMarketMapRef.current.clear();
 		};
 	}, [enabled]);
 	(0, import_react.useEffect)(() => {
 		if (!enabled || klines.length === 0) {
-			setResult((prev) => prev === null ? prev : null);
+			latestAcceptedIdRef.current = ++requestIdRef.current;
+			pendingJobRef.current = null;
+			requestMarketMapRef.current.clear();
+			setEnvelope((prev) => prev.result === null && prev.marketKey === marketKey ? prev : {
+				marketKey,
+				result: null
+			});
 			return;
 		}
+		setEnvelope((prev) => prev.marketKey === marketKey ? prev : {
+			marketKey,
+			result: null
+		});
 		const requestId = ++requestIdRef.current;
+		requestMarketMapRef.current.set(requestId, marketKey);
 		const job = {
 			requestId,
 			klines,
@@ -15539,17 +15576,25 @@ function useSmcWorker(enabled, klines, periodLevels, options) {
 		};
 		const worker = workerRef.current;
 		if (worker && !workerFailedRef.current) {
-			if (inFlightRef.current) pendingJobRef.current = job;
+			if (inFlightRef.current) pendingJobRef.current = {
+				job,
+				marketKey
+			};
 			else {
 				inFlightRef.current = true;
 				worker.postMessage(job);
 			}
 		} else {
+			requestMarketMapRef.current.delete(requestId);
 			latestAcceptedIdRef.current = requestId;
-			setResult(computeSmcAnalysis(klines, periodLevels, job.options));
+			setEnvelope({
+				marketKey,
+				result: computeSmcAnalysis(klines, periodLevels, job.options)
+			});
 		}
 	}, [
 		enabled,
+		marketKey,
 		klines,
 		periodLevels,
 		options.mode,
@@ -15567,7 +15612,7 @@ function useSmcWorker(enabled, klines, periodLevels, options) {
 		options.equalThreshold,
 		options.rsiLen
 	]);
-	return result;
+	return resolveVisibleSmcResult(enabled, klines.length, marketKey, envelope);
 }
 // src/chart/smcPulse.ts
 var SMC_PULSE_DURATION_MS = 2600;
@@ -16865,7 +16910,7 @@ function renderChartOverlay(ctx, mapper, smc, smcConfig, drawings, selectedDrawi
 				ctx.lineTo(width, Math.round(y) + .5);
 				ctx.stroke();
 				ctx.setLineDash([]);
-				const label = `${lvl.label} ${formatPrice(lvl.price, priceScale)}`;
+				const label = lvl.label;
 				const tw = ctx.measureText(label).width;
 				ctx.fillStyle = "rgba(11, 14, 20, 0.85)";
 				ctx.fillRect(width - tw - 16, y - 14, tw + 10, 14);
@@ -22639,24 +22684,61 @@ function RedListContextMenu({ menu, isRedFlagged, onToggleRedFlag, onClose }) {
 }
 // src/lib/watchlistSort.ts
 var WATCHLIST_SORT_STORAGE_KEY = "sentinel_watchlist_sort_v1";
+var WATCHLIST_SORT_MAP_STORAGE_KEY = "sentinel_watchlist_sort_by_id_v1";
+var DEFAULT_WATCHLIST_1_SORT = {
+	key: "symbol",
+	dir: "asc"
+};
+function parseWatchlistSortEntry(raw) {
+	if (!raw || typeof raw !== "object") return null;
+	const parsed = raw;
+	if ((parsed.key === "symbol" || parsed.key === "last" || parsed.key === "chg" || parsed.key === "chgPct") && (parsed.dir === "asc" || parsed.dir === "desc")) return {
+		key: parsed.key,
+		dir: parsed.dir
+	};
+	return null;
+}
+function getDefaultWatchlistSortForId(watchlistId) {
+	return watchlistId === "list-1" ? { ...DEFAULT_WATCHLIST_1_SORT } : null;
+}
+function resolveWatchlistSortForId(sortById, watchlistId) {
+	if (Object.prototype.hasOwnProperty.call(sortById, watchlistId)) return sortById[watchlistId] ?? null;
+	return getDefaultWatchlistSortForId(watchlistId);
+}
 function loadSavedWatchlistSort() {
 	try {
 		if (typeof window === "undefined" || !window.localStorage) return null;
 		const raw = window.localStorage.getItem(WATCHLIST_SORT_STORAGE_KEY);
 		if (!raw) return null;
-		const parsed = JSON.parse(raw);
-		if (parsed && (parsed.key === "symbol" || parsed.key === "last" || parsed.key === "chg" || parsed.key === "chgPct") && (parsed.dir === "asc" || parsed.dir === "desc")) return {
-			key: parsed.key,
-			dir: parsed.dir
-		};
+		return parseWatchlistSortEntry(JSON.parse(raw));
 	} catch {}
 	return null;
 }
-function saveWatchlistSort(sort) {
+function loadSavedWatchlistSortMap() {
+	try {
+		if (typeof window === "undefined" || !window.localStorage) return {};
+		const raw = window.localStorage.getItem(WATCHLIST_SORT_MAP_STORAGE_KEY);
+		if (raw) {
+			const parsed = JSON.parse(raw);
+			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+				const out = {};
+				for (const [id, entry] of Object.entries(parsed)) if (entry === null) out[id] = null;
+				else {
+					const valid = parseWatchlistSortEntry(entry);
+					if (valid) out[id] = valid;
+				}
+				return out;
+			}
+		}
+		const legacy = loadSavedWatchlistSort();
+		if (legacy) return { "list-1": legacy };
+	} catch {}
+	return {};
+}
+function saveWatchlistSortMap(sortById) {
 	try {
 		if (typeof window === "undefined" || !window.localStorage) return;
-		if (sort) window.localStorage.setItem(WATCHLIST_SORT_STORAGE_KEY, JSON.stringify(sort));
-		else window.localStorage.removeItem(WATCHLIST_SORT_STORAGE_KEY);
+		window.localStorage.setItem(WATCHLIST_SORT_MAP_STORAGE_KEY, JSON.stringify(sortById));
 	} catch {}
 }
 /**
@@ -23426,6 +23508,7 @@ var TradingChartPane = (0, import_react.memo)(function TradingChartPane({ paneId
 	const temporarilyAutoScalingRef = (0, import_react.useRef)(false);
 	const marketSwitchingRef = (0, import_react.useRef)(false);
 	const marketFrameGenRef = (0, import_react.useRef)(0);
+	const lastRenderedMarketKeyRef = (0, import_react.useRef)(`${symbol}:${interval}`);
 	const [magicHidden, setMagicHidden] = (0, import_react.useState)(false);
 	const magicHiddenRef = (0, import_react.useRef)(false);
 	magicHiddenRef.current = magicHidden;
@@ -23884,6 +23967,11 @@ var TradingChartPane = (0, import_react.memo)(function TradingChartPane({ paneId
 		chartSettings.symbol.timezone,
 		chartSettings.scales.timeHoursFormat
 	]);
+	const renderedMarketKey = `${symbol}:${interval}`;
+	if (lastRenderedMarketKeyRef.current !== renderedMarketKey) {
+		lastRenderedMarketKeyRef.current = renderedMarketKey;
+		marketSwitchingRef.current = true;
+	}
 	const displayedKlines = (0, import_react.useMemo)(() => {
 		if (replayActive && typeof replayVisibleCount === "number" && klines.length > 0) {
 			const clamped = Math.max(15, Math.min(klines.length, replayVisibleCount));
@@ -23926,7 +24014,7 @@ var TradingChartPane = (0, import_react.memo)(function TradingChartPane({ paneId
 		indicators.smc.obFilter,
 		indicators.smc.obTapMode
 	]);
-	const smcResult = useSmcWorker(indicators.smc.enabled, displayedKlines, periodLevels, smcEngineOptions);
+	const smcResult = useSmcWorker(indicators.smc.enabled, displayedKlines, periodLevels, smcEngineOptions, renderedMarketKey);
 	const rsiCfg = (0, import_react.useMemo)(() => normalizeRsiConfig(indicators.rsiConfig), [indicators.rsiConfig]);
 	const updateRsiConfig = (0, import_react.useCallback)((patch) => {
 		if (!onChangeIndicators) return;
@@ -24349,8 +24437,12 @@ var TradingChartPane = (0, import_react.memo)(function TradingChartPane({ paneId
 		const cfg = chartSettingsRef.current;
 		const curInd = indicatorsRef.current;
 		const hideAll = magicHiddenRef.current;
+		if (!(!hideAll && vp.barCount >= 2 && klinesRef.current.length >= 2 && !initialLoadPendingRef.current && !marketSwitchingRef.current)) {
+			renderedExecutionArrowsRef.current = [];
+			return;
+		}
 		const pulseNowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
-		const activeSmcPulse = !hideAll && curInd.smc.enabled && smcPulseMapRef.current.size > 0 ? {
+		const activeSmcPulse = curInd.smc.enabled && smcPulseMapRef.current.size > 0 ? {
 			pulsesByBreakId: smcPulseMapRef.current,
 			nowMs: pulseNowMs
 		} : null;
@@ -26836,6 +26928,8 @@ var TradingChartPane = (0, import_react.memo)(function TradingChartPane({ paneId
 		triggerSmcStructurePulse
 	]);
 	(0, import_react.useEffect)(() => {
+		setPeriodLevels((prev) => prev.length === 0 ? prev : []);
+		setMtfBias((prev) => Object.keys(prev).length === 0 ? prev : {});
 		if (!indicators.smc.enabled) return;
 		let cancelled = false;
 		htfBuffersRef.current = {
@@ -27216,6 +27310,7 @@ var TradingChartPane = (0, import_react.memo)(function TradingChartPane({ paneId
 				requestAnimationFrame(() => {
 					if (chartRef.current !== chart || marketFrameGenRef.current !== frameGen) return;
 					marketSwitchingRef.current = false;
+					scheduleOverlayDraw();
 					requestAnimationFrame(() => {
 						if (chartRef.current !== chart || marketFrameGenRef.current !== frameGen) return;
 						if (!autoScalePrefRef.current) try {
@@ -27225,6 +27320,12 @@ var TradingChartPane = (0, import_react.memo)(function TradingChartPane({ paneId
 						temporarilyAutoScalingRef.current = false;
 					});
 				});
+			}).catch(() => {
+				if (chartRef.current === chart && marketFrameGenRef.current === frameGen) {
+					marketSwitchingRef.current = false;
+					temporarilyAutoScalingRef.current = false;
+					scheduleOverlayDraw();
+				}
 			});
 		}
 		lastSyncedMetaRef.current = {
@@ -28847,7 +28948,7 @@ var TradingChartPane = (0, import_react.memo)(function TradingChartPane({ paneId
 					]
 				})
 			}),
-			!magicHidden && indicators.smc.enabled && indicators.smc.showMtfTable && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			!magicHidden && displayedKlines.length >= 2 && !(loading && klines.length === 0) && indicators.smc.enabled && indicators.smc.showMtfTable && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				"data-testid": `mobile-smc-bias-${paneId}`,
 				"aria-label": "SMC Sentinel Bias",
 				style: { right: priceAxisWidthPx + 4 },
@@ -28873,7 +28974,7 @@ var TradingChartPane = (0, import_react.memo)(function TradingChartPane({ paneId
 					})
 				})]
 			}),
-			!magicHidden && indicators.smc.enabled && indicators.smc.showMtfTable && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			!magicHidden && displayedKlines.length >= 2 && !(loading && klines.length === 0) && indicators.smc.enabled && indicators.smc.showMtfTable && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				"data-testid": `desktop-smc-bias-${paneId}`,
 				"aria-label": "SMC Multi-Timeframe Trend Table",
 				style: { right: priceAxisWidthPx + 6 },
@@ -31848,7 +31949,7 @@ var TradingChartPane = (0, import_react.memo)(function TradingChartPane({ paneId
 				});
 			})(),
 			loading && klines.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "absolute inset-0 z-20 flex items-center justify-center bg-background/75 text-xs text-muted-foreground",
+				className: "absolute inset-0 z-30 flex items-center justify-center bg-background/90 text-xs text-muted-foreground",
 				children: [
 					"Loading ",
 					symbol,
@@ -34069,9 +34170,11 @@ var WatchlistPanel = (0, import_react.memo)(function WatchlistPanel({ watchlists
 	const [searchQuery, setSearchQuery] = (0, import_react.useState)("");
 	const [manageOpen, setManageOpen] = (0, import_react.useState)(false);
 	const [newListName, setNewListName] = (0, import_react.useState)("");
-	const [uncontrolledSortState, setUncontrolledSortState] = (0, import_react.useState)(() => loadSavedWatchlistSort());
+	const [uncontrolledSortById, setUncontrolledSortById] = (0, import_react.useState)(() => loadSavedWatchlistSortMap());
 	const isControlledSort = onChangeSortState !== void 0;
-	const sortState = isControlledSort ? controlledSortState ?? null : uncontrolledSortState;
+	const activeList = (0, import_react.useMemo)(() => watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists.find((w) => w.id === "list-1") ?? watchlists.find((w) => !w.isRedFlag) ?? watchlists[0], [watchlists, activeWatchlistId]);
+	const resolvedWatchlistId = activeList?.id ?? activeWatchlistId;
+	const sortState = isControlledSort ? controlledSortState ?? null : resolveWatchlistSortForId(uncontrolledSortById, resolvedWatchlistId);
 	const [addingSection, setAddingSection] = (0, import_react.useState)(false);
 	const [newSectionName, setNewSectionName] = (0, import_react.useState)("");
 	const [editingSectionId, setEditingSectionId] = (0, import_react.useState)(null);
@@ -34189,8 +34292,8 @@ var WatchlistPanel = (0, import_react.memo)(function WatchlistPanel({ watchlists
 	};
 	(0, import_react.useEffect)(() => {
 		if (isControlledSort) return;
-		saveWatchlistSort(uncontrolledSortState);
-	}, [isControlledSort, uncontrolledSortState]);
+		saveWatchlistSortMap(uncontrolledSortById);
+	}, [isControlledSort, uncontrolledSortById]);
 	(0, import_react.useEffect)(() => {
 		if (addingSection) sectionInputRef.current?.focus();
 	}, [addingSection]);
@@ -34209,14 +34312,16 @@ var WatchlistPanel = (0, import_react.memo)(function WatchlistPanel({ watchlists
 		if (Date.now() < suppressSortClickUntilRef.current) return;
 		const next = nextWatchlistSort(sortState, key);
 		if (isControlledSort) onChangeSortState?.(next);
-		else setUncontrolledSortState(next);
+		else setUncontrolledSortById((prev) => ({
+			...prev,
+			[resolvedWatchlistId]: next
+		}));
 	};
 	const watchlistSet = (0, import_react.useMemo)(() => new Set(watchlist), [watchlist]);
 	const redFlagSet = (0, import_react.useMemo)(() => {
 		const red = watchlists.find((w) => w.isRedFlag || w.id === "red");
 		return new Set(red?.symbols ?? []);
 	}, [watchlists]);
-	const activeList = (0, import_react.useMemo)(() => watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists.find((w) => w.id === "list-1") ?? watchlists.find((w) => !w.isRedFlag) ?? watchlists[0], [watchlists, activeWatchlistId]);
 	const normalizedActiveList = (0, import_react.useMemo)(() => activeList ? normalizeWatchlistCollection(activeList) : null, [activeList]);
 	const sections = (0, import_react.useMemo)(() => normalizedActiveList?.sections ?? [], [normalizedActiveList]);
 	const ungroupedSymbols = (0, import_react.useMemo)(() => {
@@ -34290,7 +34395,10 @@ var WatchlistPanel = (0, import_react.memo)(function WatchlistPanel({ watchlists
 		if (!onNudgeSymbol || !activeSymbolBounds.inActiveList) return;
 		if (direction === "up" && !activeSymbolBounds.canMoveUp) return;
 		if (direction === "down" && !activeSymbolBounds.canMoveDown) return;
-		if (!isControlledSort && sortState !== null) setUncontrolledSortState(null);
+		if (!isControlledSort && sortState !== null) setUncontrolledSortById((prev) => ({
+			...prev,
+			[resolvedWatchlistId]: null
+		}));
 		onNudgeSymbol(activeSymbol, direction, visibleOrderRef.current);
 		triggerHaptic("light");
 		requestAnimationFrame(() => {
@@ -34356,7 +34464,10 @@ var WatchlistPanel = (0, import_react.memo)(function WatchlistPanel({ watchlists
 			setDragOverTarget(null);
 			if (!state) return;
 			if (state.targetSymbol && state.targetSymbol !== state.sourceSymbol && onReorderSymbol) {
-				if (!isControlledSort && sortState !== null) setUncontrolledSortState(null);
+				if (!isControlledSort && sortState !== null) setUncontrolledSortById((prev) => ({
+					...prev,
+					[resolvedWatchlistId]: null
+				}));
 				onReorderSymbol(state.sourceSymbol, state.targetSymbol, state.targetSectionId, state.position, visibleOrderRef.current);
 				triggerHaptic("light");
 			} else if (state.sectionDropId !== null && onMoveSymbolToSection) {
@@ -34377,7 +34488,8 @@ var WatchlistPanel = (0, import_react.memo)(function WatchlistPanel({ watchlists
 		onReorderSymbol,
 		onMoveSymbolToSection,
 		isControlledSort,
-		sortState
+		sortState,
+		resolvedWatchlistId
 	]);
 	const commitAddSection = () => {
 		if (!onCreateSection) return;
@@ -34399,7 +34511,10 @@ var WatchlistPanel = (0, import_react.memo)(function WatchlistPanel({ watchlists
 	};
 	const handleDropOnRow = (targetSymbol, targetSectionId, position) => {
 		if (draggedSymbol && draggedSymbol !== targetSymbol && onReorderSymbol) {
-			if (!isControlledSort && sortState !== null) setUncontrolledSortState(null);
+			if (!isControlledSort && sortState !== null) setUncontrolledSortById((prev) => ({
+				...prev,
+				[resolvedWatchlistId]: null
+			}));
 			onReorderSymbol(draggedSymbol, targetSymbol, targetSectionId, position, visibleOrderRef.current);
 			triggerHaptic("light");
 		}
@@ -59227,10 +59342,298 @@ function doesPresetMatchIndicators(preset, current) {
 	return true;
 }
 // src/components/IndicatorsModal.tsx
-function IndicatorsModal({ open, indicators, candleStyle, presets, onChangeIndicators, onChangeCandleStyle, onSavePreset, onApplyPreset, onSetDefaultPreset, onDeletePreset, onSaveCurrentSettings, onClose }) {
+var BUILT_IN_INDICATORS = [
+	{
+		key: "ema20",
+		name: "EMA 20",
+		shortName: "EMA 20",
+		category: "overlays",
+		placement: "Overlay",
+		description: "Exponential Moving Average (20 period)",
+		color: "#38bdf8",
+		aliases: [
+			"moving average",
+			"exponential",
+			"ma",
+			"trend"
+		]
+	},
+	{
+		key: "ema50",
+		name: "EMA 50",
+		shortName: "EMA 50",
+		category: "overlays",
+		placement: "Overlay",
+		description: "Exponential Moving Average (50 period)",
+		color: "#a855f7",
+		aliases: [
+			"moving average",
+			"exponential",
+			"ma",
+			"trend"
+		]
+	},
+	{
+		key: "ema200",
+		name: "EMA 200",
+		shortName: "EMA 200",
+		category: "overlays",
+		placement: "Overlay",
+		description: "Long-term Exponential Moving Average (200 period)",
+		color: "#ef4444",
+		aliases: [
+			"moving average",
+			"exponential",
+			"ma",
+			"trend"
+		]
+	},
+	{
+		key: "sma50",
+		name: "SMA 50",
+		shortName: "SMA 50",
+		category: "overlays",
+		placement: "Overlay",
+		description: "Simple Moving Average (50 period)",
+		color: "#cbd5e1",
+		aliases: [
+			"moving average",
+			"simple",
+			"ma"
+		]
+	},
+	{
+		key: "vwap",
+		name: "Session VWAP",
+		shortName: "VWAP",
+		category: "overlays",
+		placement: "Overlay",
+		description: "Volume Weighted Average Price anchored to UTC day",
+		color: "#06b6d4",
+		aliases: [
+			"volume weighted",
+			"average price",
+			"anchored"
+		]
+	},
+	{
+		key: "bb",
+		name: "Bollinger Bands (20, 2)",
+		shortName: "Bollinger",
+		category: "overlays",
+		placement: "Overlay",
+		description: "Volatility bands at 2 standard deviations",
+		color: "#94a3b8",
+		aliases: [
+			"bands",
+			"volatility",
+			"bb",
+			"std dev"
+		]
+	},
+	{
+		key: "rsi",
+		name: "Dual RSI",
+		shortName: "Dual RSI",
+		category: "oscillators",
+		placement: "Pane",
+		description: "Fast & slow RSI with divergence and level cross signals",
+		color: "#00e0ff",
+		aliases: [
+			"relative strength index",
+			"momentum",
+			"oscillator",
+			"divergence"
+		],
+		configurable: true
+	},
+	{
+		key: "macd",
+		name: "MACD (12, 26, 9)",
+		shortName: "MACD",
+		category: "oscillators",
+		placement: "Pane",
+		description: "Moving Average Convergence Divergence & histogram",
+		color: "#38bdf8",
+		aliases: [
+			"moving average convergence",
+			"momentum",
+			"histogram"
+		]
+	},
+	{
+		key: "atr",
+		name: "ATR (14)",
+		shortName: "ATR",
+		category: "oscillators",
+		placement: "Pane",
+		description: "Average True Range volatility oscillator",
+		color: "#00e0ff",
+		aliases: ["average true range", "volatility"]
+	},
+	{
+		key: "volume",
+		name: "Volume Bars",
+		shortName: "Volume",
+		category: "volume",
+		placement: "Pane",
+		description: "Directional candle volume histogram",
+		color: "#22c55e",
+		aliases: [
+			"vol",
+			"histogram",
+			"bars"
+		]
+	},
+	{
+		key: "volumeProfile",
+		name: "Volume Profile (VPVR)",
+		shortName: "VPVR",
+		category: "volume",
+		placement: "Overlay",
+		description: "Visible-range horizontal volume distribution & POC",
+		color: "#9ca3af",
+		aliases: [
+			"vpvr",
+			"poc",
+			"value area",
+			"volume profile"
+		]
+	},
+	{
+		key: "tickLevel",
+		name: "Tick-Level Delta",
+		shortName: "Tick Δ",
+		category: "volume",
+		placement: "Pane",
+		description: "Cumulative buy/sell pressure delta sub-graph",
+		color: "#10b981",
+		aliases: [
+			"delta",
+			"orderflow",
+			"tick",
+			"cvd"
+		]
+	}
+];
+var SMC_STRUCTURE_ITEMS = [
+	{
+		key: "showSwingStructure",
+		label: "Swing BOS / CHoCH",
+		desc: "External market structure breaks & changes of character",
+		defaultVal: true
+	},
+	{
+		key: "showInternalStructure",
+		label: "Internal Structure",
+		desc: "Sub-swing BOS & CHoCH micro structure shifts",
+		defaultVal: true
+	},
+	{
+		key: "showSwingLabels",
+		label: "HH / HL / LH / LL",
+		desc: "Swing high & swing low structural labels",
+		defaultVal: true
+	},
+	{
+		key: "showStrongWeak",
+		label: "Strong / Weak H & L",
+		desc: "Protected vs targetable structural extremes",
+		defaultVal: true
+	},
+	{
+		key: "showEqualHL",
+		label: "Equal Highs / Lows",
+		desc: "EQH / EQL resting liquidity pools",
+		defaultVal: true
+	},
+	{
+		key: "showLiquiditySweeps",
+		label: "Liquidity Sweeps (LS)",
+		desc: "Stop hunts & wick sweeps across key highs/lows",
+		defaultVal: true
+	},
+	{
+		key: "showPeriodLevels",
+		label: "Period Levels (PDH/PDL · PWH/PWL · PMH/PML)",
+		desc: "Prior day, week, and month high/low reference lines",
+		defaultVal: true
+	},
+	{
+		key: "showMtfTable",
+		label: "MTF Trend Table",
+		desc: "Multi-timeframe structural bias summary matrix",
+		defaultVal: true
+	}
+];
+var SMC_ZONE_ITEMS = [
+	{
+		key: "showOrderBlocks",
+		label: "Order Blocks",
+		desc: "Institutional supply & demand base zones",
+		defaultVal: true
+	},
+	{
+		key: "showObInvalidation",
+		label: "OB Invalidation",
+		desc: "Mitigation & invalidation tracking for order blocks",
+		defaultVal: true
+	},
+	{
+		key: "showFvg",
+		label: "Fair Value Gaps (FVG)",
+		desc: "3-candle price imbalances & fill zones",
+		defaultVal: true
+	},
+	{
+		key: "showCisd",
+		label: "CISD Triggers",
+		desc: "Change in state of delivery confirmation markers",
+		defaultVal: false
+	},
+	{
+		key: "showOteZone",
+		label: "OTE Zone (61.8–79%)",
+		desc: "Optimal Trade Entry Fibonacci retracement pocket",
+		defaultVal: false
+	},
+	{
+		key: "showThreeDrive",
+		label: "3-Drive + RSI",
+		desc: "Exhaustion three-drive reversal pattern with RSI filter",
+		defaultVal: false
+	}
+];
+function IndicatorsModal({ open, indicators, presets, onChangeIndicators, onSavePreset, onApplyPreset, onSetDefaultPreset, onDeletePreset, onSaveCurrentSettings, onClose }) {
+	const [activeCategory, setActiveCategory] = (0, import_react.useState)("all");
+	const [subMenu, setSubMenu] = (0, import_react.useState)(null);
+	const [subMenuOrigin, setSubMenuOrigin] = (0, import_react.useState)("oscillators");
+	const [rsiSubTab, setRsiSubTab] = (0, import_react.useState)("inputs");
+	const [smcSubTab, setSmcSubTab] = (0, import_react.useState)("structures");
+	const [searchQuery, setSearchQuery] = (0, import_react.useState)("");
 	const [presetName, setPresetName] = (0, import_react.useState)("");
 	const [notice, setNotice] = (0, import_react.useState)(null);
-	const toggle = (key) => {
+	const searchInputRef = (0, import_react.useRef)(null);
+	const presetInputRef = (0, import_react.useRef)(null);
+	const noticeTimerRef = (0, import_react.useRef)(null);
+	(0, import_react.useEffect)(() => {
+		if (!open) return;
+		setSubMenu(null);
+		setSearchQuery("");
+	}, [open]);
+	(0, import_react.useEffect)(() => {
+		return () => {
+			if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+		};
+	}, []);
+	const flashNotice = (msg) => {
+		setNotice(msg);
+		if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+		noticeTimerRef.current = window.setTimeout(() => {
+			setNotice((cur) => cur === msg ? null : cur);
+		}, 2800);
+	};
+	const toggleStandard = (key) => {
 		onChangeIndicators({
 			...indicators,
 			[key]: !indicators[key]
@@ -59258,963 +59661,1514 @@ function IndicatorsModal({ open, indicators, candleStyle, presets, onChangeIndic
 			}
 		});
 	};
-	const flashNotice = (msg) => {
-		setNotice(msg);
-		setTimeout(() => {
-			setNotice((cur) => cur === msg ? null : cur);
-		}, 2800);
+	const activeLabels = (0, import_react.useMemo)(() => summarizeEnabledIndicators(indicators), [indicators]);
+	const activeCount = activeLabels.length;
+	const smcEnabledCount = (0, import_react.useMemo)(() => {
+		return [...SMC_STRUCTURE_ITEMS, ...SMC_ZONE_ITEMS].filter((item) => {
+			const rawVal = indicators.smc[item.key];
+			return rawVal === void 0 ? item.defaultVal : Boolean(rawVal);
+		}).length;
+	}, [indicators.smc]);
+	const normalizedQuery = searchQuery.trim().toLowerCase();
+	const matchesIndicator = (item) => {
+		if (!normalizedQuery) return true;
+		return item.name.toLowerCase().includes(normalizedQuery) || item.shortName.toLowerCase().includes(normalizedQuery) || item.description.toLowerCase().includes(normalizedQuery) || item.aliases.some((a) => a.includes(normalizedQuery));
 	};
+	const matchesSmc = !normalizedQuery || "smart money concepts smc bos choch order blocks fvg fair value gaps cisd ote liquidity sweep pdh pdl".includes(normalizedQuery);
+	const onChartBuiltIns = (0, import_react.useMemo)(() => BUILT_IN_INDICATORS.filter((item) => Boolean(indicators[item.key]) && matchesIndicator(item)), [indicators, normalizedQuery]);
+	const showSmcOnChart = Boolean(indicators.smc?.enabled) && matchesSmc;
+	const overlayItems = (0, import_react.useMemo)(() => BUILT_IN_INDICATORS.filter((i) => i.category === "overlays" && matchesIndicator(i)), [normalizedQuery]);
+	const oscillatorItems = (0, import_react.useMemo)(() => BUILT_IN_INDICATORS.filter((i) => i.category === "oscillators" && matchesIndicator(i)), [normalizedQuery]);
+	const volumeItems = (0, import_react.useMemo)(() => BUILT_IN_INDICATORS.filter((i) => i.category === "volume" && matchesIndicator(i)), [normalizedQuery]);
+	const autoPresetName = buildQuickSavePresetName(indicators, presets, presetName);
 	const handleSaveNamedPreset = () => {
-		const trimmed = presetName.trim() || `Preset ${presets.length + 1}`;
-		onSavePreset(trimmed, false);
+		const finalName = buildQuickSavePresetName(indicators, presets, presetName);
+		onSavePreset(finalName, false);
 		setPresetName("");
-		flashNotice(`Saved indicator preset "${trimmed}".`);
+		flashNotice(`Saved preset "${finalName}".`);
 	};
-	const handleQuickSavePreset = () => {
-		const nextName = buildQuickSavePresetName(indicators, presets, presetName);
-		onSavePreset(nextName, false);
-		setPresetName("");
-		flashNotice(`Quick-saved indicator preset "${nextName}".`);
-	};
-	const handleSaveDefault = () => {
+	const handleSetAsDefault = () => {
 		onSaveCurrentSettings();
-		flashNotice("Current indicator settings saved as default.");
+		flashNotice("Current indicator setup saved as startup default.");
 	};
-	const activeLabels = summarizeEnabledIndicators(indicators);
-	const quickSavePreviewName = buildQuickSavePresetName(indicators, presets, presetName);
-	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Dialog, {
-		open,
-		onOpenChange: (next) => !next && onClose(),
-		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(DialogContent, {
-			showCloseButton: false,
-			"aria-labelledby": "indicators-modal-title",
-			className: "sm:max-w-4xl bg-popover border border-border rounded-xl p-0 gap-0 overflow-hidden max-h-[88dvh] flex flex-col shadow-2xl",
-			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)(DialogHeader, {
-				className: "px-4 sm:px-5 py-3 border-b border-border flex-row flex-wrap items-center justify-between gap-2 space-y-0 bg-card/50",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(DialogTitle, {
-					id: "indicators-modal-title",
-					className: "text-sm font-semibold tracking-wide text-foreground",
-					children: "Indicators, Smart Money Concepts & Candle Style"
+	const openRsiSubMenu = (origin) => {
+		setSubMenuOrigin(origin);
+		setSubMenu("rsi");
+	};
+	const openSmcCategory = () => {
+		setSubMenu(null);
+		setActiveCategory("smc");
+	};
+	const selectCategory = (cat) => {
+		setSubMenu(null);
+		setActiveCategory(cat);
+	};
+	const categories = [
+		{
+			id: "all",
+			label: "All Indicators",
+			icon: LayoutGrid,
+			count: activeCount > 0 ? String(activeCount) : void 0
+		},
+		{
+			id: "overlays",
+			label: "Trend & Overlays",
+			icon: TrendingUp,
+			count: `${BUILT_IN_INDICATORS.filter((i) => i.category === "overlays" && indicators[i.key]).length}/6`
+		},
+		{
+			id: "oscillators",
+			label: "Oscillators",
+			icon: Activity,
+			count: `${BUILT_IN_INDICATORS.filter((i) => i.category === "oscillators" && indicators[i.key]).length}/3`
+		},
+		{
+			id: "volume",
+			label: "Volume & Flow",
+			icon: ChartColumn,
+			count: `${BUILT_IN_INDICATORS.filter((i) => i.category === "volume" && indicators[i.key]).length}/3`
+		},
+		{
+			id: "smc",
+			label: "Smart Money",
+			icon: Layers,
+			count: indicators.smc.enabled ? "On" : "Off"
+		},
+		{
+			id: "presets",
+			label: "Saved Presets",
+			icon: Bookmark,
+			count: presets.length > 0 ? String(presets.length) : void 0
+		}
+	];
+	const renderBuiltInRow = (item) => {
+		const enabled = Boolean(indicators[item.key]);
+		const isRsi = item.key === "rsi";
+		const rowColor = isRsi ? rsiCfg.rsi1Color : item.color;
+		const subMeta = isRsi ? `${item.placement} · ${rsiCfg.rsi1Length} / ${rsiCfg.rsi2Length} · ${rsiCfg.source.toUpperCase()} · Cross ${rsiCfg.crossLevel}` : `${item.placement} · ${item.description}`;
+		return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: `group flex items-center justify-between gap-3 px-3 py-2.5 min-h-[48px] transition-colors ${enabled ? "bg-primary/[0.06]" : "hover:bg-accent/50"}`,
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				type: "button",
+				onClick: () => toggleStandard(item.key),
+				"aria-pressed": enabled,
+				className: "flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-white/15",
+					style: { backgroundColor: rowColor },
+					"aria-hidden": "true"
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center gap-2",
+					className: "min-w-0 flex-1",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2 min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: `text-[13px] font-medium truncate ${enabled ? "text-foreground" : "text-foreground/90"}`,
+							children: isRsi ? `Dual RSI (${rsiCfg.rsi1Length} / ${rsiCfg.rsi2Length})` : item.name
+						}), enabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[11px] font-medium text-emerald-400 shrink-0",
+							children: "Active"
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "text-[11.5px] text-muted-foreground truncate",
+						children: subMeta
+					})]
+				})]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-2 shrink-0",
+				children: [item.configurable && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Button, {
+					type: "button",
+					variant: "ghost",
+					size: "sm",
+					"data-testid": "configure-rsi-btn",
+					onClick: () => openRsiSubMenu(activeCategory),
+					"aria-label": "Configure Dual RSI settings",
+					className: "h-9 sm:h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground gap-1.5",
 					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Button, {
-							type: "button",
-							size: "xs",
-							"data-testid": "quick-save-indicator-preset-btn",
-							onClick: handleQuickSavePreset,
-							title: `Quick Save active indicators as "${quickSavePreviewName}"`,
-							className: "bg-primary/15 border border-chart-2/45 text-chart-1 hover:bg-primary/25 text-xs font-semibold gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Zap, {
-								className: "w-3.5 h-3.5",
-								"aria-hidden": "true"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Quick Save" })]
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(SlidersHorizontal, {
+							className: "w-3.5 h-3.5",
+							"aria-hidden": "true"
 						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Button, {
-							type: "button",
-							size: "xs",
-							"data-testid": "save-indicator-settings-btn",
-							onClick: handleSaveDefault,
-							className: "bg-emerald-500/15 border border-emerald-500/45 text-emerald-400 hover:bg-emerald-500/25 hover:text-emerald-300 text-xs font-semibold gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Save, {
-								className: "w-3.5 h-3.5",
-								"aria-hidden": "true"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Save Settings" })]
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "hidden sm:inline",
+							children: "Settings"
 						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Button, {
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronRight, {
+							className: "w-3.5 h-3.5 opacity-60",
+							"aria-hidden": "true"
+						})
+					]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, {
+					checked: enabled,
+					onCheckedChange: () => toggleStandard(item.key),
+					"aria-label": `Toggle ${item.name}`
+				})]
+			})]
+		}, item.key);
+	};
+	const renderSmcCatalogRow = () => {
+		const enabled = Boolean(indicators.smc?.enabled);
+		return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: `group flex items-center justify-between gap-3 px-3 py-2.5 min-h-[48px] transition-colors ${enabled ? "bg-primary/[0.06]" : "hover:bg-accent/50"}`,
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				type: "button",
+				onClick: () => updateSmc({ enabled: !enabled }),
+				"aria-pressed": enabled,
+				className: "flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-white/15",
+					style: { backgroundColor: indicators.smc.bullColor || "#10b981" },
+					"aria-hidden": "true"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "min-w-0 flex-1",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2 min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[13px] font-medium text-foreground truncate",
+							children: "Smart Money Concepts (SMC)"
+						}), enabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[11px] font-medium text-emerald-400 shrink-0",
+							children: "Active"
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "text-[11.5px] text-muted-foreground truncate font-mono-tabular",
+						children: [
+							"Overlay · ",
+							smcEnabledCount,
+							"/14 layers · Swing ",
+							indicators.smc.swingLength ?? 50,
+							" · Internal ",
+							indicators.smc.internalLength ?? 5
+						]
+					})]
+				})]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center gap-2 shrink-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Button, {
+					type: "button",
+					variant: "ghost",
+					size: "sm",
+					"data-testid": "configure-smc-btn",
+					onClick: openSmcCategory,
+					"aria-label": "Configure Smart Money Concepts settings",
+					className: "h-9 sm:h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground gap-1.5",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(SlidersHorizontal, {
+							className: "w-3.5 h-3.5",
+							"aria-hidden": "true"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "hidden sm:inline",
+							children: "Settings"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronRight, {
+							className: "w-3.5 h-3.5 opacity-60",
+							"aria-hidden": "true"
+						})
+					]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, {
+					checked: enabled,
+					onCheckedChange: (c) => updateSmc({ enabled: Boolean(c) }),
+					"aria-label": "Toggle Smart Money Concepts"
+				})]
+			})]
+		});
+	};
+	const renderCategoryGroup = (title, items, includeSmc = false) => {
+		if (items.length === 0 && !includeSmc) return null;
+		return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+			className: "space-y-1.5",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex items-center justify-between px-1 pb-1 border-b border-border/70",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+					className: "text-xs font-medium text-muted-foreground",
+					children: title
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "text-[11px] font-mono-tabular text-muted-foreground/80",
+					children: items.length + (includeSmc ? 1 : 0)
+				})]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "rounded-lg border border-border/80 bg-card/40 divide-y divide-border/60 overflow-hidden",
+				children: [items.map(renderBuiltInRow), includeSmc && renderSmcCatalogRow()]
+			})]
+		});
+	};
+	const renderRsiSubMenu = () => {
+		const originLabel = categories.find((c) => c.id === subMenuOrigin)?.label ?? "Oscillators";
+		return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex-1 flex flex-col min-h-0 overflow-hidden",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "px-4 sm:px-5 pt-3 pb-0 border-b border-border bg-card/30 shrink-0 space-y-3",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-wrap items-center justify-between gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2 min-w-0",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Button, {
+								type: "button",
+								variant: "ghost",
+								size: "sm",
+								onClick: () => setSubMenu(null),
+								className: "h-9 sm:h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1 shrink-0",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, {
+									className: "w-3.5 h-3.5",
+									"aria-hidden": "true"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: originLabel })]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-muted-foreground/50 text-xs",
+								children: "/"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-sm font-semibold text-foreground truncate",
+								children: "Dual RSI"
+							})
+						]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-3 shrink-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Button, {
 							type: "button",
 							variant: "ghost",
-							size: "icon-sm",
-							onClick: onClose,
-							"aria-label": "Close indicators modal",
-							className: "text-muted-foreground hover:text-foreground",
+							size: "sm",
+							onClick: () => {
+								updateRsi({ ...DEFAULT_RSI_CONFIG });
+								flashNotice("Dual RSI inputs reset to defaults.");
+							},
+							className: "h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RotateCcw, {
+								className: "w-3.5 h-3.5",
+								"aria-hidden": "true"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Reset" })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Enabled" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, {
+								checked: indicators.rsi,
+								onCheckedChange: (c) => onChangeIndicators({
+									...indicators,
+									rsi: Boolean(c)
+								})
+							})]
+						})]
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					role: "tablist",
+					"aria-label": "Dual RSI setting sections",
+					className: "flex items-center gap-5",
+					children: [
+						{
+							id: "inputs",
+							label: "Inputs"
+						},
+						{
+							id: "signals",
+							label: "Levels & Signals"
+						},
+						{
+							id: "style",
+							label: "Style"
+						}
+					].map((tab) => {
+						const selected = rsiSubTab === tab.id;
+						return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							role: "tab",
+							"aria-selected": selected,
+							onClick: () => setRsiSubTab(tab.id),
+							className: `pb-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${selected ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`,
+							children: tab.label
+						}, tab.id);
+					})
+				})]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4",
+				children: [
+					rsiSubTab === "inputs" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "rounded-lg border border-border bg-card/40 divide-y divide-border/60",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "RSI 1 Length"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Fast primary oscillator lookback"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
+									type: "number",
+									min: 2,
+									max: 200,
+									value: rsiCfg.rsi1Length,
+									onChange: (e) => {
+										const val = Number(e.target.value);
+										if (Number.isFinite(val)) updateRsi({ rsi1Length: Math.max(2, Math.min(200, Math.round(val))) });
+									},
+									className: "w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "RSI 2 Length"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Slow trend regime oscillator lookback"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
+									type: "number",
+									min: 2,
+									max: 200,
+									value: rsiCfg.rsi2Length,
+									onChange: (e) => {
+										const val = Number(e.target.value);
+										if (Number.isFinite(val)) updateRsi({ rsi2Length: Math.max(2, Math.min(200, Math.round(val))) });
+									},
+									className: "w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "Price Source"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Candle series input for RSI calculation"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(NativeSelect, {
+									size: "sm",
+									value: rsiCfg.source,
+									onChange: (e) => updateRsi({ source: e.target.value }),
+									className: "w-28 h-9 text-xs text-foreground",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
+											value: "close",
+											children: "Close"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
+											value: "open",
+											children: "Open"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
+											value: "high",
+											children: "High"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
+											value: "low",
+											children: "Low"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
+											value: "hl2",
+											children: "HL2"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
+											value: "hlc3",
+											children: "HLC3"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
+											value: "ohlc4",
+											children: "OHLC4"
+										})
+									]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "RSI 2 Regime Cross Level"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Bullish above / bearish below color pivot"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
+									type: "number",
+									min: 10,
+									max: 90,
+									value: rsiCfg.crossLevel,
+									onChange: (e) => {
+										const val = Number(e.target.value);
+										if (Number.isFinite(val)) updateRsi({ crossLevel: Math.max(10, Math.min(90, Math.round(val))) });
+									},
+									className: "w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-border/60",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center justify-between gap-4 px-3.5 py-3",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-xs font-medium text-foreground",
+										children: "Upper Level"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
+										type: "number",
+										min: 51,
+										max: 99,
+										value: rsiCfg.upperLevel,
+										onChange: (e) => {
+											const val = Number(e.target.value);
+											if (Number.isFinite(val)) updateRsi({ upperLevel: Math.max(51, Math.min(99, Math.round(val))) });
+										},
+										className: "w-20 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center justify-between gap-4 px-3.5 py-3",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-xs font-medium text-foreground",
+										children: "Lower Level"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
+										type: "number",
+										min: 1,
+										max: 49,
+										value: rsiCfg.lowerLevel,
+										onChange: (e) => {
+											const val = Number(e.target.value);
+											if (Number.isFinite(val)) updateRsi({ lowerLevel: Math.max(1, Math.min(49, Math.round(val))) });
+										},
+										className: "w-20 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+									})]
+								})]
+							})
+						]
+					}),
+					rsiSubTab === "signals" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "rounded-lg border border-border bg-card/40 divide-y divide-border/60",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3 min-h-[52px]",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: [
+										rsiCfg.upperLevel,
+										"/",
+										rsiCfg.lowerLevel,
+										" Solid Level Lines"
+									]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Horizontal boundary guides in the RSI pane"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, {
+									checked: rsiCfg.showLevelLines !== false,
+									onCheckedChange: (c) => updateRsi({ showLevelLines: Boolean(c) })
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3 min-h-[52px]",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "RSI 1 Divergence"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Plot bullish & bearish price/RSI divergences"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, {
+									checked: rsiCfg.showDivergence !== false,
+									onCheckedChange: (c) => updateRsi({ showDivergence: Boolean(c) })
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3 min-h-[52px]",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "60/40 Cross Arrows"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Directional markers when RSI crosses threshold levels"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, {
+									checked: rsiCfg.showCrossSignals !== false,
+									onCheckedChange: (c) => updateRsi({ showCrossSignals: Boolean(c) })
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "Divergence Sensitivity"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Minimum RSI delta threshold (0 – 15)"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
+									type: "number",
+									min: 0,
+									max: 15,
+									step: .5,
+									value: rsiCfg.divSensitivity ?? 0,
+									onChange: (e) => {
+										const val = Number(e.target.value);
+										if (Number.isFinite(val)) updateRsi({ divSensitivity: Math.max(0, Math.min(15, Number(val.toFixed(1)))) });
+									},
+									className: "w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+								})]
+							})
+						]
+					}),
+					rsiSubTab === "style" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "rounded-lg border border-border bg-card/40 divide-y divide-border/60",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "RSI 1 Line"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Color & stroke thickness"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-2.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelect, {
+										size: "sm",
+										value: rsiCfg.rsi1LineWidth ?? rsiCfg.lineWidth,
+										onChange: (e) => updateRsi({ rsi1LineWidth: Number(e.target.value) }),
+										className: "w-20 h-9 text-xs font-mono-tabular text-foreground",
+										children: [
+											1,
+											1.5,
+											2,
+											2.5,
+											3,
+											4,
+											5,
+											6
+										].map((w) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(NativeSelectOption, {
+											value: w,
+											children: [w, "px"]
+										}, w))
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "color",
+										"aria-label": "RSI 1 color",
+										value: rsiCfg.rsi1Color,
+										onChange: (e) => updateRsi({ rsi1Color: e.target.value }),
+										className: "w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
+									})]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "RSI 2 Width"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Stroke thickness for slow RSI"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelect, {
+									size: "sm",
+									value: rsiCfg.rsi2LineWidth ?? rsiCfg.lineWidth,
+									onChange: (e) => updateRsi({ rsi2LineWidth: Number(e.target.value) }),
+									className: "w-20 h-9 text-xs font-mono-tabular text-foreground",
+									children: [
+										1,
+										1.5,
+										2,
+										2.5,
+										3,
+										4,
+										5,
+										6
+									].map((w) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(NativeSelectOption, {
+										value: w,
+										children: [w, "px"]
+									}, w))
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "text-xs font-medium text-foreground",
+									children: ["RSI 2 Above ", rsiCfg.crossLevel]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "color",
+									"aria-label": "RSI 2 above cross color",
+									value: rsiCfg.rsi2AboveColor,
+									onChange: (e) => updateRsi({ rsi2AboveColor: e.target.value }),
+									className: "w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "text-xs font-medium text-foreground",
+									children: ["RSI 2 Below ", rsiCfg.crossLevel]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "color",
+									"aria-label": "RSI 2 below cross color",
+									value: rsiCfg.rsi2BelowColor,
+									onChange: (e) => updateRsi({ rsi2BelowColor: e.target.value }),
+									className: "w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
+								})]
+							})
+						]
+					})
+				]
+			})]
+		});
+	};
+	const renderSmcWorkspace = () => {
+		const enabled = indicators.smc.enabled;
+		return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex-1 flex flex-col min-h-0 overflow-hidden",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "px-4 sm:px-5 pt-3.5 pb-0 border-b border-border bg-card/30 shrink-0 space-y-3",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-wrap items-center justify-between gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+								className: "text-sm font-semibold text-foreground truncate",
+								children: "Smart Money Concepts"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "text-xs font-mono-tabular text-muted-foreground",
+								children: [
+									"· ",
+									smcEnabledCount,
+									"/14 layers"
+								]
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-[11.5px] text-muted-foreground truncate",
+							children: "Market structure, order blocks, fair value gaps & period reference levels"
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-3 shrink-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Button, {
+							type: "button",
+							variant: "ghost",
+							size: "sm",
+							onClick: () => {
+								onChangeIndicators({
+									...indicators,
+									smc: {
+										...DEFAULT_SMC_CONFIG,
+										enabled: indicators.smc.enabled
+									}
+								});
+								flashNotice("Smart Money Concepts settings reset to defaults.");
+							},
+							className: "h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RotateCcw, {
+								className: "w-3.5 h-3.5",
+								"aria-hidden": "true"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Reset" })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+							className: "inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Enable" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, {
+								checked: enabled,
+								onCheckedChange: (c) => updateSmc({ enabled: Boolean(c) }),
+								"aria-label": "Enable Smart Money Concepts overlay"
+							})]
+						})]
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					role: "tablist",
+					"aria-label": "Smart Money Concepts sub-menus",
+					className: "flex items-center gap-5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+					children: [
+						{
+							id: "structures",
+							label: "Structures & Levels"
+						},
+						{
+							id: "zones",
+							label: "Zones & Triggers"
+						},
+						{
+							id: "parameters",
+							label: "Engine Inputs"
+						},
+						{
+							id: "style",
+							label: "Style & Opacity"
+						}
+					].map((tab) => {
+						const selected = smcSubTab === tab.id;
+						return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							role: "tab",
+							"aria-selected": selected,
+							onClick: () => setSmcSubTab(tab.id),
+							className: `pb-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${selected ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`,
+							children: tab.label
+						}, tab.id);
+					})
+				})]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: `flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4 ${!enabled ? "opacity-65" : ""}`,
+				children: [
+					!enabled && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center justify-between gap-3 rounded-lg border border-border bg-card/50 px-3.5 py-2.5 text-xs text-muted-foreground",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "SMC overlay is currently turned off on the chart." }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Button, {
+							type: "button",
+							size: "xs",
+							variant: "outline",
+							onClick: () => updateSmc({ enabled: true }),
+							children: "Enable SMC"
+						})]
+					}),
+					smcSubTab === "structures" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "rounded-lg border border-border bg-card/40 divide-y divide-border/60",
+						children: SMC_STRUCTURE_ITEMS.map((item) => {
+							const rawVal = indicators.smc[item.key];
+							const checked = rawVal === void 0 ? item.defaultVal : Boolean(rawVal);
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-2.5 min-h-[52px] cursor-pointer hover:bg-accent/40 transition-colors",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "min-w-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "text-xs font-medium text-foreground",
+										children: item.label
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "text-[11px] text-muted-foreground",
+										children: item.desc
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Checkbox, {
+									disabled: !enabled,
+									checked,
+									onCheckedChange: (c) => updateSmc({ [item.key]: Boolean(c) })
+								})]
+							}, item.key);
+						})
+					}),
+					smcSubTab === "zones" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "rounded-lg border border-border bg-card/40 divide-y divide-border/60",
+						children: SMC_ZONE_ITEMS.map((item) => {
+							const rawVal = indicators.smc[item.key];
+							const checked = rawVal === void 0 ? item.defaultVal : Boolean(rawVal);
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-2.5 min-h-[52px] cursor-pointer hover:bg-accent/40 transition-colors",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "min-w-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "text-xs font-medium text-foreground",
+										children: item.label
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "text-[11px] text-muted-foreground",
+										children: item.desc
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Checkbox, {
+									disabled: !enabled,
+									checked,
+									onCheckedChange: (c) => updateSmc({ [item.key]: Boolean(c) })
+								})]
+							}, item.key);
+						})
+					}),
+					smcSubTab === "parameters" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "rounded-lg border border-border bg-card/40 divide-y divide-border/60",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "Swing Length"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Bars per swing pivot lookback (5 – 200)"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
+									type: "number",
+									min: 5,
+									max: 200,
+									disabled: !enabled,
+									value: indicators.smc.swingLength ?? 50,
+									onChange: (e) => {
+										const val = Number(e.target.value);
+										if (Number.isFinite(val)) updateSmc({ swingLength: Math.max(5, Math.min(200, Math.round(val))) });
+									},
+									className: "w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "Internal Length"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Micro structure lookback (2 – 50)"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
+									type: "number",
+									min: 2,
+									max: 50,
+									disabled: !enabled,
+									value: indicators.smc.internalLength ?? 5,
+									onChange: (e) => {
+										const val = Number(e.target.value);
+										if (Number.isFinite(val)) updateSmc({ internalLength: Math.max(2, Math.min(50, Math.round(val))) });
+									},
+									className: "w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "Internal Order Block Count"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Max active internal order blocks (1 – 20)"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
+									type: "number",
+									min: 1,
+									max: 20,
+									disabled: !enabled,
+									value: indicators.smc.internalObCount ?? 5,
+									onChange: (e) => {
+										const val = Number(e.target.value);
+										if (Number.isFinite(val)) updateSmc({ internalObCount: Math.max(1, Math.min(20, Math.round(val))) });
+									},
+									className: "w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "Order Block Filter"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Volatility threshold method for OB validation"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(NativeSelect, {
+									size: "sm",
+									disabled: !enabled,
+									value: indicators.smc.obFilter ?? "atr",
+									onChange: (e) => updateSmc({ obFilter: e.target.value === "cmr" ? "cmr" : "atr" }),
+									className: "w-28 h-9 text-xs text-foreground",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
+										value: "atr",
+										children: "ATR (200)"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
+										value: "cmr",
+										children: "CMR"
+									})]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "Order Block Mitigation Mode"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Invalidate on close hold or first wick touch"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(NativeSelect, {
+									size: "sm",
+									disabled: !enabled,
+									value: indicators.smc.obTapMode ?? "hold",
+									onChange: (e) => updateSmc({ obTapMode: e.target.value === "touch" ? "touch" : "hold" }),
+									className: "w-28 h-9 text-xs text-foreground",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
+										value: "hold",
+										children: "Hold"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
+										value: "touch",
+										children: "Touch"
+									})]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-3 min-h-[52px]",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-xs font-medium text-foreground",
+									children: "FVG Auto Threshold"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11px] text-muted-foreground",
+									children: "Automatically filter insignificant fair value gaps"
+								})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, {
+									disabled: !enabled,
+									checked: indicators.smc.fvgAutoThreshold !== false,
+									onCheckedChange: (c) => updateSmc({ fvgAutoThreshold: Boolean(c) })
+								})]
+							})
+						]
+					}),
+					smcSubTab === "style" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "space-y-4",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "rounded-lg border border-border bg-card/40 p-3.5 space-y-3",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-xs font-medium text-foreground",
+									children: "Box Fill Opacity"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									disabled: !enabled,
+									onClick: () => updateSmc({
+										obBoxOpacity: 50,
+										fvgBoxOpacity: 50,
+										oteBoxOpacity: 50
+									}),
+									className: "text-xs text-primary hover:underline disabled:opacity-40 cursor-pointer",
+									children: "Reset 50%"
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "grid grid-cols-1 sm:grid-cols-3 gap-4",
+								children: [
+									{
+										key: "obBoxOpacity",
+										label: "Order Blocks"
+									},
+									{
+										key: "fvgBoxOpacity",
+										label: "Fair Value Gaps"
+									},
+									{
+										key: "oteBoxOpacity",
+										label: "OTE Zone"
+									}
+								].map((item) => {
+									const pct = typeof indicators.smc[item.key] === "number" ? Math.max(0, Math.min(100, Math.round(indicators.smc[item.key]))) : 50;
+									return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "space-y-2",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center justify-between text-xs",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "text-muted-foreground",
+												children: item.label
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "font-mono-tabular font-medium text-foreground",
+												children: [pct, "%"]
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Slider, {
+											min: 0,
+											max: 100,
+											step: 5,
+											disabled: !enabled,
+											value: [pct],
+											onValueChange: (val) => {
+												const nextVal = Array.isArray(val) ? val[0] : val;
+												if (typeof nextVal === "number") updateSmc({ [item.key]: nextVal });
+											}
+										})]
+									}, item.key);
+								})
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "rounded-lg border border-border bg-card/40 divide-y divide-border/60",
+							children: [
+								{
+									label: "Bullish Structure & OB",
+									key: "bullColor",
+									fallback: "#10b981"
+								},
+								{
+									label: "Bearish Structure & OB",
+									key: "bearColor",
+									fallback: "#f43f5e"
+								},
+								{
+									label: "FVG Interior Fill",
+									key: "fvgFillColor",
+									fallback: "#2962ff"
+								},
+								{
+									label: "Bullish FVG Outline",
+									key: "fvgBullOutlineColor",
+									fallback: "#10b981"
+								},
+								{
+									label: "Bearish FVG Outline",
+									key: "fvgBearOutlineColor",
+									fallback: "#f43f5e"
+								},
+								{
+									label: "Period Levels (PDH/PWH/PMH)",
+									key: "levelColor",
+									fallback: "#94a3b8"
+								}
+							].map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+								className: "flex items-center justify-between gap-4 px-3.5 py-2.5 cursor-pointer",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-xs font-medium text-foreground",
+									children: row.label
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "color",
+									disabled: !enabled,
+									value: indicators.smc[row.key] ?? row.fallback,
+									onChange: (e) => updateSmc({ [row.key]: e.target.value }),
+									className: "w-9 h-8 bg-transparent border border-border rounded-md p-0.5 cursor-pointer disabled:opacity-40"
+								})]
+							}, row.key))
+						})]
+					})
+				]
+			})]
+		});
+	};
+	const renderPresetsWorkspace = () => {
+		return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "rounded-lg border border-border bg-card/50 p-3.5 space-y-3",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-start justify-between gap-3",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+						className: "text-xs font-semibold text-foreground",
+						children: "Save Current Setup as Preset"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+						className: "text-[11.5px] text-muted-foreground mt-0.5",
+						children: [
+							"Active now:",
+							" ",
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-foreground font-medium",
+								children: activeLabels.length > 0 ? activeLabels.join(" · ") : "Clean Chart"
+							})
+						]
+					})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "text-[11px] font-mono-tabular text-muted-foreground shrink-0",
+						children: [presets.length, " saved"]
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex flex-col sm:flex-row items-stretch sm:items-center gap-2",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
+						ref: presetInputRef,
+						type: "text",
+						value: presetName,
+						onChange: (e) => setPresetName(e.target.value),
+						onKeyDown: (e) => {
+							if (e.key === "Enter") handleSaveNamedPreset();
+						},
+						placeholder: `Preset name (auto: ${autoPresetName})`,
+						"aria-label": "Indicator preset name",
+						className: "flex-1 h-9 bg-background border-input text-xs text-foreground"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Button, {
+						type: "button",
+						size: "sm",
+						"data-testid": "save-indicator-preset-btn",
+						onClick: handleSaveNamedPreset,
+						className: "h-9 px-4 text-xs font-semibold gap-1.5 shrink-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bookmark, {
+							className: "w-3.5 h-3.5",
+							"aria-hidden": "true"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Save Preset" })]
+					})]
+				})]
+			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+				className: "space-y-2",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center justify-between px-1",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+						className: "text-xs font-medium text-muted-foreground",
+						children: "Saved Presets"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "text-[11px] text-muted-foreground",
+						children: "Click any preset to apply · Star sets startup default"
+					})]
+				}), presets.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "rounded-lg border border-dashed border-border py-8 px-4 text-center text-xs text-muted-foreground",
+					children: [
+						"No saved presets yet. Enter a name above or click ",
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
+							className: "text-foreground",
+							children: "Save Preset"
+						}),
+						" to store your current indicators."
+					]
+				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "rounded-lg border border-border bg-card/40 divide-y divide-border/60 overflow-hidden",
+					children: presets.map((preset) => {
+						const matched = doesPresetMatchIndicators(preset, indicators);
+						const tags = summarizeEnabledIndicators(preset.indicators);
+						return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: `flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[52px] transition-colors ${matched ? "bg-emerald-500/[0.07]" : "hover:bg-accent/40"}`,
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								"data-testid": `modal-apply-preset-${preset.id}`,
+								"aria-label": `Apply indicator preset ${preset.name}`,
+								onClick: () => {
+									onApplyPreset(preset);
+									flashNotice(`Applied preset "${preset.name}".`);
+								},
+								className: "flex-1 min-w-0 text-left cursor-pointer group",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-2 min-w-0",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-[13px] font-medium text-foreground group-hover:text-primary truncate",
+											children: preset.name
+										}),
+										matched && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-[11px] font-medium text-emerald-400 shrink-0",
+											children: "Active"
+										}),
+										preset.isDefault && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-[11px] font-medium text-primary shrink-0",
+											children: "Startup Default"
+										})
+									]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[11.5px] font-mono-tabular text-muted-foreground truncate mt-0.5",
+									children: tags.length > 0 ? tags.join(" · ") : "Clean Chart"
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-1 shrink-0",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Button, {
+									type: "button",
+									variant: "ghost",
+									size: "icon-sm",
+									onClick: () => {
+										onSetDefaultPreset(preset.id);
+										flashNotice(`Set "${preset.name}" as startup default.`);
+									},
+									title: preset.isDefault ? "Startup default preset" : "Set as startup default",
+									"aria-label": `Set ${preset.name} as startup default`,
+									className: `h-9 w-9 ${preset.isDefault ? "text-primary" : "text-muted-foreground hover:text-foreground"}`,
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Star, {
+										className: "w-4 h-4",
+										fill: preset.isDefault ? "currentColor" : "none",
+										"aria-hidden": "true"
+									})
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Button, {
+									type: "button",
+									variant: "ghost",
+									size: "icon-sm",
+									onClick: () => {
+										onDeletePreset(preset.id);
+										flashNotice(`Deleted preset "${preset.name}".`);
+									},
+									title: "Delete preset",
+									"aria-label": `Delete preset ${preset.name}`,
+									className: "h-9 w-9 text-muted-foreground hover:text-destructive",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, {
+										className: "w-4 h-4",
+										"aria-hidden": "true"
+									})
+								})]
+							})]
+						}, preset.id);
+					})
+				})]
+			})]
+		});
+	};
+	const renderCatalogWorkspace = () => {
+		const isAll = activeCategory === "all";
+		const hasSearch = normalizedQuery.length > 0;
+		return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex-1 flex flex-col min-h-0 overflow-hidden",
+			children: [(isAll || activeCategory === "overlays" || activeCategory === "oscillators" || activeCategory === "volume") && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "px-4 sm:px-5 py-3 border-b border-border/70 bg-card/20 shrink-0",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "relative flex items-center",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, {
+							className: "w-4 h-4 text-muted-foreground absolute left-3 pointer-events-none",
+							"aria-hidden": "true"
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
+							ref: searchInputRef,
+							type: "text",
+							value: searchQuery,
+							onChange: (e) => setSearchQuery(e.target.value),
+							placeholder: "Search indicators (EMA, VWAP, Dual RSI, VPVR, SMC...)",
+							"aria-label": "Search indicators",
+							className: "h-10 pl-9 pr-9 bg-background border-input text-xs sm:text-[13px] text-foreground"
+						}),
+						searchQuery && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => setSearchQuery(""),
+							"aria-label": "Clear indicator search",
+							className: "absolute right-2.5 p-1 text-muted-foreground hover:text-foreground cursor-pointer",
 							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, {
-								className: "w-4 h-4",
+								className: "w-3.5 h-3.5",
 								"aria-hidden": "true"
 							})
 						})
 					]
-				})]
+				})
 			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", {
-					"aria-label": "Saved indicator presets",
-					"data-testid": "indicators-modal-presets-sidebar",
-					className: "w-full md:w-72 border-b md:border-b-0 md:border-r border-border bg-background/60 flex flex-col shrink-0 max-h-60 md:max-h-none",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "p-3.5 border-b border-border space-y-2",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex items-center justify-between gap-2",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex items-center gap-1.5",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bookmark, {
-										className: "w-3.5 h-3.5 text-emerald-400",
-										"aria-hidden": "true"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
-										className: "text-xs font-semibold text-foreground",
-										children: "Quick Save & Presets"
-									})]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Badge, {
-									variant: "outline",
-									className: "text-[10px] font-mono-tabular",
-									children: [presets.length, " saved"]
-								})]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex items-center gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
-									type: "text",
-									value: presetName,
-									onChange: (e) => setPresetName(e.target.value),
-									onKeyDown: (e) => {
-										if (e.key === "Enter") handleSaveNamedPreset();
-									},
-									placeholder: `Name (auto: ${quickSavePreviewName})`,
-									"aria-label": "Indicator preset name",
-									className: "flex-1 min-w-0 h-8 bg-card border-input text-xs text-foreground"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Button, {
-									type: "button",
-									variant: "secondary",
-									size: "sm",
-									"data-testid": "save-indicator-preset-btn",
-									onClick: handleSaveNamedPreset,
-									title: "Save with custom name",
-									className: "text-xs font-medium gap-1 shrink-0",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Save, {
-										className: "w-3.5 h-3.5 text-chart-2",
-										"aria-hidden": "true"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Save" })]
-								})]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "text-[10.5px] text-muted-foreground truncate",
-								children: [
-									"Active:",
-									" ",
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "text-foreground font-medium",
-										children: activeLabels.length > 0 ? activeLabels.join(", ") : "Clean Chart"
-									})
-								]
-							})
-						]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-						className: "flex-1 overflow-y-auto overscroll-contain touch-pan-y p-2.5 space-y-1.5",
-						children: presets.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "px-2.5 py-4 text-center text-[11px] text-muted-foreground",
-							children: [
-								"Click ",
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
-									className: "text-chart-1",
-									children: "Quick Save"
+				className: "flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-5",
+				children: [
+					isAll && (onChartBuiltIns.length > 0 || showSmcOnChart) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
+						className: "rounded-lg border border-border bg-card/70 p-3 space-y-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center justify-between px-1",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+								className: "text-xs font-medium text-foreground font-mono-tabular",
+								children: ["On chart · ", onChartBuiltIns.length + (showSmcOnChart ? 1 : 0)]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => onChangeIndicators({
+									...indicators,
+									ema20: false,
+									ema50: false,
+									ema200: false,
+									sma50: false,
+									vwap: false,
+									bb: false,
+									volume: false,
+									volumeProfile: false,
+									tickLevel: false,
+									rsi: false,
+									macd: false,
+									atr: false,
+									smc: {
+										...indicators.smc,
+										enabled: false
+									}
 								}),
-								" above to save your active indicator setup for one-tap switching."
-							]
-						}) : presets.map((preset) => {
-							const matched = doesPresetMatchIndicators(preset, indicators);
-							const tags = summarizeEnabledIndicators(preset.indicators);
-							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: `px-2.5 py-2 rounded-lg border flex items-start justify-between gap-2 transition-colors ${matched ? "bg-emerald-500/10 border-emerald-500/45" : preset.isDefault ? "bg-card border-chart-2/40" : "bg-card border-border hover:border-input"}`,
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									"data-testid": `modal-apply-preset-${preset.id}`,
-									"aria-label": `Apply indicator preset ${preset.name}`,
-									onClick: () => {
-										onApplyPreset(preset);
-										flashNotice(`Loaded indicator preset "${preset.name}".`);
-									},
-									className: "text-left min-w-0 flex-1 cursor-pointer group space-y-1",
+								className: "text-[11px] text-muted-foreground hover:text-destructive cursor-pointer",
+								children: "Clear all"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "divide-y divide-border/50",
+							children: [onChartBuiltIns.map((item) => {
+								const isRsi = item.key === "rsi";
+								return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center justify-between gap-2 py-2 px-1",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex items-center gap-1.5 min-w-0",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "text-xs font-medium text-foreground group-hover:text-chart-1 truncate",
-											children: preset.name
-										}), matched && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Badge, {
-											className: "bg-emerald-500/20 text-emerald-400 border-emerald-500/40 text-[9px] font-bold uppercase px-1.5 py-0 h-4 shrink-0",
-											children: "Active"
-										})]
+										className: "flex items-center gap-2.5 min-w-0",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "w-2 h-2 rounded-full shrink-0",
+												style: { backgroundColor: isRsi ? rsiCfg.rsi1Color : item.color },
+												"aria-hidden": "true"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "text-xs font-medium text-foreground truncate",
+												children: isRsi ? `Dual RSI (${rsiCfg.rsi1Length}/${rsiCfg.rsi2Length})` : item.name
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "text-[11px] text-muted-foreground shrink-0",
+												children: item.placement
+											})
+										]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex flex-wrap items-center gap-1",
-										children: [tags.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "text-[10px] text-muted-foreground",
-											children: "Clean Chart"
-										}) : tags.slice(0, 3).map((tag) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "px-1.5 py-0.5 rounded bg-background border border-border text-[9.5px] font-mono-tabular text-muted-foreground",
-											children: tag
-										}, tag)), tags.length > 3 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-											className: "text-[9.5px] font-mono-tabular text-muted-foreground",
-											children: ["+", tags.length - 3]
+										className: "flex items-center gap-1 shrink-0",
+										children: [item.configurable && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Button, {
+											type: "button",
+											variant: "ghost",
+											size: "icon-sm",
+											onClick: () => openRsiSubMenu("all"),
+											"aria-label": `Configure ${item.name}`,
+											className: "h-8 w-8 text-muted-foreground hover:text-foreground",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SlidersHorizontal, {
+												className: "w-3.5 h-3.5",
+												"aria-hidden": "true"
+											})
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Button, {
+											type: "button",
+											variant: "ghost",
+											size: "icon-sm",
+											onClick: () => toggleStandard(item.key),
+											"aria-label": `Remove ${item.name} from chart`,
+											className: "h-8 w-8 text-muted-foreground hover:text-destructive",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, {
+												className: "w-3.5 h-3.5",
+												"aria-hidden": "true"
+											})
 										})]
 									})]
+								}, `onchart-${item.key}`);
+							}), showSmcOnChart && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-2 py-2 px-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-2.5 min-w-0",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "w-2 h-2 rounded-full shrink-0",
+											style: { backgroundColor: indicators.smc.bullColor || "#10b981" },
+											"aria-hidden": "true"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-xs font-medium text-foreground truncate",
+											children: "Smart Money Concepts"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "text-[11px] text-muted-foreground font-mono-tabular shrink-0",
+											children: [smcEnabledCount, "/14 layers"]
+										})
+									]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex items-center gap-0.5 shrink-0",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									className: "flex items-center gap-1 shrink-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Button, {
 										type: "button",
-										onClick: () => {
-											onSetDefaultPreset(preset.id);
-											flashNotice(`Set "${preset.name}" as default indicator preset.`);
-										},
-										title: preset.isDefault ? "Default preset" : "Set as default preset",
-										"aria-label": `Set ${preset.name} as default`,
-										className: `p-1 rounded transition-colors cursor-pointer ${preset.isDefault ? "text-chart-2" : "text-muted-foreground hover:text-chart-1"}`,
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Star, {
+										variant: "ghost",
+										size: "icon-sm",
+										onClick: openSmcCategory,
+										"aria-label": "Configure Smart Money Concepts",
+										className: "h-8 w-8 text-muted-foreground hover:text-foreground",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SlidersHorizontal, {
 											className: "w-3.5 h-3.5",
-											fill: preset.isDefault ? "currentColor" : "none",
 											"aria-hidden": "true"
 										})
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Button, {
 										type: "button",
-										onClick: () => {
-											onDeletePreset(preset.id);
-											flashNotice(`Deleted preset "${preset.name}".`);
-										},
-										title: "Delete preset",
-										"aria-label": `Delete preset ${preset.name}`,
-										className: "p-1 rounded text-muted-foreground hover:text-destructive transition-colors cursor-pointer",
+										variant: "ghost",
+										size: "icon-sm",
+										onClick: () => updateSmc({ enabled: false }),
+										"aria-label": "Remove Smart Money Concepts from chart",
+										className: "h-8 w-8 text-muted-foreground hover:text-destructive",
 										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, {
 											className: "w-3.5 h-3.5",
 											"aria-hidden": "true"
 										})
 									})]
 								})]
-							}, preset.id);
+							})]
+						})]
+					}),
+					isAll && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+						renderCategoryGroup("Trend & Overlays", overlayItems),
+						renderCategoryGroup("Oscillators & Momentum", oscillatorItems),
+						renderCategoryGroup("Volume & Orderflow", volumeItems),
+						matchesSmc && renderCategoryGroup("Smart Money Concepts", [], true),
+						hasSearch && overlayItems.length === 0 && oscillatorItems.length === 0 && volumeItems.length === 0 && !matchesSmc && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "py-10 text-center text-xs text-muted-foreground",
+							children: [
+								"No indicators match “",
+								searchQuery.trim(),
+								"”."
+							]
+						})
+					] }),
+					activeCategory === "overlays" && (overlayItems.length > 0 ? renderCategoryGroup("Trend & Overlays", overlayItems) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "py-10 text-center text-xs text-muted-foreground",
+						children: "No overlay indicators match your search."
+					})),
+					activeCategory === "oscillators" && (oscillatorItems.length > 0 ? renderCategoryGroup("Oscillators & Momentum", oscillatorItems) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "py-10 text-center text-xs text-muted-foreground",
+						children: "No oscillators match your search."
+					})),
+					activeCategory === "volume" && (volumeItems.length > 0 ? renderCategoryGroup("Volume & Orderflow", volumeItems) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "py-10 text-center text-xs text-muted-foreground",
+						children: "No volume indicators match your search."
+					}))
+				]
+			})]
+		});
+	};
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Dialog, {
+		open,
+		onOpenChange: (next) => !next && onClose(),
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(DialogContent, {
+			showCloseButton: false,
+			"aria-labelledby": "indicators-modal-title",
+			className: "w-[calc(100vw-1rem)] sm:max-w-4xl h-[90dvh] sm:h-[640px] max-h-[90dvh] bg-popover border border-border rounded-xl p-0 gap-0 overflow-hidden flex flex-col shadow-2xl",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)(DialogHeader, {
+					className: "px-4 sm:px-5 py-3 border-b border-border flex-row items-center justify-between gap-3 space-y-0 bg-card/50 shrink-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2.5 min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(DialogTitle, {
+							id: "indicators-modal-title",
+							className: "text-sm sm:text-base font-semibold text-foreground",
+							children: "Indicators"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "text-xs font-mono-tabular text-muted-foreground truncate",
+							children: [
+								"· ",
+								activeCount,
+								" active"
+							]
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Button, {
+						type: "button",
+						variant: "ghost",
+						size: "icon-sm",
+						onClick: onClose,
+						"aria-label": "Close indicators modal",
+						className: "h-9 w-9 text-muted-foreground hover:text-foreground shrink-0",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X$1, {
+							className: "w-4 h-4",
+							"aria-hidden": "true"
 						})
 					})]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex-1 min-w-0 p-4 sm:p-5 overflow-y-auto overscroll-contain touch-pan-y space-y-6",
-					children: [
-						notice && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("nav", {
+						"aria-label": "Indicator categories",
+						className: "flex md:flex-col gap-1 px-2.5 py-2 md:py-3 md:w-[216px] border-b md:border-b-0 md:border-r border-border bg-background/50 overflow-x-auto md:overflow-y-auto shrink-0 touch-pan-x md:touch-pan-y [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+						children: categories.map((cat) => {
+							const Icon = cat.icon;
+							const selected = activeCategory === cat.id && subMenu === null;
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => selectCategory(cat.id),
+								"aria-current": selected ? "page" : void 0,
+								className: `flex items-center justify-between gap-2 px-3 py-2 min-h-[40px] rounded-lg text-xs font-medium transition-colors shrink-0 md:w-full text-left cursor-pointer whitespace-nowrap ${selected ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground hover:text-foreground hover:bg-accent"}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "flex items-center gap-2.5 min-w-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, {
+										className: "w-4 h-4 shrink-0",
+										"aria-hidden": "true"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "truncate",
+										children: cat.label
+									})]
+								}), cat.count && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: `text-[11px] font-mono-tabular shrink-0 ${selected ? "text-primary-foreground/85" : "text-muted-foreground"}`,
+									children: cat.count
+								})]
+							}, cat.id);
+						})
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden bg-background/20",
+						children: [notice && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							role: "status",
-							className: "flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/40 rounded-md px-3 py-2",
+							className: "mx-4 sm:mx-5 mt-3 flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/35 rounded-lg px-3 py-2 shrink-0",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, {
 								className: "w-3.5 h-3.5 shrink-0",
 								"aria-hidden": "true"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: notice })]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-							className: "space-y-2.5",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
-									className: "text-xs font-semibold text-muted-foreground",
-									children: "Built-In Technical Indicators"
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "grid grid-cols-2 sm:grid-cols-3 gap-2",
-									children: [
-										{
-											key: "ema20",
-											label: "EMA 20",
-											color: "#38bdf8"
-										},
-										{
-											key: "ema50",
-											label: "EMA 50",
-											color: "#a855f7"
-										},
-										{
-											key: "ema200",
-											label: "EMA 200",
-											color: "#ef4444"
-										},
-										{
-											key: "sma50",
-											label: "SMA 50",
-											color: "#cbd5e1"
-										},
-										{
-											key: "vwap",
-											label: "Session VWAP",
-											color: "#06b6d4"
-										},
-										{
-											key: "bb",
-											label: "Bollinger (20, 2)",
-											color: "#94a3b8"
-										},
-										{
-											key: "volume",
-											label: "Volume Bars",
-											color: "#22c55e"
-										},
-										{
-											key: "volumeProfile",
-											label: "Volume Profile (VPVR)",
-											color: "#9ca3af"
-										},
-										{
-											key: "tickLevel",
-											label: "Tick-Level Delta (Sub-Graph)",
-											color: "#10b981"
-										},
-										{
-											key: "rsi",
-											label: `RSI 1 (${rsiCfg.rsi1Length}) & RSI 2 (${rsiCfg.rsi2Length})`,
-											color: rsiCfg.rsi1Color
-										},
-										{
-											key: "macd",
-											label: "MACD 12/26/9 (Pane)",
-											color: "#38bdf8"
-										},
-										{
-											key: "atr",
-											label: "ATR 14 (Pane)",
-											color: "#00e0ff"
-										}
-									].map((item) => {
-										const enabled = Boolean(indicators[item.key]);
-										return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-											type: "button",
-											onClick: () => toggle(item.key),
-											"aria-pressed": enabled,
-											className: `px-3 py-2 rounded-lg border text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${enabled ? "bg-primary/20 border-chart-2 text-foreground font-medium" : "bg-background/70 border-border text-muted-foreground hover:text-foreground hover:border-input"}`,
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "truncate",
-												children: item.label
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "w-2.5 h-2.5 rounded-full shrink-0",
-												style: { backgroundColor: item.color },
-												"aria-hidden": "true"
-											})]
-										}, item.key);
-									})
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: `rounded-lg border p-3 space-y-2.5 ${indicators.rsi ? "bg-background/70 border-border" : "bg-background/40 border-border/60 opacity-65"}`,
-									children: [
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "flex items-center justify-between gap-2",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "text-[11px] font-semibold uppercase tracking-wider text-foreground",
-												children: "Dual RSI Panel Settings"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-												className: "text-[10.5px] text-muted-foreground",
-												children: [
-													"RSI 1 (cyan) & RSI 2 (green > ",
-													rsiCfg.crossLevel,
-													", red < ",
-													rsiCfg.crossLevel,
-													") ·",
-													" ",
-													rsiCfg.showLevelLines !== false ? `Solid ${rsiCfg.upperLevel} / ${rsiCfg.lowerLevel}` : "60/40 lines hidden"
-												]
-											})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-												type: "button",
-												onClick: () => updateRsi({ ...DEFAULT_RSI_CONFIG }),
-												className: "text-[11px] text-chart-1 hover:underline cursor-pointer shrink-0 font-medium",
-												children: "Reset RSI"
-											})]
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs",
-											children: [
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "flex flex-col gap-1 text-[11px] text-chart-1",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "RSI 1 Length" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
-														type: "number",
-														min: 2,
-														max: 200,
-														value: rsiCfg.rsi1Length,
-														onChange: (e) => {
-															const val = Number(e.target.value);
-															if (Number.isFinite(val)) updateRsi({ rsi1Length: Math.max(2, Math.min(200, Math.round(val))) });
-														},
-														className: "h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-													})]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "flex flex-col gap-1 text-[11px] text-emerald-400",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "RSI 2 Length" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
-														type: "number",
-														min: 2,
-														max: 200,
-														value: rsiCfg.rsi2Length,
-														onChange: (e) => {
-															const val = Number(e.target.value);
-															if (Number.isFinite(val)) updateRsi({ rsi2Length: Math.max(2, Math.min(200, Math.round(val))) });
-														},
-														className: "h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-													})]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "flex flex-col gap-1 text-[11px] text-emerald-400",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Upper Solid" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
-														type: "number",
-														min: 51,
-														max: 99,
-														value: rsiCfg.upperLevel,
-														onChange: (e) => {
-															const val = Number(e.target.value);
-															if (Number.isFinite(val)) updateRsi({ upperLevel: Math.max(51, Math.min(99, Math.round(val))) });
-														},
-														className: "h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-													})]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "flex flex-col gap-1 text-[11px] text-rose-400",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Lower Solid" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
-														type: "number",
-														min: 1,
-														max: 49,
-														value: rsiCfg.lowerLevel,
-														onChange: (e) => {
-															const val = Number(e.target.value);
-															if (Number.isFinite(val)) updateRsi({ lowerLevel: Math.max(1, Math.min(49, Math.round(val))) });
-														},
-														className: "h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-													})]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "flex flex-col gap-1 text-[11px] text-muted-foreground",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "RSI 2 Cross" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
-														type: "number",
-														min: 10,
-														max: 90,
-														value: rsiCfg.crossLevel,
-														onChange: (e) => {
-															const val = Number(e.target.value);
-															if (Number.isFinite(val)) updateRsi({ crossLevel: Math.max(10, Math.min(90, Math.round(val))) });
-														},
-														className: "h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-													})]
-												})
-											]
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "flex flex-wrap items-center gap-3 pt-1 text-xs text-muted-foreground",
-											children: [
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "inline-flex items-center gap-1.5",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Source" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(NativeSelect, {
-														size: "sm",
-														value: rsiCfg.source,
-														onChange: (e) => updateRsi({ source: e.target.value }),
-														className: "text-xs text-foreground",
-														children: [
-															/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
-																value: "close",
-																children: "Close"
-															}),
-															/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
-																value: "open",
-																children: "Open"
-															}),
-															/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
-																value: "high",
-																children: "High"
-															}),
-															/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
-																value: "low",
-																children: "Low"
-															}),
-															/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
-																value: "hl2",
-																children: "HL2"
-															}),
-															/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
-																value: "hlc3",
-																children: "HLC3"
-															}),
-															/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
-																value: "ohlc4",
-																children: "OHLC4"
-															})
-														]
-													})]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "inline-flex items-center gap-1.5 text-chart-1",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "RSI 1 Width" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelect, {
-														size: "sm",
-														value: rsiCfg.rsi1LineWidth ?? rsiCfg.lineWidth,
-														onChange: (e) => updateRsi({ rsi1LineWidth: Number(e.target.value) }),
-														className: "text-xs font-mono-tabular text-foreground",
-														children: [
-															1,
-															1.5,
-															2,
-															2.5,
-															3,
-															4,
-															5,
-															6
-														].map((w) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(NativeSelectOption, {
-															value: w,
-															children: [w, "px"]
-														}, w))
-													})]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "inline-flex items-center gap-1.5 text-emerald-400",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "RSI 2 Width" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelect, {
-														size: "sm",
-														value: rsiCfg.rsi2LineWidth ?? rsiCfg.lineWidth,
-														onChange: (e) => updateRsi({ rsi2LineWidth: Number(e.target.value) }),
-														className: "text-xs font-mono-tabular text-foreground",
-														children: [
-															1,
-															1.5,
-															2,
-															2.5,
-															3,
-															4,
-															5,
-															6
-														].map((w) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(NativeSelectOption, {
-															value: w,
-															children: [w, "px"]
-														}, w))
-													})]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "inline-flex items-center gap-1.5 cursor-pointer",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "RSI 1" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-														type: "color",
-														value: rsiCfg.rsi1Color,
-														onChange: (e) => updateRsi({ rsi1Color: e.target.value }),
-														className: "w-5 h-5 bg-transparent border border-border rounded cursor-pointer"
-													})]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "inline-flex items-center gap-1.5 cursor-pointer",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["RSI 2 > ", rsiCfg.crossLevel] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-														type: "color",
-														value: rsiCfg.rsi2AboveColor,
-														onChange: (e) => updateRsi({ rsi2AboveColor: e.target.value }),
-														className: "w-5 h-5 bg-transparent border border-border rounded cursor-pointer"
-													})]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "inline-flex items-center gap-1.5 cursor-pointer",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["RSI 2 < ", rsiCfg.crossLevel] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-														type: "color",
-														value: rsiCfg.rsi2BelowColor,
-														onChange: (e) => updateRsi({ rsi2BelowColor: e.target.value }),
-														className: "w-5 h-5 bg-transparent border border-border rounded cursor-pointer"
-													})]
-												})
-											]
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "flex flex-wrap items-center gap-4 pt-2 border-t border-border text-xs text-foreground",
-											children: [
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "inline-flex items-center gap-1.5 cursor-pointer",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Checkbox, {
-														checked: rsiCfg.showLevelLines !== false,
-														onCheckedChange: (c) => updateRsi({ showLevelLines: Boolean(c) })
-													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "60/40 Level Lines" })]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "inline-flex items-center gap-1.5 cursor-pointer",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Checkbox, {
-														checked: rsiCfg.showDivergence !== false,
-														onCheckedChange: (c) => updateRsi({ showDivergence: Boolean(c) })
-													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "RSI 1 Divergence" })]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "inline-flex items-center gap-1.5 cursor-pointer",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Checkbox, {
-														checked: rsiCfg.showCrossSignals !== false,
-														onCheckedChange: (c) => updateRsi({ showCrossSignals: Boolean(c) })
-													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "60/40 Cross Arrows" })]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-													className: "inline-flex items-center gap-1.5 text-[11px] text-muted-foreground",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Div Sens" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
-														type: "number",
-														min: 0,
-														max: 15,
-														step: .5,
-														value: rsiCfg.divSensitivity ?? 0,
-														onChange: (e) => {
-															const val = Number(e.target.value);
-															if (Number.isFinite(val)) updateRsi({ divSensitivity: Math.max(0, Math.min(15, Number(val.toFixed(1)))) });
-														},
-														className: "w-16 h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-1.5"
-													})]
-												})
-											]
-										})
-									]
-								})
-							]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-							className: "space-y-3 border-t border-border pt-4",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex items-center justify-between gap-2",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
-										className: "text-xs font-semibold uppercase tracking-wider text-foreground",
-										children: "Smart Money Concepts (SMC) Overlay"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-										className: "text-[11px] text-muted-foreground",
-										children: "Swing/Internal BOS & CHoCH, 1st BOS, Order Blocks, FVG, CISD, OTE 61.8–79%, 3-Drive, Liquidity Sweeps & Period Levels"
-									})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-										className: "inline-flex items-center gap-2 text-xs text-foreground cursor-pointer shrink-0",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Checkbox, {
-											checked: indicators.smc.enabled,
-											onCheckedChange: (c) => updateSmc({ enabled: Boolean(c) })
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Enable SMC" })]
-									})]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "grid grid-cols-2 sm:grid-cols-3 gap-2",
-									children: [
-										{
-											key: "showSwingStructure",
-											label: "Swing BOS / CHoCH",
-											defaultVal: true
-										},
-										{
-											key: "showInternalStructure",
-											label: "Internal Structure",
-											defaultVal: true
-										},
-										{
-											key: "showOrderBlocks",
-											label: "Order Blocks",
-											defaultVal: true
-										},
-										{
-											key: "showObInvalidation",
-											label: "OB Invalidation",
-											defaultVal: true
-										},
-										{
-											key: "showFvg",
-											label: "Fair Value Gaps (FVG)",
-											defaultVal: true
-										},
-										{
-											key: "showEqualHL",
-											label: "Equal Highs / Lows",
-											defaultVal: true
-										},
-										{
-											key: "showPeriodLevels",
-											label: "PDH/PDL · PWH/PWL · PMH/PML",
-											defaultVal: true
-										},
-										{
-											key: "showCisd",
-											label: "CISD Triggers",
-											defaultVal: false
-										},
-										{
-											key: "showOteZone",
-											label: "OTE Zone (61.8–79%)",
-											defaultVal: false
-										},
-										{
-											key: "showThreeDrive",
-											label: "3-Drive + RSI",
-											defaultVal: false
-										},
-										{
-											key: "showSwingLabels",
-											label: "HH / HL / LH / LL",
-											defaultVal: true
-										},
-										{
-											key: "showStrongWeak",
-											label: "Strong / Weak H & L",
-											defaultVal: true
-										},
-										{
-											key: "showLiquiditySweeps",
-											label: "Liquidity Sweeps (LS)",
-											defaultVal: true
-										},
-										{
-											key: "showMtfTable",
-											label: "MTF Trend Table",
-											defaultVal: true
-										}
-									].map((item) => {
-										const rawVal = indicators.smc[item.key];
-										const checked = rawVal === void 0 ? item.defaultVal : Boolean(rawVal);
-										return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: `px-3 py-2 rounded-lg border text-xs flex items-center gap-2 cursor-pointer ${indicators.smc.enabled ? "bg-background/70 border-border text-foreground" : "bg-background/40 border-border/60 text-muted-foreground opacity-60"}`,
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Checkbox, {
-												disabled: !indicators.smc.enabled,
-												checked,
-												onCheckedChange: (c) => updateSmc({ [item.key]: Boolean(c) })
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "truncate",
-												children: item.label
-											})]
-										}, item.key);
-									})
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: `rounded-lg border p-3 space-y-2.5 ${indicators.smc.enabled ? "bg-background/70 border-border" : "bg-background/40 border-border/60 opacity-60"}`,
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex items-center justify-between gap-2",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "text-[11px] font-semibold uppercase tracking-wider text-muted-foreground",
-											children: "SMC Engine Parameters"
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "inline-flex items-center gap-1.5 text-[11px] text-foreground cursor-pointer",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Checkbox, {
-												disabled: !indicators.smc.enabled,
-												checked: indicators.smc.fvgAutoThreshold !== false,
-												onCheckedChange: (c) => updateSmc({ fvgAutoThreshold: Boolean(c) })
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "FVG Auto Threshold" })]
-										})]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs",
-										children: [
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-												className: "flex flex-col gap-1 text-[11px] text-muted-foreground",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Swing Len" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
-													type: "number",
-													min: 5,
-													max: 200,
-													disabled: !indicators.smc.enabled,
-													value: indicators.smc.swingLength ?? 50,
-													onChange: (e) => {
-														const val = Number(e.target.value);
-														if (Number.isFinite(val)) updateSmc({ swingLength: Math.max(5, Math.min(200, Math.round(val))) });
-													},
-													className: "h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-												})]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-												className: "flex flex-col gap-1 text-[11px] text-muted-foreground",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Internal Len" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
-													type: "number",
-													min: 2,
-													max: 50,
-													disabled: !indicators.smc.enabled,
-													value: indicators.smc.internalLength ?? 5,
-													onChange: (e) => {
-														const val = Number(e.target.value);
-														if (Number.isFinite(val)) updateSmc({ internalLength: Math.max(2, Math.min(50, Math.round(val))) });
-													},
-													className: "h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-												})]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-												className: "flex flex-col gap-1 text-[11px] text-muted-foreground",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "OB Count" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Input, {
-													type: "number",
-													min: 1,
-													max: 20,
-													disabled: !indicators.smc.enabled,
-													value: indicators.smc.internalObCount ?? 5,
-													onChange: (e) => {
-														const val = Number(e.target.value);
-														if (Number.isFinite(val)) updateSmc({ internalObCount: Math.max(1, Math.min(20, Math.round(val))) });
-													},
-													className: "h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-												})]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-												className: "flex flex-col gap-1 text-[11px] text-muted-foreground",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "OB Filter" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(NativeSelect, {
-													size: "sm",
-													disabled: !indicators.smc.enabled,
-													value: indicators.smc.obFilter ?? "atr",
-													onChange: (e) => updateSmc({ obFilter: e.target.value === "cmr" ? "cmr" : "atr" }),
-													className: "w-full text-xs text-foreground",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
-														value: "atr",
-														children: "ATR (200)"
-													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
-														value: "cmr",
-														children: "CMR"
-													})]
-												})]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-												className: "flex flex-col gap-1 text-[11px] text-muted-foreground",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "OB Tap" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(NativeSelect, {
-													size: "sm",
-													disabled: !indicators.smc.enabled,
-													value: indicators.smc.obTapMode ?? "hold",
-													onChange: (e) => updateSmc({ obTapMode: e.target.value === "touch" ? "touch" : "hold" }),
-													className: "w-full text-xs text-foreground",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
-														value: "hold",
-														children: "Hold"
-													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NativeSelectOption, {
-														value: "touch",
-														children: "Touch"
-													})]
-												})]
-											})
-										]
-									})]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: `rounded-lg border p-3 space-y-2.5 ${indicators.smc.enabled ? "bg-background/70 border-border" : "bg-background/40 border-border/60 opacity-60"}`,
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex items-center justify-between gap-2",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "text-[11px] font-semibold uppercase tracking-wider text-muted-foreground",
-											children: "Box Opacity (OB · FVG · OTE)"
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-											type: "button",
-											disabled: !indicators.smc.enabled,
-											onClick: () => updateSmc({
-												obBoxOpacity: 50,
-												fvgBoxOpacity: 50,
-												oteBoxOpacity: 50
-											}),
-											className: "text-[10px] font-mono-tabular text-chart-1 hover:underline disabled:opacity-40 cursor-pointer",
-											children: "Reset 50%"
-										})]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: "grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs",
-										children: [
-											{
-												key: "obBoxOpacity",
-												label: "OB Box"
-											},
-											{
-												key: "fvgBoxOpacity",
-												label: "FVG Box"
-											},
-											{
-												key: "oteBoxOpacity",
-												label: "OTE Box"
-											}
-										].map((item) => {
-											const pct = typeof indicators.smc[item.key] === "number" ? Math.max(0, Math.min(100, Math.round(indicators.smc[item.key]))) : 50;
-											return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-												className: "flex flex-col gap-1.5 text-[11px] text-muted-foreground",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-													className: "flex items-center justify-between",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: item.label }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-														className: "font-mono-tabular text-foreground font-semibold",
-														children: [pct, "%"]
-													})]
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Slider, {
-													min: 0,
-													max: 100,
-													step: 5,
-													disabled: !indicators.smc.enabled,
-													value: [pct],
-													onValueChange: (val) => {
-														const nextVal = Array.isArray(val) ? val[0] : val;
-														if (typeof nextVal === "number") updateSmc({ [item.key]: nextVal });
-													}
-												})]
-											}, item.key);
-										})
-									})]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 text-xs text-muted-foreground",
-									children: [
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "inline-flex items-center gap-2 cursor-pointer",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Bull SMC" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "color",
-												value: indicators.smc.bullColor,
-												onChange: (e) => updateSmc({ bullColor: e.target.value }),
-												className: "w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-											})]
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "inline-flex items-center gap-2 cursor-pointer",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Bear SMC" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "color",
-												value: indicators.smc.bearColor,
-												onChange: (e) => updateSmc({ bearColor: e.target.value }),
-												className: "w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-											})]
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "inline-flex items-center gap-2 cursor-pointer",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "FVG Inside" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "color",
-												value: indicators.smc.fvgFillColor ?? "#2962ff",
-												onChange: (e) => updateSmc({ fvgFillColor: e.target.value }),
-												className: "w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-											})]
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "inline-flex items-center gap-2 cursor-pointer",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Bull FVG Outline" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "color",
-												value: indicators.smc.fvgBullOutlineColor ?? "#10b981",
-												onChange: (e) => updateSmc({ fvgBullOutlineColor: e.target.value }),
-												className: "w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-											})]
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "inline-flex items-center gap-2 cursor-pointer",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Bear FVG Outline" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "color",
-												value: indicators.smc.fvgBearOutlineColor ?? "#f43f5e",
-												onChange: (e) => updateSmc({ fvgBearOutlineColor: e.target.value }),
-												className: "w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-											})]
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-											className: "inline-flex items-center gap-2 cursor-pointer",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Period Levels" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "color",
-												value: indicators.smc.levelColor,
-												onChange: (e) => updateSmc({ levelColor: e.target.value }),
-												className: "w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-											})]
-										})
-									]
-								})
-							]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-							className: "space-y-2.5 border-t border-border pt-4",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
-								className: "text-xs font-semibold text-muted-foreground",
-								children: "Candle Colors"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex flex-wrap items-center gap-5 text-xs text-foreground",
-								children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-										className: "inline-flex items-center gap-2 cursor-pointer",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Bullish Candle" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-											type: "color",
-											value: candleStyle.upColor,
-											onChange: (e) => onChangeCandleStyle({
-												...candleStyle,
-												upColor: e.target.value
-											}),
-											className: "w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-										})]
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-										className: "inline-flex items-center gap-2 cursor-pointer",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Bearish Candle" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-											type: "color",
-											value: candleStyle.downColor,
-											onChange: (e) => onChangeCandleStyle({
-												...candleStyle,
-												downColor: e.target.value
-											}),
-											className: "w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-										})]
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-										type: "button",
-										onClick: () => onChangeCandleStyle({
-											upColor: "#ffffff",
-											downColor: "#5a96ff"
-										}),
-										className: "text-xs text-chart-1 hover:underline cursor-pointer",
-										children: "Reset Default Colors"
-									})
-								]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "truncate",
+								children: notice
 							})]
-						})
-					]
-				})]
-			})]
+						}), subMenu === "rsi" ? renderRsiSubMenu() : activeCategory === "smc" ? renderSmcWorkspace() : activeCategory === "presets" ? renderPresetsWorkspace() : renderCatalogWorkspace()]
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)(DialogFooter, {
+					className: "mx-0 mb-0 px-4 sm:px-5 py-2.5 border-t border-border flex-row items-center justify-between gap-2 shrink-0 bg-card/50 sm:justify-between",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2 min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Button, {
+							type: "button",
+							variant: "outline",
+							size: "sm",
+							"data-testid": "save-indicator-settings-btn",
+							onClick: handleSetAsDefault,
+							title: "Save current indicators and parameters as your startup default setup",
+							className: "h-9 sm:h-8 text-xs gap-1.5 whitespace-nowrap",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Star, {
+								className: "w-3.5 h-3.5 text-primary",
+								"aria-hidden": "true"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Set as Default" })]
+						}), activeCategory !== "presets" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Button, {
+							type: "button",
+							variant: "ghost",
+							size: "sm",
+							onClick: () => {
+								selectCategory("presets");
+								window.setTimeout(() => presetInputRef.current?.focus(), 40);
+							},
+							className: "h-9 sm:h-8 text-xs text-muted-foreground hover:text-foreground gap-1.5 whitespace-nowrap",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bookmark, {
+									className: "w-3.5 h-3.5",
+									"aria-hidden": "true"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "hidden sm:inline",
+									children: "Save as Preset"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "sm:hidden",
+									children: "Presets"
+								})
+							]
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-3 shrink-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "hidden md:inline text-[11.5px] text-muted-foreground",
+							children: "Changes apply live"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Button, {
+							type: "button",
+							size: "sm",
+							onClick: onClose,
+							className: "h-9 sm:h-8 px-4 text-xs font-semibold",
+							children: "Done"
+						})]
+					})]
+				})
+			]
 		})
 	});
 }
@@ -112497,11 +113451,19 @@ function App() {
 		} catch {}
 		return "list-1";
 	});
-	const [watchlistSort, setWatchlistSort] = (0, import_react.useState)(() => loadSavedWatchlistSort());
+	const [watchlistSortById, setWatchlistSortById] = (0, import_react.useState)(() => loadSavedWatchlistSortMap());
 	(0, import_react.useEffect)(() => {
-		saveWatchlistSort(watchlistSort);
-	}, [watchlistSort]);
+		saveWatchlistSortMap(watchlistSortById);
+	}, [watchlistSortById]);
 	const activeWatchlistCollection = (0, import_react.useMemo)(() => watchlists.find((w) => w.id === activeWatchlistId) ?? watchlists.find((w) => w.id === "list-1") ?? watchlists.find((w) => !w.isRedFlag) ?? watchlists[0] ?? null, [watchlists, activeWatchlistId]);
+	const effectiveActiveWatchlistId = activeWatchlistCollection?.id ?? activeWatchlistId;
+	const watchlistSort = (0, import_react.useMemo)(() => resolveWatchlistSortForId(watchlistSortById, effectiveActiveWatchlistId), [watchlistSortById, effectiveActiveWatchlistId]);
+	const setWatchlistSort = (0, import_react.useCallback)((next) => {
+		setWatchlistSortById((prev) => ({
+			...prev,
+			[effectiveActiveWatchlistId]: next
+		}));
+	}, [effectiveActiveWatchlistId]);
 	const watchlist = (0, import_react.useMemo)(() => {
 		return activeWatchlistCollection ? activeWatchlistCollection.symbols : [...DEFAULT_WATCHLIST_SYMBOLS];
 	}, [activeWatchlistCollection]);
@@ -113382,21 +114344,6 @@ function App() {
 			showClock: next.events.showSessionClock,
 			showSessionBoxes: next.events.showSessionBoxes
 		});
-	}, []);
-	const handleUpdateCandleStyle = (0, import_react.useCallback)((next) => {
-		setCandleStyle(next);
-		setChartSettings((prev) => ({
-			...prev,
-			symbol: {
-				...prev.symbol,
-				bodyUpColor: next.upColor,
-				bodyDownColor: next.downColor,
-				borderUpColor: next.upColor,
-				borderDownColor: next.downColor,
-				wickUpColor: next.upColor,
-				wickDownColor: next.downColor
-			}
-		}));
 	}, []);
 	const isTradePanelVisible = tradeModalOpen || !isDesktopViewport && mobileTab === "trade" || isDesktopViewport && rightSidebarOpen && rightTab === "trade" && !chartFullscreen;
 	(0, import_react.useEffect)(() => {
@@ -115326,7 +116273,10 @@ function App() {
 			return next;
 		});
 		setActiveWatchlistId("list-1");
-		setWatchlistSort(null);
+		setWatchlistSortById((prev) => ({
+			...prev,
+			"list-1": getDefaultWatchlistSortForId("list-1")
+		}));
 		persistWatchlistIfSignedIn(defaultSymbols);
 	}, [persistWatchlistIfSignedIn]);
 	const handleToggleRedFlagSymbol = (0, import_react.useCallback)((symbol) => {
@@ -115380,11 +116330,11 @@ function App() {
 	const handleReorderWatchlistSymbol = (0, import_react.useCallback)((sourceSymbol, targetSymbol, targetSectionId, position, visibleOrder) => {
 		setWatchlists((prev) => prev.map((w) => w.id === activeWatchlistId ? reorderSymbolInWatchlistCollection(w, sourceSymbol, targetSymbol, targetSectionId, position, visibleOrder) : w));
 		setWatchlistSort(null);
-	}, [activeWatchlistId]);
+	}, [activeWatchlistId, setWatchlistSort]);
 	const handleNudgeWatchlistSymbol = (0, import_react.useCallback)((symbol, direction, visibleOrder) => {
 		setWatchlists((prev) => prev.map((w) => w.id === activeWatchlistId ? nudgeSymbolInWatchlistCollection(w, symbol, direction, visibleOrder) : w));
 		setWatchlistSort(null);
-	}, [activeWatchlistId]);
+	}, [activeWatchlistId, setWatchlistSort]);
 	const handleSaveLayout = async () => {
 		if (!user && !firebaseUser) {
 			setAuthModalOpen(true);
@@ -118064,10 +119014,8 @@ function App() {
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(IndicatorsModal, {
 				open: indicatorsModalOpen,
 				indicators,
-				candleStyle,
 				presets: indicatorPresets,
 				onChangeIndicators: setIndicators,
-				onChangeCandleStyle: handleUpdateCandleStyle,
 				onSavePreset: handleSaveIndicatorPreset,
 				onApplyPreset: handleApplyIndicatorPreset,
 				onSetDefaultPreset: handleSetDefaultIndicatorPreset,

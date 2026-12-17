@@ -146,6 +146,19 @@ var ArrowLeftRight = createLucideIcon("arrow-left-right", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var ArrowLeft = createLucideIcon("arrow-left", [["path", {
+	d: "m12 19-7-7 7-7",
+	key: "1l729n"
+}], ["path", {
+	d: "M19 12H5",
+	key: "x3x0zl"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var ArrowUpDown = createLucideIcon("arrow-up-down", [
 	["path", {
 		d: "m21 16-4 4-4-4",
@@ -1818,26 +1831,6 @@ var Ruler = createLucideIcon("ruler", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
-var Save = createLucideIcon("save", [
-	["path", {
-		d: "M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
-		key: "1c8476"
-	}],
-	["path", {
-		d: "M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7",
-		key: "1ydtos"
-	}],
-	["path", {
-		d: "M7 3v4a1 1 0 0 0 1 1h7",
-		key: "t51u73"
-	}]
-]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
 var Search = createLucideIcon("search", [["path", {
 	d: "m21 21-4.34-4.34",
 	key: "14j7rj"
@@ -2526,4 +2519,4 @@ var Zap = createLucideIcon("zap", [["path", {
 	d: "M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z",
 	key: "1xq2db"
 }]]);
-export { Maximize2 as $, BookmarkCheck as $t, Server as A, Copy as At, Plus as B, ChevronRight as Bt, SkipBack as C, Eye as Ct, Share2 as D, Ellipsis as Dt, Share as E, Eraser as Et, Rows2 as F, CirclePlay as Ft, PenLine as G, ChartLine as Gt, Pin as H, ChevronDown as Ht, RotateCcw as I, CircleCheck as It, Paintbrush as J, Camera as Jt, Pause as K, ChartColumn as Kt, RefreshCw as L, CircleAlert as Lt, Search as M, CodeXml as Mt, Save as N, Clock as Nt, Settings as O, Download as Ot, Ruler as P, CircleQuestionMark as Pt, Menu as Q, Bookmark as Qt, Redo2 as R, ChevronsRight as Rt, SkipForward as S, FileText as St, ShieldAlert as T, ExternalLink as Tt, Pencil as U, Check as Ut, Play as V, ChevronLeft as Vt, PenTool as W, ChartNoAxesColumn as Wt, Minus as X, Briefcase as Xt, MousePointer2 as Y, Calendar as Yt, Minimize2 as Z, Bot as Zt, Star as _, Grid2x2 as _t, Wallet as a, ArrowUpToLine as an, List as at, Smartphone as b, FolderPlus as bt, UserCheck as c, ArrowDown as cn, Layers as ct, Undo2 as d, Info as dt, Bell as en, Magnet as et, Type as f, ImagePlus as ft, Trash2 as g, GripHorizontal as gt, TrendingDown as h, GripVertical as ht, WandSparkles as i, ArrowUp as in, LoaderCircle as it, Send as j, Columns2 as jt, Settings2 as k, Crosshair as kt, Upload as l, ArrowDownToLine as ln, Keyboard as lt, TrendingUp as m, HardDrive as mt, X as n, BellOff as nn, Lock as nt, User as o, ArrowUpDown as on, ListChecks as ot, TriangleAlert as p, History as pt, PanelRight as q, ChartCandlestick as qt, Wifi as r, AtSign as rn, LockOpen as rt, UserCog as s, ArrowLeftRight as sn, LayoutGrid as st, Zap as t, BellPlus as tn, LogOut as tt, Unplug as u, Activity as un, KeyRound as ut, Square as v, Globe as vt, ShieldCheck as w, EyeOff as wt, SlidersHorizontal as x, FolderInput as xt, Sparkles as y, Funnel as yt, Radio as z, ChevronUp as zt };
+export { Magnet as $, Bell as $t, Server as A, Columns2 as At, Play as B, ChevronLeft as Bt, SkipBack as C, EyeOff as Ct, Share2 as D, Download as Dt, Share as E, Ellipsis as Et, RotateCcw as F, CircleCheck as Ft, Pause as G, ChartColumn as Gt, Pencil as H, Check as Ht, RefreshCw as I, CircleAlert as It, MousePointer2 as J, Calendar as Jt, PanelRight as K, ChartCandlestick as Kt, Redo2 as L, ChevronsRight as Lt, Search as M, Clock as Mt, Ruler as N, CircleQuestionMark as Nt, Settings as O, Crosshair as Ot, Rows2 as P, CirclePlay as Pt, Maximize2 as Q, BookmarkCheck as Qt, Radio as R, ChevronUp as Rt, SkipForward as S, Eye as St, ShieldAlert as T, Eraser as Tt, PenTool as U, ChartNoAxesColumn as Ut, Pin as V, ChevronDown as Vt, PenLine as W, ChartLine as Wt, Minimize2 as X, Bot as Xt, Minus as Y, Briefcase as Yt, Menu as Z, Bookmark as Zt, Star as _, Globe as _t, Wallet as a, ArrowUpDown as an, ListChecks as at, Smartphone as b, FolderInput as bt, UserCheck as c, ArrowDown as cn, Keyboard as ct, Undo2 as d, ImagePlus as dt, BellPlus as en, LogOut as et, Type as f, History as ft, Trash2 as g, Grid2x2 as gt, TrendingDown as h, GripHorizontal as ht, WandSparkles as i, ArrowUpToLine as in, List as it, Send as j, CodeXml as jt, Settings2 as k, Copy as kt, Upload as l, ArrowDownToLine as ln, KeyRound as lt, TrendingUp as m, GripVertical as mt, X as n, AtSign as nn, LockOpen as nt, User as o, ArrowLeft as on, LayoutGrid as ot, TriangleAlert as p, HardDrive as pt, Paintbrush as q, Camera as qt, Wifi as r, ArrowUp as rn, LoaderCircle as rt, UserCog as s, ArrowLeftRight as sn, Layers as st, Zap as t, BellOff as tn, Lock as tt, Unplug as u, Activity as un, Info as ut, Square as v, Funnel as vt, ShieldCheck as w, ExternalLink as wt, SlidersHorizontal as x, FileText as xt, Sparkles as y, FolderPlus as yt, Plus as z, ChevronRight as zt };

@@ -1,8 +1,24 @@
-import { useState } from 'react';
-import { Bookmark, Check, Save, Star, Trash2, X, Zap } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  BarChart3,
+  Bookmark,
+  Check,
+  ChevronRight,
+  Layers,
+  LayoutGrid,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  Star,
+  Trash2,
+  TrendingUp,
+  X,
+} from 'lucide-react';
 import {
   DEFAULT_RSI_CONFIG,
-  type CandleStyleConfig,
+  DEFAULT_SMC_CONFIG,
   type IndicatorPreset,
   type IndicatorSettings,
   type RsiConfig,
@@ -16,23 +32,22 @@ import {
 import {
   Dialog,
   DialogContent,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Slider } from '@/components/ui/slider';
+import { Switch } from '@/components/ui/switch';
 
 interface IndicatorsModalProps {
   open: boolean;
   indicators: IndicatorSettings;
-  candleStyle: CandleStyleConfig;
   presets: IndicatorPreset[];
   onChangeIndicators: (next: IndicatorSettings) => void;
-  onChangeCandleStyle: (next: CandleStyleConfig) => void;
   onSavePreset: (name: string, setAsDefault?: boolean) => void;
   onApplyPreset: (preset: IndicatorPreset) => void;
   onSetDefaultPreset: (presetId: string) => void;
@@ -41,13 +56,174 @@ interface IndicatorsModalProps {
   onClose: () => void;
 }
 
+type CategoryId = 'all' | 'overlays' | 'oscillators' | 'volume' | 'smc' | 'presets';
+type IndicatorSubMenu = null | 'rsi';
+type RsiSubTab = 'inputs' | 'signals' | 'style';
+type SmcSubTab = 'structures' | 'zones' | 'parameters' | 'style';
+
+type StandardIndicatorKey = Exclude<keyof IndicatorSettings, 'smc' | 'rsiConfig'>;
+
+interface BuiltInIndicatorMeta {
+  key: StandardIndicatorKey;
+  name: string;
+  shortName: string;
+  category: Exclude<CategoryId, 'all' | 'smc' | 'presets'>;
+  placement: 'Overlay' | 'Pane';
+  description: string;
+  color: string;
+  aliases: string[];
+  configurable?: boolean;
+}
+
+const BUILT_IN_INDICATORS: ReadonlyArray<BuiltInIndicatorMeta> = [
+  {
+    key: 'ema20',
+    name: 'EMA 20',
+    shortName: 'EMA 20',
+    category: 'overlays',
+    placement: 'Overlay',
+    description: 'Exponential Moving Average (20 period)',
+    color: '#38bdf8',
+    aliases: ['moving average', 'exponential', 'ma', 'trend'],
+  },
+  {
+    key: 'ema50',
+    name: 'EMA 50',
+    shortName: 'EMA 50',
+    category: 'overlays',
+    placement: 'Overlay',
+    description: 'Exponential Moving Average (50 period)',
+    color: '#a855f7',
+    aliases: ['moving average', 'exponential', 'ma', 'trend'],
+  },
+  {
+    key: 'ema200',
+    name: 'EMA 200',
+    shortName: 'EMA 200',
+    category: 'overlays',
+    placement: 'Overlay',
+    description: 'Long-term Exponential Moving Average (200 period)',
+    color: '#ef4444',
+    aliases: ['moving average', 'exponential', 'ma', 'trend'],
+  },
+  {
+    key: 'sma50',
+    name: 'SMA 50',
+    shortName: 'SMA 50',
+    category: 'overlays',
+    placement: 'Overlay',
+    description: 'Simple Moving Average (50 period)',
+    color: '#cbd5e1',
+    aliases: ['moving average', 'simple', 'ma'],
+  },
+  {
+    key: 'vwap',
+    name: 'Session VWAP',
+    shortName: 'VWAP',
+    category: 'overlays',
+    placement: 'Overlay',
+    description: 'Volume Weighted Average Price anchored to UTC day',
+    color: '#06b6d4',
+    aliases: ['volume weighted', 'average price', 'anchored'],
+  },
+  {
+    key: 'bb',
+    name: 'Bollinger Bands (20, 2)',
+    shortName: 'Bollinger',
+    category: 'overlays',
+    placement: 'Overlay',
+    description: 'Volatility bands at 2 standard deviations',
+    color: '#94a3b8',
+    aliases: ['bands', 'volatility', 'bb', 'std dev'],
+  },
+  {
+    key: 'rsi',
+    name: 'Dual RSI',
+    shortName: 'Dual RSI',
+    category: 'oscillators',
+    placement: 'Pane',
+    description: 'Fast & slow RSI with divergence and level cross signals',
+    color: '#00e0ff',
+    aliases: ['relative strength index', 'momentum', 'oscillator', 'divergence'],
+    configurable: true,
+  },
+  {
+    key: 'macd',
+    name: 'MACD (12, 26, 9)',
+    shortName: 'MACD',
+    category: 'oscillators',
+    placement: 'Pane',
+    description: 'Moving Average Convergence Divergence & histogram',
+    color: '#38bdf8',
+    aliases: ['moving average convergence', 'momentum', 'histogram'],
+  },
+  {
+    key: 'atr',
+    name: 'ATR (14)',
+    shortName: 'ATR',
+    category: 'oscillators',
+    placement: 'Pane',
+    description: 'Average True Range volatility oscillator',
+    color: '#00e0ff',
+    aliases: ['average true range', 'volatility'],
+  },
+  {
+    key: 'volume',
+    name: 'Volume Bars',
+    shortName: 'Volume',
+    category: 'volume',
+    placement: 'Pane',
+    description: 'Directional candle volume histogram',
+    color: '#22c55e',
+    aliases: ['vol', 'histogram', 'bars'],
+  },
+  {
+    key: 'volumeProfile',
+    name: 'Volume Profile (VPVR)',
+    shortName: 'VPVR',
+    category: 'volume',
+    placement: 'Overlay',
+    description: 'Visible-range horizontal volume distribution & POC',
+    color: '#9ca3af',
+    aliases: ['vpvr', 'poc', 'value area', 'volume profile'],
+  },
+  {
+    key: 'tickLevel',
+    name: 'Tick-Level Delta',
+    shortName: 'Tick Δ',
+    category: 'volume',
+    placement: 'Pane',
+    description: 'Cumulative buy/sell pressure delta sub-graph',
+    color: '#10b981',
+    aliases: ['delta', 'orderflow', 'tick', 'cvd'],
+  },
+];
+
+const SMC_STRUCTURE_ITEMS = [
+  { key: 'showSwingStructure', label: 'Swing BOS / CHoCH', desc: 'External market structure breaks & changes of character', defaultVal: true },
+  { key: 'showInternalStructure', label: 'Internal Structure', desc: 'Sub-swing BOS & CHoCH micro structure shifts', defaultVal: true },
+  { key: 'showSwingLabels', label: 'HH / HL / LH / LL', desc: 'Swing high & swing low structural labels', defaultVal: true },
+  { key: 'showStrongWeak', label: 'Strong / Weak H & L', desc: 'Protected vs targetable structural extremes', defaultVal: true },
+  { key: 'showEqualHL', label: 'Equal Highs / Lows', desc: 'EQH / EQL resting liquidity pools', defaultVal: true },
+  { key: 'showLiquiditySweeps', label: 'Liquidity Sweeps (LS)', desc: 'Stop hunts & wick sweeps across key highs/lows', defaultVal: true },
+  { key: 'showPeriodLevels', label: 'Period Levels (PDH/PDL · PWH/PWL · PMH/PML)', desc: 'Prior day, week, and month high/low reference lines', defaultVal: true },
+  { key: 'showMtfTable', label: 'MTF Trend Table', desc: 'Multi-timeframe structural bias summary matrix', defaultVal: true },
+] as const;
+
+const SMC_ZONE_ITEMS = [
+  { key: 'showOrderBlocks', label: 'Order Blocks', desc: 'Institutional supply & demand base zones', defaultVal: true },
+  { key: 'showObInvalidation', label: 'OB Invalidation', desc: 'Mitigation & invalidation tracking for order blocks', defaultVal: true },
+  { key: 'showFvg', label: 'Fair Value Gaps (FVG)', desc: '3-candle price imbalances & fill zones', defaultVal: true },
+  { key: 'showCisd', label: 'CISD Triggers', desc: 'Change in state of delivery confirmation markers', defaultVal: false },
+  { key: 'showOteZone', label: 'OTE Zone (61.8–79%)', desc: 'Optimal Trade Entry Fibonacci retracement pocket', defaultVal: false },
+  { key: 'showThreeDrive', label: '3-Drive + RSI', desc: 'Exhaustion three-drive reversal pattern with RSI filter', defaultVal: false },
+] as const;
+
 export function IndicatorsModal({
   open,
   indicators,
-  candleStyle,
   presets,
   onChangeIndicators,
-  onChangeCandleStyle,
   onSavePreset,
   onApplyPreset,
   onSetDefaultPreset,
@@ -55,10 +231,44 @@ export function IndicatorsModal({
   onSaveCurrentSettings,
   onClose,
 }: IndicatorsModalProps) {
+  const [activeCategory, setActiveCategory] = useState<CategoryId>('all');
+  const [subMenu, setSubMenu] = useState<IndicatorSubMenu>(null);
+  const [subMenuOrigin, setSubMenuOrigin] = useState<CategoryId>('oscillators');
+  const [rsiSubTab, setRsiSubTab] = useState<RsiSubTab>('inputs');
+  const [smcSubTab, setSmcSubTab] = useState<SmcSubTab>('structures');
+  const [searchQuery, setSearchQuery] = useState('');
   const [presetName, setPresetName] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
 
-  const toggle = (key: Exclude<keyof IndicatorSettings, 'smc' | 'rsiConfig'>) => {
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const presetInputRef = useRef<HTMLInputElement | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setSubMenu(null);
+    setSearchQuery('');
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const flashNotice = (msg: string) => {
+    setNotice(msg);
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setNotice((cur) => (cur === msg ? null : cur));
+    }, 2800);
+  };
+
+  const toggleStandard = (key: StandardIndicatorKey) => {
     onChangeIndicators({ ...indicators, [key]: !indicators[key] });
   };
 
@@ -78,725 +288,897 @@ export function IndicatorsModal({
     onChangeIndicators({ ...indicators, smc: { ...indicators.smc, ...patch } });
   };
 
-  const flashNotice = (msg: string) => {
-    setNotice(msg);
-    setTimeout(() => {
-      setNotice((cur) => (cur === msg ? null : cur));
-    }, 2800);
+  const activeLabels = useMemo(() => summarizeEnabledIndicators(indicators), [indicators]);
+  const activeCount = activeLabels.length;
+
+  const smcEnabledCount = useMemo(() => {
+    const allItems = [...SMC_STRUCTURE_ITEMS, ...SMC_ZONE_ITEMS];
+    return allItems.filter((item) => {
+      const rawVal = indicators.smc[item.key];
+      return rawVal === undefined ? item.defaultVal : Boolean(rawVal);
+    }).length;
+  }, [indicators.smc]);
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const matchesIndicator = (item: BuiltInIndicatorMeta) => {
+    if (!normalizedQuery) return true;
+    return (
+      item.name.toLowerCase().includes(normalizedQuery) ||
+      item.shortName.toLowerCase().includes(normalizedQuery) ||
+      item.description.toLowerCase().includes(normalizedQuery) ||
+      item.aliases.some((a) => a.includes(normalizedQuery))
+    );
   };
+
+  const matchesSmc =
+    !normalizedQuery ||
+    'smart money concepts smc bos choch order blocks fvg fair value gaps cisd ote liquidity sweep pdh pdl'
+      .includes(normalizedQuery);
+
+  const onChartBuiltIns = useMemo(
+    () => BUILT_IN_INDICATORS.filter((item) => Boolean(indicators[item.key]) && matchesIndicator(item)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [indicators, normalizedQuery]
+  );
+
+  const showSmcOnChart = Boolean(indicators.smc?.enabled) && matchesSmc;
+
+  const overlayItems = useMemo(
+    () => BUILT_IN_INDICATORS.filter((i) => i.category === 'overlays' && matchesIndicator(i)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [normalizedQuery]
+  );
+  const oscillatorItems = useMemo(
+    () => BUILT_IN_INDICATORS.filter((i) => i.category === 'oscillators' && matchesIndicator(i)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [normalizedQuery]
+  );
+  const volumeItems = useMemo(
+    () => BUILT_IN_INDICATORS.filter((i) => i.category === 'volume' && matchesIndicator(i)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [normalizedQuery]
+  );
+
+  const autoPresetName = buildQuickSavePresetName(indicators, presets, presetName);
 
   const handleSaveNamedPreset = () => {
-    const trimmed = presetName.trim() || `Preset ${presets.length + 1}`;
-    onSavePreset(trimmed, false);
+    const finalName = buildQuickSavePresetName(indicators, presets, presetName);
+    onSavePreset(finalName, false);
     setPresetName('');
-    flashNotice(`Saved indicator preset "${trimmed}".`);
+    flashNotice(`Saved preset "${finalName}".`);
   };
 
-  const handleQuickSavePreset = () => {
-    const nextName = buildQuickSavePresetName(indicators, presets, presetName);
-    onSavePreset(nextName, false);
-    setPresetName('');
-    flashNotice(`Quick-saved indicator preset "${nextName}".`);
-  };
-
-  const handleSaveDefault = () => {
+  const handleSetAsDefault = () => {
     onSaveCurrentSettings();
-    flashNotice('Current indicator settings saved as default.');
+    flashNotice('Current indicator setup saved as startup default.');
   };
 
-  const activeLabels = summarizeEnabledIndicators(indicators);
-  const quickSavePreviewName = buildQuickSavePresetName(indicators, presets, presetName);
+  const openRsiSubMenu = (origin: CategoryId) => {
+    setSubMenuOrigin(origin);
+    setSubMenu('rsi');
+  };
 
-  return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent
-        showCloseButton={false}
-        aria-labelledby="indicators-modal-title"
-        className="sm:max-w-4xl bg-popover border border-border rounded-xl p-0 gap-0 overflow-hidden max-h-[88dvh] flex flex-col shadow-2xl"
+  const openSmcCategory = () => {
+    setSubMenu(null);
+    setActiveCategory('smc');
+  };
+
+  const selectCategory = (cat: CategoryId) => {
+    setSubMenu(null);
+    setActiveCategory(cat);
+  };
+
+  const categories: ReadonlyArray<{
+    id: CategoryId;
+    label: string;
+    icon: typeof LayoutGrid;
+    count?: string;
+  }> = [
+    { id: 'all', label: 'All Indicators', icon: LayoutGrid, count: activeCount > 0 ? String(activeCount) : undefined },
+    {
+      id: 'overlays',
+      label: 'Trend & Overlays',
+      icon: TrendingUp,
+      count: `${BUILT_IN_INDICATORS.filter((i) => i.category === 'overlays' && indicators[i.key]).length}/6`,
+    },
+    {
+      id: 'oscillators',
+      label: 'Oscillators',
+      icon: Activity,
+      count: `${BUILT_IN_INDICATORS.filter((i) => i.category === 'oscillators' && indicators[i.key]).length}/3`,
+    },
+    {
+      id: 'volume',
+      label: 'Volume & Flow',
+      icon: BarChart3,
+      count: `${BUILT_IN_INDICATORS.filter((i) => i.category === 'volume' && indicators[i.key]).length}/3`,
+    },
+    {
+      id: 'smc',
+      label: 'Smart Money',
+      icon: Layers,
+      count: indicators.smc.enabled ? 'On' : 'Off',
+    },
+    {
+      id: 'presets',
+      label: 'Saved Presets',
+      icon: Bookmark,
+      count: presets.length > 0 ? String(presets.length) : undefined,
+    },
+  ];
+
+  const renderBuiltInRow = (item: BuiltInIndicatorMeta) => {
+    const enabled = Boolean(indicators[item.key]);
+    const isRsi = item.key === 'rsi';
+    const rowColor = isRsi ? rsiCfg.rsi1Color : item.color;
+    const subMeta = isRsi
+      ? `${item.placement} · ${rsiCfg.rsi1Length} / ${rsiCfg.rsi2Length} · ${rsiCfg.source.toUpperCase()} · Cross ${rsiCfg.crossLevel}`
+      : `${item.placement} · ${item.description}`;
+
+    return (
+      <div
+        key={item.key}
+        className={`group flex items-center justify-between gap-3 px-3 py-2.5 min-h-[48px] transition-colors ${
+          enabled ? 'bg-primary/[0.06]' : 'hover:bg-accent/50'
+        }`}
       >
-        <DialogHeader className="px-4 sm:px-5 py-3 border-b border-border flex-row flex-wrap items-center justify-between gap-2 space-y-0 bg-card/50">
-          <DialogTitle id="indicators-modal-title" className="text-sm font-semibold tracking-wide text-foreground">
-            Indicators, Smart Money Concepts &amp; Candle Style
-          </DialogTitle>
-          <div className="flex items-center gap-2">
-            <Button
-              type="button"
-              size="xs"
-              data-testid="quick-save-indicator-preset-btn"
-              onClick={handleQuickSavePreset}
-              title={`Quick Save active indicators as "${quickSavePreviewName}"`}
-              className="bg-primary/15 border border-chart-2/45 text-chart-1 hover:bg-primary/25 text-xs font-semibold gap-1.5"
-            >
-              <Zap className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Quick Save</span>
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              data-testid="save-indicator-settings-btn"
-              onClick={handleSaveDefault}
-              className="bg-emerald-500/15 border border-emerald-500/45 text-emerald-400 hover:bg-emerald-500/25 hover:text-emerald-300 text-xs font-semibold gap-1.5"
-            >
-              <Save className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Save Settings</span>
-            </Button>
+        <button
+          type="button"
+          onClick={() => toggleStandard(item.key)}
+          aria-pressed={enabled}
+          className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+        >
+          <span
+            className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-white/15"
+            style={{ backgroundColor: rowColor }}
+            aria-hidden="true"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className={`text-[13px] font-medium truncate ${enabled ? 'text-foreground' : 'text-foreground/90'}`}>
+                {isRsi ? `Dual RSI (${rsiCfg.rsi1Length} / ${rsiCfg.rsi2Length})` : item.name}
+              </span>
+              {enabled && (
+                <span className="text-[11px] font-medium text-emerald-400 shrink-0">Active</span>
+              )}
+            </div>
+            <div className="text-[11.5px] text-muted-foreground truncate">{subMeta}</div>
+          </div>
+        </button>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {item.configurable && (
             <Button
               type="button"
               variant="ghost"
-              size="icon-sm"
-              onClick={onClose}
-              aria-label="Close indicators modal"
-              className="text-muted-foreground hover:text-foreground"
+              size="sm"
+              data-testid="configure-rsi-btn"
+              onClick={() => openRsiSubMenu(activeCategory)}
+              aria-label="Configure Dual RSI settings"
+              className="h-9 sm:h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground gap-1.5"
             >
-              <X className="w-4 h-4" aria-hidden="true" />
+              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Settings</span>
+              <ChevronRight className="w-3.5 h-3.5 opacity-60" aria-hidden="true" />
             </Button>
-          </div>
-        </DialogHeader>
+          )}
+          <Switch
+            checked={enabled}
+            onCheckedChange={() => toggleStandard(item.key)}
+            aria-label={`Toggle ${item.name}`}
+          />
+        </div>
+      </div>
+    );
+  };
 
-        <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
-          {/* Presets Sidebar for One-Tap Application */}
-          <aside
-            aria-label="Saved indicator presets"
-            data-testid="indicators-modal-presets-sidebar"
-            className="w-full md:w-72 border-b md:border-b-0 md:border-r border-border bg-background/60 flex flex-col shrink-0 max-h-60 md:max-h-none"
-          >
-            <div className="p-3.5 border-b border-border space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <Bookmark className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-                  <h3 className="text-xs font-semibold text-foreground">
-                    Quick Save &amp; Presets
-                  </h3>
-                </div>
-                <Badge variant="outline" className="text-[10px] font-mono-tabular">
-                  {presets.length} saved
-                </Badge>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <Input
-                  type="text"
-                  value={presetName}
-                  onChange={(e) => setPresetName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleSaveNamedPreset();
-                  }}
-                  placeholder={`Name (auto: ${quickSavePreviewName})`}
-                  aria-label="Indicator preset name"
-                  className="flex-1 min-w-0 h-8 bg-card border-input text-xs text-foreground"
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  data-testid="save-indicator-preset-btn"
-                  onClick={handleSaveNamedPreset}
-                  title="Save with custom name"
-                  className="text-xs font-medium gap-1 shrink-0"
-                >
-                  <Save className="w-3.5 h-3.5 text-chart-2" aria-hidden="true" />
-                  <span>Save</span>
-                </Button>
-              </div>
-
-              <div className="text-[10.5px] text-muted-foreground truncate">
-                Active:{' '}
-                <span className="text-foreground font-medium">
-                  {activeLabels.length > 0 ? activeLabels.join(', ') : 'Clean Chart'}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y p-2.5 space-y-1.5">
-              {presets.length === 0 ? (
-                <div className="px-2.5 py-4 text-center text-[11px] text-muted-foreground">
-                  Click <strong className="text-chart-1">Quick Save</strong> above to save your active indicator setup for one-tap switching.
-                </div>
-              ) : (
-                presets.map((preset) => {
-                  const matched = doesPresetMatchIndicators(preset, indicators);
-                  const tags = summarizeEnabledIndicators(preset.indicators);
-                  return (
-                    <div
-                      key={preset.id}
-                      className={`px-2.5 py-2 rounded-lg border flex items-start justify-between gap-2 transition-colors ${
-                        matched
-                          ? 'bg-emerald-500/10 border-emerald-500/45'
-                          : preset.isDefault
-                            ? 'bg-card border-chart-2/40'
-                            : 'bg-card border-border hover:border-input'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        data-testid={`modal-apply-preset-${preset.id}`}
-                        aria-label={`Apply indicator preset ${preset.name}`}
-                        onClick={() => {
-                          onApplyPreset(preset);
-                          flashNotice(`Loaded indicator preset "${preset.name}".`);
-                        }}
-                        className="text-left min-w-0 flex-1 cursor-pointer group space-y-1"
-                      >
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-xs font-medium text-foreground group-hover:text-chart-1 truncate">
-                            {preset.name}
-                          </span>
-                          {matched && (
-                            <Badge className="bg-emerald-500/20 text-emerald-400 border-emerald-500/40 text-[9px] font-bold uppercase px-1.5 py-0 h-4 shrink-0">
-                              Active
-                            </Badge>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1">
-                          {tags.length === 0 ? (
-                            <span className="text-[10px] text-muted-foreground">Clean Chart</span>
-                          ) : (
-                            tags.slice(0, 3).map((tag) => (
-                              <span
-                                key={tag}
-                                className="px-1.5 py-0.5 rounded bg-background border border-border text-[9.5px] font-mono-tabular text-muted-foreground"
-                              >
-                                {tag}
-                              </span>
-                            ))
-                          )}
-                          {tags.length > 3 && (
-                            <span className="text-[9.5px] font-mono-tabular text-muted-foreground">
-                              +{tags.length - 3}
-                            </span>
-                          )}
-                        </div>
-                      </button>
-
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSetDefaultPreset(preset.id);
-                            flashNotice(`Set "${preset.name}" as default indicator preset.`);
-                          }}
-                          title={preset.isDefault ? 'Default preset' : 'Set as default preset'}
-                          aria-label={`Set ${preset.name} as default`}
-                          className={`p-1 rounded transition-colors cursor-pointer ${
-                            preset.isDefault
-                              ? 'text-chart-2'
-                              : 'text-muted-foreground hover:text-chart-1'
-                          }`}
-                        >
-                          <Star
-                            className="w-3.5 h-3.5"
-                            fill={preset.isDefault ? 'currentColor' : 'none'}
-                            aria-hidden="true"
-                          />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onDeletePreset(preset.id);
-                            flashNotice(`Deleted preset "${preset.name}".`);
-                          }}
-                          title="Delete preset"
-                          aria-label={`Delete preset ${preset.name}`}
-                          className="p-1 rounded text-muted-foreground hover:text-destructive transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })
+  const renderSmcCatalogRow = () => {
+    const enabled = Boolean(indicators.smc?.enabled);
+    return (
+      <div
+        className={`group flex items-center justify-between gap-3 px-3 py-2.5 min-h-[48px] transition-colors ${
+          enabled ? 'bg-primary/[0.06]' : 'hover:bg-accent/50'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => updateSmc({ enabled: !enabled })}
+          aria-pressed={enabled}
+          className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+        >
+          <span
+            className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-white/15"
+            style={{ backgroundColor: indicators.smc.bullColor || '#10b981' }}
+            aria-hidden="true"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[13px] font-medium text-foreground truncate">
+                Smart Money Concepts (SMC)
+              </span>
+              {enabled && (
+                <span className="text-[11px] font-medium text-emerald-400 shrink-0">Active</span>
               )}
             </div>
-          </aside>
+            <div className="text-[11.5px] text-muted-foreground truncate font-mono-tabular">
+              Overlay · {smcEnabledCount}/14 layers · Swing {indicators.smc.swingLength ?? 50} · Internal {indicators.smc.internalLength ?? 5}
+            </div>
+          </div>
+        </button>
 
-          <div className="flex-1 min-w-0 p-4 sm:p-5 overflow-y-auto overscroll-contain touch-pan-y space-y-6">
-            {notice && (
-              <div
-                role="status"
-                className="flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/40 rounded-md px-3 py-2"
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="configure-smc-btn"
+            onClick={openSmcCategory}
+            aria-label="Configure Smart Money Concepts settings"
+            className="h-9 sm:h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground gap-1.5"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Settings</span>
+            <ChevronRight className="w-3.5 h-3.5 opacity-60" aria-hidden="true" />
+          </Button>
+          <Switch
+            checked={enabled}
+            onCheckedChange={(c) => updateSmc({ enabled: Boolean(c) })}
+            aria-label="Toggle Smart Money Concepts"
+          />
+        </div>
+      </div>
+    );
+  };
+
+  const renderCategoryGroup = (title: string, items: ReadonlyArray<BuiltInIndicatorMeta>, includeSmc = false) => {
+    if (items.length === 0 && !includeSmc) return null;
+    return (
+      <section className="space-y-1.5">
+        <div className="flex items-center justify-between px-1 pb-1 border-b border-border/70">
+          <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
+          <span className="text-[11px] font-mono-tabular text-muted-foreground/80">
+            {items.length + (includeSmc ? 1 : 0)}
+          </span>
+        </div>
+        <div className="rounded-lg border border-border/80 bg-card/40 divide-y divide-border/60 overflow-hidden">
+          {items.map(renderBuiltInRow)}
+          {includeSmc && renderSmcCatalogRow()}
+        </div>
+      </section>
+    );
+  };
+
+  const renderRsiSubMenu = () => {
+    const originLabel =
+      categories.find((c) => c.id === subMenuOrigin)?.label ?? 'Oscillators';
+
+    return (
+      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        {/* Sub-menu Header & Breadcrumb (Vela IndicatorInputsDialog style) */}
+        <div className="px-4 sm:px-5 pt-3 pb-0 border-b border-border bg-card/30 shrink-0 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setSubMenu(null)}
+                className="h-9 sm:h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1 shrink-0"
               >
-                <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{notice}</span>
-              </div>
-            )}
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{originLabel}</span>
+              </Button>
+              <span className="text-muted-foreground/50 text-xs">/</span>
+              <span className="text-sm font-semibold text-foreground truncate">Dual RSI</span>
+            </div>
 
-            {/* Standard Overlays & Multi-Pane Oscillators */}
-            <section className="space-y-2.5">
-              <h3 className="text-xs font-semibold text-muted-foreground">Built-In Technical Indicators</h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {(
-                  [
-                    { key: 'ema20', label: 'EMA 20', color: '#38bdf8' },
-                    { key: 'ema50', label: 'EMA 50', color: '#a855f7' },
-                    { key: 'ema200', label: 'EMA 200', color: '#ef4444' },
-                    { key: 'sma50', label: 'SMA 50', color: '#cbd5e1' },
-                    { key: 'vwap', label: 'Session VWAP', color: '#06b6d4' },
-                    { key: 'bb', label: 'Bollinger (20, 2)', color: '#94a3b8' },
-                    { key: 'volume', label: 'Volume Bars', color: '#22c55e' },
-                    { key: 'volumeProfile', label: 'Volume Profile (VPVR)', color: '#9ca3af' },
-                    { key: 'tickLevel', label: 'Tick-Level Delta (Sub-Graph)', color: '#10b981' },
-                    { key: 'rsi', label: `RSI 1 (${rsiCfg.rsi1Length}) & RSI 2 (${rsiCfg.rsi2Length})`, color: rsiCfg.rsi1Color },
-                    { key: 'macd', label: 'MACD 12/26/9 (Pane)', color: '#38bdf8' },
-                    { key: 'atr', label: 'ATR 14 (Pane)', color: '#00e0ff' },
-                  ] as const
-                ).map((item) => {
-                  const enabled = Boolean(indicators[item.key]);
-                  return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      onClick={() => toggle(item.key)}
-                      aria-pressed={enabled}
-                      className={`px-3 py-2 rounded-lg border text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                        enabled
-                          ? 'bg-primary/20 border-chart-2 text-foreground font-medium'
-                          : 'bg-background/70 border-border text-muted-foreground hover:text-foreground hover:border-input'
-                      }`}
-                    >
-                      <span className="truncate">{item.label}</span>
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: item.color }}
-                        aria-hidden="true"
-                      />
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Dual RSI Panel Editor */}
-              <div
-                className={`rounded-lg border p-3 space-y-2.5 ${
-                  indicators.rsi
-                    ? 'bg-background/70 border-border'
-                    : 'bg-background/40 border-border/60 opacity-65'
-                }`}
+            <div className="flex items-center gap-3 shrink-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  updateRsi({ ...DEFAULT_RSI_CONFIG });
+                  flashNotice('Dual RSI inputs reset to defaults.');
+                }}
+                className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1.5"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-foreground">
-                      Dual RSI Panel Settings
-                    </span>
-                    <p className="text-[10.5px] text-muted-foreground">
-                      RSI 1 (cyan) &amp; RSI 2 (green &gt; {rsiCfg.crossLevel}, red &lt; {rsiCfg.crossLevel}) ·{' '}
-                      {rsiCfg.showLevelLines !== false
-                        ? `Solid ${rsiCfg.upperLevel} / ${rsiCfg.lowerLevel}`
-                        : '60/40 lines hidden'}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => updateRsi({ ...DEFAULT_RSI_CONFIG })}
-                    className="text-[11px] text-chart-1 hover:underline cursor-pointer shrink-0 font-medium"
-                  >
-                    Reset RSI
-                  </button>
-                </div>
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Reset</span>
+              </Button>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                <span>Enabled</span>
+                <Switch
+                  checked={indicators.rsi}
+                  onCheckedChange={(c) => onChangeIndicators({ ...indicators, rsi: Boolean(c) })}
+                />
+              </label>
+            </div>
+          </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-                  <label className="flex flex-col gap-1 text-[11px] text-chart-1">
-                    <span>RSI 1 Length</span>
-                    <Input
-                      type="number"
-                      min={2}
-                      max={200}
-                      value={rsiCfg.rsi1Length}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (Number.isFinite(val)) {
-                          updateRsi({ rsi1Length: Math.max(2, Math.min(200, Math.round(val))) });
-                        }
-                      }}
-                      className="h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-                    />
-                  </label>
+          {/* Vela underline sub-tabs */}
+          <div role="tablist" aria-label="Dual RSI setting sections" className="flex items-center gap-5">
+            {(
+              [
+                { id: 'inputs', label: 'Inputs' },
+                { id: 'signals', label: 'Levels & Signals' },
+                { id: 'style', label: 'Style' },
+              ] as const
+            ).map((tab) => {
+              const selected = rsiSubTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setRsiSubTab(tab.id)}
+                  className={`pb-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
+                    selected
+                      ? 'border-primary text-foreground'
+                      : 'border-transparent text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
-                  <label className="flex flex-col gap-1 text-[11px] text-emerald-400">
-                    <span>RSI 2 Length</span>
-                    <Input
-                      type="number"
-                      min={2}
-                      max={200}
-                      value={rsiCfg.rsi2Length}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (Number.isFinite(val)) {
-                          updateRsi({ rsi2Length: Math.max(2, Math.min(200, Math.round(val))) });
-                        }
-                      }}
-                      className="h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1 text-[11px] text-emerald-400">
-                    <span>Upper Solid</span>
-                    <Input
-                      type="number"
-                      min={51}
-                      max={99}
-                      value={rsiCfg.upperLevel}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (Number.isFinite(val)) {
-                          updateRsi({ upperLevel: Math.max(51, Math.min(99, Math.round(val))) });
-                        }
-                      }}
-                      className="h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1 text-[11px] text-rose-400">
-                    <span>Lower Solid</span>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={49}
-                      value={rsiCfg.lowerLevel}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (Number.isFinite(val)) {
-                          updateRsi({ lowerLevel: Math.max(1, Math.min(49, Math.round(val))) });
-                        }
-                      }}
-                      className="h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
-                    <span>RSI 2 Cross</span>
-                    <Input
-                      type="number"
-                      min={10}
-                      max={90}
-                      value={rsiCfg.crossLevel}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (Number.isFinite(val)) {
-                          updateRsi({ crossLevel: Math.max(10, Math.min(90, Math.round(val))) });
-                        }
-                      }}
-                      className="h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-                    />
-                  </label>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-muted-foreground">
-                  <label className="inline-flex items-center gap-1.5">
-                    <span>Source</span>
-                    <NativeSelect
-                      size="sm"
-                      value={rsiCfg.source}
-                      onChange={(e) => updateRsi({ source: e.target.value as RsiSource })}
-                      className="text-xs text-foreground"
-                    >
-                      <NativeSelectOption value="close">Close</NativeSelectOption>
-                      <NativeSelectOption value="open">Open</NativeSelectOption>
-                      <NativeSelectOption value="high">High</NativeSelectOption>
-                      <NativeSelectOption value="low">Low</NativeSelectOption>
-                      <NativeSelectOption value="hl2">HL2</NativeSelectOption>
-                      <NativeSelectOption value="hlc3">HLC3</NativeSelectOption>
-                      <NativeSelectOption value="ohlc4">OHLC4</NativeSelectOption>
-                    </NativeSelect>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 text-chart-1">
-                    <span>RSI 1 Width</span>
-                    <NativeSelect
-                      size="sm"
-                      value={rsiCfg.rsi1LineWidth ?? rsiCfg.lineWidth}
-                      onChange={(e) => updateRsi({ rsi1LineWidth: Number(e.target.value) })}
-                      className="text-xs font-mono-tabular text-foreground"
-                    >
-                      {[1, 1.5, 2, 2.5, 3, 4, 5, 6].map((w) => (
-                        <NativeSelectOption key={w} value={w}>{w}px</NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 text-emerald-400">
-                    <span>RSI 2 Width</span>
-                    <NativeSelect
-                      size="sm"
-                      value={rsiCfg.rsi2LineWidth ?? rsiCfg.lineWidth}
-                      onChange={(e) => updateRsi({ rsi2LineWidth: Number(e.target.value) })}
-                      className="text-xs font-mono-tabular text-foreground"
-                    >
-                      {[1, 1.5, 2, 2.5, 3, 4, 5, 6].map((w) => (
-                        <NativeSelectOption key={w} value={w}>{w}px</NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <span>RSI 1</span>
-                    <input
-                      type="color"
-                      value={rsiCfg.rsi1Color}
-                      onChange={(e) => updateRsi({ rsi1Color: e.target.value })}
-                      className="w-5 h-5 bg-transparent border border-border rounded cursor-pointer"
-                    />
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <span>RSI 2 &gt; {rsiCfg.crossLevel}</span>
-                    <input
-                      type="color"
-                      value={rsiCfg.rsi2AboveColor}
-                      onChange={(e) => updateRsi({ rsi2AboveColor: e.target.value })}
-                      className="w-5 h-5 bg-transparent border border-border rounded cursor-pointer"
-                    />
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <span>RSI 2 &lt; {rsiCfg.crossLevel}</span>
-                    <input
-                      type="color"
-                      value={rsiCfg.rsi2BelowColor}
-                      onChange={(e) => updateRsi({ rsi2BelowColor: e.target.value })}
-                      className="w-5 h-5 bg-transparent border border-border rounded cursor-pointer"
-                    />
-                  </label>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-border text-xs text-foreground">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <Checkbox
-                      checked={rsiCfg.showLevelLines !== false}
-                      onCheckedChange={(c) => updateRsi({ showLevelLines: Boolean(c) })}
-                    />
-                    <span>60/40 Level Lines</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <Checkbox
-                      checked={rsiCfg.showDivergence !== false}
-                      onCheckedChange={(c) => updateRsi({ showDivergence: Boolean(c) })}
-                    />
-                    <span>RSI 1 Divergence</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <Checkbox
-                      checked={rsiCfg.showCrossSignals !== false}
-                      onCheckedChange={(c) => updateRsi({ showCrossSignals: Boolean(c) })}
-                    />
-                    <span>60/40 Cross Arrows</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <span>Div Sens</span>
-                    <Input
-                      type="number"
-                      min={0}
-                      max={15}
-                      step={0.5}
-                      value={rsiCfg.divSensitivity ?? 0}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (Number.isFinite(val)) {
-                          updateRsi({ divSensitivity: Math.max(0, Math.min(15, Number(val.toFixed(1)))) });
-                        }
-                      }}
-                      className="w-16 h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-1.5"
-                    />
-                  </label>
-                </div>
-              </div>
-            </section>
-
-            {/* Smart Money Concepts (SMC) Overlay */}
-            <section className="space-y-3 border-t border-border pt-4">
-              <div className="flex items-center justify-between gap-2">
+        {/* Sub-menu Body */}
+        <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4">
+          {rsiSubTab === 'inputs' && (
+            <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60">
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
                 <div>
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground">
-                    Smart Money Concepts (SMC) Overlay
-                  </h3>
-                  <p className="text-[11px] text-muted-foreground">
-                    Swing/Internal BOS &amp; CHoCH, 1st BOS, Order Blocks, FVG, CISD, OTE 61.8–79%, 3-Drive, Liquidity Sweeps &amp; Period Levels
-                  </p>
+                  <div className="text-xs font-medium text-foreground">RSI 1 Length</div>
+                  <div className="text-[11px] text-muted-foreground">Fast primary oscillator lookback</div>
                 </div>
-                <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer shrink-0">
-                  <Checkbox
-                    checked={indicators.smc.enabled}
-                    onCheckedChange={(c) => updateSmc({ enabled: Boolean(c) })}
+                <Input
+                  type="number"
+                  min={2}
+                  max={200}
+                  value={rsiCfg.rsi1Length}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val)) {
+                      updateRsi({ rsi1Length: Math.max(2, Math.min(200, Math.round(val))) });
+                    }
+                  }}
+                  className="w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">RSI 2 Length</div>
+                  <div className="text-[11px] text-muted-foreground">Slow trend regime oscillator lookback</div>
+                </div>
+                <Input
+                  type="number"
+                  min={2}
+                  max={200}
+                  value={rsiCfg.rsi2Length}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val)) {
+                      updateRsi({ rsi2Length: Math.max(2, Math.min(200, Math.round(val))) });
+                    }
+                  }}
+                  className="w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">Price Source</div>
+                  <div className="text-[11px] text-muted-foreground">Candle series input for RSI calculation</div>
+                </div>
+                <NativeSelect
+                  size="sm"
+                  value={rsiCfg.source}
+                  onChange={(e) => updateRsi({ source: e.target.value as RsiSource })}
+                  className="w-28 h-9 text-xs text-foreground"
+                >
+                  <NativeSelectOption value="close">Close</NativeSelectOption>
+                  <NativeSelectOption value="open">Open</NativeSelectOption>
+                  <NativeSelectOption value="high">High</NativeSelectOption>
+                  <NativeSelectOption value="low">Low</NativeSelectOption>
+                  <NativeSelectOption value="hl2">HL2</NativeSelectOption>
+                  <NativeSelectOption value="hlc3">HLC3</NativeSelectOption>
+                  <NativeSelectOption value="ohlc4">OHLC4</NativeSelectOption>
+                </NativeSelect>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">RSI 2 Regime Cross Level</div>
+                  <div className="text-[11px] text-muted-foreground">Bullish above / bearish below color pivot</div>
+                </div>
+                <Input
+                  type="number"
+                  min={10}
+                  max={90}
+                  value={rsiCfg.crossLevel}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val)) {
+                      updateRsi({ crossLevel: Math.max(10, Math.min(90, Math.round(val))) });
+                    }
+                  }}
+                  className="w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-border/60">
+                <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                  <span className="text-xs font-medium text-foreground">Upper Level</span>
+                  <Input
+                    type="number"
+                    min={51}
+                    max={99}
+                    value={rsiCfg.upperLevel}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (Number.isFinite(val)) {
+                        updateRsi({ upperLevel: Math.max(51, Math.min(99, Math.round(val))) });
+                      }
+                    }}
+                    className="w-20 h-9 bg-background border-input text-xs font-mono-tabular text-right"
                   />
-                  <span>Enable SMC</span>
-                </label>
+                </div>
+                <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                  <span className="text-xs font-medium text-foreground">Lower Level</span>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={49}
+                    value={rsiCfg.lowerLevel}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (Number.isFinite(val)) {
+                        updateRsi({ lowerLevel: Math.max(1, Math.min(49, Math.round(val))) });
+                      }
+                    }}
+                    className="w-20 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {rsiSubTab === 'signals' && (
+            <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60">
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3 min-h-[52px]">
+                <div>
+                  <div className="text-xs font-medium text-foreground">
+                    {rsiCfg.upperLevel}/{rsiCfg.lowerLevel} Solid Level Lines
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">Horizontal boundary guides in the RSI pane</div>
+                </div>
+                <Switch
+                  checked={rsiCfg.showLevelLines !== false}
+                  onCheckedChange={(c) => updateRsi({ showLevelLines: Boolean(c) })}
+                />
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                {(
-                  [
-                    { key: 'showSwingStructure', label: 'Swing BOS / CHoCH', defaultVal: true },
-                    { key: 'showInternalStructure', label: 'Internal Structure', defaultVal: true },
-                    { key: 'showOrderBlocks', label: 'Order Blocks', defaultVal: true },
-                    { key: 'showObInvalidation', label: 'OB Invalidation', defaultVal: true },
-                    { key: 'showFvg', label: 'Fair Value Gaps (FVG)', defaultVal: true },
-                    { key: 'showEqualHL', label: 'Equal Highs / Lows', defaultVal: true },
-                    { key: 'showPeriodLevels', label: 'PDH/PDL · PWH/PWL · PMH/PML', defaultVal: true },
-                    { key: 'showCisd', label: 'CISD Triggers', defaultVal: false },
-                    { key: 'showOteZone', label: 'OTE Zone (61.8–79%)', defaultVal: false },
-                    { key: 'showThreeDrive', label: '3-Drive + RSI', defaultVal: false },
-                    { key: 'showSwingLabels', label: 'HH / HL / LH / LL', defaultVal: true },
-                    { key: 'showStrongWeak', label: 'Strong / Weak H & L', defaultVal: true },
-                    { key: 'showLiquiditySweeps', label: 'Liquidity Sweeps (LS)', defaultVal: true },
-                    { key: 'showMtfTable', label: 'MTF Trend Table', defaultVal: true },
-                  ] as const
-                ).map((item) => {
-                  const rawVal = indicators.smc[item.key];
-                  const checked = rawVal === undefined ? item.defaultVal : Boolean(rawVal);
-                  return (
-                    <label
-                      key={item.key}
-                      className={`px-3 py-2 rounded-lg border text-xs flex items-center gap-2 cursor-pointer ${
-                        indicators.smc.enabled
-                          ? 'bg-background/70 border-border text-foreground'
-                          : 'bg-background/40 border-border/60 text-muted-foreground opacity-60'
-                      }`}
-                    >
-                      <Checkbox
-                        disabled={!indicators.smc.enabled}
-                        checked={checked}
-                        onCheckedChange={(c) => updateSmc({ [item.key]: Boolean(c) })}
-                      />
-                      <span className="truncate">{item.label}</span>
-                    </label>
-                  );
-                })}
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3 min-h-[52px]">
+                <div>
+                  <div className="text-xs font-medium text-foreground">RSI 1 Divergence</div>
+                  <div className="text-[11px] text-muted-foreground">Plot bullish &amp; bearish price/RSI divergences</div>
+                </div>
+                <Switch
+                  checked={rsiCfg.showDivergence !== false}
+                  onCheckedChange={(c) => updateRsi({ showDivergence: Boolean(c) })}
+                />
               </div>
 
-              {/* Engine Parameters */}
-              <div
-                className={`rounded-lg border p-3 space-y-2.5 ${
-                  indicators.smc.enabled
-                    ? 'bg-background/70 border-border'
-                    : 'bg-background/40 border-border/60 opacity-60'
-                }`}
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3 min-h-[52px]">
+                <div>
+                  <div className="text-xs font-medium text-foreground">60/40 Cross Arrows</div>
+                  <div className="text-[11px] text-muted-foreground">Directional markers when RSI crosses threshold levels</div>
+                </div>
+                <Switch
+                  checked={rsiCfg.showCrossSignals !== false}
+                  onCheckedChange={(c) => updateRsi({ showCrossSignals: Boolean(c) })}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">Divergence Sensitivity</div>
+                  <div className="text-[11px] text-muted-foreground">Minimum RSI delta threshold (0 – 15)</div>
+                </div>
+                <Input
+                  type="number"
+                  min={0}
+                  max={15}
+                  step={0.5}
+                  value={rsiCfg.divSensitivity ?? 0}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val)) {
+                      updateRsi({ divSensitivity: Math.max(0, Math.min(15, Number(val.toFixed(1)))) });
+                    }
+                  }}
+                  className="w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+                />
+              </div>
+            </div>
+          )}
+
+          {rsiSubTab === 'style' && (
+            <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60">
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">RSI 1 Line</div>
+                  <div className="text-[11px] text-muted-foreground">Color &amp; stroke thickness</div>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <NativeSelect
+                    size="sm"
+                    value={rsiCfg.rsi1LineWidth ?? rsiCfg.lineWidth}
+                    onChange={(e) => updateRsi({ rsi1LineWidth: Number(e.target.value) })}
+                    className="w-20 h-9 text-xs font-mono-tabular text-foreground"
+                  >
+                    {[1, 1.5, 2, 2.5, 3, 4, 5, 6].map((w) => (
+                      <NativeSelectOption key={w} value={w}>{w}px</NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  <input
+                    type="color"
+                    aria-label="RSI 1 color"
+                    value={rsiCfg.rsi1Color}
+                    onChange={(e) => updateRsi({ rsi1Color: e.target.value })}
+                    className="w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">RSI 2 Width</div>
+                  <div className="text-[11px] text-muted-foreground">Stroke thickness for slow RSI</div>
+                </div>
+                <NativeSelect
+                  size="sm"
+                  value={rsiCfg.rsi2LineWidth ?? rsiCfg.lineWidth}
+                  onChange={(e) => updateRsi({ rsi2LineWidth: Number(e.target.value) })}
+                  className="w-20 h-9 text-xs font-mono-tabular text-foreground"
+                >
+                  {[1, 1.5, 2, 2.5, 3, 4, 5, 6].map((w) => (
+                    <NativeSelectOption key={w} value={w}>{w}px</NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <span className="text-xs font-medium text-foreground">
+                  RSI 2 Above {rsiCfg.crossLevel}
+                </span>
+                <input
+                  type="color"
+                  aria-label="RSI 2 above cross color"
+                  value={rsiCfg.rsi2AboveColor}
+                  onChange={(e) => updateRsi({ rsi2AboveColor: e.target.value })}
+                  className="w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <span className="text-xs font-medium text-foreground">
+                  RSI 2 Below {rsiCfg.crossLevel}
+                </span>
+                <input
+                  type="color"
+                  aria-label="RSI 2 below cross color"
+                  value={rsiCfg.rsi2BelowColor}
+                  onChange={(e) => updateRsi({ rsi2BelowColor: e.target.value })}
+                  className="w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderSmcWorkspace = () => {
+    const enabled = indicators.smc.enabled;
+    return (
+      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        {/* SMC Header + Sub-Menu Tabs */}
+        <div className="px-4 sm:px-5 pt-3.5 pb-0 border-b border-border bg-card/30 shrink-0 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold text-foreground truncate">
+                  Smart Money Concepts
+                </h3>
+                <span className="text-xs font-mono-tabular text-muted-foreground">
+                  · {smcEnabledCount}/14 layers
+                </span>
+              </div>
+              <p className="text-[11.5px] text-muted-foreground truncate">
+                Market structure, order blocks, fair value gaps &amp; period reference levels
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  onChangeIndicators({
+                    ...indicators,
+                    smc: { ...DEFAULT_SMC_CONFIG, enabled: indicators.smc.enabled },
+                  });
+                  flashNotice('Smart Money Concepts settings reset to defaults.');
+                }}
+                className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1.5"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    SMC Engine Parameters
-                  </span>
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-foreground cursor-pointer">
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Reset</span>
+              </Button>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                <span>Enable</span>
+                <Switch
+                  checked={enabled}
+                  onCheckedChange={(c) => updateSmc({ enabled: Boolean(c) })}
+                  aria-label="Enable Smart Money Concepts overlay"
+                />
+              </label>
+            </div>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Smart Money Concepts sub-menus"
+            className="flex items-center gap-5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            {(
+              [
+                { id: 'structures', label: 'Structures & Levels' },
+                { id: 'zones', label: 'Zones & Triggers' },
+                { id: 'parameters', label: 'Engine Inputs' },
+                { id: 'style', label: 'Style & Opacity' },
+              ] as const
+            ).map((tab) => {
+              const selected = smcSubTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setSmcSubTab(tab.id)}
+                  className={`pb-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    selected
+                      ? 'border-primary text-foreground'
+                      : 'border-transparent text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* SMC Sub-Menu Body */}
+        <div
+          className={`flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4 ${
+            !enabled ? 'opacity-65' : ''
+          }`}
+        >
+          {!enabled && (
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card/50 px-3.5 py-2.5 text-xs text-muted-foreground">
+              <span>SMC overlay is currently turned off on the chart.</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => updateSmc({ enabled: true })}
+              >
+                Enable SMC
+              </Button>
+            </div>
+          )}
+
+          {smcSubTab === 'structures' && (
+            <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60">
+              {SMC_STRUCTURE_ITEMS.map((item) => {
+                const rawVal = indicators.smc[item.key];
+                const checked = rawVal === undefined ? item.defaultVal : Boolean(rawVal);
+                return (
+                  <label
+                    key={item.key}
+                    className="flex items-center justify-between gap-4 px-3.5 py-2.5 min-h-[52px] cursor-pointer hover:bg-accent/40 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-foreground">{item.label}</div>
+                      <div className="text-[11px] text-muted-foreground">{item.desc}</div>
+                    </div>
                     <Checkbox
-                      disabled={!indicators.smc.enabled}
-                      checked={indicators.smc.fvgAutoThreshold !== false}
-                      onCheckedChange={(c) => updateSmc({ fvgAutoThreshold: Boolean(c) })}
+                      disabled={!enabled}
+                      checked={checked}
+                      onCheckedChange={(c) => updateSmc({ [item.key]: Boolean(c) })}
                     />
-                    <span>FVG Auto Threshold</span>
                   </label>
+                );
+              })}
+            </div>
+          )}
+
+          {smcSubTab === 'zones' && (
+            <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60">
+              {SMC_ZONE_ITEMS.map((item) => {
+                const rawVal = indicators.smc[item.key];
+                const checked = rawVal === undefined ? item.defaultVal : Boolean(rawVal);
+                return (
+                  <label
+                    key={item.key}
+                    className="flex items-center justify-between gap-4 px-3.5 py-2.5 min-h-[52px] cursor-pointer hover:bg-accent/40 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-foreground">{item.label}</div>
+                      <div className="text-[11px] text-muted-foreground">{item.desc}</div>
+                    </div>
+                    <Checkbox
+                      disabled={!enabled}
+                      checked={checked}
+                      onCheckedChange={(c) => updateSmc({ [item.key]: Boolean(c) })}
+                    />
+                  </label>
+                );
+              })}
+            </div>
+          )}
+
+          {smcSubTab === 'parameters' && (
+            <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60">
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">Swing Length</div>
+                  <div className="text-[11px] text-muted-foreground">Bars per swing pivot lookback (5 – 200)</div>
                 </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-                  <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
-                    <span>Swing Len</span>
-                    <Input
-                      type="number"
-                      min={5}
-                      max={200}
-                      disabled={!indicators.smc.enabled}
-                      value={indicators.smc.swingLength ?? 50}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (Number.isFinite(val)) {
-                          updateSmc({ swingLength: Math.max(5, Math.min(200, Math.round(val))) });
-                        }
-                      }}
-                      className="h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
-                    <span>Internal Len</span>
-                    <Input
-                      type="number"
-                      min={2}
-                      max={50}
-                      disabled={!indicators.smc.enabled}
-                      value={indicators.smc.internalLength ?? 5}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (Number.isFinite(val)) {
-                          updateSmc({ internalLength: Math.max(2, Math.min(50, Math.round(val))) });
-                        }
-                      }}
-                      className="h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
-                    <span>OB Count</span>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={20}
-                      disabled={!indicators.smc.enabled}
-                      value={indicators.smc.internalObCount ?? 5}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        if (Number.isFinite(val)) {
-                          updateSmc({ internalObCount: Math.max(1, Math.min(20, Math.round(val))) });
-                        }
-                      }}
-                      className="h-7 bg-card border-input text-xs font-mono-tabular text-foreground px-2"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
-                    <span>OB Filter</span>
-                    <NativeSelect
-                      size="sm"
-                      disabled={!indicators.smc.enabled}
-                      value={indicators.smc.obFilter ?? 'atr'}
-                      onChange={(e) =>
-                        updateSmc({ obFilter: e.target.value === 'cmr' ? 'cmr' : 'atr' })
-                      }
-                      className="w-full text-xs text-foreground"
-                    >
-                      <NativeSelectOption value="atr">ATR (200)</NativeSelectOption>
-                      <NativeSelectOption value="cmr">CMR</NativeSelectOption>
-                    </NativeSelect>
-                  </label>
-
-                  <label className="flex flex-col gap-1 text-[11px] text-muted-foreground">
-                    <span>OB Tap</span>
-                    <NativeSelect
-                      size="sm"
-                      disabled={!indicators.smc.enabled}
-                      value={indicators.smc.obTapMode ?? 'hold'}
-                      onChange={(e) =>
-                        updateSmc({ obTapMode: e.target.value === 'touch' ? 'touch' : 'hold' })
-                      }
-                      className="w-full text-xs text-foreground"
-                    >
-                      <NativeSelectOption value="hold">Hold</NativeSelectOption>
-                      <NativeSelectOption value="touch">Touch</NativeSelectOption>
-                    </NativeSelect>
-                  </label>
-                </div>
+                <Input
+                  type="number"
+                  min={5}
+                  max={200}
+                  disabled={!enabled}
+                  value={indicators.smc.swingLength ?? 50}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val)) {
+                      updateSmc({ swingLength: Math.max(5, Math.min(200, Math.round(val))) });
+                    }
+                  }}
+                  className="w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+                />
               </div>
 
-              {/* Box Opacity Settings */}
-              <div
-                className={`rounded-lg border p-3 space-y-2.5 ${
-                  indicators.smc.enabled
-                    ? 'bg-background/70 border-border'
-                    : 'bg-background/40 border-border/60 opacity-60'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    Box Opacity (OB · FVG · OTE)
-                  </span>
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">Internal Length</div>
+                  <div className="text-[11px] text-muted-foreground">Micro structure lookback (2 – 50)</div>
+                </div>
+                <Input
+                  type="number"
+                  min={2}
+                  max={50}
+                  disabled={!enabled}
+                  value={indicators.smc.internalLength ?? 5}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val)) {
+                      updateSmc({ internalLength: Math.max(2, Math.min(50, Math.round(val))) });
+                    }
+                  }}
+                  className="w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">Internal Order Block Count</div>
+                  <div className="text-[11px] text-muted-foreground">Max active internal order blocks (1 – 20)</div>
+                </div>
+                <Input
+                  type="number"
+                  min={1}
+                  max={20}
+                  disabled={!enabled}
+                  value={indicators.smc.internalObCount ?? 5}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val)) {
+                      updateSmc({ internalObCount: Math.max(1, Math.min(20, Math.round(val))) });
+                    }
+                  }}
+                  className="w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">Order Block Filter</div>
+                  <div className="text-[11px] text-muted-foreground">Volatility threshold method for OB validation</div>
+                </div>
+                <NativeSelect
+                  size="sm"
+                  disabled={!enabled}
+                  value={indicators.smc.obFilter ?? 'atr'}
+                  onChange={(e) =>
+                    updateSmc({ obFilter: e.target.value === 'cmr' ? 'cmr' : 'atr' })
+                  }
+                  className="w-28 h-9 text-xs text-foreground"
+                >
+                  <NativeSelectOption value="atr">ATR (200)</NativeSelectOption>
+                  <NativeSelectOption value="cmr">CMR</NativeSelectOption>
+                </NativeSelect>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">Order Block Mitigation Mode</div>
+                  <div className="text-[11px] text-muted-foreground">Invalidate on close hold or first wick touch</div>
+                </div>
+                <NativeSelect
+                  size="sm"
+                  disabled={!enabled}
+                  value={indicators.smc.obTapMode ?? 'hold'}
+                  onChange={(e) =>
+                    updateSmc({ obTapMode: e.target.value === 'touch' ? 'touch' : 'hold' })
+                  }
+                  className="w-28 h-9 text-xs text-foreground"
+                >
+                  <NativeSelectOption value="hold">Hold</NativeSelectOption>
+                  <NativeSelectOption value="touch">Touch</NativeSelectOption>
+                </NativeSelect>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3 min-h-[52px]">
+                <div>
+                  <div className="text-xs font-medium text-foreground">FVG Auto Threshold</div>
+                  <div className="text-[11px] text-muted-foreground">Automatically filter insignificant fair value gaps</div>
+                </div>
+                <Switch
+                  disabled={!enabled}
+                  checked={indicators.smc.fvgAutoThreshold !== false}
+                  onCheckedChange={(c) => updateSmc({ fvgAutoThreshold: Boolean(c) })}
+                />
+              </div>
+            </div>
+          )}
+
+          {smcSubTab === 'style' && (
+            <div className="space-y-4">
+              <div className="rounded-lg border border-border bg-card/40 p-3.5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-foreground">Box Fill Opacity</span>
                   <button
                     type="button"
-                    disabled={!indicators.smc.enabled}
+                    disabled={!enabled}
                     onClick={() =>
                       updateSmc({ obBoxOpacity: 50, fvgBoxOpacity: 50, oteBoxOpacity: 50 })
                     }
-                    className="text-[10px] font-mono-tabular text-chart-1 hover:underline disabled:opacity-40 cursor-pointer"
+                    className="text-xs text-primary hover:underline disabled:opacity-40 cursor-pointer"
                   >
                     Reset 50%
                   </button>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   {(
                     [
-                      { key: 'obBoxOpacity', label: 'OB Box' },
-                      { key: 'fvgBoxOpacity', label: 'FVG Box' },
-                      { key: 'oteBoxOpacity', label: 'OTE Box' },
+                      { key: 'obBoxOpacity', label: 'Order Blocks' },
+                      { key: 'fvgBoxOpacity', label: 'Fair Value Gaps' },
+                      { key: 'oteBoxOpacity', label: 'OTE Zone' },
                     ] as const
                   ).map((item) => {
                     const pct =
@@ -804,18 +1186,16 @@ export function IndicatorsModal({
                         ? Math.max(0, Math.min(100, Math.round(indicators.smc[item.key]!)))
                         : 50;
                     return (
-                      <div key={item.key} className="flex flex-col gap-1.5 text-[11px] text-muted-foreground">
-                        <div className="flex items-center justify-between">
-                          <span>{item.label}</span>
-                          <span className="font-mono-tabular text-foreground font-semibold">
-                            {pct}%
-                          </span>
+                      <div key={item.key} className="space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-muted-foreground">{item.label}</span>
+                          <span className="font-mono-tabular font-medium text-foreground">{pct}%</span>
                         </div>
                         <Slider
                           min={0}
                           max={100}
                           step={5}
-                          disabled={!indicators.smc.enabled}
+                          disabled={!enabled}
                           value={[pct]}
                           onValueChange={(val) => {
                             const nextVal = Array.isArray(val) ? val[0] : val;
@@ -830,101 +1210,540 @@ export function IndicatorsModal({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-1 text-xs text-muted-foreground">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <span>Bull SMC</span>
-                  <input
-                    type="color"
-                    value={indicators.smc.bullColor}
-                    onChange={(e) => updateSmc({ bullColor: e.target.value })}
-                    className="w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-                  />
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <span>Bear SMC</span>
-                  <input
-                    type="color"
-                    value={indicators.smc.bearColor}
-                    onChange={(e) => updateSmc({ bearColor: e.target.value })}
-                    className="w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-                  />
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <span>FVG Inside</span>
-                  <input
-                    type="color"
-                    value={indicators.smc.fvgFillColor ?? '#2962ff'}
-                    onChange={(e) => updateSmc({ fvgFillColor: e.target.value })}
-                    className="w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-                  />
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <span>Bull FVG Outline</span>
-                  <input
-                    type="color"
-                    value={indicators.smc.fvgBullOutlineColor ?? '#10b981'}
-                    onChange={(e) => updateSmc({ fvgBullOutlineColor: e.target.value })}
-                    className="w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-                  />
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <span>Bear FVG Outline</span>
-                  <input
-                    type="color"
-                    value={indicators.smc.fvgBearOutlineColor ?? '#f43f5e'}
-                    onChange={(e) => updateSmc({ fvgBearOutlineColor: e.target.value })}
-                    className="w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-                  />
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <span>Period Levels</span>
-                  <input
-                    type="color"
-                    value={indicators.smc.levelColor}
-                    onChange={(e) => updateSmc({ levelColor: e.target.value })}
-                    className="w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-                  />
-                </label>
+              <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60">
+                {(
+                  [
+                    { label: 'Bullish Structure & OB', key: 'bullColor', fallback: '#10b981' },
+                    { label: 'Bearish Structure & OB', key: 'bearColor', fallback: '#f43f5e' },
+                    { label: 'FVG Interior Fill', key: 'fvgFillColor', fallback: '#2962ff' },
+                    { label: 'Bullish FVG Outline', key: 'fvgBullOutlineColor', fallback: '#10b981' },
+                    { label: 'Bearish FVG Outline', key: 'fvgBearOutlineColor', fallback: '#f43f5e' },
+                    { label: 'Period Levels (PDH/PWH/PMH)', key: 'levelColor', fallback: '#94a3b8' },
+                  ] as const
+                ).map((row) => (
+                  <label
+                    key={row.key}
+                    className="flex items-center justify-between gap-4 px-3.5 py-2.5 cursor-pointer"
+                  >
+                    <span className="text-xs font-medium text-foreground">{row.label}</span>
+                    <input
+                      type="color"
+                      disabled={!enabled}
+                      value={(indicators.smc[row.key] as string | undefined) ?? row.fallback}
+                      onChange={(e) => updateSmc({ [row.key]: e.target.value })}
+                      className="w-9 h-8 bg-transparent border border-border rounded-md p-0.5 cursor-pointer disabled:opacity-40"
+                    />
+                  </label>
+                ))}
               </div>
-            </section>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
 
-            {/* Customizable Candle Colors */}
-            <section className="space-y-2.5 border-t border-border pt-4">
-              <h3 className="text-xs font-semibold text-muted-foreground">Candle Colors</h3>
-              <div className="flex flex-wrap items-center gap-5 text-xs text-foreground">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <span>Bullish Candle</span>
-                  <input
-                    type="color"
-                    value={candleStyle.upColor}
-                    onChange={(e) =>
-                      onChangeCandleStyle({ ...candleStyle, upColor: e.target.value })
-                    }
-                    className="w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-                  />
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <span>Bearish Candle</span>
-                  <input
-                    type="color"
-                    value={candleStyle.downColor}
-                    onChange={(e) =>
-                      onChangeCandleStyle({ ...candleStyle, downColor: e.target.value })
-                    }
-                    className="w-6 h-6 bg-transparent border border-border rounded cursor-pointer"
-                  />
-                </label>
+  const renderPresetsWorkspace = () => {
+    return (
+      <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4">
+        {/* Save Current Active Setup as Named Preset */}
+        <section className="rounded-lg border border-border bg-card/50 p-3.5 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="text-xs font-semibold text-foreground">Save Current Setup as Preset</h3>
+              <p className="text-[11.5px] text-muted-foreground mt-0.5">
+                Active now:{' '}
+                <span className="text-foreground font-medium">
+                  {activeLabels.length > 0 ? activeLabels.join(' · ') : 'Clean Chart'}
+                </span>
+              </p>
+            </div>
+            <span className="text-[11px] font-mono-tabular text-muted-foreground shrink-0">
+              {presets.length} saved
+            </span>
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <Input
+              ref={presetInputRef}
+              type="text"
+              value={presetName}
+              onChange={(e) => setPresetName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleSaveNamedPreset();
+              }}
+              placeholder={`Preset name (auto: ${autoPresetName})`}
+              aria-label="Indicator preset name"
+              className="flex-1 h-9 bg-background border-input text-xs text-foreground"
+            />
+            <Button
+              type="button"
+              size="sm"
+              data-testid="save-indicator-preset-btn"
+              onClick={handleSaveNamedPreset}
+              className="h-9 px-4 text-xs font-semibold gap-1.5 shrink-0"
+            >
+              <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Save Preset</span>
+            </Button>
+          </div>
+        </section>
+
+        {/* Saved Presets List */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <h3 className="text-xs font-medium text-muted-foreground">Saved Presets</h3>
+            <span className="text-[11px] text-muted-foreground">
+              Click any preset to apply · Star sets startup default
+            </span>
+          </div>
+
+          {presets.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-border py-8 px-4 text-center text-xs text-muted-foreground">
+              No saved presets yet. Enter a name above or click <strong className="text-foreground">Save Preset</strong> to store your current indicators.
+            </div>
+          ) : (
+            <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60 overflow-hidden">
+              {presets.map((preset) => {
+                const matched = doesPresetMatchIndicators(preset, indicators);
+                const tags = summarizeEnabledIndicators(preset.indicators);
+                return (
+                  <div
+                    key={preset.id}
+                    className={`flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[52px] transition-colors ${
+                      matched ? 'bg-emerald-500/[0.07]' : 'hover:bg-accent/40'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      data-testid={`modal-apply-preset-${preset.id}`}
+                      aria-label={`Apply indicator preset ${preset.name}`}
+                      onClick={() => {
+                        onApplyPreset(preset);
+                        flashNotice(`Applied preset "${preset.name}".`);
+                      }}
+                      className="flex-1 min-w-0 text-left cursor-pointer group"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[13px] font-medium text-foreground group-hover:text-primary truncate">
+                          {preset.name}
+                        </span>
+                        {matched && (
+                          <span className="text-[11px] font-medium text-emerald-400 shrink-0">
+                            Active
+                          </span>
+                        )}
+                        {preset.isDefault && (
+                          <span className="text-[11px] font-medium text-primary shrink-0">
+                            Startup Default
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11.5px] font-mono-tabular text-muted-foreground truncate mt-0.5">
+                        {tags.length > 0 ? tags.join(' · ') : 'Clean Chart'}
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => {
+                          onSetDefaultPreset(preset.id);
+                          flashNotice(`Set "${preset.name}" as startup default.`);
+                        }}
+                        title={preset.isDefault ? 'Startup default preset' : 'Set as startup default'}
+                        aria-label={`Set ${preset.name} as startup default`}
+                        className={`h-9 w-9 ${
+                          preset.isDefault
+                            ? 'text-primary'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <Star
+                          className="w-4 h-4"
+                          fill={preset.isDefault ? 'currentColor' : 'none'}
+                          aria-hidden="true"
+                        />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => {
+                          onDeletePreset(preset.id);
+                          flashNotice(`Deleted preset "${preset.name}".`);
+                        }}
+                        title="Delete preset"
+                        aria-label={`Delete preset ${preset.name}`}
+                        className="h-9 w-9 text-muted-foreground hover:text-destructive"
+                      >
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+    );
+  };
+
+  const renderCatalogWorkspace = () => {
+    const isAll = activeCategory === 'all';
+    const hasSearch = normalizedQuery.length > 0;
+
+    return (
+      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        {/* Vela-style Search Bar */}
+        {(isAll || activeCategory === 'overlays' || activeCategory === 'oscillators' || activeCategory === 'volume') && (
+          <div className="px-4 sm:px-5 py-3 border-b border-border/70 bg-card/20 shrink-0">
+            <div className="relative flex items-center">
+              <Search
+                className="w-4 h-4 text-muted-foreground absolute left-3 pointer-events-none"
+                aria-hidden="true"
+              />
+              <Input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search indicators (EMA, VWAP, Dual RSI, VPVR, SMC...)"
+                aria-label="Search indicators"
+                className="h-10 pl-9 pr-9 bg-background border-input text-xs sm:text-[13px] text-foreground"
+              />
+              {searchQuery && (
                 <button
                   type="button"
-                  onClick={() => onChangeCandleStyle({ upColor: '#ffffff', downColor: '#5a96ff' })}
-                  className="text-xs text-chart-1 hover:underline cursor-pointer"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear indicator search"
+                  className="absolute right-2.5 p-1 text-muted-foreground hover:text-foreground cursor-pointer"
                 >
-                  Reset Default Colors
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-5">
+          {/* Vela-style "On chart · N" elevated summary panel when in All view */}
+          {isAll && (onChartBuiltIns.length > 0 || showSmcOnChart) && (
+            <section className="rounded-lg border border-border bg-card/70 p-3 space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <h3 className="text-xs font-medium text-foreground font-mono-tabular">
+                  On chart · {onChartBuiltIns.length + (showSmcOnChart ? 1 : 0)}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChangeIndicators({
+                      ...indicators,
+                      ema20: false,
+                      ema50: false,
+                      ema200: false,
+                      sma50: false,
+                      vwap: false,
+                      bb: false,
+                      volume: false,
+                      volumeProfile: false,
+                      tickLevel: false,
+                      rsi: false,
+                      macd: false,
+                      atr: false,
+                      smc: { ...indicators.smc, enabled: false },
+                    })
+                  }
+                  className="text-[11px] text-muted-foreground hover:text-destructive cursor-pointer"
+                >
+                  Clear all
                 </button>
               </div>
+              <div className="divide-y divide-border/50">
+                {onChartBuiltIns.map((item) => {
+                  const isRsi = item.key === 'rsi';
+                  return (
+                    <div
+                      key={`onchart-${item.key}`}
+                      className="flex items-center justify-between gap-2 py-2 px-1"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: isRsi ? rsiCfg.rsi1Color : item.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="text-xs font-medium text-foreground truncate">
+                          {isRsi ? `Dual RSI (${rsiCfg.rsi1Length}/${rsiCfg.rsi2Length})` : item.name}
+                        </span>
+                        <span className="text-[11px] text-muted-foreground shrink-0">
+                          {item.placement}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {item.configurable && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-sm"
+                            onClick={() => openRsiSubMenu('all')}
+                            aria-label={`Configure ${item.name}`}
+                            className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                          >
+                            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => toggleStandard(item.key)}
+                          aria-label={`Remove ${item.name} from chart`}
+                          className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {showSmcOnChart && (
+                  <div className="flex items-center justify-between gap-2 py-2 px-1">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: indicators.smc.bullColor || '#10b981' }}
+                        aria-hidden="true"
+                      />
+                      <span className="text-xs font-medium text-foreground truncate">
+                        Smart Money Concepts
+                      </span>
+                      <span className="text-[11px] text-muted-foreground font-mono-tabular shrink-0">
+                        {smcEnabledCount}/14 layers
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={openSmcCategory}
+                        aria-label="Configure Smart Money Concepts"
+                        className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => updateSmc({ enabled: false })}
+                        aria-label="Remove Smart Money Concepts from chart"
+                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </section>
+          )}
+
+          {/* Category Groups */}
+          {isAll && (
+            <>
+              {renderCategoryGroup('Trend & Overlays', overlayItems)}
+              {renderCategoryGroup('Oscillators & Momentum', oscillatorItems)}
+              {renderCategoryGroup('Volume & Orderflow', volumeItems)}
+              {matchesSmc && renderCategoryGroup('Smart Money Concepts', [], true)}
+              {hasSearch &&
+                overlayItems.length === 0 &&
+                oscillatorItems.length === 0 &&
+                volumeItems.length === 0 &&
+                !matchesSmc && (
+                  <div className="py-10 text-center text-xs text-muted-foreground">
+                    No indicators match &ldquo;{searchQuery.trim()}&rdquo;.
+                  </div>
+                )}
+            </>
+          )}
+
+          {activeCategory === 'overlays' && (
+            overlayItems.length > 0 ? (
+              renderCategoryGroup('Trend & Overlays', overlayItems)
+            ) : (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                No overlay indicators match your search.
+              </div>
+            )
+          )}
+
+          {activeCategory === 'oscillators' && (
+            oscillatorItems.length > 0 ? (
+              renderCategoryGroup('Oscillators & Momentum', oscillatorItems)
+            ) : (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                No oscillators match your search.
+              </div>
+            )
+          )}
+
+          {activeCategory === 'volume' && (
+            volumeItems.length > 0 ? (
+              renderCategoryGroup('Volume & Orderflow', volumeItems)
+            ) : (
+              <div className="py-10 text-center text-xs text-muted-foreground">
+                No volume indicators match your search.
+              </div>
+            )
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent
+        showCloseButton={false}
+        aria-labelledby="indicators-modal-title"
+        className="w-[calc(100vw-1rem)] sm:max-w-4xl h-[90dvh] sm:h-[640px] max-h-[90dvh] bg-popover border border-border rounded-xl p-0 gap-0 overflow-hidden flex flex-col shadow-2xl"
+      >
+        {/* Clean Vela Header */}
+        <DialogHeader className="px-4 sm:px-5 py-3 border-b border-border flex-row items-center justify-between gap-3 space-y-0 bg-card/50 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <DialogTitle id="indicators-modal-title" className="text-sm sm:text-base font-semibold text-foreground">
+              Indicators
+            </DialogTitle>
+            <span className="text-xs font-mono-tabular text-muted-foreground truncate">
+              · {activeCount} active
+            </span>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={onClose}
+            aria-label="Close indicators modal"
+            className="h-9 w-9 text-muted-foreground hover:text-foreground shrink-0"
+          >
+            <X className="w-4 h-4" aria-hidden="true" />
+          </Button>
+        </DialogHeader>
+
+        {/* Main Split Layout (Left Category Sidebar on Desktop, Horizontal Nav Strip on Mobile) */}
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+          <nav
+            aria-label="Indicator categories"
+            className="flex md:flex-col gap-1 px-2.5 py-2 md:py-3 md:w-[216px] border-b md:border-b-0 md:border-r border-border bg-background/50 overflow-x-auto md:overflow-y-auto shrink-0 touch-pan-x md:touch-pan-y [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            {categories.map((cat) => {
+              const Icon = cat.icon;
+              const selected = activeCategory === cat.id && subMenu === null;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => selectCategory(cat.id)}
+                  aria-current={selected ? 'page' : undefined}
+                  className={`flex items-center justify-between gap-2 px-3 py-2 min-h-[40px] rounded-lg text-xs font-medium transition-colors shrink-0 md:w-full text-left cursor-pointer whitespace-nowrap ${
+                    selected
+                      ? 'bg-primary text-primary-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-accent'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{cat.label}</span>
+                  </span>
+                  {cat.count && (
+                    <span
+                      className={`text-[11px] font-mono-tabular shrink-0 ${
+                        selected ? 'text-primary-foreground/85' : 'text-muted-foreground'
+                      }`}
+                    >
+                      {cat.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Main Workspace Area */}
+          <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden bg-background/20">
+            {notice && (
+              <div
+                role="status"
+                className="mx-4 sm:mx-5 mt-3 flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/35 rounded-lg px-3 py-2 shrink-0"
+              >
+                <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{notice}</span>
+              </div>
+            )}
+
+            {subMenu === 'rsi'
+              ? renderRsiSubMenu()
+              : activeCategory === 'smc'
+                ? renderSmcWorkspace()
+                : activeCategory === 'presets'
+                  ? renderPresetsWorkspace()
+                  : renderCatalogWorkspace()}
           </div>
         </div>
+
+        {/* Clean Unambiguous Footer */}
+        <DialogFooter className="mx-0 mb-0 px-4 sm:px-5 py-2.5 border-t border-border flex-row items-center justify-between gap-2 shrink-0 bg-card/50 sm:justify-between">
+          <div className="flex items-center gap-2 min-w-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="save-indicator-settings-btn"
+              onClick={handleSetAsDefault}
+              title="Save current indicators and parameters as your startup default setup"
+              className="h-9 sm:h-8 text-xs gap-1.5 whitespace-nowrap"
+            >
+              <Star className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+              <span>Set as Default</span>
+            </Button>
+
+            {activeCategory !== 'presets' && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  selectCategory('presets');
+                  window.setTimeout(() => presetInputRef.current?.focus(), 40);
+                }}
+                className="h-9 sm:h-8 text-xs text-muted-foreground hover:text-foreground gap-1.5 whitespace-nowrap"
+              >
+                <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Save as Preset</span>
+                <span className="sm:hidden">Presets</span>
+              </Button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="hidden md:inline text-[11.5px] text-muted-foreground">
+              Changes apply live
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              onClick={onClose}
+              className="h-9 sm:h-8 px-4 text-xs font-semibold"
+            >
+              Done
+            </Button>
+          </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

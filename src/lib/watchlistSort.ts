@@ -9,23 +9,46 @@ export interface WatchlistSortState {
 }
 
 export const WATCHLIST_SORT_STORAGE_KEY = 'sentinel_watchlist_sort_v1';
+export const WATCHLIST_SORT_MAP_STORAGE_KEY = 'sentinel_watchlist_sort_by_id_v1';
+export const DEFAULT_WATCHLIST_1_SORT: WatchlistSortState = { key: 'symbol', dir: 'asc' };
+
+export type WatchlistSortMap = Record<string, WatchlistSortState | null>;
+
+function parseWatchlistSortEntry(raw: unknown): WatchlistSortState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const parsed = raw as Partial<WatchlistSortState>;
+  if (
+    (parsed.key === 'symbol' ||
+      parsed.key === 'last' ||
+      parsed.key === 'chg' ||
+      parsed.key === 'chgPct') &&
+    (parsed.dir === 'asc' || parsed.dir === 'desc')
+  ) {
+    return { key: parsed.key, dir: parsed.dir };
+  }
+  return null;
+}
+
+export function getDefaultWatchlistSortForId(watchlistId: string): WatchlistSortState | null {
+  return watchlistId === 'list-1' ? { ...DEFAULT_WATCHLIST_1_SORT } : null;
+}
+
+export function resolveWatchlistSortForId(
+  sortById: WatchlistSortMap,
+  watchlistId: string
+): WatchlistSortState | null {
+  if (Object.prototype.hasOwnProperty.call(sortById, watchlistId)) {
+    return sortById[watchlistId] ?? null;
+  }
+  return getDefaultWatchlistSortForId(watchlistId);
+}
 
 export function loadSavedWatchlistSort(): WatchlistSortState | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
     const raw = window.localStorage.getItem(WATCHLIST_SORT_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<WatchlistSortState> | null;
-    if (
-      parsed &&
-      (parsed.key === 'symbol' ||
-        parsed.key === 'last' ||
-        parsed.key === 'chg' ||
-        parsed.key === 'chgPct') &&
-      (parsed.dir === 'asc' || parsed.dir === 'desc')
-    ) {
-      return { key: parsed.key, dir: parsed.dir };
-    }
+    return parseWatchlistSortEntry(JSON.parse(raw));
   } catch {
     // ignore storage errors
   }
@@ -40,6 +63,44 @@ export function saveWatchlistSort(sort: WatchlistSortState | null): void {
     } else {
       window.localStorage.removeItem(WATCHLIST_SORT_STORAGE_KEY);
     }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadSavedWatchlistSortMap(): WatchlistSortMap {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(WATCHLIST_SORT_MAP_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const out: WatchlistSortMap = {};
+        for (const [id, entry] of Object.entries(parsed)) {
+          if (entry === null) {
+            out[id] = null;
+          } else {
+            const valid = parseWatchlistSortEntry(entry);
+            if (valid) out[id] = valid;
+          }
+        }
+        return out;
+      }
+    }
+    const legacy = loadSavedWatchlistSort();
+    if (legacy) {
+      return { 'list-1': legacy };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {};
+}
+
+export function saveWatchlistSortMap(sortById: WatchlistSortMap): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(WATCHLIST_SORT_MAP_STORAGE_KEY, JSON.stringify(sortById));
   } catch {
     // ignore storage errors
   }

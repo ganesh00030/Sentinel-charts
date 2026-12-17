@@ -590,5 +590,66 @@ test('resolveAdjacentWatchlistSymbol steps down/up through present watchlist and
   assert.equal(resolveAdjacentWatchlistSymbol(['BTCUSDT'], 'BTCUSDT', 'prev'), null);
 });
 
+test('Watchlist 1 defaults to Symbol A-Z while preserving explicit overrides and custom order for other watchlists', async () => {
+  const {
+    DEFAULT_WATCHLIST_1_SORT,
+    getDefaultWatchlistSortForId,
+    resolveWatchlistSortForId,
+  } = await import('../../src/lib/watchlistSort.ts');
 
+  assert.deepEqual(DEFAULT_WATCHLIST_1_SORT, { key: 'symbol', dir: 'asc' });
+  assert.deepEqual(getDefaultWatchlistSortForId('list-1'), { key: 'symbol', dir: 'asc' });
+  assert.equal(getDefaultWatchlistSortForId('list-2'), null);
+  assert.equal(getDefaultWatchlistSortForId('red'), null);
 
+  // Unconfigured map resolves list-1 to Symbol A-Z and other lists to null
+  assert.deepEqual(resolveWatchlistSortForId({}, 'list-1'), { key: 'symbol', dir: 'asc' });
+  assert.equal(resolveWatchlistSortForId({}, 'list-2'), null);
+  assert.equal(resolveWatchlistSortForId({}, 'red'), null);
+
+  // Explicit user toggle to null (custom order) or chgPct desc on list-1 overrides default
+  assert.equal(resolveWatchlistSortForId({ 'list-1': null }, 'list-1'), null);
+  assert.deepEqual(
+    resolveWatchlistSortForId({ 'list-1': { key: 'chgPct', dir: 'desc' } }, 'list-1'),
+    { key: 'chgPct', dir: 'desc' }
+  );
+});
+
+test('mapEpochSecToX returns null and resolveVisibleSmcResult clears stale SMC during symbol or timeframe transitions', async () => {
+  const { mapEpochSecToX } = await import('../../src/chart/velaPlugins.ts');
+  const { resolveVisibleSmcResult } = await import('../../src/chart/useSmcWorker.ts');
+
+  const fakeCoords = {
+    barCount: 0,
+    barInterval: 900_000,
+    logicalToX: () => 500,
+    timeToX: () => 500,
+  } as unknown as Parameters<typeof mapEpochSecToX>[0];
+
+  // Empty klines or empty Vela CoordinateSystem must never collapse timestamps onto logical 0
+  assert.equal(mapEpochSecToX(fakeCoords, 1700000000, []), null);
+  const twoKlines = [
+    { time: 1700000000, startTimeMs: 1700000000_000, open: 100, high: 105, low: 95, close: 102, volume: 10, turnover: 1000 },
+    { time: 1700000900, startTimeMs: 1700000900_000, open: 102, high: 106, low: 101, close: 104, volume: 12, turnover: 1200 },
+  ];
+  assert.equal(mapEpochSecToX(fakeCoords, 1700000000, twoKlines), null);
+
+  const readyCoords = { ...fakeCoords, barCount: 2 } as Parameters<typeof mapEpochSecToX>[0];
+  assert.equal(mapEpochSecToX(readyCoords, 1700000000, twoKlines), 500);
+
+  const { computeSmcAnalysis } = await import('../../src/chart/smc.ts');
+  const fakeSmc = computeSmcAnalysis([]);
+
+  assert.equal(
+    resolveVisibleSmcResult(true, 0, 'BTCUSDT:15', { marketKey: 'BTCUSDT:15', result: fakeSmc }),
+    null
+  );
+  assert.equal(
+    resolveVisibleSmcResult(true, 500, 'ETHUSDT:60', { marketKey: 'BTCUSDT:15', result: fakeSmc }),
+    null
+  );
+  assert.equal(
+    resolveVisibleSmcResult(true, 500, 'ETHUSDT:60', { marketKey: 'ETHUSDT:60', result: fakeSmc }),
+    fakeSmc
+  );
+});

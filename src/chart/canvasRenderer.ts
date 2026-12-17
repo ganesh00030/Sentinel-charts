@@ -1238,7 +1238,7 @@ export function renderChartOverlay(
         ctx.stroke();
 
         ctx.setLineDash([]);
-        const label = `${lvl.label} ${formatPrice(lvl.price, priceScale)}`;
+        const label = lvl.label;
         const tw = ctx.measureText(label).width;
         ctx.fillStyle = 'rgba(11, 14, 20, 0.85)';
         ctx.fillRect(width - tw - 16, y - 14, tw + 10, 14);
