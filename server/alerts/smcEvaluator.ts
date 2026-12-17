@@ -1509,11 +1509,17 @@ export function evaluateSmcEventRulesForBar(params: {
         const rawFired = barEvs
           .filter((e) => sel.has(e.event) && e.direction === dir)
           .map((e) => e.event);
+        const requireCisdSweepOnly =
+          rule.combine === 'all' && sel.has('cisd_after_sweep') && sel.has('cisd');
         const hasThreeDriveRsi = rawFired.includes('three_drive_rsi');
         const hasObTapCisd = rawFired.includes('internal_ob_tap_cisd');
+        const hasCisdAfterSweep = rawFired.includes('cisd_after_sweep');
         const fired = rawFired.filter((ev) => {
           if (hasThreeDriveRsi && ev === 'three_drive') return false;
           if (hasObTapCisd && ev === 'internal_ob_tap') return false;
+          if (ev === 'cisd' && (requireCisdSweepOnly || (hasCisdAfterSweep && sel.has('cisd_after_sweep')))) {
+            return false;
+          }
           return true;
         });
         if (fired.length === 0) continue;
@@ -1566,11 +1572,20 @@ export function evaluateSmcEventRulesForBar(params: {
               (SMC_CATEGORY_OF[e.event] ?? e.event) !== 'rsi'
           )
           .map((e) => e.event);
+        const requireCisdSweepOnly =
+          rule.combine === 'all' && sel.has('cisd_after_sweep') && sel.has('cisd');
         const hasOtherThreeDriveRsi = rawFiredOther.includes('three_drive_rsi');
         const hasOtherObTapCisd = rawFiredOther.includes('internal_ob_tap_cisd');
+        const hasOtherCisdSweep = rawFiredOther.includes('cisd_after_sweep');
         const firedOther = rawFiredOther.filter((ev) => {
           if (hasOtherThreeDriveRsi && ev === 'three_drive') return false;
           if (hasOtherObTapCisd && ev === 'internal_ob_tap') return false;
+          if (
+            ev === 'cisd' &&
+            (requireCisdSweepOnly || (hasOtherCisdSweep && sel.has('cisd_after_sweep')))
+          ) {
+            return false;
+          }
           return true;
         });
         if (firedOther.length === 0) continue;

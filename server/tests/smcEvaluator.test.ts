@@ -419,10 +419,12 @@ test('AlertWorker enables 24/7 env-only fallback when TELEGRAM_BOT_TOKEN and TEL
       });
     }) as typeof fetch;
 
-    // 32 bars: swing high 130 at idx 6, drop to 100, internal high 115 at idx 25, pullback to 106, then bar 32 breaks 115 at 118 (< 130)
+    // 32 bars: swing high 130 at idx 6, swing low 100 at idx 14 (low 99.5), internal high 115 at idx 24,
+    // bearish delivery idx 25..27, strict liquidity sweep hammer at idx 28 (low 98.5, close 105.5),
+    // recovery idx 29..31 -> bar 32 closes 118 (> 115) firing cisd_after_sweep (D41 $$$ + csd) + internal_choch.
     const wave = [
       115, 118, 121, 124, 127, 129, 130, 126, 122, 118, 114, 110, 106, 103, 100,
-      102, 104, 106, 108, 110, 112, 113, 114, 114.5, 115, 112, 110, 108, 106, 107, 109, 112,
+      102, 104, 106, 108, 110, 112, 113, 114, 114.5, 115, 112, 109, 105, 105.5, 107, 109, 112,
     ];
     const baseSec = 1_700_000_000;
     const histCandles: BybitKline[] = wave.map((close, idx) => {
@@ -433,7 +435,7 @@ test('AlertWorker enables 24/7 env-only fallback when TELEGRAM_BOT_TOKEN and TEL
         startTimeMs: t * 1000,
         open,
         high: Math.max(open, close) + 0.5,
-        low: Math.min(open, close) - 0.5,
+        low: idx === 28 ? 98.5 : Math.min(open, close) - 0.5,
         close,
         volume: 500,
         turnover: 500 * close,
@@ -2014,6 +2016,216 @@ test('HTF FVG D-Tap strictly ignores previously tapped/mitigated HTF FVGs (ZENUS
     'Previously tapped/mitigated ancient HTF FVG must NOT trigger htf_fvg_dtap days later'
   );
 });
+
+test('ICT CISD requires body close past delivery origin open and ignores wick pierces and shallow trend chop', () => {
+  const cisdRule: SmcSentinelAlertRule = {
+    id: 'rule-cisd-strict-test',
+    name: 'Strict CISD',
+    enabled: true,
+    timeframes: ['1H'],
+    events: ['cisd'],
+    combine: 'all',
+    directions: ['bullish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: Date.now(),
+  };
+
+  // Baseline volatility: steady swings so ATR is ~2.0, then 3-bar bearish delivery starting at open=110
+  // followed by a wick-only pierce (high=112.5, close=108.5 < 110) — must NOT trigger CISD.
+  const bars: Array<{ o: number; h: number; l: number; c: number }> = [];
+  for (let i = 0; i < 18; i += 1) {
+    const base = 105 + Math.sin(i * 0.7) * 3;
+    const next = 105 + Math.sin((i + 1) * 0.7) * 3;
+    bars.push({
+      o: base,
+      h: Math.max(base, next) + 1.0,
+      l: Math.min(base, next) - 1.0,
+      c: next,
+    });
+  }
+  // 3-bar bearish delivery: open 110 -> close 101
+  bars.push({ o: 110, h: 110.5, l: 106.5, c: 107 });
+  bars.push({ o: 107, h: 107.4, l: 103.5, c: 104 });
+  bars.push({ o: 104, h: 104.3, l: 100.5, c: 101 });
+  // Bar 21: wick pierces above 110 (high 112.5) but body closes BELOW 110 at 108.5
+  bars.push({ o: 101, h: 112.5, l: 100.8, c: 108.5 });
+
+  const wickOnlyHits = evaluateSmcEventRulesForBar({
+    rules: [cisdRule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '1H',
+    klines: makeCandles(bars.length, (i) => bars[i], 3600),
+    isConfirmedClose: true,
+  });
+  assert.equal(wickOnlyHits.length, 0, 'Wick-only pierce above delivery open must NOT trigger CISD');
+
+  // Now bar 22 closes solidly ABOVE 110 (112) -> genuine bullish CISD must trigger
+  const confirmedBars = [...bars, { o: 108.5, h: 112.6, l: 108.2, c: 112 }];
+  const bodyCloseHits = evaluateSmcEventRulesForBar({
+    rules: [cisdRule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '1H',
+    klines: makeCandles(confirmedBars.length, (i) => confirmedBars[i], 3600),
+    isConfirmedClose: true,
+  });
+  assert.equal(bodyCloseHits.length, 1, 'Solid body close past delivery origin open must trigger CISD');
+
+  // Follow with a shallow 1-bar inside red chop bar inside the established bullish trend (no sweep, < 0.75 ATR, no new extreme)
+  // and a bounce closing back above that tiny red open -> must NOT fire a repeat bullish CISD!
+  const chopFollowUp = [
+    ...confirmedBars,
+    { o: 112, h: 114.2, l: 111.8, c: 114 },
+    { o: 114, h: 114.1, l: 113.1, c: 113.4 }, // tiny 1-candle inside pullback (-0.6 vs ATR ~2.2)
+    { o: 113.4, h: 114.9, l: 113.3, c: 114.7 }, // small bounce closing > 114
+  ];
+  const chopHits = evaluateSmcEventRulesForBar({
+    rules: [cisdRule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '1H',
+    klines: makeCandles(chopFollowUp.length, (i) => chopFollowUp[i], 3600),
+    isConfirmedClose: true,
+  });
+  assert.equal(chopHits.length, 0, 'Shallow 1-candle inside pullback must NOT spam repeat bullish CISD alerts');
+});
+
+test('D41 $$$ + csd rule migrates legacy events and strictly suppresses plain unswept CISD alerts', () => {
+  const defaultD41 = DEFAULT_SMC_SENTINEL_RULES.find((r) => r.id === 'smc-rule-1797187300790');
+  assert.ok(defaultD41, 'D41 $$$ + csd rule must exist');
+  assert.deepEqual(defaultD41.events, ['cisd_after_sweep']);
+
+  const migrated = upgradeDefaultSmcRulesIfNeeded([
+    {
+      ...defaultD41,
+      events: ['cisd', 'cisd_after_sweep'],
+    },
+  ]);
+  assert.equal(migrated.upgraded, true);
+  const migratedD41 = migrated.rules.find((r) => r.id === 'smc-rule-1797187300790');
+  assert.ok(migratedD41);
+  assert.deepEqual(migratedD41.events, ['cisd_after_sweep']);
+
+  // Build plain unswept CISD: steadily rising bars -> 2-bar shallow pullback from 120 -> 115 (never sweeping any prior low) -> close 122
+  const plainBars: Array<{ o: number; h: number; l: number; c: number }> = [];
+  for (let i = 0; i < 20; i += 1) {
+    const o = 100 + i * 0.9;
+    const c = o + 0.9;
+    plainBars.push({ o, h: c + 0.2, l: o - 0.2, c });
+  }
+  // idx 20..21: 2-bar bearish delivery from 118 -> 114 (well above earlier lows)
+  plainBars.push({ o: 118, h: 118.3, l: 115.6, c: 116 });
+  plainBars.push({ o: 116, h: 116.2, l: 113.7, c: 114 });
+  // idx 22: closes cleanly above 118 -> triggers plain CISD, WITHOUT any liquidity sweep
+  plainBars.push({ o: 114, h: 120.5, l: 113.8, c: 119.8 });
+  const klines = makeCandles(plainBars.length, (i) => plainBars[i], 3600);
+
+  const plainCisdHits = evaluateSmcEventRulesForBar({
+    rules: [
+      {
+        id: 'plain-cisd-check',
+        name: 'Plain CISD Check',
+        enabled: true,
+        timeframes: ['1H'],
+        events: ['cisd'],
+        combine: 'all',
+        directions: ['bullish'],
+        trendFilter: 'any',
+        symbols: [],
+        updatedAt: Date.now(),
+      },
+    ],
+    symbol: 'ETHUSDT',
+    timeframeLabel: '1H',
+    klines,
+    isConfirmedClose: true,
+  });
+  assert.equal(plainCisdHits.length, 1, 'Sanity check: plain CISD fires on idx 22');
+
+  const d41Hits = evaluateSmcEventRulesForBar({
+    rules: [defaultD41],
+    symbol: 'ETHUSDT',
+    timeframeLabel: '1H',
+    klines,
+    isConfirmedClose: true,
+  });
+  assert.equal(d41Hits.length, 0, 'D41 $$$ + csd must NOT fire on plain unswept CISD');
+
+  const legacyCombinedHits = evaluateSmcEventRulesForBar({
+    rules: [
+      {
+        ...defaultD41,
+        events: ['cisd', 'cisd_after_sweep'],
+        combine: 'all',
+      },
+    ],
+    symbol: 'ETHUSDT',
+    timeframeLabel: '1H',
+    klines,
+    isConfirmedClose: true,
+  });
+  assert.equal(
+    legacyCombinedHits.length,
+    0,
+    'combine:all with both cisd & cisd_after_sweep must require cisd_after_sweep and not fall back to OR'
+  );
+});
+
+test('Sustained multi-candle breakout below a liquidity pool (>2 closes beyond) does NOT falsely trigger cisd_after_sweep', () => {
+  // Build confirmed low pool at idx 8 (low = 100), rally to 114 at idx 16,
+  // then close 4 consecutive bars BELOW 100 (99, 98, 97, 96) before rallying back above 114.
+  const raw: Array<{ o: number; h: number; l: number; c: number }> = [
+    { o: 112, h: 114, l: 110, c: 111 },
+    { o: 111, h: 112, l: 108, c: 109 },
+    { o: 109, h: 110, l: 106, c: 107 },
+    { o: 107, h: 108, l: 104, c: 105 },
+    { o: 105, h: 106, l: 103, c: 104 },
+    { o: 104, h: 105, l: 102, c: 103 },
+    { o: 103, h: 104, l: 101, c: 102 },
+    { o: 102, h: 103, l: 100.5, c: 101 },
+    { o: 101, h: 102, l: 100, c: 101.2 }, // idx 8: pivot low = 100
+    { o: 101.2, h: 104, l: 101, c: 103.5 },
+    { o: 103.5, h: 106, l: 103, c: 105.5 },
+    { o: 105.5, h: 108, l: 105, c: 107.5 },
+    { o: 107.5, h: 110, l: 107, c: 109.5 },
+    { o: 109.5, h: 112, l: 109, c: 111.5 },
+    { o: 111.5, h: 114, l: 111, c: 113.5 }, // idx 14..15 confirms low pool at 100
+    { o: 113.5, h: 114.5, l: 112.5, c: 114 },
+    // Sustained multi-candle trend breakdown below 100 (4 closes beyond pool)
+    { o: 114, h: 114.2, l: 104, c: 105 },
+    { o: 105, h: 105.5, l: 98.5, c: 99 },  // close #1 beyond 100 (non-strict breakout)
+    { o: 99, h: 99.5, l: 97.5, c: 98 },    // close #2 beyond 100
+    { o: 98, h: 98.5, l: 96.5, c: 97 },    // close #3 beyond 100
+    { o: 97, h: 97.5, l: 95.5, c: 96 },    // close #4 beyond 100
+    { o: 96, h: 115.5, l: 95.8, c: 115 },  // sharp bounce back above 114
+  ];
+
+  const sweepCisdHits = evaluateSmcEventRulesForBar({
+    rules: [
+      {
+        id: 'rule-cisd-sweep-only',
+        name: 'CISD + Sweep Only',
+        enabled: true,
+        timeframes: ['1H'],
+        events: ['cisd_after_sweep'],
+        combine: 'all',
+        directions: ['bullish'],
+        trendFilter: 'any',
+        symbols: [],
+        updatedAt: Date.now(),
+      },
+    ],
+    symbol: 'SOLUSDT',
+    timeframeLabel: '1H',
+    klines: makeCandles(raw.length, (i) => raw[i], 3600),
+    isConfirmedClose: true,
+  });
+  assert.equal(
+    sweepCisdHits.length,
+    0,
+    'Sustained 4-bar breakdown beyond pool must NOT falsely trigger cisd_after_sweep'
+  );
+});
+
 
 
 

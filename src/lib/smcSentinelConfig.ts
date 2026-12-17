@@ -117,7 +117,8 @@ export const SMC_EVENT_GROUPS: readonly SmcEventGroupDefinition[] = [
         label: 'CISD',
         shortLabel: 'CISD',
         group: 'market_structure',
-        description: 'Change in State of Delivery: closed candle breaks the open of the preceding opposite candle delivery sequence.',
+        description:
+          'ICT Change in State of Delivery: decisive candle body close beyond the open of the preceding opposing delivery sequence.',
       },
       {
         id: 'cisd_after_sweep',
@@ -417,7 +418,7 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
     name: 'D41 $$$ + csd',
     enabled: true,
     timeframes: ['1H', '4H', '1D'],
-    events: ['cisd', 'cisd_after_sweep'],
+    events: ['cisd_after_sweep'],
     combine: 'all',
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
@@ -721,9 +722,23 @@ export function upgradeDefaultSmcRulesIfNeeded(
   }
 
   // Migrate untouched default MTF rules that previously shipped with HTF timeframes ['4H', '1D', '1W', 'M']
-  // to their matching LTF confirmation timeframes ['15m', '1H', '4H', '1D'].
+  // to their matching LTF confirmation timeframes ['15m', '1H', '4H', '1D'], and migrate
+  // default 'D41 $$$ + csd' from ['cisd', 'cisd_after_sweep'] -> ['cisd_after_sweep'] so plain
+  // unswept CISDs never trigger the Liquidity Sweep + CISD rule.
   let migrated = false;
   const nextRules = deduped.map((r) => {
+    if (
+      r.id === 'smc-rule-1797187300790' &&
+      r.events.length === 2 &&
+      r.events.includes('cisd') &&
+      r.events.includes('cisd_after_sweep')
+    ) {
+      migrated = true;
+      return {
+        ...r,
+        events: ['cisd_after_sweep'],
+      };
+    }
     if (
       DEFAULT_MTF_RULE_IDS.has(r.id) &&
       r.events.length === 1 &&

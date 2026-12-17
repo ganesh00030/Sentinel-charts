@@ -380,86 +380,272 @@ function computeWilderRsi(c: Float64Array, length = 14): Float64Array {
   return out;
 }
 
-/** Exact Change in State of Delivery (CISD) port of smc.py _detect_cisd(o, c). */
+interface CisdSweepCandidate {
+  barIndex: number;
+  direction: 'bullish' | 'bearish';
+  level: number;
+  strictLs: boolean;
+  consumed: boolean;
+}
+
+interface CisdDetectedItem {
+  event: SmcSignalEvent;
+  deliveryStartIdx: number;
+}
+
+/**
+ * Canonical ICT Change in State of Delivery (CISD) detector:
+ * - Tracks continuous directional delivery runs (consecutive down-close candles for Bullish CISD,
+ *   consecutive up-close candles for Bearish CISD), anchoring at the FIRST candle's open price.
+ * - Filters out noisy 1-candle inside pullbacks (requires >= 2 consecutive delivery candles, or a
+ *   single dominant manipulation expansion candle >= 0.75 ATR hitting a fresh 3-bar extreme/sweep).
+ * - Requires meaningful delivery travel (>= 0.65 ATR), a decisive body close beyond the delivery
+ *   origin open (wicks never count), freshness (<= 16 bars), and a genuine state flip, sweep, or
+ *   deep counter-delivery leg so existing trends never spam repeat CISD alerts.
+ */
 function detectCisdLevels(
   ts: Float64Array,
   o: Float64Array,
-  c: Float64Array
-): { levels: CisdLevel[]; events: SmcSignalEvent[] } {
+  h: Float64Array,
+  l: Float64Array,
+  c: Float64Array,
+  atrMeasure: Float64Array,
+  cmr: Float64Array,
+  sweepCandidates: CisdSweepCandidate[]
+): { levels: CisdLevel[]; items: CisdDetectedItem[] } {
   const n = c.length;
   const levels: CisdLevel[] = [];
-  const events: SmcSignalEvent[] = [];
+  const items: CisdDetectedItem[] = [];
+
+  const getAtr = (idx: number): number => {
+    const v = atrMeasure[idx];
+    if (Number.isFinite(v) && v > 0) return v;
+    const cmrVal = cmr[idx];
+    return Number.isFinite(cmrVal) && cmrVal > 0 ? cmrVal : 0;
+  };
+
+  const hasSweepInWindow = (
+    dir: 'bullish' | 'bearish',
+    fromIdx: number,
+    toIdx: number
+  ): boolean => {
+    const start = Math.max(0, fromIdx - 2);
+    for (let k = sweepCandidates.length - 1; k >= 0; k -= 1) {
+      const cand = sweepCandidates[k];
+      if (cand.barIndex < start) break;
+      if (cand.direction !== dir || cand.barIndex > toIdx) continue;
+      if (cand.strictLs) return true;
+      if (dir === 'bullish' ? c[toIdx] > cand.level : c[toIdx] < cand.level) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const recentExtreme = (kind: 'low' | 'high', idx: number): number => {
+    const from = Math.max(0, idx - 3);
+    let ext = kind === 'low' ? Infinity : -Infinity;
+    for (let k = from; k < idx; k += 1) {
+      if (kind === 'low') {
+        if (l[k] < ext) ext = l[k];
+      } else if (h[k] > ext) {
+        ext = h[k];
+      }
+    }
+    return ext;
+  };
 
   let bearSeqOpen = Number.NaN;
   let bearSeqStartIdx = -1;
+  let bearLastBarIdx = -1;
+  let bearRunLen = 0;
+  let bearRunLow = Infinity;
   let bearSeqUsed = true;
+
   let bullSeqOpen = Number.NaN;
   let bullSeqStartIdx = -1;
+  let bullLastBarIdx = -1;
+  let bullRunLen = 0;
+  let bullRunHigh = -Infinity;
   let bullSeqUsed = true;
+
+  let lastCisdDir: 'bullish' | 'bearish' | null = null;
+  let lastBullCisdLow = Infinity;
+  let lastBearCisdHigh = -Infinity;
 
   for (let i = 0; i < n; i += 1) {
     const isBear = c[i] < o[i];
     const isBull = c[i] > o[i];
+    const barRange = Math.max(h[i] - l[i], 1e-12);
+    const barBody = Math.abs(c[i] - o[i]);
+    const bodyRatio = barBody / barRange;
+    const curAtr = getAtr(i);
 
-    // Check bullish CISD against pending bearish delivery sequence
-    if (isBull && !bearSeqUsed && !Number.isNaN(bearSeqOpen) && c[i] > bearSeqOpen) {
-      const startTime = bearSeqStartIdx >= 0 ? ts[bearSeqStartIdx] : ts[Math.max(0, i - 1)];
-      levels.push({
-        id: `cisd-bull-${ts[i]}-${i}`,
-        direction: 'bull',
-        price: bearSeqOpen,
-        barIndex: i,
-        startTime,
-        time: ts[i],
-      });
-      events.push({
-        barIndex: i,
-        time: ts[i],
-        event: 'cisd',
-        direction: 'bullish',
-        level: bearSeqOpen,
-      });
-      bearSeqUsed = true;
+    // 1. Check Bullish CISD against pending bearish delivery sequence
+    if (!bearSeqUsed && !Number.isNaN(bearSeqOpen)) {
+      if (i - bearLastBarIdx > 16) {
+        bearSeqUsed = true;
+      } else if (isBull && c[i] > bearSeqOpen) {
+        const travel = bearSeqOpen - Math.min(bearRunLow, l[i]);
+        const minConfirmBodyOk =
+          bodyRatio >= 0.25 && (curAtr <= 0 || barBody >= curAtr * 0.25);
+
+        const startIdx = bearSeqStartIdx >= 0 ? bearSeqStartIdx : Math.max(0, i - 1);
+        const sweptLow = hasSweepInWindow('bullish', startIdx, i);
+
+        let singleBarQualified = false;
+        if (bearRunLen === 1) {
+          const dBody = Math.abs(o[startIdx] - c[startIdx]);
+          const dRange = Math.max(h[startIdx] - l[startIdx], 1e-12);
+          const prevLow = recentExtreme('low', startIdx);
+          singleBarQualified =
+            dBody / dRange >= 0.45 &&
+            (curAtr <= 0 || dBody >= curAtr * 0.75) &&
+            (sweptLow || l[startIdx] <= prevLow);
+        }
+
+        const runQualified = bearRunLen >= 2 || singleBarQualified;
+        const travelOk = curAtr <= 0 || travel >= curAtr * 0.65;
+        const isStateFlipOrSignificantLeg =
+          lastCisdDir !== 'bullish' ||
+          sweptLow ||
+          bearRunLow < lastBullCisdLow ||
+          curAtr <= 0 ||
+          travel >= curAtr * 1.2;
+
+        if (minConfirmBodyOk && runQualified && travelOk && isStateFlipOrSignificantLeg) {
+          const startTime = ts[startIdx];
+          levels.push({
+            id: `cisd-bull-${ts[i]}-${i}`,
+            direction: 'bull',
+            price: bearSeqOpen,
+            barIndex: i,
+            startTime,
+            time: ts[i],
+          });
+          items.push({
+            deliveryStartIdx: startIdx,
+            event: {
+              barIndex: i,
+              time: ts[i],
+              event: 'cisd',
+              direction: 'bullish',
+              level: bearSeqOpen,
+            },
+          });
+          bearSeqUsed = true;
+          lastCisdDir = 'bullish';
+          lastBullCisdLow = Math.min(bearRunLow, l[i]);
+        }
+      }
     }
 
-    // Check bearish CISD against pending bullish delivery sequence
-    if (isBear && !bullSeqUsed && !Number.isNaN(bullSeqOpen) && c[i] < bullSeqOpen) {
-      const startTime = bullSeqStartIdx >= 0 ? ts[bullSeqStartIdx] : ts[Math.max(0, i - 1)];
-      levels.push({
-        id: `cisd-bear-${ts[i]}-${i}`,
-        direction: 'bear',
-        price: bullSeqOpen,
-        barIndex: i,
-        startTime,
-        time: ts[i],
-      });
-      events.push({
-        barIndex: i,
-        time: ts[i],
-        event: 'cisd',
-        direction: 'bearish',
-        level: bullSeqOpen,
-      });
-      bullSeqUsed = true;
+    // 2. Check Bearish CISD against pending bullish delivery sequence
+    if (!bullSeqUsed && !Number.isNaN(bullSeqOpen)) {
+      if (i - bullLastBarIdx > 16) {
+        bullSeqUsed = true;
+      } else if (isBear && c[i] < bullSeqOpen) {
+        const travel = Math.max(bullRunHigh, h[i]) - bullSeqOpen;
+        const minConfirmBodyOk =
+          bodyRatio >= 0.25 && (curAtr <= 0 || barBody >= curAtr * 0.25);
+
+        const startIdx = bullSeqStartIdx >= 0 ? bullSeqStartIdx : Math.max(0, i - 1);
+        const sweptHigh = hasSweepInWindow('bearish', startIdx, i);
+
+        let singleBarQualified = false;
+        if (bullRunLen === 1) {
+          const uBody = Math.abs(c[startIdx] - o[startIdx]);
+          const uRange = Math.max(h[startIdx] - l[startIdx], 1e-12);
+          const prevHigh = recentExtreme('high', startIdx);
+          singleBarQualified =
+            uBody / uRange >= 0.45 &&
+            (curAtr <= 0 || uBody >= curAtr * 0.75) &&
+            (sweptHigh || h[startIdx] >= prevHigh);
+        }
+
+        const runQualified = bullRunLen >= 2 || singleBarQualified;
+        const travelOk = curAtr <= 0 || travel >= curAtr * 0.65;
+        const isStateFlipOrSignificantLeg =
+          lastCisdDir !== 'bearish' ||
+          sweptHigh ||
+          bullRunHigh > lastBearCisdHigh ||
+          curAtr <= 0 ||
+          travel >= curAtr * 1.2;
+
+        if (minConfirmBodyOk && runQualified && travelOk && isStateFlipOrSignificantLeg) {
+          const startTime = ts[startIdx];
+          levels.push({
+            id: `cisd-bear-${ts[i]}-${i}`,
+            direction: 'bear',
+            price: bullSeqOpen,
+            barIndex: i,
+            startTime,
+            time: ts[i],
+          });
+          items.push({
+            deliveryStartIdx: startIdx,
+            event: {
+              barIndex: i,
+              time: ts[i],
+              event: 'cisd',
+              direction: 'bearish',
+              level: bullSeqOpen,
+            },
+          });
+          bullSeqUsed = true;
+          lastCisdDir = 'bearish';
+          lastBearCisdHigh = Math.max(bullRunHigh, h[i]);
+        }
+      }
     }
 
-    // Track consecutive delivery sequences
+    // 3. Track consecutive delivery sequences without letting inside chop overwrite active origins
     if (isBear) {
-      if (i === 0 || c[i - 1] >= o[i - 1]) {
-        bearSeqOpen = o[i];
-        bearSeqStartIdx = i;
-        bearSeqUsed = false;
+      if (!bearSeqUsed && (bearLastBarIdx === i - 1 || (i >= 2 && c[i - 1] === o[i - 1] && bearLastBarIdx === i - 2))) {
+        bearRunLen += 1;
+        bearLastBarIdx = i;
+        if (l[i] < bearRunLow) bearRunLow = l[i];
+      } else {
+        const keepPriorOrigin =
+          !bearSeqUsed &&
+          bearRunLen >= 2 &&
+          i - bearLastBarIdx <= 4 &&
+          l[i] >= bearRunLow &&
+          o[i] < bearSeqOpen;
+        if (!keepPriorOrigin) {
+          bearSeqOpen = o[i];
+          bearSeqStartIdx = i;
+          bearLastBarIdx = i;
+          bearRunLen = 1;
+          bearRunLow = l[i];
+          bearSeqUsed = false;
+        }
       }
     } else if (isBull) {
-      if (i === 0 || c[i - 1] <= o[i - 1]) {
-        bullSeqOpen = o[i];
-        bullSeqStartIdx = i;
-        bullSeqUsed = false;
+      if (!bullSeqUsed && (bullLastBarIdx === i - 1 || (i >= 2 && c[i - 1] === o[i - 1] && bullLastBarIdx === i - 2))) {
+        bullRunLen += 1;
+        bullLastBarIdx = i;
+        if (h[i] > bullRunHigh) bullRunHigh = h[i];
+      } else {
+        const keepPriorOrigin =
+          !bullSeqUsed &&
+          bullRunLen >= 2 &&
+          i - bullLastBarIdx <= 4 &&
+          h[i] <= bullRunHigh &&
+          o[i] > bullSeqOpen;
+        if (!keepPriorOrigin) {
+          bullSeqOpen = o[i];
+          bullSeqStartIdx = i;
+          bullLastBarIdx = i;
+          bullRunLen = 1;
+          bullRunHigh = h[i];
+          bullSeqUsed = false;
+        }
       }
     }
   }
 
-  return { levels: levels.slice(-8), events };
+  return { levels: levels.slice(-8), items };
 }
 
 /** Compute active OTE (61.8%–79%) zone on the final bar, matching smc.py _analyze_htf lines 783–815. */
@@ -1465,9 +1651,11 @@ export function computeSmcAnalysis(
     }
   }
 
-  const cisd = detectCisdLevels(ts, o, c);
+  const cisd = detectCisdLevels(ts, o, h, l, c, atrMeasure, cmr, sweepCandidates);
   const CISD_SWEEP_MAX_BARS = 8;
-  for (const ev of cisd.events) {
+  const CISD_NONSTRICT_SWEEP_MAX_BARS = 6;
+  for (const item of cisd.items) {
+    const ev = item.event;
     events.push(ev);
     let matchedSweep = false;
     for (let s = sweepCandidates.length - 1; s >= 0; s -= 1) {
@@ -1476,12 +1664,32 @@ export function computeSmcAnalysis(
       const deltaBars = ev.barIndex - cand.barIndex;
       if (deltaBars < 0) continue;
       if (deltaBars > CISD_SWEEP_MAX_BARS) break;
-      const reclaimed =
-        cand.strictLs ||
-        (ev.direction === 'bullish' ? c[ev.barIndex] > cand.level : c[ev.barIndex] < cand.level);
-      if (reclaimed) {
+      if (cand.strictLs) {
         matchedSweep = true;
         break;
+      }
+      // For multi-candle Judas/turtle-soup sweeps (close slightly beyond pool), require:
+      // 1) Sweep happened during this delivery leg within <= 6 bars,
+      // 2) Reversal close cleanly reclaims back inside the swept pool level,
+      // 3) No sustained multi-candle (>2 closes) breakout away from the pool.
+      if (
+        deltaBars <= CISD_NONSTRICT_SWEEP_MAX_BARS &&
+        cand.barIndex >= item.deliveryStartIdx - 1
+      ) {
+        const reclaimed =
+          ev.direction === 'bullish' ? c[ev.barIndex] > cand.level : c[ev.barIndex] < cand.level;
+        if (reclaimed) {
+          let closesBeyond = 0;
+          for (let k = cand.barIndex; k < ev.barIndex; k += 1) {
+            const beyond =
+              ev.direction === 'bullish' ? c[k] < cand.level : c[k] > cand.level;
+            if (beyond) closesBeyond += 1;
+          }
+          if (closesBeyond <= 2) {
+            matchedSweep = true;
+            break;
+          }
+        }
       }
     }
     if (matchedSweep) {
