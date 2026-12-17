@@ -79,3 +79,77 @@ test('computeCenteredPresentSwingRange places present candle at exact 50% midpoi
     'Right half must provide symmetrical future projection space'
   );
 });
+
+test('readFreshCachedKlines rejects legacy and stale caches so ticker transitions never flash old candles', async () => {
+  const {
+    readCachedKlines,
+    readFreshCachedKlines,
+    writeCachedKlines,
+  } = await import('../../src/lib/offlineCache.ts');
+
+  const store = new Map<string, string>();
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    },
+  };
+
+  try {
+    const nowMs = Date.now();
+    const recentBars = buildSyntheticTrendKlines(60, 900).map((k, idx, arr) => {
+      const t = Math.floor(nowMs / 1000) - (arr.length - 1 - idx) * 900;
+      return { ...k, time: t, startTimeMs: t * 1000 };
+    });
+
+    // Legacy array cache (from earlier sessions without savedAtMs) must NOT pre-hydrate online
+    store.set('sentinel_cache_klines_v1_ETHUSDT_15', JSON.stringify(recentBars));
+    assert.deepEqual(
+      readFreshCachedKlines('ETHUSDT', '15', 120_000, nowMs),
+      [],
+      'Legacy cached arrays without savedAtMs must not flash on ticker switch'
+    );
+    assert.equal(
+      readCachedKlines('ETHUSDT', '15').length,
+      60,
+      'Offline fallback must still read legacy caches if network fails'
+    );
+
+    // Fresh cache written right now hydrates cleanly within TTL
+    writeCachedKlines('SOLUSDT', '15', recentBars);
+    assert.equal(
+      readFreshCachedKlines('SOLUSDT', '15', 120_000, nowMs + 10_000).length,
+      60,
+      'Recently written cache within 2m TTL should hydrate cleanly'
+    );
+
+    // Same cache once older than TTL (> 2m) must NOT pre-hydrate on ticker switch
+    assert.deepEqual(
+      readFreshCachedKlines('SOLUSDT', '15', 120_000, nowMs + 5 * 60_000),
+      [],
+      'Stale cached klines older than maxAgeMs must not flash old candles'
+    );
+
+    // Cache written recently whose newest bar is from days ago must also be rejected
+    const ancientBars = buildSyntheticTrendKlines(60, 900);
+    store.set(
+      'sentinel_cache_klines_v1_XRPUSDT_15',
+      JSON.stringify({ savedAtMs: nowMs, klines: ancientBars })
+    );
+    assert.deepEqual(
+      readFreshCachedKlines('XRPUSDT', '15', 120_000, nowMs),
+      [],
+      'Cache whose latest bar timestamp is days old must be rejected'
+    );
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
+});
+

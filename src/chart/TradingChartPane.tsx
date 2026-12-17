@@ -180,7 +180,7 @@ import {
 } from '../../shared/types';
 import { computePaperPositionPnl } from '../lib/paperTrading';
 import { fetchKlines, fetchRecentTrades } from '../lib/api';
-import { readCachedKlines, writeCachedKlines } from '../lib/offlineCache';
+import { readCachedKlines, readFreshCachedKlines, writeCachedKlines } from '../lib/offlineCache';
 import { sharedFootprintStore } from './footprint';
 import { triggerHaptic } from '../lib/nativeBridge';
 import type { PerpWsClient } from '../lib/wsClient';
@@ -197,7 +197,6 @@ import {
   evaluateCustomIndicator,
 } from './indicators';
 import {
-  computeCenteredPresentSwingRange,
   computeSmcAnalysis,
   extractPeriodLevels,
   type PeriodLevel,
@@ -813,6 +812,12 @@ export const TradingChartPane = memo(function TradingChartPane({
   const liveClockTextRef = useRef<HTMLSpanElement | null>(null);
   const liveTickCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingLivePriceRef = useRef<{ symbol: string; interval: BybitInterval; price: number } | null>(null);
+  const initialLoadPendingRef = useRef(false);
+  const pendingInitialWsBarsRef = useRef<{
+    symbol: string;
+    interval: BybitInterval;
+    items: BybitKline[];
+  }>({ symbol: '', interval: '15', items: [] });
   const posTpAxisTagRef = useRef<HTMLDivElement | null>(null);
   const posEntryAxisTagRef = useRef<HTMLDivElement | null>(null);
   const posSlAxisTagRef = useRef<HTMLDivElement | null>(null);
@@ -3472,7 +3477,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     };
 
     const onContainerPointerDown = () => {
-      if (mobileCrosshairRef.current) return;
+      if (mobileCrosshairRef.current || klinesRef.current.length === 0) return;
       userInteractedWithViewportRef.current = true;
     };
 
@@ -4421,16 +4426,20 @@ export const TradingChartPane = memo(function TradingChartPane({
     }
   }, [syncCrosshairEnabled]);
 
-  // 2. Fetch initial Bybit V5 historical klines when symbol or timeframe changes (with instant offline cache hydration)
+  // 2. Fetch initial Bybit V5 historical klines when symbol or timeframe changes (only pre-hydrating genuinely fresh cache; stale caches remain strictly offline-only fallback)
   useEffect(() => {
     let cancelled = false;
     marketSwitchingRef.current = true;
     temporarilyAutoScalingRef.current = true;
-    const cached = readCachedKlines(symbol, interval);
-    if (cached && cached.length > 0) {
-      setKlineState({ symbol, interval, items: cached });
+    pendingInitialWsBarsRef.current = { symbol, interval, items: [] };
+
+    const freshCached = readFreshCachedKlines(symbol, interval);
+    if (freshCached.length > 0) {
+      initialLoadPendingRef.current = false;
+      setKlineState({ symbol, interval, items: freshCached });
       setLoading(false);
     } else {
+      initialLoadPendingRef.current = true;
       setKlineState({ symbol, interval, items: EMPTY_KLINES });
       setLoading(true);
     }
@@ -4457,12 +4466,21 @@ export const TradingChartPane = memo(function TradingChartPane({
       fetchKlines({ symbol, interval, limit: 500 })
         .then((res) => {
           if (cancelled) return;
+          initialLoadPendingRef.current = false;
           setError(null);
+          const bufferedWs =
+            pendingInitialWsBarsRef.current.symbol === symbol &&
+            pendingInitialWsBarsRef.current.interval === interval
+              ? pendingInitialWsBarsRef.current.items
+              : [];
+          pendingInitialWsBarsRef.current = { symbol, interval, items: [] };
+
           // Force Effect 5B to perform a full feed.setSnapshot replacement over any offline cache
           // even when firstTime/lastTime match on higher timeframes (15m/1H/4H/1D), while preserving
           // symbol identity so an active user drag started on cached bars is never snapped back.
           const keepSymbolForActiveDrag =
-            userInteractedWithViewportRef.current || isVelaChartDragging(chartRef.current);
+            freshCached.length > 0 &&
+            (userInteractedWithViewportRef.current || isVelaChartDragging(chartRef.current));
           lastSyncedMetaRef.current = {
             symbol: keepSymbolForActiveDrag ? symbol : '',
             interval,
@@ -4471,16 +4489,16 @@ export const TradingChartPane = memo(function TradingChartPane({
             lastTime: 0,
           };
           setKlineState((prev) => {
-            if (prev.symbol !== symbol || prev.interval !== interval || prev.items.length === 0) {
-              writeCachedKlines(symbol, interval, res.klines);
-              return { symbol, interval, items: res.klines };
-            }
             const merged = new Map<number, BybitKline>();
             for (const k of res.klines) merged.set(k.time, k);
-            // Preserve any newer live WS bar that arrived while initial REST fetch was in flight
             const newestRestTime = res.klines.length > 0 ? res.klines[res.klines.length - 1].time : 0;
-            for (const k of prev.items) {
-              if (k.time > newestRestTime) merged.set(k.time, k);
+            for (const k of bufferedWs) {
+              if (k.time >= newestRestTime) merged.set(k.time, k);
+            }
+            if (prev.symbol === symbol && prev.interval === interval && prev.items.length > 0) {
+              for (const k of prev.items) {
+                if (k.time > newestRestTime) merged.set(k.time, k);
+              }
             }
             const nextItems = Array.from(merged.values()).sort((a, b) => a.time - b.time);
             writeCachedKlines(symbol, interval, nextItems);
@@ -4499,8 +4517,14 @@ export const TradingChartPane = memo(function TradingChartPane({
             }, delayMs);
             return;
           }
-          if (!cached || cached.length === 0) {
-            setError(err instanceof Error ? err.message : 'Failed to load Bybit perpetual klines');
+          initialLoadPendingRef.current = false;
+          if (freshCached.length === 0) {
+            const offlineFallback = readCachedKlines(symbol, interval);
+            if (offlineFallback.length > 0) {
+              setKlineState({ symbol, interval, items: offlineFallback });
+            } else {
+              setError(err instanceof Error ? err.message : 'Failed to load Bybit perpetual klines');
+            }
           }
           setLoading(false);
         });
@@ -4560,6 +4584,19 @@ export const TradingChartPane = memo(function TradingChartPane({
 
     const applyIncomingKlines = (reqSym: string, reqTf: BybitInterval, incoming: BybitKline[]) => {
       if (incoming.length === 0) return;
+      if (initialLoadPendingRef.current && klinesRef.current.length === 0) {
+        const buf =
+          pendingInitialWsBarsRef.current.symbol === reqSym &&
+          pendingInitialWsBarsRef.current.interval === reqTf
+            ? pendingInitialWsBarsRef.current.items
+            : [];
+        pendingInitialWsBarsRef.current = {
+          symbol: reqSym,
+          interval: reqTf,
+          items: [...buf, ...incoming],
+        };
+        return;
+      }
       setKlineState((prev) => {
         if (prev.symbol !== reqSym || prev.interval !== reqTf) return prev;
         const items = prev.items;
@@ -4766,7 +4803,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     let backfillInFlight = false;
     let lastResubscribeAt = 0;
     const watchdogTimer = setInterval(() => {
-      if (replayActiveRef.current || backfillInFlight) return;
+      if (replayActiveRef.current || backfillInFlight || initialLoadPendingRef.current) return;
       const reqSym = symbolRef.current;
       const reqTf = intervalRef.current;
       const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -5274,6 +5311,8 @@ export const TradingChartPane = memo(function TradingChartPane({
 
     const len = displayedKlines.length;
     if (len === 0) {
+      const prevMeta = lastSyncedMetaRef.current;
+      const marketChanged = prevMeta.symbol !== symbol || prevMeta.interval !== interval;
       feed.setSnapshot([], tickSize, symbol);
       lastSyncedMetaRef.current = {
         symbol,
@@ -5282,6 +5321,23 @@ export const TradingChartPane = memo(function TradingChartPane({
         firstTime: 0,
         lastTime: 0,
       };
+      if (marketChanged) {
+        const frameGen = ++marketFrameGenRef.current;
+        marketSwitchingRef.current = true;
+        temporarilyAutoScalingRef.current = true;
+        restoredDrawingsSymbolRef.current = '';
+        void chart
+          .setMarket({
+            symbol,
+            timeframe: toVelaTimeframe(interval),
+            force: true,
+          })
+          .then(() => {
+            if (chartRef.current === chart && marketFrameGenRef.current === frameGen) {
+              scheduleOverlayDraw();
+            }
+          });
+      }
       return;
     }
 
@@ -5346,13 +5402,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         }
       }
 
-      const centeredSwingRange = !shouldPreserveViewport
-        ? computeCenteredPresentSwingRange(displayedKlines, intervalToSeconds(interval), {
-            swingLen: indicatorsRef.current.smc.swingLength,
-            internalLen: indicatorsRef.current.smc.internalLength,
-          })
-        : null;
-      const targetVisibleRange = prevRange ?? centeredSwingRange;
+      const targetVisibleRange = prevRange;
 
       const targetSymbol = symbol;
       const targetInterval = interval;
@@ -5446,22 +5496,9 @@ export const TradingChartPane = memo(function TradingChartPane({
             emitDrawingUiState();
           }
 
-          // After first paint frame, re-verify centered range (handles initial layout when width settles) & lift market-switch guard;
-          // after second frame (once Vela auto-fits the full present swing's Y-axis), lock autoScale OFF if preference is OFF.
+          // Lift market-switch guard after first paint frame, then lock autoScale OFF after second frame if preference is OFF.
           requestAnimationFrame(() => {
             if (chartRef.current !== chart || marketFrameGenRef.current !== frameGen) return;
-            if (
-              centeredSwingRange &&
-              !shouldPreserveViewport &&
-              !userInteractedWithViewportRef.current &&
-              !isVelaChartDragging(chart)
-            ) {
-              try {
-                chart.setVisibleRange(centeredSwingRange);
-              } catch {
-                // Safe guard
-              }
-            }
             marketSwitchingRef.current = false;
 
             requestAnimationFrame(() => {
@@ -6956,40 +6993,33 @@ export const TradingChartPane = memo(function TradingChartPane({
   const handleScrollToPresent = () => {
     const chart = chartRef.current;
     if (!chart) return;
-    const centeredRange = computeCenteredPresentSwingRange(
-      klinesRef.current,
-      intervalToSeconds(intervalRef.current),
-      {
-        swingLen: indicatorsRef.current.smc.swingLength,
-        internalLen: indicatorsRef.current.smc.internalLength,
-      }
-    );
-    if (centeredRange) {
-      const frameGen = ++marketFrameGenRef.current;
-      temporarilyAutoScalingRef.current = true;
-      try {
-        chart.renderer.set('autoScale', true);
-        chart.setVisibleRange(centeredRange);
-      } catch {
+    const frameGen = ++marketFrameGenRef.current;
+    temporarilyAutoScalingRef.current = true;
+    try {
+      chart.renderer.set('autoScale', true);
+      const native = getVelaNativeRenderer(chart) as { scrollToRealtime?: () => void } | null;
+      if (typeof native?.scrollToRealtime === 'function') {
+        native.scrollToRealtime();
+      } else {
         chart.panBy(1000);
       }
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          if (chartRef.current !== chart || marketFrameGenRef.current !== frameGen) return;
-          if (!autoScalePrefRef.current) {
-            try {
-              chart.renderer.set('autoScale', false);
-              setAutoScale(false);
-            } catch {
-              // Safe guard
-            }
-          }
-          temporarilyAutoScalingRef.current = false;
-        });
-      });
-    } else {
+    } catch {
       chart.panBy(1000);
     }
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (chartRef.current !== chart || marketFrameGenRef.current !== frameGen) return;
+        if (!autoScalePrefRef.current) {
+          try {
+            chart.renderer.set('autoScale', false);
+            setAutoScale(false);
+          } catch {
+            // Safe guard
+          }
+        }
+        temporarilyAutoScalingRef.current = false;
+      });
+    });
     setIsViewingPast(false);
     scheduleOverlayDraw();
   };
