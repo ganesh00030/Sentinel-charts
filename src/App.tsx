@@ -1588,22 +1588,34 @@ export default function App() {
       });
       scheduleToastAutoDismiss(log.id, 9000);
 
-      const view = formatAlertToastDisplay(log);
-      const summary =
-        view.detailLine ||
-        (view.pairs.length > 0
-          ? `${view.pairs.slice(0, 4).join(', ')}${view.pairs.length > 4 ? ` +${view.pairs.length - 4}` : ''}`
-          : log.message);
-      const bodyParts = [summary, view.note ? `Note: ${view.note}` : null].filter(Boolean);
-      void dispatchDeviceAlertNotification({
-        id: log.id,
-        tag: orderFillTag,
-        symbol: log.symbol,
-        title: view.headerTitle,
-        body: bodyParts.join(' · '),
-        triggeredAt: log.triggeredAt,
-        allowForegroundWebNotification: view.isTest,
-      });
+      const pushChannelEnabled =
+        log.pushRequested !== undefined
+          ? log.pushRequested
+          : (Array.isArray(log.deliveredChannels) &&
+              (log.deliveredChannels.includes('fcm') ||
+                log.deliveredChannels.includes('web_push'))) ||
+            log.alertId === 'order_filled';
+      const alreadyPushedViaWebPush =
+        Array.isArray(log.deliveredChannels) && log.deliveredChannels.includes('web_push');
+
+      if (!isNativeAndroid() && pushChannelEnabled && !alreadyPushedViaWebPush) {
+        const view = formatAlertToastDisplay(log);
+        const summary =
+          view.detailLine ||
+          (view.pairs.length > 0
+            ? `${view.pairs.slice(0, 4).join(', ')}${view.pairs.length > 4 ? ` +${view.pairs.length - 4}` : ''}`
+            : log.message);
+        const bodyParts = [summary, view.note ? `Note: ${view.note}` : null].filter(Boolean);
+        void dispatchDeviceAlertNotification({
+          id: log.id,
+          tag: orderFillTag,
+          symbol: log.symbol,
+          title: view.headerTitle,
+          body: bodyParts.join(' · '),
+          triggeredAt: log.triggeredAt,
+          allowForegroundWebNotification: view.isTest,
+        });
+      }
     },
     [scheduleToastAutoDismiss, updateLastSeenAlertWatermark]
   );
@@ -7132,6 +7144,7 @@ export default function App() {
                     onVerifyTelegram={handleVerifyTelegram}
                     onSetupTelegramTopics={handleSetupTelegramTopics}
                     onOpenAuth={() => setAuthModalOpen(true)}
+                    onClosePanel={() => setBottomDrawerOpen(false)}
                   />
                 }
                 positions={replayPositions}

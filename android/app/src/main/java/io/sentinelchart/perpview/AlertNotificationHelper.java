@@ -23,6 +23,8 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public final class AlertNotificationHelper {
     public static final String CHANNEL_ID = "sentinel_alerts_high";
@@ -44,8 +46,71 @@ public final class AlertNotificationHelper {
     private static final String SEEN_IDS_KEY = "seen_alert_log_ids";
     private static final int MAX_SEEN_IDS = 200;
     private static final int ACCENT_COLOR_GREEN = 0xFF00FF9D;
+    private static volatile boolean appInForeground = false;
 
     private AlertNotificationHelper() {}
+
+    public static void setAppInForeground(boolean inForeground) {
+        appInForeground = inForeground;
+    }
+
+    public static boolean isAppInForeground() {
+        return appInForeground;
+    }
+
+    public static boolean isFcmConfigured(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            int appIdRes = ctx.getResources().getIdentifier(
+                "google_app_id",
+                "string",
+                ctx.getPackageName()
+            );
+            if (appIdRes == 0) return false;
+            Class<?> firebaseAppClass = Class.forName("com.google.firebase.FirebaseApp");
+            Object apps = firebaseAppClass.getMethod("getApps", Context.class).invoke(null, ctx);
+            return (apps instanceof java.util.List<?>) && !((java.util.List<?>) apps).isEmpty();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Prevents in-app alerts from popping OS push notifications and avoids duplicate
+     * local notifications when FCM already delivered the alert on Android.
+     */
+    public static boolean shouldSkipLocalNotificationForLog(Context ctx, JSONObject logItem) {
+        if (isAppInForeground()) {
+            return true;
+        }
+        if (logItem == null) {
+            return false;
+        }
+        String message = logItem.optString("message", "");
+        if (message.startsWith("[TEST]")) {
+            return true;
+        }
+        if (logItem.has("pushRequested") && !logItem.optBoolean("pushRequested", true)) {
+            return true;
+        }
+        JSONArray delivered = logItem.optJSONArray("deliveredChannels");
+        if (delivered != null) {
+            boolean onlyInApp = delivered.length() > 0;
+            for (int i = 0; i < delivered.length(); i++) {
+                String ch = delivered.optString(i, "");
+                if ("fcm".equals(ch)) {
+                    return true;
+                }
+                if (!"in_app".equals(ch)) {
+                    onlyInApp = false;
+                }
+            }
+            if (!logItem.has("pushRequested") && onlyInApp) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     public static long parseIsoToEpochMs(String iso) {
         if (iso == null) return -1L;

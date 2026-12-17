@@ -1170,14 +1170,28 @@ export class AppDatabase {
     message: string;
     note: string | null;
     deliveredChannels: string[];
+    pushRequested: boolean;
     triggeredAt: string;
     disarmed?: boolean;
   }> {
+    const smcRulePushMap = new Map<string, boolean>();
+    const smcConfig = this.getSmcEventConfig(userId);
+    if (smcConfig && Array.isArray(smcConfig.rules)) {
+      for (const rule of smcConfig.rules) {
+        if (!rule || typeof rule.id !== 'string') continue;
+        const rulePush =
+          !Array.isArray(rule.channels) ||
+          rule.channels.length === 0 ||
+          rule.channels.includes('fcm');
+        smcRulePushMap.set(rule.id, rulePush);
+      }
+    }
+
     const rows = this.db
       .prepare(
-        `SELECT id, alert_id, symbol, trigger_price, message, note, delivered_channels_json, triggered_at, disarmed
+        `SELECT id, alert_id, symbol, trigger_price, message, note, delivered_channels_json, channels_json, triggered_at, disarmed
          FROM (
-           SELECT al.id, al.alert_id, al.symbol, al.trigger_price, al.message, al.note, al.delivered_channels_json, al.triggered_at,
+           SELECT al.id, al.alert_id, al.symbol, al.trigger_price, al.message, al.note, al.delivered_channels_json, ar.channels_json, al.triggered_at,
                   CASE
                     WHEN ar.trigger_frequency = 'once' AND ar.active = 0 AND al.message NOT LIKE '[TEST]%' THEN 1
                     ELSE 0
@@ -1186,7 +1200,7 @@ export class AppDatabase {
            LEFT JOIN alert_rules ar ON ar.id = al.alert_id AND ar.user_id = al.user_id
            WHERE al.user_id = ?
            UNION ALL
-           SELECT id, rule_id AS alert_id, symbol, trigger_price, message, NULL AS note, delivered_channels_json, triggered_at, 0 AS disarmed
+           SELECT id, rule_id AS alert_id, symbol, trigger_price, message, NULL AS note, delivered_channels_json, NULL AS channels_json, triggered_at, 0 AS disarmed
            FROM smc_event_logs
            WHERE user_id = ?
          )
@@ -1203,15 +1217,35 @@ export class AppDatabase {
       } catch {
         // Fallback
       }
+      const alertId = String(r.alert_id);
+      let pushRequested =
+        deliveredChannels.includes('fcm') || deliveredChannels.includes('web_push');
+      if (!pushRequested) {
+        if (typeof r.channels_json === 'string' && r.channels_json.trim()) {
+          try {
+            const ruleChans = JSON.parse(r.channels_json);
+            if (Array.isArray(ruleChans) && ruleChans.length > 0) {
+              pushRequested = ruleChans.map(String).includes('fcm');
+            }
+          } catch {
+            // Keep default
+          }
+        } else if (smcRulePushMap.has(alertId)) {
+          pushRequested = smcRulePushMap.get(alertId) ?? false;
+        } else if (alertId === 'order_filled') {
+          pushRequested = true;
+        }
+      }
       const isDisarmed = Number(r.disarmed) === 1;
       return {
         id: String(r.id),
-        alertId: String(r.alert_id),
+        alertId,
         symbol: String(r.symbol),
         triggerPrice: Number(r.trigger_price),
         message: String(r.message),
         note: typeof r.note === 'string' && r.note.trim() ? r.note.trim() : null,
         deliveredChannels,
+        pushRequested,
         triggeredAt: String(r.triggered_at),
         ...(isDisarmed ? { disarmed: true } : {}),
       };

@@ -594,13 +594,16 @@ export async function dispatchDeviceAlertNotification(input: {
   body: string;
   triggeredAt?: string;
   allowForegroundWebNotification?: boolean;
+  forceLocalAndroidNotification?: boolean;
 }): Promise<boolean> {
-  const dedupeKey = input.tag || input.id;
-  if (!markDeviceNotificationDispatched(dedupeKey)) {
-    return false;
-  }
-
   if (isNativeAndroid()) {
+    if (!input.forceLocalAndroidNotification) {
+      return false;
+    }
+    const dedupeKey = input.tag || input.id;
+    if (!markDeviceNotificationDispatched(dedupeKey)) {
+      return false;
+    }
     try {
       const res = await SentinelDevice.showAlertNotification({
         id: dedupeKey,
@@ -613,6 +616,11 @@ export async function dispatchDeviceAlertNotification(input: {
     } catch {
       return false;
     }
+  }
+
+  const dedupeKey = input.tag || input.id;
+  if (!markDeviceNotificationDispatched(dedupeKey)) {
+    return false;
   }
 
   if (

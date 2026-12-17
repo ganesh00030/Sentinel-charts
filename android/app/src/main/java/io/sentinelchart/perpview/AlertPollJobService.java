@@ -307,7 +307,7 @@ public class AlertPollJobService extends JobService {
                         boolean isRecentFreshAlert =
                             triggeredMs > 0L &&
                             triggeredMs >= recentCutoffMs &&
-                            !message.startsWith("[TEST]");
+                            !AlertNotificationHelper.shouldSkipLocalNotificationForLog(ctx, item);
                         if (isRecentFreshAlert) {
                             String symbol = item.optString("symbol", "ALERT");
                             String note = item.optString("note", "");
@@ -358,12 +358,15 @@ public class AlertPollJobService extends JobService {
                         newestIso = triggeredAt;
                     }
 
-                    String message = item.optString("message", "");
-                    if (message.startsWith("[TEST]")) {
+                    String id = item.optString("id", "");
+                    if (AlertNotificationHelper.shouldSkipLocalNotificationForLog(ctx, item)) {
+                        if (!id.isEmpty()) {
+                            AlertNotificationHelper.markSeenAndCheckDuplicate(ctx, id);
+                        }
                         continue;
                     }
 
-                    String id = item.optString("id", "");
+                    String message = item.optString("message", "");
                     String symbol = item.optString("symbol", "ALERT");
                     String note = item.optString("note", "");
 

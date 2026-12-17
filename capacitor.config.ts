@@ -32,7 +32,7 @@ const config: CapacitorConfig = {
       backgroundColor: '#07090e',
     },
     PushNotifications: {
-      presentationOptions: ['badge', 'sound', 'alert'],
+      presentationOptions: [],
     },
   },
 };

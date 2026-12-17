@@ -54,6 +54,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        AlertNotificationHelper.setAppInForeground(true);
         Context appCtx = getApplicationContext();
         AlertNotificationHelper.clearLegacyMonitorNotification(appCtx);
         try {
@@ -71,6 +72,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onPause() {
+        AlertNotificationHelper.setAppInForeground(false);
         Context appCtx = getApplicationContext();
         try {
             if (
@@ -108,6 +110,12 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    @Override
+    public void onDestroy() {
+        AlertNotificationHelper.setAppInForeground(false);
+        super.onDestroy();
+    }
+
     @CapacitorPlugin(
         name = "SentinelDevice",
         permissions = {
@@ -138,26 +146,7 @@ public class MainActivity extends BridgeActivity {
 
         @PluginMethod
         public void isFcmConfigured(PluginCall call) {
-            boolean configured = false;
-            try {
-                Context ctx = getContext();
-                if (ctx != null) {
-                    int appIdRes = ctx.getResources().getIdentifier(
-                        "google_app_id",
-                        "string",
-                        ctx.getPackageName()
-                    );
-                    if (appIdRes != 0) {
-                        Class<?> firebaseAppClass = Class.forName("com.google.firebase.FirebaseApp");
-                        Object apps = firebaseAppClass.getMethod("getApps", Context.class).invoke(null, ctx);
-                        if (apps instanceof java.util.List<?> && !((java.util.List<?>) apps).isEmpty()) {
-                            configured = true;
-                        }
-                    }
-                }
-            } catch (Throwable ignored) {
-                configured = false;
-            }
+            boolean configured = AlertNotificationHelper.isFcmConfigured(getContext());
             JSObject result = new JSObject();
             result.put("configured", configured);
             call.resolve(result);

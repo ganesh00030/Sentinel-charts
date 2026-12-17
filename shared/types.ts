@@ -482,6 +482,8 @@ export interface AlertLogRecord {
   message: string;
   note?: string | null;
   deliveredChannels: string[];
+  /** Explicit server flag indicating whether Push (fcm) delivery was requested by the rule. */
+  pushRequested?: boolean;
   triggeredAt: string;
   disarmed?: boolean;
   ruleName?: string;

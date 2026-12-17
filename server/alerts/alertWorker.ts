@@ -1682,12 +1682,14 @@ export class AlertWorker {
 
     const primarySymbol = params.symbols[0] ?? 'BTCUSDT';
 
-    if (!isEnvFallbackUser && requestedChannels.includes('fcm')) {
+    const pushRequested = requestedChannels.includes('fcm');
+
+    if (!isEnvFallbackUser && pushRequested) {
       const ok = await this.sendFcmAlert(pushConfig.fcmToken, primarySymbol, params.message);
       if (ok) deliveredChannels.push('fcm');
     }
 
-    if (!isEnvFallbackUser && (requestedChannels.includes('fcm') || requestedChannels.includes('in_app'))) {
+    if (!isEnvFallbackUser && pushRequested) {
       try {
         const wpRes = await this.webPush.sendToUser(params.userId, {
           id: `smc_${params.ruleId}_${params.closeTimeMs}`,
@@ -1713,6 +1715,7 @@ export class AlertWorker {
       direction: params.direction,
       symbols: params.symbols,
       closeTimeMs: params.closeTimeMs,
+      pushRequested,
     };
 
     if (isEnvFallbackUser) {
@@ -1816,7 +1819,9 @@ export class AlertWorker {
       typeof rule.note === 'string' && rule.note.trim() ? rule.note.trim().slice(0, 240) : null;
     const fcmMessage = cleanNote ? `${message} · Note: ${cleanNote}` : message;
 
-    if (requestedChannels.includes('fcm')) {
+    const pushRequested = requestedChannels.includes('fcm');
+
+    if (pushRequested) {
       try {
         const ok = await this.sendFcmAlert(pushConfig.fcmToken, rule.symbol, fcmMessage, cleanNote);
         if (ok) deliveredChannels.push('fcm');
@@ -1825,7 +1830,7 @@ export class AlertWorker {
       }
     }
 
-    if (requestedChannels.includes('fcm') || requestedChannels.includes('in_app')) {
+    if (pushRequested) {
       try {
         const wpRes = await this.webPush.sendToUser(rule.userId, {
           id: `alert_${rule.id}_${Date.now()}`,
@@ -1859,6 +1864,7 @@ export class AlertWorker {
       ...baseLog,
       ...(cleanNote ? { note: cleanNote } : {}),
       ...(shouldDisarm ? { disarmed: true } : {}),
+      pushRequested,
       ruleName: `${rule.symbol} ${formatConditionLabel(rule.conditionType)}`,
       ruleIds: [rule.id],
       eventIds: [isPriceCond ? rule.conditionType : rule.conditionType],
@@ -2146,6 +2152,7 @@ export class AlertWorker {
 
     const enrichedLog: AlertLogRecord = {
       ...baseLog,
+      pushRequested: true,
       ruleName: content.pushTitle,
       ruleIds: [fillTag],
       eventIds: [

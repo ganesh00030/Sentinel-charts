@@ -455,6 +455,13 @@ public final class BackgroundAlertStreamManager {
                 AlertNotificationHelper.seedLastPollIsoIfEmpty(appCtx, triggeredAt);
             }
 
+            if (AlertNotificationHelper.shouldSkipLocalNotificationForLog(appCtx, log)) {
+                if (!id.isEmpty()) {
+                    AlertNotificationHelper.markSeenAndCheckDuplicate(appCtx, id);
+                }
+                return;
+            }
+
             String title = "SENTINEL Alert · " + symbol;
             String body = (!note.isEmpty() && !"null".equalsIgnoreCase(note))
                 ? (message + "\nNote: " + note)

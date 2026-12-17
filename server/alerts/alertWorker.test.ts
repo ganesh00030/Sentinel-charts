@@ -318,5 +318,108 @@ test('AlertWorker evaluates diagonal trendline alerts across live ticker updates
   }
 });
 
+test('AlertWorker and db.listAlertLogs isolate in_app-only alerts from Push/WebPush while marking pushRequested accurately', async () => {
+  const db = new AppDatabase(':memory:');
+  const { sentToUser, wsHub, bybitRest, telegram } = createStubEnv();
+  const webPushPayloads: Array<{ userId: string; title: string }> = [];
+  const worker = new AlertWorker(
+    db,
+    bybitRest as never,
+    wsHub as never,
+    telegram as never,
+    { batchWindowMs: 0 }
+  );
+  (
+    worker.webPush as unknown as {
+      sendToUser: (userId: string, payload: { title: string }) => Promise<{
+        attempted: number;
+        delivered: number;
+        removed: number;
+        failed: number;
+      }>;
+    }
+  ).sendToUser = async (userId: string, payload: { title: string }) => {
+    webPushPayloads.push({ userId, title: payload.title });
+    return { attempted: 1, delivered: 1, removed: 0, failed: 0 };
+  };
+
+  try {
+    const user = db.createUser('inapp-only@example.com', 'InApp Trader', 'scrypt:salt:hash');
+    const inAppRule = db.createAlert(user.id, {
+      symbol: 'ETHUSDT',
+      timeframe: '15',
+      conditionType: 'price_above',
+      thresholdValue: 3000,
+      channels: ['in_app'],
+      frequency: 'once',
+    });
+    const pushRule = db.createAlert(user.id, {
+      symbol: 'SOLUSDT',
+      timeframe: '15',
+      conditionType: 'price_below',
+      thresholdValue: 150,
+      channels: ['in_app', 'fcm'],
+      frequency: 'once',
+    });
+
+    db.upsertSmcEventConfig(
+      user.id,
+      [
+        {
+          id: 'smc-inapp-only',
+          name: 'In-App Only SMC',
+          enabled: true,
+          timeframes: ['15m'],
+          events: ['internal_choch'],
+          combine: 'any',
+          directions: ['bullish'],
+          trendFilter: 'any',
+          symbols: ['BTCUSDT'],
+          channels: ['in_app'],
+          updatedAt: Date.now(),
+        },
+      ],
+      ['BTCUSDT']
+    );
+    db.recordSmcEventTrigger({
+      ruleId: 'smc-inapp-only',
+      userId: user.id,
+      symbol: 'BTCUSDT',
+      triggerPrice: 95000,
+      message: '15m Internal CHoCH Bullish · BTCUSDT [In-App Only SMC]',
+      deliveredChannels: ['in_app'],
+    });
+
+    worker.refresh(false);
+    worker.handleTicker('ETHUSDT', { lastPrice: 2950 });
+    worker.handleTicker('ETHUSDT', { lastPrice: 3010 });
+    worker.handleTicker('SOLUSDT', { lastPrice: 155 });
+    worker.handleTicker('SOLUSDT', { lastPrice: 149 });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    const ethLive = sentToUser.find((m) => m.payload.log?.alertId === inAppRule.id)?.payload.log;
+    const solLive = sentToUser.find((m) => m.payload.log?.alertId === pushRule.id)?.payload.log;
+    assert.ok(ethLive);
+    assert.ok(solLive);
+    assert.equal(ethLive.pushRequested, false);
+    assert.equal(solLive.pushRequested, true);
+
+    assert.equal(webPushPayloads.length, 1);
+    assert.match(webPushPayloads[0].title, /SOLUSDT/);
+
+    const dbLogs = db.listAlertLogs(user.id, 10);
+    const ethDb = dbLogs.find((l) => l.alertId === inAppRule.id);
+    const solDb = dbLogs.find((l) => l.alertId === pushRule.id);
+    const smcDb = dbLogs.find((l) => l.alertId === 'smc-inapp-only');
+    assert.equal(ethDb?.pushRequested, false);
+    assert.equal(solDb?.pushRequested, true);
+    assert.equal(smcDb?.pushRequested, false);
+  } finally {
+    worker.stop();
+    db.close();
+  }
+});
+
+
 
 
