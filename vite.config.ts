@@ -24,17 +24,10 @@ export default defineConfig(() => {
           if (id !== RESOLVED_VIRTUAL_FIREBASE_CONFIG_ID) {
             return null;
           }
-          const cfgPath = path.resolve(import.meta.dirname, 'firebase-applet-config.json');
-          if (!fs.existsSync(cfgPath)) {
-            return 'export default {};';
-          }
-          try {
-            const raw = fs.readFileSync(cfgPath, 'utf8');
-            const parsed = JSON.parse(raw);
-            return `export default ${JSON.stringify(parsed)};`;
-          } catch {
-            return 'export default {};';
-          }
+          // Never bake firebase-applet-config.json into static JS bundles (which would leak apiKey
+          // into dist/ or Capacitor assets). Web & Render load public Firebase config dynamically at
+          // runtime via /runtime-firebase-config.js; offline APK builds use CI VITE_FIREBASE_* envs.
+          return 'export default {};';
         },
       },
       // Copies src/assets into dist/ so root-relative URLs like

@@ -99,3 +99,16 @@ test('resolveFirebaseConfigFromSources drops stale baseConfig databaseId when ov
   assert.equal(resolved.oAuthClientId, undefined);
 });
 
+test('vite build config never embeds firebase-applet-config.json and root .gitignore blocks generated Capacitor assets', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const viteCfg = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+  assert.equal(/readFileSync[\s\S]*firebase-applet-config\.json/.test(viteCfg), false);
+  assert.ok(viteCfg.includes("return 'export default {};';"));
+
+  const rootGitignore = fs.readFileSync(path.resolve(process.cwd(), '.gitignore'), 'utf8');
+  assert.ok(rootGitignore.includes('android/app/src/main/assets/public/'));
+  assert.ok(rootGitignore.includes('firebase-applet-config.json'));
+});
+
+
