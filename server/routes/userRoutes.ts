@@ -190,6 +190,35 @@ const ALLOWED_CHANNELS = new Set(['in_app', 'telegram', 'fcm']);
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 const MAX_SNAPSHOT_BYTES = 2_000_000;
 
+function sanitizeTrailingStopPayload(
+  raw: unknown
+): PaperPosition['trailingStop'] | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const t = raw as Record<string, unknown>;
+  const callbackDist =
+    typeof t.callbackDist === 'number' && Number.isFinite(t.callbackDist) && t.callbackDist > 0
+      ? t.callbackDist
+      : 0;
+  if (callbackDist <= 0) return undefined;
+  const activationPrice =
+    typeof t.activationPrice === 'number' &&
+    Number.isFinite(t.activationPrice) &&
+    t.activationPrice > 0
+      ? t.activationPrice
+      : undefined;
+  const stepSize =
+    typeof t.stepSize === 'number' && Number.isFinite(t.stepSize) && t.stepSize > 0
+      ? t.stepSize
+      : undefined;
+  const activated = t.activated === true;
+  return {
+    callbackDist,
+    ...(activationPrice !== undefined ? { activationPrice } : {}),
+    ...(stepSize !== undefined ? { stepSize } : {}),
+    ...(activated ? { activated } : {}),
+  };
+}
+
 function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -216,6 +245,15 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
           ? p.entryPrice
           : 0;
       if (!id || !symbol || !side || !qty || !entryPrice) continue;
+      const trailingStop = sanitizeTrailingStopPayload(p.trailingStop);
+      const initialQty =
+        typeof p.initialQty === 'number' && Number.isFinite(p.initialQty) && p.initialQty > 0
+          ? p.initialQty
+          : undefined;
+      const lastQty =
+        typeof p.lastQty === 'number' && Number.isFinite(p.lastQty) && p.lastQty > 0
+          ? p.lastQty
+          : undefined;
       positions.push({
         id,
         symbol,
@@ -234,6 +272,9 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
           typeof p.stopLoss === 'number' && Number.isFinite(p.stopLoss) && p.stopLoss > 0
             ? p.stopLoss
             : null,
+        ...(trailingStop ? { trailingStop } : {}),
+        ...(initialQty !== undefined ? { initialQty } : {}),
+        ...(lastQty !== undefined ? { lastQty } : {}),
         ...(typeof p.orderCreatedAt === 'number' &&
         Number.isFinite(p.orderCreatedAt) &&
         p.orderCreatedAt > 0
@@ -268,6 +309,11 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
       const price =
         typeof o.price === 'number' && Number.isFinite(o.price) && o.price > 0 ? o.price : 0;
       if (!id || !symbol || !side || !orderType || !qty || !price) continue;
+      const trailingStop = sanitizeTrailingStopPayload(o.trailingStop);
+      const ocoGroupId =
+        typeof o.ocoGroupId === 'string' && o.ocoGroupId.trim()
+          ? o.ocoGroupId.trim().slice(0, 80)
+          : undefined;
       orders.push({
         id,
         symbol,
@@ -287,6 +333,10 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
           typeof o.stopLoss === 'number' && Number.isFinite(o.stopLoss) && o.stopLoss > 0
             ? o.stopLoss
             : null,
+        ...(trailingStop ? { trailingStop } : {}),
+        ...(o.postOnly === true ? { postOnly: true } : {}),
+        ...(o.reduceOnly === true ? { reduceOnly: true } : {}),
+        ...(ocoGroupId ? { ocoGroupId } : {}),
         createdAt:
           typeof o.createdAt === 'number' && Number.isFinite(o.createdAt)
             ? o.createdAt
@@ -342,6 +392,7 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
         ...(leverage !== undefined ? { leverage } : {}),
         pnlUsd,
         reason,
+        ...(h.partial === true ? { partial: true } : {}),
         ...(orderCreatedAt !== undefined ? { orderCreatedAt } : {}),
         ...(openedAt !== undefined ? { openedAt } : {}),
         closedAt:

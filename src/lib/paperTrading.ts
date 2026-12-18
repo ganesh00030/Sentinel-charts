@@ -3,6 +3,7 @@ import type {
   PaperClosedTrade,
   PaperOrder,
   PaperPosition,
+  PaperTrailingStopConfig,
   TradeExecutionMarker,
 } from '../../shared/types';
 
@@ -10,7 +11,10 @@ export const PAPER_ACCOUNT_STORAGE_KEY = 'sentinel_paper_account_v1';
 export const DEFAULT_PAPER_BALANCE_USD = 10_000;
 const MAX_PAPER_EXECUTIONS = 200;
 
-export function createDefaultPaperAccount(startingBalanceUsd = DEFAULT_PAPER_BALANCE_USD): PaperAccountState {
+export function createDefaultPaperAccount(
+  startingBalanceUsd = DEFAULT_PAPER_BALANCE_USD,
+  updatedAt = 0
+): PaperAccountState {
   return {
     balanceUsd: startingBalanceUsd,
     startingBalanceUsd,
@@ -18,7 +22,7 @@ export function createDefaultPaperAccount(startingBalanceUsd = DEFAULT_PAPER_BAL
     orders: [],
     history: [],
     executions: [],
-    updatedAt: 0,
+    updatedAt,
   };
 }
 
@@ -126,8 +130,11 @@ export function resolveMergedPaperAccount(
       shouldPushLocalToCloud: true,
     };
   }
-  if (remoteTs >= localTs) {
+  if (remoteTs > localTs) {
     return { state: cleanRemote, shouldPushLocalToCloud: false };
+  }
+  if (remoteTs === localTs) {
+    return { state: local, shouldPushLocalToCloud: false };
   }
   return { state: local, shouldPushLocalToCloud: true };
 }
@@ -235,6 +242,165 @@ export function sanitizeBracketLevels(
   return { takeProfit: validTp, stopLoss: validSl };
 }
 
+function countStepDecimals(step: number): number {
+  if (!Number.isFinite(step) || step <= 0) return 6;
+  const str = step.toExponential();
+  const expIdx = str.indexOf('e-');
+  if (expIdx >= 0) {
+    const exp = Number(str.slice(expIdx + 2));
+    return Number.isFinite(exp) ? Math.min(8, exp) : 6;
+  }
+  const fixed = String(step);
+  const dot = fixed.indexOf('.');
+  return dot >= 0 ? Math.min(8, fixed.length - dot - 1) : 0;
+}
+
+export function roundQtyToStep(qty: number, qtyStep = 0.0001): number {
+  if (!Number.isFinite(qty) || qty <= 0) return 0;
+  const safeStep = Number.isFinite(qtyStep) && qtyStep > 0 ? qtyStep : 0.0001;
+  const decimals = countStepDecimals(safeStep);
+  const floored = Math.floor(qty / safeStep + 1e-9) * safeStep;
+  return Number(floored.toFixed(decimals));
+}
+
+export function canPlacePostOnlyLimitOrder(
+  side: 'Buy' | 'Sell',
+  limitPrice: number,
+  livePrice?: number
+): boolean {
+  if (typeof livePrice !== 'number' || !Number.isFinite(livePrice) || livePrice <= 0) {
+    return true;
+  }
+  return side === 'Buy' ? limitPrice < livePrice : limitPrice > livePrice;
+}
+
+export function sanitizeTrailingStopConfig(
+  raw: PaperTrailingStopConfig | null | undefined
+): PaperTrailingStopConfig | undefined {
+  if (!raw || !Number.isFinite(raw.callbackDist) || raw.callbackDist <= 0) {
+    return undefined;
+  }
+  const activationPrice =
+    typeof raw.activationPrice === 'number' &&
+    Number.isFinite(raw.activationPrice) &&
+    raw.activationPrice > 0
+      ? raw.activationPrice
+      : undefined;
+  const stepSize =
+    typeof raw.stepSize === 'number' && Number.isFinite(raw.stepSize) && raw.stepSize > 0
+      ? raw.stepSize
+      : undefined;
+  const activated = activationPrice === undefined ? true : Boolean(raw.activated);
+  return {
+    callbackDist: raw.callbackDist,
+    ...(activationPrice !== undefined ? { activationPrice } : {}),
+    ...(stepSize !== undefined ? { stepSize } : {}),
+    activated,
+  };
+}
+
+/**
+ * Ratchets a position's Stop Loss monotonically using its stepped trailing stop config.
+ * Evaluates strictly against the favorable price extreme (high for Long, low for Short)
+ * and never loosens an existing Stop Loss.
+ */
+export function applyTrailingStopRatchet(
+  pos: PaperPosition,
+  marketHigh: number,
+  marketLow = marketHigh,
+  nowMs = Date.now()
+): { position: PaperPosition; changed: boolean } {
+  const cfg = pos.trailingStop;
+  if (!cfg || !Number.isFinite(cfg.callbackDist) || cfg.callbackDist <= 0) {
+    return { position: pos, changed: false };
+  }
+  const extremePrice = pos.side === 'Buy' ? marketHigh : marketLow;
+  if (!Number.isFinite(extremePrice) || extremePrice <= 0) {
+    return { position: pos, changed: false };
+  }
+
+  let isActivated = cfg.activationPrice === undefined || cfg.activated === true;
+  if (!isActivated && cfg.activationPrice !== undefined) {
+    if (
+      (pos.side === 'Buy' && extremePrice >= cfg.activationPrice) ||
+      (pos.side === 'Sell' && extremePrice <= cfg.activationPrice)
+    ) {
+      isActivated = true;
+    }
+  }
+
+  if (!isActivated) {
+    return { position: pos, changed: false };
+  }
+
+  let candidateSl =
+    pos.side === 'Buy'
+      ? extremePrice - cfg.callbackDist
+      : extremePrice + cfg.callbackDist;
+
+  if (!Number.isFinite(candidateSl) || candidateSl <= 0) {
+    return { position: pos, changed: false };
+  }
+
+  const currentSl = pos.stopLoss;
+  if (cfg.stepSize && Number.isFinite(cfg.stepSize) && cfg.stepSize > 0) {
+    const step = cfg.stepSize;
+    if (currentSl !== null && Number.isFinite(currentSl)) {
+      if (pos.side === 'Buy') {
+        const delta = candidateSl - currentSl;
+        if (delta < step - 1e-12) {
+          candidateSl = currentSl;
+        } else {
+          const steps = Math.floor((delta + 1e-12) / step);
+          candidateSl = currentSl + steps * step;
+        }
+      } else {
+        const delta = currentSl - candidateSl;
+        if (delta < step - 1e-12) {
+          candidateSl = currentSl;
+        } else {
+          const steps = Math.floor((delta + 1e-12) / step);
+          candidateSl = currentSl - steps * step;
+        }
+      }
+    } else {
+      candidateSl =
+        pos.side === 'Buy'
+          ? Math.floor(candidateSl / step) * step
+          : Math.ceil(candidateSl / step) * step;
+    }
+  }
+
+  let slUpdated = false;
+  let nextSl = currentSl;
+  if (currentSl === null || !Number.isFinite(currentSl)) {
+    nextSl = candidateSl;
+    slUpdated = true;
+  } else if (pos.side === 'Buy' && candidateSl > currentSl + 1e-12) {
+    nextSl = candidateSl;
+    slUpdated = true;
+  } else if (pos.side === 'Sell' && candidateSl < currentSl - 1e-12) {
+    nextSl = candidateSl;
+    slUpdated = true;
+  }
+
+  const activationChanged = cfg.activated !== true;
+  if (!slUpdated && !activationChanged) {
+    return { position: pos, changed: false };
+  }
+
+  const nextPos: PaperPosition = {
+    ...pos,
+    stopLoss: nextSl,
+    trailingStop: {
+      ...cfg,
+      activated: true,
+    },
+    ...(slUpdated ? { stopLossUpdatedAt: Math.max(nowMs, pos.openedAt) } : {}),
+  };
+  return { position: nextPos, changed: true };
+}
+
 export function placePaperOrder(
   account: PaperAccountState,
   input: {
@@ -248,16 +414,45 @@ export function placePaperOrder(
     leverage: number;
     takeProfit: number | null;
     stopLoss: number | null;
+    trailingStop?: PaperTrailingStopConfig;
+    postOnly?: boolean;
+    reduceOnly?: boolean;
+    ocoGroupId?: string;
     sourceDrawingId?: string;
     nowMs?: number;
   }
 ): PaperAccountState {
+  if (!Number.isFinite(input.qty) || input.qty <= 0) {
+    return account;
+  }
   const now = input.nowMs ?? Date.now();
   const hasLive =
     typeof input.livePrice === 'number' &&
     Number.isFinite(input.livePrice) &&
     input.livePrice > 0;
   const live = hasLive ? input.livePrice! : input.entryPrice;
+  const trailingStop = sanitizeTrailingStopConfig(input.trailingStop);
+
+  // Post-Only Limit orders reject immediately if they would cross the book as taker
+  if (
+    input.postOnly &&
+    input.orderType === 'Limit' &&
+    !canPlacePostOnlyLimitOrder(input.side, input.entryPrice, hasLive ? live : undefined)
+  ) {
+    return account;
+  }
+
+  // Reduce-Only checks: must have opposing open position on the same symbol
+  let effectiveQty = input.qty;
+  if (input.reduceOnly) {
+    const opposingTotal = account.positions
+      .filter((p) => p.symbol === input.symbol && p.side !== input.side)
+      .reduce((sum, p) => sum + p.qty, 0);
+    if (opposingTotal <= 1e-12) {
+      return account;
+    }
+    effectiveQty = Math.min(effectiveQty, opposingTotal);
+  }
 
   // Determine whether this order fills immediately (Market, or already-marketable Limit/Stop)
   const isMarketableLimit =
@@ -270,7 +465,29 @@ export function placePaperOrder(
     (input.side === 'Buy' ? live >= input.entryPrice : live <= input.entryPrice);
 
   if (input.orderType === 'Market' || isMarketableLimit || isMarketableStop) {
-    const fillPrice = input.orderType === 'Market' ? live : live;
+    const fillPrice = live;
+    if (input.reduceOnly) {
+      let remainingClose = effectiveQty;
+      let nextAcc = account;
+      const opposing = account.positions.filter(
+        (p) => p.symbol === input.symbol && p.side !== input.side
+      );
+      for (const pos of opposing) {
+        if (remainingClose <= 1e-12) break;
+        if (remainingClose >= pos.qty - 1e-12) {
+          remainingClose = Math.max(0, remainingClose - pos.qty);
+          nextAcc = closePaperPosition(nextAcc, pos.id, fillPrice, 'manual', now);
+        } else {
+          nextAcc = closePartialPaperPosition(nextAcc, pos.id, remainingClose, fillPrice, {
+            isQty: true,
+            nowMs: now,
+          });
+          remainingClose = 0;
+        }
+      }
+      return nextAcc;
+    }
+
     const { takeProfit, stopLoss } = sanitizeBracketLevels(
       input.side,
       fillPrice,
@@ -281,11 +498,13 @@ export function placePaperOrder(
       id: input.id,
       symbol: input.symbol,
       side: input.side,
-      qty: input.qty,
+      qty: effectiveQty,
+      initialQty: effectiveQty,
       entryPrice: fillPrice,
       leverage: input.leverage,
       takeProfit,
       stopLoss,
+      ...(trailingStop ? { trailingStop } : {}),
       orderCreatedAt: now,
       openedAt: now,
     };
@@ -295,7 +514,7 @@ export function placePaperOrder(
       symbol: input.symbol,
       side: input.side,
       action: 'entry',
-      qty: input.qty,
+      qty: effectiveQty,
       price: fillPrice,
       execTimeMs: now,
       orderType: input.orderType,
@@ -322,11 +541,15 @@ export function placePaperOrder(
     symbol: input.symbol,
     side: input.side,
     orderType: input.orderType,
-    qty: input.qty,
+    qty: effectiveQty,
     price: input.entryPrice,
     leverage: input.leverage,
     takeProfit,
     stopLoss,
+    ...(trailingStop ? { trailingStop } : {}),
+    ...(input.postOnly ? { postOnly: true } : {}),
+    ...(input.reduceOnly ? { reduceOnly: true } : {}),
+    ...(input.ocoGroupId ? { ocoGroupId: input.ocoGroupId } : {}),
     createdAt: now,
   };
   const nextUpdatedAt = Math.max(now, (account.updatedAt ?? 0) + 1);
@@ -335,6 +558,79 @@ export function placePaperOrder(
     orders: [order, ...account.orders],
     updatedAt: nextUpdatedAt,
   };
+}
+
+export interface PlacePaperOcoOrderLeg {
+  id: string;
+  side: 'Buy' | 'Sell';
+  orderType: 'Limit' | 'Stop';
+  qty: number;
+  entryPrice: number;
+  takeProfit: number | null;
+  stopLoss: number | null;
+  postOnly?: boolean;
+  reduceOnly?: boolean;
+  trailingStop?: PaperTrailingStopConfig;
+}
+
+/**
+ * Places a linked pair of One-Cancels-Other (OCO) paper orders sharing `ocoGroupId`.
+ * When either leg fills, the evaluation engine automatically cancels the sibling leg.
+ */
+export function placePaperOcoOrders(
+  account: PaperAccountState,
+  input: {
+    ocoGroupId: string;
+    symbol: string;
+    leverage: number;
+    livePrice?: number;
+    primary: PlacePaperOcoOrderLeg;
+    secondary: PlacePaperOcoOrderLeg;
+    nowMs?: number;
+  }
+): { next: PaperAccountState; placed: boolean; reason?: string } {
+  const now = input.nowMs ?? Date.now();
+  const legs = [input.primary, input.secondary];
+  for (const leg of legs) {
+    if (!Number.isFinite(leg.qty) || leg.qty <= 0 || !Number.isFinite(leg.entryPrice) || leg.entryPrice <= 0) {
+      return { next: account, placed: false, reason: 'Invalid OCO leg quantity or price.' };
+    }
+    if (leg.postOnly && leg.orderType === 'Limit' && !canPlacePostOnlyLimitOrder(leg.side, leg.entryPrice, input.livePrice)) {
+      return { next: account, placed: false, reason: 'Post-Only OCO limit leg would cross the market.' };
+    }
+  }
+
+  let acc = account;
+  for (let i = 0; i < legs.length; i += 1) {
+    const leg = legs[i];
+    const beforeCount = acc.orders.length + acc.positions.length;
+    acc = placePaperOrder(acc, {
+      id: leg.id,
+      symbol: input.symbol,
+      side: leg.side,
+      orderType: leg.orderType,
+      qty: leg.qty,
+      entryPrice: leg.entryPrice,
+      livePrice: input.livePrice,
+      leverage: input.leverage,
+      takeProfit: leg.takeProfit,
+      stopLoss: leg.stopLoss,
+      trailingStop: leg.trailingStop,
+      postOnly: leg.postOnly,
+      reduceOnly: leg.reduceOnly,
+      ocoGroupId: input.ocoGroupId,
+      nowMs: now,
+    });
+    const afterCount = acc.orders.length + acc.positions.length;
+    // If the first leg immediately filled at market, do NOT place the sibling leg (OCO auto-cancelled)
+    if (acc.positions.length > account.positions.length && i === 0) {
+      return { next: acc, placed: true };
+    }
+    if (afterCount === beforeCount) {
+      return { next: account, placed: false, reason: 'OCO order leg rejected.' };
+    }
+  }
+  return { next: acc, placed: true };
 }
 
 export function closePaperPosition(
@@ -379,6 +675,94 @@ export function closePaperPosition(
     balanceUsd: Math.max(0, account.balanceUsd + pnlUsd),
     positions: account.positions.filter((p) => p.id !== positionId),
     history: [closed, ...account.history].slice(0, 80),
+    executions: [exitExec, ...(account.executions ?? [])].slice(0, MAX_PAPER_EXECUTIONS),
+    updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
+  };
+}
+
+/**
+ * Partially closes (scales out) an open paper position with exact lot-step (`qtyStep`) precision.
+ * Automatically preserves remaining TP/SL/trailingStop, logs a `partial: true` closed trade record,
+ * and delegates to a full close if the remaining quantity falls below `minOrderQty`.
+ */
+export function closePartialPaperPosition(
+  account: PaperAccountState,
+  positionId: string,
+  closePctOrQty: number,
+  exitPrice: number,
+  options?: {
+    isQty?: boolean;
+    qtyStep?: number;
+    minOrderQty?: number;
+    nowMs?: number;
+  }
+): PaperAccountState {
+  const target = account.positions.find((p) => p.id === positionId);
+  if (!target || !Number.isFinite(closePctOrQty) || closePctOrQty <= 0) return account;
+
+  const nowMs = options?.nowMs ?? Date.now();
+  const qtyStep = options?.qtyStep && options.qtyStep > 0 ? options.qtyStep : 0.0001;
+  const minOrderQty = options?.minOrderQty && options.minOrderQty > 0 ? options.minOrderQty : qtyStep;
+  const rawCloseQty = options?.isQty ? closePctOrQty : (target.qty * Math.min(100, closePctOrQty)) / 100;
+  const steppedCloseQty = roundQtyToStep(rawCloseQty, qtyStep);
+
+  if (steppedCloseQty <= 0) return account;
+
+  const remainingRaw = target.qty - steppedCloseQty;
+  const remainingQty = roundQtyToStep(Math.max(0, remainingRaw), qtyStep);
+  if (steppedCloseQty >= target.qty - 1e-12 || remainingQty < minOrderQty - 1e-12) {
+    return closePaperPosition(account, positionId, exitPrice, 'manual', nowMs);
+  }
+
+  const safeExit = Number.isFinite(exitPrice) && exitPrice > 0 ? exitPrice : target.entryPrice;
+  const diff = target.side === 'Buy' ? safeExit - target.entryPrice : target.entryPrice - safeExit;
+  const pnlUsd = diff * steppedCloseQty;
+
+  const closedPart: PaperClosedTrade = {
+    id: `${target.id}-part-${nowMs}-${Math.random().toString(36).slice(2, 5)}`,
+    symbol: target.symbol,
+    side: target.side,
+    qty: steppedCloseQty,
+    entryPrice: target.entryPrice,
+    exitPrice: safeExit,
+    leverage: target.leverage,
+    pnlUsd,
+    reason: 'manual',
+    partial: true,
+    orderCreatedAt: target.orderCreatedAt ?? target.openedAt,
+    openedAt: target.openedAt,
+    closedAt: nowMs,
+  };
+
+  const exitExec: TradeExecutionMarker = {
+    id: `${target.id}-part-exit-${nowMs}`,
+    broker: 'paper',
+    symbol: target.symbol,
+    side: target.side === 'Buy' ? 'Sell' : 'Buy',
+    action: 'exit',
+    qty: steppedCloseQty,
+    price: safeExit,
+    execTimeMs: nowMs,
+    reason: 'manual',
+    pnlUsd,
+  };
+
+  const nextPositions = account.positions.map((pos) =>
+    pos.id === positionId
+      ? {
+          ...pos,
+          qty: remainingQty,
+          initialQty: pos.initialQty ?? pos.qty,
+          lastQty: remainingQty,
+        }
+      : pos
+  );
+
+  return {
+    ...account,
+    balanceUsd: Math.max(0, account.balanceUsd + pnlUsd),
+    positions: nextPositions,
+    history: [closedPart, ...account.history].slice(0, 80),
     executions: [exitExec, ...(account.executions ?? [])].slice(0, MAX_PAPER_EXECUTIONS),
     updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
   };
@@ -526,7 +910,11 @@ export function updatePaperOrderLevels(
 export function updatePaperPositionLevels(
   account: PaperAccountState,
   positionId: string,
-  patch: { takeProfit?: number | null; stopLoss?: number | null },
+  patch: {
+    takeProfit?: number | null;
+    stopLoss?: number | null;
+    trailingStop?: PaperTrailingStopConfig | null;
+  },
   livePrice?: number,
   nowMs = Date.now()
 ): PaperAccountState {
@@ -559,6 +947,14 @@ export function updatePaperPositionLevels(
       takeProfit: sanitized.takeProfit,
       stopLoss: sanitized.stopLoss,
     };
+    if (patch.trailingStop !== undefined) {
+      const sanitizedTrail = sanitizeTrailingStopConfig(patch.trailingStop);
+      if (sanitizedTrail) {
+        nextPos.trailingStop = sanitizedTrail;
+      } else {
+        delete nextPos.trailingStop;
+      }
+    }
     if (nextTpUpdatedAt !== undefined) {
       nextPos.takeProfitUpdatedAt = nextTpUpdatedAt;
     } else {
@@ -673,12 +1069,19 @@ export function evaluatePaperAccountOnPrice(
         pnlUsd,
       });
     } else {
-      survivingPositions.push(pos);
+      const trailed = applyTrailingStopRatchet(pos, livePrice, livePrice, safePriceTimeMs);
+      if (trailed.changed) changed = true;
+      survivingPositions.push(trailed.position);
     }
   }
 
-  // 2. Check pending Limit / Stop orders created at or before this tick for fill
+  // 2. Check pending Limit / Stop orders created at or before this tick for fill (with OCO sibling cancellation)
+  const triggeredOcoGroups = new Set<string>();
   for (const ord of account.orders) {
+    if (ord.ocoGroupId && triggeredOcoGroups.has(ord.ocoGroupId)) {
+      changed = true;
+      continue;
+    }
     if (ord.symbol !== symbol || safePriceTimeMs < ord.createdAt) {
       remainingOrders.push(ord);
       continue;
@@ -695,6 +1098,7 @@ export function evaluatePaperAccountOnPrice(
     if (shouldFill) {
       changed = true;
       filledOrderIds.push(ord.id);
+      if (ord.ocoGroupId) triggeredOcoGroups.add(ord.ocoGroupId);
       const { takeProfit, stopLoss } = sanitizeBracketLevels(
         ord.side,
         ord.price,
@@ -707,10 +1111,12 @@ export function evaluatePaperAccountOnPrice(
         symbol: ord.symbol,
         side: ord.side,
         qty: ord.qty,
+        initialQty: ord.qty,
         entryPrice: ord.price,
         leverage: ord.leverage,
         takeProfit,
         stopLoss,
+        ...(ord.trailingStop ? { trailingStop: ord.trailingStop } : {}),
         orderCreatedAt: ord.createdAt,
         openedAt,
       });
@@ -730,6 +1136,11 @@ export function evaluatePaperAccountOnPrice(
     }
   }
 
+  const finalRemainingOrders =
+    triggeredOcoGroups.size > 0
+      ? remainingOrders.filter((o) => !o.ocoGroupId || !triggeredOcoGroups.has(o.ocoGroupId))
+      : remainingOrders;
+
   if (!changed) {
     return { next: account, changed: false, filledOrderIds: [], closedPositionIds: [] };
   }
@@ -742,7 +1153,7 @@ export function evaluatePaperAccountOnPrice(
       ...account,
       balanceUsd,
       positions: [...newlyFilledPositions, ...survivingPositions],
-      orders: remainingOrders,
+      orders: finalRemainingOrders,
       history: nextHistory.slice(0, 80),
       executions: nextExecutions.slice(0, MAX_PAPER_EXECUTIONS),
       updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
@@ -961,16 +1372,23 @@ export function evaluatePaperAccountOnCandles(
             pnlUsd,
           });
         } else {
-          survivingPositions.push(pos);
+          const trailed = applyTrailingStopRatchet(pos, bar.high, bar.low, barStartMs);
+          if (trailed.changed) changed = true;
+          survivingPositions.push(trailed.position);
         }
       }
       openPositions = survivingPositions;
     }
 
-    // 2. Check resting orders created strictly before this candle opened
+    // 2. Check resting orders created strictly before this candle opened (with OCO sibling cancel)
     if (openOrders.length > 0) {
       const remainingOrders: PaperOrder[] = [];
+      const triggeredOcoGroups = new Set<string>();
       for (const ord of openOrders) {
+        if (ord.ocoGroupId && triggeredOcoGroups.has(ord.ocoGroupId)) {
+          changed = true;
+          continue;
+        }
         if (ord.symbol !== symbol || barStartMs <= ord.createdAt) {
           remainingOrders.push(ord);
           continue;
@@ -991,6 +1409,7 @@ export function evaluatePaperAccountOnCandles(
 
         changed = true;
         filledOrderIds.push(ord.id);
+        if (ord.ocoGroupId) triggeredOcoGroups.add(ord.ocoGroupId);
         const { takeProfit, stopLoss } = sanitizeBracketLevels(
           ord.side,
           ord.price,
@@ -1030,10 +1449,12 @@ export function evaluatePaperAccountOnCandles(
           symbol: ord.symbol,
           side: ord.side,
           qty: ord.qty,
+          initialQty: ord.qty,
           entryPrice: ord.price,
           leverage: ord.leverage,
           takeProfit,
           stopLoss,
+          ...(ord.trailingStop ? { trailingStop: ord.trailingStop } : {}),
           orderCreatedAt: ord.createdAt,
           openedAt: fillAt,
         };
@@ -1104,7 +1525,10 @@ export function evaluatePaperAccountOnCandles(
           openPositions.unshift(openedPos);
         }
       }
-      openOrders = remainingOrders;
+      openOrders =
+        triggeredOcoGroups.size > 0
+          ? remainingOrders.filter((o) => !o.ocoGroupId || !triggeredOcoGroups.has(o.ocoGroupId))
+          : remainingOrders;
     }
   }
 

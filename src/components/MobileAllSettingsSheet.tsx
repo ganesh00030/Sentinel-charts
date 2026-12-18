@@ -1,5 +1,6 @@
 import {
   ArrowLeftRight,
+  BarChart3,
   Bell,
   Calendar,
   Camera,
@@ -47,6 +48,7 @@ interface MobileAllSettingsSheetProps {
   onOpenNotes: () => void;
   onOpenWatchlist: () => void;
   onOpenSymbolSearch: () => void;
+  onOpenBacktester?: () => void;
   onOpenAuth: () => void;
   onClose: () => void;
 }
@@ -85,6 +87,7 @@ export function MobileAllSettingsSheet({
   onOpenNotes,
   onOpenWatchlist,
   onOpenSymbolSearch,
+  onOpenBacktester,
   onOpenAuth,
   onClose,
 }: MobileAllSettingsSheetProps) {
@@ -328,6 +331,18 @@ export function MobileAllSettingsSheet({
                   <Search className="w-4 h-4 text-muted-foreground shrink-0" aria-hidden="true" />
                   <span className="truncate">Search Perps</span>
                 </Button>
+
+                {onOpenBacktester && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => runAndClose(onOpenBacktester)}
+                    className="justify-start gap-2 px-3 py-2 h-auto rounded-lg bg-background/60 border-border hover:border-chart-2 text-xs text-foreground"
+                  >
+                    <BarChart3 className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
+                    <span className="truncate">Strategy Backtester</span>
+                  </Button>
+                )}
               </div>
             </section>
 

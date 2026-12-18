@@ -104,6 +104,7 @@ import {
   sortDrawingTemplates,
   spreadSelectedAxisTagPositions,
   upsertDrawingTemplate,
+  VELA_DRAWINGS_DOC_UPDATED_EVENT,
   VELA_TRENDLINE_ORTHO_EVENT,
   type VelaAutoLockControllerHandle,
   type VelaDrawingControllerHandle,
@@ -974,7 +975,9 @@ export const TradingChartPane = memo(function TradingChartPane({
           const patches = computeAutoLockBulkPatches(chart.drawings.all(), nextOn);
           if (patches.length > 0) {
             chart.drawings.updateMany(patches);
-            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON(), {
+              source: `pane:${bridgeIdRef.current}`,
+            });
           }
           const native = getVelaNativeRenderer(chart) as {
             userDrawings?: {
@@ -1514,7 +1517,9 @@ export const TradingChartPane = memo(function TradingChartPane({
           try {
             if (target.locked) chart.drawings.lock(id, false);
             chart.drawings.remove(id);
-            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON(), {
+              source: `pane:${bridgeIdRef.current}`,
+            });
             emitDrawingUiState();
           } catch {
             // Safe guard
@@ -1547,7 +1552,9 @@ export const TradingChartPane = memo(function TradingChartPane({
           .map((d) => d.id);
         if (unlockedIds.length === 0) return;
         chart.drawings.removeMany(unlockedIds);
-        saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+        saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON(), {
+          source: `pane:${bridgeIdRef.current}`,
+        });
         emitDrawingUiState();
       },
       all: () => chartRef.current?.drawings.all() ?? [],
@@ -1563,11 +1570,22 @@ export const TradingChartPane = memo(function TradingChartPane({
         try {
           if (doc) {
             const docToLoad = autoLockRef.current ? enforceAutoLockOnDoc(doc) : doc;
-            chart.drawings.fromJSON(docToLoad);
-            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON(), { silent });
+            const currentJson = chart.drawings.toJSON();
+            if (JSON.stringify(currentJson.drawings ?? []) !== JSON.stringify(docToLoad.drawings ?? [])) {
+              chart.drawings.fromJSON(docToLoad);
+            }
+            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON(), {
+              silent,
+              source: `pane:${bridgeIdRef.current}`,
+            });
           } else {
-            chart.drawings.clear();
-            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON(), { silent });
+            if (chart.drawings.all().length > 0) {
+              chart.drawings.clear();
+            }
+            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON(), {
+              silent,
+              source: `pane:${bridgeIdRef.current}`,
+            });
           }
         } finally {
           suppressDrawingPersistRef.current = prevSuppress;
@@ -3319,14 +3337,20 @@ export const TradingChartPane = memo(function TradingChartPane({
         // Preserve original visibility of magic-hidden drawings when saving
         if (magicHiddenRef.current && magicHiddenDrawingIdsRef.current.size > 0 && Array.isArray(doc.drawings)) {
           const hiddenIds = magicHiddenDrawingIdsRef.current;
-          saveVelaDrawingsDoc(symbolRef.current, {
-            ...doc,
-            drawings: doc.drawings.map((d) =>
-              hiddenIds.has(d.id) ? { ...d, visible: true } : d
-            ),
-          });
+          saveVelaDrawingsDoc(
+            symbolRef.current,
+            {
+              ...doc,
+              drawings: doc.drawings.map((d) =>
+                hiddenIds.has(d.id) ? { ...d, visible: true } : d
+              ),
+            },
+            { source: `pane:${bridgeIdRef.current}` }
+          );
         } else {
-          saveVelaDrawingsDoc(symbolRef.current, doc);
+          saveVelaDrawingsDoc(symbolRef.current, doc, {
+            source: `pane:${bridgeIdRef.current}`,
+          });
         }
       } catch {
         // Ignore
@@ -3454,6 +3478,54 @@ export const TradingChartPane = memo(function TradingChartPane({
       applyAutoLockState(custom.detail.autoLock, { broadcast: false, syncDrawings: true });
     };
     window.addEventListener('sentinel:vela-autolock-updated', onExternalAutoLockSync);
+
+    const onExternalDrawingsDocSync = (evt: Event) => {
+      const custom = evt as CustomEvent<{
+        symbol?: string;
+        doc?: Parameters<typeof saveVelaDrawingsDoc>[1];
+        source?: string;
+      }>;
+      if (!custom.detail || custom.detail.symbol !== symbolRef.current) return;
+      if (custom.detail.source === `pane:${bridgeIdRef.current}`) return;
+      const incomingDoc = custom.detail.doc;
+      if (!incomingDoc || !Array.isArray(incomingDoc.drawings)) return;
+      const docToLoad = autoLockRef.current ? enforceAutoLockOnDoc(incomingDoc) : incomingDoc;
+      const currentJson = chart.drawings.toJSON();
+      if (JSON.stringify(currentJson.drawings ?? []) === JSON.stringify(docToLoad.drawings ?? [])) {
+        restoredDrawingsSymbolRef.current = symbolRef.current;
+        return;
+      }
+      const prevSuppress = suppressDrawingPersistRef.current;
+      suppressDrawingPersistRef.current = true;
+      try {
+        magicHiddenDrawingIdsRef.current.clear();
+        if (docToLoad.drawings.length === 0) {
+          if (chart.drawings.all().length > 0) {
+            chart.drawings.clear();
+          }
+        } else {
+          chart.drawings.fromJSON(docToLoad);
+          if (magicHiddenRef.current) {
+            const visIds = chart.drawings
+              .all()
+              .filter((d) => d.visible !== false)
+              .map((d) => d.id);
+            if (visIds.length > 0) {
+              magicHiddenDrawingIdsRef.current = new Set(visIds);
+              chart.drawings.updateMany(visIds.map((id) => ({ id, patch: { visible: false } })));
+            }
+          }
+        }
+        restoredDrawingsSymbolRef.current = symbolRef.current;
+      } catch {
+        // Safe guard
+      } finally {
+        suppressDrawingPersistRef.current = prevSuppress;
+      }
+      setDrawingsVersion((v) => v + 1);
+      emitDrawingUiState(true);
+    };
+    window.addEventListener(VELA_DRAWINGS_DOC_UPDATED_EVENT, onExternalDrawingsDocSync);
 
     chartRef.current = chart;
 
@@ -4033,6 +4105,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       unsubCrosshair();
       window.removeEventListener('sentinel:vela-templates-updated', onExternalTemplatesSync);
       window.removeEventListener('sentinel:vela-autolock-updated', onExternalAutoLockSync);
+      window.removeEventListener(VELA_DRAWINGS_DOC_UPDATED_EVENT, onExternalDrawingsDocSync);
       window.removeEventListener(VELA_TRENDLINE_ORTHO_EVENT, onExternalTrendlineOrthoSync);
       for (const unsub of drawingUnsubs) unsub();
       uninstallCursorSupport();
@@ -5346,7 +5419,9 @@ export const TradingChartPane = memo(function TradingChartPane({
         const frameGen = ++marketFrameGenRef.current;
         marketSwitchingRef.current = true;
         temporarilyAutoScalingRef.current = true;
-        restoredDrawingsSymbolRef.current = '';
+        if (prevMeta.symbol !== symbol) {
+          restoredDrawingsSymbolRef.current = '';
+        }
         void chart
           .setMarket({
             symbol,
@@ -5487,11 +5562,17 @@ export const TradingChartPane = memo(function TradingChartPane({
             if (doc) {
               try {
                 const docToLoad = autoLockRef.current ? enforceAutoLockOnDoc(doc) : doc;
-                suppressDrawingPersistRef.current = true;
-                try {
-                  chart.drawings.fromJSON(docToLoad);
-                } finally {
-                  suppressDrawingPersistRef.current = false;
+                const currentJson = chart.drawings.toJSON();
+                if (
+                  JSON.stringify(currentJson.drawings ?? []) !==
+                  JSON.stringify(docToLoad.drawings ?? [])
+                ) {
+                  suppressDrawingPersistRef.current = true;
+                  try {
+                    chart.drawings.fromJSON(docToLoad);
+                  } finally {
+                    suppressDrawingPersistRef.current = false;
+                  }
                 }
                 if (docToLoad !== doc) {
                   saveVelaDrawingsDoc(targetSymbol, docToLoad, { silent: true });
@@ -5504,10 +5585,13 @@ export const TradingChartPane = memo(function TradingChartPane({
                   if (visIds.length > 0) {
                     magicHiddenDrawingIdsRef.current = new Set(visIds);
                     suppressDrawingPersistRef.current = true;
-                    chart.drawings.updateMany(
-                      visIds.map((id) => ({ id, patch: { visible: false } }))
-                    );
-                    suppressDrawingPersistRef.current = false;
+                    try {
+                      chart.drawings.updateMany(
+                        visIds.map((id) => ({ id, patch: { visible: false } }))
+                      );
+                    } finally {
+                      suppressDrawingPersistRef.current = false;
+                    }
                   }
                 }
               } catch {
@@ -6596,7 +6680,8 @@ export const TradingChartPane = memo(function TradingChartPane({
 
       setBracketDraft((prev) => {
         if (!prev || prev.kind !== curDrag.kind || prev.id !== curDrag.id) return prev;
-        return applyBracketDragPrice(prev, curDrag.level, rawPrice, tickSize, priceScale);
+        const livePx = ticker?.markPrice ?? ticker?.lastPrice ?? klinesRef.current[klinesRef.current.length - 1]?.close;
+        return applyBracketDragPrice(prev, curDrag.level, rawPrice, tickSize, priceScale, livePx);
       });
     };
 
@@ -6631,7 +6716,8 @@ export const TradingChartPane = memo(function TradingChartPane({
             const moveUp = curDrag.level === 'tp' ? profitUp : !profitUp;
             targetPrice = prev.entryPrice + (moveUp ? pctDelta : -pctDelta);
           }
-          return applyBracketDragPrice(prev, curDrag.level, targetPrice, tickSize, priceScale);
+          const livePx = ticker?.markPrice ?? ticker?.lastPrice ?? klinesRef.current[klinesRef.current.length - 1]?.close;
+          return applyBracketDragPrice(prev, curDrag.level, targetPrice, tickSize, priceScale, livePx);
         });
       }
       if (curDrag?.moved) {

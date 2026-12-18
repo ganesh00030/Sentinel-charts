@@ -13,7 +13,6 @@ import {
   Edit3,
   Filter,
   HelpCircle,
-  History,
   Layers,
   ListChecks,
   Loader2,
@@ -275,7 +274,7 @@ type PanelSubTab = 'alerts' | 'watchlist' | 'price';
 type RuleStatusFilter = 'all' | 'active' | 'paused';
 type EditorSubTab = 'triggers' | 'logic' | 'delivery';
 type EventSubmenuId = 'selected' | (typeof SMC_EVENT_GROUPS)[number]['id'];
-type PriceSubTab = 'active' | 'logs' | 'channels';
+type PriceSubTab = 'active' | 'channels';
 type WatchlistSortMode = 'custom' | 'alpha' | 'chg_desc' | 'chg_asc';
 
 const TIMEFRAME_PRESETS: ReadonlyArray<{
@@ -3449,12 +3448,11 @@ export const SmcAlertsPanel = memo(function SmcAlertsPanel({
               <div
                 role="tablist"
                 aria-label="Price alert sub-sections"
-                className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-card border border-border flex-1 min-w-[260px] max-w-[440px]"
+                className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-card border border-border flex-1 min-w-[200px] max-w-[340px]"
               >
                 {(
                   [
                     { id: 'active', label: 'Active Alerts', count: visiblePriceAlerts.length, icon: Bell },
-                    { id: 'logs', label: 'Trigger Log', count: alertLogs.length, icon: History },
                     {
                       id: 'channels',
                       label: 'Channels & Push',
@@ -3726,47 +3724,7 @@ export const SmcAlertsPanel = memo(function SmcAlertsPanel({
                 </>
               )}
 
-              {/* Sub-tab 2: Recent Trigger Log */}
-              {priceSubTab === 'logs' && (
-                <>
-                  {alertLogs.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-border bg-card/40 px-4 py-8 text-center text-xs text-muted-foreground">
-                      No triggered alert history yet. Fired SMC and Price alerts appear here.
-                    </div>
-                  ) : (
-                    <div className="w-full min-w-0 rounded-lg bg-card/85 border border-border divide-y divide-border overflow-hidden">
-                      {alertLogs.slice(0, 25).map((log) => (
-                        <div
-                          key={log.id}
-                          onClick={() => handleSelectChartSymbol(log.symbol)}
-                          className="px-3 py-2 hover:bg-accent/50 transition-colors cursor-pointer min-w-0"
-                        >
-                          <div className="flex items-center justify-between gap-2 min-w-0">
-                            <span className="font-mono-tabular text-xs font-semibold text-foreground truncate min-w-0">
-                              {log.symbol}
-                            </span>
-                            <span className="inline-flex items-center gap-1 font-mono-tabular text-[10.5px] text-[var(--chart-1)] shrink-0">
-                              <Clock className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-                              <span>{formatTriggeredTime(log.triggeredAt)}</span>
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground mt-0.5 min-w-0">
-                            <span className="flex-1 min-w-0 truncate">{log.message}</span>
-                            <span className="font-mono-tabular text-[var(--chart-1)] shrink-0">
-                              {formatPrice(log.triggerPrice, priceScale)}
-                            </span>
-                          </div>
-                          {log.note && (
-                            <div className="text-[10.5px] text-foreground/85 mt-0.5 truncate">
-                              Note: {log.note}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
+
 
               {/* Sub-tab 3: Telegram & Device Push Channels */}
               {priceSubTab === 'channels' && (

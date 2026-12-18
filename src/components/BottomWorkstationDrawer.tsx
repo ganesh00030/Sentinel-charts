@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import {
   Activity,
   ArrowLeftRight,
+  BarChart3,
   Bell,
   ChevronDown,
   ChevronUp,
@@ -24,6 +25,7 @@ import {
   DEFAULT_BYBIT_ACCOUNT_NAMES,
   type AlertLogRecord,
   type BybitAccountSlot,
+  type BybitInterval,
   type BybitKline,
   type BybitPerpInstrument,
   type BybitPosition,
@@ -31,6 +33,7 @@ import {
   type BybitTradeStatus,
   type CustomIndicatorScript,
   type PaperAccountState,
+  type PaperTrailingStopConfig,
   type ReplayClosedTrade,
   type ReplayPosition,
   type TradeBrokerMode,
@@ -70,6 +73,7 @@ import {
   type PositionConfirmActionKind,
 } from './PositionActionConfirm';
 import { BybitLogoIcon } from './SentinelLogoIcon';
+import { StrategyBacktestPanel } from './StrategyBacktestPanel';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
@@ -80,7 +84,13 @@ import {
 } from '@/components/ui/resizable';
 import { Textarea } from '@/components/ui/textarea';
 
-export type BottomDrawerTab = 'paper' | 'alerts' | 'replay' | 'alert_logs' | 'scripts';
+export type BottomDrawerTab =
+  | 'paper'
+  | 'alerts'
+  | 'replay'
+  | 'alert_logs'
+  | 'backtest'
+  | 'scripts';
 
 const BOTTOM_DRAWER_HEIGHT_KEY = 'sentinel_bottom_drawer_height_v1';
 const DEFAULT_BOTTOM_DRAWER_HEIGHT = 310;
@@ -118,11 +128,16 @@ interface BottomWorkstationDrawerProps {
   onCancelPaperOrder?: (orderId: string) => void;
   onCancelAllPaperOrders?: () => void;
   onClosePaperPosition?: (posId: string) => void;
+  onScaleOutPaperPosition?: (posId: string, pct: 25 | 50 | 75) => void;
   onCloseAllPaperPositions?: (symbol: string) => void;
   onReversePaperPosition?: (posId: string) => void;
   onUpdatePaperPositionLevels?: (
     posId: string,
-    patch: { takeProfit?: number | null; stopLoss?: number | null }
+    patch: {
+      takeProfit?: number | null;
+      stopLoss?: number | null;
+      trailingStop?: PaperTrailingStopConfig | null;
+    }
   ) => void;
   onUpdatePaperOrderLevels?: (
     orderId: string,
@@ -153,11 +168,20 @@ interface BottomWorkstationDrawerProps {
   instrumentsBySymbol?: Map<string, BybitPerpInstrument>;
   onUpdateBybitPositionLevels?: (
     symbol: string,
-    patch: { takeProfit?: number | null; stopLoss?: number | null; positionIdx?: number }
+    patch: {
+      takeProfit?: number | null;
+      stopLoss?: number | null;
+      trailingStop?: number | null;
+      activePrice?: number | null;
+      positionIdx?: number;
+    }
   ) => Promise<void> | void;
   onOpenTradePanel?: () => void;
   onOpenAuth?: () => void;
   onSharePnl?: (payload: PnlSnapshotPayload) => void;
+  activeInterval?: BybitInterval;
+  activePriceScale?: number;
+  onJumpToCandleTime?: (timeSec: number) => void;
 }
 
 export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
@@ -185,6 +209,7 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
   onCancelPaperOrder,
   onCancelAllPaperOrders,
   onClosePaperPosition,
+  onScaleOutPaperPosition,
   onCloseAllPaperPositions,
   onReversePaperPosition,
   onUpdatePaperPositionLevels,
@@ -212,6 +237,9 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
   onOpenTradePanel,
   onOpenAuth,
   onSharePnl,
+  activeInterval = '15',
+  activePriceScale = 2,
+  onJumpToCandleTime,
 }: BottomWorkstationDrawerProps) {
   const [selectedId, setSelectedId] = useState<string | null>(scripts[0]?.id ?? null);
   const [name, setName] = useState(scripts[0]?.name ?? 'EMA 9/21 Midline');
@@ -229,6 +257,9 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
   const [paperQtyInput, setPaperQtyInput] = useState('');
   const [paperTpInput, setPaperTpInput] = useState('');
   const [paperSlInput, setPaperSlInput] = useState('');
+  const [paperTrailDistInput, setPaperTrailDistInput] = useState('');
+  const [paperTrailActInput, setPaperTrailActInput] = useState('');
+  const [paperTrailStepInput, setPaperTrailStepInput] = useState('');
   const [paperTpSlError, setPaperTpSlError] = useState<string | null>(null);
   const [savingBybitActionKey, setSavingBybitActionKey] = useState<string | null>(null);
   const [brokerMenuOpen, setBrokerMenuOpen] = useState(false);
@@ -696,6 +727,21 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
           <button
             type="button"
             role="tab"
+            aria-selected={open && activeTab === 'backtest'}
+            onClick={() => handleTabClick('backtest')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+              open && activeTab === 'backtest'
+                ? 'bg-primary/15 text-primary ring-1 ring-primary/35'
+                : 'text-muted-foreground hover:text-foreground hover:bg-accent/60'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5 text-chart-2" aria-hidden="true" />
+            <span>Backtester</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={open && activeTab === 'scripts'}
             onClick={() => handleTabClick('scripts')}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
@@ -989,22 +1035,67 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
                           </td>
                           <td className="py-2 px-2 text-right text-rose-400">
                             {isEditingPos ? (
-                              <input
-                                type="number"
-                                step="any"
-                                value={paperSlInput}
-                                onChange={(e) => {
-                                  setPaperSlInput(e.target.value);
-                                  setPaperTpSlError(null);
-                                }}
-                                placeholder="SL"
-                                aria-label={`Stop loss for ${pos.symbol} position`}
-                                className="w-24 bg-background border border-rose-500/60 rounded px-1.5 py-0.5 text-right text-[11px] text-rose-400 focus:outline-none focus:ring-1 focus:ring-rose-500"
-                              />
-                            ) : pos.stopLoss ? (
-                              formatPrice(pos.stopLoss, precision)
+                              <div className="inline-flex flex-col items-end gap-1">
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={paperSlInput}
+                                  onChange={(e) => {
+                                    setPaperSlInput(e.target.value);
+                                    setPaperTpSlError(null);
+                                  }}
+                                  placeholder="SL"
+                                  aria-label={`Stop loss for ${pos.symbol} position`}
+                                  className="w-24 bg-background border border-rose-500/60 rounded px-1.5 py-0.5 text-right text-[11px] text-rose-400 focus:outline-none focus:ring-1 focus:ring-rose-500"
+                                />
+                                <div className="flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={paperTrailDistInput}
+                                    onChange={(e) => {
+                                      setPaperTrailDistInput(e.target.value);
+                                      setPaperTpSlError(null);
+                                    }}
+                                    placeholder="Trail Dist"
+                                    aria-label={`Trailing stop distance for ${pos.symbol}`}
+                                    className="w-20 bg-background border border-border rounded px-1 py-0.5 text-right text-[10px] text-foreground focus:outline-none"
+                                  />
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={paperTrailActInput}
+                                    onChange={(e) => {
+                                      setPaperTrailActInput(e.target.value);
+                                      setPaperTpSlError(null);
+                                    }}
+                                    placeholder="Act Px"
+                                    aria-label={`Trailing activation price for ${pos.symbol}`}
+                                    className="w-20 bg-background border border-border rounded px-1 py-0.5 text-right text-[10px] text-foreground focus:outline-none"
+                                  />
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={paperTrailStepInput}
+                                    onChange={(e) => {
+                                      setPaperTrailStepInput(e.target.value);
+                                      setPaperTpSlError(null);
+                                    }}
+                                    placeholder="Step"
+                                    aria-label={`Trailing step size for ${pos.symbol}`}
+                                    className="w-16 bg-background border border-border rounded px-1 py-0.5 text-right text-[10px] text-foreground focus:outline-none"
+                                  />
+                                </div>
+                              </div>
                             ) : (
-                              '—'
+                              <div>
+                                <span>{pos.stopLoss ? formatPrice(pos.stopLoss, precision) : '—'}</span>
+                                {pos.trailingStop && (
+                                  <div className="text-[9.5px] text-primary">
+                                    Trail {pos.trailingStop.callbackDist}
+                                  </div>
+                                )}
+                              </div>
                             )}
                           </td>
                           <td className="py-2 px-2 text-[10.5px] leading-tight whitespace-nowrap text-muted-foreground">
@@ -1073,9 +1164,37 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
                                             return;
                                           }
                                         }
+                                        let nextTrailing: PaperTrailingStopConfig | null = null;
+                                        if (paperTrailDistInput.trim() !== '') {
+                                          const dist = Number(paperTrailDistInput);
+                                          if (!Number.isFinite(dist) || dist <= 0) {
+                                            setPaperTpSlError('Invalid trail dist');
+                                            return;
+                                          }
+                                          const act = paperTrailActInput.trim()
+                                            ? Number(paperTrailActInput)
+                                            : undefined;
+                                          if (act !== undefined && (!Number.isFinite(act) || act <= 0)) {
+                                            setPaperTpSlError('Invalid activation price');
+                                            return;
+                                          }
+                                          const stp = paperTrailStepInput.trim()
+                                            ? Number(paperTrailStepInput)
+                                            : undefined;
+                                          if (stp !== undefined && (!Number.isFinite(stp) || stp <= 0)) {
+                                            setPaperTpSlError('Invalid step size');
+                                            return;
+                                          }
+                                          nextTrailing = {
+                                            callbackDist: dist,
+                                            ...(act !== undefined ? { activationPrice: act } : {}),
+                                            ...(stp !== undefined ? { stepSize: stp } : {}),
+                                          };
+                                        }
                                         onUpdatePaperPositionLevels(pos.id, {
                                           takeProfit: nextTp,
                                           stopLoss: nextSl,
+                                          trailingStop: nextTrailing,
                                         });
                                         setEditingPaperTarget(null);
                                         setPaperTpSlError(null);
@@ -1106,6 +1225,19 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
                                         );
                                         setPaperSlInput(
                                           pos.stopLoss !== null ? pos.stopLoss.toFixed(precision) : ''
+                                        );
+                                        setPaperTrailDistInput(
+                                          pos.trailingStop ? String(pos.trailingStop.callbackDist) : ''
+                                        );
+                                        setPaperTrailActInput(
+                                          pos.trailingStop?.activationPrice !== undefined
+                                            ? String(pos.trailingStop.activationPrice)
+                                            : ''
+                                        );
+                                        setPaperTrailStepInput(
+                                          pos.trailingStop?.stepSize !== undefined
+                                            ? String(pos.trailingStop.stepSize)
+                                            : ''
                                         );
                                         setPaperTpSlError(null);
                                       }}
@@ -1140,6 +1272,22 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
                                     </button>
                                   </>
                                 ))}
+                              {onScaleOutPaperPosition && (
+                                <span className="inline-flex items-center gap-0.5">
+                                  {([25, 50, 75] as const).map((pct) => (
+                                    <button
+                                      key={pct}
+                                      type="button"
+                                      data-testid={`desktop-scaleout-${pos.id}-${pct}`}
+                                      title={`Scale out ${pct}% of position`}
+                                      onClick={() => onScaleOutPaperPosition(pos.id, pct)}
+                                      className="px-1.5 py-0.5 rounded border border-border bg-secondary/70 hover:bg-accent text-[10px] font-semibold text-foreground cursor-pointer transition-colors"
+                                    >
+                                      {pct}%
+                                    </button>
+                                  ))}
+                                </span>
+                              )}
                               {onReversePaperPosition && (
                                 <button
                                   type="button"
@@ -1905,18 +2053,46 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
                               </td>
                               <td className="py-2 px-2 text-right text-rose-400">
                                 {isEditingPos ? (
-                                  <input
-                                    type="number"
-                                    step="any"
-                                    value={paperSlInput}
-                                    onChange={(e) => {
-                                      setPaperSlInput(e.target.value);
-                                      setPaperTpSlError(null);
-                                    }}
-                                    placeholder="SL"
-                                    aria-label={`Bybit stop loss for ${pos.symbol}`}
-                                    className="w-24 bg-background border border-rose-500/60 rounded px-1.5 py-0.5 text-right text-[11px] text-rose-400 focus:outline-none focus:ring-1 focus:ring-rose-500"
-                                  />
+                                  <div className="inline-flex flex-col items-end gap-1">
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      value={paperSlInput}
+                                      onChange={(e) => {
+                                        setPaperSlInput(e.target.value);
+                                        setPaperTpSlError(null);
+                                      }}
+                                      placeholder="SL"
+                                      aria-label={`Bybit stop loss for ${pos.symbol}`}
+                                      className="w-24 bg-background border border-rose-500/60 rounded px-1.5 py-0.5 text-right text-[11px] text-rose-400 focus:outline-none focus:ring-1 focus:ring-rose-500"
+                                    />
+                                    <div className="flex items-center gap-1">
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        value={paperTrailDistInput}
+                                        onChange={(e) => {
+                                          setPaperTrailDistInput(e.target.value);
+                                          setPaperTpSlError(null);
+                                        }}
+                                        placeholder="Trail Dist"
+                                        aria-label={`Bybit trailing stop distance for ${pos.symbol}`}
+                                        className="w-20 bg-background border border-border rounded px-1 py-0.5 text-right text-[10px] text-foreground focus:outline-none"
+                                      />
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        value={paperTrailActInput}
+                                        onChange={(e) => {
+                                          setPaperTrailActInput(e.target.value);
+                                          setPaperTpSlError(null);
+                                        }}
+                                        placeholder="Act Px"
+                                        aria-label={`Bybit trailing activation price for ${pos.symbol}`}
+                                        className="w-20 bg-background border border-border rounded px-1 py-0.5 text-right text-[10px] text-foreground focus:outline-none"
+                                      />
+                                    </div>
+                                  </div>
                                 ) : pos.stopLoss ? (
                                   formatPrice(pos.stopLoss, precision)
                                 ) : (
@@ -1942,8 +2118,14 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
                                           onClick={async () => {
                                             const rawTp = paperTpInput.trim();
                                             const rawSl = paperSlInput.trim();
+                                            const rawTrail = paperTrailDistInput.trim();
+                                            const rawAct = paperTrailActInput.trim();
                                             const nextTp = rawTp === '' ? null : Number(rawTp);
                                             const nextSl = rawSl === '' ? null : Number(rawSl);
+                                            const nextTrail =
+                                              rawTrail === '' ? undefined : Number(rawTrail);
+                                            const nextAct =
+                                              rawAct === '' ? undefined : Number(rawAct);
                                             if (
                                               nextTp !== null &&
                                               (!Number.isFinite(nextTp) || nextTp <= 0)
@@ -1958,11 +2140,31 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
                                               setPaperTpSlError('Invalid SL price');
                                               return;
                                             }
+                                            if (
+                                              nextTrail !== undefined &&
+                                              (!Number.isFinite(nextTrail) || nextTrail < 0)
+                                            ) {
+                                              setPaperTpSlError('Invalid trail distance');
+                                              return;
+                                            }
+                                            if (
+                                              nextAct !== undefined &&
+                                              (!Number.isFinite(nextAct) || nextAct <= 0)
+                                            ) {
+                                              setPaperTpSlError('Invalid activation price');
+                                              return;
+                                            }
                                             setSavingBybitActionKey(posKey);
                                             try {
                                               await onUpdateBybitPositionLevels(pos.symbol, {
                                                 takeProfit: nextTp,
                                                 stopLoss: nextSl,
+                                                ...(nextTrail !== undefined
+                                                  ? { trailingStop: nextTrail }
+                                                  : {}),
+                                                ...(nextAct !== undefined
+                                                  ? { activePrice: nextAct }
+                                                  : {}),
                                                 ...(typeof pos.positionIdx === 'number'
                                                   ? { positionIdx: pos.positionIdx }
                                                   : {}),
@@ -2013,6 +2215,9 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
                                                 ? pos.stopLoss.toFixed(precision)
                                                 : ''
                                             );
+                                            setPaperTrailDistInput('');
+                                            setPaperTrailActInput('');
+                                            setPaperTrailStepInput('');
                                             setPaperTpSlError(null);
                                           }}
                                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary/15 border border-primary/35 text-primary hover:bg-primary hover:text-primary-foreground text-[11px] font-semibold transition-colors cursor-pointer"
@@ -2906,6 +3111,23 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {/* ==================== TAB: BACKTESTER ==================== */}
+      {open && activeTab === 'backtest' && (
+        <div
+          style={{ height: `${drawerHeight}px` }}
+          className="border-t border-border min-h-0 bg-background overflow-hidden"
+        >
+          <StrategyBacktestPanel
+            symbol={activeSymbol}
+            interval={activeInterval}
+            klines={activeKlines}
+            priceScale={activePriceScale}
+            onJumpToCandleTime={onJumpToCandleTime}
+            compact
+          />
         </div>
       )}
 

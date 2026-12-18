@@ -133,34 +133,6 @@ export function upgradeDefaultWatchlistSymbolsIfNeeded(symbols: string[]): {
   if (isLegacyDefaultWatchlistSymbols(symbols)) {
     return { symbols: [...DEFAULT_WATCHLIST_SYMBOLS], upgraded: true };
   }
-  const isLegacyDefaultSize =
-    symbols.length === 72 ||
-    symbols.length === 73 ||
-    symbols.length === 74 ||
-    symbols.length === 75;
-  const hasDefaultMarkers =
-    symbols.includes('BTCUSDT') &&
-    symbols.includes('WLDUSDT') &&
-    symbols.includes('FLUIDUSDT');
-  if (isLegacyDefaultSize && hasDefaultMarkers) {
-    const next = [...symbols];
-    let changed = false;
-    for (const sym of ['CLANKERUSDT', 'OKBUSDT']) {
-      if (!next.includes(sym)) {
-        next.unshift(sym);
-        changed = true;
-      }
-    }
-    for (const sym of ['XAUUSDT', 'ZROUSDT']) {
-      if (!next.includes(sym)) {
-        next.push(sym);
-        changed = true;
-      }
-    }
-    if (changed) {
-      return { symbols: next, upgraded: true };
-    }
-  }
   return { symbols, upgraded: false };
 }
 
@@ -1187,6 +1159,8 @@ export interface PlaceBybitOrderRequest {
   takeProfit?: number;
   stopLoss?: number;
   reduceOnly?: boolean;
+  postOnly?: boolean;
+  timeInForce?: 'GTC' | 'IOC' | 'FOK' | 'PostOnly';
   positionIdx?: number;
   accountSlot?: BybitAccountSlot;
 }
@@ -1406,15 +1380,25 @@ export interface TradeChartPreview {
 
 export type TradeBrokerMode = 'paper' | 'bybit';
 
+export interface PaperTrailingStopConfig {
+  callbackDist: number;
+  activationPrice?: number;
+  stepSize?: number;
+  activated?: boolean;
+}
+
 export interface PaperPosition {
   id: string;
   symbol: string;
   side: 'Buy' | 'Sell';
   qty: number;
+  initialQty?: number;
+  lastQty?: number;
   entryPrice: number;
   leverage: number;
   takeProfit: number | null;
   stopLoss: number | null;
+  trailingStop?: PaperTrailingStopConfig;
   orderCreatedAt?: number;
   openedAt: number;
   /** Timestamp (ms) when stopLoss was last modified (e.g., moved to BE) so past candles never false-trigger it */
@@ -1433,6 +1417,10 @@ export interface PaperOrder {
   leverage: number;
   takeProfit: number | null;
   stopLoss: number | null;
+  trailingStop?: PaperTrailingStopConfig;
+  postOnly?: boolean;
+  reduceOnly?: boolean;
+  ocoGroupId?: string;
   createdAt: number;
 }
 
@@ -1461,6 +1449,7 @@ export interface PaperClosedTrade {
   leverage?: number;
   pnlUsd: number;
   reason: 'manual' | 'take_profit' | 'stop_loss';
+  partial?: boolean;
   orderCreatedAt?: number;
   openedAt?: number;
   closedAt: number;

@@ -16,11 +16,13 @@ import {
   Minimize2,
   PanelRight,
   PlayCircle,
+  Redo2,
   Rows2,
   Search,
   Settings,
   Square,
   Star,
+  Undo2,
   UserCheck,
   UserCog,
 } from 'lucide-react';
@@ -92,6 +94,10 @@ interface WorkstationTopToolbarProps {
   onOpenShortcuts?: () => void;
   maximizeShortcutHint?: string;
   shortcutsHint?: string;
+  canUndoDrawing?: boolean;
+  canRedoDrawing?: boolean;
+  onUndoDrawing?: () => void;
+  onRedoDrawing?: () => void;
 }
 
 const CHART_TYPES: Array<{ id: ChartType; label: string }> = [
@@ -149,6 +155,10 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
   onOpenShortcuts,
   maximizeShortcutHint,
   shortcutsHint,
+  canUndoDrawing = false,
+  canRedoDrawing = false,
+  onUndoDrawing,
+  onRedoDrawing,
 }: WorkstationTopToolbarProps) {
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [chartTypeMenuOpen, setChartTypeMenuOpen] = useState(false);
@@ -752,6 +762,40 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
           <ArrowLeftRight className="w-3.5 h-3.5" aria-hidden="true" />
           <span className="hidden 2xl:inline">Trade</span>
         </Button>
+
+        {(onUndoDrawing || onRedoDrawing) && (
+          <>
+            <Separator orientation="vertical" className="hidden lg:inline-block h-4 mx-0.5 shrink-0" />
+            <div role="group" aria-label="Drawing history" className="hidden lg:inline-flex items-center gap-0.5 shrink-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                data-testid="desktop-undo-drawing"
+                onClick={() => onUndoDrawing?.()}
+                disabled={!canUndoDrawing}
+                aria-label="Undo drawing"
+                title="Undo Drawing (Ctrl+Z)"
+                className="h-8 w-7 text-muted-foreground hover:text-foreground disabled:opacity-35 disabled:pointer-events-none"
+              >
+                <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                data-testid="desktop-redo-drawing"
+                onClick={() => onRedoDrawing?.()}
+                disabled={!canRedoDrawing}
+                aria-label="Redo drawing"
+                title="Redo Drawing (Ctrl+Y)"
+                className="h-8 w-7 text-muted-foreground hover:text-foreground disabled:opacity-35 disabled:pointer-events-none"
+              >
+                <Redo2 className="w-3.5 h-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Right Quick Actions */}

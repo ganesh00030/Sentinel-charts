@@ -63,6 +63,7 @@ import {
   type PaperAccountState,
   type PaperOrder,
   type PaperPosition,
+  type PaperTrailingStopConfig,
   type ReplayClosedTrade,
   type ReplayPosition,
   type TradeBrokerMode,
@@ -193,14 +194,18 @@ import {
   type ReplayStartPreset,
 } from './chart/replay';
 import {
+  clearVelaDrawingsDoc,
   EMPTY_VELA_DRAWING_UI_STATE,
   loadAllVelaDrawingsDocs,
+  loadVelaDrawingsDoc,
+  loadVelaDrawingsUpdatedAtMs,
   loadVelaToolTemplates,
   mergeDrawingTemplatesUnion,
   migrateLegacyChartDrawingsToVelaDoc,
   normalizeVelaToolTemplatesMap,
   onVelaDrawingsSaved,
   saveVelaDrawingsDoc,
+  saveVelaDrawingsUpdatedAtMs,
   saveVelaToolTemplates,
   type VelaDrawingControllerHandle,
   type VelaDrawingUiState,
@@ -252,6 +257,7 @@ import {
   type MutedAlertFilters,
 } from './lib/alertToastFilters';
 import { AnalysisNotesPanel } from './components/AnalysisNotesPanel';
+import { AlertLogsPanel } from './components/AlertLogsPanel';
 import { ReplayControlBar } from './components/ReplayControlBar';
 import {
   BottomWorkstationDrawer,
@@ -280,7 +286,9 @@ import { IntervalQuickInputModal } from './components/IntervalQuickInputModal';
 import { DesktopShortcutsModal } from './components/DesktopShortcutsModal';
 import { MobileAllSettingsSheet } from './components/MobileAllSettingsSheet';
 import { FloatingFavoritesBar } from './components/FloatingFavoritesBar';
+import { StrategyBacktestPanel } from './components/StrategyBacktestPanel';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import {
@@ -332,12 +340,15 @@ import {
   cancelPaperOrder,
   closeAllPaperPositionsForSymbol,
   closePaperPosition,
+  closePartialPaperPosition,
   combineReconcileCandles,
   createDefaultPaperAccount,
+  DEFAULT_PAPER_BALANCE_USD,
   evaluatePaperAccountOnCandles,
   evaluatePaperAccountOnLivePrices,
   evaluatePaperAccountOnPrice,
   getEarliestPaperTargetTimestamp,
+  hasPaperAccountActivity,
   loadPaperAccount,
   resolveMergedPaperAccount,
   reversePaperPosition,
@@ -382,7 +393,32 @@ type RightTab =
 const AUTOSAVE_STORAGE_KEY = 'sentinel_chart_autosave_v1';
 const INDICATOR_PRESETS_STORAGE_KEY = 'sentinel_chart_indicator_presets_v1';
 const WATCHLISTS_STORAGE_KEY = 'sentinel_chart_watchlists_v1';
+const WATCHLISTS_UPDATED_AT_KEY = 'sentinel_chart_watchlists_updated_ms_v1';
 const SESSION_SETTINGS_STORAGE_KEY = 'sentinel_chart_sessions_v1';
+
+function loadWatchlistsUpdatedAtMs(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = window.localStorage.getItem(WATCHLISTS_UPDATED_AT_KEY);
+    if (!raw) return 0;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveWatchlistsUpdatedAtMs(tsMs: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const safe = Number.isFinite(tsMs) && tsMs > 0 ? Math.round(tsMs) : 0;
+    if (safe > 0) {
+      window.localStorage.setItem(WATCHLISTS_UPDATED_AT_KEY, String(safe));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 const CHART_SETTINGS_STORAGE_KEY = 'sentinel_chart_settings_v1';
 const LOCAL_ALERTS_STORAGE_KEY = 'sentinel_local_alerts_v1';
 const LAST_SEEN_ALERT_ISO_STORAGE_KEY = 'sentinel_last_seen_alert_iso_v1';
@@ -498,6 +534,8 @@ export default function App() {
   );
 
   const effectiveActiveWatchlistId = activeWatchlistCollection?.id ?? activeWatchlistId;
+  const effectiveActiveWatchlistIdRef = useRef(effectiveActiveWatchlistId);
+  effectiveActiveWatchlistIdRef.current = effectiveActiveWatchlistId;
 
   const watchlistSort = useMemo(
     () => resolveWatchlistSortForId(watchlistSortById, effectiveActiveWatchlistId),
@@ -1254,8 +1292,12 @@ export default function App() {
   const lastFirebaseWsSigRef = useRef<string>('');
   const lastAppliedFirebaseWsTsRef = useRef<number>(0);
   const suppressFirebaseWsPushUntilMsRef = useRef<number>(0);
+  const suppressedRemoteFirebaseSigRef = useRef<string>('');
   const firebaseDrawingsHydratedRef = useRef(false);
   const lastFirebaseDrawingsSigRef = useRef<string>('');
+  const lastAppliedDrawingsTsRef = useRef<number>(loadVelaDrawingsUpdatedAtMs());
+  const localDrawingsDirtyRef = useRef(false);
+  const lastLocalWatchlistTsRef = useRef<number>(loadWatchlistsUpdatedAtMs());
   const buildFirebaseWorkspacePayloadRef = useRef<(() => FirebaseWorkspaceData) | null>(null);
   const applyRemoteWorkspaceUiRef = useRef<
     ((input: {
@@ -1274,6 +1316,7 @@ export default function App() {
   const lastBackendUiSigRef = useRef<string>('');
   const lastAppliedBackendUiTsRef = useRef<number>(0);
   const suppressBackendUiPushUntilMsRef = useRef<number>(0);
+  const suppressedRemoteBackendSigRef = useRef<string>('');
   const [workspaceDeviceKind] = useState<WorkspaceDeviceKind>(() =>
     typeof window !== 'undefined' && (isNativeAndroid() || window.innerWidth < 1024)
       ? 'mobile'
@@ -1366,6 +1409,11 @@ export default function App() {
     saveDesktopShortcutsConfig(next);
   }, []);
   const [goToDateRequest, setGoToDateRequest] = useState<GoToDateRequest | null>(null);
+  const [backtestModalOpen, setBacktestModalOpen] = useState(false);
+  const handleJumpToCandleTime = useCallback((targetTimeSec: number) => {
+    setGoToDateRequest({ mode: 'date', targetTimeSec, nonce: Date.now() });
+    setBacktestModalOpen(false);
+  }, []);
   const [tradeDraft, setTradeDraft] = useState<TradeSetupDraft | null>(null);
   const [tradePreview, setTradePreview] = useState<TradeChartPreview | null>(null);
   const [tradeLevelPatch, setTradeLevelPatch] = useState<TradeLevelDragPatch | null>(null);
@@ -2405,12 +2453,15 @@ export default function App() {
 
     const payload: PaperAccountState = {
       ...paperAccount,
-      updatedAt: Date.now(),
+      updatedAt: Math.max(Date.now(), (paperAccount.updatedAt ?? 0) + 1),
     };
     const clientId = paperSyncClientIdRef.current;
 
-    paperCloudPushTimerRef.current = setTimeout(() => {
-      paperCloudPushTimerRef.current = null;
+    const pushNow = () => {
+      if (paperCloudPushTimerRef.current) {
+        clearTimeout(paperCloudPushTimerRef.current);
+        paperCloudPushTimerRef.current = null;
+      }
       lastSyncedPaperSigRef.current = sig;
       void savePaperAccountCloud(payload, clientId)
         .then((res) => {
@@ -2418,6 +2469,13 @@ export default function App() {
             const serverState = sanitizePaperAccountState(res.paperAccount);
             if (paperAccountContentSig(paperAccountRef.current) === sig) {
               savePaperAccount(serverState);
+              if ((paperAccountRef.current.updatedAt ?? 0) !== (serverState.updatedAt ?? 0)) {
+                setPaperAccount((prev) =>
+                  paperAccountContentSig(prev) === sig
+                    ? { ...prev, updatedAt: serverState.updatedAt }
+                    : prev
+                );
+              }
             }
           }
         })
@@ -2427,9 +2485,28 @@ export default function App() {
             lastSyncedPaperSigRef.current = '';
           }
         });
-    }, 250);
+    };
+
+    paperCloudPushTimerRef.current = setTimeout(pushNow, 250);
+
+    const flushOnBackground = () => {
+      if (
+        paperCloudPushTimerRef.current &&
+        (typeof document === 'undefined' || document.visibilityState === 'hidden')
+      ) {
+        pushNow();
+      }
+    };
+    window.addEventListener('pagehide', flushOnBackground);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', flushOnBackground);
+    }
 
     return () => {
+      window.removeEventListener('pagehide', flushOnBackground);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', flushOnBackground);
+      }
       if (paperCloudPushTimerRef.current) {
         clearTimeout(paperCloudPushTimerRef.current);
         paperCloudPushTimerRef.current = null;
@@ -2480,8 +2557,6 @@ export default function App() {
     }
     const pollId = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      const cur = paperAccountRef.current;
-      if (cur.orders.length === 0 && cur.positions.length === 0) return;
       pullRemotePaperAccount();
     }, 60_000);
 
@@ -2716,6 +2791,25 @@ export default function App() {
     [currentPricesBySymbol]
   );
 
+  const handleScaleOutPaperPosition = useCallback(
+    (posId: string, pct: 25 | 50 | 75, markPrice?: number) => {
+      setPaperAccount((prev) => {
+        const target = prev.positions.find((p) => p.id === posId);
+        if (!target) return prev;
+        const exitPrice =
+          typeof markPrice === 'number' && Number.isFinite(markPrice) && markPrice > 0
+            ? markPrice
+            : currentPricesBySymbolRef.current[target.symbol] ?? target.entryPrice;
+        const instMeta = instrumentsBySymbol.get(target.symbol);
+        return closePartialPaperPosition(prev, posId, pct, exitPrice, {
+          qtyStep: instMeta?.qtyStep,
+          minOrderQty: instMeta?.minOrderQty,
+        });
+      });
+    },
+    [instrumentsBySymbol]
+  );
+
   const handleCloseAllPaperPositions = useCallback(
     (symbol: string) => {
       setPaperAccount((prev) => {
@@ -2785,7 +2879,14 @@ export default function App() {
   );
 
   const handleBatchUpdatePaperPositionLevels = useCallback(
-    (posId: string, patch: { takeProfit?: number | null; stopLoss?: number | null }) => {
+    (
+      posId: string,
+      patch: {
+        takeProfit?: number | null;
+        stopLoss?: number | null;
+        trailingStop?: PaperTrailingStopConfig | null;
+      }
+    ) => {
       setPaperAccount((prev) => {
         const target = prev.positions.find((p) => p.id === posId);
         const liveMark = target ? currentPricesBySymbolRef.current[target.symbol] : undefined;
@@ -2796,7 +2897,12 @@ export default function App() {
   );
 
   const handleResetPaperAccount = useCallback(() => {
-    setPaperAccount(createDefaultPaperAccount());
+    setPaperAccount((prev) =>
+      createDefaultPaperAccount(
+        DEFAULT_PAPER_BALANCE_USD,
+        Math.max(Date.now(), (prev.updatedAt ?? 0) + 1)
+      )
+    );
   }, []);
 
   // --- Shared Live Bybit Account State (strictly isolated from Paper Trading) ---
@@ -3149,7 +3255,13 @@ export default function App() {
   const handleUpdateBybitPositionLevels = useCallback(
     async (
       posSymbol: string,
-      patch: { takeProfit?: number | null; stopLoss?: number | null; positionIdx?: number }
+      patch: {
+        takeProfit?: number | null;
+        stopLoss?: number | null;
+        trailingStop?: number | null;
+        activePrice?: number | null;
+        positionIdx?: number;
+      }
     ) => {
       setBybitError(null);
       const matchedPosIdx =
@@ -3160,6 +3272,8 @@ export default function App() {
           symbol: posSymbol,
           takeProfit: patch.takeProfit,
           stopLoss: patch.stopLoss,
+          ...(patch.trailingStop !== undefined ? { trailingStop: patch.trailingStop } : {}),
+          ...(patch.activePrice !== undefined ? { activePrice: patch.activePrice } : {}),
           ...(typeof matchedPosIdx === 'number' ? { positionIdx: matchedPosIdx } : {}),
           accountSlot: activeBybitSlot,
         });
@@ -4119,6 +4233,14 @@ export default function App() {
     [velaDrawingUi.favorites]
   );
 
+  const handleUndoDrawing = useCallback(() => {
+    drawingControllerRef.current?.undo();
+  }, []);
+
+  const handleRedoDrawing = useCallback(() => {
+    drawingControllerRef.current?.redo();
+  }, []);
+
   const handleToggleFloatingFavorites = useCallback(() => {
     if (isDesktopViewport) {
       setShowFloatingFavoritesDesktop((prev) => {
@@ -4307,25 +4429,39 @@ export default function App() {
   const watchlistsRef = useRef(watchlists);
   watchlistsRef.current = watchlists;
 
-  const handleCreateWatchlist = useCallback((customLabel?: string) => {
-    const prev = watchlistsRef.current;
-    const numericCount = prev.filter((w) => !w.isRedFlag).length;
-    const label = customLabel?.trim() || String(numericCount + 1);
-    const id = makeId('wl');
-    const created: WatchlistCollection = {
-      id,
-      label,
-      symbols: ['BTCUSDT', 'ETHUSDT'],
-    };
-    setWatchlists((cur) => [...cur, created]);
-    setActiveWatchlistId(id);
+  const markWatchlistsMutatedLocally = useCallback(() => {
+    const nextTs = Math.max(Date.now(), lastLocalWatchlistTsRef.current + 1);
+    lastLocalWatchlistTsRef.current = nextTs;
+    saveWatchlistsUpdatedAtMs(nextTs);
   }, []);
 
-  const handleRenameWatchlist = useCallback((id: string, label: string) => {
-    setWatchlists((prev) =>
-      prev.map((w) => (w.id === id && !w.isRedFlag ? { ...w, label } : w))
-    );
-  }, []);
+  const handleCreateWatchlist = useCallback(
+    (customLabel?: string) => {
+      const prev = watchlistsRef.current;
+      const numericCount = prev.filter((w) => !w.isRedFlag).length;
+      const label = customLabel?.trim() || String(numericCount + 1);
+      const id = makeId('wl');
+      const created: WatchlistCollection = {
+        id,
+        label,
+        symbols: ['BTCUSDT', 'ETHUSDT'],
+      };
+      markWatchlistsMutatedLocally();
+      setWatchlists((cur) => [...cur, created]);
+      setActiveWatchlistId(id);
+    },
+    [markWatchlistsMutatedLocally]
+  );
+
+  const handleRenameWatchlist = useCallback(
+    (id: string, label: string) => {
+      markWatchlistsMutatedLocally();
+      setWatchlists((prev) =>
+        prev.map((w) => (w.id === id && !w.isRedFlag ? { ...w, label } : w))
+      );
+    },
+    [markWatchlistsMutatedLocally]
+  );
 
   const handleDeleteWatchlist = useCallback(
     (id: string) => {
@@ -4334,8 +4470,9 @@ export default function App() {
       if (!target || target.isRedFlag || target.id === 'list-1') return;
       const remaining = prev.filter((w) => w.id !== id);
       if (remaining.filter((w) => !w.isRedFlag).length === 0) return;
+      markWatchlistsMutatedLocally();
       setWatchlists(remaining);
-      if (activeWatchlistId === id) {
+      if (activeWatchlistId === id || effectiveActiveWatchlistIdRef.current === id) {
         const fallback =
           remaining.find((w) => w.id === 'list-1') ??
           remaining.find((w) => !w.isRedFlag) ??
@@ -4343,11 +4480,12 @@ export default function App() {
         if (fallback) setActiveWatchlistId(fallback.id);
       }
     },
-    [activeWatchlistId]
+    [activeWatchlistId, markWatchlistsMutatedLocally]
   );
 
   const handleResetDefaultWatchlist = useCallback(() => {
     const defaultSymbols = [...DEFAULT_WATCHLIST_SYMBOLS];
+    markWatchlistsMutatedLocally();
     setWatchlists((prev) => {
       const hasList1 = prev.some((w) => w.id === 'list-1');
       if (hasList1) {
@@ -4381,125 +4519,144 @@ export default function App() {
       ...prev,
       'list-1': getDefaultWatchlistSortForId('list-1'),
     }));
-    persistWatchlistIfSignedIn(defaultSymbols);
-  }, [persistWatchlistIfSignedIn]);
+    void persistWatchlistIfSignedIn(defaultSymbols);
+  }, [markWatchlistsMutatedLocally, persistWatchlistIfSignedIn]);
 
-  const handleToggleRedFlagSymbol = useCallback((symbol: string) => {
-    setWatchlists((prev) => {
-      const hasRedList = prev.some((w) => w.isRedFlag || w.id === 'red');
-      if (!hasRedList) {
-        return [
-          {
-            id: 'red',
-            label: 'Red',
-            isRedFlag: true,
-            symbols: [symbol],
-          },
-          ...prev,
-        ];
-      }
-      return prev.map((w) => {
-        if (!w.isRedFlag && w.id !== 'red') return w;
-        const exists = w.symbols.includes(symbol);
-        if (exists) {
-          return removeSymbolFromWatchlistCollection(w, symbol);
+  const handleToggleRedFlagSymbol = useCallback(
+    (symbol: string) => {
+      markWatchlistsMutatedLocally();
+      setWatchlists((prev) => {
+        const hasRedList = prev.some((w) => w.isRedFlag || w.id === 'red');
+        if (!hasRedList) {
+          return [
+            {
+              id: 'red',
+              label: 'Red',
+              isRedFlag: true,
+              symbols: [symbol],
+            },
+            ...prev,
+          ];
         }
-        return appendSymbolToWatchlistCollection(w, symbol);
+        return prev.map((w) => {
+          if (!w.isRedFlag && w.id !== 'red') return w;
+          const exists = w.symbols.includes(symbol);
+          if (exists) {
+            return removeSymbolFromWatchlistCollection(w, symbol);
+          }
+          return appendSymbolToWatchlistCollection(w, symbol);
+        });
       });
-    });
-  }, []);
+    },
+    [markWatchlistsMutatedLocally]
+  );
 
   const handleAddSymbol = useCallback(
     (symbol: string) => {
+      const targetId = effectiveActiveWatchlistIdRef.current;
+      const curList = watchlistsRef.current.find((w) => w.id === targetId);
+      if (!curList || curList.symbols.includes(symbol)) return;
+      const updatedPreview = appendSymbolToWatchlistCollection(curList, symbol);
+      markWatchlistsMutatedLocally();
       setWatchlists((prev) =>
         prev.map((w) => {
-          if (w.id !== activeWatchlistId) return w;
+          if (w.id !== targetId) return w;
           if (w.symbols.includes(symbol)) return w;
-          const updated = appendSymbolToWatchlistCollection(w, symbol);
-          if (w.id === 'list-1') {
-            void persistWatchlistIfSignedIn(updated.symbols);
-          }
-          return updated;
+          return appendSymbolToWatchlistCollection(w, symbol);
         })
       );
+      if (targetId === 'list-1') {
+        void persistWatchlistIfSignedIn(updatedPreview.symbols);
+      }
     },
-    [activeWatchlistId, persistWatchlistIfSignedIn]
+    [markWatchlistsMutatedLocally, persistWatchlistIfSignedIn]
   );
 
   const handleRemoveSymbol = useCallback(
     (symbol: string) => {
+      const targetId = effectiveActiveWatchlistIdRef.current;
+      const curList = watchlistsRef.current.find((w) => w.id === targetId);
+      if (!curList || (!curList.isRedFlag && curList.symbols.length <= 1)) return;
+      if (!curList.symbols.includes(symbol)) return;
+      const updatedPreview = removeSymbolFromWatchlistCollection(curList, symbol);
+      markWatchlistsMutatedLocally();
       setWatchlists((prev) =>
         prev.map((w) => {
-          if (w.id !== activeWatchlistId) return w;
+          if (w.id !== targetId) return w;
           if (!w.isRedFlag && w.symbols.length <= 1) return w;
-          const updated = removeSymbolFromWatchlistCollection(w, symbol);
-          if (w.id === 'list-1') {
-            void persistWatchlistIfSignedIn(updated.symbols);
-          }
-          return updated;
+          return removeSymbolFromWatchlistCollection(w, symbol);
         })
       );
+      if (targetId === 'list-1') {
+        void persistWatchlistIfSignedIn(updatedPreview.symbols);
+      }
     },
-    [activeWatchlistId, persistWatchlistIfSignedIn]
+    [markWatchlistsMutatedLocally, persistWatchlistIfSignedIn]
   );
 
   const handleCreateWatchlistSection = useCallback(
     (name: string) => {
+      const targetId = effectiveActiveWatchlistIdRef.current;
+      markWatchlistsMutatedLocally();
       setWatchlists((prev) =>
         prev.map((w) =>
-          w.id === activeWatchlistId
-            ? createWatchlistSection(w, name, makeId('sec'))
-            : w
+          w.id === targetId ? createWatchlistSection(w, name, makeId('sec')) : w
         )
       );
     },
-    [activeWatchlistId]
+    [markWatchlistsMutatedLocally]
   );
 
   const handleRenameWatchlistSection = useCallback(
     (sectionId: string, name: string) => {
+      const targetId = effectiveActiveWatchlistIdRef.current;
+      markWatchlistsMutatedLocally();
       setWatchlists((prev) =>
         prev.map((w) =>
-          w.id === activeWatchlistId ? renameWatchlistSection(w, sectionId, name) : w
+          w.id === targetId ? renameWatchlistSection(w, sectionId, name) : w
         )
       );
     },
-    [activeWatchlistId]
+    [markWatchlistsMutatedLocally]
   );
 
   const handleToggleWatchlistSectionCollapsed = useCallback(
     (sectionId: string) => {
+      const targetId = effectiveActiveWatchlistIdRef.current;
+      markWatchlistsMutatedLocally();
       setWatchlists((prev) =>
         prev.map((w) =>
-          w.id === activeWatchlistId ? toggleWatchlistSectionCollapsed(w, sectionId) : w
+          w.id === targetId ? toggleWatchlistSectionCollapsed(w, sectionId) : w
         )
       );
     },
-    [activeWatchlistId]
+    [markWatchlistsMutatedLocally]
   );
 
   const handleDeleteWatchlistSection = useCallback(
     (sectionId: string) => {
+      const targetId = effectiveActiveWatchlistIdRef.current;
+      markWatchlistsMutatedLocally();
       setWatchlists((prev) =>
         prev.map((w) =>
-          w.id === activeWatchlistId ? deleteWatchlistSection(w, sectionId) : w
+          w.id === targetId ? deleteWatchlistSection(w, sectionId) : w
         )
       );
     },
-    [activeWatchlistId]
+    [markWatchlistsMutatedLocally]
   );
 
   const handleMoveSymbolToWatchlistSection = useCallback(
     (symbol: string, sectionId: string | null) => {
+      const targetId = effectiveActiveWatchlistIdRef.current;
+      markWatchlistsMutatedLocally();
       setWatchlists((prev) =>
         prev.map((w) =>
-          w.id === activeWatchlistId
-            ? moveSymbolToWatchlistSection(w, symbol, sectionId)
-            : w
+          w.id === targetId ? moveSymbolToWatchlistSection(w, symbol, sectionId) : w
         )
       );
     },
-    [activeWatchlistId]
+    [markWatchlistsMutatedLocally]
   );
 
   const handleReorderWatchlistSymbol = useCallback(
@@ -4510,9 +4667,11 @@ export default function App() {
       position: 'before' | 'after',
       visibleOrder: WatchlistVisibleOrderSnapshot
     ) => {
+      const targetId = effectiveActiveWatchlistIdRef.current;
+      markWatchlistsMutatedLocally();
       setWatchlists((prev) =>
         prev.map((w) =>
-          w.id === activeWatchlistId
+          w.id === targetId
             ? reorderSymbolInWatchlistCollection(
                 w,
                 sourceSymbol,
@@ -4526,7 +4685,7 @@ export default function App() {
       );
       setWatchlistSort(null);
     },
-    [activeWatchlistId, setWatchlistSort]
+    [markWatchlistsMutatedLocally, setWatchlistSort]
   );
 
   const handleNudgeWatchlistSymbol = useCallback(
@@ -4535,16 +4694,18 @@ export default function App() {
       direction: 'up' | 'down',
       visibleOrder: WatchlistVisibleOrderSnapshot
     ) => {
+      const targetId = effectiveActiveWatchlistIdRef.current;
+      markWatchlistsMutatedLocally();
       setWatchlists((prev) =>
         prev.map((w) =>
-          w.id === activeWatchlistId
+          w.id === targetId
             ? nudgeSymbolInWatchlistCollection(w, symbol, direction, visibleOrder)
             : w
         )
       );
       setWatchlistSort(null);
     },
-    [activeWatchlistId, setWatchlistSort]
+    [markWatchlistsMutatedLocally, setWatchlistSort]
   );
 
   // Cloud Save Layout (supports both Firebase Cloud Firestore and Express backend accounts)
@@ -4980,8 +5141,10 @@ export default function App() {
         );
       }
 
-      // Suppress bouncing an echo write longer than push debounce (600ms) while applying remote snapshot
+      // Suppress bouncing an echo write ONLY for this exact remote snapshot signature
       const suppressUntil = Date.now() + 1_300;
+      suppressedRemoteFirebaseSigRef.current = contentSig;
+      suppressedRemoteBackendSigRef.current = contentSig;
       suppressFirebaseWsPushUntilMsRef.current = suppressUntil;
       suppressBackendUiPushUntilMsRef.current = suppressUntil;
 
@@ -5081,7 +5244,9 @@ export default function App() {
         }
         if (
           typeof rich.bottomTab === 'string' &&
-          ['paper', 'notes', 'alerts'].includes(rich.bottomTab)
+          ['paper', 'alerts', 'replay', 'alert_logs', 'backtest', 'scripts', 'notes'].includes(
+            rich.bottomTab
+          )
         ) {
           setBottomTab((prev) =>
             prev === rich.bottomTab ? prev : (rich.bottomTab as BottomDrawerTab)
@@ -5138,41 +5303,54 @@ export default function App() {
             JSON.stringify(prev) === JSON.stringify(nextPresets) ? prev : nextPresets
           );
         }
-        if (Array.isArray(rich.watchlists) && rich.watchlists.length > 0) {
-          const nextWl = upgradeDefaultWatchlistCollectionsIfNeeded(
-            rich.watchlists as WatchlistCollection[]
-          ).collections;
-          setWatchlists((prev) =>
-            JSON.stringify(prev) === JSON.stringify(nextWl) ? prev : nextWl
-          );
-          if (typeof rich.activeWatchlistId === 'string' && rich.activeWatchlistId) {
-            setActiveWatchlistId((prev) =>
-              prev === rich.activeWatchlistId ? prev : (rich.activeWatchlistId as string)
+        const allowRemoteWatchlists =
+          lastLocalWatchlistTsRef.current === 0 ||
+          effectiveUpdatedAtMs >= lastLocalWatchlistTsRef.current;
+        if (allowRemoteWatchlists) {
+          if (Array.isArray(rich.watchlists) && rich.watchlists.length > 0) {
+            const nextWl = upgradeDefaultWatchlistCollectionsIfNeeded(
+              rich.watchlists as WatchlistCollection[]
+            ).collections;
+            setWatchlists((prev) =>
+              JSON.stringify(prev) === JSON.stringify(nextWl) ? prev : nextWl
             );
-          }
-        } else if (
-          (input.watchlistSymbols && input.watchlistSymbols.length > 0) ||
-          (input.redFlagSymbols && input.redFlagSymbols.length > 0)
-        ) {
-          setWatchlists((prev) => {
-            const mapped = prev.map((w) => {
-              if (w.id === 'list-1' && input.watchlistSymbols && input.watchlistSymbols.length > 0) {
-                return {
-                  ...w,
-                  symbols: upgradeDefaultWatchlistSymbolsIfNeeded(input.watchlistSymbols).symbols,
-                };
-              }
-              if (
-                (w.isRedFlag || w.id === 'red' || w.id === 'list-red') &&
-                input.redFlagSymbols
-              ) {
-                return { ...w, symbols: input.redFlagSymbols };
-              }
-              return w;
+            if (typeof rich.activeWatchlistId === 'string' && rich.activeWatchlistId) {
+              setActiveWatchlistId((prev) =>
+                prev === rich.activeWatchlistId ? prev : (rich.activeWatchlistId as string)
+              );
+            }
+            if (effectiveUpdatedAtMs > 0) {
+              lastLocalWatchlistTsRef.current = effectiveUpdatedAtMs;
+              saveWatchlistsUpdatedAtMs(effectiveUpdatedAtMs);
+            }
+          } else if (
+            (input.watchlistSymbols && input.watchlistSymbols.length > 0) ||
+            (input.redFlagSymbols && input.redFlagSymbols.length > 0)
+          ) {
+            setWatchlists((prev) => {
+              const mapped = prev.map((w) => {
+                if (w.id === 'list-1' && input.watchlistSymbols && input.watchlistSymbols.length > 0) {
+                  return {
+                    ...w,
+                    symbols: upgradeDefaultWatchlistSymbolsIfNeeded(input.watchlistSymbols).symbols,
+                  };
+                }
+                if (
+                  (w.isRedFlag || w.id === 'red' || w.id === 'list-red') &&
+                  input.redFlagSymbols
+                ) {
+                  return { ...w, symbols: input.redFlagSymbols };
+                }
+                return w;
+              });
+              const nextWl = upgradeDefaultWatchlistCollectionsIfNeeded(mapped).collections;
+              return JSON.stringify(prev) === JSON.stringify(nextWl) ? prev : nextWl;
             });
-            const nextWl = upgradeDefaultWatchlistCollectionsIfNeeded(mapped).collections;
-            return JSON.stringify(prev) === JSON.stringify(nextWl) ? prev : nextWl;
-          });
+            if (effectiveUpdatedAtMs > 0) {
+              lastLocalWatchlistTsRef.current = effectiveUpdatedAtMs;
+              saveWatchlistsUpdatedAtMs(effectiveUpdatedAtMs);
+            }
+          }
         }
         if (rich.sessionSettings && typeof rich.sessionSettings === 'object') {
           const ss = rich.sessionSettings as Partial<TradingSessionSettings>;
@@ -5198,12 +5376,22 @@ export default function App() {
         }
         if (rich.paperAccount && typeof rich.paperAccount === 'object') {
           const incomingPaper = sanitizePaperAccountState(rich.paperAccount);
-          const merged = resolveMergedPaperAccount(paperAccountRef.current, incomingPaper);
-          const mergedSig = paperAccountContentSig(merged.state);
-          if (mergedSig !== paperAccountContentSig(paperAccountRef.current)) {
-            lastSyncedPaperSigRef.current = mergedSig;
-            savePaperAccount(merged.state);
-            setPaperAccount(merged.state);
+          const curPaper = paperAccountRef.current;
+          const incomingPaperTs = incomingPaper.updatedAt ?? 0;
+          const localPaperTs = curPaper.updatedAt ?? 0;
+          const allowWorkspacePaperMerge =
+            incomingPaperTs > localPaperTs ||
+            (!hasPaperAccountActivity(curPaper) &&
+              localPaperTs === 0 &&
+              hasPaperAccountActivity(incomingPaper));
+          if (allowWorkspacePaperMerge) {
+            const merged = resolveMergedPaperAccount(curPaper, incomingPaper);
+            const mergedSig = paperAccountContentSig(merged.state);
+            if (mergedSig !== paperAccountContentSig(curPaper)) {
+              lastSyncedPaperSigRef.current = mergedSig;
+              savePaperAccount(merged.state);
+              setPaperAccount(merged.state);
+            }
           }
         }
         if (
@@ -5294,8 +5482,10 @@ export default function App() {
         }
       } else {
         if (
-          (input.watchlistSymbols && input.watchlistSymbols.length > 0) ||
-          (input.redFlagSymbols && input.redFlagSymbols.length > 0)
+          (lastLocalWatchlistTsRef.current === 0 ||
+            effectiveUpdatedAtMs >= lastLocalWatchlistTsRef.current) &&
+          ((input.watchlistSymbols && input.watchlistSymbols.length > 0) ||
+            (input.redFlagSymbols && input.redFlagSymbols.length > 0))
         ) {
           setWatchlists((prev) => {
             const mapped = prev.map((w) => {
@@ -5316,6 +5506,10 @@ export default function App() {
             const nextWl = upgradeDefaultWatchlistCollectionsIfNeeded(mapped).collections;
             return JSON.stringify(prev) === JSON.stringify(nextWl) ? prev : nextWl;
           });
+          if (effectiveUpdatedAtMs > 0) {
+            lastLocalWatchlistTsRef.current = effectiveUpdatedAtMs;
+            saveWatchlistsUpdatedAtMs(effectiveUpdatedAtMs);
+          }
         }
       }
 
@@ -5476,12 +5670,13 @@ export default function App() {
         }
         for (const [sym, list] of grouped.entries()) {
           try {
+            const existingDoc = loadVelaDrawingsDoc(sym);
+            if (existingDoc && Array.isArray(existingDoc.drawings) && existingDoc.drawings.length > 0) {
+              continue;
+            }
             const doc = migrateLegacyChartDrawingsToVelaDoc(list);
             if (doc) {
-              saveVelaDrawingsDoc(sym, doc);
-              if (sym === activeSymbolRef.current) {
-                drawingControllerRef.current?.fromJSON(doc);
-              }
+              saveVelaDrawingsDoc(sym, doc, { silent: true, source: 'legacy-ws-import' });
             }
           } catch {
             // Skip broken drawing import for single symbol
@@ -5951,6 +6146,27 @@ export default function App() {
       }
     );
 
+    let drawingsPushTimer: ReturnType<typeof setTimeout> | null = null;
+    const flushLocalDrawingsToFirebase = () => {
+      if (drawingsPushTimer) {
+        clearTimeout(drawingsPushTimer);
+        drawingsPushTimer = null;
+      }
+      if (!firebaseDrawingsHydratedRef.current) return;
+      const allDocs = loadAllVelaDrawingsDocs();
+      const sig = buildCanonicalDrawingsSig(allDocs);
+      localDrawingsDirtyRef.current = false;
+      if (sig === lastFirebaseDrawingsSigRef.current) return;
+      lastFirebaseDrawingsSigRef.current = sig;
+      const now = Date.now();
+      lastAppliedDrawingsTsRef.current = Math.max(lastAppliedDrawingsTsRef.current, now);
+      saveVelaDrawingsUpdatedAtMs(lastAppliedDrawingsTsRef.current);
+      void saveFirebaseDrawings(uid, allDocs, paperSyncClientIdRef.current).catch((err) => {
+        localDrawingsDirtyRef.current = true;
+        reportFirestoreSyncError(err);
+      });
+    };
+
     const unsubDrawings = subscribeFirebaseDrawings(
       uid,
       (snap) => {
@@ -5959,6 +6175,7 @@ export default function App() {
           const localDocs = loadAllVelaDrawingsDocs();
           if (Object.keys(localDocs).length > 0) {
             lastFirebaseDrawingsSigRef.current = buildCanonicalDrawingsSig(localDocs);
+            localDrawingsDirtyRef.current = false;
             void saveFirebaseDrawings(uid, localDocs, paperSyncClientIdRef.current).catch(
               reportFirestoreSyncError
             );
@@ -5973,17 +6190,77 @@ export default function App() {
             string,
             Parameters<typeof saveVelaDrawingsDoc>[1]
           >;
-          if (!parsed || typeof parsed !== 'object') return;
-          const incomingSig = buildCanonicalDrawingsSig(parsed);
-          if (incomingSig === lastFirebaseDrawingsSigRef.current) return;
-          lastFirebaseDrawingsSigRef.current = incomingSig;
-          for (const [sym, docVal] of Object.entries(parsed)) {
-            if (docVal && Array.isArray(docVal.drawings)) {
-              saveVelaDrawingsDoc(sym, docVal, { silent: true });
-              if (sym === activeSymbolRef.current) {
-                drawingControllerRef.current?.fromJSON(docVal, { silent: true });
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+          const snapTs = typeof snap.updatedAtMs === 'number' && Number.isFinite(snap.updatedAtMs) ? snap.updatedAtMs : 0;
+          const localDocs = loadAllVelaDrawingsDocs();
+          const localTs = Math.max(lastAppliedDrawingsTsRef.current, loadVelaDrawingsUpdatedAtMs());
+
+          // Never let a stale remote snapshot clobber pending local edits or newer offline drawings
+          if (localDrawingsDirtyRef.current && localTs > snapTs) {
+            return;
+          }
+          if (!wasHydrated && localTs > snapTs && Object.keys(localDocs).length > 0) {
+            lastFirebaseDrawingsSigRef.current = '';
+            flushLocalDrawingsToFirebase();
+            return;
+          }
+
+          // First hydration from un-timestamped local storage: merge local-only symbols/drawings so none vanish
+          let authoritativeMap = parsed;
+          let needsMergedPush = false;
+          if (!wasHydrated && localTs === 0 && Object.keys(localDocs).length > 0) {
+            const mergedMap: Record<string, Parameters<typeof saveVelaDrawingsDoc>[1]> = { ...parsed };
+            for (const [sym, localDoc] of Object.entries(localDocs)) {
+              if (!localDoc || !Array.isArray(localDoc.drawings) || localDoc.drawings.length === 0) continue;
+              const remoteDoc = mergedMap[sym];
+              if (!remoteDoc || !Array.isArray(remoteDoc.drawings) || remoteDoc.drawings.length === 0) {
+                mergedMap[sym] = localDoc;
+                needsMergedPush = true;
+              } else {
+                const seenIds = new Set(remoteDoc.drawings.map((d) => d.id));
+                const extraLocal = localDoc.drawings.filter((d) => !seenIds.has(d.id));
+                if (extraLocal.length > 0) {
+                  mergedMap[sym] = {
+                    ...remoteDoc,
+                    drawings: [...remoteDoc.drawings, ...extraLocal],
+                  };
+                  needsMergedPush = true;
+                }
               }
             }
+            authoritativeMap = mergedMap;
+          }
+
+          const incomingSig = buildCanonicalDrawingsSig(authoritativeMap);
+          const localSig = buildCanonicalDrawingsSig(localDocs);
+          if (incomingSig === lastFirebaseDrawingsSigRef.current && incomingSig === localSig) {
+            return;
+          }
+          lastFirebaseDrawingsSigRef.current = incomingSig;
+          localDrawingsDirtyRef.current = false;
+          if (snapTs > 0) {
+            lastAppliedDrawingsTsRef.current = Math.max(lastAppliedDrawingsTsRef.current, snapTs);
+            saveVelaDrawingsUpdatedAtMs(lastAppliedDrawingsTsRef.current);
+          }
+
+          // Apply cross-device deletions for any symbol removed on the other device
+          for (const localSym of Object.keys(localDocs)) {
+            const remoteEntry = authoritativeMap[localSym];
+            if (!remoteEntry || !Array.isArray(remoteEntry.drawings) || remoteEntry.drawings.length === 0) {
+              clearVelaDrawingsDoc(localSym, { silent: true, source: 'cloud-sync' });
+            }
+          }
+
+          for (const [sym, docVal] of Object.entries(authoritativeMap)) {
+            if (docVal && Array.isArray(docVal.drawings)) {
+              saveVelaDrawingsDoc(sym, docVal, { silent: true, source: 'cloud-sync' });
+            }
+          }
+
+          if (needsMergedPush) {
+            void saveFirebaseDrawings(uid, authoritativeMap, paperSyncClientIdRef.current).catch(
+              reportFirestoreSyncError
+            );
           }
         } catch {
           // Ignore malformed cloud drawings snapshot
@@ -5992,20 +6269,26 @@ export default function App() {
       reportFirestoreSyncError
     );
 
-    let drawingsPushTimer: ReturnType<typeof setTimeout> | null = null;
     const unsubLocalDrawings = onVelaDrawingsSaved(() => {
       if (!firebaseDrawingsHydratedRef.current) return;
+      localDrawingsDirtyRef.current = true;
+      lastAppliedDrawingsTsRef.current = Math.max(lastAppliedDrawingsTsRef.current, Date.now());
       if (drawingsPushTimer) clearTimeout(drawingsPushTimer);
-      drawingsPushTimer = setTimeout(() => {
-        const allDocs = loadAllVelaDrawingsDocs();
-        const sig = buildCanonicalDrawingsSig(allDocs);
-        if (sig === lastFirebaseDrawingsSigRef.current) return;
-        lastFirebaseDrawingsSigRef.current = sig;
-        void saveFirebaseDrawings(uid, allDocs, paperSyncClientIdRef.current).catch(
-          reportFirestoreSyncError
-        );
-      }, 800);
+      drawingsPushTimer = setTimeout(flushLocalDrawingsToFirebase, 600);
     });
+
+    const onBackgroundFlushDrawings = () => {
+      if (
+        drawingsPushTimer &&
+        (typeof document === 'undefined' || document.visibilityState === 'hidden')
+      ) {
+        flushLocalDrawingsToFirebase();
+      }
+    };
+    window.addEventListener('pagehide', onBackgroundFlushDrawings);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onBackgroundFlushDrawings);
+    }
 
     const unsubNotes = subscribeFirebaseNotes(
       uid,
@@ -6044,6 +6327,10 @@ export default function App() {
     );
 
     return () => {
+      window.removeEventListener('pagehide', onBackgroundFlushDrawings);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onBackgroundFlushDrawings);
+      }
       if (drawingsPushTimer) clearTimeout(drawingsPushTimer);
       unsubProfile();
       unsubWorkspace();
@@ -6061,14 +6348,25 @@ export default function App() {
     }
     const payload = buildFirebaseWorkspacePayload();
     const contentSig = buildCanonicalWorkspaceSig(payload);
-    if (Date.now() <= suppressFirebaseWsPushUntilMsRef.current) {
+    if (
+      Date.now() <= suppressFirebaseWsPushUntilMsRef.current &&
+      contentSig === suppressedRemoteFirebaseSigRef.current
+    ) {
       lastFirebaseWsSigRef.current = contentSig;
       return;
     }
     if (contentSig === lastFirebaseWsSigRef.current) return;
 
-    const timer = setTimeout(() => {
-      if (Date.now() <= suppressFirebaseWsPushUntilMsRef.current) {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const pushNow = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (
+        Date.now() <= suppressFirebaseWsPushUntilMsRef.current &&
+        contentSig === suppressedRemoteFirebaseSigRef.current
+      ) {
         lastFirebaseWsSigRef.current = contentSig;
         return;
       }
@@ -6078,9 +6376,26 @@ export default function App() {
         const msg = err instanceof Error ? err.message : String(err ?? '');
         setSyncNotice(`Firebase workspace sync error: ${msg.slice(0, 100)}`);
       });
-    }, 600);
+    };
 
-    return () => clearTimeout(timer);
+    timer = setTimeout(pushNow, 600);
+    const flushOnBg = () => {
+      if (timer && (typeof document === 'undefined' || document.visibilityState === 'hidden')) {
+        pushNow();
+      }
+    };
+    window.addEventListener('pagehide', flushOnBg);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', flushOnBg);
+    }
+
+    return () => {
+      window.removeEventListener('pagehide', flushOnBg);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', flushOnBg);
+      }
+      if (timer) clearTimeout(timer);
+    };
   }, [
     authReady,
     firebaseUser,
@@ -6122,14 +6437,25 @@ export default function App() {
     }
     const payload = buildFirebaseWorkspacePayload();
     const contentSig = buildCanonicalWorkspaceSig(payload);
-    if (Date.now() <= suppressBackendUiPushUntilMsRef.current) {
+    if (
+      Date.now() <= suppressBackendUiPushUntilMsRef.current &&
+      contentSig === suppressedRemoteBackendSigRef.current
+    ) {
       lastBackendUiSigRef.current = contentSig;
       return;
     }
     if (contentSig === lastBackendUiSigRef.current) return;
 
-    const timer = setTimeout(() => {
-      if (Date.now() <= suppressBackendUiPushUntilMsRef.current) {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const pushNow = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (
+        Date.now() <= suppressBackendUiPushUntilMsRef.current &&
+        contentSig === suppressedRemoteBackendSigRef.current
+      ) {
         lastBackendUiSigRef.current = contentSig;
         return;
       }
@@ -6148,9 +6474,26 @@ export default function App() {
         sourceClientId: paperSyncClientIdRef.current,
         updatedAtMs: nowMs,
       }).catch(() => {});
-    }, 600);
+    };
 
-    return () => clearTimeout(timer);
+    timer = setTimeout(pushNow, 600);
+    const flushOnBg = () => {
+      if (timer && (typeof document === 'undefined' || document.visibilityState === 'hidden')) {
+        pushNow();
+      }
+    };
+    window.addEventListener('pagehide', flushOnBg);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', flushOnBg);
+    }
+
+    return () => {
+      window.removeEventListener('pagehide', flushOnBg);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', flushOnBg);
+      }
+      if (timer) clearTimeout(timer);
+    };
   }, [user, backendUiHydrated, buildFirebaseWorkspacePayload]);
 
   // Reconcile cloud workspace layout on app/tab focus or network restore so Android/Mobile reflects Desktop changes even after sleep
@@ -6884,6 +7227,10 @@ export default function App() {
           onOpenProfileSettings={() => setProfileSettingsOpen(true)}
           onOpenAuth={() => setAuthModalOpen(true)}
           onLogout={handleLogout}
+          canUndoDrawing={velaDrawingUi.canUndo}
+          canRedoDrawing={velaDrawingUi.canRedo}
+          onUndoDrawing={handleUndoDrawing}
+          onRedoDrawing={handleRedoDrawing}
         />
       )}
 
@@ -7169,6 +7516,7 @@ export default function App() {
                 onCancelPaperOrder={handleCancelPaperOrder}
                 onCancelAllPaperOrders={handleCancelAllPaperOrders}
                 onClosePaperPosition={handleClosePaperPosition}
+                onScaleOutPaperPosition={handleScaleOutPaperPosition}
                 onCloseAllPaperPositions={handleCloseAllPaperPositions}
                 onReversePaperPosition={handleReversePaperPosition}
                 onUpdatePaperPositionLevels={handleBatchUpdatePaperPositionLevels}
@@ -7199,6 +7547,9 @@ export default function App() {
                 }}
                 onOpenAuth={() => setAuthModalOpen(true)}
                 onSharePnl={setPnlSnapshotPayload}
+                activeInterval={activePane.interval}
+                activePriceScale={activePriceScale}
+                onJumpToCandleTime={handleJumpToCandleTime}
               />
             </div>
           )}
@@ -7287,6 +7638,7 @@ export default function App() {
               onSelectSymbol={handleSelectSymbol}
               onOpenTradeTab={() => setMobileTab('trade')}
               onClosePaperPosition={handleClosePaperPosition}
+              onScaleOutPaperPosition={handleScaleOutPaperPosition}
               onCloseAllPaperPositions={handleCloseAllPaperPositions}
               onReversePaperPosition={handleReversePaperPosition}
               onUpdatePaperPositionLevels={handleBatchUpdatePaperPositionLevels}
@@ -7364,6 +7716,24 @@ export default function App() {
               onVerifyTelegram={handleVerifyTelegram}
               onSetupTelegramTopics={handleSetupTelegramTopics}
               onOpenAuth={() => setAuthModalOpen(true)}
+            />
+          </div>
+        )}
+
+        {!isDesktopViewport && !chartFullscreen && mobileTab === 'alert-logs' && (
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-background">
+            <AlertLogsPanel
+              alertLogs={alertLogs}
+              priceScale={activePriceScale}
+              onSelectSymbol={(sym) => {
+                handleSelectSymbol(sym);
+                setMobileTab('chart');
+              }}
+              onClearLogs={() => setAlertLogs([])}
+              mutedAlertFilters={mutedAlertFilters}
+              onUnmuteAlertRule={handleUnmuteAlertRule}
+              onUnmuteAlertEvent={handleUnmuteAlertEvent}
+              onClearMutedAlertFilters={handleClearMutedAlertFilters}
             />
           </div>
         )}
@@ -7798,6 +8168,7 @@ export default function App() {
           }
           presetCount={indicatorPresets.length}
           alertCount={activeAlertCount}
+          alertLogCount={alertLogs.length}
           noteCount={notes.length}
           replayActive={replayActive}
           onSelectTab={handleMobileTabSelect}
@@ -8081,6 +8452,7 @@ export default function App() {
           setSymbolSearchInitialQuery('');
           setSymbolSearchOpen(true);
         }}
+        onOpenBacktester={() => setBacktestModalOpen(true)}
         onOpenAuth={() => {
           if (user) {
             setProfileSettingsOpen(true);
@@ -8340,6 +8712,23 @@ export default function App() {
         onRestoreMaximizedPane={handleRestoreMaximizedPane}
         onClose={() => setShortcutsModalOpen(false)}
       />
+
+      <Dialog open={backtestModalOpen} onOpenChange={setBacktestModalOpen}>
+        <DialogContent className="w-[95vw] sm:max-w-4xl max-h-[88dvh] overflow-y-auto bg-background border-border p-4">
+          <DialogHeader>
+            <DialogTitle className="font-sentinel text-sm font-bold uppercase tracking-wider">
+              Strategy Backtester · {activeSymbol} ({activePane.interval})
+            </DialogTitle>
+          </DialogHeader>
+          <StrategyBacktestPanel
+            symbol={activeSymbol}
+            interval={activePane.interval}
+            klines={activeKlines}
+            priceScale={activePriceScale}
+            onJumpToCandleTime={handleJumpToCandleTime}
+          />
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -320,6 +320,12 @@ export function createTradeRouter(
         ? Number(req.body.stopLoss)
         : undefined;
     const reduceOnly = Boolean(req.body?.reduceOnly);
+    const postOnly = Boolean(req.body?.postOnly);
+    const rawTif = req.body?.timeInForce;
+    const timeInForce =
+      rawTif === 'GTC' || rawTif === 'IOC' || rawTif === 'FOK' || rawTif === 'PostOnly'
+        ? rawTif
+        : undefined;
 
     if (!SYMBOL_RE.test(symbol)) {
       res.status(400).json({ error: 'Valid linear perpetual symbol is required (e.g. BTCUSDT).' });
@@ -365,6 +371,8 @@ export function createTradeRouter(
       takeProfit,
       stopLoss,
       reduceOnly,
+      postOnly,
+      ...(timeInForce ? { timeInForce } : {}),
       accountSlot,
     };
 
@@ -514,8 +522,9 @@ export function createTradeRouter(
     const body = (req.body ?? {}) as Record<string, unknown>;
     const hasTp = Object.prototype.hasOwnProperty.call(body, 'takeProfit');
     const hasSl = Object.prototype.hasOwnProperty.call(body, 'stopLoss');
-    if (!hasTp && !hasSl) {
-      res.status(400).json({ error: 'Provide takeProfit and/or stopLoss.' });
+    const hasTrail = Object.prototype.hasOwnProperty.call(body, 'trailingStop');
+    if (!hasTp && !hasSl && !hasTrail) {
+      res.status(400).json({ error: 'Provide takeProfit, stopLoss, and/or trailingStop.' });
       return;
     }
 
@@ -547,6 +556,32 @@ export function createTradeRouter(
       }
     }
 
+    let trailingStop: number | null | undefined;
+    if (hasTrail) {
+      if (body.trailingStop === null || body.trailingStop === '') {
+        trailingStop = null;
+      } else {
+        const parsed = Number(body.trailingStop);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          res.status(400).json({ error: 'Trailing Stop distance must be a positive number or null.' });
+          return;
+        }
+        trailingStop = parsed;
+      }
+    }
+
+    let activePrice: number | null | undefined;
+    if (Object.prototype.hasOwnProperty.call(body, 'activePrice')) {
+      if (body.activePrice !== null && body.activePrice !== '') {
+        const parsed = Number(body.activePrice);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          res.status(400).json({ error: 'Activation Price must be a positive number.' });
+          return;
+        }
+        activePrice = parsed;
+      }
+    }
+
     const rawPosIdx = body.positionIdx;
     const positionIdx =
       typeof rawPosIdx === 'number' && Number.isInteger(rawPosIdx) && rawPosIdx >= 0 && rawPosIdx <= 2
@@ -556,7 +591,13 @@ export function createTradeRouter(
     try {
       let snappedTp = takeProfit;
       let snappedSl = stopLoss;
-      if (bybitRest && ((typeof snappedTp === 'number' && snappedTp > 0) || (typeof snappedSl === 'number' && snappedSl > 0))) {
+      let snappedActivePrice = activePrice;
+      if (
+        bybitRest &&
+        ((typeof snappedTp === 'number' && snappedTp > 0) ||
+          (typeof snappedSl === 'number' && snappedSl > 0) ||
+          (typeof snappedActivePrice === 'number' && snappedActivePrice > 0))
+      ) {
         try {
           const instruments = await bybitRest.getLinearPerpInstruments();
           const inst = instruments.find((item) => item.symbol === symbol);
@@ -566,6 +607,9 @@ export function createTradeRouter(
             }
             if (typeof snappedSl === 'number' && snappedSl > 0) {
               snappedSl = snapPriceToTick(snappedSl, inst.tickSize);
+            }
+            if (typeof snappedActivePrice === 'number' && snappedActivePrice > 0) {
+              snappedActivePrice = snapPriceToTick(snappedActivePrice, inst.tickSize);
             }
           }
         } catch {
@@ -577,6 +621,8 @@ export function createTradeRouter(
         symbol,
         takeProfit: snappedTp,
         stopLoss: snappedSl,
+        trailingStop,
+        activePrice: snappedActivePrice,
         positionIdx,
       });
       res.json(result);

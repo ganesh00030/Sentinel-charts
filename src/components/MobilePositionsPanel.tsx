@@ -23,6 +23,7 @@ import {
   type BybitTradeDashboard,
   type BybitTradeStatus,
   type PaperAccountState,
+  type PaperTrailingStopConfig,
   type ReplayClosedTrade,
   type ReplayPosition,
   type TradeBrokerMode,
@@ -74,11 +75,16 @@ interface MobilePositionsPanelProps {
   onSelectSymbol: (symbol: string) => void;
   onOpenTradeTab: () => void;
   onClosePaperPosition: (posId: string) => void;
+  onScaleOutPaperPosition?: (posId: string, pct: 25 | 50 | 75) => void;
   onCloseAllPaperPositions: (symbol: string) => void;
   onReversePaperPosition: (posId: string) => void;
   onUpdatePaperPositionLevels: (
     posId: string,
-    patch: { takeProfit?: number | null; stopLoss?: number | null }
+    patch: {
+      takeProfit?: number | null;
+      stopLoss?: number | null;
+      trailingStop?: PaperTrailingStopConfig | null;
+    }
   ) => void;
   onCancelPaperOrder: (orderId: string) => void;
   onCancelAllPaperOrders: () => void;
@@ -111,7 +117,13 @@ interface MobilePositionsPanelProps {
   ) => Promise<void> | void;
   onUpdateBybitPositionLevels?: (
     symbol: string,
-    patch: { takeProfit?: number | null; stopLoss?: number | null; positionIdx?: number }
+    patch: {
+      takeProfit?: number | null;
+      stopLoss?: number | null;
+      trailingStop?: number | null;
+      activePrice?: number | null;
+      positionIdx?: number;
+    }
   ) => Promise<void> | void;
   onOpenAuth?: () => void;
   onSharePnl?: (payload: PnlSnapshotPayload) => void;
@@ -129,6 +141,7 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
   onSelectSymbol,
   onOpenTradeTab,
   onClosePaperPosition,
+  onScaleOutPaperPosition,
   onCloseAllPaperPositions,
   onReversePaperPosition,
   onUpdatePaperPositionLevels,
@@ -169,6 +182,9 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
   const [qtyInput, setQtyInput] = useState('');
   const [tpInput, setTpInput] = useState('');
   const [slInput, setSlInput] = useState('');
+  const [trailDistInput, setTrailDistInput] = useState('');
+  const [trailActInput, setTrailActInput] = useState('');
+  const [trailStepInput, setTrailStepInput] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
   const [savingBybitKey, setSavingBybitKey] = useState<string | null>(null);
   const [pendingActionConfirm, setPendingActionConfirm] =
@@ -773,7 +789,12 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                                   <label className="space-y-0.5">
                                     <span className="block text-[10px] text-rose-400">
                                       SL ({pos.side === 'Buy' ? '<' : '>'}{' '}
-                                      {formatPrice(pos.avgPrice, precision)})
+                                      {formatPrice(
+                                        pos.side === 'Buy'
+                                          ? Math.max(pos.avgPrice, mark)
+                                          : Math.min(pos.avgPrice, mark),
+                                        precision
+                                      )})
                                     </span>
                                     <input
                                       type="number"
@@ -785,6 +806,40 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                                       }}
                                       placeholder="None"
                                       className="w-full bg-background border border-input focus:border-rose-500 rounded-md px-2 py-1.5 text-xs text-rose-400 placeholder:text-muted-foreground/60 focus:outline-none"
+                                    />
+                                  </label>
+                                </div>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <label className="space-y-0.5">
+                                    <span className="block text-[10px] text-muted-foreground">
+                                      Trailing Dist (opt)
+                                    </span>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      value={trailDistInput}
+                                      onChange={(e) => {
+                                        setTrailDistInput(e.target.value);
+                                        setEditError(null);
+                                      }}
+                                      placeholder="Off (0)"
+                                      className="w-full bg-background border border-input focus:border-primary rounded-md px-2 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
+                                    />
+                                  </label>
+                                  <label className="space-y-0.5">
+                                    <span className="block text-[10px] text-muted-foreground">
+                                      Trail Activation (opt)
+                                    </span>
+                                    <input
+                                      type="number"
+                                      step="any"
+                                      value={trailActInput}
+                                      onChange={(e) => {
+                                        setTrailActInput(e.target.value);
+                                        setEditError(null);
+                                      }}
+                                      placeholder="Immediate"
+                                      className="w-full bg-background border border-input focus:border-primary rounded-md px-2 py-1.5 text-xs text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
                                     />
                                   </label>
                                 </div>
@@ -810,8 +865,13 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                                       void (async () => {
                                         const rawTp = tpInput.trim();
                                         const rawSl = slInput.trim();
+                                        const rawTrail = trailDistInput.trim();
+                                        const rawAct = trailActInput.trim();
                                         const nextTp = rawTp === '' ? null : Number(rawTp);
                                         const nextSl = rawSl === '' ? null : Number(rawSl);
+                                        const nextTrail =
+                                          rawTrail === '' ? undefined : Number(rawTrail);
+                                        const nextAct = rawAct === '' ? undefined : Number(rawAct);
                                         if (nextTp !== null) {
                                           if (!Number.isFinite(nextTp) || nextTp <= 0) {
                                             setEditError('Enter a valid Take Profit price.');
@@ -846,11 +906,31 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                                             return;
                                           }
                                         }
+                                        if (
+                                          nextTrail !== undefined &&
+                                          (!Number.isFinite(nextTrail) || nextTrail < 0)
+                                        ) {
+                                          setEditError('Enter a valid Trailing Stop distance.');
+                                          return;
+                                        }
+                                        if (
+                                          nextAct !== undefined &&
+                                          (!Number.isFinite(nextAct) || nextAct <= 0)
+                                        ) {
+                                          setEditError('Enter a valid Activation price.');
+                                          return;
+                                        }
                                         setSavingBybitKey(posKey);
                                         try {
                                           await onUpdateBybitPositionLevels(pos.symbol, {
                                             takeProfit: nextTp,
                                             stopLoss: nextSl,
+                                            ...(nextTrail !== undefined
+                                              ? { trailingStop: nextTrail }
+                                              : {}),
+                                            ...(nextAct !== undefined
+                                              ? { activePrice: nextAct }
+                                              : {}),
                                             ...(typeof pos.positionIdx === 'number'
                                               ? { positionIdx: pos.positionIdx }
                                               : {}),
@@ -897,6 +977,9 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                                             ? pos.stopLoss.toFixed(precision)
                                             : ''
                                         );
+                                        setTrailDistInput('');
+                                        setTrailActInput('');
+                                        setTrailStepInput('');
                                         setEditError(null);
                                       }
                                     }}
@@ -1660,8 +1743,32 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                                 ? formatPrice(pos.stopLoss, precision)
                                 : 'Not set'}
                             </strong>
+                            {pos.trailingStop && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-primary/15 text-primary text-[9.5px] font-semibold">
+                                Trail {pos.trailingStop.callbackDist}
+                              </span>
+                            )}
                           </span>
                         </div>
+
+                        {onScaleOutPaperPosition && (
+                          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-border/60">
+                            <span className="text-[10px] text-muted-foreground">Scale Out</span>
+                            <div className="flex items-center gap-1.5">
+                              {([25, 50, 75] as const).map((pct) => (
+                                <button
+                                  key={pct}
+                                  type="button"
+                                  data-testid={`mobile-scaleout-${pos.id}-${pct}`}
+                                  onClick={() => onScaleOutPaperPosition(pos.id, pct)}
+                                  className="px-2 py-0.5 rounded border border-border bg-secondary/70 hover:bg-accent text-[10.5px] font-semibold text-foreground cursor-pointer transition-colors"
+                                >
+                                  {pct}%
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
 
                         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px] text-muted-foreground pt-1.5 border-t border-border/60">
                           {pos.orderCreatedAt && pos.orderCreatedAt !== pos.openedAt && (
@@ -1703,7 +1810,12 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                               <label className="space-y-0.5">
                                 <span className="block text-[10px] text-rose-400">
                                   SL ({pos.side === 'Buy' ? '<' : '>'}{' '}
-                                  {formatPrice(pos.entryPrice, precision)})
+                                  {formatPrice(
+                                    pos.side === 'Buy'
+                                      ? Math.max(pos.entryPrice, mark)
+                                      : Math.min(pos.entryPrice, mark),
+                                    precision
+                                  )})
                                 </span>
                                 <input
                                   type="number"
@@ -1718,10 +1830,67 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                                 />
                               </label>
                             </div>
+                            <div className="grid grid-cols-3 gap-1.5">
+                              <label className="space-y-0.5">
+                                <span className="block text-[9.5px] text-muted-foreground">Trail Dist</span>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={trailDistInput}
+                                  onChange={(e) => {
+                                    setTrailDistInput(e.target.value);
+                                    setEditError(null);
+                                  }}
+                                  placeholder="Off"
+                                  className="w-full bg-background border border-input focus:border-primary rounded-md px-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
+                                />
+                              </label>
+                              <label className="space-y-0.5">
+                                <span className="block text-[9.5px] text-muted-foreground">Activation</span>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={trailActInput}
+                                  onChange={(e) => {
+                                    setTrailActInput(e.target.value);
+                                    setEditError(null);
+                                  }}
+                                  placeholder="Now"
+                                  className="w-full bg-background border border-input focus:border-primary rounded-md px-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
+                                />
+                              </label>
+                              <label className="space-y-0.5">
+                                <span className="block text-[9.5px] text-muted-foreground">Step Size</span>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  value={trailStepInput}
+                                  onChange={(e) => {
+                                    setTrailStepInput(e.target.value);
+                                    setEditError(null);
+                                  }}
+                                  placeholder="Smooth"
+                                  className="w-full bg-background border border-input focus:border-primary rounded-md px-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground/60 focus:outline-none"
+                                />
+                              </label>
+                            </div>
                             {editError && (
                               <div className="text-[10.5px] text-destructive">{editError}</div>
                             )}
                             <div className="flex items-center justify-end gap-2">
+                              {pos.trailingStop && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTrailDistInput('');
+                                    setTrailActInput('');
+                                    setTrailStepInput('');
+                                  }}
+                                  className="mr-auto px-2 py-1 rounded-md border border-border text-[10.5px] text-muted-foreground hover:text-foreground cursor-pointer"
+                                >
+                                  Clear Trail
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1773,9 +1942,33 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                                       return;
                                     }
                                   }
+                                  let nextTrailing: PaperTrailingStopConfig | null = null;
+                                  if (trailDistInput.trim() !== '') {
+                                    const dist = Number(trailDistInput);
+                                    if (!Number.isFinite(dist) || dist <= 0) {
+                                      setEditError('Enter a valid Trailing SL distance.');
+                                      return;
+                                    }
+                                    const act = trailActInput.trim() ? Number(trailActInput) : undefined;
+                                    if (act !== undefined && (!Number.isFinite(act) || act <= 0)) {
+                                      setEditError('Enter a valid Trailing activation price.');
+                                      return;
+                                    }
+                                    const stp = trailStepInput.trim() ? Number(trailStepInput) : undefined;
+                                    if (stp !== undefined && (!Number.isFinite(stp) || stp <= 0)) {
+                                      setEditError('Enter a valid Trailing step size.');
+                                      return;
+                                    }
+                                    nextTrailing = {
+                                      callbackDist: dist,
+                                      ...(act !== undefined ? { activationPrice: act } : {}),
+                                      ...(stp !== undefined ? { stepSize: stp } : {}),
+                                    };
+                                  }
                                   onUpdatePaperPositionLevels(pos.id, {
                                     takeProfit: nextTp,
                                     stopLoss: nextSl,
+                                    trailingStop: nextTrailing,
                                   });
                                   setEditingTarget(null);
                                   setEditError(null);
@@ -1802,6 +1995,19 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                                 );
                                 setSlInput(
                                   pos.stopLoss !== null ? pos.stopLoss.toFixed(precision) : ''
+                                );
+                                setTrailDistInput(
+                                  pos.trailingStop ? String(pos.trailingStop.callbackDist) : ''
+                                );
+                                setTrailActInput(
+                                  pos.trailingStop?.activationPrice !== undefined
+                                    ? String(pos.trailingStop.activationPrice)
+                                    : ''
+                                );
+                                setTrailStepInput(
+                                  pos.trailingStop?.stepSize !== undefined
+                                    ? String(pos.trailingStop.stepSize)
+                                    : ''
                                 );
                                 setEditError(null);
                               }

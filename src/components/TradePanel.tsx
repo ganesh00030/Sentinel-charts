@@ -25,6 +25,7 @@ import {
   type BybitTradeDashboard,
   type BybitTradeStatus,
   type PaperAccountState,
+  type PaperTrailingStopConfig,
   type TradeBrokerMode,
   type TradeChartPreview,
   type TradeExecutionMarker,
@@ -61,7 +62,9 @@ import {
 } from '../lib/bybitPnl';
 import {
   cancelPaperOrder,
+  canPlacePostOnlyLimitOrder,
   closePaperPosition,
+  closePartialPaperPosition,
   computePaperPortfolioUnrealizedPnl,
   computePaperPositionPnl,
   createDefaultPaperAccount,
@@ -70,8 +73,10 @@ import {
   formatPaperTradeTimestamp,
   getPaperExitTimingLabel,
   loadPaperAccount,
+  placePaperOcoOrders,
   placePaperOrder,
   resolvePaperPositionMarkPrice,
+  sanitizeTrailingStopConfig,
   savePaperAccount,
   updatePaperOrderLevels,
   updatePaperPositionLevels,
@@ -333,6 +338,17 @@ export const TradePanel = memo(function TradePanel({
   const [customRrInput, setCustomRrInput] = useState('');
   const [editingRr, setEditingRr] = useState(false);
   const [reduceOnly, setReduceOnly] = useState(false);
+  const [postOnly, setPostOnly] = useState(false);
+  const [trailingEnabled, setTrailingEnabled] = useState(false);
+  const [trailingDistStr, setTrailingDistStr] = useState('');
+  const [trailingActStr, setTrailingActStr] = useState('');
+  const [trailingStepStr, setTrailingStepStr] = useState('');
+  const [ocoEnabled, setOcoEnabled] = useState(false);
+  const [ocoSide, setOcoSide] = useState<'Buy' | 'Sell'>('Buy');
+  const [ocoOrderType, setOcoOrderType] = useState<'Limit' | 'Stop'>('Stop');
+  const [ocoPriceStr, setOcoPriceStr] = useState('');
+  const [ocoTpStr, setOcoTpStr] = useState('');
+  const [ocoSlStr, setOcoSlStr] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [linkedDrawingSymbol, setLinkedDrawingSymbol] = useState<string | null>(() =>
     tradeDraft?.sourceDrawingId ? tradeDraft.symbol : null
@@ -865,6 +881,121 @@ export const TradePanel = memo(function TradePanel({
       }
       const orderId = `pp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const liveRef = liveMarkPrice > 0 ? liveMarkPrice : execEntry;
+
+      if (postOnly && orderType === 'Limit' && !canPlacePostOnlyLimitOrder(side, execEntry, liveRef)) {
+        setError(
+          `Post-Only ${side} Limit must be ${side === 'Buy' ? 'below' : 'above'} live price (${formatPrice(liveRef, priceScale)}) to stay a maker order.`
+        );
+        return;
+      }
+
+      if (reduceOnly) {
+        const opposingQty = paperAccount.positions
+          .filter((p) => p.symbol === symbol && p.side !== side)
+          .reduce((sum, p) => sum + p.qty, 0);
+        if (opposingQty <= 1e-12) {
+          setError(`Reduce-Only requires an open opposing position on ${symbol}.`);
+          return;
+        }
+      }
+
+      let trailingConfig: PaperTrailingStopConfig | undefined;
+      if (trailingEnabled) {
+        const dist = Number(trailingDistStr);
+        if (!Number.isFinite(dist) || dist <= 0) {
+          setError('Enter a valid positive Trailing SL distance.');
+          return;
+        }
+        const actRaw = trailingActStr.trim() ? Number(trailingActStr) : undefined;
+        if (actRaw !== undefined && (!Number.isFinite(actRaw) || actRaw <= 0)) {
+          setError('Enter a valid Trailing SL activation price.');
+          return;
+        }
+        const stepRaw = trailingStepStr.trim() ? Number(trailingStepStr) : undefined;
+        if (stepRaw !== undefined && (!Number.isFinite(stepRaw) || stepRaw <= 0)) {
+          setError('Enter a valid Trailing SL step size.');
+          return;
+        }
+        trailingConfig = sanitizeTrailingStopConfig({
+          callbackDist: dist,
+          activationPrice: actRaw,
+          stepSize: stepRaw,
+        });
+      }
+
+      if (ocoEnabled && orderType !== 'Market') {
+        const leg2Price = Number(ocoPriceStr);
+        if (!Number.isFinite(leg2Price) || leg2Price <= 0) {
+          setError('Enter a valid price for the OCO secondary leg.');
+          return;
+        }
+        if (
+          postOnly &&
+          ocoOrderType === 'Limit' &&
+          !canPlacePostOnlyLimitOrder(ocoSide, leg2Price, liveRef)
+        ) {
+          setError(
+            `Post-Only OCO ${ocoSide} Limit must stay ${ocoSide === 'Buy' ? 'below' : 'above'} live price (${formatPrice(liveRef, priceScale)}).`
+          );
+          return;
+        }
+        const leg2Tp = ocoTpStr.trim() ? Number(ocoTpStr) : null;
+        const leg2Sl = ocoSlStr.trim() ? Number(ocoSlStr) : null;
+        if (leg2Tp !== null && (!Number.isFinite(leg2Tp) || leg2Tp <= 0)) {
+          setError('Enter a valid OCO leg 2 Take Profit price.');
+          return;
+        }
+        if (leg2Sl !== null && (!Number.isFinite(leg2Sl) || leg2Sl <= 0)) {
+          setError('Enter a valid OCO leg 2 Stop Loss price.');
+          return;
+        }
+        const ocoGroupId = `oco-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        let ocoResult: { placed: boolean; reason?: string } = { placed: false };
+        setPaperAccount((prev) => {
+          const res = placePaperOcoOrders(prev, {
+            ocoGroupId,
+            symbol,
+            leverage,
+            livePrice: liveRef,
+            primary: {
+              id: orderId,
+              side,
+              orderType,
+              qty: riskCalc.units,
+              entryPrice: execEntry,
+              takeProfit: parsedTp,
+              stopLoss: parsedSl,
+              postOnly: postOnly && orderType === 'Limit',
+              reduceOnly,
+              trailingStop: trailingConfig,
+            },
+            secondary: {
+              id: `${orderId}-b`,
+              side: ocoSide,
+              orderType: ocoOrderType,
+              qty: riskCalc.units,
+              entryPrice: leg2Price,
+              takeProfit: leg2Tp,
+              stopLoss: leg2Sl,
+              postOnly: postOnly && ocoOrderType === 'Limit',
+              reduceOnly,
+              trailingStop: trailingConfig,
+            },
+          });
+          ocoResult = res;
+          return res.next;
+        });
+        if (!ocoResult.placed && ocoResult.reason) {
+          setError(ocoResult.reason);
+          return;
+        }
+        setError(null);
+        setNotice(
+          `[VELA PAPER] Placed OCO pair (${side} ${orderType} @ ${formatPrice(execEntry, priceScale)} / ${ocoSide} ${ocoOrderType} @ ${formatPrice(leg2Price, priceScale)})`
+        );
+        return;
+      }
+
       const fillsImmediately =
         orderType === 'Market' ||
         (orderType === 'Limit' && (side === 'Buy' ? execEntry >= liveRef : execEntry <= liveRef)) ||
@@ -882,6 +1013,9 @@ export const TradePanel = memo(function TradePanel({
           leverage,
           takeProfit: parsedTp,
           stopLoss: parsedSl,
+          trailingStop: trailingConfig,
+          postOnly: postOnly && orderType === 'Limit',
+          reduceOnly,
           sourceDrawingId: linkedDrawingId ?? undefined,
         })
       );
@@ -934,6 +1068,7 @@ export const TradePanel = memo(function TradePanel({
     setError(null);
     setNotice(null);
     try {
+      const usePostOnly = orderType === 'Limit' && postOnly;
       const res = await placeBybitOrder({
         symbol,
         side,
@@ -945,6 +1080,8 @@ export const TradePanel = memo(function TradePanel({
         triggerBy: orderType === 'Stop' ? 'LastPrice' : undefined,
         takeProfit: parsedTp ?? undefined,
         stopLoss: parsedSl ?? undefined,
+        postOnly: usePostOnly ? true : undefined,
+        timeInForce: usePostOnly ? 'PostOnly' : undefined,
         reduceOnly,
         accountSlot: activeBybitSlot,
       });
@@ -1802,18 +1939,200 @@ export const TradePanel = memo(function TradePanel({
             </div>
           </div>
 
-          {brokerMode === 'bybit' && (
-            <div className="flex items-center justify-between py-0.5">
-              <Label htmlFor="tv-trade-reduce-only" className="text-[11px] text-muted-foreground cursor-pointer">
-                Reduce Only
-              </Label>
-              <Checkbox
-                id="tv-trade-reduce-only"
-                checked={reduceOnly}
-                onCheckedChange={(checked) => setReduceOnly(Boolean(checked))}
-              />
+          {/* Execution Flags: Reduce-Only, Post-Only (Limit), Trailing SL, & Paper OCO */}
+          <div className="space-y-2 pt-0.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 py-0.5">
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  id="tv-trade-reduce-only"
+                  checked={reduceOnly}
+                  onCheckedChange={(checked) => setReduceOnly(Boolean(checked))}
+                />
+                <Label htmlFor="tv-trade-reduce-only" className="text-[11px] text-muted-foreground cursor-pointer">
+                  Reduce Only
+                </Label>
+              </div>
+              {orderType === 'Limit' && (
+                <div className="flex items-center gap-2">
+                  <Checkbox
+                    id="tv-trade-post-only"
+                    checked={postOnly}
+                    onCheckedChange={(checked) => setPostOnly(Boolean(checked))}
+                  />
+                  <Label htmlFor="tv-trade-post-only" className="text-[11px] text-muted-foreground cursor-pointer">
+                    Post-Only
+                  </Label>
+                </div>
+              )}
             </div>
-          )}
+
+            {brokerMode === 'paper' && (
+              <div className="bg-muted/35 border border-border rounded-md p-2 space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="tv-trade-trailing-sl" className="text-[11px] font-medium text-foreground cursor-pointer">
+                    Stepped Trailing SL
+                  </Label>
+                  <Switch
+                    id="tv-trade-trailing-sl"
+                    size="sm"
+                    checked={trailingEnabled}
+                    aria-label="Enable stepped trailing stop loss"
+                    onCheckedChange={(next) => {
+                      setTrailingEnabled(next);
+                      if (next && !trailingDistStr.trim() && effectiveEntry > 0) {
+                        const defaultDist = Math.max(tickSize * 5, effectiveEntry * 0.01);
+                        setTrailingDistStr(defaultDist.toFixed(priceScale));
+                      }
+                    }}
+                  />
+                </div>
+                {trailingEnabled && (
+                  <div className="grid grid-cols-3 gap-1.5 font-mono-tabular">
+                    <label className="space-y-0.5">
+                      <span className="block text-[9.5px] text-muted-foreground">Trail Dist</span>
+                      <input
+                        type="number"
+                        step="any"
+                        value={trailingDistStr}
+                        onChange={(e) => setTrailingDistStr(e.target.value)}
+                        placeholder="Dist"
+                        aria-label="Trailing stop callback distance"
+                        className="w-full bg-background border border-input focus:border-primary rounded px-1.5 py-1 text-[11px] text-foreground focus:outline-none"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="block text-[9.5px] text-muted-foreground">Activation</span>
+                      <input
+                        type="number"
+                        step="any"
+                        value={trailingActStr}
+                        onChange={(e) => setTrailingActStr(e.target.value)}
+                        placeholder="Immediate"
+                        aria-label="Trailing stop activation price"
+                        className="w-full bg-background border border-input focus:border-primary rounded px-1.5 py-1 text-[11px] text-foreground focus:outline-none"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="block text-[9.5px] text-muted-foreground">Step Size</span>
+                      <input
+                        type="number"
+                        step="any"
+                        value={trailingStepStr}
+                        onChange={(e) => setTrailingStepStr(e.target.value)}
+                        placeholder="Smooth"
+                        aria-label="Trailing stop step size"
+                        className="w-full bg-background border border-input focus:border-primary rounded px-1.5 py-1 text-[11px] text-foreground focus:outline-none"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {orderType !== 'Market' && (
+                  <div className="pt-1.5 border-t border-border/70 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <Label htmlFor="tv-trade-oco" className="text-[11px] font-medium text-foreground cursor-pointer">
+                        OCO Linked 2nd Order
+                      </Label>
+                      <Switch
+                        id="tv-trade-oco"
+                        size="sm"
+                        checked={ocoEnabled}
+                        aria-label="Enable OCO linked second order"
+                        onCheckedChange={(next) => {
+                          setOcoEnabled(next);
+                          if (next && !ocoPriceStr.trim() && liveMarkPrice > 0) {
+                            const suggested =
+                              ocoSide === 'Buy'
+                                ? liveMarkPrice * 1.01
+                                : Math.max(tickSize, liveMarkPrice * 0.99);
+                            setOcoPriceStr(suggested.toFixed(priceScale));
+                          }
+                        }}
+                      />
+                    </div>
+                    {ocoEnabled && (
+                      <div className="space-y-1.5 font-mono-tabular">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div className="grid grid-cols-2 gap-1">
+                            {(['Buy', 'Sell'] as const).map((s) => (
+                              <button
+                                key={s}
+                                type="button"
+                                onClick={() => setOcoSide(s)}
+                                className={`py-1 rounded border text-[10px] font-semibold cursor-pointer ${
+                                  ocoSide === s
+                                    ? s === 'Buy'
+                                      ? 'bg-emerald-600/20 border-emerald-500 text-emerald-400'
+                                      : 'bg-rose-600/20 border-rose-500 text-rose-400'
+                                    : 'bg-background border-border text-muted-foreground'
+                                }`}
+                              >
+                                {s}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="grid grid-cols-2 gap-1">
+                            {(['Limit', 'Stop'] as const).map((t) => (
+                              <button
+                                key={t}
+                                type="button"
+                                onClick={() => setOcoOrderType(t)}
+                                className={`py-1 rounded border text-[10px] font-semibold cursor-pointer ${
+                                  ocoOrderType === t
+                                    ? 'bg-primary/15 border-primary text-primary'
+                                    : 'bg-background border-border text-muted-foreground'
+                                }`}
+                              >
+                                {t}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <label className="space-y-0.5">
+                            <span className="block text-[9.5px] text-muted-foreground">Leg 2 Px</span>
+                            <input
+                              type="number"
+                              step="any"
+                              value={ocoPriceStr}
+                              onChange={(e) => setOcoPriceStr(e.target.value)}
+                              placeholder="Price"
+                              aria-label="OCO second leg price"
+                              className="w-full bg-background border border-input focus:border-primary rounded px-1.5 py-1 text-[11px] text-foreground focus:outline-none"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="block text-[9.5px] text-emerald-400">Leg 2 TP</span>
+                            <input
+                              type="number"
+                              step="any"
+                              value={ocoTpStr}
+                              onChange={(e) => setOcoTpStr(e.target.value)}
+                              placeholder="Opt"
+                              aria-label="OCO second leg take profit"
+                              className="w-full bg-background border border-input focus:border-emerald-500 rounded px-1.5 py-1 text-[11px] text-emerald-400 focus:outline-none"
+                            />
+                          </label>
+                          <label className="space-y-0.5">
+                            <span className="block text-[9.5px] text-rose-400">Leg 2 SL</span>
+                            <input
+                              type="number"
+                              step="any"
+                              value={ocoSlStr}
+                              onChange={(e) => setOcoSlStr(e.target.value)}
+                              placeholder="Opt"
+                              aria-label="OCO second leg stop loss"
+                              className="w-full bg-background border border-input focus:border-rose-500 rounded px-1.5 py-1 text-[11px] text-rose-400 focus:outline-none"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Sentinel Paper Trading Positions, Pending Orders & History */}
@@ -1954,7 +2273,36 @@ export const TradePanel = memo(function TradePanel({
                           <strong className={pos.stopLoss !== null ? 'text-rose-400' : 'text-muted-foreground/70'}>
                             {pos.stopLoss !== null ? formatPrice(pos.stopLoss, posScale) : 'Not set'}
                           </strong>
+                          {pos.trailingStop && (
+                            <span className="ml-1 px-1 py-0.2 rounded bg-primary/15 text-primary text-[9px]">
+                              Trail {pos.trailingStop.callbackDist}
+                            </span>
+                          )}
                         </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-1 pt-0.5">
+                        <span className="text-[9.5px] text-muted-foreground">Scale Out</span>
+                        <div className="flex items-center gap-1">
+                          {([25, 50, 75] as const).map((pct) => (
+                            <button
+                              key={pct}
+                              type="button"
+                              onClick={() => {
+                                const instMeta = pos.symbol === symbol ? instrument : undefined;
+                                setPaperAccount((prev) =>
+                                  closePartialPaperPosition(prev, pos.id, pct, mark, {
+                                    qtyStep: instMeta?.qtyStep,
+                                    minOrderQty: instMeta?.minOrderQty,
+                                  })
+                                );
+                                setNotice(`Scaled out ${pct}% of ${pos.symbol} paper position.`);
+                              }}
+                              className="px-1.5 py-0.5 rounded border border-border bg-secondary/70 hover:bg-accent text-[9.5px] font-semibold text-foreground cursor-pointer"
+                            >
+                              {pct}%
+                            </button>
+                          ))}
+                        </div>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9.5px] text-muted-foreground">
                         {pos.orderCreatedAt && pos.orderCreatedAt !== pos.openedAt && (
@@ -2715,7 +3063,13 @@ export const TradePanel = memo(function TradePanel({
                                 </label>
                                 <label className="space-y-0.5">
                                   <span className="block text-[9.5px] text-rose-400">
-                                    Stop Loss ({pos.side === 'Buy' ? '<' : '>'} {formatPrice(pos.avgPrice, posScale)})
+                                    Stop Loss ({pos.side === 'Buy' ? '<' : '>'}{' '}
+                                    {formatPrice(
+                                      pos.side === 'Buy'
+                                        ? Math.max(pos.avgPrice, livePos.markPrice)
+                                        : Math.min(pos.avgPrice, livePos.markPrice),
+                                      posScale
+                                    )})
                                   </span>
                                   <input
                                     type="number"
@@ -2774,12 +3128,16 @@ export const TradePanel = memo(function TradePanel({
                                           setEditTpSlError('Enter a valid Stop Loss price.');
                                           return;
                                         }
+                                        const slRef =
+                                          pos.side === 'Buy'
+                                            ? Math.max(pos.avgPrice, livePos.markPrice)
+                                            : Math.min(pos.avgPrice, livePos.markPrice);
                                         if (
-                                          (pos.side === 'Buy' && nextSl >= pos.avgPrice) ||
-                                          (pos.side === 'Sell' && nextSl <= pos.avgPrice)
+                                          (pos.side === 'Buy' && nextSl >= slRef) ||
+                                          (pos.side === 'Sell' && nextSl <= slRef)
                                         ) {
                                           setEditTpSlError(
-                                            `SL must be ${pos.side === 'Buy' ? 'below' : 'above'} entry (${formatPrice(pos.avgPrice, posScale)}).`
+                                            `SL must be ${pos.side === 'Buy' ? 'below' : 'above'} ${formatPrice(slRef, posScale)}.`
                                           );
                                           return;
                                         }

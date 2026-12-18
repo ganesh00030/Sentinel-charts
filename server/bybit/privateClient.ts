@@ -700,13 +700,19 @@ export class BybitPrivateClient {
   public async placeOrder(req: PlaceBybitOrderRequest): Promise<{ orderId: string; orderLinkId: string }> {
     const isStopOrder = req.orderType === 'Stop';
     const bybitOrderType: 'Market' | 'Limit' = req.orderType === 'Limit' ? 'Limit' : 'Market';
+    const resolvedTimeInForce =
+      bybitOrderType === 'Limit'
+        ? req.postOnly
+          ? 'PostOnly'
+          : (req.timeInForce ?? 'GTC')
+        : (req.timeInForce === 'FOK' || req.timeInForce === 'IOC' ? req.timeInForce : 'IOC');
     const payload: Record<string, string | number | boolean | undefined> = {
       category: 'linear',
       symbol: req.symbol,
       side: req.side,
       orderType: bybitOrderType,
       qty: formatBybitDecimal(req.qty),
-      timeInForce: bybitOrderType === 'Limit' ? 'GTC' : 'IOC',
+      timeInForce: resolvedTimeInForce,
       reduceOnly: Boolean(req.reduceOnly),
       ...(typeof req.positionIdx === 'number' && Number.isInteger(req.positionIdx) && req.positionIdx >= 0
         ? { positionIdx: req.positionIdx }
@@ -811,6 +817,8 @@ export class BybitPrivateClient {
     symbol: string;
     takeProfit?: number | null;
     stopLoss?: number | null;
+    trailingStop?: number | null;
+    activePrice?: number | null;
     positionIdx?: number;
   }): Promise<{ ok: boolean }> {
     const buildPayload = (positionIdx: number): Record<string, string | number | boolean | undefined> => {
@@ -832,6 +840,19 @@ export class BybitPrivateClient {
         if (params.stopLoss !== null && params.stopLoss > 0) {
           p.slTriggerBy = 'LastPrice';
           p.slOrderType = 'Market';
+        }
+      }
+      if (params.trailingStop !== undefined) {
+        p.trailingStop =
+          params.trailingStop === null ? '0' : formatBybitDecimal(params.trailingStop);
+        if (
+          params.trailingStop !== null &&
+          params.trailingStop > 0 &&
+          typeof params.activePrice === 'number' &&
+          Number.isFinite(params.activePrice) &&
+          params.activePrice > 0
+        ) {
+          p.activePrice = formatBybitDecimal(params.activePrice);
         }
       }
       return p;

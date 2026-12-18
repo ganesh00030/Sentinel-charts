@@ -66,7 +66,8 @@ export function applyBracketDragPrice(
   level: BracketDragLevel,
   rawPrice: number,
   tickSize: number,
-  priceScale: number
+  priceScale: number,
+  livePrice?: number
 ): OrderBracketDraft {
   if (!Number.isFinite(rawPrice) || rawPrice <= 0) return draft;
   const safeTick = Number.isFinite(tickSize) && tickSize > 0 ? tickSize : Math.pow(10, -priceScale);
@@ -120,13 +121,22 @@ export function applyBracketDragPrice(
   }
 
   // level === 'sl'
+  const hasLive = typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0;
   const maxValid =
     draft.side === 'Buy'
-      ? snapPriceToTick(Math.max(safeTick, draft.entryPrice - safeTick), safeTick, priceScale)
+      ? snapPriceToTick(
+          hasLive ? Math.max(draft.entryPrice, livePrice) : Math.max(safeTick, draft.entryPrice),
+          safeTick,
+          priceScale
+        )
       : null;
   const minValid =
     draft.side === 'Sell'
-      ? snapPriceToTick(draft.entryPrice + safeTick, safeTick, priceScale)
+      ? snapPriceToTick(
+          hasLive ? Math.min(draft.entryPrice, livePrice) : draft.entryPrice,
+          safeTick,
+          priceScale
+        )
       : null;
   let bounded = snapped;
   if (maxValid !== null && bounded > maxValid) bounded = maxValid;

@@ -1321,6 +1321,8 @@ export async function updateBybitTradingStop(input: {
   symbol: string;
   takeProfit?: number | null;
   stopLoss?: number | null;
+  trailingStop?: number | null;
+  activePrice?: number | null;
   positionIdx?: number;
   accountSlot?: BybitAccountSlot;
 }): Promise<{ ok: boolean }> {

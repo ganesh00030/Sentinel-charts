@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { DrawingTypeKey, SnapMode } from '@luxalgo/vela';
 import {
+  HARMONIC_PATTERN_SPECS,
   getVelaToolIcon,
   getVelaToolLabel,
   getVelaToolbarGroups,
@@ -273,6 +274,66 @@ export function MobileDrawingsSheet({
               )}
             </section>
 
+            {/* FIB & HARMONICS QUICK STRIP */}
+            <section aria-label="Fib and Harmonics Quick Strip" className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold tracking-wider uppercase text-purple-400">
+                  Fib &amp; Harmonics
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveGroupId('fibonacci-gann')}
+                    className="px-2 py-0.5 rounded border border-border bg-background/60 hover:bg-accent text-[10px] font-semibold text-foreground cursor-pointer"
+                  >
+                    All Fibs
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveGroupId('patterns-waves-harmonics')}
+                    className="px-2 py-0.5 rounded border border-border bg-background/60 hover:bg-accent text-[10px] font-semibold text-foreground cursor-pointer"
+                  >
+                    All Harmonics
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    'fibretracement',
+                    'fibextensiontrend',
+                    'fibchannel',
+                    'xabcd',
+                    'abcd',
+                    'gartley',
+                    'bat',
+                    'cypher',
+                    'shark',
+                  ] as DrawingTypeKey[]
+                ).map((tool) => {
+                  const active = !priceAlertActive && activeMode === null && activeTool === tool;
+                  const label = getVelaToolLabel(tool);
+                  const svg = getVelaToolIcon(tool);
+                  return (
+                    <Button
+                      key={`fib-harm-${tool}`}
+                      type="button"
+                      variant="outline"
+                      onClick={() => pickTool(tool)}
+                      className={`px-2 py-1.5 h-auto rounded-lg justify-start gap-1.5 ${
+                        active
+                          ? 'bg-primary text-primary-foreground border-primary hover:bg-primary/90'
+                          : 'bg-background/60 border-border text-foreground hover:bg-accent'
+                      }`}
+                    >
+                      <VelaToolIcon svg={svg} className="w-3.5 h-3.5 shrink-0" />
+                      <span className="text-[10.5px] font-medium truncate">{label}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+            </section>
+
             {/* MAGNET / STAY MODE / UNDO / REDO / CLEAR */}
             <section className="flex flex-wrap items-center gap-1.5 border-y border-border py-2.5">
               <Button
@@ -449,10 +510,17 @@ export function MobileDrawingsSheet({
                             <button
                               type="button"
                               onClick={() => pickTool(tool.type)}
-                              className="flex-1 flex items-center gap-2.5 text-left text-xs font-medium cursor-pointer"
+                              className="flex-1 flex items-center gap-2.5 text-left text-xs font-medium cursor-pointer min-w-0"
                             >
                               <VelaToolIcon svg={tool.icon} className="w-4 h-4 shrink-0" />
-                              <span>{tool.label}</span>
+                              <div className="min-w-0 flex-1">
+                                <span className="block truncate">{tool.label}</span>
+                                {HARMONIC_PATTERN_SPECS[tool.type]?.ratioHint && (
+                                  <span className="block text-[10px] font-mono-tabular text-muted-foreground truncate">
+                                    {HARMONIC_PATTERN_SPECS[tool.type].ratioHint}
+                                  </span>
+                                )}
+                              </div>
                             </button>
                             <Button
                               type="button"

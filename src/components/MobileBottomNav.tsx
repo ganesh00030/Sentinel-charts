@@ -1,5 +1,5 @@
 import { memo, type ComponentType } from 'react';
-import { Bookmark, Briefcase, Layers } from 'lucide-react';
+import { Bookmark, Briefcase, History, Layers } from 'lucide-react';
 import { triggerHaptic } from '../lib/nativeBridge';
 import {
   SmcAlertsIcon,
@@ -17,6 +17,7 @@ export type MobileViewTab =
   | 'positions'
   | 'presets'
   | 'alerts'
+  | 'alert-logs'
   | 'notes'
   | 'replay';
 
@@ -25,6 +26,7 @@ interface MobileBottomNavProps {
   positionCount?: number;
   presetCount?: number;
   alertCount: number;
+  alertLogCount?: number;
   noteCount: number;
   replayActive: boolean;
   onSelectTab: (tab: MobileViewTab) => void;
@@ -35,6 +37,7 @@ export const MobileBottomNav = memo(function MobileBottomNav({
   positionCount = 0,
   presetCount = 0,
   alertCount,
+  alertLogCount = 0,
   noteCount,
   replayActive,
   onSelectTab,
@@ -59,6 +62,12 @@ export const MobileBottomNav = memo(function MobileBottomNav({
       label: 'Alerts',
       icon: SmcAlertsIcon,
       badge: alertCount > 0 ? alertCount : undefined,
+    },
+    {
+      id: 'alert-logs',
+      label: 'Logs',
+      icon: History,
+      badge: alertLogCount > 0 ? alertLogCount : undefined,
     },
     {
       id: 'presets',

@@ -39,6 +39,117 @@ export function isEditableTextDrawingType(type: string | null | undefined): bool
   return typeof type === 'string' && EDITABLE_TEXT_DRAWING_TYPES.has(type);
 }
 
+export interface FibRatioPreset {
+  id: 'classic' | 'golden_pocket' | 'ict_ote' | 'extension';
+  label: string;
+  ratios: number[];
+}
+
+export const FIB_RATIO_PRESETS: readonly FibRatioPreset[] = [
+  { id: 'classic', label: 'Classic Fib', ratios: [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1] },
+  { id: 'golden_pocket', label: 'Golden Pocket', ratios: [0, 0.5, 0.618, 0.65, 1] },
+  { id: 'ict_ote', label: 'ICT OTE', ratios: [0, 0.5, 0.62, 0.705, 0.79, 1] },
+  { id: 'extension', label: 'Fib Ext', ratios: [0, 0.618, 1, 1.272, 1.618, 2.618] },
+];
+
+export interface HarmonicPatternSpec {
+  type: string;
+  label: string;
+  anchors: readonly string[];
+  ratioHint: string;
+}
+
+export const HARMONIC_PATTERN_SPECS: Record<string, HarmonicPatternSpec> = {
+  xabcd: {
+    type: 'xabcd',
+    label: 'XABCD Pattern',
+    anchors: ['X', 'A', 'B', 'C', 'D'],
+    ratioHint: 'Custom 5-pt X-A-B-C-D',
+  },
+  abcd: {
+    type: 'abcd',
+    label: 'ABCD Pattern',
+    anchors: ['A', 'B', 'C', 'D'],
+    ratioHint: 'BC 0.618 · CD 1.272–1.618',
+  },
+  gartley: {
+    type: 'gartley',
+    label: 'Gartley',
+    anchors: ['X', 'A', 'B', 'C', 'D'],
+    ratioHint: 'B=0.618 XA · D=0.786 XA',
+  },
+  bat: {
+    type: 'bat',
+    label: 'Bat',
+    anchors: ['X', 'A', 'B', 'C', 'D'],
+    ratioHint: 'B=0.382–0.5 XA · D=0.886 XA',
+  },
+  butterfly: {
+    type: 'butterfly',
+    label: 'Butterfly',
+    anchors: ['X', 'A', 'B', 'C', 'D'],
+    ratioHint: 'B=0.786 XA · D=1.272–1.618 XA',
+  },
+  crab: {
+    type: 'crab',
+    label: 'Crab',
+    anchors: ['X', 'A', 'B', 'C', 'D'],
+    ratioHint: 'B=0.382–0.618 XA · D=1.618 XA',
+  },
+  shark: {
+    type: 'shark',
+    label: 'Shark',
+    anchors: ['X', 'A', 'B', 'C', 'D'],
+    ratioHint: 'C=1.13–1.618 AB · D=0.886 XC',
+  },
+  cypher: {
+    type: 'cypher',
+    label: 'Cypher',
+    anchors: ['X', 'A', 'B', 'C', 'D'],
+    ratioHint: 'C=1.272–1.414 XA · D=0.786 XC',
+  },
+  elliottimpulse: {
+    type: 'elliottimpulse',
+    label: 'Elliott Impulse (12345)',
+    anchors: ['0', '1', '2', '3', '4', '5'],
+    ratioHint: '5-wave impulse structure',
+  },
+  elliottcorrection: {
+    type: 'elliottcorrection',
+    label: 'Elliott Correction (ABC)',
+    anchors: ['0', 'A', 'B', 'C'],
+    ratioHint: '3-wave corrective leg',
+  },
+  headshoulders: {
+    type: 'headshoulders',
+    label: 'Head & Shoulders',
+    anchors: ['NL1', 'LS', 'NL2', 'HEAD', 'NL3', 'RS', 'NL4'],
+    ratioHint: 'Left Shoulder · Head · Right Shoulder',
+  },
+};
+
+export function isFibDrawingType(type: string | null | undefined): boolean {
+  if (typeof type !== 'string') return false;
+  return (
+    type === 'fib' ||
+    type.startsWith('fib') ||
+    type === 'trendfibtime' ||
+    type === 'dedekind' ||
+    type.includes('sonic')
+  );
+}
+
+export function isHarmonicOrPatternType(type: string | null | undefined): boolean {
+  return typeof type === 'string' && Object.prototype.hasOwnProperty.call(HARMONIC_PATTERN_SPECS, type);
+}
+
+export function getHarmonicPointLabel(type: string | null | undefined, index: number): string {
+  if (typeof type !== 'string') return `PT ${index + 1}`;
+  const spec = HARMONIC_PATTERN_SPECS[type];
+  if (!spec) return `PT ${index + 1}`;
+  return spec.anchors[index] ?? `PT ${index + 1}`;
+}
+
 export function getVelaDrawingDisplayLabel(type: string | null | undefined): string {
   if (!type) return 'DRAWING';
   const labels: Record<string, string> = {
@@ -71,6 +182,23 @@ export function getVelaDrawingDisplayLabel(type: string | null | undefined): str
     fibcircles: 'FIB CIRCLES',
     fibwedge: 'FIB WEDGE',
     fibspiral: 'FIB SPIRAL',
+    gannfan: 'GANN FAN',
+    gannbox: 'GANN BOX',
+    gannsquare: 'GANN SQUARE',
+    fairvaluegap: 'FAIR VALUE GAP',
+    orderblock: 'ORDER BLOCK',
+    liquidity: 'LIQUIDITY',
+    xabcd: 'XABCD HARMONIC',
+    abcd: 'ABCD HARMONIC',
+    gartley: 'GARTLEY',
+    bat: 'BAT',
+    butterfly: 'BUTTERFLY',
+    crab: 'CRAB',
+    shark: 'SHARK',
+    cypher: 'CYPHER',
+    headshoulders: 'HEAD & SHOULDERS',
+    elliottimpulse: 'ELLIOTT 12345',
+    elliottcorrection: 'ELLIOTT ABC',
     box: 'RECTANGLE',
     circle: 'CIRCLE',
     ellipse: 'ELLIPSE',
@@ -1144,6 +1272,33 @@ export function loadVelaDrawingsDoc(symbol: string): DrawingsDocument | null {
   return null;
 }
 
+export const VELA_DRAWINGS_UPDATED_AT_KEY = 'sentinel_vela_drawings_updated_ms_v1';
+export const VELA_DRAWINGS_DOC_UPDATED_EVENT = 'sentinel:vela-drawings-doc-updated';
+
+export function loadVelaDrawingsUpdatedAtMs(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = window.localStorage.getItem(VELA_DRAWINGS_UPDATED_AT_KEY);
+    if (!raw) return 0;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveVelaDrawingsUpdatedAtMs(tsMs: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const safe = Number.isFinite(tsMs) && tsMs > 0 ? Math.round(tsMs) : 0;
+    if (safe > 0) {
+      window.localStorage.setItem(VELA_DRAWINGS_UPDATED_AT_KEY, String(safe));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 type VelaDrawingsSavedListener = (symbol: string, doc: DrawingsDocument) => void;
 const velaDrawingsSavedListeners = new Set<VelaDrawingsSavedListener>();
 
@@ -1183,13 +1338,29 @@ export function loadAllVelaDrawingsDocs(): Record<string, DrawingsDocument> {
 export function saveVelaDrawingsDoc(
   symbol: string,
   doc: DrawingsDocument,
-  options?: { silent?: boolean }
+  options?: { silent?: boolean; source?: string }
 ): void {
   if (!symbol || typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(`${DOC_STORAGE_PREFIX}${symbol}`, JSON.stringify(doc));
+    if (!options?.silent) {
+      saveVelaDrawingsUpdatedAtMs(Date.now());
+    }
   } catch {
     // Ignore storage quota errors
+  }
+  try {
+    window.dispatchEvent(
+      new CustomEvent(VELA_DRAWINGS_DOC_UPDATED_EVENT, {
+        detail: {
+          symbol,
+          doc,
+          source: options?.source ?? (options?.silent ? 'cloud-sync' : 'local'),
+        },
+      })
+    );
+  } catch {
+    // Ignore custom event dispatch failures
   }
   if (!options?.silent) {
     for (const listener of velaDrawingsSavedListeners) {
@@ -1200,6 +1371,17 @@ export function saveVelaDrawingsDoc(
       }
     }
   }
+}
+
+export function clearVelaDrawingsDoc(
+  symbol: string,
+  options?: { silent?: boolean; source?: string }
+): void {
+  saveVelaDrawingsDoc(
+    symbol,
+    { version: 1, drawings: [] } as unknown as DrawingsDocument,
+    options
+  );
 }
 
 export function loadVelaToolDefaults(): Record<string, unknown> | null {
@@ -3993,7 +4175,7 @@ export function resolveActiveHandleReadout(chart: unknown): ActiveHandleReadout 
     };
   };
 
-  // 1. Actively placing a drawing (Long/Short Entry or multi-point drawing handle)
+  // 1. Actively placing a drawing (Long/Short Entry or multi-point Fib / Harmonic handle)
   if (st.kind === 'placing' && st.draft) {
     const anchors = st.draft.anchors;
     const target =
@@ -4002,20 +4184,23 @@ export function resolveActiveHandleReadout(chart: unknown): ActiveHandleReadout 
     if (!target) return null;
     const dtype = typeof st.draft.type === 'string' ? st.draft.type : '';
     const isPos = isVelaPositionType(dtype);
+    const pointIndex = Math.max(0, (Array.isArray(anchors) ? anchors.length : 0) + (st.cursor ? 0 : -1));
     const roleLabel = isPos
       ? 'ENTRY'
       : dtype === 'hline' || dtype === 'hray'
         ? 'LEVEL'
-        : dtype === 'fibretracement' || dtype === 'fibextension'
-          ? `FIB ${Math.max(1, (Array.isArray(anchors) ? anchors.length : 0) + (st.cursor ? 1 : 0))}`
-          : `PT ${Math.max(1, (Array.isArray(anchors) ? anchors.length : 0) + (st.cursor ? 1 : 0))}`;
+        : isHarmonicOrPatternType(dtype)
+          ? getHarmonicPointLabel(dtype, pointIndex)
+          : isFibDrawingType(dtype)
+            ? `FIB ${pointIndex + 1}`
+            : `PT ${pointIndex + 1}`;
     const accentColor =
       dtype === VELA_SHORT_POSITION_TYPE
         ? '#f43f5e'
         : dtype === VELA_LONG_POSITION_TYPE
           ? '#10b981'
-          : dtype === 'fibretracement' || dtype === 'fibextension'
-            ? '#00e0ff'
+          : isHarmonicOrPatternType(dtype)
+            ? '#a855f7'
             : '#00e0ff';
     return projectReadout(target, st.draft.paneId || 'price', roleLabel, accentColor, null);
   }
@@ -4085,9 +4270,21 @@ export function resolveActiveHandleReadout(chart: unknown): ActiveHandleReadout 
     } else if (dtype === 'hline' || dtype === 'hray') {
       roleLabel = 'LEVEL';
       accentColor = '#00e0ff';
-    } else if (dtype === 'fibretracement' || dtype === 'fibextension') {
+    } else if (isHarmonicOrPatternType(dtype)) {
+      roleLabel = getHarmonicPointLabel(dtype, anchorIndex);
+      accentColor = '#a855f7';
+      const refIdx = anchorIndex >= 2 ? anchorIndex - 1 : 0;
+      const refPrice = anchors[refIdx]?.price;
+      if (anchorIndex > 0 && Number.isFinite(refPrice) && refPrice > 0) {
+        deltaPct = ((target.price - refPrice) / refPrice) * 100;
+      }
+    } else if (isFibDrawingType(dtype)) {
       roleLabel = `FIB ${anchorIndex + 1}`;
       accentColor = '#00e0ff';
+      const basePrice = anchors[0]?.price;
+      if (anchorIndex > 0 && Number.isFinite(basePrice) && basePrice > 0) {
+        deltaPct = ((target.price - basePrice) / basePrice) * 100;
+      }
     }
 
     return projectReadout(target, paneId, roleLabel, accentColor, deltaPct);
