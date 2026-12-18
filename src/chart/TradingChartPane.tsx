@@ -5873,48 +5873,51 @@ export const TradingChartPane = memo(function TradingChartPane({
     emitDrawingUiState,
   ]);
 
-  // 5C. Sync Replay Paper Trade lines (Entry, SL, TP) onto Vela overlay without affecting autoscale
+  // 5C. Sync Replay Paper Trade lines (Entry, SL, TP) onto Vela overlay only while Replay mode is active
   useEffect(() => {
     const nextLines: VelaGuideLine[] = [];
-    const align = chartSettings.trading.orderPositionAlignment ?? 'left';
-    const extendLine = chartSettings.trading.extendedPriceLines === true;
-    for (const pos of replayPositions) {
-      if (pos.symbol !== symbol) continue;
-      nextLines.push({
-        price: pos.entryPrice,
-        color: pos.side === 'long' ? '#10b981' : '#f43f5e',
-        width: 2,
-        lineStyle: 'solid',
-        label: `${pos.side.toUpperCase()} $${pos.sizeUsdt}`,
-        align,
-        extendLine,
-      });
-      if (pos.stopLoss !== null) {
+    if (replayActive) {
+      const align = chartSettings.trading.orderPositionAlignment ?? 'left';
+      const extendLine = chartSettings.trading.extendedPriceLines === true;
+      for (const pos of replayPositions) {
+        if (pos.symbol !== symbol) continue;
         nextLines.push({
-          price: pos.stopLoss,
-          color: '#f43f5e',
-          width: 1,
-          lineStyle: 'dashed',
-          label: 'SL',
+          price: pos.entryPrice,
+          color: pos.side === 'long' ? '#10b981' : '#f43f5e',
+          width: 2,
+          lineStyle: 'solid',
+          label: `REPLAY ${pos.side.toUpperCase()} $${pos.sizeUsdt}`,
           align,
           extendLine,
         });
-      }
-      if (pos.takeProfit !== null) {
-        nextLines.push({
-          price: pos.takeProfit,
-          color: '#10b981',
-          width: 1,
-          lineStyle: 'dashed',
-          label: 'TP',
-          align,
-          extendLine,
-        });
+        if (pos.stopLoss !== null) {
+          nextLines.push({
+            price: pos.stopLoss,
+            color: '#f43f5e',
+            width: 1,
+            lineStyle: 'dashed',
+            label: 'REPLAY SL',
+            align,
+            extendLine,
+          });
+        }
+        if (pos.takeProfit !== null) {
+          nextLines.push({
+            price: pos.takeProfit,
+            color: '#10b981',
+            width: 1,
+            lineStyle: 'dashed',
+            label: 'REPLAY TP',
+            align,
+            extendLine,
+          });
+        }
       }
     }
     replayGuideLinesRef.current = nextLines;
     scheduleOverlayDraw();
   }, [
+    replayActive,
     replayPositions,
     symbol,
     seriesVersion,

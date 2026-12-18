@@ -234,7 +234,7 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
     setEditError(null);
     setConfirmReset(false);
     if (
-      (subTab === 'replay' && nextMode === 'bybit') ||
+      (subTab === 'replay' && nextMode === 'bybit' && replayPositions.length === 0) ||
       ((subTab === 'closed_pnl' || subTab === 'overall_pnl') && nextMode === 'paper')
     ) {
       setSubTab('positions');
@@ -329,8 +329,8 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
   ]);
 
   const showReplaySubTab =
-    brokerMode === 'paper' &&
-    (replayActive || replayPositions.length > 0 || replayClosedTrades.length > 0);
+    replayPositions.length > 0 ||
+    (brokerMode === 'paper' && (replayActive || replayClosedTrades.length > 0));
   const activeSymbolPositionsCount = useMemo(
     () => paperAccount.positions.filter((p) => p.symbol === activeSymbol).length,
     [paperAccount.positions, activeSymbol]
@@ -344,6 +344,9 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
           { id: 'overall_pnl', label: 'Overall P&L' },
           { id: 'closed_pnl', label: `Closed PnL (${bybitClosedPnl.length})` },
           { id: 'history', label: `History (${bybitExecutions.length})` },
+          ...(showReplaySubTab
+            ? [{ id: 'replay' as const, label: `Replay (${replayPositions.length})` }]
+            : []),
         ] as const)
       : ([
           { id: 'positions', label: `Positions (${paperAccount.positions.length})` },
@@ -2518,7 +2521,10 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                 })
               ))}
 
-            {subTab === 'replay' && (
+          </>
+        )}
+
+        {subTab === 'replay' && (
               <div className="space-y-2.5">
                 {replayPositions.length === 0 ? (
                   <div className="rounded-xl border border-border bg-card p-5 text-center text-xs text-muted-foreground">
@@ -2661,8 +2667,6 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                 )}
               </div>
             )}
-          </>
-        )}
       </div>
     </div>
   );
