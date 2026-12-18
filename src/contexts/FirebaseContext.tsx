@@ -120,6 +120,44 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     const activeAuth = auth;
     let cancelled = false;
 
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
+    const retryDelaysMs = [2_000, 5_000, 15_000, 30_000];
+
+    const clearRetryTimer = () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const runEnsureWithRetry = (user: FirebaseUser) => {
+      if (cancelled || readyUidRef.current === user.uid) return;
+      void ensureUserDocsOnce(user)
+        .then(() => {
+          retryAttempt = 0;
+          clearRetryTimer();
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setFirebaseError(
+            err instanceof Error ? err.message : 'Failed to initialize Firebase user profile'
+          );
+          if (retryAttempt < retryDelaysMs.length && readyUidRef.current !== user.uid) {
+            const delayMs = retryDelaysMs[retryAttempt];
+            retryAttempt += 1;
+            clearRetryTimer();
+            retryTimer = setTimeout(() => {
+              if (cancelled) return;
+              const current = activeAuth.currentUser;
+              if (current && current.uid === user.uid && readyUidRef.current !== current.uid) {
+                runEnsureWithRetry(current);
+              }
+            }, delayMs);
+          }
+        });
+    };
+
     // Complete any pending mobile redirect sign-in on startup
     void getRedirectResult(activeAuth)
       .then(async (result) => {
@@ -133,7 +171,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         }
         setFirebaseUser(result.user);
         setAuthReady(true);
-        await ensureUserDocsOnce(result.user);
+        runEnsureWithRetry(result.user);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -142,41 +180,52 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         setFirebaseError(formatGoogleAuthError(err));
       });
 
-    const handleOnlineRecovery = () => {
+    const handleConnectivityWake = () => {
       if (cancelled) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const current = activeAuth.currentUser;
       if (current && readyUidRef.current !== current.uid) {
-        void ensureUserDocsOnce(current).catch(() => {});
+        retryAttempt = 0;
+        clearRetryTimer();
+        runEnsureWithRetry(current);
       }
     };
-    window.addEventListener('online', handleOnlineRecovery);
+    window.addEventListener('online', handleConnectivityWake);
+    window.addEventListener('focus', handleConnectivityWake);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleConnectivityWake);
+    }
 
     const unsubscribe = onAuthStateChanged(activeAuth, (nextUser) => {
       if (cancelled) return;
       setFirebaseUser((prev) => (prev?.uid === nextUser?.uid && prev === nextUser ? prev : nextUser));
       setAuthReady(true);
       if (!nextUser) {
+        clearRetryTimer();
+        retryAttempt = 0;
         readyUidRef.current = null;
         ensuringRef.current = null;
         setUserDocReady(false);
         return;
       }
       if (readyUidRef.current === nextUser.uid) {
+        clearRetryTimer();
         setUserDocReady(true);
         return;
       }
-      void ensureUserDocsOnce(nextUser).catch((err) => {
-        if (!cancelled) {
-          setFirebaseError(
-            err instanceof Error ? err.message : 'Failed to initialize Firebase user profile'
-          );
-        }
-      });
+      retryAttempt = 0;
+      clearRetryTimer();
+      runEnsureWithRetry(nextUser);
     });
 
     return () => {
       cancelled = true;
-      window.removeEventListener('online', handleOnlineRecovery);
+      clearRetryTimer();
+      window.removeEventListener('online', handleConnectivityWake);
+      window.removeEventListener('focus', handleConnectivityWake);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleConnectivityWake);
+      }
       unsubscribe();
     };
   }, [ensureUserDocsOnce]);

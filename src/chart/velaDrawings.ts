@@ -1243,14 +1243,60 @@ export function migrateLegacyChartDrawingsToVelaDoc(
   return drawings.length > 0 ? { version: 1, drawings } : null;
 }
 
+export interface SyncDrawingsDocument extends DrawingsDocument {
+  updatedAtMs?: number;
+  deletedAtMs?: number;
+}
+
+export interface VelaDrawingSymbolMeta {
+  updatedAtMs: number;
+  deletedAtMs?: number;
+}
+
+export interface DrawingPersistGuardInput {
+  suppressPersist: boolean;
+  transitionInFlight: boolean;
+  activeChartSymbol: string;
+  propSymbol: string;
+}
+
+/**
+ * Pure guard preventing premature or out-of-order writes (e.g. during async chart
+ * market switches or inline editor blur) from overwriting the incoming ticker's drawings.
+ */
+export function canPersistDrawingsForSymbol(input: DrawingPersistGuardInput): boolean {
+  if (input.suppressPersist || input.transitionInFlight) return false;
+  const active = input.activeChartSymbol.trim().toUpperCase();
+  const prop = input.propSymbol.trim().toUpperCase();
+  return Boolean(active) && active === prop;
+}
+
+export function normalizeDrawingSymbolKey(symbol: string): string {
+  return typeof symbol === 'string' ? symbol.trim().toUpperCase() : '';
+}
+
+export function toPureVelaDrawingsDoc(doc: DrawingsDocument | null | undefined): DrawingsDocument {
+  return {
+    version: typeof doc?.version === 'number' && Number.isFinite(doc.version) ? doc.version : 1,
+    drawings: Array.isArray(doc?.drawings) ? doc.drawings : [],
+  };
+}
+
 export function loadVelaDrawingsDoc(symbol: string): DrawingsDocument | null {
-  if (!symbol || typeof window === 'undefined') return null;
+  const cleanSymbol = normalizeDrawingSymbolKey(symbol);
+  if (!cleanSymbol || typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(`${DOC_STORAGE_PREFIX}${symbol}`);
+    const raw =
+      window.localStorage.getItem(`${DOC_STORAGE_PREFIX}${cleanSymbol}`) ??
+      (symbol !== cleanSymbol ? window.localStorage.getItem(`${DOC_STORAGE_PREFIX}${symbol}`) : null);
     if (raw) {
       const parsed = JSON.parse(raw) as DrawingsDocument;
       if (parsed && Array.isArray(parsed.drawings)) {
-        return parsed;
+        const cleanDoc = toPureVelaDrawingsDoc(parsed);
+        if (symbol !== cleanSymbol) {
+          window.localStorage.setItem(`${DOC_STORAGE_PREFIX}${cleanSymbol}`, JSON.stringify(cleanDoc));
+        }
+        return cleanDoc;
       }
     }
     // One-time seamless migration from legacy lightweight-charts drawings
@@ -1258,10 +1304,12 @@ export function loadVelaDrawingsDoc(symbol: string): DrawingsDocument | null {
     if (legacyRaw) {
       const legacyAll = JSON.parse(legacyRaw) as ChartDrawing[];
       if (Array.isArray(legacyAll)) {
-        const forSymbol = legacyAll.filter((d) => d && d.symbol === symbol);
+        const forSymbol = legacyAll.filter(
+          (d) => d && normalizeDrawingSymbolKey(d.symbol) === cleanSymbol
+        );
         const migrated = migrateLegacyChartDrawingsToVelaDoc(forSymbol);
         if (migrated) {
-          window.localStorage.setItem(`${DOC_STORAGE_PREFIX}${symbol}`, JSON.stringify(migrated));
+          window.localStorage.setItem(`${DOC_STORAGE_PREFIX}${cleanSymbol}`, JSON.stringify(migrated));
           return migrated;
         }
       }
@@ -1273,6 +1321,8 @@ export function loadVelaDrawingsDoc(symbol: string): DrawingsDocument | null {
 }
 
 export const VELA_DRAWINGS_UPDATED_AT_KEY = 'sentinel_vela_drawings_updated_ms_v1';
+export const VELA_DRAWINGS_META_KEY = 'sentinel_vela_drawings_meta_v1';
+export const VELA_DRAWINGS_DIRTY_KEY = 'sentinel_vela_drawings_dirty_v1';
 export const VELA_DRAWINGS_DOC_UPDATED_EVENT = 'sentinel:vela-drawings-doc-updated';
 
 export function loadVelaDrawingsUpdatedAtMs(): number {
@@ -1299,6 +1349,137 @@ export function saveVelaDrawingsUpdatedAtMs(tsMs: number): void {
   }
 }
 
+export function loadVelaDrawingsMeta(): Record<string, VelaDrawingSymbolMeta> {
+  const out: Record<string, VelaDrawingSymbolMeta> = {};
+  if (typeof window === 'undefined') return out;
+  try {
+    const raw = window.localStorage.getItem(VELA_DRAWINGS_META_KEY);
+    if (!raw) return out;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
+    for (const [rawSym, val] of Object.entries(parsed as Record<string, unknown>)) {
+      const sym = normalizeDrawingSymbolKey(rawSym);
+      if (!sym || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+      const rec = val as { updatedAtMs?: unknown; deletedAtMs?: unknown };
+      const updatedAtMs =
+        typeof rec.updatedAtMs === 'number' && Number.isFinite(rec.updatedAtMs) && rec.updatedAtMs > 0
+          ? Math.round(rec.updatedAtMs)
+          : 0;
+      const deletedAtMs =
+        typeof rec.deletedAtMs === 'number' && Number.isFinite(rec.deletedAtMs) && rec.deletedAtMs > 0
+          ? Math.round(rec.deletedAtMs)
+          : undefined;
+      if (updatedAtMs > 0 || deletedAtMs) {
+        out[sym] = {
+          updatedAtMs: updatedAtMs || (deletedAtMs ?? 0),
+          ...(deletedAtMs ? { deletedAtMs } : {}),
+        };
+      }
+    }
+  } catch {
+    // Ignore malformed metadata
+  }
+  return out;
+}
+
+export function saveVelaDrawingsMeta(meta: Record<string, VelaDrawingSymbolMeta>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const cleaned: Record<string, VelaDrawingSymbolMeta> = {};
+    for (const [rawSym, val] of Object.entries(meta)) {
+      const sym = normalizeDrawingSymbolKey(rawSym);
+      if (!sym || !val) continue;
+      const updatedAtMs =
+        typeof val.updatedAtMs === 'number' && Number.isFinite(val.updatedAtMs) && val.updatedAtMs > 0
+          ? Math.round(val.updatedAtMs)
+          : 0;
+      const deletedAtMs =
+        typeof val.deletedAtMs === 'number' && Number.isFinite(val.deletedAtMs) && val.deletedAtMs > 0
+          ? Math.round(val.deletedAtMs)
+          : undefined;
+      if (updatedAtMs > 0 || deletedAtMs) {
+        cleaned[sym] = {
+          updatedAtMs: updatedAtMs || (deletedAtMs ?? 0),
+          ...(deletedAtMs ? { deletedAtMs } : {}),
+        };
+      }
+    }
+    window.localStorage.setItem(VELA_DRAWINGS_META_KEY, JSON.stringify(cleaned));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function updateVelaDrawingSymbolMeta(
+  symbol: string,
+  metaPatch: { updatedAtMs: number; deletedAtMs?: number }
+): void {
+  const sym = normalizeDrawingSymbolKey(symbol);
+  if (!sym) return;
+  const meta = loadVelaDrawingsMeta();
+  meta[sym] = {
+    updatedAtMs: metaPatch.updatedAtMs,
+    ...(metaPatch.deletedAtMs ? { deletedAtMs: metaPatch.deletedAtMs } : {}),
+  };
+  saveVelaDrawingsMeta(meta);
+}
+
+export function loadDirtyVelaDrawingSymbols(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(VELA_DRAWINGS_DIRTY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      const sym = normalizeDrawingSymbolKey(typeof item === 'string' ? item : '');
+      if (sym && !seen.has(sym)) {
+        seen.add(sym);
+        out.push(sym);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function markVelaDrawingSymbolDirty(symbol: string): void {
+  const sym = normalizeDrawingSymbolKey(symbol);
+  if (!sym || typeof window === 'undefined') return;
+  try {
+    const current = loadDirtyVelaDrawingSymbols();
+    if (!current.includes(sym)) {
+      current.push(sym);
+      window.localStorage.setItem(VELA_DRAWINGS_DIRTY_KEY, JSON.stringify(current));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearDirtyVelaDrawingSymbols(symbols?: readonly string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!symbols) {
+      window.localStorage.removeItem(VELA_DRAWINGS_DIRTY_KEY);
+      return;
+    }
+    const removeSet = new Set(symbols.map((s) => normalizeDrawingSymbolKey(s)).filter(Boolean));
+    if (removeSet.size === 0) return;
+    const next = loadDirtyVelaDrawingSymbols().filter((s) => !removeSet.has(s));
+    if (next.length === 0) {
+      window.localStorage.removeItem(VELA_DRAWINGS_DIRTY_KEY);
+    } else {
+      window.localStorage.setItem(VELA_DRAWINGS_DIRTY_KEY, JSON.stringify(next));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 type VelaDrawingsSavedListener = (symbol: string, doc: DrawingsDocument) => void;
 const velaDrawingsSavedListeners = new Set<VelaDrawingsSavedListener>();
 
@@ -1316,14 +1497,14 @@ export function loadAllVelaDrawingsDocs(): Record<string, DrawingsDocument> {
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const key = window.localStorage.key(i);
       if (!key || !key.startsWith(DOC_STORAGE_PREFIX)) continue;
-      const symbol = key.slice(DOC_STORAGE_PREFIX.length).trim().toUpperCase();
+      const symbol = normalizeDrawingSymbolKey(key.slice(DOC_STORAGE_PREFIX.length));
       if (!symbol) continue;
       const raw = window.localStorage.getItem(key);
       if (!raw) continue;
       try {
         const parsed = JSON.parse(raw) as DrawingsDocument;
         if (parsed && Array.isArray(parsed.drawings) && parsed.drawings.length > 0) {
-          out[symbol] = parsed;
+          out[symbol] = toPureVelaDrawingsDoc(parsed);
         }
       } catch {
         // Ignore malformed per-symbol doc
@@ -1335,16 +1516,76 @@ export function loadAllVelaDrawingsDocs(): Record<string, DrawingsDocument> {
   return out;
 }
 
+export function loadVelaDrawingsSyncMap(): Record<string, SyncDrawingsDocument> {
+  const out: Record<string, SyncDrawingsDocument> = {};
+  if (typeof window === 'undefined') return out;
+  const activeDocs = loadAllVelaDrawingsDocs();
+  const meta = loadVelaDrawingsMeta();
+
+  for (const [sym, doc] of Object.entries(activeDocs)) {
+    const m = meta[sym];
+    out[sym] = {
+      ...doc,
+      ...(m?.updatedAtMs ? { updatedAtMs: m.updatedAtMs } : {}),
+    };
+  }
+
+  for (const [sym, m] of Object.entries(meta)) {
+    if (out[sym] || !m?.deletedAtMs) continue;
+    out[sym] = {
+      version: 1,
+      drawings: [],
+      updatedAtMs: m.updatedAtMs || m.deletedAtMs,
+      deletedAtMs: m.deletedAtMs,
+    };
+  }
+  return out;
+}
+
 export function saveVelaDrawingsDoc(
   symbol: string,
   doc: DrawingsDocument,
-  options?: { silent?: boolean; source?: string }
+  options?: {
+    silent?: boolean;
+    source?: string;
+    updatedAtMs?: number;
+    deletedAtMs?: number;
+  }
 ): void {
-  if (!symbol || typeof window === 'undefined') return;
+  const cleanSymbol = normalizeDrawingSymbolKey(symbol);
+  if (!cleanSymbol || typeof window === 'undefined') return;
+  const cleanDoc = toPureVelaDrawingsDoc(doc);
+  const now =
+    typeof options?.updatedAtMs === 'number' &&
+    Number.isFinite(options.updatedAtMs) &&
+    options.updatedAtMs > 0
+      ? Math.round(options.updatedAtMs)
+      : Date.now();
+  const isEmpty = cleanDoc.drawings.length === 0;
+  const deletedAtMs = isEmpty
+    ? typeof options?.deletedAtMs === 'number' &&
+      Number.isFinite(options.deletedAtMs) &&
+      options.deletedAtMs > 0
+      ? Math.round(options.deletedAtMs)
+      : !options?.silent
+        ? now
+        : undefined
+    : undefined;
+
   try {
-    window.localStorage.setItem(`${DOC_STORAGE_PREFIX}${symbol}`, JSON.stringify(doc));
+    window.localStorage.setItem(`${DOC_STORAGE_PREFIX}${cleanSymbol}`, JSON.stringify(cleanDoc));
     if (!options?.silent) {
-      saveVelaDrawingsUpdatedAtMs(Date.now());
+      saveVelaDrawingsUpdatedAtMs(Math.max(loadVelaDrawingsUpdatedAtMs(), now));
+      updateVelaDrawingSymbolMeta(cleanSymbol, {
+        updatedAtMs: now,
+        ...(deletedAtMs ? { deletedAtMs } : {}),
+      });
+      markVelaDrawingSymbolDirty(cleanSymbol);
+    } else if (options?.updatedAtMs || options?.deletedAtMs) {
+      updateVelaDrawingSymbolMeta(cleanSymbol, {
+        updatedAtMs: now,
+        ...(deletedAtMs ? { deletedAtMs } : {}),
+      });
     }
   } catch {
     // Ignore storage quota errors
@@ -1353,8 +1594,8 @@ export function saveVelaDrawingsDoc(
     window.dispatchEvent(
       new CustomEvent(VELA_DRAWINGS_DOC_UPDATED_EVENT, {
         detail: {
-          symbol,
-          doc,
+          symbol: cleanSymbol,
+          doc: cleanDoc,
           source: options?.source ?? (options?.silent ? 'cloud-sync' : 'local'),
         },
       })
@@ -1365,7 +1606,7 @@ export function saveVelaDrawingsDoc(
   if (!options?.silent) {
     for (const listener of velaDrawingsSavedListeners) {
       try {
-        listener(symbol, doc);
+        listener(cleanSymbol, cleanDoc);
       } catch {
         // Never disrupt chart drawing persistence
       }
@@ -1375,12 +1616,28 @@ export function saveVelaDrawingsDoc(
 
 export function clearVelaDrawingsDoc(
   symbol: string,
-  options?: { silent?: boolean; source?: string }
+  options?: {
+    silent?: boolean;
+    source?: string;
+    updatedAtMs?: number;
+    deletedAtMs?: number;
+  }
 ): void {
+  const deletedAtMs =
+    typeof options?.deletedAtMs === 'number' &&
+    Number.isFinite(options.deletedAtMs) &&
+    options.deletedAtMs > 0
+      ? Math.round(options.deletedAtMs)
+      : !options?.silent
+        ? Date.now()
+        : undefined;
   saveVelaDrawingsDoc(
     symbol,
     { version: 1, drawings: [] } as unknown as DrawingsDocument,
-    options
+    {
+      ...options,
+      ...(deletedAtMs ? { deletedAtMs } : {}),
+    }
   );
 }
 

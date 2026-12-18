@@ -67,6 +67,7 @@ import {
   installVelaTrendlineOrthoSupport,
   invalidateVelaScene,
   isEditableTextDrawingType,
+  canPersistDrawingsForSymbol,
   isTrendlineOrthoType,
   isVelaChartDragging,
   isVelaPositionType,
@@ -80,6 +81,7 @@ import {
   loadVelaTrendlineOrthoLock,
   mergeDrawingTemplatesUnion,
   mergeVelaToolTemplatesPreservingText,
+  normalizeDrawingSymbolKey,
   normalizeVelaToolTemplatesMap,
   openVelaDrawingSettingsPanel,
   openVelaTextEditor,
@@ -103,6 +105,7 @@ import {
   shouldSyncViewportOverlays,
   sortDrawingTemplates,
   spreadSelectedAxisTagPositions,
+  toPureVelaDrawingsDoc,
   upsertDrawingTemplate,
   VELA_DRAWINGS_DOC_UPDATED_EVENT,
   VELA_TRENDLINE_ORTHO_EVENT,
@@ -114,6 +117,7 @@ import {
   type VelaToolbarMode,
   type VelaTrendlineOrthoControllerHandle,
 } from './velaDrawings';
+import type { DrawingsDocument } from '@luxalgo/vela';
 import {
   ArrowDownToLine,
   ArrowUpToLine,
@@ -487,6 +491,8 @@ export const TradingChartPane = memo(function TradingChartPane({
 
   // Vela native drawing state refs (keep event handlers & pointer tracking 100% fresh without remounting Vela)
   const restoredDrawingsSymbolRef = useRef<string>('');
+  const activeChartSymbolRef = useRef<string>(normalizeDrawingSymbolKey(symbol));
+  const symbolTransitionInFlightRef = useRef<boolean>(false);
   const selectedVelaIdsRef = useRef<string[]>([]);
   const activeVelaToolRef = useRef<DrawingTypeKey | null>(null);
   const activeVelaModeRef = useRef<VelaToolbarMode>(null);
@@ -963,6 +969,106 @@ export const TradingChartPane = memo(function TradingChartPane({
     }
   }, []);
 
+  const persistChartDrawings = useCallback(
+    (options?: {
+      silent?: boolean;
+      source?: string;
+      docOverride?: ReturnType<Vela['drawings']['toJSON']>;
+    }) => {
+      const chart = chartRef.current;
+      if (!chart) return;
+      const targetSymbol = normalizeDrawingSymbolKey(symbolRef.current);
+      if (
+        !canPersistDrawingsForSymbol({
+          suppressPersist: suppressDrawingPersistRef.current,
+          transitionInFlight: symbolTransitionInFlightRef.current,
+          activeChartSymbol: activeChartSymbolRef.current,
+          propSymbol: targetSymbol,
+        })
+      ) {
+        return;
+      }
+      try {
+        const rawDoc = options?.docOverride ?? chart.drawings.toJSON();
+        const doc = toPureVelaDrawingsDoc(rawDoc);
+        if (
+          magicHiddenRef.current &&
+          magicHiddenDrawingIdsRef.current.size > 0 &&
+          Array.isArray(doc.drawings)
+        ) {
+          const hiddenIds = magicHiddenDrawingIdsRef.current;
+          saveVelaDrawingsDoc(
+            targetSymbol,
+            {
+              ...doc,
+              drawings: doc.drawings.map((d) =>
+                hiddenIds.has(d.id) ? { ...d, visible: true } : d
+              ),
+            },
+            {
+              silent: options?.silent,
+              source: options?.source ?? `pane:${bridgeIdRef.current}`,
+            }
+          );
+        } else {
+          saveVelaDrawingsDoc(targetSymbol, doc, {
+            silent: options?.silent,
+            source: options?.source ?? `pane:${bridgeIdRef.current}`,
+          });
+        }
+      } catch {
+        // Ignore persistence errors
+      }
+    },
+    []
+  );
+
+  const applySymbolDrawingsToChart = useCallback(
+    (chart: Vela, rawTargetSymbol: string) => {
+      const targetSymbol = normalizeDrawingSymbolKey(rawTargetSymbol);
+      if (!targetSymbol) return;
+      const prevSuppress = suppressDrawingPersistRef.current;
+      suppressDrawingPersistRef.current = true;
+      try {
+        selectedVelaIdsRef.current = [];
+        magicHiddenDrawingIdsRef.current.clear();
+        const loaded = loadVelaDrawingsDoc(targetSymbol);
+        const cleanTargetDoc = loaded
+          ? toPureVelaDrawingsDoc(autoLockRef.current ? enforceAutoLockOnDoc(loaded) : loaded)
+          : ({ version: 1, drawings: [] } as DrawingsDocument);
+        const currentDoc = toPureVelaDrawingsDoc(chart.drawings.toJSON());
+        if (JSON.stringify(currentDoc.drawings) !== JSON.stringify(cleanTargetDoc.drawings)) {
+          chart.drawings.fromJSON(cleanTargetDoc);
+        }
+        if (loaded && cleanTargetDoc.drawings.length > 0 && autoLockRef.current) {
+          const loadedPure = toPureVelaDrawingsDoc(loaded);
+          if (JSON.stringify(loadedPure.drawings) !== JSON.stringify(cleanTargetDoc.drawings)) {
+            saveVelaDrawingsDoc(targetSymbol, cleanTargetDoc, { silent: true });
+          }
+        }
+        if (magicHiddenRef.current && cleanTargetDoc.drawings.length > 0) {
+          const visIds = chart.drawings
+            .all()
+            .filter((d) => d.visible !== false)
+            .map((d) => d.id);
+          if (visIds.length > 0) {
+            magicHiddenDrawingIdsRef.current = new Set(visIds);
+            chart.drawings.updateMany(visIds.map((id) => ({ id, patch: { visible: false } })));
+          }
+        }
+        activeChartSymbolRef.current = targetSymbol;
+        restoredDrawingsSymbolRef.current = targetSymbol;
+      } catch {
+        // Safe guard
+      } finally {
+        suppressDrawingPersistRef.current = prevSuppress;
+      }
+      setDrawingsVersion((v) => v + 1);
+      emitDrawingUiState(true);
+    },
+    [emitDrawingUiState]
+  );
+
   const applyAutoLockState = useCallback(
     (nextOn: boolean, opts?: { broadcast?: boolean; syncDrawings?: boolean }) => {
       autoLockRef.current = nextOn;
@@ -975,9 +1081,7 @@ export const TradingChartPane = memo(function TradingChartPane({
           const patches = computeAutoLockBulkPatches(chart.drawings.all(), nextOn);
           if (patches.length > 0) {
             chart.drawings.updateMany(patches);
-            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON(), {
-              source: `pane:${bridgeIdRef.current}`,
-            });
+            persistChartDrawings();
           }
           const native = getVelaNativeRenderer(chart) as {
             userDrawings?: {
@@ -1517,9 +1621,7 @@ export const TradingChartPane = memo(function TradingChartPane({
           try {
             if (target.locked) chart.drawings.lock(id, false);
             chart.drawings.remove(id);
-            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON(), {
-              source: `pane:${bridgeIdRef.current}`,
-            });
+            persistChartDrawings();
             emitDrawingUiState();
           } catch {
             // Safe guard
@@ -1552,9 +1654,7 @@ export const TradingChartPane = memo(function TradingChartPane({
           .map((d) => d.id);
         if (unlockedIds.length === 0) return;
         chart.drawings.removeMany(unlockedIds);
-        saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON(), {
-          source: `pane:${bridgeIdRef.current}`,
-        });
+        persistChartDrawings();
         emitDrawingUiState();
       },
       all: () => chartRef.current?.drawings.all() ?? [],
@@ -1562,27 +1662,31 @@ export const TradingChartPane = memo(function TradingChartPane({
       fromJSON: (doc, options) => {
         const chart = chartRef.current;
         if (!chart) return;
+        const targetSymbol = normalizeDrawingSymbolKey(symbolRef.current);
+        if (symbolTransitionInFlightRef.current || activeChartSymbolRef.current !== targetSymbol) {
+          return;
+        }
         const silent = Boolean(options?.silent);
         const prevSuppress = suppressDrawingPersistRef.current;
-        if (silent) {
-          suppressDrawingPersistRef.current = true;
-        }
+        suppressDrawingPersistRef.current = true;
         try {
           if (doc) {
-            const docToLoad = autoLockRef.current ? enforceAutoLockOnDoc(doc) : doc;
-            const currentJson = chart.drawings.toJSON();
-            if (JSON.stringify(currentJson.drawings ?? []) !== JSON.stringify(docToLoad.drawings ?? [])) {
+            const docToLoad = toPureVelaDrawingsDoc(
+              autoLockRef.current ? enforceAutoLockOnDoc(doc) : doc
+            );
+            const currentJson = toPureVelaDrawingsDoc(chart.drawings.toJSON());
+            if (JSON.stringify(currentJson.drawings) !== JSON.stringify(docToLoad.drawings)) {
               chart.drawings.fromJSON(docToLoad);
             }
-            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON(), {
+            saveVelaDrawingsDoc(targetSymbol, toPureVelaDrawingsDoc(chart.drawings.toJSON()), {
               silent,
               source: `pane:${bridgeIdRef.current}`,
             });
           } else {
             if (chart.drawings.all().length > 0) {
-              chart.drawings.clear();
+              chart.drawings.fromJSON({ version: 1, drawings: [] });
             }
-            saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON(), {
+            saveVelaDrawingsDoc(targetSymbol, { version: 1, drawings: [] }, {
               silent,
               source: `pane:${bridgeIdRef.current}`,
             });
@@ -2692,7 +2796,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         volume: false,
         drawings: {
           toolbar: isActiveRef.current && !chartFullscreenRef.current,
-          clearOnSymbolChange: true,
+          clearOnSymbolChange: false,
         },
         nativeBackend: 'auto',
         animations: {
@@ -2833,7 +2937,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                 }
               }
               confirmDelete();
-              saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+              persistChartDrawings();
               emitDrawingUiState();
             } catch {
               // Safe guard
@@ -2859,7 +2963,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       },
       onDrawingsAligned: () => {
         try {
-          saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+          persistChartDrawings();
           emitDrawingUiState();
         } catch {
           // Safe guard
@@ -3032,9 +3136,12 @@ export const TradingChartPane = memo(function TradingChartPane({
       }
 
       // Restore per-symbol drawings immediately on mount
-      const initialDoc = loadVelaDrawingsDoc(symbolRef.current);
+      const mountSym = normalizeDrawingSymbolKey(symbolRef.current);
+      const initialDoc = loadVelaDrawingsDoc(mountSym);
       if (initialDoc) {
-        const docToLoad = autoLockRef.current ? enforceAutoLockOnDoc(initialDoc) : initialDoc;
+        const docToLoad = toPureVelaDrawingsDoc(
+          autoLockRef.current ? enforceAutoLockOnDoc(initialDoc) : initialDoc
+        );
         suppressDrawingPersistRef.current = true;
         try {
           chart.drawings.fromJSON(docToLoad);
@@ -3042,10 +3149,11 @@ export const TradingChartPane = memo(function TradingChartPane({
           suppressDrawingPersistRef.current = false;
         }
         if (docToLoad !== initialDoc) {
-          saveVelaDrawingsDoc(symbolRef.current, docToLoad, { silent: true });
+          saveVelaDrawingsDoc(mountSym, docToLoad, { silent: true });
         }
       }
-      restoredDrawingsSymbolRef.current = symbolRef.current;
+      activeChartSymbolRef.current = mountSym;
+      restoredDrawingsSymbolRef.current = mountSym;
     } catch {
       // Safe guard
     }
@@ -3289,7 +3397,7 @@ export const TradingChartPane = memo(function TradingChartPane({
               try {
                 if (isLocked) chart.drawings.lock(drawing.id, false);
                 chart.drawings.remove(drawing.id);
-                saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+                persistChartDrawings();
                 emitDrawingUiState();
               } catch {
                 // Safe guard
@@ -3328,33 +3436,7 @@ export const TradingChartPane = memo(function TradingChartPane({
 
     // Subscribe to Vela native drawing lifecycle events for per-symbol persistence + App UI sync
     const persistCurrentDrawings = () => {
-      if (suppressDrawingPersistRef.current) {
-        emitDrawingUiState();
-        return;
-      }
-      try {
-        const doc = chart.drawings.toJSON();
-        // Preserve original visibility of magic-hidden drawings when saving
-        if (magicHiddenRef.current && magicHiddenDrawingIdsRef.current.size > 0 && Array.isArray(doc.drawings)) {
-          const hiddenIds = magicHiddenDrawingIdsRef.current;
-          saveVelaDrawingsDoc(
-            symbolRef.current,
-            {
-              ...doc,
-              drawings: doc.drawings.map((d) =>
-                hiddenIds.has(d.id) ? { ...d, visible: true } : d
-              ),
-            },
-            { source: `pane:${bridgeIdRef.current}` }
-          );
-        } else {
-          saveVelaDrawingsDoc(symbolRef.current, doc, {
-            source: `pane:${bridgeIdRef.current}`,
-          });
-        }
-      } catch {
-        // Ignore
-      }
+      persistChartDrawings();
       emitDrawingUiState();
     };
 
@@ -3485,38 +3567,46 @@ export const TradingChartPane = memo(function TradingChartPane({
         doc?: Parameters<typeof saveVelaDrawingsDoc>[1];
         source?: string;
       }>;
-      if (!custom.detail || custom.detail.symbol !== symbolRef.current) return;
+      const incomingSym = normalizeDrawingSymbolKey(custom.detail?.symbol ?? '');
+      const currentSym = normalizeDrawingSymbolKey(symbolRef.current);
+      if (
+        !custom.detail ||
+        !incomingSym ||
+        incomingSym !== currentSym ||
+        symbolTransitionInFlightRef.current ||
+        activeChartSymbolRef.current !== currentSym
+      ) {
+        return;
+      }
       if (custom.detail.source === `pane:${bridgeIdRef.current}`) return;
       const incomingDoc = custom.detail.doc;
       if (!incomingDoc || !Array.isArray(incomingDoc.drawings)) return;
-      const docToLoad = autoLockRef.current ? enforceAutoLockOnDoc(incomingDoc) : incomingDoc;
-      const currentJson = chart.drawings.toJSON();
-      if (JSON.stringify(currentJson.drawings ?? []) === JSON.stringify(docToLoad.drawings ?? [])) {
-        restoredDrawingsSymbolRef.current = symbolRef.current;
+      const docToLoad = toPureVelaDrawingsDoc(
+        autoLockRef.current ? enforceAutoLockOnDoc(incomingDoc) : incomingDoc
+      );
+      const currentJson = toPureVelaDrawingsDoc(chart.drawings.toJSON());
+      if (JSON.stringify(currentJson.drawings) === JSON.stringify(docToLoad.drawings)) {
+        activeChartSymbolRef.current = currentSym;
+        restoredDrawingsSymbolRef.current = currentSym;
         return;
       }
       const prevSuppress = suppressDrawingPersistRef.current;
       suppressDrawingPersistRef.current = true;
       try {
         magicHiddenDrawingIdsRef.current.clear();
-        if (docToLoad.drawings.length === 0) {
-          if (chart.drawings.all().length > 0) {
-            chart.drawings.clear();
-          }
-        } else {
-          chart.drawings.fromJSON(docToLoad);
-          if (magicHiddenRef.current) {
-            const visIds = chart.drawings
-              .all()
-              .filter((d) => d.visible !== false)
-              .map((d) => d.id);
-            if (visIds.length > 0) {
-              magicHiddenDrawingIdsRef.current = new Set(visIds);
-              chart.drawings.updateMany(visIds.map((id) => ({ id, patch: { visible: false } })));
-            }
+        chart.drawings.fromJSON(docToLoad);
+        if (magicHiddenRef.current && docToLoad.drawings.length > 0) {
+          const visIds = chart.drawings
+            .all()
+            .filter((d) => d.visible !== false)
+            .map((d) => d.id);
+          if (visIds.length > 0) {
+            magicHiddenDrawingIdsRef.current = new Set(visIds);
+            chart.drawings.updateMany(visIds.map((id) => ({ id, patch: { visible: false } })));
           }
         }
-        restoredDrawingsSymbolRef.current = symbolRef.current;
+        activeChartSymbolRef.current = currentSym;
+        restoredDrawingsSymbolRef.current = currentSym;
       } catch {
         // Safe guard
       } finally {
@@ -4141,6 +4231,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     syncSelectedPositionAxisTags,
     syncDrawingHandleReadout,
     emitDrawingUiState,
+    persistChartDrawings,
     applyAutoLockState,
     syncAdaptivePriceAxisWidth,
     scheduleAdaptiveAxisWidthSync,
@@ -4517,6 +4608,65 @@ export const TradingChartPane = memo(function TradingChartPane({
       isExternalCrosshairRef.current = false;
     }
   }, [syncCrosshairEnabled]);
+
+  // Deterministically swap per-symbol Vela drawings BEFORE Effect 2 & Effect 5B trigger async market loads
+  useEffect(() => {
+    const chart = chartRef.current;
+    const nextSym = normalizeDrawingSymbolKey(symbol);
+    if (!chart || !nextSym) return;
+    const prevSym = activeChartSymbolRef.current;
+    if (prevSym === nextSym) return;
+
+    try {
+      const native = getVelaNativeRenderer(chart) as {
+        userDrawings?: {
+          textEditor?: unknown;
+          finishTextEditor?: (commit: boolean) => void;
+        };
+      } | null;
+      const ud = native?.userDrawings;
+      if (ud?.textEditor && typeof ud.finishTextEditor === 'function' && prevSym) {
+        const prevSuppress = suppressDrawingPersistRef.current;
+        suppressDrawingPersistRef.current = true;
+        try {
+          ud.finishTextEditor(true);
+        } finally {
+          suppressDrawingPersistRef.current = prevSuppress;
+        }
+        const prevDoc = toPureVelaDrawingsDoc(chart.drawings.toJSON());
+        if (
+          magicHiddenRef.current &&
+          magicHiddenDrawingIdsRef.current.size > 0 &&
+          Array.isArray(prevDoc.drawings)
+        ) {
+          const hiddenIds = magicHiddenDrawingIdsRef.current;
+          saveVelaDrawingsDoc(
+            prevSym,
+            {
+              ...prevDoc,
+              drawings: prevDoc.drawings.map((d) =>
+                hiddenIds.has(d.id) ? { ...d, visible: true } : d
+              ),
+            },
+            { source: `pane:${bridgeIdRef.current}` }
+          );
+        } else {
+          saveVelaDrawingsDoc(prevSym, prevDoc, {
+            source: `pane:${bridgeIdRef.current}`,
+          });
+        }
+      }
+    } catch {
+      // Safe guard
+    }
+
+    symbolTransitionInFlightRef.current = true;
+    try {
+      applySymbolDrawingsToChart(chart, nextSym);
+    } finally {
+      symbolTransitionInFlightRef.current = false;
+    }
+  }, [symbol, applySymbolDrawingsToChart]);
 
   // 2. Fetch initial Bybit V5 historical klines when symbol or timeframe changes (only pre-hydrating genuinely fresh cache; stale caches remain strictly offline-only fallback)
   useEffect(() => {
@@ -5419,8 +5569,14 @@ export const TradingChartPane = memo(function TradingChartPane({
         const frameGen = ++marketFrameGenRef.current;
         marketSwitchingRef.current = true;
         temporarilyAutoScalingRef.current = true;
-        if (prevMeta.symbol !== symbol) {
-          restoredDrawingsSymbolRef.current = '';
+        const targetSymKey = normalizeDrawingSymbolKey(symbol);
+        if (activeChartSymbolRef.current !== targetSymKey) {
+          symbolTransitionInFlightRef.current = true;
+          try {
+            applySymbolDrawingsToChart(chart, targetSymKey);
+          } finally {
+            symbolTransitionInFlightRef.current = false;
+          }
         }
         void chart
           .setMarket({
@@ -5554,51 +5710,20 @@ export const TradingChartPane = memo(function TradingChartPane({
             }
           }
 
-          // Restore saved Vela drawings for this symbol once after symbol switch clears the previous symbol's drawings
-          if (restoredDrawingsSymbolRef.current !== targetSymbol) {
-            restoredDrawingsSymbolRef.current = targetSymbol;
-            magicHiddenDrawingIdsRef.current.clear();
-            const doc = loadVelaDrawingsDoc(targetSymbol);
-            if (doc) {
-              try {
-                const docToLoad = autoLockRef.current ? enforceAutoLockOnDoc(doc) : doc;
-                const currentJson = chart.drawings.toJSON();
-                if (
-                  JSON.stringify(currentJson.drawings ?? []) !==
-                  JSON.stringify(docToLoad.drawings ?? [])
-                ) {
-                  suppressDrawingPersistRef.current = true;
-                  try {
-                    chart.drawings.fromJSON(docToLoad);
-                  } finally {
-                    suppressDrawingPersistRef.current = false;
-                  }
-                }
-                if (docToLoad !== doc) {
-                  saveVelaDrawingsDoc(targetSymbol, docToLoad, { silent: true });
-                }
-                if (magicHiddenRef.current) {
-                  const visIds = chart.drawings
-                    .all()
-                    .filter((d) => d.visible !== false)
-                    .map((d) => d.id);
-                  if (visIds.length > 0) {
-                    magicHiddenDrawingIdsRef.current = new Set(visIds);
-                    suppressDrawingPersistRef.current = true;
-                    try {
-                      chart.drawings.updateMany(
-                        visIds.map((id) => ({ id, patch: { visible: false } }))
-                      );
-                    } finally {
-                      suppressDrawingPersistRef.current = false;
-                    }
-                  }
-                }
-              } catch {
-                suppressDrawingPersistRef.current = false;
-              }
+          // Verify Vela chart drawings match the saved per-symbol document after async setMarket resolves
+          const targetSymKey = normalizeDrawingSymbolKey(targetSymbol);
+          const storedDoc = loadVelaDrawingsDoc(targetSymKey);
+          if (
+            activeChartSymbolRef.current !== targetSymKey ||
+            restoredDrawingsSymbolRef.current !== targetSymKey ||
+            (storedDoc && storedDoc.drawings.length > 0 && chart.drawings.all().length === 0)
+          ) {
+            symbolTransitionInFlightRef.current = true;
+            try {
+              applySymbolDrawingsToChart(chart, targetSymKey);
+            } finally {
+              symbolTransitionInFlightRef.current = false;
             }
-            emitDrawingUiState();
           }
 
           // Lift market-switch guard after first paint frame, then lock autoScale OFF after second frame if preference is OFF.
@@ -10337,7 +10462,7 @@ export const TradingChartPane = memo(function TradingChartPane({
                       try {
                         if (isLocked) chart.drawings.lock(targetDrawing.id, false);
                         chart.drawings.remove(targetDrawing.id);
-                        saveVelaDrawingsDoc(symbolRef.current, chart.drawings.toJSON());
+                        persistChartDrawings();
                         emitDrawingUiState();
                       } catch {
                         // Safe guard

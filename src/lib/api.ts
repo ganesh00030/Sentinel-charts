@@ -908,6 +908,7 @@ export async function fetchUserWorkspace(symbol?: string): Promise<{
     layoutType: '1x1' | '1x2' | '2x1' | '2x2';
     configJson: string;
     updatedAt: string;
+    updatedAtMs?: number;
   }>;
   drawings: Array<{
     id: string;
@@ -919,6 +920,10 @@ export async function fetchUserWorkspace(symbol?: string): Promise<{
     locked: boolean;
     updatedAt: string;
   }>;
+  velaDrawings?: {
+    drawingsBySymbolJson: string;
+    updatedAt: number;
+  } | null;
   scripts: Array<{
     id: string;
     name: string;
@@ -934,6 +939,24 @@ export async function fetchUserWorkspace(symbol?: string): Promise<{
 }> {
   const qs = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
   return apiFetch(`/api/user/workspace${qs}`);
+}
+
+export async function fetchVelaDrawingsSnapshot(): Promise<{
+  drawingsBySymbolJson: string;
+  updatedAt: number;
+}> {
+  return apiFetch('/api/user/vela-drawings');
+}
+
+export async function saveVelaDrawingsSnapshot(
+  drawingsBySymbolJson: string,
+  sourceClientId?: string,
+  updatedAtMs?: number
+): Promise<{ drawingsBySymbolJson: string; updatedAt: number }> {
+  return apiFetch('/api/user/vela-drawings', {
+    method: 'PUT',
+    body: JSON.stringify({ drawingsBySymbolJson, sourceClientId, updatedAtMs }),
+  });
 }
 
 export async function fetchPaperAccount(): Promise<{
@@ -960,6 +983,7 @@ export async function fetchUserLayouts(): Promise<{
     layoutType: '1x1' | '1x2' | '2x1' | '2x2';
     configJson: string;
     updatedAt: string;
+    updatedAtMs?: number;
   }>;
 }> {
   return apiFetch('/api/user/layouts');
@@ -972,7 +996,16 @@ export async function saveUserLayout(input: {
   configJson: string;
   sourceClientId?: string;
   updatedAtMs?: number;
-}): Promise<{ layout: { id: string; name: string; layoutType: string; configJson: string; updatedAt: string } }> {
+}): Promise<{
+  layout: {
+    id: string;
+    name: string;
+    layoutType: string;
+    configJson: string;
+    updatedAt: string;
+    updatedAtMs?: number;
+  };
+}> {
   return apiFetch('/api/user/layouts', {
     method: 'POST',
     body: JSON.stringify(input),

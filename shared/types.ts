@@ -279,6 +279,7 @@ export interface ChartLayoutRecord {
   layoutType: '1x1' | '1x2' | '2x1' | '2x2';
   configJson: string;
   updatedAt: string;
+  updatedAtMs?: number;
 }
 
 export interface DrawingRecord {
@@ -581,6 +582,13 @@ export type ServerWsMessage =
       layoutType: MultiChartLayoutType;
       configJson: string;
       updatedAt: string;
+      updatedAtMs?: number;
+      sourceClientId?: string;
+    }
+  | {
+      type: 'drawings_updated';
+      drawingsBySymbolJson: string;
+      updatedAt: number;
       updatedAtMs?: number;
       sourceClientId?: string;
     };

@@ -572,13 +572,15 @@ export function createUserRouter(
         name,
         layoutType,
         configJson,
+        updatedAtMs,
       });
+      const broadcastTs = saved.updatedAtMs ?? updatedAtMs;
       wsHub?.sendToUser(req.user!.id, {
         type: 'workspace_ui_updated',
         layoutType,
         configJson,
         updatedAt: saved.updatedAt,
-        updatedAtMs,
+        updatedAtMs: broadcastTs,
         sourceClientId,
       });
       res.status(201).json({ layout: saved });
@@ -1340,15 +1342,71 @@ export function createUserRouter(
     });
   });
 
+  router.get('/vela-drawings', (req: AuthenticatedRequest, res) => {
+    const saved = db.getVelaDrawingsSnapshot(req.user!.id);
+    res.json({
+      drawingsBySymbolJson: saved?.drawingsBySymbolJson ?? '{}',
+      updatedAt: saved?.updatedAt ?? 0,
+    });
+  });
+
+  router.put('/vela-drawings', (req: AuthenticatedRequest, res) => {
+    const userId = req.user!.id;
+    const rawJson = req.body?.drawingsBySymbolJson;
+    if (typeof rawJson !== 'string' || rawJson.length === 0 || rawJson.length > 1_000_000) {
+      res
+        .status(400)
+        .json({ error: 'drawingsBySymbolJson must be a JSON object string under 1MB.' });
+      return;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawJson);
+    } catch {
+      res.status(400).json({ error: 'drawingsBySymbolJson must be valid JSON.' });
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      res.status(400).json({ error: 'drawingsBySymbolJson must serialize an object map.' });
+      return;
+    }
+
+    const sourceClientId =
+      typeof req.body?.sourceClientId === 'string' && req.body.sourceClientId.trim()
+        ? req.body.sourceClientId.trim().slice(0, 80)
+        : undefined;
+    const updatedAtMs =
+      typeof req.body?.updatedAtMs === 'number' && Number.isFinite(req.body.updatedAtMs)
+        ? Math.round(req.body.updatedAtMs)
+        : Date.now();
+
+    const saved = db.saveVelaDrawingsSnapshot(userId, rawJson, updatedAtMs);
+    wsHub?.sendToUser(userId, {
+      type: 'drawings_updated',
+      drawingsBySymbolJson: saved.drawingsBySymbolJson,
+      updatedAt: saved.updatedAt,
+      updatedAtMs: saved.updatedAt,
+      sourceClientId,
+    });
+
+    res.json({
+      drawingsBySymbolJson: saved.drawingsBySymbolJson,
+      updatedAt: saved.updatedAt,
+    });
+  });
+
   router.get('/workspace', async (req: AuthenticatedRequest, res) => {
     const userId = req.user!.id;
     const symbol = normalizeSymbol(req.query.symbol) ?? undefined;
     await paperTradingWorker?.reconcileUserNow(userId).catch(() => {});
     const paperSaved = db.getPaperAccount(userId);
+    const velaDrawingsSaved = db.getVelaDrawingsSnapshot(userId);
     res.json({
       watchlist: db.getWatchlist(userId),
       layouts: db.listLayouts(userId),
       drawings: db.listDrawings(userId, symbol),
+      velaDrawings: velaDrawingsSaved,
       scripts: db.listIndicatorScripts(userId),
       notes: db.listNotes(userId, symbol),
       alerts: db.listAlerts(userId),

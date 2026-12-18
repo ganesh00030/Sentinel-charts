@@ -269,6 +269,12 @@ export class AppDatabase {
         updated_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS user_vela_drawings (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        drawings_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS app_settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL,
@@ -303,6 +309,10 @@ export class AppDatabase {
     `);
 
     // Non-destructive column migration for existing SQLite databases
+    const layoutCols = this.db.prepare('PRAGMA table_info(chart_layouts)').all() as Array<{ name: string }>;
+    if (!layoutCols.some((c) => c.name === 'updated_at_ms')) {
+      this.db.exec('ALTER TABLE chart_layouts ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0');
+    }
     const pushCols = this.db.prepare('PRAGMA table_info(push_devices)').all() as Array<{ name: string }>;
     if (!pushCols.some((c) => c.name === 'telegram_auto_topics')) {
       this.db.exec('ALTER TABLE push_devices ADD COLUMN telegram_auto_topics INTEGER NOT NULL DEFAULT 1');
@@ -477,7 +487,7 @@ export class AppDatabase {
   public listLayouts(userId: string): ChartLayoutRecord[] {
     const rows = this.db
       .prepare(
-        'SELECT id, name, layout_type, config_json, updated_at FROM chart_layouts WHERE user_id = ? ORDER BY updated_at DESC'
+        'SELECT id, name, layout_type, config_json, updated_at, updated_at_ms FROM chart_layouts WHERE user_id = ? ORDER BY updated_at_ms DESC, updated_at DESC'
       )
       .all(userId) as Array<{
       id: string;
@@ -485,26 +495,43 @@ export class AppDatabase {
       layout_type: ChartLayoutRecord['layoutType'];
       config_json: string;
       updated_at: string;
+      updated_at_ms?: number;
     }>;
 
-    return rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      layoutType: r.layout_type,
-      configJson: r.config_json,
-      updatedAt: r.updated_at,
-    }));
+    return rows.map((r) => {
+      const parsedIso = Date.parse(r.updated_at);
+      const ms =
+        typeof r.updated_at_ms === 'number' && Number.isFinite(r.updated_at_ms) && r.updated_at_ms > 0
+          ? r.updated_at_ms
+          : Number.isFinite(parsedIso) && parsedIso > 0
+            ? parsedIso
+            : undefined;
+      return {
+        id: r.id,
+        name: r.name,
+        layoutType: r.layout_type,
+        configJson: r.config_json,
+        updatedAt: r.updated_at,
+        ...(ms ? { updatedAtMs: ms } : {}),
+      };
+    });
   }
 
   public upsertLayout(
     userId: string,
-    input: { id?: string; name: string; layoutType: ChartLayoutRecord['layoutType']; configJson: string }
+    input: {
+      id?: string;
+      name: string;
+      layoutType: ChartLayoutRecord['layoutType'];
+      configJson: string;
+      updatedAtMs?: number;
+    }
   ): ChartLayoutRecord {
     let id = input.id ?? randomUUID();
     const now = new Date().toISOString();
     let existing = this.db
-      .prepare('SELECT user_id FROM chart_layouts WHERE id = ?')
-      .get(id) as { user_id: string } | undefined;
+      .prepare('SELECT user_id, updated_at_ms FROM chart_layouts WHERE id = ?')
+      .get(id) as { user_id: string; updated_at_ms?: number } | undefined;
 
     // Legacy clients sent a shared literal 'default-workstation' ID for every user.
     // Namespace it per user whenever it doesn't already belong to this user so multiple
@@ -512,21 +539,33 @@ export class AppDatabase {
     if (id === 'default-workstation' && (!existing || existing.user_id !== userId)) {
       id = `default-workstation:${userId}`;
       existing = this.db
-        .prepare('SELECT user_id FROM chart_layouts WHERE id = ?')
-        .get(id) as { user_id: string } | undefined;
+        .prepare('SELECT user_id, updated_at_ms FROM chart_layouts WHERE id = ?')
+        .get(id) as { user_id: string; updated_at_ms?: number } | undefined;
     }
 
     if (existing && existing.user_id !== userId) {
       throw new Error('FORBIDDEN_RESOURCE');
     }
 
+    const incomingTs =
+      typeof input.updatedAtMs === 'number' && Number.isFinite(input.updatedAtMs) && input.updatedAtMs > 0
+        ? Math.round(input.updatedAtMs)
+        : Date.now();
+    const prevTs =
+      typeof existing?.updated_at_ms === 'number' &&
+      Number.isFinite(existing.updated_at_ms) &&
+      existing.updated_at_ms > 0
+        ? existing.updated_at_ms
+        : 0;
+    const nextTs = prevTs > 0 ? Math.max(incomingTs, prevTs + 1) : incomingTs;
+
     this.db
       .prepare(
-        `INSERT INTO chart_layouts (id, user_id, name, layout_type, config_json, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name, layout_type = excluded.layout_type, config_json = excluded.config_json, updated_at = excluded.updated_at`
+        `INSERT INTO chart_layouts (id, user_id, name, layout_type, config_json, updated_at, updated_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, layout_type = excluded.layout_type, config_json = excluded.config_json, updated_at = excluded.updated_at, updated_at_ms = excluded.updated_at_ms`
       )
-      .run(id, userId, input.name, input.layoutType, input.configJson, now);
+      .run(id, userId, input.name, input.layoutType, input.configJson, now, nextTs);
     this.notifyMutated();
 
     return {
@@ -535,6 +574,7 @@ export class AppDatabase {
       layoutType: input.layoutType,
       configJson: input.configJson,
       updatedAt: now,
+      updatedAtMs: nextTs,
     };
   }
 
@@ -1899,6 +1939,46 @@ export class AppDatabase {
       .run(userId, JSON.stringify(normalized), ts);
     this.notifyMutated();
     return { state: normalized, updatedAt: ts };
+  }
+
+  public getVelaDrawingsSnapshot(
+    userId: string
+  ): { drawingsBySymbolJson: string; updatedAt: number } | null {
+    const row = this.db
+      .prepare('SELECT drawings_json, updated_at FROM user_vela_drawings WHERE user_id = ?')
+      .get(userId) as { drawings_json: string; updated_at: number } | undefined;
+    if (!row) return null;
+    return {
+      drawingsBySymbolJson: String(row.drawings_json || '{}'),
+      updatedAt: Number(row.updated_at) || 0,
+    };
+  }
+
+  public saveVelaDrawingsSnapshot(
+    userId: string,
+    drawingsBySymbolJson: string,
+    updatedAt?: number
+  ): { drawingsBySymbolJson: string; updatedAt: number } {
+    const existing = this.getVelaDrawingsSnapshot(userId);
+    const incomingTs =
+      typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0
+        ? Math.round(updatedAt)
+        : Date.now();
+    const nextTs = existing ? Math.max(incomingTs, existing.updatedAt + 1) : incomingTs;
+    this.db
+      .prepare(
+        `INSERT INTO user_vela_drawings (user_id, drawings_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           drawings_json = excluded.drawings_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(userId, drawingsBySymbolJson, nextTs);
+    this.notifyMutated();
+    return {
+      drawingsBySymbolJson,
+      updatedAt: nextTs,
+    };
   }
 
   public countUsers(): number {

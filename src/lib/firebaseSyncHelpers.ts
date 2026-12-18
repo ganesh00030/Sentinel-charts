@@ -226,14 +226,24 @@ export function buildBoundedUiStateJson(
   if (!parsed) return undefined;
 
   const trimmed: Record<string, unknown> = { ...parsed };
-  if (trimmed.paperAccount && typeof trimmed.paperAccount === 'object') {
+  const compactPaper = (execLimit: number, histLimit: number) => {
+    if (!trimmed.paperAccount || typeof trimmed.paperAccount !== 'object') return;
     const pa = { ...(trimmed.paperAccount as Record<string, unknown>) };
-    if (Array.isArray(pa.history) && pa.history.length > 50) {
-      pa.history = pa.history.slice(0, 50);
+    if (Array.isArray(pa.executions) && pa.executions.length > execLimit) {
+      pa.executions = pa.executions.slice(-execLimit);
+    }
+    if (Array.isArray(pa.history) && pa.history.length > histLimit) {
+      pa.history = pa.history.slice(0, histLimit);
     }
     trimmed.paperAccount = pa;
-  }
+  };
+
+  compactPaper(100, 50);
   let serialized = JSON.stringify(trimmed);
+  if (serialized.length <= maxChars) return serialized;
+
+  compactPaper(30, 20);
+  serialized = JSON.stringify(trimmed);
   if (serialized.length <= maxChars) return serialized;
 
   if (Array.isArray(trimmed.smcRules) && trimmed.smcRules.length > 40) {
@@ -242,13 +252,48 @@ export function buildBoundedUiStateJson(
   serialized = JSON.stringify(trimmed);
   if (serialized.length <= maxChars) return serialized;
 
+  // Compact paperAccount down to active positions & orders before touching presets
+  if (trimmed.paperAccount && typeof trimmed.paperAccount === 'object') {
+    const pa = { ...(trimmed.paperAccount as Record<string, unknown>) };
+    pa.executions = [];
+    pa.history = [];
+    if (Array.isArray(pa.positions) && pa.positions.length > 50) {
+      pa.positions = pa.positions.slice(0, 50);
+    }
+    if (Array.isArray(pa.orders) && pa.orders.length > 50) {
+      pa.orders = pa.orders.slice(0, 50);
+    }
+    trimmed.paperAccount = pa;
+    serialized = JSON.stringify(trimmed);
+    if (serialized.length <= maxChars) return serialized;
+  }
+
   delete trimmed.indicatorPresets;
+  serialized = JSON.stringify(trimmed);
+  if (serialized.length <= maxChars) return serialized;
+
+  delete trimmed.drawingTemplates;
+  serialized = JSON.stringify(trimmed);
+  if (serialized.length <= maxChars) return serialized;
+
+  delete trimmed.smcRules;
   serialized = JSON.stringify(trimmed);
   if (serialized.length <= maxChars) return serialized;
 
   delete trimmed.paperAccount;
   serialized = JSON.stringify(trimmed);
-  return serialized.length <= maxChars ? serialized : undefined;
+  if (serialized.length <= maxChars) return serialized;
+
+  const minimalFallback = JSON.stringify({
+    ...(trimmed.sourceDevice ? { sourceDevice: trimmed.sourceDevice } : {}),
+    ...(trimmed.desktopChartState ? { desktopChartState: trimmed.desktopChartState } : {}),
+    ...(trimmed.mobileChartState ? { mobileChartState: trimmed.mobileChartState } : {}),
+    ...(trimmed.watchlists ? { watchlists: trimmed.watchlists } : {}),
+    ...(trimmed.activeWatchlistId ? { activeWatchlistId: trimmed.activeWatchlistId } : {}),
+    ...(trimmed.updatedAtMs ? { updatedAtMs: trimmed.updatedAtMs } : {}),
+    ...(trimmed.sourceClientId ? { sourceClientId: trimmed.sourceClientId } : {}),
+  });
+  return minimalFallback.length <= maxChars ? minimalFallback : '{}';
 }
 
 export type WorkspaceDeviceKind = 'desktop' | 'mobile';
@@ -503,15 +548,53 @@ export function buildCanonicalWorkspaceSig(ws: WorkspaceSigInput): string {
   });
 }
 
+export interface SyncDrawingEntryLike {
+  version?: number;
+  drawings?: unknown[];
+  updatedAtMs?: number;
+  deletedAtMs?: number;
+  [key: string]: unknown;
+}
+
+function getDrawingEntryList(entry: unknown): unknown[] {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+  const list = (entry as { drawings?: unknown }).drawings;
+  return Array.isArray(list) ? list : [];
+}
+
+function isDrawingEntryTombstone(entry: unknown): boolean {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+  const rec = entry as SyncDrawingEntryLike;
+  if (getDrawingEntryList(rec).length > 0) return false;
+  return (
+    (typeof rec.deletedAtMs === 'number' && Number.isFinite(rec.deletedAtMs) && rec.deletedAtMs > 0) ||
+    (typeof rec.updatedAtMs === 'number' && Number.isFinite(rec.updatedAtMs) && rec.updatedAtMs > 0)
+  );
+}
+
+function getDrawingEntryTs(entry: unknown): number {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return 0;
+  const rec = entry as SyncDrawingEntryLike;
+  const u = typeof rec.updatedAtMs === 'number' && Number.isFinite(rec.updatedAtMs) ? rec.updatedAtMs : 0;
+  const d = typeof rec.deletedAtMs === 'number' && Number.isFinite(rec.deletedAtMs) ? rec.deletedAtMs : 0;
+  return Math.max(u, d);
+}
+
 export function buildCanonicalDrawingsSig(drawingsBySymbol: Record<string, unknown>): string {
   const cleaned: Record<string, unknown> = {};
   const keys = Object.keys(drawingsBySymbol).sort();
   for (const rawSym of keys) {
     const docVal = drawingsBySymbol[rawSym];
-    if (!rawSym || !docVal) continue;
+    if (!rawSym || !docVal || typeof docVal !== 'object' || Array.isArray(docVal)) continue;
     const sym = rawSym.trim().toUpperCase();
     if (!sym) continue;
-    cleaned[sym] = docVal;
+    const drawings = getDrawingEntryList(docVal);
+    if (drawings.length === 0) continue;
+    const version =
+      typeof (docVal as { version?: unknown }).version === 'number'
+        ? (docVal as { version: number }).version
+        : 1;
+    cleaned[sym] = { version, drawings };
   }
   return canonicalJsonStringify(cleaned);
 }
@@ -520,20 +603,234 @@ export function buildBoundedDrawingsJson(
   drawingsBySymbol: Record<string, unknown>,
   maxChars = MAX_DRAWINGS_JSON_LENGTH
 ): string {
-  const entries = Object.entries(drawingsBySymbol)
-    .filter(([sym, docVal]) => Boolean(sym) && Boolean(docVal))
-    .sort(([a], [b]) => a.localeCompare(b));
-  const full = JSON.stringify(Object.fromEntries(entries));
+  const normalizedEntries: Array<[string, unknown, number, boolean]> = [];
+  const seen = new Set<string>();
+  for (const [rawSym, docVal] of Object.entries(drawingsBySymbol)) {
+    const sym = rawSym.trim().toUpperCase();
+    if (!sym || seen.has(sym) || !docVal || typeof docVal !== 'object' || Array.isArray(docVal)) {
+      continue;
+    }
+    const list = getDrawingEntryList(docVal);
+    const hasDrawings = list.length > 0;
+    const hasTombstone = !hasDrawings && isDrawingEntryTombstone(docVal);
+    if (!hasDrawings && !hasTombstone) continue;
+    seen.add(sym);
+    normalizedEntries.push([sym, docVal, getDrawingEntryTs(docVal), hasDrawings]);
+  }
+
+  normalizedEntries.sort(([a], [b]) => a.localeCompare(b));
+  const full = JSON.stringify(
+    Object.fromEntries(normalizedEntries.map(([sym, docVal]) => [sym, docVal]))
+  );
   if (full.length <= maxChars) return full;
 
-  // Trim oldest/extra symbols safely to stay well below Firestore's 1MB document limit
-  const bounded: Record<string, unknown> = {};
+  // Keep active non-empty drawings before tombstones, prioritizing most recently updated symbols
+  const prioritized = [...normalizedEntries].sort((a, b) => {
+    if (a[3] !== b[3]) return a[3] ? -1 : 1;
+    if (a[2] !== b[2]) return b[2] - a[2];
+    return a[0].localeCompare(b[0]);
+  });
+
+  const selected: Array<[string, unknown]> = [];
   let approxLen = 2;
-  for (const [sym, docVal] of entries) {
+  for (const [sym, docVal] of prioritized) {
     const piece = `${JSON.stringify(sym)}:${JSON.stringify(docVal)},`;
     if (approxLen + piece.length > maxChars) continue;
-    bounded[sym] = docVal;
+    selected.push([sym, docVal]);
     approxLen += piece.length;
   }
-  return JSON.stringify(bounded);
+  selected.sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify(Object.fromEntries(selected));
+}
+
+export interface ReconcileDrawingsMapsInput {
+  localMap: Record<string, SyncDrawingEntryLike>;
+  remoteMap: Record<string, SyncDrawingEntryLike>;
+  dirtySymbols?: ReadonlySet<string> | readonly string[];
+  isInitialHydration: boolean;
+  remoteSnapshotTs?: number;
+  localSnapshotTs?: number;
+  lastSyncedMap?: Record<string, SyncDrawingEntryLike>;
+}
+
+export interface ReconcileDrawingsMapsResult {
+  mergedMap: Record<string, SyncDrawingEntryLike>;
+  changedSymbols: string[];
+  deletedSymbols: string[];
+  shouldPushMergedToRemote: boolean;
+}
+
+/**
+ * Per-symbol non-destructive cross-device drawings reconciliation:
+ * - Never wipes a local ticker missing from a partial or 450KB-truncated remote snapshot
+ * - Propagates intentional deletions strictly via per-symbol deletedAtMs/empty-doc tombstones
+ * - Accepts clean remote edits regardless of client clock skew, while protecting unsynced local edits
+ */
+export function reconcileCrossDeviceDrawingsMaps(
+  input: ReconcileDrawingsMapsInput
+): ReconcileDrawingsMapsResult {
+  const dirtySet = new Set<string>();
+  if (input.dirtySymbols) {
+    for (const s of input.dirtySymbols) {
+      const sym = typeof s === 'string' ? s.trim().toUpperCase() : '';
+      if (sym) dirtySet.add(sym);
+    }
+  }
+
+  const normalizeMap = (raw: Record<string, SyncDrawingEntryLike> | undefined) => {
+    const out: Record<string, SyncDrawingEntryLike> = {};
+    if (!raw) return out;
+    for (const [rawSym, entry] of Object.entries(raw)) {
+      const sym = rawSym.trim().toUpperCase();
+      if (!sym || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      out[sym] = entry;
+    }
+    return out;
+  };
+
+  const localNorm = normalizeMap(input.localMap);
+  const remoteNorm = normalizeMap(input.remoteMap);
+  const lastSyncedNorm = normalizeMap(input.lastSyncedMap);
+
+  const allSymbols = Array.from(
+    new Set([...Object.keys(localNorm), ...Object.keys(remoteNorm)])
+  ).sort();
+
+  const mergedMap: Record<string, SyncDrawingEntryLike> = {};
+  const changedSymbols: string[] = [];
+  const deletedSymbols: string[] = [];
+  let shouldPushMergedToRemote = false;
+
+  const sameDrawings = (a: SyncDrawingEntryLike | undefined, b: SyncDrawingEntryLike | undefined) =>
+    canonicalJsonStringify(getDrawingEntryList(a)) === canonicalJsonStringify(getDrawingEntryList(b));
+
+  for (const sym of allSymbols) {
+    const local = localNorm[sym];
+    const remote = remoteNorm[sym];
+    const lastSynced = lastSyncedNorm[sym];
+    const isDirty = dirtySet.has(sym);
+
+    const localDrawings = getDrawingEntryList(local);
+    const remoteDrawings = getDrawingEntryList(remote);
+    const localHasDrawings = localDrawings.length > 0;
+    const remoteHasDrawings = remoteDrawings.length > 0;
+    const remoteIsTombstone = Boolean(remote && isDrawingEntryTombstone(remote));
+    const localIsTombstone = Boolean(local && isDrawingEntryTombstone(local));
+
+    if (!local && remote) {
+      if (remoteHasDrawings) {
+        mergedMap[sym] = remote;
+        changedSymbols.push(sym);
+      } else if (remoteIsTombstone) {
+        mergedMap[sym] = remote;
+      }
+      continue;
+    }
+
+    if (local && !remote) {
+      if (localHasDrawings || localIsTombstone) {
+        mergedMap[sym] = local;
+        shouldPushMergedToRemote = true;
+      }
+      continue;
+    }
+
+    if (!local || !remote) continue;
+
+    if (isDirty) {
+      mergedMap[sym] = local;
+      shouldPushMergedToRemote = true;
+      continue;
+    }
+
+    if (remoteIsTombstone) {
+      const remoteTs = getDrawingEntryTs(remote) || (input.remoteSnapshotTs ?? 0);
+      const localTs = getDrawingEntryTs(local) || (input.localSnapshotTs ?? 0);
+      if (
+        input.isInitialHydration &&
+        !lastSynced &&
+        localHasDrawings &&
+        localTs > 0 &&
+        remoteTs > 0 &&
+        localTs > remoteTs
+      ) {
+        mergedMap[sym] = local;
+        shouldPushMergedToRemote = true;
+      } else {
+        mergedMap[sym] = remote;
+        if (localHasDrawings) {
+          deletedSymbols.push(sym);
+        }
+      }
+      continue;
+    }
+
+    if (localIsTombstone && remoteHasDrawings) {
+      if (!lastSynced || !sameDrawings(remote, lastSynced)) {
+        mergedMap[sym] = remote;
+        changedSymbols.push(sym);
+      } else {
+        mergedMap[sym] = local;
+        shouldPushMergedToRemote = true;
+      }
+      continue;
+    }
+
+    if (sameDrawings(local, remote)) {
+      const rTs = getDrawingEntryTs(remote);
+      const lTs = getDrawingEntryTs(local);
+      mergedMap[sym] = rTs >= lTs ? remote : local;
+      continue;
+    }
+
+    if (
+      input.isInitialHydration &&
+      !lastSynced &&
+      localHasDrawings &&
+      remoteHasDrawings &&
+      getDrawingEntryTs(local) === 0 &&
+      (input.localSnapshotTs ?? 0) === 0
+    ) {
+      const seenIds = new Set(
+        remoteDrawings
+          .map((d) =>
+            d && typeof d === 'object' && typeof (d as { id?: unknown }).id === 'string'
+              ? (d as { id: string }).id
+              : ''
+          )
+          .filter(Boolean)
+      );
+      const extraLocal = localDrawings.filter((d) => {
+        const id =
+          d && typeof d === 'object' && typeof (d as { id?: unknown }).id === 'string'
+            ? (d as { id: string }).id
+            : '';
+        return !id || !seenIds.has(id);
+      });
+      if (extraLocal.length > 0) {
+        mergedMap[sym] = {
+          ...remote,
+          drawings: [...remoteDrawings, ...extraLocal],
+          updatedAtMs: Math.max(getDrawingEntryTs(remote), input.remoteSnapshotTs ?? 0, Date.now()),
+        };
+        changedSymbols.push(sym);
+        shouldPushMergedToRemote = true;
+      } else {
+        mergedMap[sym] = remote;
+        changedSymbols.push(sym);
+      }
+      continue;
+    }
+
+    // Clean local symbol without un-pushed edits: always accept remote regardless of clock skew
+    mergedMap[sym] = remote;
+    changedSymbols.push(sym);
+  }
+
+  return {
+    mergedMap,
+    changedSymbols,
+    deletedSymbols,
+    shouldPushMergedToRemote,
+  };
 }
