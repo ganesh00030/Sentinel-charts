@@ -1347,6 +1347,7 @@ export function createUserRouter(
     res.json({
       drawingsBySymbolJson: saved?.drawingsBySymbolJson ?? '{}',
       updatedAt: saved?.updatedAt ?? 0,
+      ...(saved?.sourceClientId ? { sourceClientId: saved.sourceClientId } : {}),
     });
   });
 
@@ -1381,7 +1382,7 @@ export function createUserRouter(
         ? Math.round(req.body.updatedAtMs)
         : Date.now();
 
-    const saved = db.saveVelaDrawingsSnapshot(userId, rawJson, updatedAtMs);
+    const saved = db.saveVelaDrawingsSnapshot(userId, rawJson, updatedAtMs, sourceClientId);
     wsHub?.sendToUser(userId, {
       type: 'drawings_updated',
       drawingsBySymbolJson: saved.drawingsBySymbolJson,
@@ -1393,6 +1394,7 @@ export function createUserRouter(
     res.json({
       drawingsBySymbolJson: saved.drawingsBySymbolJson,
       updatedAt: saved.updatedAt,
+      ...(saved.sourceClientId ? { sourceClientId: saved.sourceClientId } : {}),
     });
   });
 

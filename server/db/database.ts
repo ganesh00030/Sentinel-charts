@@ -272,7 +272,8 @@ export class AppDatabase {
       CREATE TABLE IF NOT EXISTS user_vela_drawings (
         user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         drawings_json TEXT NOT NULL,
-        updated_at INTEGER NOT NULL
+        updated_at INTEGER NOT NULL,
+        source_client_id TEXT
       );
 
       CREATE TABLE IF NOT EXISTS app_settings (
@@ -335,6 +336,16 @@ export class AppDatabase {
     const alertLogCols = this.db.prepare('PRAGMA table_info(alert_logs)').all() as Array<{ name: string }>;
     if (!alertLogCols.some((c) => c.name === 'note')) {
       this.db.exec('ALTER TABLE alert_logs ADD COLUMN note TEXT');
+    }
+    const smcLogCols = this.db.prepare('PRAGMA table_info(smc_event_logs)').all() as Array<{ name: string }>;
+    if (!smcLogCols.some((c) => c.name === 'meta_json')) {
+      this.db.exec('ALTER TABLE smc_event_logs ADD COLUMN meta_json TEXT');
+    }
+    const velaDrawingCols = this.db
+      .prepare('PRAGMA table_info(user_vela_drawings)')
+      .all() as Array<{ name: string }>;
+    if (!velaDrawingCols.some((c) => c.name === 'source_client_id')) {
+      this.db.exec('ALTER TABLE user_vela_drawings ADD COLUMN source_client_id TEXT');
     }
     const tradeCredCols = this.db
       .prepare('PRAGMA table_info(bybit_trade_credentials)')
@@ -1076,15 +1087,29 @@ export class AppDatabase {
     triggerPrice: number;
     message: string;
     deliveredChannels: string[];
+    meta?: Partial<
+      Pick<
+        AlertLogRecord,
+        | 'ruleName'
+        | 'ruleIds'
+        | 'eventIds'
+        | 'timeframe'
+        | 'direction'
+        | 'symbols'
+        | 'closeTimeMs'
+        | 'pushRequested'
+      >
+    >;
   }): AlertLogRecord {
     const id = randomUUID();
     const now = new Date().toISOString();
     const channelsJson = JSON.stringify(input.deliveredChannels);
+    const metaJson = input.meta ? JSON.stringify(input.meta) : null;
 
     this.db
       .prepare(
-        `INSERT INTO smc_event_logs (id, rule_id, user_id, symbol, trigger_price, message, delivered_channels_json, triggered_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO smc_event_logs (id, rule_id, user_id, symbol, trigger_price, message, delivered_channels_json, meta_json, triggered_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -1094,6 +1119,7 @@ export class AppDatabase {
         input.triggerPrice,
         input.message,
         channelsJson,
+        metaJson,
         now
       );
     this.notifyMutated();
@@ -1106,6 +1132,7 @@ export class AppDatabase {
       message: input.message,
       deliveredChannels: input.deliveredChannels,
       triggeredAt: now,
+      ...(input.meta ?? {}),
     };
   }
 
@@ -1202,18 +1229,7 @@ export class AppDatabase {
     });
   }
 
-  public listAlertLogs(userId: string, limit = 50): Array<{
-    id: string;
-    alertId: string;
-    symbol: string;
-    triggerPrice: number;
-    message: string;
-    note: string | null;
-    deliveredChannels: string[];
-    pushRequested: boolean;
-    triggeredAt: string;
-    disarmed?: boolean;
-  }> {
+  public listAlertLogs(userId: string, limit = 50): AlertLogRecord[] {
     const smcRulePushMap = new Map<string, boolean>();
     const smcConfig = this.getSmcEventConfig(userId);
     if (smcConfig && Array.isArray(smcConfig.rules)) {
@@ -1229,9 +1245,9 @@ export class AppDatabase {
 
     const rows = this.db
       .prepare(
-        `SELECT id, alert_id, symbol, trigger_price, message, note, delivered_channels_json, channels_json, triggered_at, disarmed
+        `SELECT id, alert_id, symbol, trigger_price, message, note, delivered_channels_json, channels_json, meta_json, triggered_at, disarmed
          FROM (
-           SELECT al.id, al.alert_id, al.symbol, al.trigger_price, al.message, al.note, al.delivered_channels_json, ar.channels_json, al.triggered_at,
+           SELECT al.id, al.alert_id, al.symbol, al.trigger_price, al.message, al.note, al.delivered_channels_json, ar.channels_json, NULL AS meta_json, al.triggered_at,
                   CASE
                     WHEN ar.trigger_frequency = 'once' AND ar.active = 0 AND al.message NOT LIKE '[TEST]%' THEN 1
                     ELSE 0
@@ -1240,7 +1256,7 @@ export class AppDatabase {
            LEFT JOIN alert_rules ar ON ar.id = al.alert_id AND ar.user_id = al.user_id
            WHERE al.user_id = ?
            UNION ALL
-           SELECT id, rule_id AS alert_id, symbol, trigger_price, message, NULL AS note, delivered_channels_json, NULL AS channels_json, triggered_at, 0 AS disarmed
+           SELECT id, rule_id AS alert_id, symbol, trigger_price, message, NULL AS note, delivered_channels_json, NULL AS channels_json, meta_json, triggered_at, 0 AS disarmed
            FROM smc_event_logs
            WHERE user_id = ?
          )
@@ -1257,10 +1273,58 @@ export class AppDatabase {
       } catch {
         // Fallback
       }
+      let parsedMeta: Partial<
+        Pick<
+          AlertLogRecord,
+          | 'ruleName'
+          | 'ruleIds'
+          | 'eventIds'
+          | 'timeframe'
+          | 'direction'
+          | 'symbols'
+          | 'closeTimeMs'
+          | 'pushRequested'
+        >
+      > = {};
+      if (typeof r.meta_json === 'string' && r.meta_json.trim()) {
+        try {
+          const raw = JSON.parse(r.meta_json) as Record<string, unknown>;
+          if (raw && typeof raw === 'object') {
+            if (typeof raw.ruleName === 'string' && raw.ruleName.trim()) {
+              parsedMeta.ruleName = raw.ruleName.trim();
+            }
+            if (Array.isArray(raw.ruleIds)) {
+              parsedMeta.ruleIds = raw.ruleIds.map(String).filter(Boolean);
+            }
+            if (Array.isArray(raw.eventIds)) {
+              parsedMeta.eventIds = raw.eventIds.map(String).filter(Boolean);
+            }
+            if (typeof raw.timeframe === 'string' && raw.timeframe.trim()) {
+              parsedMeta.timeframe = raw.timeframe.trim();
+            }
+            if (raw.direction === 'bullish' || raw.direction === 'bearish') {
+              parsedMeta.direction = raw.direction;
+            }
+            if (Array.isArray(raw.symbols)) {
+              parsedMeta.symbols = raw.symbols.map(String).filter(Boolean);
+            }
+            if (typeof raw.closeTimeMs === 'number' && Number.isFinite(raw.closeTimeMs)) {
+              parsedMeta.closeTimeMs = raw.closeTimeMs;
+            }
+            if (typeof raw.pushRequested === 'boolean') {
+              parsedMeta.pushRequested = raw.pushRequested;
+            }
+          }
+        } catch {
+          parsedMeta = {};
+        }
+      }
       const alertId = String(r.alert_id);
       let pushRequested =
-        deliveredChannels.includes('fcm') || deliveredChannels.includes('web_push');
-      if (!pushRequested) {
+        parsedMeta.pushRequested !== undefined
+          ? parsedMeta.pushRequested
+          : deliveredChannels.includes('fcm') || deliveredChannels.includes('web_push');
+      if (parsedMeta.pushRequested === undefined && !pushRequested) {
         if (typeof r.channels_json === 'string' && r.channels_json.trim()) {
           try {
             const ruleChans = JSON.parse(r.channels_json);
@@ -1285,6 +1349,7 @@ export class AppDatabase {
         message: String(r.message),
         note: typeof r.note === 'string' && r.note.trim() ? r.note.trim() : null,
         deliveredChannels,
+        ...parsedMeta,
         pushRequested,
         triggeredAt: String(r.triggered_at),
         ...(isDisarmed ? { disarmed: true } : {}),
@@ -1943,41 +2008,55 @@ export class AppDatabase {
 
   public getVelaDrawingsSnapshot(
     userId: string
-  ): { drawingsBySymbolJson: string; updatedAt: number } | null {
+  ): { drawingsBySymbolJson: string; updatedAt: number; sourceClientId?: string } | null {
     const row = this.db
-      .prepare('SELECT drawings_json, updated_at FROM user_vela_drawings WHERE user_id = ?')
-      .get(userId) as { drawings_json: string; updated_at: number } | undefined;
+      .prepare('SELECT drawings_json, updated_at, source_client_id FROM user_vela_drawings WHERE user_id = ?')
+      .get(userId) as
+      | { drawings_json: string; updated_at: number; source_client_id?: string | null }
+      | undefined;
     if (!row) return null;
+    const sourceClientId =
+      typeof row.source_client_id === 'string' && row.source_client_id.trim()
+        ? row.source_client_id.trim()
+        : undefined;
     return {
       drawingsBySymbolJson: String(row.drawings_json || '{}'),
       updatedAt: Number(row.updated_at) || 0,
+      ...(sourceClientId ? { sourceClientId } : {}),
     };
   }
 
   public saveVelaDrawingsSnapshot(
     userId: string,
     drawingsBySymbolJson: string,
-    updatedAt?: number
-  ): { drawingsBySymbolJson: string; updatedAt: number } {
+    updatedAt?: number,
+    sourceClientId?: string
+  ): { drawingsBySymbolJson: string; updatedAt: number; sourceClientId?: string } {
     const existing = this.getVelaDrawingsSnapshot(userId);
     const incomingTs =
       typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0
         ? Math.round(updatedAt)
         : Date.now();
     const nextTs = existing ? Math.max(incomingTs, existing.updatedAt + 1) : incomingTs;
+    const safeClientId =
+      typeof sourceClientId === 'string' && sourceClientId.trim()
+        ? sourceClientId.trim().slice(0, 80)
+        : null;
     this.db
       .prepare(
-        `INSERT INTO user_vela_drawings (user_id, drawings_json, updated_at)
-         VALUES (?, ?, ?)
+        `INSERT INTO user_vela_drawings (user_id, drawings_json, updated_at, source_client_id)
+         VALUES (?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            drawings_json = excluded.drawings_json,
-           updated_at = excluded.updated_at`
+           updated_at = excluded.updated_at,
+           source_client_id = excluded.source_client_id`
       )
-      .run(userId, drawingsBySymbolJson, nextTs);
+      .run(userId, drawingsBySymbolJson, nextTs, safeClientId);
     this.notifyMutated();
     return {
       drawingsBySymbolJson,
       updatedAt: nextTs,
+      ...(safeClientId ? { sourceClientId: safeClientId } : {}),
     };
   }
 

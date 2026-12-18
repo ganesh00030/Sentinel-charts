@@ -160,3 +160,21 @@ test('normalizeSmcSentinelRule defaults omitted or empty channels to in_app + te
   assert.deepEqual(emptyChannels.channels, ['in_app', 'telegram', 'fcm']);
 });
 
+test('extractEventIdsFromAlertLog consumes longest matching token so OB tap CISD is not muted by OB tap', () => {
+  const legacyCisdLog: AlertLogRecord = {
+    id: 'log-ob-cisd',
+    alertId: 'rule-ob-cisd',
+    symbol: 'SOLUSDT',
+    triggerPrice: 185.2,
+    message: '1H OB tap CISD Bullish · SOLUSDT [SMC Rule]',
+    deliveredChannels: ['in_app', 'telegram'],
+    triggeredAt: '2026-11-29T06:00:00.000Z',
+  };
+  assert.deepEqual(extractEventIdsFromAlertLog(legacyCisdLog), ['internal_ob_tap_cisd']);
+
+  const mutedObTap = muteAlertEvent(EMPTY_MUTED_ALERT_FILTERS, 'internal_ob_tap');
+  assert.equal(isAlertLogMuted(legacyCisdLog, mutedObTap), false);
+
+  const mutedObCisd = muteAlertEvent(EMPTY_MUTED_ALERT_FILTERS, 'internal_ob_tap_cisd');
+  assert.equal(isAlertLogMuted(legacyCisdLog, mutedObCisd), true);
+});

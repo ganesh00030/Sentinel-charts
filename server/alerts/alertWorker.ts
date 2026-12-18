@@ -66,7 +66,8 @@ const RECONCILE_ACTIVE_RULE_POLL_MS = 30_000;
 const SMC_HYBRID_POLL_INTERVAL_MS = 5 * 60_000;
 const SMC_HYBRID_SETTLE_OFFSET_MS = 6_000;
 const RECONCILE_AFTER_CLOSE_DELAY_MS = 4_500;
-const RECONCILE_MAX_AGE_MS = 10 * 60_000;
+const RECONCILE_MAX_AGE_MS = 25 * 60_000;
+const STARTUP_CATCHUP_GRACE_MS = 10 * 60_000;
 const RECONCILE_FAILURE_COOLDOWN_MS = 45_000;
 const RECONCILE_CONCURRENCY = 10;
 const ROLLOVER_RECONCILE_DEBOUNCE_MS = 1_500;
@@ -956,6 +957,45 @@ export class AlertWorker {
           if (buf[i].time < closedBarTime) break;
         }
       }
+      // Ensure any required HTF/D/W/M buffers for MTF rules on this (symbol, interval) are hydrated
+      // and up to date with the latest completed higher-timeframe candle before evaluating closedBarTime.
+      const smcEntries = this.smcIndexByKey.get(key) ?? [];
+      if (smcEntries.length > 0) {
+        const neededExtras = new Set<BybitInterval>();
+        for (const entry of smcEntries) {
+          for (const extraTf of getRequiredExtraIntervalsForEvents(interval, entry.rule.events)) {
+            neededExtras.add(extraTf);
+          }
+        }
+        const closedBarCloseMs = computeCandleCloseMs(closedBarTime, interval);
+        const nowCheck = Date.now();
+        for (const extraTf of neededExtras) {
+          const extraKey = `${symbol}:${extraTf}`;
+          const requiredExtraOpenSec = getLastClosedBarBoundary(extraTf, closedBarCloseMs).openSec;
+          const extraBuf = this.candleBuffers.get(extraKey);
+          const extraLastTime = extraBuf && extraBuf.length > 0 ? extraBuf[extraBuf.length - 1].time : 0;
+          const isExtraMissing = !this.hydratedBufferKeys.has(extraKey) || !extraBuf || extraBuf.length === 0;
+          const isExtraStale = extraLastTime < requiredExtraOpenSec;
+          if ((isExtraMissing || isExtraStale) && nowCheck >= (this.failedPreloadUntil.get(extraKey) ?? 0)) {
+            await this.ensureCandleBuffer(symbol, extraTf, {
+              force: true,
+              bypassCache: isExtraStale && !isExtraMissing,
+              preferRestBarTime: requiredExtraOpenSec,
+              limit: isExtraMissing ? PRELOAD_CANDLE_LIMIT : 5,
+            });
+          }
+          const refreshedExtraBuf = this.candleBuffers.get(extraKey);
+          const refreshedLastTime =
+            refreshedExtraBuf && refreshedExtraBuf.length > 0
+              ? refreshedExtraBuf[refreshedExtraBuf.length - 1].time
+              : 0;
+          if (!this.hydratedBufferKeys.has(extraKey) || refreshedLastTime < requiredExtraOpenSec) {
+            // Defer evaluating this LTF bar rather than marking it evaluated with missing/stale HTF context
+            this.reconcileCooldownUntil.set(flightKey, Date.now() + RECONCILE_FAILURE_COOLDOWN_MS);
+            return false;
+          }
+        }
+      }
       const evaluated = this.evaluateConfirmedClosedBar(symbol, interval, closedBarTime);
       if (evaluated) {
         this.reconciledMissedCloses += 1;
@@ -1046,8 +1086,13 @@ export class AlertWorker {
     const due: Array<{ symbol: string; interval: BybitInterval; openSec: number; isExtraContext: boolean }> = [];
     for (const [key, target] of targets.entries()) {
       const { openSec, closeMs } = getLastClosedBarBoundary(target.interval, nowMs);
-      if (this.startedAtMs !== null && closeMs < this.startedAtMs) {
-        // Candle closed before this server process booted (e.g. previous container before Render deploy)
+      const needsInitialContextHydration = target.isExtraContext && !this.hydratedBufferKeys.has(key);
+      if (
+        !needsInitialContextHydration &&
+        this.startedAtMs !== null &&
+        closeMs < this.startedAtMs - STARTUP_CATCHUP_GRACE_MS
+      ) {
+        // Candle closed well before this server process booted (outside startup catch-up grace)
         const prevEval = this.evaluatedClosedBarTimeByKey.get(key) ?? 0;
         if (openSec > prevEval) {
           this.evaluatedClosedBarTimeByKey.set(key, openSec);
@@ -1055,8 +1100,10 @@ export class AlertWorker {
         continue;
       }
       const ageMs = nowMs - closeMs;
-      if (ageMs < RECONCILE_AFTER_CLOSE_DELAY_MS || ageMs > RECONCILE_MAX_AGE_MS) continue;
-      if ((this.evaluatedClosedBarTimeByKey.get(key) ?? 0) >= openSec) continue;
+      if (!needsInitialContextHydration) {
+        if (ageMs < RECONCILE_AFTER_CLOSE_DELAY_MS || ageMs > RECONCILE_MAX_AGE_MS) continue;
+        if ((this.evaluatedClosedBarTimeByKey.get(key) ?? 0) >= openSec) continue;
+      }
       if (nowMs < (this.failedPreloadUntil.get(key) ?? 0)) continue;
       if (nowMs < (this.reconcileCooldownUntil.get(`${key}:${openSec}`) ?? 0)) continue;
       if (this.reconcilingKeys.has(`${key}:${openSec}`)) continue;
@@ -1338,30 +1385,70 @@ export class AlertWorker {
 
       const prevSent = this.sentSmcBatches.get(batchKey);
       if (prevSent) {
-        let addedAny = false;
+        const addedEntries: Array<[string, number]> = [];
         for (const [sym, price] of batch.symbols.entries()) {
-          if (!prevSent.symbols.has(sym)) addedAny = true;
+          if (!prevSent.symbols.has(sym)) {
+            addedEntries.push([sym, price]);
+          }
           prevSent.symbols.set(sym, price);
         }
-        if (!addedAny) return null;
+        if (addedEntries.length === 0) return null;
         for (const id of batch.ruleIds) prevSent.ruleIds.add(id);
         for (const name of batch.ruleNames) prevSent.ruleNames.add(name);
         for (const ch of batch.channels) prevSent.channels.add(ch);
 
+        let tgConsolidatedOk = false;
         if (prevSent.channels.has('telegram')) {
-          const sortedSymbols = Array.from(prevSent.symbols.keys()).sort();
-          await this.deliverOrConsolidateTelegramGroup({
+          const sortedAllSymbols = Array.from(prevSent.symbols.keys()).sort();
+          tgConsolidatedOk = await this.deliverOrConsolidateTelegramGroup({
             userId: batch.userId,
             bybitInterval: batch.bybitInterval,
             barTime: batch.barTime,
             direction: batch.direction,
             combo: batch.combo,
             comboKey: batch.comboKey,
-            symbols: sortedSymbols,
+            symbols: sortedAllSymbols,
             closeTimeMs: batch.closeTimeMs,
           });
         }
-        return null;
+
+        // Deliver late-arriving symbols to SQLite logs, live WS (Desktop/Mobile), FCM, and Web Push
+        // without sending a duplicate Telegram message (Telegram was already consolidated above).
+        const lateSymbols = addedEntries.map(([sym]) => sym).sort();
+        const latePriceMap = new Map(addedEntries);
+        const latePrimarySymbol = lateSymbols[0];
+        const latePrimaryPrice = latePriceMap.get(latePrimarySymbol) ?? 0;
+        const ruleIds = Array.from(batch.ruleIds);
+        const ruleNames = Array.from(batch.ruleNames);
+        const primaryRuleId = ruleIds[0] ?? 'smc-group';
+        const primaryRuleName = ruleNames.join(' / ') || 'SMC Alert';
+        const comboLabels = batch.combo.map((id) => SMC_EVENT_LABELS[id] ?? id).join(' + ');
+        const dirWord = batch.direction === 'bullish' ? 'Bullish' : 'Bearish';
+        const lateSummary =
+          lateSymbols.length <= 4
+            ? lateSymbols.join(', ')
+            : `${lateSymbols.slice(0, 4).join(', ')} +${lateSymbols.length - 4}`;
+        const lateMessage = `${batch.timeframeLabel} ${comboLabels} ${dirWord} · ${lateSummary} [${primaryRuleName}]`;
+
+        return this.dispatchSmcGroupAlert({
+          userId: batch.userId,
+          ruleId: primaryRuleId,
+          ruleIds,
+          ruleName: primaryRuleName,
+          bybitInterval: batch.bybitInterval,
+          barTime: batch.barTime,
+          timeframeLabel: batch.timeframeLabel,
+          direction: batch.direction,
+          combo: batch.combo,
+          comboKey: batch.comboKey,
+          symbols: lateSymbols,
+          triggerPrice: latePrimaryPrice,
+          closeTimeMs: batch.closeTimeMs,
+          requestedChannels: Array.from(batch.channels),
+          message: lateMessage,
+          skipTelegram: true,
+          telegramAlreadyDelivered: tgConsolidatedOk,
+        });
       }
 
       const sortedSymbols = Array.from(batch.symbols.keys()).sort();
@@ -1645,6 +1732,8 @@ export class AlertWorker {
     requestedChannels: string[];
     message: string;
     isTest?: boolean;
+    skipTelegram?: boolean;
+    telegramAlreadyDelivered?: boolean;
   }): Promise<AlertLogRecord> {
     const requestedChannels =
       params.requestedChannels.length > 0
@@ -1665,7 +1754,7 @@ export class AlertWorker {
         }
       : this.db.getUserPushConfig(params.userId);
 
-    if (requestedChannels.includes('telegram')) {
+    if (requestedChannels.includes('telegram') && !params.skipTelegram) {
       const ok = await this.deliverOrConsolidateTelegramGroup({
         userId: params.userId,
         bybitInterval: params.bybitInterval,
@@ -1678,6 +1767,12 @@ export class AlertWorker {
         isTest: params.isTest,
       });
       if (ok) deliveredChannels.push('telegram');
+    } else if (
+      requestedChannels.includes('telegram') &&
+      params.skipTelegram &&
+      params.telegramAlreadyDelivered
+    ) {
+      deliveredChannels.push('telegram');
     }
 
     const primarySymbol = params.symbols[0] ?? 'BTCUSDT';
@@ -1691,8 +1786,11 @@ export class AlertWorker {
 
     if (!isEnvFallbackUser && pushRequested) {
       try {
+        const pushId = params.skipTelegram
+          ? `smc_${params.ruleId}_${params.closeTimeMs}_${primarySymbol}`
+          : `smc_${params.ruleId}_${params.closeTimeMs}`;
         const wpRes = await this.webPush.sendToUser(params.userId, {
-          id: `smc_${params.ruleId}_${params.closeTimeMs}`,
+          id: pushId,
           title: `SENTINEL SMC · ${params.timeframeLabel} ${params.direction === 'bullish' ? 'Bullish' : 'Bearish'}`,
           body: params.message,
           symbol: primarySymbol,
@@ -1738,6 +1836,7 @@ export class AlertWorker {
       triggerPrice: params.triggerPrice,
       message: params.message,
       deliveredChannels: deliveredChannels.length > 0 ? deliveredChannels : ['in_app'],
+      meta: enrichedMeta,
     });
 
     const enrichedLog: AlertLogRecord = {

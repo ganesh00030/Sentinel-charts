@@ -60,6 +60,7 @@ import {
   installVelaCrosshairSmoothing,
   installVelaCursorSupport,
   installVelaDoubleTapGuard,
+  installVelaHandleHighlightSupport,
   installVelaPositionPainter,
   installVelaSmoothDragSupport,
   installVelaTemplateMenuSupport,
@@ -985,6 +986,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     (options?: {
       silent?: boolean;
       source?: string;
+      allowEmpty?: boolean;
       docOverride?: ReturnType<Vela['drawings']['toJSON']>;
     }) => {
       const chart = chartRef.current;
@@ -1003,6 +1005,9 @@ export const TradingChartPane = memo(function TradingChartPane({
       try {
         const rawDoc = options?.docOverride ?? chart.drawings.toJSON();
         const doc = toPureVelaDrawingsDoc(rawDoc);
+        if (options?.allowEmpty === false && doc.drawings.length === 0) {
+          return;
+        }
         if (
           magicHiddenRef.current &&
           magicHiddenDrawingIdsRef.current.size > 0 &&
@@ -3079,6 +3084,9 @@ export const TradingChartPane = memo(function TradingChartPane({
     // Enforce arrow cursor when hovering/dragging editable drawings and hand-hold ('grabbing') while dragging charts
     const uninstallCursorSupport = installVelaCursorSupport(chart);
 
+    // Add 60fps canvas micro-animations (pop-in scale, click ripple, glow) to drawing selection handles
+    const uninstallHandleHighlights = installVelaHandleHighlightSupport(chart);
+
     // Remove Vela's built-in scroll-to-latest button so only Sentinel's single Scroll-to-Present control renders
     disableVelaNativeScrollButton(chart);
 
@@ -3481,8 +3489,8 @@ export const TradingChartPane = memo(function TradingChartPane({
     gutterObserver.observe(container, { attributes: true, attributeFilter: ['style'] });
 
     // Subscribe to Vela native drawing lifecycle events for per-symbol persistence + App UI sync
-    const persistCurrentDrawings = () => {
-      persistChartDrawings();
+    const persistCurrentDrawings = (allowEmpty = true) => {
+      persistChartDrawings({ allowEmpty });
       emitDrawingUiState();
     };
 
@@ -3495,11 +3503,11 @@ export const TradingChartPane = memo(function TradingChartPane({
           }
         }
         setDrawingsVersion((v) => v + 1);
-        persistCurrentDrawings();
+        persistCurrentDrawings(false);
         syncSelectedPositionAxisTags(bridgeRef.current?.viewport ?? null);
       }),
       chart.on('drawing:edited', () => {
-        persistCurrentDrawings();
+        persistCurrentDrawings(false);
         syncSelectedPositionAxisTags(bridgeRef.current?.viewport ?? null);
       }),
       chart.on('drawing:removed', () => {
@@ -4246,6 +4254,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       window.removeEventListener(VELA_DRAWINGS_DOC_UPDATED_EVENT, onExternalDrawingsDocSync);
       window.removeEventListener(VELA_TRENDLINE_ORTHO_EVENT, onExternalTrendlineOrthoSync);
       for (const unsub of drawingUnsubs) unsub();
+      uninstallHandleHighlights();
       uninstallCursorSupport();
       uninstallSmoothDrag();
       uninstallDoubleTapGuard();
@@ -4682,26 +4691,27 @@ export const TradingChartPane = memo(function TradingChartPane({
           suppressDrawingPersistRef.current = prevSuppress;
         }
         const prevDoc = toPureVelaDrawingsDoc(chart.drawings.toJSON());
-        if (
-          magicHiddenRef.current &&
-          magicHiddenDrawingIdsRef.current.size > 0 &&
-          Array.isArray(prevDoc.drawings)
-        ) {
-          const hiddenIds = magicHiddenDrawingIdsRef.current;
-          saveVelaDrawingsDoc(
-            prevSym,
-            {
-              ...prevDoc,
-              drawings: prevDoc.drawings.map((d) =>
-                hiddenIds.has(d.id) ? { ...d, visible: true } : d
-              ),
-            },
-            { source: `pane:${bridgeIdRef.current}` }
-          );
-        } else {
-          saveVelaDrawingsDoc(prevSym, prevDoc, {
-            source: `pane:${bridgeIdRef.current}`,
-          });
+        if (Array.isArray(prevDoc.drawings) && prevDoc.drawings.length > 0) {
+          if (
+            magicHiddenRef.current &&
+            magicHiddenDrawingIdsRef.current.size > 0
+          ) {
+            const hiddenIds = magicHiddenDrawingIdsRef.current;
+            saveVelaDrawingsDoc(
+              prevSym,
+              {
+                ...prevDoc,
+                drawings: prevDoc.drawings.map((d) =>
+                  hiddenIds.has(d.id) ? { ...d, visible: true } : d
+                ),
+              },
+              { source: `pane:${bridgeIdRef.current}` }
+            );
+          } else {
+            saveVelaDrawingsDoc(prevSym, prevDoc, {
+              source: `pane:${bridgeIdRef.current}`,
+            });
+          }
         }
       }
     } catch {

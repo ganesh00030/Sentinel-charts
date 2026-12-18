@@ -320,3 +320,224 @@ test('cancelAllPaperOrders clears orders and monotonically advances updatedAt', 
   assert.ok((cleared.updatedAt ?? 0) > (placed.updatedAt ?? 0));
 });
 
+test('listAlertLogs round-trips structured SMC metadata (meta_json) including pushRequested', () => {
+  const db = new AppDatabase(':memory:');
+  try {
+    const user = db.createUser('meta-roundtrip@sentinel.test', 'Meta Trader', 'hash');
+    const closeTimeMs = Date.UTC(2026, 11, 18, 8, 0, 0);
+    db.recordSmcEventTrigger({
+      ruleId: 'rule-ob-cisd',
+      userId: user.id,
+      symbol: 'SOLUSDT',
+      triggerPrice: 185.5,
+      message: '1H OB tap CISD Bullish · SOLUSDT, AVAXUSDT [OB CISD]',
+      deliveredChannels: ['in_app', 'telegram'],
+      meta: {
+        ruleName: 'OB CISD',
+        ruleIds: ['rule-ob-cisd'],
+        eventIds: ['internal_ob_tap_cisd'],
+        timeframe: '1H',
+        direction: 'bullish',
+        symbols: ['SOLUSDT', 'AVAXUSDT'],
+        closeTimeMs,
+        pushRequested: false,
+      },
+    });
+
+    const logs = db.listAlertLogs(user.id, 10);
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].ruleName, 'OB CISD');
+    assert.deepEqual(logs[0].ruleIds, ['rule-ob-cisd']);
+    assert.deepEqual(logs[0].eventIds, ['internal_ob_tap_cisd']);
+    assert.equal(logs[0].timeframe, '1H');
+    assert.equal(logs[0].direction, 'bullish');
+    assert.deepEqual(logs[0].symbols, ['SOLUSDT', 'AVAXUSDT']);
+    assert.equal(logs[0].closeTimeMs, closeTimeMs);
+    assert.equal(logs[0].pushRequested, false);
+  } finally {
+    db.close();
+  }
+});
+
+test('AlertWorker delivers late-arriving symbols in flushSmcBatch to DB and WS without duplicating Telegram', async () => {
+  const { AlertWorker } = await import('../alerts/alertWorker.ts');
+  const db = new AppDatabase(':memory:');
+  const user = db.createUser('late-batch@sentinel.test', 'Late Trader', 'hash');
+  db.upsertPushConfig(user.id, { telegramChatId: '-100999888777', telegramAutoTopics: true });
+
+  const wsEvents: Array<{ userId: string; payload: unknown }> = [];
+  let deliverCalls = 0;
+  let updateCalls = 0;
+
+  const mockWsHub = {
+    onTicker: () => () => {},
+    onKline: () => () => {},
+    pinServerTopics: () => {},
+    sendToUser: (userId: string, payload: unknown) => {
+      wsEvents.push({ userId, payload });
+      return 1;
+    },
+  } as unknown as BybitWsHub;
+
+  const mockRest = {
+    getKlines: async () => ({ symbol: 'BTCUSDT', interval: '60', klines: [], nextEndMs: null, hasMore: false }),
+    getTickers: async () => [],
+  } as unknown as ConstructorParameters<typeof AlertWorker>[1];
+
+  const mockTelegram = {
+    isConfigured: () => true,
+    isServerConfigured: () => true,
+    getDefaultChatId: () => '',
+    isEnvAutoTopicsEnabled: () => true,
+    deliverSmcGroupAlert: async () => {
+      deliverCalls += 1;
+      return { ok: true, chatId: '-100999888777', threadId: 42, messageIds: [101] };
+    },
+    updateSmcGroupAlert: async () => {
+      updateCalls += 1;
+      return { ok: true, messageIds: [101] };
+    },
+  } as unknown as ConstructorParameters<typeof AlertWorker>[3];
+
+  const worker = new AlertWorker(db, mockRest, mockWsHub, mockTelegram, { batchWindowMs: 5 });
+  try {
+    const workerAny = worker as unknown as {
+      enqueueSmcGroupHit: (params: Record<string, unknown>) => void;
+      flushSmcBatch: (batchKey: string, force?: boolean) => Promise<unknown>;
+    };
+
+    const closeTimeMs = Date.UTC(2026, 11, 18, 9, 0, 0);
+    const barTime = Math.floor((closeTimeMs - 3_600_000) / 1000);
+    const comboKey = 'internal_choch';
+    const batchKey = `${user.id}:60:${barTime}:bullish:${comboKey}`;
+    const matchedRule = {
+      id: 'rule-1',
+      name: '1H CHoCH',
+      enabled: true,
+      timeframes: ['1H'],
+      events: ['internal_choch'],
+      combine: 'all',
+      directions: ['bullish'],
+      trendFilter: 'any',
+      symbols: [],
+      channels: ['in_app', 'telegram'],
+      updatedAt: Date.now(),
+    };
+
+    workerAny.enqueueSmcGroupHit({
+      userId: user.id,
+      bybitInterval: '60',
+      timeframeLabel: '1H',
+      barTime,
+      closeTimeMs,
+      direction: 'bullish',
+      combo: ['internal_choch'],
+      comboKey,
+      symbol: 'BTCUSDT',
+      triggerPrice: 95000,
+      matchedRules: [matchedRule],
+    });
+    await workerAny.flushSmcBatch(batchKey, true);
+
+    workerAny.enqueueSmcGroupHit({
+      userId: user.id,
+      bybitInterval: '60',
+      timeframeLabel: '1H',
+      barTime,
+      closeTimeMs,
+      direction: 'bullish',
+      combo: ['internal_choch'],
+      comboKey,
+      symbol: 'ETHUSDT',
+      triggerPrice: 3400,
+      matchedRules: [matchedRule],
+    });
+    await workerAny.flushSmcBatch(batchKey, true);
+
+    assert.equal(deliverCalls, 1, 'Telegram should send only one initial group message');
+    assert.equal(updateCalls, 1, 'Late symbol should consolidate existing Telegram message');
+
+    const logs = db.listAlertLogs(user.id, 10);
+    assert.equal(logs.length, 2, 'Both initial and late-arriving symbols must be persisted in alert logs');
+    assert.ok(logs.some((l) => l.symbols?.includes('BTCUSDT')));
+    assert.ok(logs.some((l) => l.symbols?.includes('ETHUSDT')));
+
+    const alertWs = wsEvents.filter((e) => (e.payload as { type?: string }).type === 'alert_triggered');
+    assert.equal(alertWs.length, 2, 'Both initial and late-arriving symbols must stream over WS');
+  } finally {
+    db.close();
+  }
+});
+
+test('AlertWorker reconcileMissedCandleCloses catches up bars closed within startup grace window', async () => {
+  const { AlertWorker, getLastClosedBarBoundary } = await import('../alerts/alertWorker.ts');
+  const db = new AppDatabase(':memory:');
+  try {
+    const user = db.createUser('startup-grace@sentinel.test', 'Grace Trader', 'hash');
+    db.upsertSmcEventConfig(
+      user.id,
+      [
+        {
+          id: 'grace-rule-1',
+          name: '15m CHoCH',
+          enabled: true,
+          timeframes: ['15m'],
+          events: ['internal_choch'],
+          combine: 'all',
+          directions: ['bullish'],
+          trendFilter: 'any',
+          symbols: [],
+          channels: ['in_app'],
+          updatedAt: Date.now(),
+        },
+      ],
+      ['BTCUSDT']
+    );
+
+    const { openSec, closeMs } = getLastClosedBarBoundary('15', Date.UTC(2026, 11, 18, 10, 5, 0));
+    const bars = Array.from({ length: 20 }, (_, idx) => {
+      const t = openSec - (19 - idx) * 900;
+      return {
+        startTimeMs: t * 1000,
+        time: t,
+        open: 90000 + idx,
+        high: 90010 + idx,
+        low: 89990 + idx,
+        close: 90005 + idx,
+        volume: 100,
+        turnover: 9000000,
+        confirm: true,
+      };
+    });
+
+    let fetchCount = 0;
+    const mockRest = {
+      getKlines: async (params: { symbol: string; interval: string }) => {
+        fetchCount += 1;
+        return { symbol: params.symbol, interval: params.interval, klines: bars, nextEndMs: null, hasMore: false };
+      },
+      getTickers: async () => [],
+    } as unknown as ConstructorParameters<typeof AlertWorker>[1];
+
+    const mockWsHub = {
+      onTicker: () => () => {},
+      onKline: () => () => {},
+      pinServerTopics: () => {},
+      sendToUser: () => 0,
+    } as unknown as BybitWsHub;
+
+    const worker = new AlertWorker(db, mockRest, mockWsHub, undefined, { batchWindowMs: 5 });
+    // Simulate container booting 2 minutes AFTER candle close (inside 10-minute startup grace)
+    (worker as unknown as { startedAtMs: number }).startedAtMs = closeMs + 2 * 60_000;
+    worker.refresh(false);
+    await new Promise((r) => setTimeout(r, 30));
+
+    const fetchedBefore = fetchCount;
+    await worker.reconcileMissedCandleCloses(closeMs + 2 * 60_000 + 5_000);
+    const lastEvaluated = (worker as unknown as { evaluatedClosedBarTimeByKey: Map<string, number> }).evaluatedClosedBarTimeByKey;
+    assert.equal(lastEvaluated.get('BTCUSDT:15'), openSec, 'Bar closed 2m before boot must be caught up and evaluated');
+    assert.ok(fetchCount >= fetchedBefore);
+  } finally {
+    db.close();
+  }
+});

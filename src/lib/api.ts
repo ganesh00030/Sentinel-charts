@@ -923,6 +923,7 @@ export async function fetchUserWorkspace(symbol?: string): Promise<{
   velaDrawings?: {
     drawingsBySymbolJson: string;
     updatedAt: number;
+    sourceClientId?: string;
   } | null;
   scripts: Array<{
     id: string;
@@ -944,6 +945,7 @@ export async function fetchUserWorkspace(symbol?: string): Promise<{
 export async function fetchVelaDrawingsSnapshot(): Promise<{
   drawingsBySymbolJson: string;
   updatedAt: number;
+  sourceClientId?: string;
 }> {
   return apiFetch('/api/user/vela-drawings');
 }
@@ -952,7 +954,7 @@ export async function saveVelaDrawingsSnapshot(
   drawingsBySymbolJson: string,
   sourceClientId?: string,
   updatedAtMs?: number
-): Promise<{ drawingsBySymbolJson: string; updatedAt: number }> {
+): Promise<{ drawingsBySymbolJson: string; updatedAt: number; sourceClientId?: string }> {
   return apiFetch('/api/user/vela-drawings', {
     method: 'PUT',
     body: JSON.stringify({ drawingsBySymbolJson, sourceClientId, updatedAtMs }),

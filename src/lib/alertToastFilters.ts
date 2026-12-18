@@ -230,19 +230,25 @@ export function extractEventIdsFromAlertLog(log: AlertLogRecord): string[] {
   }
 
   const found: string[] = [];
-  const entries = Object.values(ALL_SMC_EVENTS_MAP).sort(
-    (a, b) => b.label.length - a.label.length
-  );
+  let remaining = low;
+  const entries = Object.values(ALL_SMC_EVENTS_MAP).sort((a, b) => {
+    const lenA = Math.max(a.label.length, a.id.length, a.shortLabel.length);
+    const lenB = Math.max(b.label.length, b.id.length, b.shortLabel.length);
+    return lenB - lenA;
+  });
   for (const def of entries) {
     const idLow = def.id.toLowerCase();
     const labelLow = def.label.toLowerCase();
     const shortLow = def.shortLabel.toLowerCase();
-    if (
-      low.includes(idLow) ||
-      low.includes(labelLow) ||
-      (shortLow.length >= 5 && low.includes(shortLow))
-    ) {
-      if (!found.includes(def.id)) found.push(def.id);
+    const candidates = [idLow, labelLow, ...(shortLow.length >= 5 ? [shortLow] : [])].sort(
+      (a, b) => b.length - a.length
+    );
+    for (const token of candidates) {
+      if (token && remaining.includes(token)) {
+        if (!found.includes(def.id)) found.push(def.id);
+        remaining = remaining.split(token).join(' ');
+        break;
+      }
     }
   }
   if (found.length > 0) return found;

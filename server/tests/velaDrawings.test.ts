@@ -7,6 +7,7 @@ import {
   buildDrawingPatchFromTemplate,
   clampPositionAnchors,
   computeAutoLockBulkPatches,
+  computeHandleAnimState,
   computePriceScaleHoverLabel,
   computeVelaPlusButtonState,
   drawingHasStyleSupport,
@@ -18,6 +19,7 @@ import {
   formatPositionBadges,
   getContrastTextColor,
   installVelaAutoLockSupport,
+  installVelaHandleHighlightSupport,
   mergeDrawingTemplatesUnion,
   mergeVelaToolTemplatesPreservingText,
   registerSentinelDrawingIcons,
@@ -5158,6 +5160,208 @@ test('installVelaSmoothDragSupport prevents extended drawings from blocking pric
   assert.equal(input.deps.drawingsClaim(350, 200), true);
   assert.equal(input.deps.drawingsCursor(350, 200), 'pointer');
   assert.equal(input.deps.drawingsDblClick(350, 200), true);
+});
+
+test('computeHandleAnimState computes pop-in scale, ripple ring, glow, settling, and reduced-motion states', () => {
+  const start = computeHandleAnimState('selected', 0, false);
+  assert.equal(start.active, true);
+  assert.ok(start.scale < 1, 'Expected initial pop-in scale below resting size');
+  assert.ok(start.ringAlpha > 0.5, 'Expected visible click ripple ring at t=0');
+  assert.ok(start.glowAlpha > 0.5, 'Expected bright click glow burst at t=0');
+
+  const mid = computeHandleAnimState('selected', 110, false);
+  assert.equal(mid.active, true);
+  assert.ok(mid.scale > 1.14, 'Expected easeOutBack overshoot during pop-in');
+  assert.ok(mid.ringRadiusExtra > start.ringRadiusExtra, 'Expected ripple ring to expand over time');
+  assert.ok(mid.ringAlpha < start.ringAlpha, 'Expected ripple ring to fade out over time');
+
+  const settled = computeHandleAnimState('selected', 500, false);
+  assert.equal(settled.active, false);
+  assert.equal(settled.scale, 1.14);
+  assert.equal(settled.ringAlpha, 0);
+  assert.equal(settled.glowAlpha, 0.22);
+
+  const reduced = computeHandleAnimState('selected', 0, true);
+  assert.equal(reduced.active, false);
+  assert.equal(reduced.scale, 1.14);
+  assert.equal(reduced.ringAlpha, 0);
+
+  const hovered = computeHandleAnimState('hovered', 140, false);
+  assert.equal(hovered.active, false);
+  assert.ok(hovered.scale > 1.1 && hovered.scale < settled.scale);
+
+  const dragged = computeHandleAnimState('dragged', 0, false);
+  assert.equal(dragged.active, true);
+  assert.ok(dragged.scale > settled.scale, 'Expected dragged handle to feel elevated above selected');
+  assert.equal(dragged.strokeColor, '#60a5fa');
+
+  const locked = computeHandleAnimState('locked', 500, false);
+  assert.equal(locked.active, false);
+  assert.equal(locked.strokeColor, '#f59e0b');
+  assert.equal(locked.ringAlpha, 0);
+
+  const placing = computeHandleAnimState('placing', 0, false);
+  assert.equal(placing.active, false);
+  assert.equal(placing.strokeColor, '#38bdf8');
+});
+
+test('installVelaHandleHighlightSupport animates selected handles, ignores offscreen slice contexts, and cleanly uninstalls', () => {
+  const scheduled = new Map<number, FrameRequestCallback>();
+  let nextRafId = 1;
+  const cancelled: number[] = [];
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCaf = globalThis.cancelAnimationFrame;
+
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    const id = nextRafId++;
+    scheduled.set(id, cb);
+    return id;
+  }) as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = ((id: number) => {
+    cancelled.push(id);
+    scheduled.delete(id);
+  }) as typeof cancelAnimationFrame;
+
+  try {
+    const makeCtx = () => {
+      const arcs: Array<{ x: number; y: number; r: number }> = [];
+      const ctx = {
+        globalAlpha: 1,
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        shadowColor: '',
+        shadowBlur: 0,
+        save: () => {},
+        restore: () => {},
+        setLineDash: () => {},
+        beginPath: () => {},
+        moveTo: () => {},
+        arc: (x: number, y: number, r: number) => arcs.push({ x, y, r }),
+        fill: () => {},
+        stroke: () => {},
+      };
+      return { ctx: ctx as unknown as CanvasRenderingContext2D, arcs };
+    };
+
+    const interactive = makeCtx();
+    const offscreen = makeCtx();
+    let renderCalls = 0;
+    const listenerBox: { onSelected: ((payload: unknown) => void) | null } = { onSelected: null };
+    let unsubCalled = false;
+
+    interface MockPainter {
+      targets: Record<string, unknown>;
+      paintAll: (
+        ctx: CanvasRenderingContext2D,
+        drawings: unknown[],
+        proj: unknown,
+        theme: unknown,
+        targets?: { selected?: ReadonlySet<string> | null; hovered?: string | null; dragged?: string | null }
+      ) => void;
+      paintHighlights: (
+        ctx: CanvasRenderingContext2D,
+        drawings: unknown[],
+        proj: unknown,
+        highlightIds: ReadonlySet<string>
+      ) => void;
+      paintHandles: (
+        ctx: CanvasRenderingContext2D,
+        points: ReadonlyArray<readonly [number, number]>
+      ) => void;
+    }
+
+    const origPaintAll: MockPainter['paintAll'] = function (
+      this: MockPainter,
+      ctx,
+      drawings,
+      proj,
+      _theme,
+      targets
+    ) {
+      this.targets = {};
+      const ids = new Set<string>(targets?.selected ?? []);
+      if (targets?.hovered) ids.add(targets.hovered);
+      if (targets?.dragged) ids.add(targets.dragged);
+      this.paintHighlights(ctx, drawings, proj, ids);
+    };
+    const origPaintHighlights: MockPainter['paintHighlights'] = () => {};
+    const origPaintHandles: MockPainter['paintHandles'] = () => {};
+
+    const painter: MockPainter = {
+      targets: {},
+      paintAll: origPaintAll,
+      paintHighlights: origPaintHighlights,
+      paintHandles: origPaintHandles,
+    };
+
+    const selectedIds = new Set<string>();
+    const drawing = {
+      id: 'tl-1',
+      visible: true,
+      locked: false,
+      handlePoints: () => [
+        [100, 200] as const,
+        [240, 120] as const,
+      ],
+    };
+
+    const fakeChart = {
+      on: (event: string, listener: (payload: unknown) => void) => {
+        if (event === 'drawing:selected') listenerBox.onSelected = listener;
+        return () => {
+          unsubCalled = true;
+        };
+      },
+      rendererPort: {
+        userDrawings: {
+          ctx: interactive.ctx,
+          painter,
+          selectedIds,
+          hoveredId: null as string | null,
+          interaction: { activeDragId: () => null as string | null },
+          render: () => {
+            renderCalls += 1;
+          },
+        },
+      },
+    };
+
+    const uninstall = installVelaHandleHighlightSupport(fakeChart);
+
+    // Offscreen slice cache paint with empty targets must not schedule RAF or paint handles
+    painter.paintAll(offscreen.ctx, [drawing], {}, {}, {});
+    assert.equal(scheduled.size, 0);
+    assert.equal(offscreen.arcs.length, 0);
+
+    // Selecting a drawing triggers enhanced handle rendering (core + ripple rings) and coalesced RAF
+    selectedIds.add('tl-1');
+    painter.paintAll(interactive.ctx, [drawing], {}, {}, { selected: selectedIds });
+    assert.ok(interactive.arcs.length >= 4, 'Expected both handle cores and expanding ripple rings');
+    assert.equal(scheduled.size, 1, 'Expected one coalesced RAF frame while pop/ripple animation runs');
+
+    // Running the scheduled RAF triggers userDrawings.render()
+    const [pendingId, pendingCb] = [...scheduled.entries()][0];
+    scheduled.delete(pendingId);
+    pendingCb(performance.now());
+    assert.equal(renderCalls, 1);
+
+    // Calling drawing:selected event schedules a fresh frame
+    assert.ok(listenerBox.onSelected);
+    listenerBox.onSelected({ id: 'tl-1' });
+    assert.equal(scheduled.size, 1);
+
+    // Uninstall cancels pending RAF, unsubscribes listener, and restores original painter methods
+    uninstall();
+    assert.equal(unsubCalled, true);
+    assert.equal(cancelled.length, 1);
+    assert.equal(painter.paintAll, origPaintAll);
+    assert.equal(painter.paintHighlights, origPaintHighlights);
+    assert.equal(painter.paintHandles, origPaintHandles);
+  } finally {
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCaf;
+  }
 });
 
 

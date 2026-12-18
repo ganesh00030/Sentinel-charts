@@ -567,8 +567,9 @@ function isDrawingEntryTombstone(entry: unknown): boolean {
   const rec = entry as SyncDrawingEntryLike;
   if (getDrawingEntryList(rec).length > 0) return false;
   return (
-    (typeof rec.deletedAtMs === 'number' && Number.isFinite(rec.deletedAtMs) && rec.deletedAtMs > 0) ||
-    (typeof rec.updatedAtMs === 'number' && Number.isFinite(rec.updatedAtMs) && rec.updatedAtMs > 0)
+    typeof rec.deletedAtMs === 'number' &&
+    Number.isFinite(rec.deletedAtMs) &&
+    rec.deletedAtMs > 0
   );
 }
 
@@ -792,22 +793,24 @@ export function reconcileCrossDeviceDrawingsMaps(
     if (!local || !remote) continue;
 
     if (isDirty) {
-      mergedMap[sym] = local;
-      shouldPushMergedToRemote = true;
+      const remoteTs = getDrawingEntryTs(remote);
+      const localTs = getDrawingEntryTs(local);
+      if (localIsTombstone && remoteHasDrawings && localTs > 0 && remoteTs > localTs) {
+        // Stale un-synced local tombstone must never overwrite strictly newer remote drawings
+        mergedMap[sym] = remote;
+        changedSymbols.push(sym);
+      } else {
+        mergedMap[sym] = local;
+        shouldPushMergedToRemote = true;
+      }
       continue;
     }
 
     if (remoteIsTombstone) {
       const remoteTs = getDrawingEntryTs(remote) || (input.remoteSnapshotTs ?? 0);
       const localTs = getDrawingEntryTs(local) || (input.localSnapshotTs ?? 0);
-      if (
-        input.isInitialHydration &&
-        !lastSynced &&
-        localHasDrawings &&
-        localTs > 0 &&
-        remoteTs > 0 &&
-        localTs > remoteTs
-      ) {
+      if (localHasDrawings && localTs > 0 && remoteTs > 0 && localTs > remoteTs) {
+        // Strictly older remote tombstone must never wipe newer local drawings
         mergedMap[sym] = local;
         shouldPushMergedToRemote = true;
       } else {
@@ -820,7 +823,13 @@ export function reconcileCrossDeviceDrawingsMaps(
     }
 
     if (localIsTombstone && remoteHasDrawings) {
-      if (!lastSynced || !sameDrawings(remote, lastSynced)) {
+      const remoteTs = getDrawingEntryTs(remote);
+      const localTs = getDrawingEntryTs(local);
+      if (
+        !lastSynced ||
+        !sameDrawings(remote, lastSynced) ||
+        (localTs > 0 && remoteTs > localTs)
+      ) {
         mergedMap[sym] = remote;
         changedSymbols.push(sym);
       } else {
@@ -876,7 +885,25 @@ export function reconcileCrossDeviceDrawingsMaps(
       continue;
     }
 
-    // Clean local symbol without un-pushed edits: always accept remote regardless of clock skew
+    if (!remoteHasDrawings && !remoteIsTombstone) {
+      // Empty remote doc without an explicit deletedAtMs tombstone must never wipe local drawings
+      if (localHasDrawings || localIsTombstone) {
+        mergedMap[sym] = local;
+        shouldPushMergedToRemote = true;
+      }
+      continue;
+    }
+
+    const localEntryTs = getDrawingEntryTs(local);
+    const remoteEntryTs = getDrawingEntryTs(remote);
+    if (localHasDrawings && remoteHasDrawings && localEntryTs > 0 && remoteEntryTs > 0 && localEntryTs > remoteEntryTs) {
+      // Never let an out-of-order older remote snapshot overwrite strictly newer local drawings
+      mergedMap[sym] = local;
+      shouldPushMergedToRemote = true;
+      continue;
+    }
+
+    // Clean local symbol without newer local timestamp: accept remote regardless of clock skew
     mergedMap[sym] = remote;
     changedSymbols.push(sym);
   }

@@ -446,3 +446,89 @@ test('reconcileCrossDeviceDrawingsMaps preserves local tickers missing from part
   assert.equal(res.shouldPushMergedToRemote, true);
 });
 
+test('reconcileCrossDeviceDrawingsMaps blocks stale tombstones, empty non-tombstones, and out-of-order overwrites between Desktop and Mobile', () => {
+  // 1) Empty object without deletedAtMs is NOT a deletion tombstone
+  const emptyWithoutTombstone = reconcileCrossDeviceDrawingsMaps({
+    localMap: {
+      BTCUSDT: { version: 1, drawings: [{ id: 'btc-1' }], updatedAtMs: 2000 },
+    },
+    remoteMap: {
+      BTCUSDT: { version: 1, drawings: [], updatedAtMs: 5000 },
+    },
+    isInitialHydration: false,
+    remoteSnapshotTs: 5000,
+    localSnapshotTs: 2000,
+  });
+  assert.deepEqual(emptyWithoutTombstone.mergedMap.BTCUSDT?.drawings, [{ id: 'btc-1' }]);
+  assert.deepEqual(emptyWithoutTombstone.deletedSymbols, []);
+
+  // 2) Strictly older remote tombstone on non-initial snapshot must NEVER wipe newer local drawings
+  const staleRemoteTombstone = reconcileCrossDeviceDrawingsMaps({
+    localMap: {
+      SOLUSDT: { version: 1, drawings: [{ id: 'sol-new' }], updatedAtMs: 3000 },
+    },
+    remoteMap: {
+      SOLUSDT: { version: 1, drawings: [], updatedAtMs: 1000, deletedAtMs: 1000 },
+    },
+    isInitialHydration: false,
+    remoteSnapshotTs: 9999, // inflated outer doc timestamp must not trump symbol's own deletedAtMs
+    localSnapshotTs: 3000,
+  });
+  assert.deepEqual(staleRemoteTombstone.mergedMap.SOLUSDT?.drawings, [{ id: 'sol-new' }]);
+  assert.deepEqual(staleRemoteTombstone.deletedSymbols, []);
+  assert.equal(staleRemoteTombstone.shouldPushMergedToRemote, true);
+
+  // 3) Stale dirty local tombstone (Desktop) must NEVER overwrite strictly newer remote drawings (Mobile)
+  const staleDirtyLocalTombstone = reconcileCrossDeviceDrawingsMaps({
+    localMap: {
+      ETHUSDT: { version: 1, drawings: [], updatedAtMs: 1000, deletedAtMs: 1000 },
+    },
+    remoteMap: {
+      ETHUSDT: { version: 1, drawings: [{ id: 'eth-mobile' }], updatedAtMs: 4000 },
+    },
+    dirtySymbols: ['ETHUSDT'],
+    isInitialHydration: false,
+    remoteSnapshotTs: 4000,
+    localSnapshotTs: 1000,
+  });
+  assert.deepEqual(staleDirtyLocalTombstone.mergedMap.ETHUSDT?.drawings, [{ id: 'eth-mobile' }]);
+  assert.ok(staleDirtyLocalTombstone.changedSymbols.includes('ETHUSDT'));
+
+  // 4) Clean local drawings with strictly newer timestamp beat out-of-order older remote snapshot
+  const olderRemoteOverwrite = reconcileCrossDeviceDrawingsMaps({
+    localMap: {
+      AVAXUSDT: { version: 1, drawings: [{ id: 'avax-v2' }], updatedAtMs: 5000 },
+    },
+    remoteMap: {
+      AVAXUSDT: { version: 1, drawings: [{ id: 'avax-v1' }], updatedAtMs: 2000 },
+    },
+    isInitialHydration: false,
+    remoteSnapshotTs: 2000,
+    localSnapshotTs: 5000,
+  });
+  assert.deepEqual(olderRemoteOverwrite.mergedMap.AVAXUSDT?.drawings, [{ id: 'avax-v2' }]);
+  assert.deepEqual(olderRemoteOverwrite.changedSymbols, []);
+  assert.equal(olderRemoteOverwrite.shouldPushMergedToRemote, true);
+});
+
+test('AppDatabase persists and returns sourceClientId on user_vela_drawings snapshots', async () => {
+  const { AppDatabase } = await import('../db/database.ts');
+  const db = new AppDatabase(':memory:');
+  try {
+    const user = db.createUser('draw-sync@sentinel.test', 'Draw Trader', 'hash');
+    const saved = db.saveVelaDrawingsSnapshot(
+      user.id,
+      JSON.stringify({ BTCUSDT: { version: 1, drawings: [{ id: 'd1' }], updatedAtMs: 1234 } }),
+      1234,
+      'tab_desktop_abc'
+    );
+    assert.equal(saved.sourceClientId, 'tab_desktop_abc');
+
+    const loaded = db.getVelaDrawingsSnapshot(user.id);
+    assert.ok(loaded);
+    assert.equal(loaded.sourceClientId, 'tab_desktop_abc');
+    assert.equal(loaded.updatedAt, 1234);
+  } finally {
+    db.close();
+  }
+});

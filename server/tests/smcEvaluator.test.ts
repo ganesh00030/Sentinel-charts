@@ -2367,6 +2367,192 @@ test('ema_rsi_trend alert event fires strictly on closed candle, single timefram
   assert.deepEqual(closedBear[0].matchedEvents, ['ema_rsi_trend']);
 });
 
+test('mtf_pd_sweep on 1D compares against strictly prior completed day (not latest itself)', () => {
+  // Exact bullish structure wave where final bar (idx 32) sweeps the previous day low (107) and closes 118 firing CHoCH/CISD
+  const wave = [
+    115, 118, 121, 124, 127, 129, 130, 126, 122, 118, 114, 110, 106, 103, 100,
+    102, 104, 106, 108, 110, 112, 113, 114, 114.5, 115, 112, 109, 105, 105.5, 107, 109, 112,
+  ];
+  const daySec = 86_400;
+  const baseSec = Math.floor(Date.UTC(2026, 0, 1, 0, 0, 0) / 1000);
+  const daily: BybitKline[] = wave.map((close, idx) => {
+    const open = idx === 0 ? close - 0.5 : wave[idx - 1];
+    const t = baseSec + idx * daySec;
+    return {
+      time: t,
+      startTimeMs: t * 1000,
+      open,
+      high: Math.max(open, close) + 0.5,
+      low: Math.min(open, close) - 0.5,
+      close,
+      volume: 1000,
+      turnover: 1000 * close,
+      confirm: true,
+    };
+  });
+  // Latest 1D bar (idx 32) sweeps below idx 31's low (108.5) and reclaims sharply to 118 (bullish CHoCH + CISD)
+  const lastTime = baseSec + 32 * daySec;
+  daily.push({
+    time: lastTime,
+    startTimeMs: lastTime * 1000,
+    open: 112,
+    high: 119,
+    low: 107.0,
+    close: 118,
+    volume: 3000,
+    turnover: 3000 * 118,
+    confirm: true,
+  });
 
+  const pdRule: SmcSentinelAlertRule = {
+    id: 'rule-pd-sweep-1d',
+    name: 'P-DWM swp',
+    enabled: true,
+    timeframes: ['1D'],
+    events: ['mtf_pd_sweep'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: Date.now(),
+  };
 
+  const hits = evaluateSmcEventRulesForBar({
+    rules: [pdRule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '1D',
+    klines: daily,
+    isConfirmedClose: true,
+    mtfContext: { dailyKlines: daily },
+  });
 
+  assert.equal(hits.length, 1, '1D bar sweeping previous day low with bullish CHoCH/CISD must fire mtf_pd_sweep');
+  assert.equal(hits[0].direction, 'bullish');
+  assert.deepEqual(hits[0].matchedEvents, ['mtf_pd_sweep']);
+});
+
+test('AlertWorker reconciles delayed closes (10m-25m) and hydrates missing MTF extra context buffers before evaluation', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-worker-mtf-rec-'));
+  const dbPath = path.join(tmpDir, 'test.sqlite');
+  const db = new AppDatabase(dbPath);
+  try {
+    const user = db.createUser('mtfrec@test.local', 'hash', 'MTF Rec User');
+    const rule: SmcSentinelAlertRule = {
+      id: 'rule-mtf-delayed',
+      name: '1H PD Sweep',
+      enabled: true,
+      timeframes: ['1H'],
+      events: ['mtf_pd_sweep'],
+      combine: 'all',
+      directions: ['bullish', 'bearish'],
+      trendFilter: 'any',
+      symbols: ['BTCUSDT'],
+      updatedAt: Date.now(),
+    };
+    db.upsertSmcEventConfig(user.id, [rule], ['BTCUSDT']);
+
+    // Use a real UTC-aligned 1H boundary and simulate reconciliation arriving 14 minutes late (>10m, <=25m)
+    const nowAligned = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+    const { openSec, closeMs } = getLastClosedBarBoundary('60', nowAligned + 14 * 60_000);
+    const wave = [
+      115, 118, 121, 124, 127, 129, 130, 126, 122, 118, 114, 110, 106, 103, 100,
+      102, 104, 106, 108, 110, 112, 113, 114, 114.5, 115, 112, 109, 105, 105.5, 107, 109, 112,
+    ];
+    const hourCandles: BybitKline[] = wave.map((close, idx) => {
+      const open = idx === 0 ? close - 0.5 : wave[idx - 1];
+      const t = openSec - (wave.length - idx) * 3600;
+      return {
+        time: t,
+        startTimeMs: t * 1000,
+        open,
+        high: Math.max(open, close) + 0.5,
+        low: Math.min(open, close) - 0.5,
+        close,
+        volume: 500,
+        turnover: 500 * close,
+        confirm: true,
+      };
+    });
+    hourCandles.push({
+      time: openSec,
+      startTimeMs: openSec * 1000,
+      open: 112,
+      high: 119,
+      low: 106.5,
+      close: 118,
+      volume: 2000,
+      turnover: 2000 * 118,
+      confirm: true,
+    });
+
+    const daySec = 86_400;
+    const prevDayOpenSec = Math.floor((openSec - daySec) / daySec) * daySec;
+    const dailyCandles: BybitKline[] = [
+      {
+        time: prevDayOpenSec,
+        startTimeMs: prevDayOpenSec * 1000,
+        open: 110,
+        high: 125,
+        low: 108,
+        close: 114,
+        volume: 10000,
+        turnover: 10000 * 114,
+        confirm: true,
+      },
+    ];
+
+    let failDailyOnce = true;
+    const requestedIntervals: string[] = [];
+    const mockRest = {
+      getKlines: async (params: { symbol: string; interval: BybitInterval }) => {
+        requestedIntervals.push(params.interval);
+        if (params.interval === 'D' && failDailyOnce) {
+          failDailyOnce = false;
+          throw new Error('Transient daily REST timeout');
+        }
+        return {
+          symbol: params.symbol,
+          interval: params.interval,
+          klines: params.interval === 'D' ? dailyCandles : hourCandles,
+          nextEndMs: null,
+          hasMore: false,
+        };
+      },
+      getTickers: async () => [],
+    } as unknown as BybitRestClient;
+
+    const mockWsHub = {
+      onTicker: () => () => {},
+      onKline: () => () => {},
+      pinServerTopics: () => {},
+      sendToUser: () => {},
+    } as unknown as BybitWsHub;
+
+    const worker = new AlertWorker(db, mockRest, mockWsHub, undefined, { batchWindowMs: 5 });
+    (worker as unknown as { startedAtMs: number }).startedAtMs = closeMs - 600_000;
+    worker.refresh(false);
+    await new Promise((r) => setTimeout(r, 40));
+
+    // Clear daily failure backoff to simulate the retry sweep after preload recovered
+    (worker as unknown as { failedPreloadUntil: Map<string, number> }).failedPreloadUntil.clear();
+
+    const reconciled = await worker.reconcileMissedCandleCloses(closeMs + 14 * 60_000, {
+      includeSmc: true,
+      includeActiveRules: true,
+    });
+    await worker.flushPendingSmcBatches();
+
+    assert.equal(
+      reconciled,
+      2,
+      'Both the unhydrated daily context buffer and the delayed 14-minute-old 1H close should be reconciled'
+    );
+    assert.ok(requestedIntervals.includes('D'), 'Missing daily context buffer must be fetched before evaluating mtf_pd_sweep');
+    const logs = db.listAlertLogs(user.id, 10);
+    assert.equal(logs.length, 1, 'mtf_pd_sweep must fire after daily context buffer hydrates');
+    assert.ok(logs[0].message.includes('PD Sweep (MTF)'));
+  } finally {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

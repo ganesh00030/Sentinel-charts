@@ -1059,22 +1059,25 @@ function detectLatestMtfStrategyEvents(params: {
   // Filter closed HTF candles strictly prior to or closing on latest LTF bar close (zero lookahead)
   const botTf = normalizeBotTf(timeframeLabel);
   const ltfCloseMs = computeCandleCloseMs(latest.time, botTf);
+  const ltfOpenMs = latest.startTimeMs > 0 ? latest.startTimeMs : latest.time * 1000;
   const htfBotTf = SMC_MTF_MAP[botTf];
 
-  const closedBefore = (bars: BybitKline[] | undefined, barTf: string): BybitKline[] => {
+  const closedBefore = (bars: BybitKline[] | undefined, barTf: string, maxCloseMs = ltfCloseMs): BybitKline[] => {
     if (!bars || bars.length === 0) return [];
-    return bars.filter((b) => computeCandleCloseMs(b.time, barTf) <= ltfCloseMs);
+    return bars.filter((b) => computeCandleCloseMs(b.time, barTf) <= maxCloseMs);
   };
 
-  // 1. PD / PW / PM Sweep (MTF): sweep of closed previous period High/Low within last 12 LTF bars + LTF CHoCH/CISD on lastIdx
+  // 1. PD / PW / PM Sweep (MTF): sweep of strictly prior completed period High/Low + LTF CHoCH/CISD on lastIdx.
+  // Using ltfOpenMs avoids self-comparing 1D/1W/M bars (and the final LTF bar of a period) against the period that just ended.
   const checkPeriodSweepMtf = (
     periodBars: BybitKline[] | undefined,
     periodTf: string,
     eventId: string
   ) => {
-    const closedPeriod = closedBefore(periodBars, periodTf);
+    const closedPeriod = closedBefore(periodBars, periodTf, ltfOpenMs);
     if (closedPeriod.length < 1) return;
     const prevPeriod = closedPeriod[closedPeriod.length - 1];
+    const prevPeriodCloseMs = computeCandleCloseMs(prevPeriod.time, periodTf);
     const pHigh = prevPeriod.high;
     const pLow = prevPeriod.low;
     const lookStart = Math.max(0, lastIdx - 12);
@@ -1082,6 +1085,7 @@ function detectLatestMtfStrategyEvents(params: {
     let sweptHigh = false;
     let sweptLow = false;
     for (let i = lookStart; i <= lastIdx; i += 1) {
+      if (klines[i].time * 1000 < prevPeriodCloseMs) continue;
       if (klines[i].high > pHigh && klines[i].close < pHigh) sweptHigh = true;
       if (klines[i].low < pLow && klines[i].close > pLow) sweptLow = true;
     }

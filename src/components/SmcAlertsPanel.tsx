@@ -380,6 +380,12 @@ export const SmcAlertsPanel = memo(function SmcAlertsPanel({
   const [guideModalOpen, setGuideModalOpen] = useState(false);
   const [guideSearch, setGuideSearch] = useState('');
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const smcSyncSeqRef = useRef(0);
+  const smcSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSmcSyncRef = useRef<{
+    rules: SmcSentinelAlertRule[];
+    watchlist: string[];
+  } | null>(null);
 
   // ---------- 2. Separate Alerts Watchlist State ----------
   const [alertsWatchlist, setAlertsWatchlist] = useState<string[]>(() => loadAlertsWatchlist());
@@ -597,9 +603,54 @@ export const SmcAlertsPanel = memo(function SmcAlertsPanel({
     [sortedEventGroups, activeEventSubmenu]
   );
 
+  useEffect(() => {
+    return () => {
+      if (smcSyncTimerRef.current) {
+        clearTimeout(smcSyncTimerRef.current);
+        smcSyncTimerRef.current = null;
+      }
+      const pending = pendingSmcSyncRef.current;
+      if (pending && user) {
+        pendingSmcSyncRef.current = null;
+        void saveSmcEventConfig(pending).catch(() => {});
+      }
+    };
+  }, [user]);
+
+  const flushSmcSyncNow = async (
+    rulesToSync: SmcSentinelAlertRule[],
+    watchlistToSync: string[]
+  ): Promise<boolean> => {
+    if (!user) return false;
+    if (smcSyncTimerRef.current) {
+      clearTimeout(smcSyncTimerRef.current);
+      smcSyncTimerRef.current = null;
+    }
+    pendingSmcSyncRef.current = null;
+    const seq = ++smcSyncSeqRef.current;
+    try {
+      await saveSmcEventConfig({ rules: rulesToSync, watchlist: watchlistToSync });
+      return true;
+    } catch {
+      if (seq === smcSyncSeqRef.current) {
+        setSmcSavedNotice('Saved locally · Server sync failed — tap Save to retry');
+      }
+      return false;
+    }
+  };
+
   const syncSmcToCloud = (rulesToSync: SmcSentinelAlertRule[], watchlistToSync: string[]) => {
     if (!user) return;
-    void saveSmcEventConfig({ rules: rulesToSync, watchlist: watchlistToSync }).catch(() => {});
+    pendingSmcSyncRef.current = { rules: rulesToSync, watchlist: watchlistToSync };
+    if (smcSyncTimerRef.current) {
+      clearTimeout(smcSyncTimerRef.current);
+    }
+    smcSyncTimerRef.current = setTimeout(() => {
+      smcSyncTimerRef.current = null;
+      const payload = pendingSmcSyncRef.current;
+      if (!payload) return;
+      void flushSmcSyncNow(payload.rules, payload.watchlist);
+    }, 220);
   };
 
   const persistRules = (next: SmcSentinelAlertRule[], notice?: string) => {
@@ -690,13 +741,11 @@ export const SmcAlertsPanel = memo(function SmcAlertsPanel({
         setTimeout(() => setSmcSavedNotice(null), 3500);
         return;
       }
-      try {
-        await saveSmcEventConfig({ rules: smcRules, watchlist: alertsWatchlist });
+      const ok = await flushSmcSyncNow(smcRules, alertsWatchlist);
+      if (ok) {
         setSmcSavedNotice('Synced 24/7 with SMC Sentinel server');
-      } catch {
-        setSmcSavedNotice('Saved locally · Cloud sync pending');
       }
-      setTimeout(() => setSmcSavedNotice(null), 2600);
+      setTimeout(() => setSmcSavedNotice(null), ok ? 2600 : 4000);
     } finally {
       setSavingConfig(false);
     }

@@ -5541,9 +5541,16 @@ export default function App() {
               ? upgradeDefaultSmcRulesIfNeeded(rawIncomingRules).rules
               : (rich.smcRules as SmcSentinelAlertRule[]);
           const currentRules = loadSmcSentinelRules();
+          const maxRuleUpdatedAt = (list: SmcSentinelAlertRule[]) =>
+            list.reduce((m, r) => (typeof r.updatedAt === 'number' && r.updatedAt > m ? r.updatedAt : m), 0);
+          const incomingMaxTs = maxRuleUpdatedAt(incomingRules);
+          const currentMaxTs = maxRuleUpdatedAt(currentRules);
           const rulesChanged =
             JSON.stringify(incomingRules) !== JSON.stringify(currentRules);
+          const shouldApplyIncomingRules =
+            rulesChanged && (incomingMaxTs >= currentMaxTs || currentRules.length === 0);
           let wlChanged = false;
+          let nextWl = loadAlertsWatchlist();
           if (Array.isArray(rich.smcWatchlist)) {
             const cleanedWl = (rich.smcWatchlist as unknown[])
               .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
@@ -5555,15 +5562,24 @@ export default function App() {
                 : (rich.smcWatchlist as string[]);
             const currentWl = loadAlertsWatchlist();
             wlChanged = JSON.stringify(incomingWl) !== JSON.stringify(currentWl);
-            if (wlChanged) {
+            if (wlChanged && incomingMaxTs >= currentMaxTs) {
               saveAlertsWatchlist(incomingWl);
+              nextWl = incomingWl;
+            } else {
+              wlChanged = false;
             }
           }
-          if (rulesChanged) {
+          if (shouldApplyIncomingRules) {
             saveSmcSentinelRules(incomingRules);
           }
-          if (rulesChanged || wlChanged) {
+          if (shouldApplyIncomingRules || wlChanged) {
             setSmcConfigSyncVersion((v) => v + 1);
+            if (getAccessToken()) {
+              void saveSmcEventConfig({
+                rules: shouldApplyIncomingRules ? incomingRules : currentRules,
+                watchlist: nextWl,
+              }).catch(() => {});
+            }
           }
         }
         const currentLocalTemplates = normalizeVelaToolTemplatesMap(loadVelaToolTemplates() ?? {});
@@ -5837,6 +5853,7 @@ export default function App() {
             typeof ws.velaDrawings.updatedAt === 'number' && Number.isFinite(ws.velaDrawings.updatedAt)
               ? ws.velaDrawings.updatedAt
               : 0,
+          sourceClientId: ws.velaDrawings.sourceClientId,
           transport: 'backend',
           isInitialHydration: !backendDrawingsHydratedRef.current,
         });
@@ -6476,17 +6493,37 @@ export default function App() {
       lastAppliedDrawingsTsRef.current = pushTs;
       saveVelaDrawingsUpdatedAtMs(pushTs);
 
+      const computeBoundedSig = (map: Record<string, unknown>, maxBytes?: number) => {
+        try {
+          const payload = buildBoundedDrawingsPayload(map, maxBytes);
+          const parsed = JSON.parse(payload.json) as Record<string, unknown>;
+          return {
+            bounded: payload,
+            sig: buildCanonicalDrawingsSyncSig(parsed),
+          };
+        } catch {
+          return {
+            bounded: buildBoundedDrawingsPayload(map, maxBytes),
+            sig,
+          };
+        }
+      };
+
       if (fbReady && firebaseUser) {
-        if (sig !== lastFirebaseDrawingsSigRef.current && sig !== inFlightFirebaseDrawingsSigRef.current) {
+        const fbPack = computeBoundedSig(localSyncMap);
+        if (
+          fbPack.sig !== lastFirebaseDrawingsSigRef.current &&
+          fbPack.sig !== inFlightFirebaseDrawingsSigRef.current
+        ) {
           const uid = firebaseUser.uid;
-          inFlightFirebaseDrawingsSigRef.current = sig;
+          inFlightFirebaseDrawingsSigRef.current = fbPack.sig;
           void saveFirebaseDrawings(uid, localSyncMap, paperSyncClientIdRef.current, pushTs)
             .then((res) => {
-              if (inFlightFirebaseDrawingsSigRef.current === sig) {
+              if (inFlightFirebaseDrawingsSigRef.current === fbPack.sig) {
                 inFlightFirebaseDrawingsSigRef.current = '';
               }
               if (disposed) return;
-              let persistedSig = sig;
+              let persistedSig = fbPack.sig;
               try {
                 const persistedObj = JSON.parse(res.json) as Record<string, SyncDrawingEntryLike>;
                 persistedSig = buildCanonicalDrawingsSyncSig(persistedObj);
@@ -6495,17 +6532,17 @@ export default function App() {
                   ...persistedObj,
                 };
               } catch {
-                // Keep sig fallback
+                // Keep fbPack.sig fallback
               }
               lastFirebaseDrawingsSigRef.current = persistedSig;
               maybeClearDirtySymbols(res.includedSymbols, sig);
-              const latestSig = buildCanonicalDrawingsSyncSig(loadVelaDrawingsSyncMap());
-              if (latestSig !== persistedSig && latestSig !== inFlightFirebaseDrawingsSigRef.current) {
+              const latestFbSig = computeBoundedSig(loadVelaDrawingsSyncMap()).sig;
+              if (latestFbSig !== persistedSig && latestFbSig !== inFlightFirebaseDrawingsSigRef.current) {
                 schedulePush(250);
               }
             })
             .catch((err) => {
-              if (inFlightFirebaseDrawingsSigRef.current === sig) {
+              if (inFlightFirebaseDrawingsSigRef.current === fbPack.sig) {
                 inFlightFirebaseDrawingsSigRef.current = '';
               }
               if (disposed) return;
@@ -6517,35 +6554,38 @@ export default function App() {
       }
 
       if (beReady) {
-        if (sig !== lastBackendDrawingsSigRef.current && sig !== inFlightBackendDrawingsSigRef.current) {
-          const bounded = buildBoundedDrawingsPayload(localSyncMap, 900_000);
-          inFlightBackendDrawingsSigRef.current = sig;
-          void saveVelaDrawingsSnapshot(bounded.json, paperSyncClientIdRef.current, pushTs)
+        const bePack = computeBoundedSig(localSyncMap, 900_000);
+        if (
+          bePack.sig !== lastBackendDrawingsSigRef.current &&
+          bePack.sig !== inFlightBackendDrawingsSigRef.current
+        ) {
+          inFlightBackendDrawingsSigRef.current = bePack.sig;
+          void saveVelaDrawingsSnapshot(bePack.bounded.json, paperSyncClientIdRef.current, pushTs)
             .then(() => {
-              if (inFlightBackendDrawingsSigRef.current === sig) {
+              if (inFlightBackendDrawingsSigRef.current === bePack.sig) {
                 inFlightBackendDrawingsSigRef.current = '';
               }
               if (disposed) return;
-              let persistedSig = sig;
+              let persistedSig = bePack.sig;
               try {
-                const persistedObj = JSON.parse(bounded.json) as Record<string, SyncDrawingEntryLike>;
+                const persistedObj = JSON.parse(bePack.bounded.json) as Record<string, SyncDrawingEntryLike>;
                 persistedSig = buildCanonicalDrawingsSyncSig(persistedObj);
                 lastSyncedDrawingsMapRef.current = {
                   ...lastSyncedDrawingsMapRef.current,
                   ...persistedObj,
                 };
               } catch {
-                // Keep sig fallback
+                // Keep bePack.sig fallback
               }
               lastBackendDrawingsSigRef.current = persistedSig;
-              maybeClearDirtySymbols(bounded.includedSymbols, sig);
-              const latestSig = buildCanonicalDrawingsSyncSig(loadVelaDrawingsSyncMap());
-              if (latestSig !== persistedSig && latestSig !== inFlightBackendDrawingsSigRef.current) {
+              maybeClearDirtySymbols(bePack.bounded.includedSymbols, sig);
+              const latestBeSig = computeBoundedSig(loadVelaDrawingsSyncMap(), 900_000).sig;
+              if (latestBeSig !== persistedSig && latestBeSig !== inFlightBackendDrawingsSigRef.current) {
                 schedulePush(250);
               }
             })
             .catch(() => {
-              if (inFlightBackendDrawingsSigRef.current === sig) {
+              if (inFlightBackendDrawingsSigRef.current === bePack.sig) {
                 inFlightBackendDrawingsSigRef.current = '';
               }
               if (disposed) return;
@@ -6607,7 +6647,7 @@ export default function App() {
         const nextSyncedBaseline: Record<string, SyncDrawingEntryLike> = {
           ...lastSyncedDrawingsMapRef.current,
         };
-        for (const [rawSym, entry] of Object.entries(parsed)) {
+        for (const [rawSym, entry] of Object.entries(reconciled.mergedMap)) {
           const sym = rawSym.trim().toUpperCase();
           if (sym && entry && typeof entry === 'object' && !Array.isArray(entry)) {
             nextSyncedBaseline[sym] = entry;
@@ -6620,6 +6660,7 @@ export default function App() {
           saveVelaDrawingsUpdatedAtMs(lastAppliedDrawingsTsRef.current);
         }
 
+        const remoteWonSymbols: string[] = [];
         for (const sym of reconciled.deletedSymbols) {
           const remoteEntry = reconciled.mergedMap[sym];
           const deletedAtMs =
@@ -6636,6 +6677,7 @@ export default function App() {
             updatedAtMs,
             deletedAtMs,
           });
+          remoteWonSymbols.push(sym);
         }
 
         for (const sym of reconciled.changedSymbols) {
@@ -6654,15 +6696,21 @@ export default function App() {
                 updatedAtMs,
               }
             );
+            remoteWonSymbols.push(sym);
           }
         }
+
+        if (remoteWonSymbols.length > 0) {
+          clearDirtyVelaDrawingSymbols(remoteWonSymbols);
+        }
+        const remainingDirty = loadDirtyVelaDrawingSymbols();
 
         const mergedSig = buildCanonicalDrawingsSyncSig(reconciled.mergedMap);
         const otherTransportNeedsPush =
           (canPushFirebase() && lastFirebaseDrawingsSigRef.current !== mergedSig) ||
           (canPushBackend() && lastBackendDrawingsSigRef.current !== mergedSig);
 
-        if (reconciled.shouldPushMergedToRemote || otherTransportNeedsPush || dirtySymbols.length > 0) {
+        if (reconciled.shouldPushMergedToRemote || otherTransportNeedsPush || remainingDirty.length > 0) {
           schedulePush(250);
         } else {
           localDrawingsDirtyRef.current = false;
@@ -6916,6 +6964,7 @@ export default function App() {
             applyRemoteDrawingsRef.current?.({
               drawingsBySymbolJson: res.drawingsBySymbolJson,
               updatedAtMs: res.updatedAt,
+              sourceClientId: res.sourceClientId,
               transport: 'backend',
               isInitialHydration: false,
             });
@@ -6976,14 +7025,23 @@ export default function App() {
             updateLastSeenAlertWatermark(res.logs[0]?.triggeredAt);
             return;
           }
-          const unseen = res.logs
-            .filter((log) => {
-              if (log.message.startsWith('[TEST]')) return false;
-              const ts = Date.parse(log.triggeredAt);
-              return Number.isFinite(ts) && ts > watermarkMs;
-            })
-            .slice(0, 4)
-            .reverse();
+          // Merge ALL fetched logs into Alert Logs state so alerts #5..#20 are never lost when offline/sleeping
+          setAlertLogs((prev) => {
+            const byId = new Map<string, AlertLogRecord>();
+            for (const item of res.logs) byId.set(item.id, item);
+            for (const item of prev) {
+              if (!byId.has(item.id)) byId.set(item.id, item);
+            }
+            return Array.from(byId.values())
+              .sort((a, b) => (Date.parse(b.triggeredAt) || 0) - (Date.parse(a.triggeredAt) || 0))
+              .slice(0, 100);
+          });
+          const allUnseen = res.logs.filter((log) => {
+            if (log.message.startsWith('[TEST]')) return false;
+            const ts = Date.parse(log.triggeredAt);
+            return Number.isFinite(ts) && ts > watermarkMs;
+          });
+          const unseen = allUnseen.slice(0, 4).reverse();
 
           const disarmedIds = new Set<string>();
           for (const log of unseen) {

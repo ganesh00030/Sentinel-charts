@@ -1562,15 +1562,35 @@ export function saveVelaDrawingsDoc(
       ? Math.round(options.updatedAtMs)
       : Date.now();
   const isEmpty = cleanDoc.drawings.length === 0;
+  let hadExistingDrawings = false;
+  try {
+    const existingRaw = window.localStorage.getItem(`${DOC_STORAGE_PREFIX}${cleanSymbol}`);
+    if (existingRaw) {
+      const existingParsed = JSON.parse(existingRaw) as DrawingsDocument;
+      hadExistingDrawings =
+        Boolean(existingParsed && Array.isArray(existingParsed.drawings) && existingParsed.drawings.length > 0);
+    }
+  } catch {
+    hadExistingDrawings = false;
+  }
+
+  const hasExplicitDeletedAt =
+    typeof options?.deletedAtMs === 'number' &&
+    Number.isFinite(options.deletedAtMs) &&
+    options.deletedAtMs > 0;
+  const shouldEmitImplicitTombstone = isEmpty && !options?.silent && hadExistingDrawings;
   const deletedAtMs = isEmpty
-    ? typeof options?.deletedAtMs === 'number' &&
-      Number.isFinite(options.deletedAtMs) &&
-      options.deletedAtMs > 0
-      ? Math.round(options.deletedAtMs)
-      : !options?.silent
+    ? hasExplicitDeletedAt
+      ? Math.round(options!.deletedAtMs!)
+      : shouldEmitImplicitTombstone
         ? now
         : undefined
     : undefined;
+
+  // Never turn an already-empty symbol into a cross-device deletion tombstone or dirty sync push
+  if (isEmpty && !options?.silent && !hasExplicitDeletedAt && !hadExistingDrawings) {
+    return;
+  }
 
   try {
     window.localStorage.setItem(`${DOC_STORAGE_PREFIX}${cleanSymbol}`, JSON.stringify(cleanDoc));
@@ -9202,4 +9222,560 @@ export function installVelaCursorSupport(chart: unknown): () => void {
   };
 }
 
+export type VelaHandleVisualState = 'selected' | 'hovered' | 'dragged' | 'locked' | 'placing';
 
+export interface VelaHandleAnimFrame {
+  scale: number;
+  fillColor: string;
+  strokeColor: string;
+  strokeWidth: number;
+  glowAlpha: number;
+  glowBlur: number;
+  ringRadiusExtra: number;
+  ringAlpha: number;
+  ringWidth: number;
+  active: boolean;
+}
+
+const HANDLE_BASE_RADIUS = 4.5;
+const HANDLE_SELECT_POP_MS = 220;
+const HANDLE_SELECT_RIPPLE_MS = 380;
+const HANDLE_SELECT_GLOW_MS = 340;
+const HANDLE_HOVER_EASE_MS = 140;
+const HANDLE_MAX_ANIM_MS = Math.max(
+  HANDLE_SELECT_POP_MS,
+  HANDLE_SELECT_RIPPLE_MS,
+  HANDLE_SELECT_GLOW_MS
+);
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(1, value));
+}
+
+function easeOutCubic(t: number): number {
+  const u = 1 - clamp01(t);
+  return 1 - u * u * u;
+}
+
+function easeOutBack(t: number): number {
+  const x = clamp01(t);
+  const c1 = 1.9;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+}
+
+/**
+ * Pure frame calculator for Vela drawing selection handles.
+ * Keeps pop-in scale, click ripple ring, and glow math deterministic and unit-testable.
+ */
+export function computeHandleAnimState(
+  state: VelaHandleVisualState,
+  elapsedMs: number,
+  reducedMotion = false
+): VelaHandleAnimFrame {
+  const t = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : HANDLE_MAX_ANIM_MS;
+
+  if (state === 'placing') {
+    return {
+      scale: 1.05,
+      fillColor: '#0b0e14',
+      strokeColor: '#38bdf8',
+      strokeWidth: 1.75,
+      glowAlpha: 0.2,
+      glowBlur: 6,
+      ringRadiusExtra: 0,
+      ringAlpha: 0,
+      ringWidth: 0,
+      active: false,
+    };
+  }
+
+  if (state === 'dragged') {
+    const burst = reducedMotion ? 0 : 1 - easeOutCubic(t / 240);
+    return {
+      scale: 1.28 + burst * 0.08,
+      fillColor: '#0b0e14',
+      strokeColor: '#60a5fa',
+      strokeWidth: 2.25,
+      glowAlpha: 0.44 + burst * 0.22,
+      glowBlur: 11,
+      ringRadiusExtra: 4.5 + (reducedMotion ? 0 : easeOutCubic(t / 280) * 1.5),
+      ringAlpha: 0.32 + burst * 0.2,
+      ringWidth: 1.4,
+      active: !reducedMotion && t < 280,
+    };
+  }
+
+  if (state === 'locked') {
+    if (reducedMotion) {
+      return {
+        scale: 1.04,
+        fillColor: '#0b0e14',
+        strokeColor: '#f59e0b',
+        strokeWidth: 1.75,
+        glowAlpha: 0.14,
+        glowBlur: 6,
+        ringRadiusExtra: 0,
+        ringAlpha: 0,
+        ringWidth: 0,
+        active: false,
+      };
+    }
+    const popProgress = clamp01(t / HANDLE_SELECT_POP_MS);
+    const rippleProgress = clamp01(t / 320);
+    const glowProgress = clamp01(t / 300);
+    const popScale =
+      popProgress < 1 ? 0.85 + easeOutBack(popProgress) * (1.04 - 0.85) : 1.04;
+    const rippleEase = easeOutCubic(rippleProgress);
+    const glowFade = 1 - easeOutCubic(glowProgress);
+    return {
+      scale: popScale,
+      fillColor: '#0b0e14',
+      strokeColor: '#f59e0b',
+      strokeWidth: 1.75,
+      glowAlpha: 0.14 + glowFade * 0.26,
+      glowBlur: 6 + glowFade * 5,
+      ringRadiusExtra: rippleEase * 10,
+      ringAlpha: rippleProgress < 1 ? (1 - rippleEase) * 0.42 : 0,
+      ringWidth: 1.25,
+      active: t < 320,
+    };
+  }
+
+  if (state === 'hovered') {
+    const hoverEase = reducedMotion ? 1 : easeOutCubic(t / HANDLE_HOVER_EASE_MS);
+    return {
+      scale: 1 + hoverEase * 0.12,
+      fillColor: 'rgba(11, 14, 20, 0.9)',
+      strokeColor: '#38bdf8',
+      strokeWidth: 1.5 + hoverEase * 0.35,
+      glowAlpha: hoverEase * 0.18,
+      glowBlur: 5 + hoverEase * 3,
+      ringRadiusExtra: hoverEase * 3,
+      ringAlpha: hoverEase * 0.22,
+      ringWidth: 1,
+      active: !reducedMotion && t < HANDLE_HOVER_EASE_MS,
+    };
+  }
+
+  // 'selected'
+  if (reducedMotion) {
+    return {
+      scale: 1.14,
+      fillColor: '#0b0e14',
+      strokeColor: '#38bdf8',
+      strokeWidth: 2,
+      glowAlpha: 0.22,
+      glowBlur: 8,
+      ringRadiusExtra: 0,
+      ringAlpha: 0,
+      ringWidth: 0,
+      active: false,
+    };
+  }
+
+  const popProgress = clamp01(t / HANDLE_SELECT_POP_MS);
+  const rippleProgress = clamp01(t / HANDLE_SELECT_RIPPLE_MS);
+  const glowProgress = clamp01(t / HANDLE_SELECT_GLOW_MS);
+  const popScale =
+    popProgress < 1 ? 0.78 + easeOutBack(popProgress) * (1.14 - 0.78) : 1.14;
+  const rippleEase = easeOutCubic(rippleProgress);
+  const glowFade = 1 - easeOutCubic(glowProgress);
+
+  return {
+    scale: popScale,
+    fillColor: '#0b0e14',
+    strokeColor: '#38bdf8',
+    strokeWidth: 2,
+    glowAlpha: 0.22 + glowFade * 0.4,
+    glowBlur: 7 + glowFade * 6,
+    ringRadiusExtra: rippleEase * 14,
+    ringAlpha: rippleProgress < 1 ? (1 - rippleEase) * 0.62 : 0,
+    ringWidth: 1.5 - rippleEase * 0.5,
+    active: t < HANDLE_MAX_ANIM_MS,
+  };
+}
+
+function getPrefersReducedMotion(): boolean {
+  try {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
+
+function nowTimestamp(): number {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now();
+  }
+  return Date.now();
+}
+
+function drawEnhancedHandlePoints(
+  ctx: CanvasRenderingContext2D,
+  points: ReadonlyArray<readonly [number, number]>,
+  frame: VelaHandleAnimFrame
+): void {
+  if (!points.length) return;
+  const radius = HANDLE_BASE_RADIUS * frame.scale;
+
+  ctx.save();
+  ctx.setLineDash([]);
+
+  // 1. Expanding click ripple / subtle outer focus ring
+  if (frame.ringAlpha > 0.01 && frame.ringWidth > 0) {
+    ctx.beginPath();
+    for (const [x, y] of points) {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      const ringRadius = Math.max(radius, HANDLE_BASE_RADIUS + frame.ringRadiusExtra);
+      ctx.moveTo(x + ringRadius, y);
+      ctx.arc(x, y, ringRadius, 0, Math.PI * 2);
+    }
+    ctx.strokeStyle = frame.strokeColor;
+    ctx.lineWidth = frame.ringWidth;
+    ctx.globalAlpha = frame.ringAlpha;
+    ctx.stroke();
+  }
+
+  // 2. Soft halo + crisp high-contrast handle core
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = frame.strokeWidth;
+  ctx.fillStyle = frame.fillColor;
+  ctx.strokeStyle = frame.strokeColor;
+
+  for (const [x, y] of points) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (frame.glowAlpha > 0.01) {
+      ctx.save();
+      ctx.shadowColor = frame.strokeColor;
+      ctx.shadowBlur = frame.glowBlur;
+      ctx.globalAlpha = Math.min(1, 0.35 + frame.glowAlpha);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+interface VelaHandlePainterLike {
+  targets?: {
+    selected?: ReadonlySet<string> | null;
+    hovered?: string | null;
+    dragged?: string | null;
+    mutedLabel?: string | null;
+  };
+  paintAll?: (
+    ctx: CanvasRenderingContext2D,
+    drawings: unknown[],
+    proj: unknown,
+    theme: unknown,
+    targets?: {
+      selected?: ReadonlySet<string> | null;
+      hovered?: string | null;
+      dragged?: string | null;
+      mutedLabel?: string | null;
+    }
+  ) => void;
+  paintHighlights?: (
+    ctx: CanvasRenderingContext2D,
+    drawings: unknown[],
+    proj: unknown,
+    highlightIds: ReadonlySet<string>
+  ) => void;
+  paintClipped?: (
+    ctx: CanvasRenderingContext2D,
+    drawing: unknown,
+    proj: unknown,
+    paint: () => void
+  ) => void;
+  paintHandles?: (ctx: CanvasRenderingContext2D, points: ReadonlyArray<readonly [number, number]>) => void;
+}
+
+interface VelaHandleDrawingLike {
+  id?: string;
+  visible?: boolean;
+  locked?: boolean;
+  handlePoints?: (proj: unknown) => ReadonlyArray<readonly [number, number]>;
+}
+
+/**
+ * Installs 60fps canvas micro-animations and highlight effects on Vela drawing selection handles:
+ * - Pop-in scale + expanding click ripple ring when a drawing is clicked/selected
+ * - Subtle hover swell and focus ring before clicking
+ * - Elevated luminous ring while dragging handles
+ * - Amber indicator for locked drawings
+ * - Respects `prefers-reduced-motion` and stops scheduling RAF immediately once settled.
+ */
+export function installVelaHandleHighlightSupport(chart: unknown): () => void {
+  const native = getVelaNativeRenderer(chart);
+  const userDrawings = native?.userDrawings as
+    | {
+        ctx?: CanvasRenderingContext2D | null;
+        painter?: VelaHandlePainterLike | null;
+        selectedIds?: ReadonlySet<string> | null;
+        hoveredId?: string | null;
+        interaction?: { activeDragId?: () => string | null } | null;
+        render?: () => void;
+      }
+    | undefined;
+  const painter = userDrawings?.painter;
+
+  if (
+    !userDrawings ||
+    !painter ||
+    typeof painter.paintHighlights !== 'function' ||
+    typeof painter.paintHandles !== 'function'
+  ) {
+    return () => {};
+  }
+
+  const origPaintAll = typeof painter.paintAll === 'function' ? painter.paintAll : null;
+  const origPaintHighlights = painter.paintHighlights;
+  const origPaintHandles = painter.paintHandles;
+
+  let snapshotTargets: VelaHandlePainterLike['targets'] | null = null;
+  let activeHandleFrame: VelaHandleAnimFrame | null = null;
+  let rafId: number | null = null;
+  let needsAnotherFrame = false;
+  let uninstalled = false;
+
+  const selectedStartedAt = new Map<string, number>();
+  const hoveredStartedAt = new Map<string, number>();
+  const draggedStartedAt = new Map<string, number>();
+
+  let prevSelectedIds = new Set<string>();
+  let prevHoveredId: string | null = null;
+  let prevDraggedId: string | null = null;
+
+  const scheduleFrame = () => {
+    if (uninstalled || rafId !== null) return;
+    const raf =
+      typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+        ? window.requestAnimationFrame.bind(window)
+        : typeof requestAnimationFrame === 'function'
+          ? requestAnimationFrame
+          : null;
+    if (!raf) return;
+    rafId = raf(() => {
+      rafId = null;
+      if (uninstalled) return;
+      try {
+        userDrawings.render?.();
+      } catch {
+        // Ignore teardown render errors
+      }
+    });
+  };
+
+  const cancelFrame = () => {
+    if (rafId === null) return;
+    const caf =
+      typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function'
+        ? window.cancelAnimationFrame.bind(window)
+        : typeof cancelAnimationFrame === 'function'
+          ? cancelAnimationFrame
+          : null;
+    caf?.(rafId);
+    rafId = null;
+  };
+
+  const syncTransitions = (
+    selected: ReadonlySet<string> | null | undefined,
+    hovered: string | null | undefined,
+    dragged: string | null | undefined,
+    now: number
+  ) => {
+    const nextSelected = new Set<string>();
+    if (selected) {
+      for (const id of selected) {
+        if (!id) continue;
+        nextSelected.add(id);
+        if (!prevSelectedIds.has(id)) {
+          selectedStartedAt.set(id, now);
+        }
+      }
+    }
+    for (const oldId of [...selectedStartedAt.keys()]) {
+      if (!nextSelected.has(oldId)) {
+        selectedStartedAt.delete(oldId);
+      }
+    }
+    prevSelectedIds = nextSelected;
+
+    const nextHovered = hovered || null;
+    if (nextHovered !== prevHoveredId) {
+      if (prevHoveredId) hoveredStartedAt.delete(prevHoveredId);
+      if (nextHovered) hoveredStartedAt.set(nextHovered, now);
+      prevHoveredId = nextHovered;
+    }
+
+    const nextDragged = dragged || null;
+    if (nextDragged !== prevDraggedId) {
+      if (prevDraggedId) draggedStartedAt.delete(prevDraggedId);
+      if (nextDragged) draggedStartedAt.set(nextDragged, now);
+      prevDraggedId = nextDragged;
+    }
+  };
+
+  // Optional chart event hook so programmatic/external selections always trigger a crisp pop
+  const chartEvents = chart as
+    | { on?: (event: string, listener: (...args: unknown[]) => void) => (() => void) | void }
+    | null
+    | undefined;
+  let unsubSelected: (() => void) | void;
+  if (typeof chartEvents?.on === 'function') {
+    try {
+      unsubSelected = chartEvents.on('drawing:selected', (payload: unknown) => {
+        if (uninstalled) return;
+        const now = nowTimestamp();
+        if (typeof payload === 'string' && payload) {
+          selectedStartedAt.set(payload, now);
+          scheduleFrame();
+          return;
+        }
+        const ids = Array.isArray(payload)
+          ? payload
+          : payload && typeof payload === 'object' && 'ids' in payload && Array.isArray((payload as { ids?: unknown }).ids)
+            ? (payload as { ids: unknown[] }).ids
+            : payload && typeof payload === 'object' && 'id' in payload && typeof (payload as { id?: unknown }).id === 'string'
+              ? [(payload as { id: string }).id]
+              : [];
+        if (ids.length > 0) {
+          for (const raw of ids) {
+            if (typeof raw === 'string' && raw) {
+              selectedStartedAt.set(raw, now);
+            }
+          }
+          scheduleFrame();
+        }
+      });
+    } catch {
+      unsubSelected = undefined;
+    }
+  }
+
+  if (origPaintAll) {
+    painter.paintAll = function patchedPaintAll(ctx, drawings, proj, theme, targets = {}) {
+      const prevSnapshot = snapshotTargets;
+      snapshotTargets = targets;
+      try {
+        origPaintAll.call(this, ctx, drawings, proj, theme, targets);
+      } finally {
+        snapshotTargets = prevSnapshot;
+      }
+    };
+  }
+
+  painter.paintHighlights = function patchedPaintHighlights(ctx, drawings, proj, highlightIds) {
+    const isInteractiveCtx = !userDrawings.ctx || ctx === userDrawings.ctx;
+    const effectiveTargets = snapshotTargets ?? {
+      selected: userDrawings.selectedIds ?? null,
+      hovered: userDrawings.hoveredId ?? null,
+      dragged: userDrawings.interaction?.activeDragId?.() ?? null,
+    };
+    const now = nowTimestamp();
+    const reducedMotion = getPrefersReducedMotion();
+
+    if (isInteractiveCtx) {
+      syncTransitions(effectiveTargets.selected, effectiveTargets.hovered, effectiveTargets.dragged, now);
+    }
+
+    if (!highlightIds || highlightIds.size === 0) {
+      return;
+    }
+
+    needsAnotherFrame = false;
+
+    for (const raw of drawings) {
+      const d = raw as VelaHandleDrawingLike | null | undefined;
+      if (!d || d.visible === false || typeof d.id !== 'string' || !highlightIds.has(d.id)) {
+        continue;
+      }
+      if (typeof d.handlePoints !== 'function') continue;
+
+      const id = d.id;
+      const isDragged = effectiveTargets.dragged === id;
+      const isSelected = Boolean(effectiveTargets.selected?.has(id));
+      const isLocked = Boolean(d.locked);
+
+      let visualState: VelaHandleVisualState = 'hovered';
+      let startedAt = hoveredStartedAt.get(id) ?? now;
+
+      if (isDragged && !isLocked) {
+        visualState = 'dragged';
+        startedAt = draggedStartedAt.get(id) ?? now;
+      } else if (isLocked && (isSelected || isDragged)) {
+        visualState = 'locked';
+        startedAt = selectedStartedAt.get(id) ?? now;
+      } else if (isSelected) {
+        visualState = 'selected';
+        startedAt = selectedStartedAt.get(id) ?? now;
+      } else if (isLocked) {
+        visualState = 'locked';
+        startedAt = hoveredStartedAt.get(id) ?? now;
+      }
+
+      const frame = computeHandleAnimState(visualState, now - startedAt, reducedMotion);
+      if (isInteractiveCtx && frame.active) {
+        needsAnotherFrame = true;
+      }
+
+      const paint = () => {
+        const prevFrame = activeHandleFrame;
+        activeHandleFrame = frame;
+        try {
+          painter.paintHandles?.(ctx, d.handlePoints!(proj));
+        } finally {
+          activeHandleFrame = prevFrame;
+        }
+      };
+
+      if (typeof painter.paintClipped === 'function') {
+        painter.paintClipped(ctx, d, proj, paint);
+      } else {
+        paint();
+      }
+    }
+
+    if (isInteractiveCtx && needsAnotherFrame) {
+      scheduleFrame();
+    }
+  };
+
+  painter.paintHandles = function patchedPaintHandles(ctx, points) {
+    if (!points || points.length === 0) return;
+    const frame = activeHandleFrame ?? computeHandleAnimState('placing', HANDLE_MAX_ANIM_MS, true);
+    drawEnhancedHandlePoints(ctx, points, frame);
+  };
+
+  return () => {
+    uninstalled = true;
+    cancelFrame();
+    if (typeof unsubSelected === 'function') {
+      try {
+        unsubSelected();
+      } catch {
+        // Safe guard
+      }
+    }
+    try {
+      if (origPaintAll) painter.paintAll = origPaintAll;
+      painter.paintHighlights = origPaintHighlights;
+      painter.paintHandles = origPaintHandles;
+    } catch {
+      // Safe guard
+    }
+    selectedStartedAt.clear();
+    hoveredStartedAt.clear();
+    draggedStartedAt.clear();
+  };
+}
