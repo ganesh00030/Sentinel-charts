@@ -89,7 +89,6 @@ export type BottomDrawerTab =
   | 'alerts'
   | 'replay'
   | 'alert_logs'
-  | 'backtest'
   | 'scripts';
 
 const BOTTOM_DRAWER_HEIGHT_KEY = 'sentinel_bottom_drawer_height_v1';
@@ -724,20 +723,6 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
             <span className="font-mono-tabular text-[11px] text-muted-foreground">({alertLogs.length})</span>
           </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={open && activeTab === 'backtest'}
-            onClick={() => handleTabClick('backtest')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-              open && activeTab === 'backtest'
-                ? 'bg-primary/15 text-primary ring-1 ring-primary/35'
-                : 'text-muted-foreground hover:text-foreground hover:bg-accent/60'
-            }`}
-          >
-            <BarChart3 className="w-3.5 h-3.5 text-chart-2" aria-hidden="true" />
-            <span>Backtester</span>
-          </button>
 
           <button
             type="button"
@@ -3114,22 +3099,6 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
         </div>
       )}
 
-      {/* ==================== TAB: BACKTESTER ==================== */}
-      {open && activeTab === 'backtest' && (
-        <div
-          style={{ height: `${drawerHeight}px` }}
-          className="border-t border-border min-h-0 bg-background overflow-hidden"
-        >
-          <StrategyBacktestPanel
-            symbol={activeSymbol}
-            interval={activeInterval}
-            klines={activeKlines}
-            priceScale={activePriceScale}
-            onJumpToCandleTime={onJumpToCandleTime}
-            compact
-          />
-        </div>
-      )}
 
       {/* ==================== TAB: SCRIPT EDITOR ==================== */}
       {open && activeTab === 'scripts' && (

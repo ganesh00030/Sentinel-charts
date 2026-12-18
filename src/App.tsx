@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  BarChart3,
   Bell,
   BellOff,
   Bookmark,
@@ -388,7 +389,8 @@ type RightTab =
   | 'alerts'
   | 'notes'
   | 'objects'
-  | 'presets';
+  | 'presets'
+  | 'backtest';
 
 const AUTOSAVE_STORAGE_KEY = 'sentinel_chart_autosave_v1';
 const INDICATOR_PRESETS_STORAGE_KEY = 'sentinel_chart_indicator_presets_v1';
@@ -7948,6 +7950,17 @@ export default function App() {
                   onOpenIndicatorsModal={() => setIndicatorsModalOpen(true)}
                 />
               )}
+
+              {rightTab === 'backtest' && (
+                <StrategyBacktestPanel
+                  symbol={activeSymbol}
+                  interval={activePane.interval}
+                  klines={activeKlines}
+                  priceScale={activePriceScale}
+                  onJumpToCandleTime={handleJumpToCandleTime}
+                  compact
+                />
+              )}
             </motion.aside>
           )}
         </AnimatePresence>
@@ -7971,6 +7984,7 @@ export default function App() {
                     { id: 'notes', label: 'Notes', icon: FileText },
                     { id: 'objects', label: 'Obj', icon: Layers },
                     { id: 'presets', label: 'Presets', icon: Bookmark, badge: indicatorPresets.length },
+                    { id: 'backtest', label: 'Backtest', icon: BarChart3 },
                   ] as const
                 ).map((tab) => {
                   const Icon = tab.icon;
