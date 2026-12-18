@@ -1,14 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clearLegacyGlobalPaperAccount,
+  clearPaperAccount,
   closeAllPaperPositionsForSymbol,
   createDefaultPaperAccount,
   DEFAULT_PAPER_BALANCE_USD,
   evaluatePaperAccountOnCandles,
   evaluatePaperAccountOnPrice,
   evaluatePaperAccountOnPrices,
+  getPaperAccountStorageKey,
+  loadPaperAccount,
+  PAPER_ACCOUNT_STORAGE_KEY,
   placePaperOrder,
   reversePaperPosition,
+  savePaperAccount,
   updatePaperOrderLevels,
   updatePaperPositionLevels,
 } from './paperTrading.ts';
@@ -994,6 +1000,118 @@ test('moving SL to BE on a profitable position never retroactively closes on ent
   assert.equal(hitFuture.next.history[0].reason, 'stop_loss');
   assert.equal(hitFuture.next.history[0].exitPrice, 36.78);
   assert.ok(hitFuture.next.history[0].closedAt > tFutureBeHitBar);
+});
+
+test('paper account storage isolates users, ignores legacy global orders, and stays empty when signed out', () => {
+  const store = new Map<string, string>();
+  const mockLocalStorage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      store.set(key, value);
+    },
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+    clear: () => {
+      store.clear();
+    },
+  };
+
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = { localStorage: mockLocalStorage };
+  try {
+    // Seed a legacy global key with an active order (simulating pre-isolation data)
+    const legacyAccount = placePaperOrder(createDefaultPaperAccount(10_000), {
+      id: 'legacy-ord-1',
+      symbol: 'BTCUSDT',
+      side: 'Buy',
+      orderType: 'Limit',
+      qty: 0.1,
+      entryPrice: 60_000,
+      livePrice: 61_000,
+      leverage: 10,
+      takeProfit: 63_000,
+      stopLoss: 59_000,
+      nowMs: 1_700_000_000_000,
+    });
+    mockLocalStorage.setItem(PAPER_ACCOUNT_STORAGE_KEY, JSON.stringify(legacyAccount));
+
+    // Signed-out visitors must see an empty default account and never inherit legacy/default orders
+    const signedOut = loadPaperAccount();
+    assert.equal(signedOut.orders.length, 0);
+    assert.equal(signedOut.positions.length, 0);
+    assert.equal(signedOut.history.length, 0);
+    assert.equal(loadPaperAccount(null).orders.length, 0);
+    assert.equal(loadPaperAccount('   ').orders.length, 0);
+
+    // Saving while signed out must be a no-op
+    savePaperAccount(legacyAccount, null);
+    assert.equal(store.size, 1);
+
+    // Two distinct accounts must stay strictly isolated from each other and from the legacy key
+    const acctA = placePaperOrder(createDefaultPaperAccount(10_000), {
+      id: 'user-a-ord',
+      symbol: 'ETHUSDT',
+      side: 'Buy',
+      orderType: 'Market',
+      qty: 1,
+      entryPrice: 3_000,
+      livePrice: 3_000,
+      leverage: 10,
+      takeProfit: 3_300,
+      stopLoss: 2_900,
+      nowMs: 1_700_000_010_000,
+    });
+    const acctB = placePaperOrder(createDefaultPaperAccount(10_000), {
+      id: 'user-b-ord',
+      symbol: 'SOLUSDT',
+      side: 'Sell',
+      orderType: 'Limit',
+      qty: 5,
+      entryPrice: 180,
+      livePrice: 175,
+      leverage: 10,
+      takeProfit: 165,
+      stopLoss: 188,
+      nowMs: 1_700_000_020_000,
+    });
+
+    savePaperAccount(acctA, 'user-a');
+    savePaperAccount(acctB, 'user-b');
+    assert.notEqual(getPaperAccountStorageKey('user-a'), getPaperAccountStorageKey('user-b'));
+
+    const loadedA = loadPaperAccount('user-a');
+    const loadedB = loadPaperAccount('user-b');
+    const loadedC = loadPaperAccount('user-c');
+
+    assert.equal(loadedA.positions.length, 1);
+    assert.equal(loadedA.positions[0].id, 'user-a-ord');
+    assert.equal(loadedA.orders.length, 0);
+
+    assert.equal(loadedB.positions.length, 0);
+    assert.equal(loadedB.orders.length, 1);
+    assert.equal(loadedB.orders[0].id, 'user-b-ord');
+
+    assert.equal(loadedC.positions.length, 0);
+    assert.equal(loadedC.orders.length, 0);
+
+    // Clearing legacy key must leave scoped user accounts intact
+    clearLegacyGlobalPaperAccount();
+    assert.equal(mockLocalStorage.getItem(PAPER_ACCOUNT_STORAGE_KEY), null);
+    assert.equal(loadPaperAccount('user-a').positions.length, 1);
+    assert.equal(loadPaperAccount('user-b').orders.length, 1);
+
+    // Clearing user-a must leave user-b intact
+    clearPaperAccount('user-a');
+    assert.equal(loadPaperAccount('user-a').positions.length, 0);
+    assert.equal(loadPaperAccount('user-b').orders.length, 1);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
 });
 
 

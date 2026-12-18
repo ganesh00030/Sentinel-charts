@@ -599,10 +599,49 @@ export function buildCanonicalDrawingsSig(drawingsBySymbol: Record<string, unkno
   return canonicalJsonStringify(cleaned);
 }
 
-export function buildBoundedDrawingsJson(
+const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
+function getUtf8ByteLength(value: string): number {
+  if (utf8Encoder) return utf8Encoder.encode(value).byteLength;
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+export function buildCanonicalDrawingsSyncSig(drawingsBySymbol: Record<string, unknown>): string {
+  const cleaned: Record<string, unknown> = {};
+  const keys = Object.keys(drawingsBySymbol).sort();
+  for (const rawSym of keys) {
+    const docVal = drawingsBySymbol[rawSym];
+    if (!rawSym || !docVal || typeof docVal !== 'object' || Array.isArray(docVal)) continue;
+    const sym = rawSym.trim().toUpperCase();
+    if (!sym) continue;
+    const drawings = getDrawingEntryList(docVal);
+    const version =
+      typeof (docVal as { version?: unknown }).version === 'number'
+        ? (docVal as { version: number }).version
+        : 1;
+    if (drawings.length > 0) {
+      cleaned[sym] = { version, drawings };
+    } else if (isDrawingEntryTombstone(docVal)) {
+      cleaned[sym] = { version, deletedAtMs: getDrawingEntryTs(docVal), drawings: [] };
+    }
+  }
+  return canonicalJsonStringify(cleaned);
+}
+
+export function buildBoundedDrawingsPayload(
   drawingsBySymbol: Record<string, unknown>,
-  maxChars = MAX_DRAWINGS_JSON_LENGTH
-): string {
+  maxBytes = MAX_DRAWINGS_JSON_LENGTH
+): { json: string; includedSymbols: string[] } {
   const normalizedEntries: Array<[string, unknown, number, boolean]> = [];
   const seen = new Set<string>();
   for (const [rawSym, docVal] of Object.entries(drawingsBySymbol)) {
@@ -622,7 +661,12 @@ export function buildBoundedDrawingsJson(
   const full = JSON.stringify(
     Object.fromEntries(normalizedEntries.map(([sym, docVal]) => [sym, docVal]))
   );
-  if (full.length <= maxChars) return full;
+  if (getUtf8ByteLength(full) <= maxBytes) {
+    return {
+      json: full,
+      includedSymbols: normalizedEntries.map(([sym]) => sym),
+    };
+  }
 
   // Keep active non-empty drawings before tombstones, prioritizing most recently updated symbols
   const prioritized = [...normalizedEntries].sort((a, b) => {
@@ -632,15 +676,25 @@ export function buildBoundedDrawingsJson(
   });
 
   const selected: Array<[string, unknown]> = [];
-  let approxLen = 2;
+  let approxBytes = 2;
   for (const [sym, docVal] of prioritized) {
-    const piece = `${JSON.stringify(sym)}:${JSON.stringify(docVal)},`;
-    if (approxLen + piece.length > maxChars) continue;
+    const pieceBytes = getUtf8ByteLength(`${JSON.stringify(sym)}:${JSON.stringify(docVal)},`);
+    if (approxBytes + pieceBytes > maxBytes) continue;
     selected.push([sym, docVal]);
-    approxLen += piece.length;
+    approxBytes += pieceBytes;
   }
   selected.sort(([a], [b]) => a.localeCompare(b));
-  return JSON.stringify(Object.fromEntries(selected));
+  return {
+    json: JSON.stringify(Object.fromEntries(selected)),
+    includedSymbols: selected.map(([sym]) => sym),
+  };
+}
+
+export function buildBoundedDrawingsJson(
+  drawingsBySymbol: Record<string, unknown>,
+  maxChars = MAX_DRAWINGS_JSON_LENGTH
+): string {
+  return buildBoundedDrawingsPayload(drawingsBySymbol, maxChars).json;
 }
 
 export interface ReconcileDrawingsMapsInput {

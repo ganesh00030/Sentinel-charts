@@ -2226,6 +2226,147 @@ test('Sustained multi-candle breakout below a liquidity pool (>2 closes beyond) 
   );
 });
 
+test('ema_rsi_trend alert event fires strictly on closed candle, single timeframe, for bullish and bearish setups', () => {
+  assert.ok(ALL_SMC_EVENTS_MAP.ema_rsi_trend, 'ema_rsi_trend must exist in ALL_SMC_EVENTS_MAP');
+  assert.equal(ALL_SMC_EVENTS_MAP.ema_rsi_trend.group, 'ema');
+
+  const makeTrendPullback = (direction: 'bullish' | 'bearish'): BybitKline[] => {
+    // 215-bar steady trend so EMA 200 warms up cleanly and EMA20 > EMA50 (or < for bearish)
+    const bars: Array<{ o: number; h: number; l: number; c: number }> = [];
+    let price = direction === 'bullish' ? 100 : 300;
+    for (let i = 0; i < 215; i += 1) {
+      const step = direction === 'bullish' ? 0.8 : -0.8;
+      const o = price;
+      const c = price + step;
+      bars.push({
+        o,
+        h: Math.max(o, c) + 0.3,
+        l: Math.min(o, c) - 0.3,
+        c,
+      });
+      price = c;
+    }
+
+    // Controlled pullback that pushes Wilder RSI(14) cleanly across 48 (bull) / 52 (bear)
+    // without breaking EMA20 vs EMA50 or price vs EMA200.
+    for (let i = 0; i < 10; i += 1) {
+      const step = direction === 'bullish' ? -1.4 : 1.4;
+      const o = price;
+      const c = price + step;
+      bars.push({
+        o,
+        h: Math.max(o, c) + 0.25,
+        l: Math.min(o, c) - 0.25,
+        c,
+      });
+      price = c;
+    }
+
+    // Resume in trend direction until RSI crosses back over 48 (bull) or 52 (bear)
+    const klinesBase = makeCandles(bars.length, (i) => bars[i], 3600);
+    const rules: SmcSentinelAlertRule[] = [
+      {
+        id: `rule-ema-rsi-${direction}`,
+        name: 'EMA 20/50/200 + RSI Trend',
+        enabled: true,
+        timeframes: ['1H'],
+        events: ['ema_rsi_trend'],
+        combine: 'all',
+        directions: [direction],
+        trendFilter: 'any',
+        symbols: [],
+        updatedAt: Date.now(),
+      },
+    ];
+
+    let matchedSeries: BybitKline[] | null = null;
+    const baseSec = 1_700_000_000;
+    const initialLen = klinesBase.length;
+    for (let stepIdx = 0; stepIdx < 20; stepIdx += 1) {
+      const move = direction === 'bullish' ? 2.2 : -2.2;
+      const o = price;
+      const c = price + move;
+      const barTs = baseSec + (initialLen + stepIdx) * 3600;
+      const nextBar: BybitKline = {
+        time: barTs,
+        startTimeMs: barTs * 1000,
+        open: o,
+        high: Math.max(o, c) + 0.3,
+        low: Math.min(o, c) - 0.3,
+        close: c,
+        volume: 1500,
+        turnover: c * 1500,
+      };
+      klinesBase.push(nextBar);
+      price = c;
+
+      const hits = evaluateSmcEventRulesForBar({
+        rules,
+        symbol: 'BTCUSDT',
+        timeframeLabel: '1H',
+        klines: klinesBase,
+        isConfirmedClose: true,
+      });
+      if (hits.length > 0) {
+        matchedSeries = [...klinesBase];
+        break;
+      }
+    }
+
+    assert.ok(matchedSeries, `Expected a ${direction} ema_rsi_trend signal during trend resumption`);
+    return matchedSeries;
+  };
+
+  const bullSeries = makeTrendPullback('bullish');
+  const bearSeries = makeTrendPullback('bearish');
+
+  const bothRule: SmcSentinelAlertRule = {
+    id: 'rule-ema-rsi-both',
+    name: 'EMA 20/50/200 + RSI Trend Both',
+    enabled: true,
+    timeframes: ['1H'],
+    events: ['ema_rsi_trend'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: Date.now(),
+  };
+
+  // Unconfirmed (forming) bar MUST NEVER fire an alert
+  const liveBull = evaluateSmcEventRulesForBar({
+    rules: [bothRule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '1H',
+    klines: bullSeries,
+    isConfirmedClose: false,
+  });
+  assert.equal(liveBull.length, 0, 'Unconfirmed live candle must not trigger ema_rsi_trend');
+
+  // Confirmed closed bars trigger the exact matching direction
+  const closedBull = evaluateSmcEventRulesForBar({
+    rules: [bothRule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '1H',
+    klines: bullSeries,
+    isConfirmedClose: true,
+  });
+  assert.equal(closedBull.length, 1);
+  assert.equal(closedBull[0].direction, 'bullish');
+  assert.deepEqual(closedBull[0].matchedEvents, ['ema_rsi_trend']);
+
+  const closedBear = evaluateSmcEventRulesForBar({
+    rules: [bothRule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '1H',
+    klines: bearSeries,
+    isConfirmedClose: true,
+  });
+  assert.equal(closedBear.length, 1);
+  assert.equal(closedBear[0].direction, 'bearish');
+  assert.deepEqual(closedBear[0].matchedEvents, ['ema_rsi_trend']);
+});
+
 
 
 

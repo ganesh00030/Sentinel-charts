@@ -4997,6 +4997,169 @@ test('installVelaCursorSupport updates Vela interaction cursorAt and canvas curs
   uninstall();
 });
 
+test('installVelaSmoothDragSupport prevents extended drawings from blocking price-axis scaling and hands off locked-drawing drags to 2D pan', async () => {
+  const { installVelaSmoothDragSupport } = await import('../../src/chart/velaDrawings.ts');
+
+  const plotW = 320;
+  const plotH = 500;
+  let beginPricePanCalls = 0;
+  let origClaimCalls = 0;
+  let origDblClickCalls = 0;
+  let origCursorCalls = 0;
+  const moveRegions: string[] = [];
+
+  const interaction: { state: { kind: string; id?: string } } = {
+    state: { kind: 'idle' },
+  };
+
+  const fakeEl = {
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 530 }),
+  } as unknown as HTMLElement;
+
+  const input = {
+    el: fakeEl,
+    dragging: false,
+    moved: false,
+    region: 'data',
+    lastPressDrawing: false,
+    verticalPan: false,
+    freePending: false,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastT: 0,
+    vx: 0,
+    startRightOffset: 0,
+    touches: new Map(),
+    regionAt: (x: number, y: number) => {
+      if (x > plotW && y <= plotH) return 'price';
+      if (y > plotH && x <= plotW) return 'time';
+      return 'data';
+    },
+    deps: {
+      getCoords: () => ({
+        width: plotW,
+        height: plotH,
+        getViewport: () => ({ barSpacing: 8, rightOffset: 12 }),
+      }),
+      getViewport: () => ({ barSpacing: 8, rightOffset: 12 }),
+      beginPricePan: (_y: number, _unlock?: boolean) => {
+        beginPricePanCalls += 1;
+        return true;
+      },
+      panPriceBy: () => {},
+      onPointerMove: () => {},
+      drawingsClaim: (_x: number, _y: number) => {
+        origClaimCalls += 1;
+        return true; // Simulate HorizontalLine / extended drawing matching everywhere
+      },
+      drawingsCursor: (_x: number, _y: number) => {
+        origCursorCalls += 1;
+        return 'pointer';
+      },
+      drawingsDblClick: (_x: number, _y: number) => {
+        origDblClickCalls += 1;
+        return true;
+      },
+    },
+    onDown(e: PointerEvent) {
+      if (this.deps.drawingsClaim(e.clientX, e.clientY)) {
+        this.dragging = true;
+        this.region = 'drawing';
+        this.startX = e.clientX;
+        this.startY = e.clientY;
+        interaction.state = { kind: 'pressed', id: 'locked-hline' };
+        return;
+      }
+      this.dragging = true;
+      this.region = this.regionAt(e.clientX, e.clientY);
+      this.startX = e.clientX;
+      this.startY = e.clientY;
+    },
+    onMove(_e: PointerEvent) {
+      moveRegions.push(this.region);
+    },
+    onUp() {
+      this.dragging = false;
+    },
+    onCancel() {
+      this.dragging = false;
+    },
+    onWheel() {},
+    onDblClick() {},
+    cancelLongPress() {},
+    endGesture() {
+      this.dragging = false;
+    },
+    attach() {},
+    detach() {},
+  };
+
+  const fakeChart = {
+    rendererPort: {
+      input,
+      userDrawings: {
+        activeTool: null,
+        drawings: [{ id: 'locked-hline', locked: true }],
+        interaction,
+      },
+      panes: [],
+    },
+  };
+
+  const uninstall = installVelaSmoothDragSupport(fakeChart, {
+    isAutoScaleLocked: () => false,
+    isViewportLocked: () => false,
+  });
+
+  // 1. Touching the price level bar (x > plotW) must NEVER be stolen by extended drawings
+  assert.equal(input.deps.drawingsClaim(350, 200), false);
+  assert.equal(input.deps.drawingsCursor(350, 200), null);
+  assert.equal(input.deps.drawingsDblClick(350, 200), false);
+  assert.equal(origClaimCalls, 0);
+  assert.equal(origCursorCalls, 0);
+  assert.equal(origDblClickCalls, 0);
+
+  // Touching the time axis (y > plotH) must also bypass drawings
+  assert.equal(input.deps.drawingsClaim(150, 515), false);
+  assert.equal(input.deps.drawingsCursor(150, 515), null);
+  assert.equal(input.deps.drawingsDblClick(150, 515), false);
+
+  // Price bar pointerdown lands in 'price' region (allows vertical scaling)
+  input.onDown({ clientX: 350, clientY: 200, pointerType: 'touch' } as PointerEvent);
+  assert.equal(input.region, 'price');
+  input.onUp();
+
+  // While actively placing a drawing, drawingsClaim remains allowed
+  interaction.state = { kind: 'placing' };
+  assert.equal(input.deps.drawingsClaim(350, 200), true);
+  assert.equal(origClaimCalls, 1);
+  interaction.state = { kind: 'idle' };
+
+  // 2. Inside data area, touching a locked drawing keeps tap-to-select possible on small move,
+  //    but dragging past mobile slop (8px) smoothly hands off to 2D chart pan!
+  input.onDown({ clientX: 280, clientY: 240, pointerType: 'touch' } as PointerEvent);
+  assert.equal(input.region, 'drawing');
+  assert.equal(interaction.state.kind, 'pressed');
+
+  input.onMove({ clientX: 280, clientY: 244, pointerType: 'touch', timeStamp: 10 } as PointerEvent);
+  assert.equal(input.region, 'drawing'); // <8px slop keeps tap intact
+
+  input.onMove({ clientX: 280, clientY: 268, pointerType: 'touch', timeStamp: 20 } as PointerEvent);
+  assert.equal(input.region, 'data');
+  assert.equal(interaction.state.kind, 'idle');
+  assert.equal(input.verticalPan, true);
+  assert.equal(beginPricePanCalls, 1);
+  assert.equal(moveRegions[moveRegions.length - 1], 'data');
+
+  uninstall();
+
+  // Cleanup restores original callbacks
+  assert.equal(input.deps.drawingsClaim(350, 200), true);
+  assert.equal(input.deps.drawingsCursor(350, 200), 'pointer');
+  assert.equal(input.deps.drawingsDblClick(350, 200), true);
+});
+
 
 
 

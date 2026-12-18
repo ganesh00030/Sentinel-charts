@@ -229,7 +229,7 @@ export const TradePanel = memo(function TradePanel({
   );
   const [brokerMenuOpen, setBrokerMenuOpen] = useState(false);
   const [localPaperAccount, setLocalPaperAccount] = useState<PaperAccountState>(() =>
-    loadPaperAccount()
+    loadPaperAccount(user?.id)
   );
   const paperAccount = externalPaperAccount ?? localPaperAccount;
   const setPaperAccount = useCallback(
@@ -306,7 +306,7 @@ export const TradePanel = memo(function TradePanel({
   const [riskSummaryOpen, setRiskSummaryOpen] = useState(true);
   const [sizingValueStr, setSizingValueStr] = useState('100');
   const [balanceStr, setBalanceStr] = useState(() => {
-    const bal = (externalPaperAccount ?? loadPaperAccount()).balanceUsd;
+    const bal = (externalPaperAccount ?? loadPaperAccount(user?.id)).balanceUsd;
     return (Number.isFinite(bal) && bal > 0 ? bal : DEFAULT_PAPER_BALANCE_USD).toFixed(2);
   });
   const [leverage, setLeverage] = useState(10);
@@ -380,12 +380,19 @@ export const TradePanel = memo(function TradePanel({
     }
   }, [brokerMode]);
 
-  // Persist local paper trading account only when running standalone (App.tsx persists when lifted)
+  // Reset standalone local paper account whenever the signed-in user changes
   useEffect(() => {
     if (!externalPaperAccount) {
-      savePaperAccount(localPaperAccount);
+      setLocalPaperAccount(loadPaperAccount(user?.id));
     }
-  }, [externalPaperAccount, localPaperAccount]);
+  }, [externalPaperAccount, user?.id]);
+
+  // Persist local paper trading account only when running standalone (App.tsx persists when lifted)
+  useEffect(() => {
+    if (!externalPaperAccount && user?.id) {
+      savePaperAccount(localPaperAccount, user.id);
+    }
+  }, [externalPaperAccount, localPaperAccount, user?.id]);
 
   // Fallback price evaluation only when standalone (App.tsx evaluates all symbols continuously when lifted)
   useEffect(() => {

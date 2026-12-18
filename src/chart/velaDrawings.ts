@@ -7259,13 +7259,19 @@ export function invalidateVelaScene(chart: unknown, level = 3): boolean {
 interface VelaSmoothDragInputControllerLike {
   el?: HTMLElement | null;
   dragging?: boolean;
+  moved?: boolean;
   region?: string;
+  lastPressDrawing?: boolean;
   verticalPan?: boolean;
   freePending?: boolean;
   startX?: number;
   startY?: number;
+  lastX?: number;
+  lastT?: number;
+  vx?: number;
   startRightOffset?: number;
   touches?: Map<number, { x: number; y: number }>;
+  regionAt?: (x: number, y: number) => string;
   onDown?: (e: PointerEvent) => void;
   onMove?: (e: PointerEvent) => void;
   onUp?: (e: PointerEvent) => void;
@@ -7277,10 +7283,18 @@ interface VelaSmoothDragInputControllerLike {
   attach?: (el: HTMLElement) => void;
   detach?: () => void;
   deps?: {
+    getCoords?: () => {
+      width?: number;
+      height?: number;
+      getViewport?: () => { barSpacing: number; rightOffset: number };
+    };
     getViewport?: () => { barSpacing: number; rightOffset: number };
     beginPricePan?: (y: number, createIfAuto?: boolean) => boolean;
     panPriceBy?: (dy: number) => void;
     onPointerMove?: (x: number | null, y: number | null) => void;
+    drawingsClaim?: (x: number, y: number) => boolean;
+    drawingsCursor?: (x: number, y: number) => string | null;
+    drawingsDblClick?: (x: number, y: number) => boolean;
   };
 }
 
@@ -7292,8 +7306,17 @@ interface VelaSmoothDragPaneLike {
   manualScale?: { min: number; max: number } | null;
 }
 
+interface VelaSmoothDragUserDrawingsLike {
+  activeTool?: string | null;
+  drawings?: Array<{ id?: string; locked?: boolean }>;
+  interaction?: {
+    state?: { kind?: string; id?: string };
+  };
+}
+
 interface VelaSmoothDragNativeLike {
   input?: VelaSmoothDragInputControllerLike;
+  userDrawings?: VelaSmoothDragUserDrawingsLike;
   panes?: VelaSmoothDragPaneLike[];
   computeScales?: () => void;
   scheduler?: { invalidate?: (lvl: number) => void };
@@ -7346,6 +7369,65 @@ export function installVelaSmoothDragSupport(
     input.detach!();
   }
 
+  const origDrawingsClaim =
+    typeof input.deps?.drawingsClaim === 'function' ? input.deps.drawingsClaim : null;
+  const origDrawingsCursor =
+    typeof input.deps?.drawingsCursor === 'function' ? input.deps.drawingsCursor : null;
+  const origDrawingsDblClick =
+    typeof input.deps?.drawingsDblClick === 'function' ? input.deps.drawingsDblClick : null;
+
+  const isNonDataAxisPoint = (x: number, y: number): boolean => {
+    if (typeof input.regionAt === 'function') {
+      const region = input.regionAt(x, y);
+      if (region && region !== 'data') return true;
+    }
+    const coords = input.deps?.getCoords?.();
+    if (
+      coords &&
+      typeof coords.width === 'number' &&
+      Number.isFinite(coords.width) &&
+      coords.width > 0 &&
+      x > coords.width
+    ) {
+      return true;
+    }
+    if (
+      coords &&
+      typeof coords.height === 'number' &&
+      Number.isFinite(coords.height) &&
+      coords.height > 0 &&
+      y > coords.height
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  // Never let extended drawings (horizontal lines, rays, boxes, Fibs, Long/Short positions)
+  // or mobile-widened hit radii hijack pointer presses, hover cursors, or double-taps
+  // on the price scale bar, time axis, or pane separators.
+  if (input.deps && origDrawingsClaim) {
+    input.deps.drawingsClaim = (x: number, y: number) => {
+      const stKind = native.userDrawings?.interaction?.state?.kind;
+      if (isNonDataAxisPoint(x, y) && stKind !== 'placing') {
+        return false;
+      }
+      return origDrawingsClaim(x, y);
+    };
+  }
+  if (input.deps && origDrawingsCursor) {
+    input.deps.drawingsCursor = (x: number, y: number) => {
+      if (isNonDataAxisPoint(x, y)) return null;
+      return origDrawingsCursor(x, y);
+    };
+  }
+  if (input.deps && origDrawingsDblClick) {
+    input.deps.drawingsDblClick = (x: number, y: number) => {
+      if (isNonDataAxisPoint(x, y)) return false;
+      return origDrawingsDblClick(x, y);
+    };
+  }
+
   const origOnDown = input.onDown;
   const origOnMove = typeof input.onMove === 'function' ? input.onMove : null;
   const origOnUp = typeof input.onUp === 'function' ? input.onUp : null;
@@ -7383,7 +7465,7 @@ export function installVelaSmoothDragSupport(
     if (input.region && input.region !== 'data') return;
 
     // 1. Sync startRightOffset to post-clamp viewport rightOffset so frame 1 never jumps horizontally
-    const vp = input.deps?.getViewport?.();
+    const vp = input.deps?.getViewport?.() ?? input.deps?.getCoords?.()?.getViewport?.();
     if (vp && Number.isFinite(vp.rightOffset)) {
       input.startRightOffset = vp.rightOffset;
     }
@@ -7412,6 +7494,46 @@ export function installVelaSmoothDragSupport(
         }
         return;
       }
+
+      // If the user started pressing a locked drawing and drags past slop (common on mobile
+      // when drawings extend across future candles), keep tap-to-select working but seamlessly
+      // hand off dragging to chart 2D pan instead of eating the gesture.
+      if (input.dragging && input.region === 'drawing' && input.el) {
+        const interaction = native.userDrawings?.interaction;
+        const st = interaction?.state;
+        if (st?.kind === 'pressed' && typeof st.id === 'string') {
+          const pressedDrawing = native.userDrawings?.drawings?.find((d) => d?.id === st.id);
+          if (pressedDrawing?.locked) {
+            const rect = input.el.getBoundingClientRect();
+            const lx = e.clientX - rect.left;
+            const ly = e.clientY - rect.top;
+            const sx = typeof input.startX === 'number' ? input.startX : lx;
+            const sy = typeof input.startY === 'number' ? input.startY : ly;
+            const slop = e.pointerType === 'touch' ? 8 : 4;
+            if (Math.hypot(lx - sx, ly - sy) > slop) {
+              interaction!.state = { kind: 'idle' };
+              input.region = 'data';
+              input.lastPressDrawing = false;
+              input.moved = true;
+              input.startX = lx;
+              input.startY = ly;
+              input.lastX = lx;
+              input.lastT = e.timeStamp;
+              input.vx = 0;
+              const vp = input.deps?.getViewport?.() ?? input.deps?.getCoords?.()?.getViewport?.();
+              if (vp && Number.isFinite(vp.rightOffset)) {
+                input.startRightOffset = vp.rightOffset;
+              }
+              const autoLocked = options?.isAutoScaleLocked?.() ?? false;
+              if (!autoLocked && typeof input.deps?.beginPricePan === 'function') {
+                input.verticalPan = input.deps.beginPricePan(ly, true);
+              }
+              input.freePending = false;
+            }
+          }
+        }
+      }
+
       origOnMove.call(input, e);
     };
   }
@@ -7517,6 +7639,9 @@ export function installVelaSmoothDragSupport(
       if (canRestoreEl) {
         input.detach!();
       }
+      if (input.deps && origDrawingsClaim) input.deps.drawingsClaim = origDrawingsClaim;
+      if (input.deps && origDrawingsCursor) input.deps.drawingsCursor = origDrawingsCursor;
+      if (input.deps && origDrawingsDblClick) input.deps.drawingsDblClick = origDrawingsDblClick;
       input.onDown = origOnDown;
       if (origOnMove) input.onMove = origOnMove;
       if (origOnUp) input.onUp = origOnUp;

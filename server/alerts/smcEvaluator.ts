@@ -163,6 +163,7 @@ export const SMC_EVENT_LABELS: Record<string, string> = {
   ema_cross_down: 'EMA200 Cross Down',
   ema_bull: 'EMA Bull (20/200)',
   ema_bear: 'EMA Bear (20/200)',
+  ema_rsi_trend: 'EMA 20/50/200 + RSI Trend',
   internal_ob_tap: 'OB tap',
   internal_ob_tap_cisd: 'OB tap CISD',
   internal_ob_tap_choch: 'OB tap · CHoCH',
@@ -209,7 +210,7 @@ const ORDERED_CATEGORIES: Array<{ key: string; events: string[] }> = [
   { key: 'rsi', events: ['rsi_up', 'rsi_down'] },
   {
     key: 'ema',
-    events: ['ema_touch', 'ema_cross_up', 'ema_cross_down', 'ema_bull', 'ema_bear'],
+    events: ['ema_touch', 'ema_cross_up', 'ema_cross_down', 'ema_bull', 'ema_bear', 'ema_rsi_trend'],
   },
   {
     key: 'ob',
@@ -919,11 +920,13 @@ function detectRsiAndEmaSeriesEvents(klines: BybitKline[]): {
 
   // 1. Wilder RSI-14 state machine (exact smc.py:388-398)
   const rsi14 = computeRSI(klines, 14);
+  const rsi14Arr = new Array<number>(n).fill(Number.NaN);
   let rsiZone = 0; // -1 = below 40, +1 = above 60
   for (const pt of rsi14) {
     const barIndex = idxByTime.get(pt.time);
     if (barIndex === undefined) continue;
     const r = pt.value;
+    rsi14Arr[barIndex] = r;
     if (r > 60) {
       if (rsiZone === -1) {
         out.push({ barIndex, ts: pt.time, event: 'rsi_up', direction: 'bullish' });
@@ -937,16 +940,22 @@ function detectRsiAndEmaSeriesEvents(klines: BybitKline[]): {
     }
   }
 
-  // 2. EMA 20 / 200 touch & cross (exact smc.py:399-417)
+  // 2. EMA 20 / 50 / 200 touch, cross, and EMA 20/50/200 + RSI(14) trend pullback (exact backtester.ts rules)
   let ema200AboveClose: boolean | null = null;
   const ema200Pts = computeEMA(klines, 200);
+  const ema50Pts = computeEMA(klines, 50);
   const ema20Pts = computeEMA(klines, 20);
   const ema200Arr = new Array<number>(n).fill(Number.NaN);
+  const ema50Arr = new Array<number>(n).fill(Number.NaN);
   const ema20Arr = new Array<number>(n).fill(Number.NaN);
 
   for (const p of ema200Pts) {
     const idx = idxByTime.get(p.time);
     if (idx !== undefined) ema200Arr[idx] = p.value;
+  }
+  for (const p of ema50Pts) {
+    const idx = idxByTime.get(p.time);
+    if (idx !== undefined) ema50Arr[idx] = p.value;
   }
   for (const p of ema20Pts) {
     const idx = idxByTime.get(p.time);
@@ -990,6 +999,25 @@ function detectRsiAndEmaSeriesEvents(klines: BybitKline[]): {
         out.push({ barIndex: i, ts: cur.time, event: 'ema_bull', direction: 'bullish' });
       } else if (e20p >= ep && e20 < e) {
         out.push({ barIndex: i, ts: cur.time, event: 'ema_bear', direction: 'bearish' });
+      }
+    }
+
+    // EMA 20/50/200 + Wilder RSI(14) trend pullback (matches src/chart/backtester.ts ema_rsi_trend)
+    const e50 = ema50Arr[i];
+    const rsi = rsi14Arr[i];
+    const prevRsi = rsi14Arr[i - 1];
+    if (
+      Number.isFinite(e20) &&
+      Number.isFinite(e50) &&
+      Number.isFinite(rsi) &&
+      Number.isFinite(prevRsi)
+    ) {
+      const bullTrend = e20 > e50 && cur.close > e;
+      const bearTrend = e20 < e50 && cur.close < e;
+      if (bullTrend && prevRsi < 48 && rsi >= 48 && cur.close > cur.open) {
+        out.push({ barIndex: i, ts: cur.time, event: 'ema_rsi_trend', direction: 'bullish' });
+      } else if (bearTrend && prevRsi > 52 && rsi <= 52 && cur.close < cur.open) {
+        out.push({ barIndex: i, ts: cur.time, event: 'ema_rsi_trend', direction: 'bearish' });
       }
     }
   }

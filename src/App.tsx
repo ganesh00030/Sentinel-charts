@@ -97,6 +97,7 @@ import {
   fetchUserAlerts,
   fetchUserLayouts,
   fetchUserWorkspace,
+  fetchVelaDrawingsSnapshot,
   getAccessToken,
   logoutUser,
   placeBybitOrder,
@@ -111,6 +112,7 @@ import {
   saveUserNote,
   saveUserScript,
   saveUserWatchlist,
+  saveVelaDrawingsSnapshot,
   saveWebPushSubscription,
   setAccessToken,
   setupTelegramTopics,
@@ -195,10 +197,12 @@ import {
   type ReplayStartPreset,
 } from './chart/replay';
 import {
+  clearDirtyVelaDrawingSymbols,
   clearVelaDrawingsDoc,
   EMPTY_VELA_DRAWING_UI_STATE,
-  loadAllVelaDrawingsDocs,
+  loadDirtyVelaDrawingSymbols,
   loadVelaDrawingsDoc,
+  loadVelaDrawingsSyncMap,
   loadVelaDrawingsUpdatedAtMs,
   loadVelaToolTemplates,
   mergeDrawingTemplatesUnion,
@@ -287,7 +291,12 @@ import { IntervalQuickInputModal } from './components/IntervalQuickInputModal';
 import { DesktopShortcutsModal } from './components/DesktopShortcutsModal';
 import { MobileAllSettingsSheet } from './components/MobileAllSettingsSheet';
 import { FloatingFavoritesBar } from './components/FloatingFavoritesBar';
-import { StrategyBacktestPanel } from './components/StrategyBacktestPanel';
+import {
+  StrategyBacktestPanel,
+  type BacktestStrategySeed,
+} from './components/StrategyBacktestPanel';
+import type { BacktestChartOverlayState } from './chart/backtestMarkers';
+import type { BacktestStrategyId } from './chart/backtester';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -302,8 +311,9 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useFirebase } from './contexts/FirebaseContext';
 import {
+  buildBoundedDrawingsPayload,
   buildBoundedUiStateJson,
-  buildCanonicalDrawingsSig,
+  buildCanonicalDrawingsSyncSig,
   buildCanonicalWorkspaceSig,
   createFirebaseAlert,
   deleteFirebaseAlert,
@@ -313,6 +323,7 @@ import {
   normalizeScopedChartViewportState,
   normalizeWorkspacePanesForSync,
   parseFirebaseUiStateJson,
+  reconcileCrossDeviceDrawingsMaps,
   resolveScopedWorkspaceChartUpdate,
   saveFirebaseBybitAccountNames,
   saveFirebaseDrawings,
@@ -327,6 +338,7 @@ import {
   toggleFirebaseAlert,
   type FirebaseWorkspaceData,
   type ScopedChartViewportState,
+  type SyncDrawingEntryLike,
   type WorkspaceDeviceKind,
 } from './lib/firebaseSync';
 import {
@@ -340,6 +352,7 @@ import {
   cancelAllPaperOrders,
   cancelPaperOrder,
   closeAllPaperPositionsForSymbol,
+  clearLegacyGlobalPaperAccount,
   closePaperPosition,
   closePartialPaperPosition,
   combineReconcileCandles,
@@ -1089,9 +1102,12 @@ export default function App() {
   const rightResizeStartRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [bottomDrawerOpen, setBottomDrawerOpen] = useState(false);
   const [bottomTab, setBottomTab] = useState<BottomDrawerTab>('paper');
-  const [paperAccount, setPaperAccount] = useState<PaperAccountState>(() => loadPaperAccount());
+  const [paperAccount, setPaperAccount] = useState<PaperAccountState>(() =>
+    createDefaultPaperAccount()
+  );
   const paperAccountRef = useRef<PaperAccountState>(paperAccount);
   paperAccountRef.current = paperAccount;
+  const paperAccountUserIdRef = useRef<string | null>(null);
   const prevPaperFillSnapshotRef = useRef<PaperAccountState | null>(null);
   const seenLocalPaperFillIdsRef = useRef<Set<string>>(new Set());
   // Shared Live Bybit Multi-Account State (2 simultaneous accounts: bybit_1 & bybit_2)
@@ -1296,9 +1312,24 @@ export default function App() {
   const suppressFirebaseWsPushUntilMsRef = useRef<number>(0);
   const suppressedRemoteFirebaseSigRef = useRef<string>('');
   const firebaseDrawingsHydratedRef = useRef(false);
+  const backendDrawingsHydratedRef = useRef(false);
   const lastFirebaseDrawingsSigRef = useRef<string>('');
+  const lastBackendDrawingsSigRef = useRef<string>('');
+  const inFlightFirebaseDrawingsSigRef = useRef<string>('');
+  const inFlightBackendDrawingsSigRef = useRef<string>('');
+  const lastSyncedDrawingsMapRef = useRef<Record<string, SyncDrawingEntryLike>>({});
   const lastAppliedDrawingsTsRef = useRef<number>(loadVelaDrawingsUpdatedAtMs());
-  const localDrawingsDirtyRef = useRef(false);
+  const localDrawingsDirtyRef = useRef(loadDirtyVelaDrawingSymbols().length > 0);
+  const scheduleDrawingsPushRef = useRef<((delayMs?: number) => void) | null>(null);
+  const applyRemoteDrawingsRef = useRef<
+    ((input: {
+      drawingsBySymbolJson: string;
+      updatedAtMs?: number;
+      sourceClientId?: string;
+      transport: 'firebase' | 'backend';
+      isInitialHydration: boolean;
+    }) => void) | null
+  >(null);
   const lastLocalWatchlistTsRef = useRef<number>(loadWatchlistsUpdatedAtMs());
   const buildFirebaseWorkspacePayloadRef = useRef<(() => FirebaseWorkspaceData) | null>(null);
   const applyRemoteWorkspaceUiRef = useRef<
@@ -1412,6 +1443,15 @@ export default function App() {
   }, []);
   const [goToDateRequest, setGoToDateRequest] = useState<GoToDateRequest | null>(null);
   const [backtestModalOpen, setBacktestModalOpen] = useState(false);
+  const [backtestOverlay, setBacktestOverlay] = useState<BacktestChartOverlayState | null>(null);
+  const [selectedBacktestTradeId, setSelectedBacktestTradeId] = useState<string | null>(null);
+  const [backtestStrategySeed, setBacktestStrategySeed] = useState<BacktestStrategySeed | null>(
+    null
+  );
+  const handleDismissBacktestOverlay = useCallback(() => {
+    setBacktestOverlay(null);
+    setSelectedBacktestTradeId(null);
+  }, []);
   const handleJumpToCandleTime = useCallback((targetTimeSec: number) => {
     setGoToDateRequest({ mode: 'date', targetTimeSec, nonce: Date.now() });
     setBacktestModalOpen(false);
@@ -2124,6 +2164,8 @@ export default function App() {
       }
 
       if (msg.type === 'paper_account_updated') {
+        const ownerUserId = paperAccountUserIdRef.current;
+        if (!ownerUserId) return;
         if (msg.sourceClientId && msg.sourceClientId === paperSyncClientIdRef.current) {
           return;
         }
@@ -2142,7 +2184,7 @@ export default function App() {
         }
         const sig = paperAccountContentSig(incoming);
         lastSyncedPaperSigRef.current = sig;
-        savePaperAccount(incoming);
+        savePaperAccount(incoming, ownerUserId);
         setPaperAccount(incoming);
         return;
       }
@@ -2159,6 +2201,25 @@ export default function App() {
               ? msg.updatedAtMs
               : Date.parse(msg.updatedAt) || Date.now(),
           sourceLabel: 'Synced across devices',
+        });
+        return;
+      }
+
+      if (msg.type === 'drawings_updated') {
+        if (msg.sourceClientId && msg.sourceClientId === paperSyncClientIdRef.current) {
+          return;
+        }
+        applyRemoteDrawingsRef.current?.({
+          drawingsBySymbolJson: msg.drawingsBySymbolJson,
+          updatedAtMs:
+            typeof msg.updatedAtMs === 'number' && Number.isFinite(msg.updatedAtMs)
+              ? msg.updatedAtMs
+              : typeof msg.updatedAt === 'number' && Number.isFinite(msg.updatedAt)
+                ? msg.updatedAt
+                : Date.now(),
+          sourceClientId: msg.sourceClientId,
+          transport: 'backend',
+          isInitialHydration: !backendDrawingsHydratedRef.current,
         });
         return;
       }
@@ -2441,10 +2502,12 @@ export default function App() {
     };
   }, [isResizingRightSidebar]);
 
-  // Persist global Vela Paper Trading account locally + sync to cloud across desktop & mobile devices
+  // Persist Vela Paper Trading account strictly per signed-in user + sync across that user's devices
   useEffect(() => {
-    savePaperAccount(paperAccount);
-    if (!user || !paperCloudHydratedRef.current) return;
+    const activeUserId = user?.id ?? null;
+    if (!activeUserId || paperAccountUserIdRef.current !== activeUserId) return;
+    savePaperAccount(paperAccount, activeUserId);
+    if (!paperCloudHydratedRef.current) return;
 
     const sig = paperAccountContentSig(paperAccount);
     if (sig === lastSyncedPaperSigRef.current) return;
@@ -2464,13 +2527,15 @@ export default function App() {
         clearTimeout(paperCloudPushTimerRef.current);
         paperCloudPushTimerRef.current = null;
       }
+      if (paperAccountUserIdRef.current !== activeUserId) return;
       lastSyncedPaperSigRef.current = sig;
       void savePaperAccountCloud(payload, clientId)
         .then((res) => {
+          if (paperAccountUserIdRef.current !== activeUserId) return;
           if (res?.paperAccount) {
             const serverState = sanitizePaperAccountState(res.paperAccount);
             if (paperAccountContentSig(paperAccountRef.current) === sig) {
-              savePaperAccount(serverState);
+              savePaperAccount(serverState, activeUserId);
               if ((paperAccountRef.current.updatedAt ?? 0) !== (serverState.updatedAt ?? 0)) {
                 setPaperAccount((prev) =>
                   paperAccountContentSig(prev) === sig
@@ -2483,7 +2548,10 @@ export default function App() {
         })
         .catch(() => {
           // Reset signature on network failure so next edit or reconnect retries cloud push
-          if (lastSyncedPaperSigRef.current === sig) {
+          if (
+            paperAccountUserIdRef.current === activeUserId &&
+            lastSyncedPaperSigRef.current === sig
+          ) {
             lastSyncedPaperSigRef.current = '';
           }
         });
@@ -2522,10 +2590,23 @@ export default function App() {
     let disposed = false;
 
     const pullRemotePaperAccount = () => {
-      if (disposed || !paperCloudHydratedRef.current) return;
+      const targetUserId = user.id;
+      if (
+        disposed ||
+        !paperCloudHydratedRef.current ||
+        paperAccountUserIdRef.current !== targetUserId
+      ) {
+        return;
+      }
       void fetchPaperAccount()
         .then((res) => {
-          if (disposed || !res?.paperAccount) return;
+          if (
+            disposed ||
+            !res?.paperAccount ||
+            paperAccountUserIdRef.current !== targetUserId
+          ) {
+            return;
+          }
           const remote = sanitizePaperAccountState({
             ...res.paperAccount,
             updatedAt: res.updatedAt || res.paperAccount.updatedAt || 0,
@@ -2537,7 +2618,7 @@ export default function App() {
           const localSig = paperAccountContentSig(local);
           if (remoteSig !== localSig && remoteTs > localTs) {
             lastSyncedPaperSigRef.current = remoteSig;
-            savePaperAccount(remote);
+            savePaperAccount(remote, targetUserId);
             setPaperAccount(remote);
           }
         })
@@ -4102,6 +4183,25 @@ export default function App() {
     [activePaneId, syncConfig.timeframe]
   );
 
+  const handleSelectBacktestScanResult = useCallback(
+    (result: {
+      symbol: string;
+      interval: BybitInterval;
+      strategyId: BacktestStrategyId;
+      partialTpBeEnabled: boolean;
+    }) => {
+      setBacktestStrategySeed({
+        strategyId: result.strategyId,
+        partialTpBeEnabled: result.partialTpBeEnabled,
+        nonce: Date.now(),
+      });
+      setSelectedBacktestTradeId(null);
+      handleSelectSymbol(result.symbol);
+      handleChangeInterval(result.interval);
+    },
+    [handleSelectSymbol, handleChangeInterval]
+  );
+
   const handleChangeChartType = useCallback(
     (nextType: ChartType) => {
       setPanes((prev) =>
@@ -4722,18 +4822,43 @@ export default function App() {
       const payload = buildFirebaseWorkspacePayloadRef.current?.();
       const contentSig = payload ? buildCanonicalWorkspaceSig(payload) : '';
       const nowMs = payload?.updatedAtMs ?? Date.now();
-      const allDrawings = loadAllVelaDrawingsDocs();
+      const allDrawings = loadVelaDrawingsSyncMap();
+      const drawingsSig = buildCanonicalDrawingsSyncSig(allDrawings);
       if (firebaseUser && userDocReady && payload) {
         lastFirebaseWsSigRef.current = contentSig;
         lastAppliedFirebaseWsTsRef.current = nowMs;
         saveTasks.push(saveFirebaseWorkspace(firebaseUser.uid, payload));
         saveTasks.push(
-          saveFirebaseDrawings(firebaseUser.uid, allDrawings, paperSyncClientIdRef.current)
+          saveFirebaseDrawings(firebaseUser.uid, allDrawings, paperSyncClientIdRef.current, nowMs).then(
+            (res) => {
+              lastFirebaseDrawingsSigRef.current = drawingsSig;
+              if (!user || !getAccessToken() || lastBackendDrawingsSigRef.current === drawingsSig) {
+                clearDirtyVelaDrawingSymbols(res.includedSymbols);
+                localDrawingsDirtyRef.current = loadDirtyVelaDrawingSymbols().length > 0;
+              }
+            }
+          )
         );
       }
       if (user && getAccessToken() && payload) {
         lastBackendUiSigRef.current = contentSig;
         lastAppliedBackendUiTsRef.current = nowMs;
+        const boundedDrawings = buildBoundedDrawingsPayload(allDrawings, 900_000);
+        saveTasks.push(
+          saveVelaDrawingsSnapshot(boundedDrawings.json, paperSyncClientIdRef.current, nowMs).then(
+            () => {
+              lastBackendDrawingsSigRef.current = drawingsSig;
+              if (
+                !firebaseUser ||
+                !userDocReady ||
+                lastFirebaseDrawingsSigRef.current === drawingsSig
+              ) {
+                clearDirtyVelaDrawingSymbols(boundedDrawings.includedSymbols);
+                localDrawingsDirtyRef.current = loadDirtyVelaDrawingSymbols().length > 0;
+              }
+            }
+          )
+        );
         const boundedJson =
           buildBoundedUiStateJson(payload.uiStateJson) ??
           payload.uiStateJson ??
@@ -5376,7 +5501,12 @@ export default function App() {
             JSON.stringify(prev) === JSON.stringify(nextFavTf) ? prev : nextFavTf
           );
         }
-        if (rich.paperAccount && typeof rich.paperAccount === 'object') {
+        if (
+          rich.paperAccount &&
+          typeof rich.paperAccount === 'object' &&
+          paperAccountUserIdRef.current
+        ) {
+          const ownerUserId = paperAccountUserIdRef.current;
           const incomingPaper = sanitizePaperAccountState(rich.paperAccount);
           const curPaper = paperAccountRef.current;
           const incomingPaperTs = incomingPaper.updatedAt ?? 0;
@@ -5391,7 +5521,7 @@ export default function App() {
             const mergedSig = paperAccountContentSig(merged.state);
             if (mergedSig !== paperAccountContentSig(curPaper)) {
               lastSyncedPaperSigRef.current = mergedSig;
-              savePaperAccount(merged.state);
+              savePaperAccount(merged.state, ownerUserId);
               setPaperAccount(merged.state);
             }
           }
@@ -5532,6 +5662,21 @@ export default function App() {
     auth: AuthResponse,
     options?: { isRestore?: boolean; isFirebaseBridge?: boolean }
   ) => {
+    const targetUserId = auth.user.id;
+    if (paperAccountUserIdRef.current !== targetUserId) {
+      if (paperCloudPushTimerRef.current) {
+        clearTimeout(paperCloudPushTimerRef.current);
+        paperCloudPushTimerRef.current = null;
+      }
+      paperAccountUserIdRef.current = targetUserId;
+      paperCloudHydratedRef.current = false;
+      lastSyncedPaperSigRef.current = '';
+      prevPaperFillSnapshotRef.current = null;
+      seenLocalPaperFillIdsRef.current.clear();
+      const scopedLocal = loadPaperAccount(targetUserId);
+      paperAccountRef.current = scopedLocal;
+      setPaperAccount(scopedLocal);
+    }
     setAccessToken(auth.token);
     setUser(auth.user);
     void saveNativeAuthToken(auth.token);
@@ -5685,6 +5830,26 @@ export default function App() {
           }
         }
       }
+      if (ws?.velaDrawings?.drawingsBySymbolJson) {
+        applyRemoteDrawingsRef.current?.({
+          drawingsBySymbolJson: ws.velaDrawings.drawingsBySymbolJson,
+          updatedAtMs:
+            typeof ws.velaDrawings.updatedAt === 'number' && Number.isFinite(ws.velaDrawings.updatedAt)
+              ? ws.velaDrawings.updatedAt
+              : 0,
+          transport: 'backend',
+          isInitialHydration: !backendDrawingsHydratedRef.current,
+        });
+      } else {
+        const wasBackendDrawingsHydrated = backendDrawingsHydratedRef.current;
+        backendDrawingsHydratedRef.current = true;
+        if (!wasBackendDrawingsHydrated) {
+          const localSyncMap = loadVelaDrawingsSyncMap();
+          if (Object.keys(localSyncMap).length > 0) {
+            scheduleDrawingsPushRef.current?.(200);
+          }
+        }
+      }
       if (Array.isArray(ws?.scripts) && ws.scripts.length > 0) setCustomScripts(ws.scripts);
       if (!firebaseUser || !userDocReady) {
         if (Array.isArray(ws?.notes)) setNotes(ws.notes);
@@ -5775,16 +5940,19 @@ export default function App() {
         }).catch(() => {});
       }
 
-      // Hydrate & reconcile cross-device Paper Trading account (desktop <-> mobile)
+      // Hydrate & reconcile cross-device Paper Trading account strictly for this authenticated user
+      if (paperAccountUserIdRef.current !== targetUserId) return;
+      const scopedLocalPaper = loadPaperAccount(targetUserId);
       const mergedPaper = resolveMergedPaperAccount(
-        paperAccountRef.current,
+        scopedLocalPaper,
         ws?.paperAccount ?? null
       );
       const mergedSig = paperAccountContentSig(mergedPaper.state);
       lastSyncedPaperSigRef.current = mergedSig;
       paperCloudHydratedRef.current = true;
+      savePaperAccount(mergedPaper.state, targetUserId);
       if (mergedSig !== paperAccountContentSig(paperAccountRef.current)) {
-        savePaperAccount(mergedPaper.state);
+        paperAccountRef.current = mergedPaper.state;
         setPaperAccount(mergedPaper.state);
       }
       if (mergedPaper.shouldPushLocalToCloud) {
@@ -5795,7 +5963,9 @@ export default function App() {
         setSyncNotice('Signed in · Cloud workspace & 24/7 alerts synced');
       }
     } catch {
-      paperCloudHydratedRef.current = true;
+      if (paperAccountUserIdRef.current === targetUserId) {
+        paperCloudHydratedRef.current = true;
+      }
       backendUiHydratedRef.current = true;
       setBackendUiHydrated(true);
       if (!options?.isRestore && !options?.isFirebaseBridge) {
@@ -5879,7 +6049,9 @@ export default function App() {
       sessionSettings,
       chartSettings,
       favoriteTimeframes,
-      paperAccount,
+      ...(paperAccountUserIdRef.current && paperAccountUserIdRef.current === user?.id
+        ? { paperAccount }
+        : {}),
       smcConfigEpoch: SMC_JSON_REPLACEMENT_EPOCH,
       smcRules: loadSmcSentinelRules(),
       smcWatchlist: loadAlertsWatchlist(),
@@ -6040,6 +6212,8 @@ export default function App() {
       suppressFirebaseWsPushUntilMsRef.current = 0;
       firebaseDrawingsHydratedRef.current = false;
       lastFirebaseDrawingsSigRef.current = '';
+      inFlightFirebaseDrawingsSigRef.current = '';
+      lastSyncedDrawingsMapRef.current = {};
       remoteDesktopChartStateRef.current = null;
       remoteMobileChartStateRef.current = null;
       drawingTemplatesHydratedRef.current = false;
@@ -6148,149 +6322,30 @@ export default function App() {
       }
     );
 
-    let drawingsPushTimer: ReturnType<typeof setTimeout> | null = null;
-    const flushLocalDrawingsToFirebase = () => {
-      if (drawingsPushTimer) {
-        clearTimeout(drawingsPushTimer);
-        drawingsPushTimer = null;
-      }
-      if (!firebaseDrawingsHydratedRef.current) return;
-      const allDocs = loadAllVelaDrawingsDocs();
-      const sig = buildCanonicalDrawingsSig(allDocs);
-      localDrawingsDirtyRef.current = false;
-      if (sig === lastFirebaseDrawingsSigRef.current) return;
-      lastFirebaseDrawingsSigRef.current = sig;
-      const now = Date.now();
-      lastAppliedDrawingsTsRef.current = Math.max(lastAppliedDrawingsTsRef.current, now);
-      saveVelaDrawingsUpdatedAtMs(lastAppliedDrawingsTsRef.current);
-      void saveFirebaseDrawings(uid, allDocs, paperSyncClientIdRef.current).catch((err) => {
-        localDrawingsDirtyRef.current = true;
-        reportFirestoreSyncError(err);
-      });
-    };
-
     const unsubDrawings = subscribeFirebaseDrawings(
       uid,
       (snap) => {
         if (!snap) {
           firebaseDrawingsHydratedRef.current = true;
-          const localDocs = loadAllVelaDrawingsDocs();
-          if (Object.keys(localDocs).length > 0) {
-            lastFirebaseDrawingsSigRef.current = buildCanonicalDrawingsSig(localDocs);
-            localDrawingsDirtyRef.current = false;
-            void saveFirebaseDrawings(uid, localDocs, paperSyncClientIdRef.current).catch(
-              reportFirestoreSyncError
-            );
+          const localSyncMap = loadVelaDrawingsSyncMap();
+          if (Object.keys(localSyncMap).length > 0) {
+            scheduleDrawingsPushRef.current?.(150);
           }
           return;
         }
         const wasHydrated = firebaseDrawingsHydratedRef.current;
         firebaseDrawingsHydratedRef.current = true;
         if (wasHydrated && snap.sourceClientId === paperSyncClientIdRef.current) return;
-        try {
-          const parsed = JSON.parse(snap.drawingsBySymbolJson) as Record<
-            string,
-            Parameters<typeof saveVelaDrawingsDoc>[1]
-          >;
-          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-          const snapTs = typeof snap.updatedAtMs === 'number' && Number.isFinite(snap.updatedAtMs) ? snap.updatedAtMs : 0;
-          const localDocs = loadAllVelaDrawingsDocs();
-          const localTs = Math.max(lastAppliedDrawingsTsRef.current, loadVelaDrawingsUpdatedAtMs());
-
-          // Never let a stale remote snapshot clobber pending local edits or newer offline drawings
-          if (localDrawingsDirtyRef.current && localTs > snapTs) {
-            return;
-          }
-          if (!wasHydrated && localTs > snapTs && Object.keys(localDocs).length > 0) {
-            lastFirebaseDrawingsSigRef.current = '';
-            flushLocalDrawingsToFirebase();
-            return;
-          }
-
-          // First hydration from un-timestamped local storage: merge local-only symbols/drawings so none vanish
-          let authoritativeMap = parsed;
-          let needsMergedPush = false;
-          if (!wasHydrated && localTs === 0 && Object.keys(localDocs).length > 0) {
-            const mergedMap: Record<string, Parameters<typeof saveVelaDrawingsDoc>[1]> = { ...parsed };
-            for (const [sym, localDoc] of Object.entries(localDocs)) {
-              if (!localDoc || !Array.isArray(localDoc.drawings) || localDoc.drawings.length === 0) continue;
-              const remoteDoc = mergedMap[sym];
-              if (!remoteDoc || !Array.isArray(remoteDoc.drawings) || remoteDoc.drawings.length === 0) {
-                mergedMap[sym] = localDoc;
-                needsMergedPush = true;
-              } else {
-                const seenIds = new Set(remoteDoc.drawings.map((d) => d.id));
-                const extraLocal = localDoc.drawings.filter((d) => !seenIds.has(d.id));
-                if (extraLocal.length > 0) {
-                  mergedMap[sym] = {
-                    ...remoteDoc,
-                    drawings: [...remoteDoc.drawings, ...extraLocal],
-                  };
-                  needsMergedPush = true;
-                }
-              }
-            }
-            authoritativeMap = mergedMap;
-          }
-
-          const incomingSig = buildCanonicalDrawingsSig(authoritativeMap);
-          const localSig = buildCanonicalDrawingsSig(localDocs);
-          if (incomingSig === lastFirebaseDrawingsSigRef.current && incomingSig === localSig) {
-            return;
-          }
-          lastFirebaseDrawingsSigRef.current = incomingSig;
-          localDrawingsDirtyRef.current = false;
-          if (snapTs > 0) {
-            lastAppliedDrawingsTsRef.current = Math.max(lastAppliedDrawingsTsRef.current, snapTs);
-            saveVelaDrawingsUpdatedAtMs(lastAppliedDrawingsTsRef.current);
-          }
-
-          // Apply cross-device deletions for any symbol removed on the other device
-          for (const localSym of Object.keys(localDocs)) {
-            const remoteEntry = authoritativeMap[localSym];
-            if (!remoteEntry || !Array.isArray(remoteEntry.drawings) || remoteEntry.drawings.length === 0) {
-              clearVelaDrawingsDoc(localSym, { silent: true, source: 'cloud-sync' });
-            }
-          }
-
-          for (const [sym, docVal] of Object.entries(authoritativeMap)) {
-            if (docVal && Array.isArray(docVal.drawings)) {
-              saveVelaDrawingsDoc(sym, docVal, { silent: true, source: 'cloud-sync' });
-            }
-          }
-
-          if (needsMergedPush) {
-            void saveFirebaseDrawings(uid, authoritativeMap, paperSyncClientIdRef.current).catch(
-              reportFirestoreSyncError
-            );
-          }
-        } catch {
-          // Ignore malformed cloud drawings snapshot
-        }
+        applyRemoteDrawingsRef.current?.({
+          drawingsBySymbolJson: snap.drawingsBySymbolJson,
+          updatedAtMs: snap.updatedAtMs,
+          sourceClientId: snap.sourceClientId,
+          transport: 'firebase',
+          isInitialHydration: !wasHydrated,
+        });
       },
       reportFirestoreSyncError
     );
-
-    const unsubLocalDrawings = onVelaDrawingsSaved(() => {
-      if (!firebaseDrawingsHydratedRef.current) return;
-      localDrawingsDirtyRef.current = true;
-      lastAppliedDrawingsTsRef.current = Math.max(lastAppliedDrawingsTsRef.current, Date.now());
-      if (drawingsPushTimer) clearTimeout(drawingsPushTimer);
-      drawingsPushTimer = setTimeout(flushLocalDrawingsToFirebase, 600);
-    });
-
-    const onBackgroundFlushDrawings = () => {
-      if (
-        drawingsPushTimer &&
-        (typeof document === 'undefined' || document.visibilityState === 'hidden')
-      ) {
-        flushLocalDrawingsToFirebase();
-      }
-    };
-    window.addEventListener('pagehide', onBackgroundFlushDrawings);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onBackgroundFlushDrawings);
-    }
 
     const unsubNotes = subscribeFirebaseNotes(
       uid,
@@ -6329,19 +6384,347 @@ export default function App() {
     );
 
     return () => {
-      window.removeEventListener('pagehide', onBackgroundFlushDrawings);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onBackgroundFlushDrawings);
-      }
-      if (drawingsPushTimer) clearTimeout(drawingsPushTimer);
       unsubProfile();
       unsubWorkspace();
       unsubDrawings();
-      unsubLocalDrawings();
       unsubNotes();
       unsubAlerts();
     };
   }, [authReady, firebaseUser, userDocReady, firebaseError]);
+
+  // Unified non-destructive cross-device drawings sync engine (Firebase + Backend REST/WS + offline dirty queue)
+  useEffect(() => {
+    let disposed = false;
+    let pushTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
+
+    const clearTimers = () => {
+      if (pushTimer) {
+        clearTimeout(pushTimer);
+        pushTimer = null;
+      }
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const canPushFirebase = () =>
+      Boolean(firebaseUser && userDocReady && firebaseDrawingsHydratedRef.current);
+    const canPushBackend = () =>
+      Boolean(user && getAccessToken() && backendDrawingsHydratedRef.current);
+
+    const reportDrawingsSyncError = (err: unknown) => {
+      const raw = err instanceof Error ? err.message : String(err ?? '');
+      let detail = raw;
+      try {
+        const parsed = JSON.parse(raw) as { error?: string; path?: string };
+        if (parsed?.error) {
+          detail = parsed.path ? `${parsed.error} (${parsed.path})` : parsed.error;
+        }
+      } catch {
+        // Keep raw message
+      }
+      setSyncNotice(`Drawings sync error: ${detail.slice(0, 120)}`);
+    };
+
+    const scheduleRetry = () => {
+      if (disposed || retryTimer) return;
+      const delayMs = Math.min(30_000, 2_000 * 2 ** Math.min(retryAttempt, 4));
+      retryAttempt += 1;
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        if (!disposed) flushNow();
+      }, delayMs);
+    };
+
+    const maybeClearDirtySymbols = (includedSymbols: readonly string[], sig: string) => {
+      const fbReady = canPushFirebase();
+      const beReady = canPushBackend();
+      const fbDone = !fbReady || lastFirebaseDrawingsSigRef.current === sig;
+      const beDone = !beReady || lastBackendDrawingsSigRef.current === sig;
+      if (fbDone && beDone) {
+        clearDirtyVelaDrawingSymbols(includedSymbols);
+        localDrawingsDirtyRef.current = loadDirtyVelaDrawingSymbols().length > 0;
+        retryAttempt = 0;
+      }
+    };
+
+    const schedulePush = (delayMs = 600) => {
+      if (disposed) return;
+      if (pushTimer) clearTimeout(pushTimer);
+      pushTimer = setTimeout(() => {
+        pushTimer = null;
+        flushNow();
+      }, delayMs);
+    };
+
+    const flushNow = () => {
+      if (disposed) return;
+      if (pushTimer) {
+        clearTimeout(pushTimer);
+        pushTimer = null;
+      }
+      const fbReady = canPushFirebase();
+      const beReady = canPushBackend();
+      if (!fbReady && !beReady) return;
+
+      const localSyncMap = loadVelaDrawingsSyncMap();
+      const sig = buildCanonicalDrawingsSyncSig(localSyncMap);
+      const pushTs = Math.max(lastAppliedDrawingsTsRef.current, loadVelaDrawingsUpdatedAtMs(), Date.now());
+      lastAppliedDrawingsTsRef.current = pushTs;
+      saveVelaDrawingsUpdatedAtMs(pushTs);
+
+      if (fbReady && firebaseUser) {
+        if (sig !== lastFirebaseDrawingsSigRef.current && sig !== inFlightFirebaseDrawingsSigRef.current) {
+          const uid = firebaseUser.uid;
+          inFlightFirebaseDrawingsSigRef.current = sig;
+          void saveFirebaseDrawings(uid, localSyncMap, paperSyncClientIdRef.current, pushTs)
+            .then((res) => {
+              if (inFlightFirebaseDrawingsSigRef.current === sig) {
+                inFlightFirebaseDrawingsSigRef.current = '';
+              }
+              if (disposed) return;
+              let persistedSig = sig;
+              try {
+                const persistedObj = JSON.parse(res.json) as Record<string, SyncDrawingEntryLike>;
+                persistedSig = buildCanonicalDrawingsSyncSig(persistedObj);
+                lastSyncedDrawingsMapRef.current = {
+                  ...lastSyncedDrawingsMapRef.current,
+                  ...persistedObj,
+                };
+              } catch {
+                // Keep sig fallback
+              }
+              lastFirebaseDrawingsSigRef.current = persistedSig;
+              maybeClearDirtySymbols(res.includedSymbols, sig);
+              const latestSig = buildCanonicalDrawingsSyncSig(loadVelaDrawingsSyncMap());
+              if (latestSig !== persistedSig && latestSig !== inFlightFirebaseDrawingsSigRef.current) {
+                schedulePush(250);
+              }
+            })
+            .catch((err) => {
+              if (inFlightFirebaseDrawingsSigRef.current === sig) {
+                inFlightFirebaseDrawingsSigRef.current = '';
+              }
+              if (disposed) return;
+              localDrawingsDirtyRef.current = true;
+              reportDrawingsSyncError(err);
+              scheduleRetry();
+            });
+        }
+      }
+
+      if (beReady) {
+        if (sig !== lastBackendDrawingsSigRef.current && sig !== inFlightBackendDrawingsSigRef.current) {
+          const bounded = buildBoundedDrawingsPayload(localSyncMap, 900_000);
+          inFlightBackendDrawingsSigRef.current = sig;
+          void saveVelaDrawingsSnapshot(bounded.json, paperSyncClientIdRef.current, pushTs)
+            .then(() => {
+              if (inFlightBackendDrawingsSigRef.current === sig) {
+                inFlightBackendDrawingsSigRef.current = '';
+              }
+              if (disposed) return;
+              let persistedSig = sig;
+              try {
+                const persistedObj = JSON.parse(bounded.json) as Record<string, SyncDrawingEntryLike>;
+                persistedSig = buildCanonicalDrawingsSyncSig(persistedObj);
+                lastSyncedDrawingsMapRef.current = {
+                  ...lastSyncedDrawingsMapRef.current,
+                  ...persistedObj,
+                };
+              } catch {
+                // Keep sig fallback
+              }
+              lastBackendDrawingsSigRef.current = persistedSig;
+              maybeClearDirtySymbols(bounded.includedSymbols, sig);
+              const latestSig = buildCanonicalDrawingsSyncSig(loadVelaDrawingsSyncMap());
+              if (latestSig !== persistedSig && latestSig !== inFlightBackendDrawingsSigRef.current) {
+                schedulePush(250);
+              }
+            })
+            .catch(() => {
+              if (inFlightBackendDrawingsSigRef.current === sig) {
+                inFlightBackendDrawingsSigRef.current = '';
+              }
+              if (disposed) return;
+              localDrawingsDirtyRef.current = true;
+              scheduleRetry();
+            });
+        }
+      }
+    };
+
+    const applyRemoteDrawings = (input: {
+      drawingsBySymbolJson: string;
+      updatedAtMs?: number;
+      sourceClientId?: string;
+      transport: 'firebase' | 'backend';
+      isInitialHydration: boolean;
+    }) => {
+      if (disposed) return;
+      if (input.transport === 'backend') {
+        backendDrawingsHydratedRef.current = true;
+      } else {
+        firebaseDrawingsHydratedRef.current = true;
+      }
+      if (!input.isInitialHydration && input.sourceClientId === paperSyncClientIdRef.current) {
+        return;
+      }
+      try {
+        const parsed = JSON.parse(input.drawingsBySymbolJson) as Record<
+          string,
+          SyncDrawingEntryLike
+        >;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+
+        const remoteSig = buildCanonicalDrawingsSyncSig(parsed);
+        const snapTs =
+          typeof input.updatedAtMs === 'number' && Number.isFinite(input.updatedAtMs)
+            ? input.updatedAtMs
+            : 0;
+        const localMap = loadVelaDrawingsSyncMap();
+        const dirtySymbols = loadDirtyVelaDrawingSymbols();
+        const localTs = Math.max(lastAppliedDrawingsTsRef.current, loadVelaDrawingsUpdatedAtMs());
+
+        const reconciled = reconcileCrossDeviceDrawingsMaps({
+          localMap: localMap as unknown as Record<string, SyncDrawingEntryLike>,
+          remoteMap: parsed,
+          dirtySymbols,
+          isInitialHydration: input.isInitialHydration,
+          remoteSnapshotTs: snapTs,
+          localSnapshotTs: localTs,
+          lastSyncedMap: lastSyncedDrawingsMapRef.current,
+        });
+
+        if (input.transport === 'firebase') {
+          lastFirebaseDrawingsSigRef.current = remoteSig;
+        } else {
+          lastBackendDrawingsSigRef.current = remoteSig;
+        }
+
+        const nextSyncedBaseline: Record<string, SyncDrawingEntryLike> = {
+          ...lastSyncedDrawingsMapRef.current,
+        };
+        for (const [rawSym, entry] of Object.entries(parsed)) {
+          const sym = rawSym.trim().toUpperCase();
+          if (sym && entry && typeof entry === 'object' && !Array.isArray(entry)) {
+            nextSyncedBaseline[sym] = entry;
+          }
+        }
+        lastSyncedDrawingsMapRef.current = nextSyncedBaseline;
+
+        if (snapTs > 0) {
+          lastAppliedDrawingsTsRef.current = Math.max(lastAppliedDrawingsTsRef.current, snapTs);
+          saveVelaDrawingsUpdatedAtMs(lastAppliedDrawingsTsRef.current);
+        }
+
+        for (const sym of reconciled.deletedSymbols) {
+          const remoteEntry = reconciled.mergedMap[sym];
+          const deletedAtMs =
+            typeof remoteEntry?.deletedAtMs === 'number' && Number.isFinite(remoteEntry.deletedAtMs)
+              ? remoteEntry.deletedAtMs
+              : snapTs || Date.now();
+          const updatedAtMs =
+            typeof remoteEntry?.updatedAtMs === 'number' && Number.isFinite(remoteEntry.updatedAtMs)
+              ? remoteEntry.updatedAtMs
+              : deletedAtMs;
+          clearVelaDrawingsDoc(sym, {
+            silent: true,
+            source: 'cloud-sync',
+            updatedAtMs,
+            deletedAtMs,
+          });
+        }
+
+        for (const sym of reconciled.changedSymbols) {
+          const docVal = reconciled.mergedMap[sym];
+          if (docVal && Array.isArray(docVal.drawings)) {
+            const updatedAtMs =
+              typeof docVal.updatedAtMs === 'number' && Number.isFinite(docVal.updatedAtMs)
+                ? docVal.updatedAtMs
+                : snapTs || Date.now();
+            saveVelaDrawingsDoc(
+              sym,
+              docVal as Parameters<typeof saveVelaDrawingsDoc>[1],
+              {
+                silent: true,
+                source: 'cloud-sync',
+                updatedAtMs,
+              }
+            );
+          }
+        }
+
+        const mergedSig = buildCanonicalDrawingsSyncSig(reconciled.mergedMap);
+        const otherTransportNeedsPush =
+          (canPushFirebase() && lastFirebaseDrawingsSigRef.current !== mergedSig) ||
+          (canPushBackend() && lastBackendDrawingsSigRef.current !== mergedSig);
+
+        if (reconciled.shouldPushMergedToRemote || otherTransportNeedsPush || dirtySymbols.length > 0) {
+          schedulePush(250);
+        } else {
+          localDrawingsDirtyRef.current = false;
+        }
+      } catch {
+        // Ignore malformed cloud drawings snapshot
+      }
+    };
+
+    scheduleDrawingsPushRef.current = schedulePush;
+    applyRemoteDrawingsRef.current = applyRemoteDrawings;
+
+    const unsubLocalDrawings = onVelaDrawingsSaved(() => {
+      localDrawingsDirtyRef.current = true;
+      lastAppliedDrawingsTsRef.current = Math.max(lastAppliedDrawingsTsRef.current, Date.now());
+      if (canPushFirebase() || canPushBackend()) {
+        schedulePush(600);
+      }
+    });
+
+    const onBackgroundFlush = () => {
+      if (
+        (pushTimer || loadDirtyVelaDrawingSymbols().length > 0) &&
+        (typeof document === 'undefined' || document.visibilityState === 'hidden')
+      ) {
+        flushNow();
+      }
+    };
+    const onOnlineOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (loadDirtyVelaDrawingSymbols().length > 0 || localDrawingsDirtyRef.current) {
+        schedulePush(100);
+      }
+    };
+
+    window.addEventListener('pagehide', onBackgroundFlush);
+    window.addEventListener('online', onOnlineOrFocus);
+    window.addEventListener('focus', onOnlineOrFocus);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onBackgroundFlush);
+      document.addEventListener('visibilitychange', onOnlineOrFocus);
+    }
+
+    if (loadDirtyVelaDrawingSymbols().length > 0 && (canPushFirebase() || canPushBackend())) {
+      schedulePush(200);
+    }
+
+    return () => {
+      disposed = true;
+      clearTimers();
+      scheduleDrawingsPushRef.current = null;
+      applyRemoteDrawingsRef.current = null;
+      unsubLocalDrawings();
+      window.removeEventListener('pagehide', onBackgroundFlush);
+      window.removeEventListener('online', onOnlineOrFocus);
+      window.removeEventListener('focus', onOnlineOrFocus);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onBackgroundFlush);
+        document.removeEventListener('visibilitychange', onOnlineOrFocus);
+      }
+    };
+  }, [authReady, firebaseUser, userDocReady, user]);
 
   // Real-time debounced Firestore sync whenever any workspace/UI/chart/watchlist/indicator/paper setting changes
   useEffect(() => {
@@ -6504,26 +6887,46 @@ export default function App() {
     let disposed = false;
 
     const pullRemoteWorkspaceLayout = () => {
-      if (disposed || !backendUiHydratedRef.current || !getAccessToken()) return;
-      void fetchUserLayouts()
-        .then((res) => {
-          if (disposed || !Array.isArray(res?.layouts) || res.layouts.length === 0) return;
-          const latest = res.layouts[0];
-          if (!latest?.configJson) return;
-          const parsed = parseFirebaseUiStateJson(latest.configJson);
-          if (parsed?.sourceClientId === paperSyncClientIdRef.current) return;
-          applyRemoteWorkspaceUiRef.current?.({
-            uiStateJson: latest.configJson,
-            layoutType: latest.layoutType,
-            updatedAtMs:
-              typeof parsed?.updatedAtMs === 'number'
-                ? Number(parsed.updatedAtMs)
-                : Date.parse(latest.updatedAt) || undefined,
+      if (disposed || !getAccessToken()) return;
+      if (backendUiHydratedRef.current) {
+        void fetchUserLayouts()
+          .then((res) => {
+            if (disposed || !Array.isArray(res?.layouts) || res.layouts.length === 0) return;
+            const latest = res.layouts[0];
+            if (!latest?.configJson) return;
+            const parsed = parseFirebaseUiStateJson(latest.configJson);
+            if (parsed?.sourceClientId === paperSyncClientIdRef.current) return;
+            applyRemoteWorkspaceUiRef.current?.({
+              uiStateJson: latest.configJson,
+              layoutType: latest.layoutType,
+              updatedAtMs:
+                typeof parsed?.updatedAtMs === 'number'
+                  ? Number(parsed.updatedAtMs)
+                  : Date.parse(latest.updatedAt) || undefined,
+            });
+          })
+          .catch(() => {
+            // Non-fatal background sync check
           });
-        })
-        .catch(() => {
-          // Non-fatal background sync check
-        });
+      }
+      if (backendDrawingsHydratedRef.current) {
+        void fetchVelaDrawingsSnapshot()
+          .then((res) => {
+            if (disposed || !res?.drawingsBySymbolJson) return;
+            applyRemoteDrawingsRef.current?.({
+              drawingsBySymbolJson: res.drawingsBySymbolJson,
+              updatedAtMs: res.updatedAt,
+              transport: 'backend',
+              isInitialHydration: false,
+            });
+          })
+          .catch(() => {
+            // Non-fatal background sync check
+          });
+      }
+      if (loadDirtyVelaDrawingSymbols().length > 0 || localDrawingsDirtyRef.current) {
+        scheduleDrawingsPushRef.current?.(100);
+      }
     };
 
     const onFocusOrVisible = () => {
@@ -6736,8 +7139,19 @@ export default function App() {
       void signOutFirebase().catch(() => {});
     }
     wsRef.current?.authenticate(null);
+    if (paperCloudPushTimerRef.current) {
+      clearTimeout(paperCloudPushTimerRef.current);
+      paperCloudPushTimerRef.current = null;
+    }
+    paperAccountUserIdRef.current = null;
     paperCloudHydratedRef.current = false;
     lastSyncedPaperSigRef.current = '';
+    prevPaperFillSnapshotRef.current = null;
+    seenLocalPaperFillIdsRef.current.clear();
+    clearLegacyGlobalPaperAccount();
+    const emptyPaper = createDefaultPaperAccount();
+    paperAccountRef.current = emptyPaper;
+    setPaperAccount(emptyPaper);
     firebaseWorkspaceHydratedRef.current = false;
     setFirebaseWorkspaceHydrated(false);
     lastFirebaseWsSigRef.current = '';
@@ -6750,7 +7164,12 @@ export default function App() {
     suppressBackendUiPushUntilMsRef.current = 0;
     bridgedFirebaseUidRef.current = null;
     firebaseDrawingsHydratedRef.current = false;
+    backendDrawingsHydratedRef.current = false;
     lastFirebaseDrawingsSigRef.current = '';
+    lastBackendDrawingsSigRef.current = '';
+    inFlightFirebaseDrawingsSigRef.current = '';
+    inFlightBackendDrawingsSigRef.current = '';
+    lastSyncedDrawingsMapRef.current = {};
     setUser(null);
     setSyncNotice('Signed out · Local session');
   };
@@ -7346,6 +7765,15 @@ export default function App() {
                             : chartBybitPositions
                         }
                         executionMarkers={activeExecutionMarkers}
+                        backtestOverlay={
+                          backtestOverlay &&
+                          backtestOverlay.visible &&
+                          backtestOverlay.symbol === pane.symbol &&
+                          backtestOverlay.interval === pane.interval
+                            ? backtestOverlay
+                            : null
+                        }
+                        onDismissBacktestOverlay={handleDismissBacktestOverlay}
                         alerts={alerts}
                         chartSettings={chartSettings}
                         tradePreview={tradePreview}
@@ -7740,6 +8168,33 @@ export default function App() {
           </div>
         )}
 
+        {!isDesktopViewport && !chartFullscreen && mobileTab === 'backtest' && (
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-background">
+            <StrategyBacktestPanel
+              symbol={activeSymbol}
+              interval={activePane.interval}
+              klines={activeKlines}
+              priceScale={activePriceScale}
+              showChartMarkers={Boolean(backtestOverlay?.visible)}
+              selectedTradeId={selectedBacktestTradeId}
+              onSelectTradeId={setSelectedBacktestTradeId}
+              onOverlayChange={setBacktestOverlay}
+              watchlistName={activeWatchlistCollection?.label}
+              watchlistSymbols={activeWatchlistCollection?.symbols}
+              strategySeed={backtestStrategySeed}
+              onSelectScanResult={(res) => {
+                handleSelectBacktestScanResult(res);
+                setMobileTab('chart');
+              }}
+              onJumpToCandleTime={(ts) => {
+                handleJumpToCandleTime(ts);
+                setMobileTab('chart');
+              }}
+              compact
+            />
+          </div>
+        )}
+
         {!isDesktopViewport && !chartFullscreen && mobileTab === 'notes' && (
           <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-background">
             <AnalysisNotesPanel
@@ -7957,6 +8412,14 @@ export default function App() {
                   interval={activePane.interval}
                   klines={activeKlines}
                   priceScale={activePriceScale}
+                  showChartMarkers={Boolean(backtestOverlay?.visible)}
+                  selectedTradeId={selectedBacktestTradeId}
+                  onSelectTradeId={setSelectedBacktestTradeId}
+                  onOverlayChange={setBacktestOverlay}
+                  watchlistName={activeWatchlistCollection?.label}
+                  watchlistSymbols={activeWatchlistCollection?.symbols}
+                  strategySeed={backtestStrategySeed}
+                  onSelectScanResult={handleSelectBacktestScanResult}
                   onJumpToCandleTime={handleJumpToCandleTime}
                   compact
                 />
@@ -8739,6 +9202,17 @@ export default function App() {
             interval={activePane.interval}
             klines={activeKlines}
             priceScale={activePriceScale}
+            showChartMarkers={Boolean(backtestOverlay?.visible)}
+            selectedTradeId={selectedBacktestTradeId}
+            onSelectTradeId={setSelectedBacktestTradeId}
+            onOverlayChange={setBacktestOverlay}
+            watchlistName={activeWatchlistCollection?.label}
+            watchlistSymbols={activeWatchlistCollection?.symbols}
+            strategySeed={backtestStrategySeed}
+            onSelectScanResult={(res) => {
+              handleSelectBacktestScanResult(res);
+              setBacktestModalOpen(false);
+            }}
             onJumpToCandleTime={handleJumpToCandleTime}
           />
         </DialogContent>

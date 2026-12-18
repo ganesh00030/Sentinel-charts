@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildBoundedDrawingsJson,
+  buildBoundedDrawingsPayload,
   buildCanonicalDrawingsSig,
+  buildCanonicalDrawingsSyncSig,
   buildCanonicalWorkspaceSig,
   normalizeScopedChartViewportState,
   normalizeWorkspacePanesForSync,
   parseFirebaseUiStateJson,
+  reconcileCrossDeviceDrawingsMaps,
   resolveScopedWorkspaceChartUpdate,
   sanitizeInterval,
   sanitizeLayout,
@@ -47,15 +50,17 @@ test('buildBoundedDrawingsJson preserves per-symbol drawings under maxChars', ()
 test('buildBoundedDrawingsJson filters empty entries and enforces maxChars budget cleanly', () => {
   const big = 'x'.repeat(300);
   const input = {
-    '': { invalid: true },
-    BTCUSDT: { id: 'btc', payload: big },
-    ETHUSDT: { id: 'eth', payload: big },
-    SOLUSDT: { id: 'sol', payload: 'small' },
+    '': { version: 1, drawings: [{ id: 'invalid' }] },
+    EMPTY: { version: 1, drawings: [] },
+    BTCUSDT: { version: 1, drawings: [{ id: 'btc', payload: big }], updatedAtMs: 300 },
+    ETHUSDT: { version: 1, drawings: [{ id: 'eth', payload: big }], updatedAtMs: 200 },
+    SOLUSDT: { version: 1, drawings: [{ id: 'sol', payload: 'small' }], updatedAtMs: 100 },
   };
-  const serialized = buildBoundedDrawingsJson(input, 420);
-  assert.ok(serialized.length <= 420, `expected <= 420 chars, got ${serialized.length}`);
+  const serialized = buildBoundedDrawingsJson(input, 480);
+  assert.ok(serialized.length <= 480, `expected <= 480 bytes, got ${serialized.length}`);
   const parsed = JSON.parse(serialized) as Record<string, unknown>;
   assert.equal(parsed[''], undefined);
+  assert.equal(parsed.EMPTY, undefined);
   assert.ok('BTCUSDT' in parsed);
   assert.ok(!('ETHUSDT' in parsed));
   assert.ok('SOLUSDT' in parsed);
@@ -376,3 +381,68 @@ test('buildCanonicalWorkspaceSig canonicalizes drawingTemplates across key/entry
   });
   assert.notEqual(sigDesktop, sigAfterAdd);
 });
+
+test('buildCanonicalDrawingsSyncSig tracks deletion tombstones deterministically', () => {
+  const active = {
+    BTCUSDT: { version: 1, drawings: [{ id: 'd1', type: 'trendline' }], updatedAtMs: 1000 },
+  };
+  const tombstoned = {
+    BTCUSDT: { version: 1, drawings: [], updatedAtMs: 2000, deletedAtMs: 2000 },
+  };
+  const empty = {};
+  assert.notEqual(buildCanonicalDrawingsSyncSig(active), buildCanonicalDrawingsSyncSig(tombstoned));
+  assert.notEqual(buildCanonicalDrawingsSyncSig(tombstoned), buildCanonicalDrawingsSyncSig(empty));
+});
+
+test('buildBoundedDrawingsPayload enforces UTF-8 byte limit and reports included symbols', () => {
+  const emoji = '🚀'.repeat(40); // 40 UTF-16 pairs = 80 code units, 160 UTF-8 bytes
+  const input = {
+    BTCUSDT: { version: 1, drawings: [{ id: 'btc', text: { value: emoji } }], updatedAtMs: 200 },
+    ETHUSDT: { version: 1, drawings: [{ id: 'eth', text: { value: emoji } }], updatedAtMs: 100 },
+  };
+  const res = buildBoundedDrawingsPayload(input, 300);
+  const byteLen = new TextEncoder().encode(res.json).byteLength;
+  assert.ok(byteLen <= 300, `expected <= 300 UTF-8 bytes, got ${byteLen}`);
+  assert.deepEqual(res.includedSymbols, ['BTCUSDT']);
+});
+
+test('reconcileCrossDeviceDrawingsMaps preserves local tickers missing from partial remote snapshots and protects dirty edits under clock skew', () => {
+  const localMap = {
+    BTCUSDT: { version: 1, drawings: [{ id: 'btc-local' }], updatedAtMs: 1000 },
+    SOLUSDT: { version: 1, drawings: [{ id: 'sol-dirty' }], updatedAtMs: 1000 },
+    XRPUSDT: { version: 1, drawings: [{ id: 'xrp-old' }], updatedAtMs: 1000 },
+  };
+  const remoteMap = {
+    // BTCUSDT intentionally omitted (stale or truncated snapshot)
+    ETHUSDT: { version: 1, drawings: [{ id: 'eth-remote' }], updatedAtMs: 5000 },
+    SOLUSDT: { version: 1, drawings: [{ id: 'sol-remote' }], updatedAtMs: 9999 },
+    XRPUSDT: { version: 1, drawings: [], updatedAtMs: 5000, deletedAtMs: 5000 },
+  };
+
+  const res = reconcileCrossDeviceDrawingsMaps({
+    localMap,
+    remoteMap,
+    dirtySymbols: ['SOLUSDT'],
+    isInitialHydration: false,
+    remoteSnapshotTs: 9999,
+    localSnapshotTs: 1000,
+    lastSyncedMap: {
+      XRPUSDT: { version: 1, drawings: [{ id: 'xrp-old' }], updatedAtMs: 1000 },
+    },
+  });
+
+  // BTCUSDT preserved (never wiped just because missing from remote)
+  assert.deepEqual(res.mergedMap.BTCUSDT?.drawings, [{ id: 'btc-local' }]);
+  assert.ok(!res.deletedSymbols.includes('BTCUSDT'));
+  // SOLUSDT dirty local edit protected despite newer remote timestamp (clock skew)
+  assert.deepEqual(res.mergedMap.SOLUSDT?.drawings, [{ id: 'sol-dirty' }]);
+  assert.ok(!res.changedSymbols.includes('SOLUSDT'));
+  // ETHUSDT pulled in from remote
+  assert.deepEqual(res.mergedMap.ETHUSDT?.drawings, [{ id: 'eth-remote' }]);
+  assert.ok(res.changedSymbols.includes('ETHUSDT'));
+  // XRPUSDT deleted because remote sent an explicit tombstone and local is clean
+  assert.ok(res.deletedSymbols.includes('XRPUSDT'));
+  // Merged map must be pushed back so remote receives BTCUSDT + dirty SOLUSDT
+  assert.equal(res.shouldPushMergedToRemote, true);
+});
+

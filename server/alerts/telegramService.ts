@@ -718,6 +718,7 @@ const GROUP_EVENT_LABELS: Record<string, string> = {
   ema_cross_down: 'EMA200 Cross Down',
   ema_bull: 'EMA Bull (20/200)',
   ema_bear: 'EMA Bear (20/200)',
+  ema_rsi_trend: 'EMA 20/50/200 + RSI Trend',
   internal_ob_tap: 'OB tap',
   internal_ob_tap_cisd: 'OB tap CISD',
   internal_ob_tap_choch: 'OB tap · CHoCH',

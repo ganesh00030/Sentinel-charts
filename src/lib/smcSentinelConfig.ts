@@ -274,6 +274,14 @@ export const SMC_EVENT_GROUPS: readonly SmcEventGroupDefinition[] = [
         group: 'ema',
         description: 'Candle range touches or retests the 200 EMA dynamic level.',
       },
+      {
+        id: 'ema_rsi_trend',
+        label: 'EMA 20/50/200 + RSI Trend',
+        shortLabel: 'EMA 20/50/200',
+        group: 'ema',
+        description:
+          'Single-TF closed-candle signal: EMA 20 > 50, close > EMA 200, RSI(14) crosses up through 48 on bullish close (inverse for bearish).',
+      },
     ],
   },
   {

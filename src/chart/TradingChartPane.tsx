@@ -218,6 +218,11 @@ import {
   type RenderedExecutionArrowCluster,
 } from './executionArrows';
 import {
+  computeBacktestTradeGeometries,
+  renderBacktestTradeMarkers,
+  type BacktestChartOverlayState,
+} from './backtestMarkers';
+import {
   applyBracketDragPrice,
   computeBracketLevelUsdt,
   createOrderBracketDraft,
@@ -375,6 +380,8 @@ interface TradingChartPaneProps {
   maximizeShortcutHint?: string;
   doubleClickHudToMaximize?: boolean;
   snapshotAuthorName?: string;
+  backtestOverlay?: BacktestChartOverlayState | null;
+  onDismissBacktestOverlay?: () => void;
 }
 
 const MTF_INTERVALS: readonly BybitInterval[] = ['15', '60', '240', 'D'];
@@ -456,6 +463,8 @@ export const TradingChartPane = memo(function TradingChartPane({
   maximizeShortcutHint,
   doubleClickHudToMaximize = true,
   snapshotAuthorName,
+  backtestOverlay = null,
+  onDismissBacktestOverlay,
 }: TradingChartPaneProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const paneRootRef = useRef<HTMLDivElement | null>(null);
@@ -493,6 +502,7 @@ export const TradingChartPane = memo(function TradingChartPane({
   const restoredDrawingsSymbolRef = useRef<string>('');
   const activeChartSymbolRef = useRef<string>(normalizeDrawingSymbolKey(symbol));
   const symbolTransitionInFlightRef = useRef<boolean>(false);
+  const pendingExternalDrawingsResyncRef = useRef<string>('');
   const selectedVelaIdsRef = useRef<string[]>([]);
   const activeVelaToolRef = useRef<DrawingTypeKey | null>(null);
   const activeVelaModeRef = useRef<VelaToolbarMode>(null);
@@ -718,6 +728,8 @@ export const TradingChartPane = memo(function TradingChartPane({
   const symbolPaperOrdersRef = useRef<PaperOrder[]>([]);
   const executionMarkersRef = useRef<TradeExecutionMarker[]>(executionMarkers);
   executionMarkersRef.current = executionMarkers;
+  const backtestOverlayRef = useRef<BacktestChartOverlayState | null>(backtestOverlay);
+  backtestOverlayRef.current = backtestOverlay;
   const renderedExecutionArrowsRef = useRef<RenderedExecutionArrowCluster[]>([]);
   const [selectedExecutionCluster, setSelectedExecutionCluster] =
     useState<RenderedExecutionArrowCluster | null>(null);
@@ -1058,6 +1070,9 @@ export const TradingChartPane = memo(function TradingChartPane({
         }
         activeChartSymbolRef.current = targetSymbol;
         restoredDrawingsSymbolRef.current = targetSymbol;
+        if (pendingExternalDrawingsResyncRef.current === targetSymbol) {
+          pendingExternalDrawingsResyncRef.current = '';
+        }
       } catch {
         // Safe guard
       } finally {
@@ -2000,6 +2015,33 @@ export const TradingChartPane = memo(function TradingChartPane({
         );
       }
 
+      // Backtest Entry/Exit/SL/TP trade markers (60fps canvas overlay, zero React re-renders)
+      const btOverlay = backtestOverlayRef.current;
+      if (
+        !hideAll &&
+        btOverlay &&
+        btOverlay.visible &&
+        btOverlay.symbol === symbolRef.current &&
+        btOverlay.interval === intervalRef.current &&
+        btOverlay.trades.length > 0
+      ) {
+        const btGeometries = computeBacktestTradeGeometries(
+          btOverlay.trades,
+          klinesRef.current,
+          {
+            width: w,
+            height: h,
+            timeToX: mapTimeToX,
+            priceToY,
+          },
+          Math.max(60, intervalToSeconds(intervalRef.current)),
+          btOverlay.selectedTradeId
+        );
+        if (btGeometries.length > 0) {
+          renderBacktestTradeMarkers(ctx, btGeometries, w, h);
+        }
+      }
+
       // Executed Paper / Bybit Buy & Sell arrows (strictly separated by active broker mode)
       const arrowClusters = hideAll
         ? []
@@ -2530,6 +2572,10 @@ export const TradingChartPane = memo(function TradingChartPane({
       }
     });
   }, []);
+
+  useEffect(() => {
+    scheduleOverlayDraw();
+  }, [backtestOverlay, scheduleOverlayDraw]);
 
   // Starts/refreshes subtle 60fps canvas pulse animation on matching SMC structure break lines & labels
   const triggerSmcStructurePulse = useCallback(
@@ -3572,10 +3618,12 @@ export const TradingChartPane = memo(function TradingChartPane({
       if (
         !custom.detail ||
         !incomingSym ||
-        incomingSym !== currentSym ||
-        symbolTransitionInFlightRef.current ||
-        activeChartSymbolRef.current !== currentSym
+        incomingSym !== currentSym
       ) {
+        return;
+      }
+      if (symbolTransitionInFlightRef.current || activeChartSymbolRef.current !== currentSym) {
+        pendingExternalDrawingsResyncRef.current = currentSym;
         return;
       }
       if (custom.detail.source === `pane:${bridgeIdRef.current}`) return;
@@ -4666,6 +4714,15 @@ export const TradingChartPane = memo(function TradingChartPane({
     } finally {
       symbolTransitionInFlightRef.current = false;
     }
+    if (pendingExternalDrawingsResyncRef.current === nextSym) {
+      pendingExternalDrawingsResyncRef.current = '';
+      symbolTransitionInFlightRef.current = true;
+      try {
+        applySymbolDrawingsToChart(chart, nextSym);
+      } finally {
+        symbolTransitionInFlightRef.current = false;
+      }
+    }
   }, [symbol, applySymbolDrawingsToChart]);
 
   // 2. Fetch initial Bybit V5 historical klines when symbol or timeframe changes (only pre-hydrating genuinely fresh cache; stale caches remain strictly offline-only fallback)
@@ -5716,8 +5773,10 @@ export const TradingChartPane = memo(function TradingChartPane({
           if (
             activeChartSymbolRef.current !== targetSymKey ||
             restoredDrawingsSymbolRef.current !== targetSymKey ||
+            pendingExternalDrawingsResyncRef.current === targetSymKey ||
             (storedDoc && storedDoc.drawings.length > 0 && chart.drawings.all().length === 0)
           ) {
+            pendingExternalDrawingsResyncRef.current = '';
             symbolTransitionInFlightRef.current = true;
             try {
               applySymbolDrawingsToChart(chart, targetSymKey);
@@ -10512,6 +10571,38 @@ export const TradingChartPane = memo(function TradingChartPane({
           rightOffsetPx={isViewingPast ? priceAxisWidthPx + 42 : priceAxisWidthPx + 8}
         />
       )}
+
+      {/* Active Backtest Markers Indicator Pill (1-tap clear on both mobile & desktop) */}
+      {backtestOverlay &&
+        backtestOverlay.visible &&
+        backtestOverlay.symbol === symbol &&
+        backtestOverlay.interval === interval &&
+        backtestOverlay.trades.length > 0 && (
+          <div
+            data-testid="backtest-overlay-pill"
+            className="absolute bottom-[56px] lg:bottom-[40px] left-2 z-20 inline-flex items-center gap-1.5 h-6 px-2 rounded-md bg-zinc-950/88 backdrop-blur-sm border border-primary/45 text-[10px] font-mono-tabular text-foreground shadow-lg"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
+            <span className="truncate max-w-[140px] font-semibold">
+              {backtestOverlay.strategyName}
+            </span>
+            <span className="text-muted-foreground">({backtestOverlay.trades.length})</span>
+            {onDismissBacktestOverlay && (
+              <button
+                type="button"
+                aria-label="Hide backtest markers"
+                title="Hide backtest markers"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDismissBacktestOverlay();
+                }}
+                className="ml-0.5 inline-flex items-center justify-center w-4 h-4 rounded hover:bg-white/10 text-muted-foreground hover:text-foreground cursor-pointer touch-manipulation"
+              >
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
 
       {/* Floating Bottom-Right "Scroll to Present Candle" Button */}
       {isViewingPast && (paneId === 'pane-0' || isActive) && (

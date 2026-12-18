@@ -38,13 +38,16 @@ import {
 import {
   MAX_UI_STATE_JSON_LENGTH,
   buildBoundedDrawingsJson,
+  buildBoundedDrawingsPayload,
   buildBoundedUiStateJson,
   buildCanonicalDrawingsSig,
+  buildCanonicalDrawingsSyncSig,
   buildCanonicalWorkspaceSig,
   normalizeDesktopTabsForSync,
   normalizeScopedChartViewportState,
   normalizeWorkspacePanesForSync,
   parseFirebaseUiStateJson,
+  reconcileCrossDeviceDrawingsMaps,
   resolveScopedWorkspaceChartUpdate,
   sanitizeId,
   sanitizeInterval,
@@ -52,6 +55,7 @@ import {
   sanitizeSymbol,
   sanitizeSymbolList,
   type ScopedChartViewportState,
+  type SyncDrawingEntryLike,
   type WorkspaceDeviceKind,
 } from './firebaseSyncHelpers';
 import {
@@ -61,15 +65,19 @@ import {
 
 export {
   buildBoundedDrawingsJson,
+  buildBoundedDrawingsPayload,
   buildBoundedUiStateJson,
   buildCanonicalDrawingsSig,
+  buildCanonicalDrawingsSyncSig,
   buildCanonicalWorkspaceSig,
   normalizeDesktopTabsForSync,
   normalizeScopedChartViewportState,
   normalizeWorkspacePanesForSync,
   parseFirebaseUiStateJson,
+  reconcileCrossDeviceDrawingsMaps,
   resolveScopedWorkspaceChartUpdate,
   type ScopedChartViewportState,
+  type SyncDrawingEntryLike,
   type WorkspaceDeviceKind,
 };
 
@@ -410,17 +418,25 @@ export function subscribeFirebaseDrawings(
 export async function saveFirebaseDrawings(
   uid: string,
   drawingsBySymbol: Record<string, unknown>,
-  sourceClientId?: string
-): Promise<void> {
-  if (!db) return;
+  sourceClientId?: string,
+  updatedAtMs?: number
+): Promise<{ includedSymbols: string[]; updatedAtMs: number; json: string }> {
+  const safeTs =
+    typeof updatedAtMs === 'number' && Number.isFinite(updatedAtMs) && updatedAtMs > 0
+      ? Math.round(updatedAtMs)
+      : Date.now();
+  const bounded = buildBoundedDrawingsPayload(drawingsBySymbol);
+  if (!db) {
+    return { includedSymbols: [], updatedAtMs: safeTs, json: bounded.json };
+  }
   const safeUid = sanitizeId(uid, 'u');
   const drawPath = `users/${safeUid}/workspaces/drawings`;
   const drawRef = doc(db, 'users', safeUid, 'workspaces', 'drawings');
 
   const payload: Record<string, unknown> = {
     uid: safeUid,
-    drawingsBySymbolJson: buildBoundedDrawingsJson(drawingsBySymbol),
-    updatedAtMs: Date.now(),
+    drawingsBySymbolJson: bounded.json,
+    updatedAtMs: safeTs,
     updatedAt: serverTimestamp(),
   };
   if (sourceClientId && sourceClientId.trim()) {
@@ -429,6 +445,7 @@ export async function saveFirebaseDrawings(
 
   try {
     await setDoc(drawRef, payload, { merge: true });
+    return { includedSymbols: bounded.includedSymbols, updatedAtMs: safeTs, json: bounded.json };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, drawPath);
   }

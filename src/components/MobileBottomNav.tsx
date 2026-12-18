@@ -1,5 +1,5 @@
 import { memo, type ComponentType } from 'react';
-import { Bookmark, Briefcase, History, Layers } from 'lucide-react';
+import { BarChart3, Bookmark, Briefcase, History, Layers } from 'lucide-react';
 import { triggerHaptic } from '../lib/nativeBridge';
 import {
   SmcAlertsIcon,
@@ -16,6 +16,7 @@ export type MobileViewTab =
   | 'trade'
   | 'positions'
   | 'presets'
+  | 'backtest'
   | 'alerts'
   | 'alert-logs'
   | 'notes'
@@ -68,6 +69,11 @@ export const MobileBottomNav = memo(function MobileBottomNav({
       label: 'Logs',
       icon: History,
       badge: alertLogCount > 0 ? alertLogCount : undefined,
+    },
+    {
+      id: 'backtest',
+      label: 'Backtest',
+      icon: BarChart3,
     },
     {
       id: 'presets',

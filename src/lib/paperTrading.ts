@@ -8,8 +8,34 @@ import type {
 } from '../../shared/types';
 
 export const PAPER_ACCOUNT_STORAGE_KEY = 'sentinel_paper_account_v1';
+export const PAPER_ACCOUNT_SCOPED_PREFIX = 'sentinel_paper_account_v2:';
 export const DEFAULT_PAPER_BALANCE_USD = 10_000;
 const MAX_PAPER_EXECUTIONS = 200;
+
+export function getPaperAccountStorageKey(userId?: string | null): string | null {
+  const clean = typeof userId === 'string' ? userId.trim() : '';
+  return clean ? `${PAPER_ACCOUNT_SCOPED_PREFIX}${encodeURIComponent(clean)}` : null;
+}
+
+export function clearLegacyGlobalPaperAccount(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(PAPER_ACCOUNT_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function clearPaperAccount(userId?: string | null): void {
+  if (typeof window === 'undefined') return;
+  const scopedKey = getPaperAccountStorageKey(userId);
+  try {
+    if (scopedKey) window.localStorage.removeItem(scopedKey);
+    window.localStorage.removeItem(PAPER_ACCOUNT_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function createDefaultPaperAccount(
   startingBalanceUsd = DEFAULT_PAPER_BALANCE_USD,
@@ -139,9 +165,11 @@ export function resolveMergedPaperAccount(
   return { state: local, shouldPushLocalToCloud: true };
 }
 
-export function loadPaperAccount(): PaperAccountState {
+export function loadPaperAccount(userId?: string | null): PaperAccountState {
+  const scopedKey = getPaperAccountStorageKey(userId);
+  if (!scopedKey || typeof window === 'undefined') return createDefaultPaperAccount();
   try {
-    const raw = window.localStorage.getItem(PAPER_ACCOUNT_STORAGE_KEY);
+    const raw = window.localStorage.getItem(scopedKey);
     if (!raw) return createDefaultPaperAccount();
     return sanitizePaperAccountState(JSON.parse(raw));
   } catch {
@@ -149,9 +177,11 @@ export function loadPaperAccount(): PaperAccountState {
   }
 }
 
-export function savePaperAccount(state: PaperAccountState): void {
+export function savePaperAccount(state: PaperAccountState, userId?: string | null): void {
+  const scopedKey = getPaperAccountStorageKey(userId);
+  if (!scopedKey || typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(PAPER_ACCOUNT_STORAGE_KEY, JSON.stringify(state));
+    window.localStorage.setItem(scopedKey, JSON.stringify(state));
   } catch {
     // Ignore storage quota errors
   }
