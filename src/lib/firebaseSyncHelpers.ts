@@ -238,11 +238,11 @@ export function buildBoundedUiStateJson(
     trimmed.paperAccount = pa;
   };
 
-  compactPaper(100, 50);
+  compactPaper(100, 100);
   let serialized = JSON.stringify(trimmed);
   if (serialized.length <= maxChars) return serialized;
 
-  compactPaper(30, 20);
+  compactPaper(30, 80);
   serialized = JSON.stringify(trimmed);
   if (serialized.length <= maxChars) return serialized;
 
@@ -252,21 +252,10 @@ export function buildBoundedUiStateJson(
   serialized = JSON.stringify(trimmed);
   if (serialized.length <= maxChars) return serialized;
 
-  // Compact paperAccount down to active positions & orders before touching presets
-  if (trimmed.paperAccount && typeof trimmed.paperAccount === 'object') {
-    const pa = { ...(trimmed.paperAccount as Record<string, unknown>) };
-    pa.executions = [];
-    pa.history = [];
-    if (Array.isArray(pa.positions) && pa.positions.length > 50) {
-      pa.positions = pa.positions.slice(0, 50);
-    }
-    if (Array.isArray(pa.orders) && pa.orders.length > 50) {
-      pa.orders = pa.orders.slice(0, 50);
-    }
-    trimmed.paperAccount = pa;
-    serialized = JSON.stringify(trimmed);
-    if (serialized.length <= maxChars) return serialized;
-  }
+  // Trim bulky non-trade UI blobs before discarding paper trade history or active positions/orders
+  compactPaper(0, 60);
+  serialized = JSON.stringify(trimmed);
+  if (serialized.length <= maxChars) return serialized;
 
   delete trimmed.indicatorPresets;
   serialized = JSON.stringify(trimmed);
@@ -279,6 +268,24 @@ export function buildBoundedUiStateJson(
   delete trimmed.smcRules;
   serialized = JSON.stringify(trimmed);
   if (serialized.length <= maxChars) return serialized;
+
+  // Compact history gently while preserving active positions, orders, and balances
+  if (trimmed.paperAccount && typeof trimmed.paperAccount === 'object') {
+    const pa = { ...(trimmed.paperAccount as Record<string, unknown>) };
+    pa.executions = [];
+    if (Array.isArray(pa.history) && pa.history.length > 30) {
+      pa.history = pa.history.slice(0, 30);
+    }
+    if (Array.isArray(pa.positions) && pa.positions.length > 50) {
+      pa.positions = pa.positions.slice(0, 50);
+    }
+    if (Array.isArray(pa.orders) && pa.orders.length > 50) {
+      pa.orders = pa.orders.slice(0, 50);
+    }
+    trimmed.paperAccount = pa;
+    serialized = JSON.stringify(trimmed);
+    if (serialized.length <= maxChars) return serialized;
+  }
 
   delete trimmed.paperAccount;
   serialized = JSON.stringify(trimmed);

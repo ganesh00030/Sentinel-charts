@@ -13,8 +13,10 @@ import {
   loadPaperAccount,
   PAPER_ACCOUNT_STORAGE_KEY,
   placePaperOrder,
+  resolvePaperAccountStorageOwner,
   reversePaperPosition,
   savePaperAccount,
+  shouldPersistPaperToWorkspace,
   updatePaperOrderLevels,
   updatePaperPositionLevels,
 } from './paperTrading.ts';
@@ -1112,6 +1114,45 @@ test('paper account storage isolates users, ignores legacy global orders, and st
       (globalThis as { window?: unknown }).window = prevWindow;
     }
   }
+});
+
+test('resolvePaperAccountStorageOwner prefers immutable Firebase UID across backend user UUID resets while keeping guests isolated', () => {
+  assert.equal(resolvePaperAccountStorageOwner(null, null), null);
+  assert.equal(resolvePaperAccountStorageOwner('  ', '  '), null);
+  assert.equal(resolvePaperAccountStorageOwner('uuid-deploy-1', 'fb-uid-123'), 'fb:fb-uid-123');
+  assert.equal(resolvePaperAccountStorageOwner('uuid-deploy-2', 'fb-uid-123'), 'fb:fb-uid-123');
+  assert.notEqual(
+    resolvePaperAccountStorageOwner('uuid-deploy-1', 'fb-uid-a'),
+    resolvePaperAccountStorageOwner('uuid-deploy-1', 'fb-uid-b')
+  );
+  assert.equal(resolvePaperAccountStorageOwner('local-email-user', null), 'local-email-user');
+});
+
+test('shouldPersistPaperToWorkspace blocks blank unhydrated accounts from overwriting cloud history while allowing activity and explicit resets', () => {
+  const blank = createDefaultPaperAccount(DEFAULT_PAPER_BALANCE_USD, 0);
+  assert.equal(shouldPersistPaperToWorkspace(blank, false, false), false);
+  assert.equal(shouldPersistPaperToWorkspace(blank, true, false), false);
+  assert.equal(shouldPersistPaperToWorkspace(blank, true, true), true);
+
+  const resetWithTs = createDefaultPaperAccount(DEFAULT_PAPER_BALANCE_USD, 1_700_000_000_000);
+  assert.equal(shouldPersistPaperToWorkspace(resetWithTs, true, false), true);
+  assert.equal(shouldPersistPaperToWorkspace(resetWithTs, false, false), false);
+
+  const active = placePaperOrder(blank, {
+    id: 'ord-deploy-keep',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 0.1,
+    entryPrice: 60000,
+    livePrice: 61000,
+    leverage: 10,
+    takeProfit: 65000,
+    stopLoss: 59000,
+    nowMs: 1_700_000_001_000,
+  });
+  assert.equal(shouldPersistPaperToWorkspace(active, false, false), false);
+  assert.equal(shouldPersistPaperToWorkspace(active, true, false), true);
 });
 
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildBoundedDrawingsJson,
   buildBoundedDrawingsPayload,
+  buildBoundedUiStateJson,
   buildCanonicalDrawingsSig,
   buildCanonicalDrawingsSyncSig,
   buildCanonicalWorkspaceSig,
@@ -531,4 +532,47 @@ test('AppDatabase persists and returns sourceClientId on user_vela_drawings snap
   } finally {
     db.close();
   }
+});
+
+test('buildBoundedUiStateJson trims bulky UI blobs before dropping paperAccount orders or history', () => {
+  const bigTemplates = { fib: 'x'.repeat(2_000) };
+  const bigPresets = [{ id: 'p1', blob: 'y'.repeat(2_000) }];
+  const bigSmcRules = Array.from({ length: 50 }, (_, i) => ({ id: `r-${i}`, pad: 'z'.repeat(80) }));
+  const raw = JSON.stringify({
+    activeWatchlistId: 'list-1',
+    indicatorPresets: bigPresets,
+    drawingTemplates: bigTemplates,
+    smcRules: bigSmcRules,
+    paperAccount: {
+      balanceUsd: 10420.5,
+      startingBalanceUsd: 10000,
+      positions: [{ id: 'pos-1', symbol: 'BTCUSDT' }],
+      orders: [{ id: 'ord-1', symbol: 'ETHUSDT' }],
+      history: [{ id: 'hist-1', symbol: 'SOLUSDT', pnlUsd: 420.5 }],
+      executions: Array.from({ length: 80 }, (_, i) => ({ id: `ex-${i}`, sym: 'BTCUSDT' })),
+      updatedAt: 1_700_000_123_000,
+    },
+  });
+
+  // Constrain maxChars tightly so bulky UI fields must be shed, while paperAccount survives
+  const bounded = buildBoundedUiStateJson(raw, 1_500);
+  assert.ok(bounded);
+  assert.ok(bounded.length <= 1_500);
+  const parsed = JSON.parse(bounded) as {
+    indicatorPresets?: unknown;
+    drawingTemplates?: unknown;
+    paperAccount?: {
+      positions?: unknown[];
+      orders?: unknown[];
+      history?: unknown[];
+      balanceUsd?: number;
+    };
+  };
+  assert.equal(parsed.indicatorPresets, undefined);
+  assert.equal(parsed.drawingTemplates, undefined);
+  assert.ok(parsed.paperAccount);
+  assert.equal(parsed.paperAccount.balanceUsd, 10420.5);
+  assert.equal(parsed.paperAccount.positions?.length, 1);
+  assert.equal(parsed.paperAccount.orders?.length, 1);
+  assert.equal(parsed.paperAccount.history?.length, 1);
 });

@@ -17,6 +17,36 @@ export function getPaperAccountStorageKey(userId?: string | null): string | null
   return clean ? `${PAPER_ACCOUNT_SCOPED_PREFIX}${encodeURIComponent(clean)}` : null;
 }
 
+/**
+ * Uses the immutable Firebase UID as the primary localStorage scope when available so a
+ * backend deploy/SQLite reset that issues a new backend user UUID never orphans local paper trades.
+ * Returns null when signed out so guest sessions stay completely isolated and empty.
+ */
+export function resolvePaperAccountStorageOwner(
+  backendUserId?: string | null,
+  firebaseUid?: string | null
+): string | null {
+  const cleanFb = typeof firebaseUid === 'string' ? firebaseUid.trim() : '';
+  if (cleanFb) return `fb:${cleanFb}`;
+  const cleanUser = typeof backendUserId === 'string' ? backendUserId.trim() : '';
+  return cleanUser || null;
+}
+
+/**
+ * Prevents a freshly initialized blank paper account from overwriting existing cloud orders/history
+ * after a deploy before hydration completes. Allows intentional resets (updatedAt > 0 or explicit flag).
+ */
+export function shouldPersistPaperToWorkspace(
+  state: PaperAccountState,
+  hydrated: boolean,
+  explicitlyReset = false
+): boolean {
+  if (!hydrated) return false;
+  if (explicitlyReset) return true;
+  if (hasPaperAccountActivity(state)) return true;
+  return typeof state.updatedAt === 'number' && Number.isFinite(state.updatedAt) && state.updatedAt > 0;
+}
+
 export function clearLegacyGlobalPaperAccount(): void {
   if (typeof window === 'undefined') return;
   try {
