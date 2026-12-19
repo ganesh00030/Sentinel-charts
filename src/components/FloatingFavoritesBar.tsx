@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BellPlus, GripVertical, Redo2, Undo2 } from 'lucide-react';
+import { BellPlus, GripVertical, Pin, PinOff, Redo2, Undo2 } from 'lucide-react';
 import type { DrawingTypeKey } from '@luxalgo/vela';
 import {
   getVelaToolIcon,
@@ -24,6 +24,7 @@ interface FloatingFavoritesBarProps {
 }
 
 const POSITION_STORAGE_KEY = 'sentinel_floating_favs_pos_v2';
+const PINNED_STORAGE_KEY = 'sentinel_floating_favs_pinned_v1';
 
 export function FloatingFavoritesBar({
   favoriteTools,
@@ -47,6 +48,13 @@ export function FloatingFavoritesBar({
   } | null>(null);
 
   const [dragging, setDragging] = useState(false);
+  const [pinned, setPinned] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(PINNED_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
     try {
       const raw = window.localStorage.getItem(POSITION_STORAGE_KEY);
@@ -96,7 +104,7 @@ export function FloatingFavoritesBar({
         const curBar = barRef.current;
         const curParent = curBar?.parentElement;
         if (!curBar || !curParent) return;
-        const sig = `${curParent.clientWidth}x${curParent.clientHeight}:${curBar.offsetWidth}x${curBar.offsetHeight}:${favoriteTools.length}`;
+        const sig = `${curParent.clientWidth}x${curParent.clientHeight}:${curBar.offsetWidth}x${curBar.offsetHeight}:${favoriteTools.length}:${pinned}`;
         if (!force && sig === lastBoundsRef.current) return;
         lastBoundsRef.current = sig;
         setPos((cur) => {
@@ -113,9 +121,31 @@ export function FloatingFavoritesBar({
       if (rafId !== null) cancelAnimationFrame(rafId);
       ro.disconnect();
     };
-  }, [clampToParent, favoriteTools.length]);
+  }, [clampToParent, favoriteTools.length, pinned]);
+
+  const togglePinned = () => {
+    setPinned((prev) => {
+      const next = !prev;
+      if (next) {
+        dragStateRef.current = null;
+        setDragging(false);
+        try {
+          window.localStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(pos));
+        } catch {
+          // ignore storage quota
+        }
+      }
+      try {
+        window.localStorage.setItem(PINNED_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+  };
 
   const handleGripPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (pinned) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     dragStateRef.current = {
@@ -160,34 +190,39 @@ export function FloatingFavoritesBar({
 
   if (favoriteTools.length === 0) return null;
 
-  const hasTrailingActions = Boolean(onUndo || onRedo || onTogglePriceAlert);
-
   return (
     <div
       ref={barRef}
       data-testid="floating-favorites-bar"
+      data-pinned={pinned ? 'true' : 'false'}
       role="toolbar"
       aria-label="Favorite Vela drawing tools"
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
       style={{ left: pos.x, top: pos.y }}
-      className={`bg-popover/95 border border-border shadow-md backdrop-blur-md flex items-center gap-0.5 max-w-[calc(100%-8px)] h-7 rounded-lg px-1 py-0 select-none !absolute z-30 ${
-        dragging ? 'ring-2 ring-primary/70' : ''
+      className={`bg-popover/95 border shadow-md backdrop-blur-md flex items-center gap-0.5 max-w-[calc(100%-8px)] h-7 rounded-lg px-1 py-0 select-none !absolute z-30 ${
+        dragging
+          ? 'border-primary/70 ring-2 ring-primary/70'
+          : pinned
+            ? 'border-primary/45'
+            : 'border-border'
       }`}
     >
-      <button
-        type="button"
-        data-testid="floating-favorites-drag-handle"
-        aria-label="Drag favorite drawings toolbar"
-        title="Drag to move toolbar"
-        onPointerDown={handleGripPointerDown}
-        onPointerMove={handleGripPointerMove}
-        onPointerUp={handleGripPointerEnd}
-        onPointerCancel={handleGripPointerEnd}
-        className="touch-none shrink-0 w-4 h-5 flex items-center justify-center rounded text-muted-foreground hover:text-primary cursor-grab active:cursor-grabbing"
-      >
-        <GripVertical className="size-3" aria-hidden="true" />
-      </button>
+      {!pinned && (
+        <button
+          type="button"
+          data-testid="floating-favorites-drag-handle"
+          aria-label="Drag favorite drawings toolbar"
+          title="Drag to move toolbar"
+          onPointerDown={handleGripPointerDown}
+          onPointerMove={handleGripPointerMove}
+          onPointerUp={handleGripPointerEnd}
+          onPointerCancel={handleGripPointerEnd}
+          className="touch-none shrink-0 w-4 h-5 flex items-center justify-center rounded text-muted-foreground hover:text-primary cursor-grab active:cursor-grabbing"
+        >
+          <GripVertical className="size-3" aria-hidden="true" />
+        </button>
+      )}
 
       <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar">
         {favoriteTools.map((tool) => {
@@ -213,7 +248,7 @@ export function FloatingFavoritesBar({
         })}
       </div>
 
-      {hasTrailingActions && <Separator orientation="vertical" className="h-3.5 mx-0.5 shrink-0" />}
+      <Separator orientation="vertical" className="h-3.5 mx-0.5 shrink-0" />
 
       {onUndo && (
         <Button
@@ -261,6 +296,24 @@ export function FloatingFavoritesBar({
           <BellPlus className="size-3" aria-hidden="true" />
         </Button>
       )}
+
+      <Button
+        type="button"
+        variant={pinned ? 'default' : 'ghost'}
+        size="icon-xs"
+        data-testid="floating-fav-pin-btn"
+        aria-label={pinned ? 'Unpin favorite drawings toolbar' : 'Pin favorite drawings toolbar'}
+        aria-pressed={pinned}
+        title={pinned ? 'Unpin toolbar location' : 'Pin toolbar location'}
+        onClick={togglePinned}
+        className={`size-5 shrink-0 ${pinned ? '' : 'text-muted-foreground hover:text-foreground'}`}
+      >
+        {pinned ? (
+          <PinOff className="size-3" aria-hidden="true" />
+        ) : (
+          <Pin className="size-3" aria-hidden="true" />
+        )}
+      </Button>
     </div>
   );
 }

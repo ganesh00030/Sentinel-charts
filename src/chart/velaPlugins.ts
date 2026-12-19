@@ -17,7 +17,9 @@ import {
   type VisibleRange,
 } from '@luxalgo/vela';
 import {
+  DEFAULT_INDICATOR_STYLES,
   evaluateTrendlinePriceAt,
+  hexToRgba,
   isTrendlineAlertCondition,
   type BybitKline,
   type TrendlineAlertGeometry,
@@ -1232,11 +1234,22 @@ export function registerSentinelVelaPlugins(): void {
     multiInstance: true,
     catalog: false,
     inputsSchema: () => [],
-    defaultInputs: () => ({ bridgeId: '', version: 0 }),
+    defaultInputs: () => ({
+      bridgeId: '',
+      upperColor: DEFAULT_INDICATOR_STYLES.bb.upperColor,
+      middleColor: DEFAULT_INDICATOR_STYLES.bb.middleColor,
+      lowerColor: DEFAULT_INDICATOR_STYLES.bb.lowerColor,
+      width: DEFAULT_INDICATOR_STYLES.bb.lineWidth,
+      version: 0,
+    }),
     create: () =>
-      makeBridgeNativeIndicator((ctx, _inputs, bridge) => {
+      makeBridgeNativeIndicator((ctx, inputs, bridge) => {
         const bars = ctx.bars();
         const bb = bridge.getIndicatorData().bb;
+        const upperColor = String(inputs.upperColor ?? DEFAULT_INDICATOR_STYLES.bb.upperColor);
+        const middleColor = String(inputs.middleColor ?? DEFAULT_INDICATOR_STYLES.bb.middleColor);
+        const lowerColor = String(inputs.lowerColor ?? DEFAULT_INDICATOR_STYLES.bb.lowerColor);
+        const width = Number(inputs.width ?? DEFAULT_INDICATOR_STYLES.bb.lineWidth);
         const upperId = stableSeriesId({
           instanceId: ctx.id,
           kind: 'line',
@@ -1262,7 +1275,7 @@ export function registerSentinelVelaPlugins(): void {
             paneId: '',
             kind: 'line',
             points: toAlignedSeriesPoints(bars, bb.upper),
-            style: { color: '#60a5fa', width: 1, lineStyle: 'solid' },
+            style: { color: upperColor, width, lineStyle: 'solid' },
             display: NO_AXIS_DISPLAY,
           },
           {
@@ -1271,7 +1284,7 @@ export function registerSentinelVelaPlugins(): void {
             paneId: '',
             kind: 'line',
             points: toAlignedSeriesPoints(bars, bb.middle),
-            style: { color: '#93c5fd', width: 1, lineStyle: 'dashed' },
+            style: { color: middleColor, width, lineStyle: 'dashed' },
             display: NO_AXIS_DISPLAY,
           },
           {
@@ -1280,7 +1293,7 @@ export function registerSentinelVelaPlugins(): void {
             paneId: '',
             kind: 'line',
             points: toAlignedSeriesPoints(bars, bb.lower),
-            style: { color: '#60a5fa', width: 1, lineStyle: 'solid' },
+            style: { color: lowerColor, width, lineStyle: 'solid' },
             display: NO_AXIS_DISPLAY,
           },
         ];
@@ -1293,7 +1306,7 @@ export function registerSentinelVelaPlugins(): void {
                 paneId: '',
                 fromSeriesId: upperId,
                 toSeriesId: lowerId,
-                color: 'rgba(96, 165, 250, 0.08)',
+                color: hexToRgba(upperColor, 0.08),
               },
             ],
             priceAxisLabel: false,
@@ -1349,11 +1362,27 @@ export function registerSentinelVelaPlugins(): void {
     multiInstance: true,
     catalog: false,
     inputsSchema: () => [],
-    defaultInputs: () => ({ bridgeId: '', version: 0 }),
+    defaultInputs: () => ({
+      bridgeId: '',
+      macdColor: DEFAULT_INDICATOR_STYLES.macd.macdColor,
+      signalColor: DEFAULT_INDICATOR_STYLES.macd.signalColor,
+      macdWidth: DEFAULT_INDICATOR_STYLES.macd.macdLineWidth,
+      signalWidth: DEFAULT_INDICATOR_STYLES.macd.signalLineWidth,
+      histUpColor: DEFAULT_INDICATOR_STYLES.macd.histUpColor,
+      histDownColor: DEFAULT_INDICATOR_STYLES.macd.histDownColor,
+      version: 0,
+    }),
     create: () =>
-      makeBridgeNativeIndicator((ctx, _inputs, bridge) => {
+      makeBridgeNativeIndicator((ctx, inputs, bridge) => {
         const bars = ctx.bars();
         const macd = bridge.getIndicatorData().macd;
+        const macdColor = String(inputs.macdColor ?? DEFAULT_INDICATOR_STYLES.macd.macdColor);
+        const signalColor = String(inputs.signalColor ?? DEFAULT_INDICATOR_STYLES.macd.signalColor);
+        const macdWidth = Number(inputs.macdWidth ?? DEFAULT_INDICATOR_STYLES.macd.macdLineWidth);
+        const signalWidth = Number(
+          inputs.signalWidth ?? DEFAULT_INDICATOR_STYLES.macd.signalLineWidth
+        );
+        const histUpColor = String(inputs.histUpColor ?? DEFAULT_INDICATOR_STYLES.macd.histUpColor);
         const series: LineLikeSeries[] = [
           {
             id: stableSeriesId({
@@ -1366,7 +1395,7 @@ export function registerSentinelVelaPlugins(): void {
             paneId: '',
             kind: 'histogram',
             points: toAlignedSeriesPoints(bars, macd.histogram),
-            style: { color: '#10b981', width: 2, lineStyle: 'solid', base: 0 },
+            style: { color: histUpColor, width: 2, lineStyle: 'solid', base: 0 },
             display: NO_AXIS_DISPLAY,
           },
           {
@@ -1380,7 +1409,7 @@ export function registerSentinelVelaPlugins(): void {
             paneId: '',
             kind: 'line',
             points: toAlignedSeriesPoints(bars, macd.macd),
-            style: { color: '#38bdf8', width: 1.5, lineStyle: 'solid' },
+            style: { color: macdColor, width: macdWidth, lineStyle: 'solid' },
             display: NO_AXIS_DISPLAY,
           },
           {
@@ -1394,7 +1423,7 @@ export function registerSentinelVelaPlugins(): void {
             paneId: '',
             kind: 'line',
             points: toAlignedSeriesPoints(bars, macd.signal),
-            style: { color: '#f97316', width: 1.5, lineStyle: 'solid' },
+            style: { color: signalColor, width: signalWidth, lineStyle: 'solid' },
             display: NO_AXIS_DISPLAY,
           },
         ];
@@ -1412,11 +1441,18 @@ export function registerSentinelVelaPlugins(): void {
     multiInstance: true,
     catalog: false,
     inputsSchema: () => [],
-    defaultInputs: () => ({ bridgeId: '', version: 0 }),
+    defaultInputs: () => ({
+      bridgeId: '',
+      color: DEFAULT_INDICATOR_STYLES.atr.color,
+      width: DEFAULT_INDICATOR_STYLES.atr.lineWidth,
+      version: 0,
+    }),
     create: () =>
-      makeBridgeNativeIndicator((ctx, _inputs, bridge) => {
+      makeBridgeNativeIndicator((ctx, inputs, bridge) => {
         const bars = ctx.bars();
         const atr = bridge.getIndicatorData().atr;
+        const color = String(inputs.color ?? DEFAULT_INDICATOR_STYLES.atr.color);
+        const width = Number(inputs.width ?? DEFAULT_INDICATOR_STYLES.atr.lineWidth);
         const series: LineLikeSeries[] = [
           {
             id: stableSeriesId({
@@ -1429,7 +1465,7 @@ export function registerSentinelVelaPlugins(): void {
             paneId: '',
             kind: 'line',
             points: toAlignedSeriesPoints(bars, atr),
-            style: { color: '#e879f9', width: 1.5, lineStyle: 'solid' },
+            style: { color, width, lineStyle: 'solid' },
             display: NO_AXIS_DISPLAY,
           },
         ];

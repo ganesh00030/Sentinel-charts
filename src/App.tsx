@@ -26,6 +26,7 @@ import {
   isCryptocapUsdtD,
   mergeChartSettings,
   normalizeBybitAccountSlot,
+  normalizeIndicatorStyles,
   normalizeRsiConfig,
   normalizeTrendlineGeometry,
   sanitizeBybitAccountName,
@@ -470,6 +471,7 @@ const INITIAL_INDICATORS: IndicatorSettings = {
   rsiConfig: { ...DEFAULT_RSI_CONFIG },
   macd: false,
   atr: false,
+  styles: normalizeIndicatorStyles(),
   smc: { ...DEFAULT_SMC_CONFIG, enabled: false },
 };
 
@@ -889,6 +891,7 @@ export default function App() {
             ...INITIAL_INDICATORS,
             ...def.indicators,
             rsiConfig: normalizeRsiConfig(def.indicators.rsiConfig),
+            styles: normalizeIndicatorStyles(def.indicators.styles),
             smc: { ...INITIAL_INDICATORS.smc, ...(def.indicators.smc ?? {}) },
           };
         }
@@ -1851,6 +1854,7 @@ export default function App() {
           ...INITIAL_INDICATORS,
           ...parsed.indicators,
           rsiConfig: normalizeRsiConfig(parsed.indicators.rsiConfig),
+          styles: normalizeIndicatorStyles(parsed.indicators.styles),
           smc: { ...INITIAL_INDICATORS.smc, ...(parsed.indicators.smc ?? {}) },
         });
       }
@@ -2208,7 +2212,6 @@ export default function App() {
             typeof msg.updatedAtMs === 'number' && Number.isFinite(msg.updatedAtMs)
               ? msg.updatedAtMs
               : Date.parse(msg.updatedAt) || Date.now(),
-          sourceLabel: 'Synced across devices',
         });
         return;
       }
@@ -3658,11 +3661,6 @@ export default function App() {
           frequency,
           note: cleanNote,
         });
-        setSyncNotice(
-          createdBackendAlert
-            ? `24/7 alert synced (${input.symbol})`
-            : `Alert synced to Firebase (${input.symbol})`
-        );
         const syncedRecord: AlertRuleRecord = createdBackendAlert ?? {
           id: alertId,
           userId: firebaseUser.uid,
@@ -3947,7 +3945,6 @@ export default function App() {
         content: normalizedInput.content,
         snapshotDataUrl: normalizedInput.snapshotDataUrl,
       });
-      setSyncNotice('Note saved to Firebase');
       if (!user || user.id === firebaseUser.uid) {
         const now = new Date().toISOString();
         const syncedNote: AnalysisNoteRecord = {
@@ -4525,6 +4522,7 @@ export default function App() {
       ...INITIAL_INDICATORS,
       ...preset.indicators,
       rsiConfig: normalizeRsiConfig(preset.indicators.rsiConfig),
+      styles: normalizeIndicatorStyles(preset.indicators.styles),
       smc: { ...INITIAL_INDICATORS.smc, ...(preset.indicators.smc ?? {}) },
     });
     if (preset.candleStyle) {
@@ -4548,9 +4546,8 @@ export default function App() {
       if (!user) return;
       try {
         await saveUserWatchlist(nextSymbols);
-        setSyncNotice('Watchlist synced to cloud');
       } catch (err) {
-        setSyncNotice(err instanceof Error ? err.message : 'Cloud sync error');
+        console.error('Watchlist background sync failed:', err);
       }
     },
     [user]
@@ -4923,11 +4920,10 @@ export default function App() {
       }
       await Promise.all(saveTasks);
       setSaveStatus('Saved');
-      setSyncNotice('Settings & layout synced to cloud');
       setTimeout(() => setSaveStatus(null), 2500);
     } catch (err) {
       setSaveStatus('Error');
-      setSyncNotice(err instanceof Error ? err.message : 'Failed to save settings');
+      console.error('Background settings save failed:', err);
       setTimeout(() => setSaveStatus(null), 3000);
     }
   };
@@ -5073,6 +5069,7 @@ export default function App() {
           ...INITIAL_INDICATORS,
           ...payload.indicators,
           rsiConfig: normalizeRsiConfig(payload.indicators.rsiConfig),
+          styles: normalizeIndicatorStyles(payload.indicators.styles),
           smc: { ...INITIAL_INDICATORS.smc, ...(payload.indicators.smc ?? {}) },
         });
       }
@@ -5437,6 +5434,7 @@ export default function App() {
             ...INITIAL_INDICATORS,
             ...incomingInd,
             rsiConfig: normalizeRsiConfig(incomingInd.rsiConfig),
+            styles: normalizeIndicatorStyles(incomingInd.styles),
             smc: { ...INITIAL_INDICATORS.smc, ...(incomingInd.smc ?? {}) },
           };
           setIndicators((prev) =>
@@ -6056,19 +6054,12 @@ export default function App() {
       if (mergedPaper.shouldPushLocalToCloud) {
         void savePaperAccountCloud(mergedPaper.state, paperSyncClientIdRef.current).catch(() => {});
       }
-
-      if (!options?.isRestore && !options?.isFirebaseBridge) {
-        setSyncNotice('Signed in · Cloud workspace & 24/7 alerts synced');
-      }
     } catch {
       if (paperAccountUserIdRef.current === targetUserId) {
         paperCloudHydratedRef.current = true;
       }
       backendUiHydratedRef.current = true;
       setBackendUiHydrated(true);
-      if (!options?.isRestore && !options?.isFirebaseBridge) {
-        setSyncNotice('Signed in');
-      }
     }
   };
 
@@ -6355,23 +6346,13 @@ export default function App() {
 
     if (!userDocReady) {
       if (firebaseError) {
-        setSyncNotice(`Firebase sync blocked: ${firebaseError.slice(0, 120)}`);
+        console.error('Firebase background sync paused:', firebaseError);
       }
       return;
     }
 
     const reportFirestoreSyncError = (err: unknown) => {
-      const raw = err instanceof Error ? err.message : String(err ?? '');
-      let detail = raw;
-      try {
-        const parsed = JSON.parse(raw) as { error?: string; path?: string };
-        if (parsed?.error) {
-          detail = parsed.path ? `${parsed.error} (${parsed.path})` : parsed.error;
-        }
-      } catch {
-        // Keep raw error message
-      }
-      setSyncNotice(`Firebase sync error: ${detail.slice(0, 120)}`);
+      console.error('Firebase background sync error:', err);
     };
 
     const uid = firebaseUser.uid;
@@ -6419,11 +6400,10 @@ export default function App() {
           watchlistSymbols: ws.watchlistSymbols,
           redFlagSymbols: ws.redFlagSymbols,
           updatedAtMs: ws.updatedAtMs,
-          sourceLabel: 'Synced across devices · Firebase',
         });
       },
       (err) => {
-        setSyncNotice(err.message.slice(0, 120));
+        console.error('Firebase workspace background listener error:', err);
       }
     );
 
@@ -6521,17 +6501,7 @@ export default function App() {
       Boolean(user && getAccessToken() && backendDrawingsHydratedRef.current);
 
     const reportDrawingsSyncError = (err: unknown) => {
-      const raw = err instanceof Error ? err.message : String(err ?? '');
-      let detail = raw;
-      try {
-        const parsed = JSON.parse(raw) as { error?: string; path?: string };
-        if (parsed?.error) {
-          detail = parsed.path ? `${parsed.error} (${parsed.path})` : parsed.error;
-        }
-      } catch {
-        // Keep raw message
-      }
-      setSyncNotice(`Drawings sync error: ${detail.slice(0, 120)}`);
+      console.error('Drawings background sync error:', err);
     };
 
     const scheduleRetry = () => {
@@ -6894,8 +6864,7 @@ export default function App() {
       lastFirebaseWsSigRef.current = contentSig;
       lastAppliedFirebaseWsTsRef.current = payload.updatedAtMs ?? Date.now();
       void saveFirebaseWorkspace(firebaseUser.uid, payload).catch((err) => {
-        const msg = err instanceof Error ? err.message : String(err ?? '');
-        setSyncNotice(`Firebase workspace sync error: ${msg.slice(0, 100)}`);
+        console.error('Firebase workspace background sync error:', err);
       });
     };
 

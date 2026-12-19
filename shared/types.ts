@@ -976,6 +976,138 @@ export function normalizeRsiConfig(raw?: Partial<RsiConfig> | null): RsiConfig {
   return merged;
 }
 
+export interface IndicatorLineStyle {
+  color: string;
+  lineWidth: number;
+}
+
+export interface BollingerStyleConfig {
+  upperColor: string;
+  middleColor: string;
+  lowerColor: string;
+  lineWidth: number;
+}
+
+export interface MacdStyleConfig {
+  macdColor: string;
+  signalColor: string;
+  histUpColor: string;
+  histDownColor: string;
+  macdLineWidth: number;
+  signalLineWidth: number;
+}
+
+export interface IndicatorStylesConfig {
+  ema20: IndicatorLineStyle;
+  ema50: IndicatorLineStyle;
+  ema200: IndicatorLineStyle;
+  sma50: IndicatorLineStyle;
+  vwap: IndicatorLineStyle;
+  bb: BollingerStyleConfig;
+  macd: MacdStyleConfig;
+  atr: IndicatorLineStyle;
+}
+
+export const DEFAULT_INDICATOR_STYLES: IndicatorStylesConfig = {
+  ema20: { color: '#38bdf8', lineWidth: 1.5 },
+  ema50: { color: '#a855f7', lineWidth: 1.5 },
+  ema200: { color: '#ef4444', lineWidth: 2 },
+  sma50: { color: '#cbd5e1', lineWidth: 1.5 },
+  vwap: { color: '#06b6d4', lineWidth: 1.5 },
+  bb: { upperColor: '#60a5fa', middleColor: '#93c5fd', lowerColor: '#60a5fa', lineWidth: 1 },
+  macd: {
+    macdColor: '#38bdf8',
+    signalColor: '#f97316',
+    histUpColor: '#10b981',
+    histDownColor: '#f43f5e',
+    macdLineWidth: 1.5,
+    signalLineWidth: 1.5,
+  },
+  atr: { color: '#e879f9', lineWidth: 1.5 },
+};
+
+export function sanitizeHexColor(val: unknown, fallback: string): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const [, r, g, b] = trimmed.toLowerCase();
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  return fallback;
+}
+
+export function clampIndicatorLineWidth(val: unknown, fallback: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  const clamped = Math.max(0.5, Math.min(6, val));
+  return Math.round(clamped * 4) / 4;
+}
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const safeAlpha = Math.max(0, Math.min(1, Number.isFinite(alpha) ? alpha : 1));
+  const cleaned = hex.trim().replace('#', '');
+  const full =
+    cleaned.length === 3
+      ? cleaned
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : cleaned;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) {
+    return `rgba(0, 0, 0, ${safeAlpha})`;
+  }
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${safeAlpha})`;
+}
+
+export function normalizeIndicatorStyles(
+  raw?: Partial<IndicatorStylesConfig> | null
+): IndicatorStylesConfig {
+  const normalizeLine = (
+    input: Partial<IndicatorLineStyle> | undefined,
+    def: IndicatorLineStyle
+  ): IndicatorLineStyle => ({
+    color: sanitizeHexColor(input?.color, def.color),
+    lineWidth: clampIndicatorLineWidth(input?.lineWidth, def.lineWidth),
+  });
+
+  const bbIn = raw?.bb;
+  const macdIn = raw?.macd;
+
+  return {
+    ema20: normalizeLine(raw?.ema20, DEFAULT_INDICATOR_STYLES.ema20),
+    ema50: normalizeLine(raw?.ema50, DEFAULT_INDICATOR_STYLES.ema50),
+    ema200: normalizeLine(raw?.ema200, DEFAULT_INDICATOR_STYLES.ema200),
+    sma50: normalizeLine(raw?.sma50, DEFAULT_INDICATOR_STYLES.sma50),
+    vwap: normalizeLine(raw?.vwap, DEFAULT_INDICATOR_STYLES.vwap),
+    bb: {
+      upperColor: sanitizeHexColor(bbIn?.upperColor, DEFAULT_INDICATOR_STYLES.bb.upperColor),
+      middleColor: sanitizeHexColor(bbIn?.middleColor, DEFAULT_INDICATOR_STYLES.bb.middleColor),
+      lowerColor: sanitizeHexColor(bbIn?.lowerColor, DEFAULT_INDICATOR_STYLES.bb.lowerColor),
+      lineWidth: clampIndicatorLineWidth(bbIn?.lineWidth, DEFAULT_INDICATOR_STYLES.bb.lineWidth),
+    },
+    macd: {
+      macdColor: sanitizeHexColor(macdIn?.macdColor, DEFAULT_INDICATOR_STYLES.macd.macdColor),
+      signalColor: sanitizeHexColor(macdIn?.signalColor, DEFAULT_INDICATOR_STYLES.macd.signalColor),
+      histUpColor: sanitizeHexColor(macdIn?.histUpColor, DEFAULT_INDICATOR_STYLES.macd.histUpColor),
+      histDownColor: sanitizeHexColor(macdIn?.histDownColor, DEFAULT_INDICATOR_STYLES.macd.histDownColor),
+      macdLineWidth: clampIndicatorLineWidth(
+        macdIn?.macdLineWidth,
+        DEFAULT_INDICATOR_STYLES.macd.macdLineWidth
+      ),
+      signalLineWidth: clampIndicatorLineWidth(
+        macdIn?.signalLineWidth,
+        DEFAULT_INDICATOR_STYLES.macd.signalLineWidth
+      ),
+    },
+    atr: normalizeLine(raw?.atr, DEFAULT_INDICATOR_STYLES.atr),
+  };
+}
+
 export interface IndicatorSettings {
   ema20: boolean;
   ema50: boolean;
@@ -990,6 +1122,7 @@ export interface IndicatorSettings {
   rsiConfig?: RsiConfig;
   macd: boolean;
   atr: boolean;
+  styles?: IndicatorStylesConfig;
   smc: SmcConfig;
 }
 

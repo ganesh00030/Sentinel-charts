@@ -17,10 +17,13 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_INDICATOR_STYLES,
   DEFAULT_RSI_CONFIG,
   DEFAULT_SMC_CONFIG,
+  normalizeIndicatorStyles,
   type IndicatorPreset,
   type IndicatorSettings,
+  type IndicatorStylesConfig,
   type RsiConfig,
   type RsiSource,
 } from '../../shared/types';
@@ -57,11 +60,14 @@ interface IndicatorsModalProps {
 }
 
 type CategoryId = 'all' | 'overlays' | 'oscillators' | 'volume' | 'smc' | 'presets';
-type IndicatorSubMenu = null | 'rsi';
+type IndicatorSubMenu = null | 'rsi' | 'ema20' | 'ema50' | 'ema200' | 'sma50' | 'vwap' | 'bb' | 'macd' | 'atr';
+type StyleIndicatorKey = keyof IndicatorStylesConfig;
 type RsiSubTab = 'inputs' | 'signals' | 'style';
 type SmcSubTab = 'structures' | 'zones' | 'parameters' | 'style';
 
-type StandardIndicatorKey = Exclude<keyof IndicatorSettings, 'smc' | 'rsiConfig'>;
+type StandardIndicatorKey = Exclude<keyof IndicatorSettings, 'smc' | 'rsiConfig' | 'styles'>;
+
+const INDICATOR_LINE_WIDTH_OPTIONS = [0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6] as const;
 
 interface BuiltInIndicatorMeta {
   key: StandardIndicatorKey;
@@ -85,6 +91,7 @@ const BUILT_IN_INDICATORS: ReadonlyArray<BuiltInIndicatorMeta> = [
     description: 'Exponential Moving Average (20 period)',
     color: '#38bdf8',
     aliases: ['moving average', 'exponential', 'ma', 'trend'],
+    configurable: true,
   },
   {
     key: 'ema50',
@@ -95,6 +102,7 @@ const BUILT_IN_INDICATORS: ReadonlyArray<BuiltInIndicatorMeta> = [
     description: 'Exponential Moving Average (50 period)',
     color: '#a855f7',
     aliases: ['moving average', 'exponential', 'ma', 'trend'],
+    configurable: true,
   },
   {
     key: 'ema200',
@@ -105,6 +113,7 @@ const BUILT_IN_INDICATORS: ReadonlyArray<BuiltInIndicatorMeta> = [
     description: 'Long-term Exponential Moving Average (200 period)',
     color: '#ef4444',
     aliases: ['moving average', 'exponential', 'ma', 'trend'],
+    configurable: true,
   },
   {
     key: 'sma50',
@@ -115,6 +124,7 @@ const BUILT_IN_INDICATORS: ReadonlyArray<BuiltInIndicatorMeta> = [
     description: 'Simple Moving Average (50 period)',
     color: '#cbd5e1',
     aliases: ['moving average', 'simple', 'ma'],
+    configurable: true,
   },
   {
     key: 'vwap',
@@ -125,6 +135,7 @@ const BUILT_IN_INDICATORS: ReadonlyArray<BuiltInIndicatorMeta> = [
     description: 'Volume Weighted Average Price anchored to UTC day',
     color: '#06b6d4',
     aliases: ['volume weighted', 'average price', 'anchored'],
+    configurable: true,
   },
   {
     key: 'bb',
@@ -133,8 +144,9 @@ const BUILT_IN_INDICATORS: ReadonlyArray<BuiltInIndicatorMeta> = [
     category: 'overlays',
     placement: 'Overlay',
     description: 'Volatility bands at 2 standard deviations',
-    color: '#94a3b8',
+    color: '#60a5fa',
     aliases: ['bands', 'volatility', 'bb', 'std dev'],
+    configurable: true,
   },
   {
     key: 'rsi',
@@ -156,6 +168,7 @@ const BUILT_IN_INDICATORS: ReadonlyArray<BuiltInIndicatorMeta> = [
     description: 'Moving Average Convergence Divergence & histogram',
     color: '#38bdf8',
     aliases: ['moving average convergence', 'momentum', 'histogram'],
+    configurable: true,
   },
   {
     key: 'atr',
@@ -164,8 +177,9 @@ const BUILT_IN_INDICATORS: ReadonlyArray<BuiltInIndicatorMeta> = [
     category: 'oscillators',
     placement: 'Pane',
     description: 'Average True Range volatility oscillator',
-    color: '#00e0ff',
+    color: '#e879f9',
     aliases: ['average true range', 'volatility'],
+    configurable: true,
   },
   {
     key: 'volume',
@@ -284,6 +298,62 @@ export function IndicatorsModal({
     });
   };
 
+  const indicatorStyles = useMemo(
+    () => normalizeIndicatorStyles(indicators.styles),
+    [indicators.styles]
+  );
+
+  const updateIndicatorStyle = <K extends StyleIndicatorKey>(
+    key: K,
+    patch: Partial<IndicatorStylesConfig[K]>
+  ) => {
+    onChangeIndicators({
+      ...indicators,
+      styles: {
+        ...indicatorStyles,
+        [key]: {
+          ...indicatorStyles[key],
+          ...patch,
+        },
+      },
+    });
+  };
+
+  const getIndicatorSwatchColor = (item: BuiltInIndicatorMeta): string => {
+    if (item.key === 'rsi') return rsiCfg.rsi1Color;
+    if (item.key === 'bb') return indicatorStyles.bb.upperColor;
+    if (item.key === 'macd') return indicatorStyles.macd.macdColor;
+    if (
+      item.key === 'ema20' ||
+      item.key === 'ema50' ||
+      item.key === 'ema200' ||
+      item.key === 'sma50' ||
+      item.key === 'vwap' ||
+      item.key === 'atr'
+    ) {
+      return indicatorStyles[item.key].color;
+    }
+    return item.color;
+  };
+
+  const getIndicatorStyleMeta = (item: BuiltInIndicatorMeta): string | null => {
+    if (item.key === 'bb') return `${indicatorStyles.bb.lineWidth}px`;
+    if (item.key === 'macd') {
+      return `${indicatorStyles.macd.macdLineWidth}px / ${indicatorStyles.macd.signalLineWidth}px`;
+    }
+    if (
+      item.key === 'ema20' ||
+      item.key === 'ema50' ||
+      item.key === 'ema200' ||
+      item.key === 'sma50' ||
+      item.key === 'vwap' ||
+      item.key === 'atr'
+    ) {
+      return `${indicatorStyles[item.key].lineWidth}px`;
+    }
+    return null;
+  };
+
   const updateSmc = (patch: Partial<IndicatorSettings['smc']>) => {
     onChangeIndicators({ ...indicators, smc: { ...indicators.smc, ...patch } });
   };
@@ -354,9 +424,9 @@ export function IndicatorsModal({
     flashNotice('Current indicator setup saved as startup default.');
   };
 
-  const openRsiSubMenu = (origin: CategoryId) => {
+  const openIndicatorSubMenu = (key: IndicatorSubMenu, origin: CategoryId) => {
     setSubMenuOrigin(origin);
-    setSubMenu('rsi');
+    setSubMenu(key);
   };
 
   const openSmcCategory = () => {
@@ -411,10 +481,21 @@ export function IndicatorsModal({
   const renderBuiltInRow = (item: BuiltInIndicatorMeta) => {
     const enabled = Boolean(indicators[item.key]);
     const isRsi = item.key === 'rsi';
-    const rowColor = isRsi ? rsiCfg.rsi1Color : item.color;
+    const rowColor = getIndicatorSwatchColor(item);
+    const widthMeta = getIndicatorStyleMeta(item);
     const subMeta = isRsi
       ? `${item.placement} · ${rsiCfg.rsi1Length} / ${rsiCfg.rsi2Length} · ${rsiCfg.source.toUpperCase()} · Cross ${rsiCfg.crossLevel}`
-      : `${item.placement} · ${item.description}`;
+      : `${item.placement}${widthMeta ? ` · ${widthMeta}` : ''} · ${item.description}`;
+    const isSubMenuKey =
+      item.key === 'rsi' ||
+      item.key === 'ema20' ||
+      item.key === 'ema50' ||
+      item.key === 'ema200' ||
+      item.key === 'sma50' ||
+      item.key === 'vwap' ||
+      item.key === 'bb' ||
+      item.key === 'macd' ||
+      item.key === 'atr';
 
     return (
       <div
@@ -448,14 +529,14 @@ export function IndicatorsModal({
         </button>
 
         <div className="flex items-center gap-2 shrink-0">
-          {item.configurable && (
+          {item.configurable && isSubMenuKey && (
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              data-testid="configure-rsi-btn"
-              onClick={() => openRsiSubMenu(activeCategory)}
-              aria-label="Configure Dual RSI settings"
+              data-testid={`configure-${item.key}-btn`}
+              onClick={() => openIndicatorSubMenu(item.key as IndicatorSubMenu, activeCategory)}
+              aria-label={`Configure ${item.name} settings`}
               className="h-9 sm:h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground gap-1.5"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
@@ -876,6 +957,255 @@ export function IndicatorsModal({
                   aria-label="RSI 2 below cross color"
                   value={rsiCfg.rsi2BelowColor}
                   onChange={(e) => updateRsi({ rsi2BelowColor: e.target.value })}
+                  className="w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderIndicatorStyleSubMenu = (key: StyleIndicatorKey) => {
+    const meta = BUILT_IN_INDICATORS.find((item) => item.key === key);
+    if (!meta) return null;
+    const enabled = Boolean(indicators[key]);
+    const originLabel =
+      categories.find((c) => c.id === subMenuOrigin)?.label ??
+      (meta.category === 'overlays' ? 'Trend & Overlays' : 'Oscillators');
+
+    const handleResetStyle = () => {
+      onChangeIndicators({
+        ...indicators,
+        styles: {
+          ...indicatorStyles,
+          [key]: { ...DEFAULT_INDICATOR_STYLES[key] },
+        },
+      });
+      flashNotice(`${meta.shortName} style reset to defaults.`);
+    };
+
+    const renderPreviewLine = (color: string, width: number, dashed = false) => (
+      <div
+        className="flex items-center h-6 w-20 sm:w-24 rounded-md bg-background/60 border border-border/60 px-2 shrink-0"
+        aria-hidden="true"
+      >
+        <span
+          className="w-full"
+          style={{
+            borderTopStyle: dashed ? 'dashed' : 'solid',
+            borderTopWidth: `${Math.max(0.5, Math.min(6, width))}px`,
+            borderTopColor: color,
+          }}
+        />
+      </div>
+    );
+
+    return (
+      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        <div className="px-4 sm:px-5 pt-3 pb-3 border-b border-border bg-card/30 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setSubMenu(null)}
+                className="h-9 sm:h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1 shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{originLabel}</span>
+              </Button>
+              <span className="text-muted-foreground/50 text-xs">/</span>
+              <span className="text-sm font-semibold text-foreground truncate">{meta.name}</span>
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleResetStyle}
+                className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1.5"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Reset</span>
+              </Button>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                <span>Enabled</span>
+                <Switch
+                  checked={enabled}
+                  onCheckedChange={(c) => onChangeIndicators({ ...indicators, [key]: Boolean(c) })}
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-4">
+          {key === 'bb' ? (
+            <div className="rounded-lg border border-border bg-card/30 divide-y divide-border/60">
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">Band Line Thickness</div>
+                  <div className="text-[11px] text-muted-foreground">Stroke width for upper, middle, and lower bands</div>
+                </div>
+                <NativeSelect
+                  size="sm"
+                  aria-label="Bollinger Bands line thickness"
+                  value={indicatorStyles.bb.lineWidth}
+                  onChange={(e) => updateIndicatorStyle('bb', { lineWidth: Number(e.target.value) })}
+                  className="w-20 h-9 text-xs font-mono-tabular text-foreground"
+                >
+                  {INDICATOR_LINE_WIDTH_OPTIONS.map((w) => (
+                    <NativeSelectOption key={w} value={w}>{w}px</NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+
+              {(
+                [
+                  { field: 'upperColor', label: 'Upper Band Color', dashed: false },
+                  { field: 'middleColor', label: 'Middle Band Color', dashed: true },
+                  { field: 'lowerColor', label: 'Lower Band Color', dashed: false },
+                ] as const
+              ).map(({ field, label, dashed }) => (
+                <div key={field} className="flex items-center justify-between gap-4 px-3.5 py-3">
+                  <span className="text-xs font-medium text-foreground">{label}</span>
+                  <div className="flex items-center gap-2.5">
+                    {renderPreviewLine(indicatorStyles.bb[field], indicatorStyles.bb.lineWidth, dashed)}
+                    <input
+                      type="color"
+                      aria-label={label}
+                      value={indicatorStyles.bb[field]}
+                      onChange={(e) => updateIndicatorStyle('bb', { [field]: e.target.value })}
+                      className="w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : key === 'macd' ? (
+            <div className="rounded-lg border border-border bg-card/30 divide-y divide-border/60">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">MACD Line</div>
+                  <div className="text-[11px] text-muted-foreground">Color &amp; stroke thickness</div>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  {renderPreviewLine(indicatorStyles.macd.macdColor, indicatorStyles.macd.macdLineWidth)}
+                  <NativeSelect
+                    size="sm"
+                    aria-label="MACD line thickness"
+                    value={indicatorStyles.macd.macdLineWidth}
+                    onChange={(e) => updateIndicatorStyle('macd', { macdLineWidth: Number(e.target.value) })}
+                    className="w-20 h-9 text-xs font-mono-tabular text-foreground"
+                  >
+                    {INDICATOR_LINE_WIDTH_OPTIONS.map((w) => (
+                      <NativeSelectOption key={w} value={w}>{w}px</NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  <input
+                    type="color"
+                    aria-label="MACD line color"
+                    value={indicatorStyles.macd.macdColor}
+                    onChange={(e) => updateIndicatorStyle('macd', { macdColor: e.target.value })}
+                    className="w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">Signal Line</div>
+                  <div className="text-[11px] text-muted-foreground">Color &amp; stroke thickness</div>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  {renderPreviewLine(indicatorStyles.macd.signalColor, indicatorStyles.macd.signalLineWidth)}
+                  <NativeSelect
+                    size="sm"
+                    aria-label="MACD signal line thickness"
+                    value={indicatorStyles.macd.signalLineWidth}
+                    onChange={(e) => updateIndicatorStyle('macd', { signalLineWidth: Number(e.target.value) })}
+                    className="w-20 h-9 text-xs font-mono-tabular text-foreground"
+                  >
+                    {INDICATOR_LINE_WIDTH_OPTIONS.map((w) => (
+                      <NativeSelectOption key={w} value={w}>{w}px</NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                  <input
+                    type="color"
+                    aria-label="MACD signal line color"
+                    value={indicatorStyles.macd.signalColor}
+                    onChange={(e) => updateIndicatorStyle('macd', { signalColor: e.target.value })}
+                    className="w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <span className="text-xs font-medium text-foreground">Histogram Bullish Color</span>
+                <input
+                  type="color"
+                  aria-label="MACD bullish histogram color"
+                  value={indicatorStyles.macd.histUpColor}
+                  onChange={(e) => updateIndicatorStyle('macd', { histUpColor: e.target.value })}
+                  className="w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <span className="text-xs font-medium text-foreground">Histogram Bearish Color</span>
+                <input
+                  type="color"
+                  aria-label="MACD bearish histogram color"
+                  value={indicatorStyles.macd.histDownColor}
+                  onChange={(e) => updateIndicatorStyle('macd', { histDownColor: e.target.value })}
+                  className="w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-lg border border-border bg-card/30 divide-y divide-border/60">
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">Line Preview</div>
+                  <div className="text-[11px] text-muted-foreground">{meta.description}</div>
+                </div>
+                {renderPreviewLine(indicatorStyles[key].color, indicatorStyles[key].lineWidth)}
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">Line Thickness</div>
+                  <div className="text-[11px] text-muted-foreground">Stroke width in pixels</div>
+                </div>
+                <NativeSelect
+                  size="sm"
+                  aria-label={`${meta.name} line thickness`}
+                  value={indicatorStyles[key].lineWidth}
+                  onChange={(e) => updateIndicatorStyle(key, { lineWidth: Number(e.target.value) })}
+                  className="w-20 h-9 text-xs font-mono-tabular text-foreground"
+                >
+                  {INDICATOR_LINE_WIDTH_OPTIONS.map((w) => (
+                    <NativeSelectOption key={w} value={w}>{w}px</NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                <div>
+                  <div className="text-xs font-medium text-foreground">Line Color</div>
+                  <div className="text-[11px] text-muted-foreground font-mono-tabular uppercase">
+                    {indicatorStyles[key].color}
+                  </div>
+                </div>
+                <input
+                  type="color"
+                  aria-label={`${meta.name} line color`}
+                  value={indicatorStyles[key].color}
+                  onChange={(e) => updateIndicatorStyle(key, { color: e.target.value })}
                   className="w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
                 />
               </div>
@@ -1465,6 +1795,18 @@ export function IndicatorsModal({
               <div className="divide-y divide-border/50">
                 {onChartBuiltIns.map((item) => {
                   const isRsi = item.key === 'rsi';
+                  const rowColor = getIndicatorSwatchColor(item);
+                  const widthMeta = getIndicatorStyleMeta(item);
+                  const isSubMenuKey =
+                    item.key === 'rsi' ||
+                    item.key === 'ema20' ||
+                    item.key === 'ema50' ||
+                    item.key === 'ema200' ||
+                    item.key === 'sma50' ||
+                    item.key === 'vwap' ||
+                    item.key === 'bb' ||
+                    item.key === 'macd' ||
+                    item.key === 'atr';
                   return (
                     <div
                       key={`onchart-${item.key}`}
@@ -1473,23 +1815,23 @@ export function IndicatorsModal({
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span
                           className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: isRsi ? rsiCfg.rsi1Color : item.color }}
+                          style={{ backgroundColor: rowColor }}
                           aria-hidden="true"
                         />
                         <span className="text-xs font-medium text-foreground truncate">
                           {isRsi ? `Dual RSI (${rsiCfg.rsi1Length}/${rsiCfg.rsi2Length})` : item.name}
                         </span>
-                        <span className="text-[11px] text-muted-foreground shrink-0">
-                          {item.placement}
+                        <span className="text-[11px] text-muted-foreground shrink-0 font-mono-tabular">
+                          {item.placement}{widthMeta ? ` · ${widthMeta}` : ''}
                         </span>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        {item.configurable && (
+                        {item.configurable && isSubMenuKey && (
                           <Button
                             type="button"
                             variant="ghost"
                             size="icon-sm"
-                            onClick={() => openRsiSubMenu('all')}
+                            onClick={() => openIndicatorSubMenu(item.key as IndicatorSubMenu, 'all')}
                             aria-label={`Configure ${item.name}`}
                             className="h-8 w-8 text-muted-foreground hover:text-foreground"
                           >
@@ -1688,11 +2030,13 @@ export function IndicatorsModal({
 
             {subMenu === 'rsi'
               ? renderRsiSubMenu()
-              : activeCategory === 'smc'
-                ? renderSmcWorkspace()
-                : activeCategory === 'presets'
-                  ? renderPresetsWorkspace()
-                  : renderCatalogWorkspace()}
+              : subMenu !== null
+                ? renderIndicatorStyleSubMenu(subMenu)
+                : activeCategory === 'smc'
+                  ? renderSmcWorkspace()
+                  : activeCategory === 'presets'
+                    ? renderPresetsWorkspace()
+                    : renderCatalogWorkspace()}
           </div>
         </div>
 

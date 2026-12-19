@@ -6,7 +6,7 @@ export interface IndicatorSummaryItem {
 }
 
 const INDICATOR_LABELS: ReadonlyArray<{
-  key: Exclude<keyof IndicatorSettings, 'smc' | 'rsiConfig'>;
+  key: Exclude<keyof IndicatorSettings, 'smc' | 'rsiConfig' | 'styles'>;
   shortLabel: string;
 }> = [
   { key: 'ema20', shortLabel: 'EMA 20' },

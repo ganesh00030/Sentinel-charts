@@ -157,8 +157,10 @@ import {
   DEFAULT_CHART_SETTINGS,
   DEFAULT_RSI_CONFIG,
   evaluateTrendlinePriceAt,
+  hexToRgba,
   isCryptocapUsdtD,
   isTrendlineAlertCondition,
+  normalizeIndicatorStyles,
   normalizeRsiConfig,
   type AlertConditionType,
   type AlertRuleRecord,
@@ -1355,6 +1357,13 @@ export const TradingChartPane = memo(function TradingChartPane({
     () => normalizeRsiConfig(indicators.rsiConfig),
     [indicators.rsiConfig]
   );
+
+  const indicatorStyles = useMemo(
+    () => normalizeIndicatorStyles(indicators.styles),
+    [indicators.styles]
+  );
+  const indicatorStylesRef = useRef(indicatorStyles);
+  indicatorStylesRef.current = indicatorStyles;
 
   const updateRsiConfig = useCallback(
     (patch: Partial<RsiConfig>) => {
@@ -2773,8 +2782,8 @@ export const TradingChartPane = memo(function TradingChartPane({
               value: m.histogram,
               color:
                 m.histogram >= 0
-                  ? 'rgba(16, 185, 129, 0.55)'
-                  : 'rgba(244, 63, 94, 0.55)',
+                  ? hexToRgba(indicatorStylesRef.current.macd.histUpColor, 0.55)
+                  : hexToRgba(indicatorStylesRef.current.macd.histDownColor, 0.55),
             })),
           },
           atr: d.atr,
@@ -5553,32 +5562,47 @@ export const TradingChartPane = memo(function TradingChartPane({
     const showInd = !magicHidden;
     syncHandle('ema20', showInd && indicators.ema20, 'sentinel.ema', {
       key: 'ema20',
-      color: '#38bdf8',
-      width: 1.5,
+      color: indicatorStyles.ema20.color,
+      width: indicatorStyles.ema20.lineWidth,
     });
     syncHandle('ema50', showInd && indicators.ema50, 'sentinel.ema', {
       key: 'ema50',
-      color: '#a855f7',
-      width: 1.5,
+      color: indicatorStyles.ema50.color,
+      width: indicatorStyles.ema50.lineWidth,
     });
     syncHandle('ema200', showInd && indicators.ema200, 'sentinel.ema', {
       key: 'ema200',
-      color: '#ef4444',
-      width: 2,
+      color: indicatorStyles.ema200.color,
+      width: indicatorStyles.ema200.lineWidth,
     });
     syncHandle('sma50', showInd && indicators.sma50, 'sentinel.sma', {
-      color: '#cbd5e1',
-      width: 1.5,
+      color: indicatorStyles.sma50.color,
+      width: indicatorStyles.sma50.lineWidth,
     });
     syncHandle('vwap', showInd && indicators.vwap, 'sentinel.vwap', {
-      color: '#06b6d4',
-      width: 1.5,
+      color: indicatorStyles.vwap.color,
+      width: indicatorStyles.vwap.lineWidth,
     });
-    syncHandle('bb', showInd && indicators.bb, 'sentinel.bb');
+    syncHandle('bb', showInd && indicators.bb, 'sentinel.bb', {
+      upperColor: indicatorStyles.bb.upperColor,
+      middleColor: indicatorStyles.bb.middleColor,
+      lowerColor: indicatorStyles.bb.lowerColor,
+      width: indicatorStyles.bb.lineWidth,
+    });
     syncHandle('custom', showInd && enabledScriptsKey.length > 0, 'sentinel.custom');
     syncHandle('rsi', showInd && indicators.rsi, 'sentinel.dual-rsi');
-    syncHandle('macd', showInd && indicators.macd, 'sentinel.macd');
-    syncHandle('atr', showInd && indicators.atr, 'sentinel.atr');
+    syncHandle('macd', showInd && indicators.macd, 'sentinel.macd', {
+      macdColor: indicatorStyles.macd.macdColor,
+      signalColor: indicatorStyles.macd.signalColor,
+      macdWidth: indicatorStyles.macd.macdLineWidth,
+      signalWidth: indicatorStyles.macd.signalLineWidth,
+      histUpColor: indicatorStyles.macd.histUpColor,
+      histDownColor: indicatorStyles.macd.histDownColor,
+    });
+    syncHandle('atr', showInd && indicators.atr, 'sentinel.atr', {
+      color: indicatorStyles.atr.color,
+      width: indicatorStyles.atr.lineWidth,
+    });
 
     if (!showInd || !indicators.rsi) {
       setRsiPaneTopPx((prev) => (prev === null ? prev : null));
@@ -5605,6 +5629,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     indicators.rsi,
     indicators.macd,
     indicators.atr,
+    indicatorStyles,
     enabledScriptsKey,
     scheduleOverlayDraw,
   ]);
@@ -5835,7 +5860,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     // Only call structural `handle.setInputs(...)` when the indicator config signature or full dataset changes;
     // on incremental live bar ticks (`canIncrementalUpdate === true`), `feed.pushBar(lastCandle)` already invokes
     // `onBars()` on all mounted native indicators via Vela's non-structural `updateIndicator` fast path.
-    const nextConfigSig = `${symbol}:${interval}:${seriesVersion}:${enabledScriptsKey}:${JSON.stringify(rsiCfg)}`;
+    const nextConfigSig = `${symbol}:${interval}:${seriesVersion}:${enabledScriptsKey}:${JSON.stringify(rsiCfg)}:${JSON.stringify(indicatorStyles)}`;
     if (!canIncrementalUpdate || lastIndicatorConfigSigRef.current !== nextConfigSig) {
       lastIndicatorConfigSigRef.current = nextConfigSig;
       indicatorVersionRef.current += 1;
@@ -5846,16 +5871,49 @@ export const TradingChartPane = memo(function TradingChartPane({
         if (!handle) return;
         handle.setInputs({ bridgeId, version: ver, ...extra });
       };
-      bump(h.ema20, { key: 'ema20', color: '#38bdf8', width: 1.5 });
-      bump(h.ema50, { key: 'ema50', color: '#a855f7', width: 1.5 });
-      bump(h.ema200, { key: 'ema200', color: '#ef4444', width: 2 });
-      bump(h.sma50, { color: '#cbd5e1', width: 1.5 });
-      bump(h.vwap, { color: '#06b6d4', width: 1.5 });
-      bump(h.bb);
+      bump(h.ema20, {
+        key: 'ema20',
+        color: indicatorStyles.ema20.color,
+        width: indicatorStyles.ema20.lineWidth,
+      });
+      bump(h.ema50, {
+        key: 'ema50',
+        color: indicatorStyles.ema50.color,
+        width: indicatorStyles.ema50.lineWidth,
+      });
+      bump(h.ema200, {
+        key: 'ema200',
+        color: indicatorStyles.ema200.color,
+        width: indicatorStyles.ema200.lineWidth,
+      });
+      bump(h.sma50, {
+        color: indicatorStyles.sma50.color,
+        width: indicatorStyles.sma50.lineWidth,
+      });
+      bump(h.vwap, {
+        color: indicatorStyles.vwap.color,
+        width: indicatorStyles.vwap.lineWidth,
+      });
+      bump(h.bb, {
+        upperColor: indicatorStyles.bb.upperColor,
+        middleColor: indicatorStyles.bb.middleColor,
+        lowerColor: indicatorStyles.bb.lowerColor,
+        width: indicatorStyles.bb.lineWidth,
+      });
       bump(h.custom);
       bump(h.rsi);
-      bump(h.macd);
-      bump(h.atr);
+      bump(h.macd, {
+        macdColor: indicatorStyles.macd.macdColor,
+        signalColor: indicatorStyles.macd.signalColor,
+        macdWidth: indicatorStyles.macd.macdLineWidth,
+        signalWidth: indicatorStyles.macd.signalLineWidth,
+        histUpColor: indicatorStyles.macd.histUpColor,
+        histDownColor: indicatorStyles.macd.histDownColor,
+      });
+      bump(h.atr, {
+        color: indicatorStyles.atr.color,
+        width: indicatorStyles.atr.lineWidth,
+      });
     }
 
     scheduleOverlayDraw();
@@ -5868,6 +5926,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     indicatorSeriesData,
     customScripts,
     rsiCfg,
+    indicatorStyles,
     seriesVersion,
     scheduleOverlayDraw,
     emitDrawingUiState,
