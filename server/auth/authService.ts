@@ -1,20 +1,57 @@
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import jwt from 'jsonwebtoken';
 import type { NextFunction, Request, Response } from 'express';
 import type { UserProfile } from '../../shared/types.ts';
 import type { AppDatabase } from '../db/database.ts';
 
+const scryptAsync = promisify(crypto.scrypt) as (
+  password: string,
+  salt: string,
+  keylen: number,
+  options: crypto.ScryptOptions
+) => Promise<Buffer>;
+
 const SCRYPT_KEY_LENGTH = 64;
-const JWT_EXPIRY = '30d';
+const SCRYPT_N = 2 ** 15;
+const SCRYPT_R = 8;
+const SCRYPT_P = 3;
+const SCRYPT_OPTS: crypto.ScryptOptions = {
+  N: SCRYPT_N,
+  r: SCRYPT_R,
+  p: SCRYPT_P,
+  maxmem: 128 * SCRYPT_N * SCRYPT_R * SCRYPT_P * 2,
+};
+
+const JWT_ISSUER = 'sentinel-chart';
+const JWT_FULL_EXPIRY = '12h';
+const JWT_POLL_EXPIRY = '30d';
 
 const JWT_FALLBACK_SETTING_KEY = 'auth_jwt_fallback_secret_v1';
 
 // Runtime-generated fallback ensures zero hardcoded signing keys if JWT_SECRET is not set.
 // When initAuthSigningSecret(db) is called on boot, it persists this fallback in SQLite app_settings
-// so Render restarts/redeploys never invalidate existing Android background poller or user JWTs.
+// so restarts never invalidate existing sessions when an env secret isn't supplied.
 const FALLBACK_EPHEMERAL_SECRET = crypto.randomBytes(32).toString('hex');
 let persistedFallbackSecret: string | null = null;
 let warnedShortJwtSecret = false;
+
+export function assertAuthConfig(): void {
+  const raw = process.env.JWT_SECRET?.trim() ?? '';
+  const cleaned =
+    (raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))
+      ? raw.slice(1, -1).trim()
+      : raw;
+  if (process.env.NODE_ENV === 'production') {
+    if (!cleaned) {
+      console.warn(
+        '[Auth] JWT_SECRET is not set in production; falling back to persistent DB secret. Set a 32+ char JWT_SECRET env var.'
+      );
+    } else if (cleaned.length < 32) {
+      throw new Error('JWT_SECRET (>=32 chars) is required in production');
+    }
+  }
+}
 
 export function initAuthSigningSecret(db: AppDatabase): void {
   if (process.env.JWT_SECRET?.trim()) return;
@@ -46,55 +83,120 @@ function getJwtSecret(): string {
   if (configured.length < 16) {
     if (!warnedShortJwtSecret) {
       warnedShortJwtSecret = true;
-      console.warn('[Auth] JWT_SECRET is shorter than 16 chars; deriving a 256-bit key. Recommend setting a 32+ char JWT_SECRET.');
+      console.warn(
+        '[Auth] JWT_SECRET is shorter than 16 chars; deriving a 256-bit key. Recommend setting a 32+ char JWT_SECRET.'
+      );
     }
     return crypto.createHash('sha256').update(configured).digest('hex');
   }
   return configured;
 }
 
-export function hashPassword(password: string): string {
+export async function hashPassword(password: string): Promise<string> {
+  if (password.length > 128) {
+    throw new Error('Password exceeds maximum length of 128 characters');
+  }
   const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, SCRYPT_KEY_LENGTH).toString('hex');
-  return `scrypt:${salt}:${derived}`;
+  const derived = await scryptAsync(password, salt, SCRYPT_KEY_LENGTH, SCRYPT_OPTS);
+  return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt}$${derived.toString('hex')}`;
 }
 
-export function verifyPassword(password: string, storedHash: string): boolean {
+export function isLegacyPasswordHash(storedHash: string): boolean {
+  return storedHash.startsWith('scrypt:');
+}
+
+export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
+  if (!password || password.length > 128) return false;
+  if (storedHash.startsWith('scrypt$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 6) return false;
+    const [, nStr, rStr, pStr, salt, expectedHex] = parts;
+    const n = Number(nStr);
+    const r = Number(rStr);
+    const p = Number(pStr);
+    if (
+      !Number.isInteger(n) ||
+      !Number.isInteger(r) ||
+      !Number.isInteger(p) ||
+      n < 1024 ||
+      n > 2 ** 20 ||
+      r < 1 ||
+      r > 32 ||
+      p < 1 ||
+      p > 16 ||
+      !salt ||
+      !expectedHex
+    ) {
+      return false;
+    }
+    const opts: crypto.ScryptOptions = {
+      N: n,
+      r,
+      p,
+      maxmem: 128 * n * r * p * 2,
+    };
+    const derived = await scryptAsync(password, salt, SCRYPT_KEY_LENGTH, opts);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (derived.length !== expected.length) return false;
+    return crypto.timingSafeEqual(derived, expected);
+  }
+
+  // Legacy format scrypt:salt:hash (default cost) — kept for transparent upgrade on login
   const parts = storedHash.split(':');
   if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
   const [, salt, expectedHex] = parts;
   if (!salt || !expectedHex) return false;
-  const derived = crypto.scryptSync(password, salt, SCRYPT_KEY_LENGTH);
+  const derived = await scryptAsync(password, salt, SCRYPT_KEY_LENGTH, {});
   const expected = Buffer.from(expectedHex, 'hex');
   if (derived.length !== expected.length) return false;
   return crypto.timingSafeEqual(derived, expected);
 }
 
+export type TokenScope = 'full' | 'poll';
+
 export interface JwtClaims {
   sub: string;
   email: string;
+  tv: number;
+  scope: TokenScope;
 }
 
-export function signAccessToken(user: Pick<UserProfile, 'id' | 'email'>): string {
-  const payload: JwtClaims = { sub: user.id, email: user.email };
-  return jwt.sign(payload, getJwtSecret(), { algorithm: 'HS256', expiresIn: JWT_EXPIRY });
+export function signAccessToken(
+  user: Pick<UserProfile, 'id' | 'email' | 'tokenVersion'>,
+  scope: TokenScope = 'full'
+): string {
+  const payload: JwtClaims = {
+    sub: user.id,
+    email: user.email,
+    tv: Number(user.tokenVersion ?? 0) || 0,
+    scope,
+  };
+  return jwt.sign(payload, getJwtSecret(), {
+    algorithm: 'HS256',
+    expiresIn: scope === 'full' ? JWT_FULL_EXPIRY : JWT_POLL_EXPIRY,
+    issuer: JWT_ISSUER,
+  });
 }
 
 export function verifyAccessToken(token: string): JwtClaims | null {
   try {
-    const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
-    if (
-      typeof decoded === 'object' &&
-      decoded !== null &&
-      typeof decoded.sub === 'string' &&
-      typeof (decoded as Record<string, unknown>).email === 'string'
-    ) {
-      return {
-        sub: decoded.sub,
-        email: String((decoded as Record<string, unknown>).email),
-      };
+    const decoded = jwt.verify(token, getJwtSecret(), {
+      algorithms: ['HS256'],
+      issuer: JWT_ISSUER,
+    });
+    if (typeof decoded !== 'object' || decoded === null) return null;
+    const rec = decoded as Record<string, unknown>;
+    if (typeof rec.sub !== 'string' || typeof rec.email !== 'string') {
+      return null;
     }
-    return null;
+    const tv = typeof rec.tv === 'number' && Number.isInteger(rec.tv) && rec.tv >= 0 ? rec.tv : 0;
+    const scope: TokenScope = rec.scope === 'poll' ? 'poll' : 'full';
+    return {
+      sub: rec.sub,
+      email: rec.email,
+      tv,
+      scope,
+    };
   } catch {
     return null;
   }
@@ -102,6 +204,7 @@ export function verifyAccessToken(token: string): JwtClaims | null {
 
 export interface AuthenticatedRequest extends Request {
   user?: UserProfile;
+  claims?: JwtClaims;
 }
 
 export function createAuthMiddleware(db: AppDatabase) {
@@ -130,7 +233,13 @@ export function createAuthMiddleware(db: AppDatabase) {
       return;
     }
 
+    if (claims.tv !== (user.tokenVersion ?? 0)) {
+      res.status(401).json({ error: 'Session has been revoked. Please sign in again.' });
+      return;
+    }
+
     req.user = user;
+    req.claims = claims;
     next();
   };
 }

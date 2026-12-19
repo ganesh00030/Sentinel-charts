@@ -282,7 +282,7 @@ service cloud.firestore {
           data.channels is list &&
           data.channels.size() >= 1 &&
           data.channels.size() <= 3 &&
-          data.channels[0] in ['in_app', 'telegram', 'fcm']
+          data.channels.hasOnly(['in_app', 'telegram', 'fcm'])
         )) &&
         (!('frequency' in data) || data.frequency in ['once', 'every_time']) &&
         (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&

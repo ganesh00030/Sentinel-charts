@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type Response } from 'express';
 import { createAuthMiddleware, type AuthenticatedRequest } from '../auth/authService.ts';
 import type { AppDatabase } from '../db/database.ts';
 import type { BybitRestClient } from '../bybit/restClient.ts';
@@ -18,20 +18,77 @@ import {
   normalizeBybitAccountSlot,
   sanitizeBybitAccountName,
   type BybitAccountSlot,
+  type BybitPerpInstrument,
   type BybitTradeStatus,
   type PlaceBybitOrderRequest,
 } from '../../shared/types.ts';
 import type { BybitOrderFillMonitor } from '../trading/bybitOrderFillMonitor.ts';
 
 const SYMBOL_RE = /^[A-Z0-9]{2,20}$/;
+const ORDER_LINK_ID_RE = /^[a-zA-Z0-9_-]{1,36}$/;
+
+function getServerBybitOwnerIds(): Set<string> {
+  return new Set(
+    (process.env.SERVER_BYBIT_OWNER_USER_IDS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+}
+
+function isTradingDisabled(): boolean {
+  return process.env.TRADING_ENABLED === 'false';
+}
+
+function parseStrictNum(v: unknown): number | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : Number.NaN;
+  if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim())) return Number(v.trim());
+  return Number.NaN;
+}
 
 function extractAccountSlot(req: AuthenticatedRequest): BybitAccountSlot {
-  const fromQuery = req.query.accountSlot ?? req.query.account;
   const fromBody =
     req.body && typeof req.body === 'object'
       ? (req.body as Record<string, unknown>).accountSlot
       : undefined;
-  return normalizeBybitAccountSlot(fromQuery ?? fromBody);
+  const fromQuery = req.query.accountSlot ?? req.query.account;
+  return normalizeBybitAccountSlot(fromBody ?? fromQuery);
+}
+
+function requireExplicitBodySlot(req: AuthenticatedRequest, res: Response): BybitAccountSlot | null {
+  const raw =
+    req.body && typeof req.body === 'object'
+      ? (req.body as Record<string, unknown>).accountSlot
+      : undefined;
+  if (raw !== 'bybit_1' && raw !== 'bybit_2') {
+    res.status(400).json({ error: 'accountSlot must be explicitly set to bybit_1 or bybit_2.' });
+    return null;
+  }
+  return raw;
+}
+
+function auditTradeAction(req: AuthenticatedRequest, action: string, meta: Record<string, unknown>): void {
+  console.log(
+    JSON.stringify({
+      evt: 'trade',
+      action,
+      userId: req.user?.id ?? 'unknown',
+      ip: req.ip ?? 'unknown',
+      ts: new Date().toISOString(),
+      ...meta,
+    })
+  );
+}
+
+function mapBybitUpstreamError(err: unknown, fallbackMessage: string): { status: number; error: string } {
+  if (err instanceof BybitApiError) {
+    if (typeof err.retCode === 'number' && err.retCode !== 0) {
+      return { status: 400, error: err.message };
+    }
+    return { status: 502, error: fallbackMessage };
+  }
+  return { status: 502, error: fallbackMessage };
 }
 
 export function resolveBybitTradeCredentials(
@@ -42,6 +99,19 @@ export function resolveBybitTradeCredentials(
   const slot = normalizeBybitAccountSlot(accountSlot);
   const labels = db.getTradeAccountLabels(userId);
   const accountName = labels[slot];
+  const notConnected = () => ({
+    creds: { apiKey: '', apiSecret: '', testnet: false, environment: 'demo' as const },
+    status: {
+      connected: false,
+      source: 'none' as const,
+      testnet: false,
+      environment: 'demo' as const,
+      apiKeyMask: null,
+      updatedAt: null,
+      accountSlot: slot,
+      accountName,
+    },
+  });
 
   const stored = db.getTradeCredentials(userId, slot);
   if (stored) {
@@ -64,8 +134,15 @@ export function resolveBybitTradeCredentials(
         },
       };
     } catch {
-      // Fall through
+      console.error('[trade] vault decrypt failed', { userId, slot });
+      // Never fall through to server env keys when a user's stored vault fails to decrypt
+      return notConnected();
     }
+  }
+
+  // Only explicitly allowlisted owner user IDs may fall back to server env Bybit keys
+  if (!getServerBybitOwnerIds().has(userId)) {
+    return notConnected();
   }
 
   const rawEnvKey = slot === 'bybit_2' ? process.env.BYBIT_API_KEY_2 : process.env.BYBIT_API_KEY;
@@ -101,19 +178,7 @@ export function resolveBybitTradeCredentials(
     };
   }
 
-  return {
-    creds: { apiKey: '', apiSecret: '', testnet: false, environment: 'demo' },
-    status: {
-      connected: false,
-      source: 'none',
-      testnet: false,
-      environment: 'demo',
-      apiKeyMask: null,
-      updatedAt: null,
-      accountSlot: slot,
-      accountName,
-    },
-  };
+  return notConnected();
 }
 
 const resolveCredentials = resolveBybitTradeCredentials;
@@ -130,6 +195,31 @@ function snapPriceToTick(price: number, tickSize: number): number {
   return Number(snapped.toFixed(decimals));
 }
 
+function snapQtyToStep(qty: number, qtyStep: number, minOrderQty?: number): number {
+  if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(qtyStep) || qtyStep <= 0) {
+    return qty;
+  }
+  const fixedStep = qtyStep.toFixed(10).replace(/0+$/, '');
+  const dot = fixedStep.indexOf('.');
+  const decimals = dot === -1 ? 0 : Math.min(8, fixedStep.length - dot - 1);
+  const steps = Math.floor((qty + qtyStep * 1e-9) / qtyStep);
+  const snapped = Math.max(minOrderQty && minOrderQty > 0 ? minOrderQty : qtyStep, steps * qtyStep);
+  return Number(snapped.toFixed(decimals));
+}
+
+async function lookupInstrument(
+  bybitRest: BybitRestClient | undefined,
+  symbol: string
+): Promise<BybitPerpInstrument | null> {
+  if (!bybitRest) return null;
+  try {
+    const instruments = await bybitRest.getLinearPerpInstruments();
+    return instruments.find((item) => item.symbol === symbol) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function createTradeRouter(
   db: AppDatabase,
   bybitRest?: BybitRestClient,
@@ -137,6 +227,17 @@ export function createTradeRouter(
 ): Router {
   const router = Router();
   router.use(createAuthMiddleware(db));
+  router.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+  router.use((req: AuthenticatedRequest, res, next) => {
+    if (req.claims?.scope !== 'full') {
+      res.status(403).json({ error: 'Full session scope required for trading routes.' });
+      return;
+    }
+    next();
+  });
 
   router.get('/accounts', (req: AuthenticatedRequest, res) => {
     const slot1 = resolveCredentials(db, req.user!.id, 'bybit_1').status;
@@ -157,6 +258,7 @@ export function createTradeRouter(
       accountSlot,
       sanitizeBybitAccountName(rawName, accountSlot)
     );
+    auditTradeAction(req, 'account-name', { slot: accountSlot });
     res.json({ accountSlot, accountName });
   });
 
@@ -198,6 +300,11 @@ export function createTradeRouter(
 
       const labels = db.getTradeAccountLabels(req.user!.id);
       orderFillMonitor?.resetAccount(req.user!.id, accountSlot);
+      auditTradeAction(req, 'credentials-set', {
+        slot: accountSlot,
+        environment: saved.environment,
+        verified: verify,
+      });
       const status: BybitTradeStatus = {
         connected: true,
         source: 'user',
@@ -234,6 +341,7 @@ export function createTradeRouter(
     const accountSlot = extractAccountSlot(req);
     db.deleteTradeCredentials(req.user!.id, accountSlot);
     orderFillMonitor?.resetAccount(req.user!.id, accountSlot);
+    auditTradeAction(req, 'credentials-delete', { slot: accountSlot });
     const { status } = resolveCredentials(db, req.user!.id, accountSlot);
     res.json(status);
   });
@@ -259,13 +367,19 @@ export function createTradeRouter(
       void orderFillMonitor?.processDashboardSnapshot(req.user!.id, accountSlot, dashboard).catch(() => {});
       res.json({ ...dashboard, accountSlot });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to fetch Bybit trade dashboard';
-      res.status(502).json({ error: message });
+      console.error('[trade] dashboard error', { userId: req.user!.id, slot: accountSlot, err });
+      const mapped = mapBybitUpstreamError(err, 'Failed to fetch Bybit trade dashboard');
+      res.status(mapped.status).json({ error: mapped.error });
     }
   });
 
   router.post('/order', async (req: AuthenticatedRequest, res) => {
-    const accountSlot = extractAccountSlot(req);
+    if (isTradingDisabled()) {
+      res.status(503).json({ error: 'Trading is temporarily disabled.' });
+      return;
+    }
+    const accountSlot = requireExplicitBodySlot(req, res);
+    if (!accountSlot) return;
     const { creds, status } = resolveCredentials(db, req.user!.id, accountSlot);
     if (!status.connected) {
       res.status(400).json({
@@ -286,15 +400,16 @@ export function createTradeRouter(
           : req.body?.orderType === 'Market'
             ? 'Market'
             : null;
-    const qty = Number(req.body?.qty);
-    const price = req.body?.price !== undefined && req.body?.price !== '' ? Number(req.body.price) : undefined;
+    const qty = parseStrictNum(req.body?.qty);
+    const price = parseStrictNum(req.body?.price);
+    const parsedTriggerPrice = parseStrictNum(req.body?.triggerPrice);
     const rawTriggerPrice =
-      req.body?.triggerPrice !== undefined && req.body?.triggerPrice !== ''
-        ? Number(req.body.triggerPrice)
+      parsedTriggerPrice !== undefined
+        ? parsedTriggerPrice
         : orderType === 'Stop'
           ? price
           : undefined;
-    const rawTriggerDir = req.body?.triggerDirection !== undefined ? Number(req.body.triggerDirection) : undefined;
+    const rawTriggerDir = parseStrictNum(req.body?.triggerDirection);
     const triggerDirection: 1 | 2 | undefined =
       orderType === 'Stop'
         ? rawTriggerDir === 2
@@ -311,14 +426,8 @@ export function createTradeRouter(
         : orderType === 'Stop'
           ? 'LastPrice'
           : undefined;
-    const takeProfit =
-      req.body?.takeProfit !== undefined && req.body?.takeProfit !== ''
-        ? Number(req.body.takeProfit)
-        : undefined;
-    const stopLoss =
-      req.body?.stopLoss !== undefined && req.body?.stopLoss !== ''
-        ? Number(req.body.stopLoss)
-        : undefined;
+    const takeProfit = parseStrictNum(req.body?.takeProfit);
+    const stopLoss = parseStrictNum(req.body?.stopLoss);
     const reduceOnly = Boolean(req.body?.reduceOnly);
     const postOnly = Boolean(req.body?.postOnly);
     const rawTif = req.body?.timeInForce;
@@ -326,6 +435,10 @@ export function createTradeRouter(
       rawTif === 'GTC' || rawTif === 'IOC' || rawTif === 'FOK' || rawTif === 'PostOnly'
         ? rawTif
         : undefined;
+    const rawOrderLinkId =
+      typeof req.body?.orderLinkId === 'string' ? req.body.orderLinkId.trim() : '';
+    const orderLinkId =
+      rawOrderLinkId && ORDER_LINK_ID_RE.test(rawOrderLinkId) ? rawOrderLinkId : undefined;
 
     if (!SYMBOL_RE.test(symbol)) {
       res.status(400).json({ error: 'Valid linear perpetual symbol is required (e.g. BTCUSDT).' });
@@ -335,12 +448,21 @@ export function createTradeRouter(
       res.status(400).json({ error: 'side (Buy/Sell) and orderType (Market/Limit/Stop) are required.' });
       return;
     }
-    if (!Number.isFinite(qty) || qty <= 0) {
+    if (qty === undefined || !Number.isFinite(qty) || qty <= 0) {
       res.status(400).json({ error: 'Order quantity must be a positive number.' });
+      return;
+    }
+    const maxOrderQty = parseStrictNum(process.env.MAX_ORDER_QTY);
+    if (maxOrderQty !== undefined && Number.isFinite(maxOrderQty) && maxOrderQty > 0 && qty > maxOrderQty) {
+      res.status(400).json({ error: `Order quantity exceeds maximum allowed (${maxOrderQty}).` });
       return;
     }
     if (orderType === 'Limit' && (price === undefined || !Number.isFinite(price) || price <= 0)) {
       res.status(400).json({ error: 'Limit orders require a valid positive price.' });
+      return;
+    }
+    if (price !== undefined && (!Number.isFinite(price) || price <= 0)) {
+      res.status(400).json({ error: 'Price must be a positive number.' });
       return;
     }
     if (
@@ -359,34 +481,66 @@ export function createTradeRouter(
       return;
     }
 
-    const orderReq: PlaceBybitOrderRequest = {
-      symbol,
-      side,
-      orderType,
-      qty,
-      price: orderType === 'Limit' ? price : undefined,
-      triggerPrice: orderType === 'Stop' ? rawTriggerPrice : undefined,
-      triggerDirection,
-      triggerBy,
-      takeProfit,
-      stopLoss,
-      reduceOnly,
-      postOnly,
-      ...(timeInForce ? { timeInForce } : {}),
-      accountSlot,
-    };
-
     try {
+      const inst = await lookupInstrument(bybitRest, symbol);
+      const tickSize = inst?.tickSize ?? 0;
+      const qtyStep = inst?.qtyStep ?? 0;
+
+      const snappedQty = qtyStep > 0 ? snapQtyToStep(qty, qtyStep, inst?.minOrderQty) : qty;
+      const snappedPrice =
+        orderType === 'Limit' && price !== undefined
+          ? tickSize > 0
+            ? snapPriceToTick(price, tickSize)
+            : price
+          : undefined;
+      const snappedTriggerPrice =
+        orderType === 'Stop' && rawTriggerPrice !== undefined
+          ? tickSize > 0
+            ? snapPriceToTick(rawTriggerPrice, tickSize)
+            : rawTriggerPrice
+          : undefined;
+      const snappedTp =
+        takeProfit !== undefined ? (tickSize > 0 ? snapPriceToTick(takeProfit, tickSize) : takeProfit) : undefined;
+      const snappedSl =
+        stopLoss !== undefined ? (tickSize > 0 ? snapPriceToTick(stopLoss, tickSize) : stopLoss) : undefined;
+
+      const orderReq: PlaceBybitOrderRequest = {
+        symbol,
+        side,
+        orderType,
+        qty: snappedQty,
+        price: snappedPrice,
+        triggerPrice: snappedTriggerPrice,
+        triggerDirection,
+        triggerBy,
+        takeProfit: snappedTp,
+        stopLoss: snappedSl,
+        reduceOnly,
+        postOnly,
+        ...(timeInForce ? { timeInForce } : {}),
+        ...(orderLinkId ? { orderLinkId } : {}),
+        accountSlot,
+      };
+
       const client = new BybitPrivateClient(creds);
       const placed = await client.placeOrder(orderReq);
+      auditTradeAction(req, 'order', {
+        slot: accountSlot,
+        symbol,
+        side,
+        orderType,
+        qty: snappedQty,
+        reduceOnly,
+        orderId: placed.orderId,
+      });
       if (orderFillMonitor && placed.orderId && (orderType === 'Limit' || orderType === 'Stop')) {
         orderFillMonitor.recordPlacedOrder(req.user!.id, accountSlot, {
           orderId: placed.orderId,
           symbol,
           side,
           orderType,
-          price: (orderType === 'Stop' ? rawTriggerPrice : price) ?? 0,
-          qty,
+          price: (orderType === 'Stop' ? snappedTriggerPrice : snappedPrice) ?? 0,
+          qty: snappedQty,
         });
         const checkTimer = setTimeout(() => {
           void orderFillMonitor.checkAccountNow(req.user!.id, accountSlot).catch(() => {});
@@ -395,13 +549,15 @@ export function createTradeRouter(
       }
       res.status(201).json(placed);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Bybit order submission failed';
-      res.status(502).json({ error: message });
+      console.error('[trade] order error', { userId: req.user!.id, slot: accountSlot, symbol, err });
+      const mapped = mapBybitUpstreamError(err, 'Bybit order submission failed');
+      res.status(mapped.status).json({ error: mapped.error });
     }
   });
 
   router.post('/order/cancel', async (req: AuthenticatedRequest, res) => {
-    const accountSlot = extractAccountSlot(req);
+    const accountSlot = requireExplicitBodySlot(req, res);
+    if (!accountSlot) return;
     const { creds, status } = resolveCredentials(db, req.user!.id, accountSlot);
     if (!status.connected) {
       res.status(400).json({
@@ -423,15 +579,22 @@ export function createTradeRouter(
     try {
       const client = new BybitPrivateClient(creds);
       const result = await client.cancelOrder(symbol, orderId);
+      auditTradeAction(req, 'cancel', { slot: accountSlot, symbol, orderId });
       res.json(result);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to cancel Bybit order';
-      res.status(502).json({ error: message });
+      console.error('[trade] cancel error', { userId: req.user!.id, slot: accountSlot, symbol, err });
+      const mapped = mapBybitUpstreamError(err, 'Failed to cancel Bybit order');
+      res.status(mapped.status).json({ error: mapped.error });
     }
   });
 
   router.post('/order/amend', async (req: AuthenticatedRequest, res) => {
-    const accountSlot = extractAccountSlot(req);
+    if (isTradingDisabled()) {
+      res.status(503).json({ error: 'Trading is temporarily disabled.' });
+      return;
+    }
+    const accountSlot = requireExplicitBodySlot(req, res);
+    if (!accountSlot) return;
     const { creds, status } = resolveCredentials(db, req.user!.id, accountSlot);
     if (!status.connected) {
       res.status(400).json({
@@ -444,20 +607,11 @@ export function createTradeRouter(
 
     const symbol = typeof req.body?.symbol === 'string' ? req.body.symbol.trim().toUpperCase() : '';
     const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
-    const qty = req.body?.qty !== undefined && req.body?.qty !== '' ? Number(req.body.qty) : undefined;
-    const price = req.body?.price !== undefined && req.body?.price !== '' ? Number(req.body.price) : undefined;
+    const qty = parseStrictNum(req.body?.qty);
+    const price = parseStrictNum(req.body?.price);
     const takeProfit =
-      req.body?.takeProfit === null
-        ? null
-        : req.body?.takeProfit !== undefined && req.body?.takeProfit !== ''
-          ? Number(req.body.takeProfit)
-          : undefined;
-    const stopLoss =
-      req.body?.stopLoss === null
-        ? null
-        : req.body?.stopLoss !== undefined && req.body?.stopLoss !== ''
-          ? Number(req.body.stopLoss)
-          : undefined;
+      req.body?.takeProfit === null ? null : parseStrictNum(req.body?.takeProfit);
+    const stopLoss = req.body?.stopLoss === null ? null : parseStrictNum(req.body?.stopLoss);
 
     if (!SYMBOL_RE.test(symbol) || !orderId || orderId.length > 80) {
       res.status(400).json({ error: 'Valid symbol and orderId are required.' });
@@ -485,24 +639,51 @@ export function createTradeRouter(
     }
 
     try {
+      const inst = await lookupInstrument(bybitRest, symbol);
+      const tickSize = inst?.tickSize ?? 0;
+      const qtyStep = inst?.qtyStep ?? 0;
+      const snappedQty =
+        qty !== undefined ? (qtyStep > 0 ? snapQtyToStep(qty, qtyStep, inst?.minOrderQty) : qty) : undefined;
+      const snappedPrice =
+        price !== undefined ? (tickSize > 0 ? snapPriceToTick(price, tickSize) : price) : undefined;
+      const snappedTp =
+        typeof takeProfit === 'number'
+          ? tickSize > 0
+            ? snapPriceToTick(takeProfit, tickSize)
+            : takeProfit
+          : takeProfit;
+      const snappedSl =
+        typeof stopLoss === 'number'
+          ? tickSize > 0
+            ? snapPriceToTick(stopLoss, tickSize)
+            : stopLoss
+          : stopLoss;
+
       const client = new BybitPrivateClient(creds);
       const result = await client.amendOrder({
         symbol,
         orderId,
-        qty,
-        price,
-        takeProfit,
-        stopLoss,
+        qty: snappedQty,
+        price: snappedPrice,
+        takeProfit: snappedTp,
+        stopLoss: snappedSl,
       });
+      auditTradeAction(req, 'amend', { slot: accountSlot, symbol, orderId });
       res.json(result);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to amend Bybit order';
-      res.status(502).json({ error: message });
+      console.error('[trade] amend error', { userId: req.user!.id, slot: accountSlot, symbol, err });
+      const mapped = mapBybitUpstreamError(err, 'Failed to amend Bybit order');
+      res.status(mapped.status).json({ error: mapped.error });
     }
   });
 
   router.post('/position/trading-stop', async (req: AuthenticatedRequest, res) => {
-    const accountSlot = extractAccountSlot(req);
+    if (isTradingDisabled()) {
+      res.status(503).json({ error: 'Trading is temporarily disabled.' });
+      return;
+    }
+    const accountSlot = requireExplicitBodySlot(req, res);
+    if (!accountSlot) return;
     const { creds, status } = resolveCredentials(db, req.user!.id, accountSlot);
     if (!status.connected) {
       res.status(400).json({
@@ -533,8 +714,8 @@ export function createTradeRouter(
       if (body.takeProfit === null || body.takeProfit === '') {
         takeProfit = null;
       } else {
-        const parsed = Number(body.takeProfit);
-        if (!Number.isFinite(parsed) || parsed <= 0) {
+        const parsed = parseStrictNum(body.takeProfit);
+        if (parsed === undefined || !Number.isFinite(parsed) || parsed <= 0) {
           res.status(400).json({ error: 'Take Profit must be a positive number or null.' });
           return;
         }
@@ -547,8 +728,8 @@ export function createTradeRouter(
       if (body.stopLoss === null || body.stopLoss === '') {
         stopLoss = null;
       } else {
-        const parsed = Number(body.stopLoss);
-        if (!Number.isFinite(parsed) || parsed <= 0) {
+        const parsed = parseStrictNum(body.stopLoss);
+        if (parsed === undefined || !Number.isFinite(parsed) || parsed <= 0) {
           res.status(400).json({ error: 'Stop Loss must be a positive number or null.' });
           return;
         }
@@ -561,8 +742,8 @@ export function createTradeRouter(
       if (body.trailingStop === null || body.trailingStop === '') {
         trailingStop = null;
       } else {
-        const parsed = Number(body.trailingStop);
-        if (!Number.isFinite(parsed) || parsed <= 0) {
+        const parsed = parseStrictNum(body.trailingStop);
+        if (parsed === undefined || !Number.isFinite(parsed) || parsed <= 0) {
           res.status(400).json({ error: 'Trailing Stop distance must be a positive number or null.' });
           return;
         }
@@ -573,8 +754,8 @@ export function createTradeRouter(
     let activePrice: number | null | undefined;
     if (Object.prototype.hasOwnProperty.call(body, 'activePrice')) {
       if (body.activePrice !== null && body.activePrice !== '') {
-        const parsed = Number(body.activePrice);
-        if (!Number.isFinite(parsed) || parsed <= 0) {
+        const parsed = parseStrictNum(body.activePrice);
+        if (parsed === undefined || !Number.isFinite(parsed) || parsed <= 0) {
           res.status(400).json({ error: 'Activation Price must be a positive number.' });
           return;
         }
@@ -593,27 +774,21 @@ export function createTradeRouter(
       let snappedSl = stopLoss;
       let snappedActivePrice = activePrice;
       if (
-        bybitRest &&
-        ((typeof snappedTp === 'number' && snappedTp > 0) ||
-          (typeof snappedSl === 'number' && snappedSl > 0) ||
-          (typeof snappedActivePrice === 'number' && snappedActivePrice > 0))
+        (typeof snappedTp === 'number' && snappedTp > 0) ||
+        (typeof snappedSl === 'number' && snappedSl > 0) ||
+        (typeof snappedActivePrice === 'number' && snappedActivePrice > 0)
       ) {
-        try {
-          const instruments = await bybitRest.getLinearPerpInstruments();
-          const inst = instruments.find((item) => item.symbol === symbol);
-          if (inst && Number.isFinite(inst.tickSize) && inst.tickSize > 0) {
-            if (typeof snappedTp === 'number' && snappedTp > 0) {
-              snappedTp = snapPriceToTick(snappedTp, inst.tickSize);
-            }
-            if (typeof snappedSl === 'number' && snappedSl > 0) {
-              snappedSl = snapPriceToTick(snappedSl, inst.tickSize);
-            }
-            if (typeof snappedActivePrice === 'number' && snappedActivePrice > 0) {
-              snappedActivePrice = snapPriceToTick(snappedActivePrice, inst.tickSize);
-            }
+        const inst = await lookupInstrument(bybitRest, symbol);
+        if (inst && Number.isFinite(inst.tickSize) && inst.tickSize > 0) {
+          if (typeof snappedTp === 'number' && snappedTp > 0) {
+            snappedTp = snapPriceToTick(snappedTp, inst.tickSize);
           }
-        } catch {
-          // Non-fatal: proceed with client-supplied precision
+          if (typeof snappedSl === 'number' && snappedSl > 0) {
+            snappedSl = snapPriceToTick(snappedSl, inst.tickSize);
+          }
+          if (typeof snappedActivePrice === 'number' && snappedActivePrice > 0) {
+            snappedActivePrice = snapPriceToTick(snappedActivePrice, inst.tickSize);
+          }
         }
       }
       const client = new BybitPrivateClient(creds);
@@ -625,10 +800,12 @@ export function createTradeRouter(
         activePrice: snappedActivePrice,
         positionIdx,
       });
+      auditTradeAction(req, 'trading-stop', { slot: accountSlot, symbol });
       res.json(result);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to update Bybit position TP/SL';
-      res.status(502).json({ error: message });
+      console.error('[trade] trading-stop error', { userId: req.user!.id, slot: accountSlot, symbol, err });
+      const mapped = mapBybitUpstreamError(err, 'Failed to update Bybit position TP/SL');
+      res.status(mapped.status).json({ error: mapped.error });
     }
   });
 

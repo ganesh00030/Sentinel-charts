@@ -75,11 +75,17 @@ export function formatBybitEnvironmentLabel(environment: BybitAccountEnvironment
   return 'Bybit Mainnet';
 }
 
+let warnedMissingVaultKey = false;
+
 function getVaultKey(): Buffer {
-  const seed =
-    cleanKeyEnv(process.env.TRADE_ENCRYPTION_KEY) ||
-    cleanKeyEnv(process.env.JWT_SECRET) ||
-    FALLBACK_EPHEMERAL_VAULT_SEED;
+  const dedicated = cleanKeyEnv(process.env.TRADE_ENCRYPTION_KEY);
+  if (!dedicated && process.env.NODE_ENV === 'production' && !warnedMissingVaultKey) {
+    warnedMissingVaultKey = true;
+    console.warn(
+      '[Vault] TRADE_ENCRYPTION_KEY is not set; falling back to JWT_SECRET. Set a dedicated 32+ char TRADE_ENCRYPTION_KEY env var.'
+    );
+  }
+  const seed = dedicated || cleanKeyEnv(process.env.JWT_SECRET) || FALLBACK_EPHEMERAL_VAULT_SEED;
   return crypto.scryptSync(seed, 'sentinel-bybit-vault-salt-v1', 32);
 }
 
@@ -716,6 +722,9 @@ export class BybitPrivateClient {
       reduceOnly: Boolean(req.reduceOnly),
       ...(typeof req.positionIdx === 'number' && Number.isInteger(req.positionIdx) && req.positionIdx >= 0
         ? { positionIdx: req.positionIdx }
+        : {}),
+      ...(typeof req.orderLinkId === 'string' && /^[a-zA-Z0-9_-]{1,36}$/.test(req.orderLinkId)
+        ? { orderLinkId: req.orderLinkId }
         : {}),
     };
 

@@ -1,6 +1,10 @@
 import 'dotenv/config';
 import express from 'express';
+import compression from 'compression';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
 import http from 'node:http';
+import type { Socket } from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -9,7 +13,7 @@ import { AppDatabase } from './server/db/database.ts';
 import { BybitRestClient } from './server/bybit/restClient.ts';
 import { BybitWsHub } from './server/bybit/wsHub.ts';
 import { createAuthRouter } from './server/routes/authRoutes.ts';
-import { initAuthSigningSecret } from './server/auth/authService.ts';
+import { assertAuthConfig, initAuthSigningSecret } from './server/auth/authService.ts';
 import { createMarketRouter } from './server/routes/marketRoutes.ts';
 import { createUserRouter } from './server/routes/userRoutes.ts';
 import { createTradeRouter } from './server/routes/tradeRoutes.ts';
@@ -42,45 +46,55 @@ const ALLOWED_ORIGINS = new Set(
 );
 
 async function startServer(): Promise<void> {
+  assertAuthConfig();
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '4mb' }));
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        reportOnly: true,
+        useDefaults: true,
+        directives: {
+          'script-src': ["'self'", "'unsafe-inline'", 'https://apis.google.com'],
+          'connect-src': [
+            "'self'",
+            'https://api.bybit.com',
+            'wss://stream.bybit.com',
+            'https://*.googleapis.com',
+            'https://*.firebaseio.com',
+            'wss://*.firebaseio.com',
+          ],
+          'img-src': ["'self'", 'data:', 'https:'],
+          'frame-src': ["'self'", 'https://*.firebaseapp.com', 'https://accounts.google.com'],
+        },
+      },
+      crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+      crossOriginEmbedderPolicy: false,
+    })
+  );
 
-  // Built-in gzip compression for JSON API payloads (>1KB) to cut outbound HTTP bandwidth by ~80%
+  // Non-blocking gzip compression for API payloads (>1KB), skipping SSE stream so events never buffer
+  app.use(
+    compression({
+      threshold: 1024,
+      filter: (req, res) =>
+        req.path === '/api/market/stream' ? false : compression.filter(req, res),
+    })
+  );
+
   app.use((req, res, next) => {
-    const acceptEncoding = req.headers['accept-encoding'];
-    if (
-      typeof acceptEncoding !== 'string' ||
-      !acceptEncoding.includes('gzip') ||
-      req.path === '/api/market/stream'
-    ) {
+    if (req.path.startsWith('/__/auth') || req.path.startsWith('/__/firebase')) {
       next();
       return;
     }
-    const origJson = res.json.bind(res);
-    res.json = ((body: unknown) => {
-      if (res.headersSent || res.getHeader('Content-Encoding')) {
-        return origJson(body);
-      }
-      const raw = JSON.stringify(body);
-      if (!raw || raw.length < 1024) {
-        return origJson(body);
-      }
-      const compressed = zlib.gzipSync(Buffer.from(raw, 'utf8'));
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Content-Encoding', 'gzip');
-      res.setHeader('Vary', 'Accept-Encoding');
-      res.setHeader('Content-Length', String(compressed.length));
-      return res.send(compressed);
-    }) as typeof res.json;
-    next();
+    express.json({ limit: '4mb' })(req, res, next);
   });
 
   // Scoped CORS for mobile Capacitor origins & Render deployment (never wildcard on authenticated routes)
   app.use('/api', (req, res, next) => {
     const origin = req.headers.origin;
-    const host = req.headers['x-forwarded-host'] ?? req.headers.host;
+    const host = req.get('host');
     const sameOriginMatch =
       typeof origin === 'string' &&
       typeof host === 'string' &&
@@ -100,6 +114,35 @@ async function startServer(): Promise<void> {
     }
     next();
   });
+
+  const apiLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: 300,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+  const authLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+  const tradeLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+  const aiLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+  app.use('/api', apiLimiter);
+  app.use('/api/auth', authLimiter);
+  app.use('/api/trade', tradeLimiter);
+  app.use('/api/ai', aiLimiter);
 
   const db = new AppDatabase(SQLITE_DB_PATH);
   initAuthSigningSecret(db);
@@ -127,23 +170,7 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/health', (_req, res) => {
-    const wsStatus = wsHub.getStatus();
-    const alertDiag = alertWorker.getDiagnostics();
-    res.json({
-      ok: true,
-      service: 'sentinel-chart-bybit-backend',
-      brand: 'SENTINEL CHART',
-      phase: 4,
-      androidReady: true,
-      exchange: 'Bybit V5 Linear Perpetual',
-      bybitStreamConnected: wsStatus.upstreamConnected,
-      subscribedTopics: wsStatus.subscribedTopics.length,
-      activeAlertRules: alertWorker.getActiveCount(),
-      activePaperSymbols: paperTradingWorker.getActiveTrackedSymbolCount(),
-      ...alertDiag,
-      hasRegisteredAccounts: db.hasAnyUsers(),
-      timestamp: new Date().toISOString(),
-    });
+    res.json({ ok: true });
   });
 
   app.use('/api/auth', createAuthRouter(db));
@@ -153,7 +180,7 @@ async function startServer(): Promise<void> {
     createUserRouter(db, bybitRest, alertWorker, telegramService, wsHub, paperTradingWorker)
   );
   app.use('/api/trade', createTradeRouter(db, bybitRest, bybitOrderFillMonitor));
-  app.use('/api/ai', createAiRouter());
+  app.use('/api/ai', createAiRouter(db));
 
   // Expose strictly public Firebase Web SDK identifiers at runtime so Render deployments
   // work seamlessly with single-JSON/runtime env vars even without a frontend rebuild.
@@ -185,48 +212,59 @@ async function startServer(): Promise<void> {
   }
 
   if (firebaseAuthOrigin) {
-    app.use(['/__/auth', '/__/firebase'], async (req, res) => {
-      try {
-        const targetUrl = `${firebaseAuthOrigin}${req.originalUrl}`;
-        const upstreamRes = await fetch(targetUrl, {
-          method: req.method,
-          headers: {
-            accept: req.headers.accept ?? '*/*',
-            'user-agent': req.headers['user-agent'] ?? 'SentinelChartProxy',
-            ...(req.headers['content-type']
-              ? { 'content-type': String(req.headers['content-type']) }
-              : {}),
-            ...(req.headers.cookie ? { cookie: String(req.headers.cookie) } : {}),
-          },
-          body:
-            req.method !== 'GET' && req.method !== 'HEAD' && req.body
-              ? typeof req.body === 'string'
-                ? req.body
-                : JSON.stringify(req.body)
-              : undefined,
-          redirect: 'manual',
-        });
+    app.use(
+      ['/__/auth', '/__/firebase'],
+      express.raw({ type: '*/*', limit: '1mb' }),
+      async (req, res) => {
+        try {
+          const targetUrl = `${firebaseAuthOrigin}${req.originalUrl}`;
+          const hasRawBody =
+            req.method !== 'GET' &&
+            req.method !== 'HEAD' &&
+            Buffer.isBuffer(req.body) &&
+            req.body.length > 0;
+          const upstreamRes = await fetch(targetUrl, {
+            method: req.method,
+            headers: {
+              accept: req.headers.accept ?? '*/*',
+              'user-agent': req.headers['user-agent'] ?? 'SentinelChartProxy',
+              ...(req.headers['content-type']
+                ? { 'content-type': String(req.headers['content-type']) }
+                : {}),
+            },
+            body: hasRawBody ? new Uint8Array(req.body) : undefined,
+            redirect: 'manual',
+          });
 
-        res.status(upstreamRes.status);
-        upstreamRes.headers.forEach((value, key) => {
-          const lower = key.toLowerCase();
-          if (
-            lower === 'content-encoding' ||
-            lower === 'transfer-encoding' ||
-            lower === 'connection' ||
-            lower === 'content-length'
-          ) {
-            return;
+          res.status(upstreamRes.status);
+          upstreamRes.headers.forEach((value, key) => {
+            const lower = key.toLowerCase();
+            if (
+              lower === 'content-encoding' ||
+              lower === 'transfer-encoding' ||
+              lower === 'connection' ||
+              lower === 'content-length' ||
+              lower === 'set-cookie'
+            ) {
+              return;
+            }
+            res.setHeader(key, value);
+          });
+          const setCookies =
+            typeof upstreamRes.headers.getSetCookie === 'function'
+              ? upstreamRes.headers.getSetCookie()
+              : [];
+          for (const cookie of setCookies) {
+            res.append('Set-Cookie', cookie);
           }
-          res.setHeader(key, value);
-        });
-        const buf = Buffer.from(await upstreamRes.arrayBuffer());
-        res.send(buf);
-      } catch (err) {
-        console.warn('[FirebaseAuthProxy] Upstream error:', err);
-        res.status(502).send('Firebase Auth proxy failed');
+          const buf = Buffer.from(await upstreamRes.arrayBuffer());
+          res.send(buf);
+        } catch (err) {
+          console.warn('[FirebaseAuthProxy] Upstream error:', err);
+          res.status(502).send('Firebase Auth proxy failed');
+        }
       }
-    });
+    );
   }
 
   // Express JSON error guard for /api routes
@@ -377,6 +415,35 @@ async function startServer(): Promise<void> {
     });
   }
 
+  // Global error middleware prevents default HTML error pages and unhandled route crashes
+  app.use(
+    (
+      err: { status?: number; message?: string },
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      console.error('[unhandled]', err);
+      if (res.headersSent) return;
+      const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600
+        ? err.status
+        : 500;
+      res.status(status).json({
+        error: NODE_ENV === 'production' ? 'Internal error' : String(err?.message ?? 'Internal error'),
+      });
+    }
+  );
+
+  process.on('unhandledRejection', (reason) => {
+    console.error('[unhandledRejection]', reason);
+  });
+
+  const sockets = new Set<Socket>();
+  httpServer.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+
   let shuttingDown = false;
 
   httpServer.listen(PORT, '0.0.0.0', () => {
@@ -399,8 +466,19 @@ async function startServer(): Promise<void> {
     alertWorker.stop();
     cryptocapFeed.dispose();
     wsHub.close();
-    db.close();
-    httpServer.close(() => process.exit(0));
+    httpServer.close(() => {
+      try {
+        db.close();
+      } catch {
+        // ignore double-close
+      }
+      process.exit(0);
+    });
+    httpServer.closeIdleConnections?.();
+    setTimeout(() => {
+      sockets.forEach((s) => s.destroy());
+    }, 5_000).unref();
+    setTimeout(() => process.exit(1), 10_000).unref();
   };
 
   process.on('SIGINT', () => {

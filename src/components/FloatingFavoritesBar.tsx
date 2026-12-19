@@ -124,24 +124,22 @@ export function FloatingFavoritesBar({
   }, [clampToParent, favoriteTools.length, pinned]);
 
   const togglePinned = () => {
-    setPinned((prev) => {
-      const next = !prev;
-      if (next) {
-        dragStateRef.current = null;
-        setDragging(false);
-        try {
-          window.localStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(pos));
-        } catch {
-          // ignore storage quota
-        }
-      }
+    const next = !pinned;
+    if (next) {
+      dragStateRef.current = null;
+      setDragging(false);
       try {
-        window.localStorage.setItem(PINNED_STORAGE_KEY, String(next));
+        window.localStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(pos));
       } catch {
         // ignore storage quota
       }
-      return next;
-    });
+    }
+    try {
+      window.localStorage.setItem(PINNED_STORAGE_KEY, String(next));
+    } catch {
+      // ignore storage quota
+    }
+    setPinned(next);
   };
 
   const handleGripPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {

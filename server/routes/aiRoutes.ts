@@ -1,6 +1,68 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
+import rateLimit from 'express-rate-limit';
+import { z } from 'zod';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import type { AiChartBotRequest, AiChartBotResponse } from '../../shared/types.ts';
+import type { AiChartBotResponse } from '../../shared/types.ts';
+import type { AppDatabase } from '../db/database.ts';
+import { createAuthMiddleware, type AuthenticatedRequest } from '../auth/authService.ts';
+
+const ALLOWED_INDICATOR_PATCH_KEYS = [
+  'ema20',
+  'ema50',
+  'ema200',
+  'sma50',
+  'vwap',
+  'bb',
+  'volume',
+  'rsi',
+  'macd',
+  'atr',
+  'smcEnabled',
+] as const;
+
+const ALLOWED_ALERT_CONDITIONS = new Set([
+  'price_above',
+  'price_below',
+  'candle_close_above',
+  'candle_close_below',
+]);
+
+const CandleSchema = z.object({
+  time: z.number().finite(),
+  open: z.number().finite(),
+  high: z.number().finite(),
+  low: z.number().finite(),
+  close: z.number().finite(),
+  volume: z.number().finite().nonnegative(),
+});
+
+const AiChartBotBodySchema = z.object({
+  prompt: z.string().trim().min(1).max(2000),
+  symbol: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^(CRYPTOCAP:USDT\.D|[A-Z0-9]{2,20})$/)
+    .default('BTCUSDT'),
+  interval: z
+    .enum(['1', '3', '5', '15', '30', '60', '120', '240', '360', '720', 'D', 'W', 'M'])
+    .default('15'),
+  recentCandles: z.array(CandleSchema).max(200).default([]),
+  ticker: z
+    .record(z.string(), z.union([z.string().max(64), z.number().finite(), z.null()]))
+    .optional(),
+  indicators: z.record(z.string(), z.unknown()).optional(),
+  smcSummary: z
+    .unknown()
+    .refine((v) => {
+      try {
+        return JSON.stringify(v ?? null).length < 4000;
+      } catch {
+        return false;
+      }
+    }, 'smcSummary too large')
+    .optional(),
+});
 
 const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
@@ -185,7 +247,7 @@ export function formatGeminiErrorResponse(err: unknown): FormattedGeminiError {
   return {
     httpStatus: 502,
     code: parsed.status || 'UPSTREAM_ERROR',
-    error: parsed.message,
+    error: 'AI request failed.',
     retryable: isRetryableGeminiError(parsed),
   };
 }
@@ -248,8 +310,19 @@ export async function runWithModelFallbackAndRetry<T>(
   throw lastError instanceof Error ? lastError : new Error('AI Chart Bot request failed.');
 }
 
-export function createAiRouter(): Router {
+export function createAiRouter(db: AppDatabase): Router {
   const router = Router();
+  router.use(createAuthMiddleware(db));
+  router.use(
+    rateLimit({
+      windowMs: 60_000,
+      limit: 10,
+      standardHeaders: true,
+      legacyHeaders: false,
+      keyGenerator: (req) => (req as AuthenticatedRequest).user?.id ?? req.ip ?? 'unknown',
+    })
+  );
+  router.use(express.json({ limit: '64kb' }));
 
   router.get('/status', (_req, res) => {
     res.json({
@@ -267,17 +340,16 @@ export function createAiRouter(): Router {
       return;
     }
 
-    const body = req.body as Partial<AiChartBotRequest> | undefined;
-    const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
-    const symbol = typeof body?.symbol === 'string' ? body.symbol.trim().toUpperCase() : 'BTCUSDT';
-    const interval = typeof body?.interval === 'string' ? body.interval : '15';
-
-    if (!prompt || prompt.length > 2000) {
-      res.status(400).json({ error: 'Provide a chart bot question or command (1–2000 chars).' });
+    const parsedBody = AiChartBotBodySchema.safeParse(req.body);
+    if (!parsedBody.success) {
+      res.status(400).json({ error: 'Invalid chart bot request.' });
       return;
     }
 
-    const candles = Array.isArray(body?.recentCandles) ? body.recentCandles.slice(-60) : [];
+    const { prompt, symbol, interval, recentCandles, ticker, indicators, smcSummary } =
+      parsedBody.data;
+
+    const candles = recentCandles.slice(-60);
     const latest = candles[candles.length - 1];
     const compactCandles = candles.slice(-24).map((c) => ({
       t: c.time,
@@ -292,6 +364,7 @@ export function createAiRouter(): Router {
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: {
+        timeout: 20_000,
         ...(customBaseUrl ? { baseUrl: customBaseUrl } : {}),
         headers: {
           'User-Agent': 'aistudio-build',
@@ -308,13 +381,19 @@ The custom indicator sandbox runs: new Function('candles', 'ema', 'sma', 'rsi', 
 
 Never output financial guarantees; frame setups as technical market structure analysis.`;
 
+    const sanitizedIndicators = indicators
+      ? Object.fromEntries(
+          Object.entries(indicators).filter(([, v]) => typeof v === 'boolean')
+        )
+      : null;
+
     const contextPayload = {
       symbol,
       interval,
       latestCandle: latest ?? null,
-      ticker: body?.ticker ?? null,
-      activeIndicators: body?.indicators ?? null,
-      smcSummary: body?.smcSummary ?? null,
+      ticker: ticker ?? null,
+      activeIndicators: sanitizedIndicators,
+      smcSummary: smcSummary ?? null,
       recentCandles: compactCandles,
     };
 
@@ -419,30 +498,59 @@ Never output financial guarantees; frame setups as technical market structure an
 
       const parsed = JSON.parse(extractJsonPayload(rawText)) as Omit<AiChartBotResponse, 'model'>;
 
+      const sanitizedPatch =
+        parsed.indicatorPatch && typeof parsed.indicatorPatch === 'object'
+          ? Object.fromEntries(
+              ALLOWED_INDICATOR_PATCH_KEYS.filter(
+                (k) => typeof (parsed.indicatorPatch as Record<string, unknown>)[k] === 'boolean'
+              ).map((k) => [k, (parsed.indicatorPatch as Record<string, boolean>)[k]])
+            )
+          : undefined;
+
+      const rawScript = parsed.customScript;
+      const sanitizedScript =
+        rawScript &&
+        typeof rawScript.name === 'string' &&
+        rawScript.name.trim().length > 0 &&
+        rawScript.name.trim().length <= 60 &&
+        typeof rawScript.sourceCode === 'string' &&
+        rawScript.sourceCode.trim().length > 0 &&
+        rawScript.sourceCode.length <= 20_000
+          ? { name: rawScript.name.trim(), sourceCode: rawScript.sourceCode }
+          : undefined;
+
       const result: AiChartBotResponse = {
-        analysis: String(parsed.analysis ?? ''),
+        analysis: String(parsed.analysis ?? '').slice(0, 8_000),
         bias:
           parsed.bias === 'Bullish' || parsed.bias === 'Bearish' ? parsed.bias : 'Neutral',
         keyLevels: Array.isArray(parsed.keyLevels)
-          ? parsed.keyLevels.filter(
-              (l) => typeof l?.label === 'string' && Number.isFinite(Number(l?.price))
-            )
+          ? parsed.keyLevels
+              .filter(
+                (l) => typeof l?.label === 'string' && Number.isFinite(Number(l?.price))
+              )
+              .slice(0, 20)
           : [],
-        indicatorPatch: parsed.indicatorPatch,
-        customScript:
-          parsed.customScript?.name && parsed.customScript?.sourceCode
-            ? parsed.customScript
-            : undefined,
+        indicatorPatch:
+          sanitizedPatch && Object.keys(sanitizedPatch).length > 0 ? sanitizedPatch : undefined,
+        customScript: sanitizedScript,
         suggestedAlerts: Array.isArray(parsed.suggestedAlerts)
-          ? parsed.suggestedAlerts.filter(
-              (a) => Number.isFinite(Number(a?.thresholdValue)) && Number(a.thresholdValue) > 0
-            )
+          ? parsed.suggestedAlerts
+              .filter(
+                (a) =>
+                  a &&
+                  typeof a.conditionType === 'string' &&
+                  ALLOWED_ALERT_CONDITIONS.has(a.conditionType) &&
+                  Number.isFinite(Number(a.thresholdValue)) &&
+                  Number(a.thresholdValue) > 0
+              )
+              .slice(0, 10)
           : undefined,
         model: usedModel,
       };
 
       res.json(result);
     } catch (err) {
+      console.error('[AI Chart Bot] Request error:', err);
       const formatted = formatGeminiErrorResponse(err);
       res.status(formatted.httpStatus).json({
         error: formatted.error,

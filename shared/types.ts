@@ -261,6 +261,7 @@ export interface UserProfile {
   email: string;
   displayName: string;
   createdAt: string;
+  tokenVersion?: number;
 }
 
 export interface AuthResponse {
@@ -1304,6 +1305,7 @@ export interface PlaceBybitOrderRequest {
   timeInForce?: 'GTC' | 'IOC' | 'FOK' | 'PostOnly';
   positionIdx?: number;
   accountSlot?: BybitAccountSlot;
+  orderLinkId?: string;
 }
 
 export interface AiChartBotRequest {

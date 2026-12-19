@@ -4,6 +4,7 @@ import type { AppDatabase } from '../db/database.ts';
 import {
   createAuthMiddleware,
   hashPassword,
+  isLegacyPasswordHash,
   signAccessToken,
   verifyAccessToken,
   verifyPassword,
@@ -74,7 +75,7 @@ function isTrustedCookiePostOrigin(req: Request): boolean {
     return true;
   }
   const origin = req.headers.origin;
-  const host = req.headers['x-forwarded-host'] ?? req.headers.host;
+  const host = req.get('host');
   if (typeof origin === 'string') {
     if (typeof host === 'string' && (origin === `https://${host}` || origin === `http://${host}`)) {
       return true;
@@ -131,6 +132,7 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
           email: existing.email,
           displayName: existing.display_name,
           createdAt: existing.created_at,
+          tokenVersion: Number(existing.token_version ?? 0) || 0,
         }
       : db.createUser(
           claims.email,
@@ -193,7 +195,7 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
       return;
     }
 
-    const passwordHash = hashPassword(password);
+    const passwordHash = await hashPassword(password);
     const user = db.createUser(email, displayName, passwordHash);
 
     const token = signAccessToken(user);
@@ -210,7 +212,7 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
-    if (!EMAIL_REGEX.test(email) || !password) {
+    if (!EMAIL_REGEX.test(email) || !password || password.length > 128) {
       res.status(400).json({ error: 'Email and password are required.' });
       return;
     }
@@ -224,10 +226,15 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
       res.status(401).json({ error: 'Invalid email or password.', code: 'OAUTH_NO_PASSWORD' });
       return;
     }
-    const valid = verifyPassword(password, userRow.password_hash);
+    const valid = await verifyPassword(password, userRow.password_hash);
     if (!valid) {
       res.status(401).json({ error: 'Invalid email or password.', code: 'INVALID_PASSWORD' });
       return;
+    }
+
+    if (isLegacyPasswordHash(userRow.password_hash)) {
+      const upgradedHash = await hashPassword(password);
+      db.updateUserPassword(userRow.id, upgradedHash, false);
     }
 
     const user = {
@@ -235,6 +242,7 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
       email: userRow.email,
       displayName: userRow.display_name,
       createdAt: userRow.created_at,
+      tokenVersion: Number(userRow.token_version ?? 0) || 0,
     };
     const token = signAccessToken(user);
     setSessionCookie(req, res, token);
@@ -408,18 +416,32 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
     });
   });
 
-  router.post('/terminal-password', requireAuth, (req: AuthenticatedRequest, res) => {
+  router.post('/terminal-password', requireAuth, async (req: AuthenticatedRequest, res) => {
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     if (password.length < 8 || password.length > 128) {
       res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
       return;
     }
 
-    const updated = db.updateUserPassword(req.user!.id, hashPassword(password));
+    const newHash = await hashPassword(password);
+    const updated = db.updateUserPassword(req.user!.id, newHash, true);
     if (!updated) {
       res.status(404).json({ error: 'Account not found.' });
       return;
     }
+    const freshUser = db.findUserById(req.user!.id);
+    if (freshUser) {
+      const freshToken = signAccessToken(freshUser);
+      setSessionCookie(req, res, freshToken);
+      res.json({ ok: true, token: freshToken, user: freshUser });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  router.post('/logout-all', requireAuth, (req: AuthenticatedRequest, res) => {
+    db.bumpUserTokenVersion(req.user!.id);
+    clearSessionCookie(req, res);
     res.json({ ok: true });
   });
 
@@ -446,13 +468,13 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
 
     const user = db.findUserById(claims.sub);
 
-    if (!user) {
+    if (!user || claims.tv !== (user.tokenVersion ?? 0)) {
       if (cookieToken) clearSessionCookie(req, res);
       res.json({ authenticated: false, token: null, user: null });
       return;
     }
 
-    const refreshedToken = signAccessToken(user);
+    const refreshedToken = signAccessToken(user, claims.scope);
     setSessionCookie(req, res, refreshedToken);
     res.json({ authenticated: true, token: refreshedToken, user });
   });

@@ -469,7 +469,12 @@ test('initAuthSigningSecret persists fallback JWT signing secret in SQLite app_s
 
     const token = signAccessToken({ id: 'user-bg-poll', email: 'bg@sentinel.test' });
     const verified = verifyAccessToken(token);
-    assert.deepEqual(verified, { sub: 'user-bg-poll', email: 'bg@sentinel.test' });
+    assert.deepEqual(verified, {
+      sub: 'user-bg-poll',
+      email: 'bg@sentinel.test',
+      tv: 0,
+      scope: 'full',
+    });
   } finally {
     db.close();
     if (prevJwtSecret !== undefined) {

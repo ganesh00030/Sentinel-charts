@@ -544,12 +544,14 @@ return {
   data: ribbonMid,
 };`;
 
+const MAX_CUSTOM_SCRIPT_LENGTH = 20_000;
+
 const FORBIDDEN_SCRIPT_PATTERNS =
-  /\b(window|document|globalThis|fetch|XMLHttpRequest|WebSocket|localStorage|sessionStorage|cookie|eval|Function|import|require|process)\b/;
+  /\b(window|document|globalThis|global|self|importScripts|fetch|XMLHttpRequest|WebSocket|localStorage|sessionStorage|cookie|eval|Function|import|require|process|constructor|prototype|__proto__|Reflect|Proxy)\b/;
 
 /**
  * Runs a user-defined pure JS indicator script over a frozen clone of Bybit candles.
- * Blocks browser/network/global identifiers before execution.
+ * Blocks browser/network/global/prototype-escape identifiers before execution.
  */
 export function evaluateCustomIndicator(
   sourceCode: string,
@@ -557,6 +559,12 @@ export function evaluateCustomIndicator(
 ): { output: CustomIndicatorOutput | null; error: string | null } {
   if (!sourceCode.trim()) {
     return { output: null, error: 'Script source is empty.' };
+  }
+  if (sourceCode.length > MAX_CUSTOM_SCRIPT_LENGTH) {
+    return {
+      output: null,
+      error: `Script source exceeds the ${MAX_CUSTOM_SCRIPT_LENGTH.toLocaleString()} character limit.`,
+    };
   }
   if (FORBIDDEN_SCRIPT_PATTERNS.test(sourceCode)) {
     return {

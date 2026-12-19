@@ -34,6 +34,23 @@ export interface DbUserRow {
   display_name: string;
   password_hash: string;
   created_at: string;
+  token_version: number;
+}
+
+const VALID_WATCHLIST_SYMBOL_RE = /^(CRYPTOCAP:USDT\.D|[A-Z0-9]{3,24})$/;
+
+function sanitizeWatchlistSymbols(raw: unknown[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const sym = item.trim().toUpperCase();
+    if (!VALID_WATCHLIST_SYMBOL_RE.test(sym) || seen.has(sym)) continue;
+    seen.add(sym);
+    out.push(sym);
+    if (out.length >= 200) break;
+  }
+  return out;
 }
 
 function openSqliteWithFallback(dbPath: string): Database.Database {
@@ -101,7 +118,8 @@ export class AppDatabase {
         email TEXT NOT NULL UNIQUE COLLATE NOCASE,
         display_name TEXT NOT NULL,
         password_hash TEXT NOT NULL,
-        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        token_version INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE TABLE IF NOT EXISTS user_watchlists (
@@ -314,6 +332,10 @@ export class AppDatabase {
     if (!layoutCols.some((c) => c.name === 'updated_at_ms')) {
       this.db.exec('ALTER TABLE chart_layouts ADD COLUMN updated_at_ms INTEGER NOT NULL DEFAULT 0');
     }
+    const userCols = this.db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+    if (!userCols.some((c) => c.name === 'token_version')) {
+      this.db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0');
+    }
     const pushCols = this.db.prepare('PRAGMA table_info(push_devices)').all() as Array<{ name: string }>;
     if (!pushCols.some((c) => c.name === 'telegram_auto_topics')) {
       this.db.exec('ALTER TABLE push_devices ADD COLUMN telegram_auto_topics INTEGER NOT NULL DEFAULT 1');
@@ -418,18 +440,23 @@ export class AppDatabase {
       email: normalizedEmail,
       displayName: displayName.trim(),
       createdAt: now,
+      tokenVersion: 0,
     };
   }
 
   public findUserByEmail(email: string): DbUserRow | undefined {
     return this.db
-      .prepare('SELECT id, email, display_name, password_hash, created_at FROM users WHERE email = ?')
+      .prepare(
+        'SELECT id, email, display_name, password_hash, created_at, token_version FROM users WHERE email = ?'
+      )
       .get(email.trim().toLowerCase()) as DbUserRow | undefined;
   }
 
   public findUserById(userId: string): UserProfile | undefined {
     const row = this.db
-      .prepare('SELECT id, email, display_name, created_at FROM users WHERE id = ?')
+      .prepare(
+        'SELECT id, email, display_name, created_at, token_version FROM users WHERE id = ?'
+      )
       .get(userId) as Omit<DbUserRow, 'password_hash'> | undefined;
     if (!row) return undefined;
     return {
@@ -437,18 +464,32 @@ export class AppDatabase {
       email: row.email,
       displayName: row.display_name,
       createdAt: row.created_at,
+      tokenVersion: Number(row.token_version ?? 0) || 0,
     };
   }
 
-  public updateUserPassword(userId: string, passwordHash: string): boolean {
-    const result = this.db
-      .prepare('UPDATE users SET password_hash = ? WHERE id = ?')
-      .run(passwordHash, userId);
+  public updateUserPassword(userId: string, passwordHash: string, bumpTokenVersion = true): boolean {
+    const stmt = bumpTokenVersion
+      ? 'UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?'
+      : 'UPDATE users SET password_hash = ? WHERE id = ?';
+    const result = this.db.prepare(stmt).run(passwordHash, userId);
     if (result.changes > 0) {
       this.notifyMutated();
       return true;
     }
     return false;
+  }
+
+  public bumpUserTokenVersion(userId: string): number | null {
+    const result = this.db
+      .prepare('UPDATE users SET token_version = token_version + 1 WHERE id = ?')
+      .run(userId);
+    if (result.changes === 0) return null;
+    this.notifyMutated();
+    const row = this.db
+      .prepare('SELECT token_version FROM users WHERE id = ?')
+      .get(userId) as { token_version: number } | undefined;
+    return row ? Number(row.token_version ?? 0) || 0 : null;
   }
 
   public getWatchlist(userId: string): { symbols: string[]; updatedAt: string } {
@@ -463,12 +504,13 @@ export class AppDatabase {
     try {
       const parsed = JSON.parse(row.symbols_json);
       if (Array.isArray(parsed)) {
-        const upgraded = upgradeDefaultWatchlistSymbolsIfNeeded(parsed);
+        const sanitized = sanitizeWatchlistSymbols(parsed);
+        const upgraded = upgradeDefaultWatchlistSymbolsIfNeeded(sanitized);
         if (upgraded.upgraded) {
           return this.saveWatchlist(userId, upgraded.symbols);
         }
         return {
-          symbols: parsed,
+          symbols: sanitized,
           updatedAt: row.updated_at,
         };
       }
@@ -482,7 +524,7 @@ export class AppDatabase {
   }
 
   public saveWatchlist(userId: string, symbols: string[]): { symbols: string[]; updatedAt: string } {
-    const deduped = Array.from(new Set(symbols));
+    const deduped = sanitizeWatchlistSymbols(symbols);
     const now = new Date().toISOString();
     this.db
       .prepare(
