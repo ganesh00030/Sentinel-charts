@@ -1006,7 +1006,7 @@ export function registerSentinelVelaPlugins(): void {
 
   registerNativeIndicator({
     type: 'sentinel.dual-rsi',
-    title: 'Dual RSI',
+    title: 'RSI',
     shortTitle: 'RSI',
     paneHint: 'new',
     overlay: false,
@@ -1227,7 +1227,8 @@ export function registerSentinelVelaPlugins(): void {
 
   registerNativeIndicator({
     type: 'sentinel.bb',
-    title: 'Bollinger Bands',
+    title: 'BB',
+    shortTitle: 'BB',
     paneHint: 'price',
     overlay: true,
     legend: false,

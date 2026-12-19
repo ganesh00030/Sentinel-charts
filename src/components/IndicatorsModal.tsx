@@ -48,6 +48,7 @@ import { Switch } from '@/components/ui/switch';
 
 interface IndicatorsModalProps {
   open: boolean;
+  initialFocusKey?: string | null;
   indicators: IndicatorSettings;
   presets: IndicatorPreset[];
   onChangeIndicators: (next: IndicatorSettings) => void;
@@ -60,7 +61,7 @@ interface IndicatorsModalProps {
 }
 
 type CategoryId = 'all' | 'overlays' | 'oscillators' | 'volume' | 'smc' | 'presets';
-type IndicatorSubMenu = null | 'rsi' | 'ema20' | 'ema50' | 'ema200' | 'sma50' | 'vwap' | 'bb' | 'macd' | 'atr';
+type IndicatorSubMenu = null | 'rsi' | 'ema20_50' | 'ema20' | 'ema50' | 'ema200' | 'sma50' | 'vwap' | 'bb' | 'macd' | 'atr';
 type StyleIndicatorKey = keyof IndicatorStylesConfig;
 type RsiSubTab = 'inputs' | 'signals' | 'style';
 type SmcSubTab = 'structures' | 'zones' | 'parameters' | 'style';
@@ -84,79 +85,68 @@ interface BuiltInIndicatorMeta {
 const BUILT_IN_INDICATORS: ReadonlyArray<BuiltInIndicatorMeta> = [
   {
     key: 'ema20',
-    name: 'EMA 20',
-    shortName: 'EMA 20',
+    name: 'E20,50',
+    shortName: 'E20,50',
     category: 'overlays',
     placement: 'Overlay',
-    description: 'Exponential Moving Average (20 period)',
+    description: 'Dual Exponential Moving Averages (20 & 50)',
     color: '#38bdf8',
-    aliases: ['moving average', 'exponential', 'ma', 'trend'],
-    configurable: true,
-  },
-  {
-    key: 'ema50',
-    name: 'EMA 50',
-    shortName: 'EMA 50',
-    category: 'overlays',
-    placement: 'Overlay',
-    description: 'Exponential Moving Average (50 period)',
-    color: '#a855f7',
-    aliases: ['moving average', 'exponential', 'ma', 'trend'],
+    aliases: ['ema 20', 'ema 50', 'e20', 'e50', 'e20,50', 'moving average', 'exponential', 'ma', 'trend'],
     configurable: true,
   },
   {
     key: 'ema200',
-    name: 'EMA 200',
-    shortName: 'EMA 200',
+    name: 'E200',
+    shortName: 'E200',
     category: 'overlays',
     placement: 'Overlay',
-    description: 'Long-term Exponential Moving Average (200 period)',
+    description: 'Long-term Exponential Moving Average (200)',
     color: '#ef4444',
-    aliases: ['moving average', 'exponential', 'ma', 'trend'],
+    aliases: ['ema 200', 'moving average', 'exponential', 'ma', 'trend'],
     configurable: true,
   },
   {
     key: 'sma50',
-    name: 'SMA 50',
-    shortName: 'SMA 50',
+    name: 'S50',
+    shortName: 'S50',
     category: 'overlays',
     placement: 'Overlay',
-    description: 'Simple Moving Average (50 period)',
+    description: 'Simple Moving Average (50)',
     color: '#cbd5e1',
-    aliases: ['moving average', 'simple', 'ma'],
+    aliases: ['sma 50', 'moving average', 'simple', 'ma'],
     configurable: true,
   },
   {
     key: 'vwap',
-    name: 'Session VWAP',
+    name: 'VWAP',
     shortName: 'VWAP',
     category: 'overlays',
     placement: 'Overlay',
-    description: 'Volume Weighted Average Price anchored to UTC day',
+    description: 'Volume Weighted Average Price (UTC day)',
     color: '#06b6d4',
     aliases: ['volume weighted', 'average price', 'anchored'],
     configurable: true,
   },
   {
     key: 'bb',
-    name: 'Bollinger Bands (20, 2)',
-    shortName: 'Bollinger',
+    name: 'BB (20, 2)',
+    shortName: 'BB',
     category: 'overlays',
     placement: 'Overlay',
-    description: 'Volatility bands at 2 standard deviations',
+    description: 'Bollinger Bands volatility envelope',
     color: '#60a5fa',
-    aliases: ['bands', 'volatility', 'bb', 'std dev'],
+    aliases: ['bollinger bands', 'bands', 'volatility', 'bb', 'std dev'],
     configurable: true,
   },
   {
     key: 'rsi',
-    name: 'Dual RSI',
-    shortName: 'Dual RSI',
+    name: 'RSI',
+    shortName: 'RSI',
     category: 'oscillators',
     placement: 'Pane',
-    description: 'Fast & slow RSI with divergence and level cross signals',
+    description: 'Dual RSI with divergence & cross signals',
     color: '#00e0ff',
-    aliases: ['relative strength index', 'momentum', 'oscillator', 'divergence'],
+    aliases: ['dual rsi', 'relative strength index', 'momentum', 'oscillator', 'divergence'],
     configurable: true,
   },
   {
@@ -165,7 +155,7 @@ const BUILT_IN_INDICATORS: ReadonlyArray<BuiltInIndicatorMeta> = [
     shortName: 'MACD',
     category: 'oscillators',
     placement: 'Pane',
-    description: 'Moving Average Convergence Divergence & histogram',
+    description: 'Moving Average Convergence Divergence',
     color: '#38bdf8',
     aliases: ['moving average convergence', 'momentum', 'histogram'],
     configurable: true,
@@ -183,33 +173,33 @@ const BUILT_IN_INDICATORS: ReadonlyArray<BuiltInIndicatorMeta> = [
   },
   {
     key: 'volume',
-    name: 'Volume Bars',
-    shortName: 'Volume',
+    name: 'VOL',
+    shortName: 'VOL',
     category: 'volume',
     placement: 'Pane',
-    description: 'Directional candle volume histogram',
+    description: 'Directional candle volume bars',
     color: '#22c55e',
-    aliases: ['vol', 'histogram', 'bars'],
+    aliases: ['volume', 'vol', 'histogram', 'bars'],
   },
   {
     key: 'volumeProfile',
-    name: 'Volume Profile (VPVR)',
-    shortName: 'VPVR',
+    name: 'VP',
+    shortName: 'VP',
     category: 'volume',
     placement: 'Overlay',
-    description: 'Visible-range horizontal volume distribution & POC',
+    description: 'Visible-range Volume Profile & POC',
     color: '#9ca3af',
     aliases: ['vpvr', 'poc', 'value area', 'volume profile'],
   },
   {
     key: 'tickLevel',
-    name: 'Tick-Level Delta',
-    shortName: 'Tick Δ',
+    name: 'TL',
+    shortName: 'TL',
     category: 'volume',
     placement: 'Pane',
-    description: 'Cumulative buy/sell pressure delta sub-graph',
+    description: 'Tick-level cumulative buy/sell delta',
     color: '#10b981',
-    aliases: ['delta', 'orderflow', 'tick', 'cvd'],
+    aliases: ['delta', 'orderflow', 'tick', 'tick level', 'cvd'],
   },
 ];
 
@@ -233,8 +223,11 @@ const SMC_ZONE_ITEMS = [
   { key: 'showThreeDrive', label: '3-Drive + RSI', desc: 'Exhaustion three-drive reversal pattern with RSI filter', defaultVal: false },
 ] as const;
 
+const SMC_TOTAL_LAYERS = SMC_STRUCTURE_ITEMS.length + SMC_ZONE_ITEMS.length;
+
 export function IndicatorsModal({
   open,
+  initialFocusKey = null,
   indicators,
   presets,
   onChangeIndicators,
@@ -260,9 +253,35 @@ export function IndicatorsModal({
 
   useEffect(() => {
     if (!open) return;
-    setSubMenu(null);
     setSearchQuery('');
-  }, [open]);
+    if (initialFocusKey === 'smc' || initialFocusKey === 'htf') {
+      setSubMenu(null);
+      setActiveCategory('smc');
+    } else if (initialFocusKey === 'ema20_50' || initialFocusKey === 'ema20' || initialFocusKey === 'ema50') {
+      setSubMenuOrigin('overlays');
+      setSubMenu('ema20_50');
+    } else if (
+      initialFocusKey === 'ema200' ||
+      initialFocusKey === 'sma50' ||
+      initialFocusKey === 'vwap' ||
+      initialFocusKey === 'bb'
+    ) {
+      setSubMenuOrigin('overlays');
+      setSubMenu(initialFocusKey);
+    } else if (
+      initialFocusKey === 'rsi' ||
+      initialFocusKey === 'macd' ||
+      initialFocusKey === 'atr'
+    ) {
+      setSubMenuOrigin('oscillators');
+      setSubMenu(initialFocusKey);
+    } else if (initialFocusKey === 'volume' || initialFocusKey === 'volumeProfile' || initialFocusKey === 'tickLevel') {
+      setSubMenu(null);
+      setActiveCategory('volume');
+    } else {
+      setSubMenu(null);
+    }
+  }, [open, initialFocusKey]);
 
   useEffect(() => {
     return () => {
@@ -337,12 +356,14 @@ export function IndicatorsModal({
   };
 
   const getIndicatorStyleMeta = (item: BuiltInIndicatorMeta): string | null => {
+    if (item.key === 'ema20') {
+      return `${indicatorStyles.ema20.lineWidth}px / ${indicatorStyles.ema50.lineWidth}px`;
+    }
     if (item.key === 'bb') return `${indicatorStyles.bb.lineWidth}px`;
     if (item.key === 'macd') {
       return `${indicatorStyles.macd.macdLineWidth}px / ${indicatorStyles.macd.signalLineWidth}px`;
     }
     if (
-      item.key === 'ema20' ||
       item.key === 'ema50' ||
       item.key === 'ema200' ||
       item.key === 'sma50' ||
@@ -387,7 +408,14 @@ export function IndicatorsModal({
       .includes(normalizedQuery);
 
   const onChartBuiltIns = useMemo(
-    () => BUILT_IN_INDICATORS.filter((item) => Boolean(indicators[item.key]) && matchesIndicator(item)),
+    () =>
+      BUILT_IN_INDICATORS.filter((item) => {
+        const isActive =
+          item.key === 'ema20'
+            ? Boolean(indicators.ema20 || indicators.ema50)
+            : Boolean(indicators[item.key]);
+        return isActive && matchesIndicator(item);
+      }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [indicators, normalizedQuery]
   );
@@ -450,7 +478,12 @@ export function IndicatorsModal({
       id: 'overlays',
       label: 'Trend & Overlays',
       icon: TrendingUp,
-      count: `${BUILT_IN_INDICATORS.filter((i) => i.category === 'overlays' && indicators[i.key]).length}/6`,
+      count: `${
+        BUILT_IN_INDICATORS.filter((i) =>
+          i.category === 'overlays' &&
+          (i.key === 'ema20' ? indicators.ema20 || indicators.ema50 : indicators[i.key])
+        ).length
+      }/5`,
     },
     {
       id: 'oscillators',
@@ -479,17 +512,37 @@ export function IndicatorsModal({
   ];
 
   const renderBuiltInRow = (item: BuiltInIndicatorMeta) => {
-    const enabled = Boolean(indicators[item.key]);
+    const isEmaPair = item.key === 'ema20';
+    const enabled = isEmaPair
+      ? Boolean(indicators.ema20 || indicators.ema50)
+      : Boolean(indicators[item.key]);
     const isRsi = item.key === 'rsi';
     const rowColor = getIndicatorSwatchColor(item);
     const widthMeta = getIndicatorStyleMeta(item);
     const subMeta = isRsi
       ? `${item.placement} · ${rsiCfg.rsi1Length} / ${rsiCfg.rsi2Length} · ${rsiCfg.source.toUpperCase()} · Cross ${rsiCfg.crossLevel}`
-      : `${item.placement}${widthMeta ? ` · ${widthMeta}` : ''} · ${item.description}`;
+      : isEmaPair
+        ? `${item.placement}${widthMeta ? ` · ${widthMeta}` : ''} · ${
+            indicators.ema20 && indicators.ema50
+              ? 'E20 & E50 active'
+              : indicators.ema20
+                ? 'E20 only'
+                : indicators.ema50
+                  ? 'E50 only'
+                  : item.description
+          }`
+        : `${item.placement}${widthMeta ? ` · ${widthMeta}` : ''} · ${item.description}`;
+    const toggleItem = () => {
+      if (isEmaPair) {
+        const nextVal = !(indicators.ema20 || indicators.ema50);
+        onChangeIndicators({ ...indicators, ema20: nextVal, ema50: nextVal });
+      } else {
+        toggleStandard(item.key);
+      }
+    };
     const isSubMenuKey =
       item.key === 'rsi' ||
-      item.key === 'ema20' ||
-      item.key === 'ema50' ||
+      isEmaPair ||
       item.key === 'ema200' ||
       item.key === 'sma50' ||
       item.key === 'vwap' ||
@@ -506,19 +559,32 @@ export function IndicatorsModal({
       >
         <button
           type="button"
-          onClick={() => toggleStandard(item.key)}
+          onClick={toggleItem}
           aria-pressed={enabled}
           className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
         >
-          <span
-            className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-white/15"
-            style={{ backgroundColor: rowColor }}
-            aria-hidden="true"
-          />
+          {isEmaPair ? (
+            <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+              <span
+                className="w-2 h-2 rounded-full ring-1 ring-white/15"
+                style={{ backgroundColor: indicatorStyles.ema20.color }}
+              />
+              <span
+                className="w-2 h-2 rounded-full ring-1 ring-white/15"
+                style={{ backgroundColor: indicatorStyles.ema50.color }}
+              />
+            </span>
+          ) : (
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-white/15"
+              style={{ backgroundColor: rowColor }}
+              aria-hidden="true"
+            />
+          )}
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 min-w-0">
               <span className={`text-[13px] font-medium truncate ${enabled ? 'text-foreground' : 'text-foreground/90'}`}>
-                {isRsi ? `Dual RSI (${rsiCfg.rsi1Length} / ${rsiCfg.rsi2Length})` : item.name}
+                {isRsi ? `RSI (${rsiCfg.rsi1Length} / ${rsiCfg.rsi2Length})` : item.name}
               </span>
               {enabled && (
                 <span className="text-[11px] font-medium text-emerald-400 shrink-0">Active</span>
@@ -534,8 +600,13 @@ export function IndicatorsModal({
               type="button"
               variant="ghost"
               size="sm"
-              data-testid={`configure-${item.key}-btn`}
-              onClick={() => openIndicatorSubMenu(item.key as IndicatorSubMenu, activeCategory)}
+              data-testid={isEmaPair ? 'configure-ema20_50-btn' : `configure-${item.key}-btn`}
+              onClick={() =>
+                openIndicatorSubMenu(
+                  (isEmaPair ? 'ema20_50' : item.key) as IndicatorSubMenu,
+                  activeCategory
+                )
+              }
               aria-label={`Configure ${item.name} settings`}
               className="h-9 sm:h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground gap-1.5"
             >
@@ -546,7 +617,7 @@ export function IndicatorsModal({
           )}
           <Switch
             checked={enabled}
-            onCheckedChange={() => toggleStandard(item.key)}
+            onCheckedChange={toggleItem}
             aria-label={`Toggle ${item.name}`}
           />
         </div>
@@ -583,7 +654,7 @@ export function IndicatorsModal({
               )}
             </div>
             <div className="text-[11.5px] text-muted-foreground truncate font-mono-tabular">
-              Overlay · {smcEnabledCount}/14 layers · Swing {indicators.smc.swingLength ?? 50} · Internal {indicators.smc.internalLength ?? 5}
+              Overlay · {smcEnabledCount}/{SMC_TOTAL_LAYERS} layers · Swing {indicators.smc.swingLength ?? 50} · Internal {indicators.smc.internalLength ?? 5}
             </div>
           </div>
         </button>
@@ -651,7 +722,7 @@ export function IndicatorsModal({
                 <span>{originLabel}</span>
               </Button>
               <span className="text-muted-foreground/50 text-xs">/</span>
-              <span className="text-sm font-semibold text-foreground truncate">Dual RSI</span>
+              <span className="text-sm font-semibold text-foreground truncate">RSI</span>
             </div>
 
             <div className="flex items-center gap-3 shrink-0">
@@ -661,7 +732,7 @@ export function IndicatorsModal({
                 size="sm"
                 onClick={() => {
                   updateRsi({ ...DEFAULT_RSI_CONFIG });
-                  flashNotice('Dual RSI inputs reset to defaults.');
+                  flashNotice('RSI inputs reset to defaults.');
                 }}
                 className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1.5"
               >
@@ -679,7 +750,7 @@ export function IndicatorsModal({
           </div>
 
           {/* Vela underline sub-tabs */}
-          <div role="tablist" aria-label="Dual RSI setting sections" className="flex items-center gap-5">
+          <div role="tablist" aria-label="RSI setting sections" className="flex items-center gap-5">
             {(
               [
                 { id: 'inputs', label: 'Inputs' },
@@ -967,6 +1038,149 @@ export function IndicatorsModal({
     );
   };
 
+  const renderEmaPairSubMenu = () => {
+    const eitherEnabled = Boolean(indicators.ema20 || indicators.ema50);
+    const originLabel =
+      categories.find((c) => c.id === subMenuOrigin)?.label ?? 'Trend & Overlays';
+
+    const renderPreviewLine = (color: string, width: number) => (
+      <div
+        className="flex items-center h-6 w-16 sm:w-20 rounded-md bg-background/60 border border-border/60 px-2 shrink-0"
+        aria-hidden="true"
+      >
+        <span
+          className="w-full"
+          style={{
+            borderTopStyle: 'solid',
+            borderTopWidth: `${Math.max(0.5, Math.min(6, width))}px`,
+            borderTopColor: color,
+          }}
+        />
+      </div>
+    );
+
+    const handleResetPair = () => {
+      onChangeIndicators({
+        ...indicators,
+        styles: {
+          ...indicatorStyles,
+          ema20: { ...DEFAULT_INDICATOR_STYLES.ema20 },
+          ema50: { ...DEFAULT_INDICATOR_STYLES.ema50 },
+        },
+      });
+      flashNotice('E20,50 styles reset to defaults.');
+    };
+
+    const rows: ReadonlyArray<{ key: 'ema20' | 'ema50'; label: string; desc: string }> = [
+      { key: 'ema20', label: 'E20 (Fast EMA)', desc: '20-period exponential moving average' },
+      { key: 'ema50', label: 'E50 (Mid EMA)', desc: '50-period exponential moving average' },
+    ];
+
+    return (
+      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        <div className="px-4 sm:px-5 pt-3 pb-3 border-b border-border bg-card/30 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setSubMenu(null)}
+                className="h-9 sm:h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1 shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{originLabel}</span>
+              </Button>
+              <span className="text-muted-foreground/50 text-xs">/</span>
+              <span className="text-sm font-semibold text-foreground truncate">E20,50</span>
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={handleResetPair}
+                className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1.5"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Reset</span>
+              </Button>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                <span>Both</span>
+                <Switch
+                  checked={eitherEnabled}
+                  onCheckedChange={(c) =>
+                    onChangeIndicators({
+                      ...indicators,
+                      ema20: Boolean(c),
+                      ema50: Boolean(c),
+                    })
+                  }
+                  aria-label="Toggle both E20 and E50"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-4">
+          <div className="rounded-lg border border-border bg-card/30 divide-y divide-border/60">
+            {rows.map((row) => (
+              <div key={row.key} className="p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-medium text-foreground">{row.label}</div>
+                    <div className="text-[11px] text-muted-foreground">{row.desc}</div>
+                  </div>
+                  <Switch
+                    checked={Boolean(indicators[row.key])}
+                    onCheckedChange={(c) =>
+                      onChangeIndicators({ ...indicators, [row.key]: Boolean(c) })
+                    }
+                    aria-label={`Toggle ${row.label}`}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    {renderPreviewLine(indicatorStyles[row.key].color, indicatorStyles[row.key].lineWidth)}
+                    <NativeSelect
+                      size="sm"
+                      aria-label={`${row.label} line thickness`}
+                      value={indicatorStyles[row.key].lineWidth}
+                      onChange={(e) =>
+                        updateIndicatorStyle(row.key, { lineWidth: Number(e.target.value) })
+                      }
+                      className="w-20 h-9 text-xs font-mono-tabular text-foreground"
+                    >
+                      {INDICATOR_LINE_WIDTH_OPTIONS.map((w) => (
+                        <NativeSelectOption key={w} value={w}>{w}px</NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-muted-foreground font-mono-tabular uppercase">
+                      {indicatorStyles[row.key].color}
+                    </span>
+                    <input
+                      type="color"
+                      aria-label={`${row.label} line color`}
+                      value={indicatorStyles[row.key].color}
+                      onChange={(e) =>
+                        updateIndicatorStyle(row.key, { color: e.target.value })
+                      }
+                      className="w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   const renderIndicatorStyleSubMenu = (key: StyleIndicatorKey) => {
     const meta = BUILT_IN_INDICATORS.find((item) => item.key === key);
     if (!meta) return null;
@@ -1229,7 +1443,7 @@ export function IndicatorsModal({
                   Smart Money Concepts
                 </h3>
                 <span className="text-xs font-mono-tabular text-muted-foreground">
-                  · {smcEnabledCount}/14 layers
+                  · {smcEnabledCount}/{SMC_TOTAL_LAYERS} layers
                 </span>
               </div>
               <p className="text-[11.5px] text-muted-foreground truncate">
@@ -1300,11 +1514,91 @@ export function IndicatorsModal({
         </div>
 
         {/* SMC Sub-Menu Body */}
-        <div
-          className={`flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4 ${
-            !enabled ? 'opacity-65' : ''
-          }`}
-        >
+        <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4">
+          <div className="rounded-lg border border-border bg-card/50 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-foreground">HTF Candle</div>
+                <div className="text-[11px] text-muted-foreground">
+                  Fixed bar-offset higher timeframe candle projection
+                </div>
+              </div>
+              <Switch
+                checked={indicators.smc.showHtfCandle !== false}
+                onCheckedChange={(c) => updateSmc({ showHtfCandle: Boolean(c) })}
+                aria-label="Toggle HTF Candle widget"
+                data-testid="smc-toggle-htf-candle"
+              />
+            </div>
+
+            {indicators.smc.showHtfCandle !== false && (
+              <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-border/60">
+                <label className="flex flex-col gap-1 text-[10.5px] text-muted-foreground">
+                  <span>Timeframe</span>
+                  <NativeSelect
+                    size="sm"
+                    aria-label="HTF Candle timeframe"
+                    value={indicators.smc.htfManualTf ?? 'auto'}
+                    onChange={(e) =>
+                      updateSmc({
+                        htfManualTf: e.target.value as NonNullable<IndicatorSettings['smc']['htfManualTf']>,
+                      })
+                    }
+                    className="h-8 text-xs font-mono-tabular text-foreground"
+                  >
+                    <NativeSelectOption value="auto">Auto</NativeSelectOption>
+                    <NativeSelectOption value="5">5m</NativeSelectOption>
+                    <NativeSelectOption value="15">15m</NativeSelectOption>
+                    <NativeSelectOption value="30">30m</NativeSelectOption>
+                    <NativeSelectOption value="60">1H</NativeSelectOption>
+                    <NativeSelectOption value="120">2H</NativeSelectOption>
+                    <NativeSelectOption value="240">4H</NativeSelectOption>
+                    <NativeSelectOption value="D">D</NativeSelectOption>
+                    <NativeSelectOption value="W">W</NativeSelectOption>
+                    <NativeSelectOption value="M">M</NativeSelectOption>
+                  </NativeSelect>
+                </label>
+
+                <label className="flex flex-col gap-1 text-[10.5px] text-muted-foreground">
+                  <span>Offset (bars)</span>
+                  <Input
+                    type="number"
+                    min={5}
+                    max={80}
+                    aria-label="HTF Candle right offset in bars"
+                    value={indicators.smc.htfOffsetBars ?? 30}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (Number.isFinite(val)) {
+                        updateSmc({ htfOffsetBars: Math.max(5, Math.min(80, Math.round(val))) });
+                      }
+                    }}
+                    className="h-8 bg-background border-input text-xs font-mono-tabular text-right"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1 text-[10.5px] text-muted-foreground">
+                  <span>Width (bars)</span>
+                  <Input
+                    type="number"
+                    min={2}
+                    max={16}
+                    aria-label="HTF Candle width in bars"
+                    value={indicators.smc.htfWidthBars ?? 6}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (Number.isFinite(val)) {
+                        updateSmc({ htfWidthBars: Math.max(2, Math.min(16, Math.round(val))) });
+                      }
+                    }}
+                    className="h-8 bg-background border-input text-xs font-mono-tabular text-right"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+
+          <div className={!enabled ? 'opacity-65 space-y-4' : 'space-y-4'}>
           {!enabled && (
             <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card/50 px-3.5 py-2.5 text-xs text-muted-foreground">
               <span>SMC overlay is currently turned off on the chart.</span>
@@ -1548,7 +1842,7 @@ export function IndicatorsModal({
                     { label: 'FVG Interior Fill', key: 'fvgFillColor', fallback: '#2962ff' },
                     { label: 'Bullish FVG Outline', key: 'fvgBullOutlineColor', fallback: '#10b981' },
                     { label: 'Bearish FVG Outline', key: 'fvgBearOutlineColor', fallback: '#f43f5e' },
-                    { label: 'Period Levels (PDH/PWH/PMH)', key: 'levelColor', fallback: '#94a3b8' },
+                    { label: 'Period Levels (PDH/PDL · PWH/PWL · PMH/PML)', key: 'levelColor', fallback: '#facc15' },
                   ] as const
                 ).map((row) => (
                   <label
@@ -1568,6 +1862,7 @@ export function IndicatorsModal({
               </div>
             </div>
           )}
+          </div>
         </div>
       </div>
     );
@@ -1741,7 +2036,7 @@ export function IndicatorsModal({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search indicators (EMA, VWAP, Dual RSI, VPVR, SMC...)"
+                placeholder="Search indicators (E20, E200, VWAP, RSI, VP, SMC...)"
                 aria-label="Search indicators"
                 className="h-10 pl-9 pr-9 bg-background border-input text-xs sm:text-[13px] text-foreground"
               />
@@ -1794,13 +2089,13 @@ export function IndicatorsModal({
               </div>
               <div className="divide-y divide-border/50">
                 {onChartBuiltIns.map((item) => {
+                  const isEmaPair = item.key === 'ema20';
                   const isRsi = item.key === 'rsi';
                   const rowColor = getIndicatorSwatchColor(item);
                   const widthMeta = getIndicatorStyleMeta(item);
                   const isSubMenuKey =
                     item.key === 'rsi' ||
-                    item.key === 'ema20' ||
-                    item.key === 'ema50' ||
+                    isEmaPair ||
                     item.key === 'ema200' ||
                     item.key === 'sma50' ||
                     item.key === 'vwap' ||
@@ -1813,13 +2108,26 @@ export function IndicatorsModal({
                       className="flex items-center justify-between gap-2 py-2 px-1"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className="w-2 h-2 rounded-full shrink-0"
-                          style={{ backgroundColor: rowColor }}
-                          aria-hidden="true"
-                        />
+                        {isEmaPair ? (
+                          <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                            <span
+                              className="w-2 h-2 rounded-full"
+                              style={{ backgroundColor: indicatorStyles.ema20.color }}
+                            />
+                            <span
+                              className="w-2 h-2 rounded-full"
+                              style={{ backgroundColor: indicatorStyles.ema50.color }}
+                            />
+                          </span>
+                        ) : (
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: rowColor }}
+                            aria-hidden="true"
+                          />
+                        )}
                         <span className="text-xs font-medium text-foreground truncate">
-                          {isRsi ? `Dual RSI (${rsiCfg.rsi1Length}/${rsiCfg.rsi2Length})` : item.name}
+                          {isRsi ? `RSI (${rsiCfg.rsi1Length}/${rsiCfg.rsi2Length})` : item.name}
                         </span>
                         <span className="text-[11px] text-muted-foreground shrink-0 font-mono-tabular">
                           {item.placement}{widthMeta ? ` · ${widthMeta}` : ''}
@@ -1831,7 +2139,12 @@ export function IndicatorsModal({
                             type="button"
                             variant="ghost"
                             size="icon-sm"
-                            onClick={() => openIndicatorSubMenu(item.key as IndicatorSubMenu, 'all')}
+                            onClick={() =>
+                              openIndicatorSubMenu(
+                                (isEmaPair ? 'ema20_50' : item.key) as IndicatorSubMenu,
+                                'all'
+                              )
+                            }
                             aria-label={`Configure ${item.name}`}
                             className="h-8 w-8 text-muted-foreground hover:text-foreground"
                           >
@@ -1842,7 +2155,11 @@ export function IndicatorsModal({
                           type="button"
                           variant="ghost"
                           size="icon-sm"
-                          onClick={() => toggleStandard(item.key)}
+                          onClick={() =>
+                            isEmaPair
+                              ? onChangeIndicators({ ...indicators, ema20: false, ema50: false })
+                              : toggleStandard(item.key)
+                          }
                           aria-label={`Remove ${item.name} from chart`}
                           className="h-8 w-8 text-muted-foreground hover:text-destructive"
                         >
@@ -1864,7 +2181,7 @@ export function IndicatorsModal({
                         Smart Money Concepts
                       </span>
                       <span className="text-[11px] text-muted-foreground font-mono-tabular shrink-0">
-                        {smcEnabledCount}/14 layers
+                        {smcEnabledCount}/{SMC_TOTAL_LAYERS} layers
                       </span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
@@ -2030,13 +2347,15 @@ export function IndicatorsModal({
 
             {subMenu === 'rsi'
               ? renderRsiSubMenu()
-              : subMenu !== null
-                ? renderIndicatorStyleSubMenu(subMenu)
-                : activeCategory === 'smc'
-                  ? renderSmcWorkspace()
-                  : activeCategory === 'presets'
-                    ? renderPresetsWorkspace()
-                    : renderCatalogWorkspace()}
+              : subMenu === 'ema20_50'
+                ? renderEmaPairSubMenu()
+                : subMenu !== null
+                  ? renderIndicatorStyleSubMenu(subMenu)
+                  : activeCategory === 'smc'
+                    ? renderSmcWorkspace()
+                    : activeCategory === 'presets'
+                      ? renderPresetsWorkspace()
+                      : renderCatalogWorkspace()}
           </div>
         </div>
 

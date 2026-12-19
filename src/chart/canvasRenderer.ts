@@ -9,6 +9,7 @@ import type {
   TradeChartPreview,
 } from '../../shared/types';
 import type { SmcAnalysisResult } from './smc';
+import type { LiveHtfCandleState } from './htfCandle';
 import {
   computeSmcPulseIntensity,
   type SmcStructurePulseOverlay,
@@ -1159,6 +1160,186 @@ function renderMobileCrosshair(
   ctx.restore();
 }
 
+export interface HtfCandleOverlayOptions {
+  enabled: boolean;
+  state: LiveHtfCandleState | null;
+  klines: readonly BybitKline[];
+  offsetBars?: number;
+  widthBars?: number;
+}
+
+interface LabelRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function rectsOverlap(a: LabelRect, b: LabelRect, pad = 2): boolean {
+  return (
+    a.x1 - pad < b.x2 &&
+    a.x2 + pad > b.x1 &&
+    a.y1 - pad < b.y2 &&
+    a.y2 + pad > b.y1
+  );
+}
+
+function hasLabelCollision(occupied: readonly LabelRect[], candidate: LabelRect, pad = 2): boolean {
+  for (let i = 0; i < occupied.length; i += 1) {
+    if (rectsOverlap(occupied[i], candidate, pad)) return true;
+  }
+  return false;
+}
+
+const DEFAULT_HTF_OFFSET_BARS = 30;
+const DEFAULT_HTF_WIDTH_BARS = 6;
+const HTF_PROJ_EXTEND_BARS = 2;
+
+function renderHtfCandleWidget(
+  ctx: CanvasRenderingContext2D,
+  mapper: CoordMapper,
+  opts: HtfCandleOverlayOptions,
+  occupiedLabels: LabelRect[]
+): void {
+  const state = opts.state;
+  if (!opts.enabled || !state) return;
+  const { width, height, priceScale, timeToX, priceToY } = mapper;
+  if (width < 120 || height < 80) return;
+
+  const yOpen = priceToY(state.open);
+  const yHigh = priceToY(state.high);
+  const yLow = priceToY(state.low);
+  const yClose = priceToY(state.close);
+  if (yOpen === null || yHigh === null || yLow === null || yClose === null) return;
+
+  const klines = opts.klines;
+  if (klines.length === 0) return;
+  const lastCandle = klines[klines.length - 1];
+  const lastX = timeToX(lastCandle.time);
+  if (lastX === null || !Number.isFinite(lastX)) return;
+
+  // Measure exact chart bar step from recent adjacent candles (matches Pine Script bar_index spacing)
+  let barStep = 0;
+  let stepSamples = 0;
+  const sampleStart = Math.max(1, klines.length - 10);
+  for (let i = klines.length - 1; i >= sampleStart; i -= 1) {
+    const xCurr = timeToX(klines[i].time);
+    const xPrev = timeToX(klines[i - 1].time);
+    if (xCurr !== null && xPrev !== null && Number.isFinite(xCurr) && Number.isFinite(xPrev)) {
+      const diff = xCurr - xPrev;
+      if (diff > 0) {
+        barStep += diff;
+        stepSamples += 1;
+      }
+    }
+  }
+  barStep = stepSamples > 0 ? barStep / stepSamples : 8;
+
+  const offsetBars =
+    typeof opts.offsetBars === 'number' && Number.isFinite(opts.offsetBars)
+      ? Math.max(5, Math.min(80, Math.round(opts.offsetBars)))
+      : DEFAULT_HTF_OFFSET_BARS;
+  const widthBars =
+    typeof opts.widthBars === 'number' && Number.isFinite(opts.widthBars)
+      ? Math.max(2, Math.min(16, Math.round(opts.widthBars)))
+      : DEFAULT_HTF_WIDTH_BARS;
+
+  // Exact SMC 3.1 Pine Script geometry: rightX = bar_index + offset, leftX = rightX - width, proj = rightX + 2
+  const bodyRight = lastX + barStep * offsetBars;
+  const bodyLeft = bodyRight - barStep * widthBars;
+  const bodyW = Math.max(2, bodyRight - bodyLeft);
+  const midX = Math.round((bodyLeft + bodyRight) / 2) + 0.5;
+  const projEndX = bodyRight + barStep * HTF_PROJ_EXTEND_BARS;
+  const labelX = projEndX + 4;
+
+  const isCompact = width < 480;
+  const lineColor = '#9ca3af';
+  const bullColor = '#00f2ff';
+  const bearColor = '#f23645';
+
+  ctx.save();
+
+  // 1. Open Projection Line (draws up to viewport edge even if HTF body is panned offscreen right)
+  const rawOpenX = timeToX(state.openAnchorTimeSec);
+  const openStartX =
+    rawOpenX !== null && Number.isFinite(rawOpenX)
+      ? Math.max(0, rawOpenX)
+      : state.openAnchorTimeSec < lastCandle.time
+        ? 0
+        : null;
+  if (openStartX !== null && openStartX < bodyLeft - 1 && openStartX < width && yOpen >= 0 && yOpen <= height) {
+    const yO = Math.round(yOpen) + 0.5;
+    ctx.strokeStyle = 'rgba(156, 163, 175, 0.65)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([1.5, 3]);
+    ctx.beginPath();
+    ctx.moveTo(openStartX, yO);
+    ctx.lineTo(Math.min(bodyLeft, width), yO);
+    ctx.stroke();
+  }
+
+  // Skip body/wick/labels when scrolled completely off-canvas (never clamp back over live candles)
+  if (bodyLeft > width + 16 || labelX < -80) {
+    ctx.restore();
+    return;
+  }
+
+  const hStr = formatPrice(state.high, priceScale);
+  const lStr = formatPrice(state.low, priceScale);
+
+  // 2. Vertical Wick Line
+  ctx.setLineDash([]);
+  ctx.strokeStyle = lineColor;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(midX, yHigh);
+  ctx.lineTo(midX, yLow);
+  ctx.stroke();
+
+  // 3. Body Box
+  const bodyTop = Math.min(yOpen, yClose);
+  const bodyHeight = Math.max(2, Math.abs(yClose - yOpen));
+  ctx.fillStyle = state.isBull ? bullColor : bearColor;
+  ctx.fillRect(bodyLeft, bodyTop, bodyW, bodyHeight);
+  ctx.strokeStyle = lineColor;
+  ctx.lineWidth = 1;
+  ctx.strokeRect(bodyLeft + 0.5, bodyTop + 0.5, Math.max(1, bodyW - 1), Math.max(1, bodyHeight - 1));
+
+  // 4. High / Low Dotted Projection Lines
+  const yH = Math.round(yHigh) + 0.5;
+  const yL = Math.round(yLow) + 0.5;
+  ctx.strokeStyle = 'rgba(156, 163, 175, 0.78)';
+  ctx.lineWidth = 1;
+  ctx.setLineDash([1.5, 2.5]);
+  ctx.beginPath();
+  ctx.moveTo(midX, yH);
+  ctx.lineTo(projEndX, yH);
+  ctx.moveTo(midX, yL);
+  ctx.lineTo(projEndX, yL);
+  ctx.stroke();
+
+  // 5. High / Low Price Labels (register bounding boxes so Period/Strong-Weak labels never collide)
+  ctx.setLineDash([]);
+  ctx.font = `500 ${isCompact ? 9 : 10}px "JetBrains Mono", monospace`;
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = lineColor;
+  const tooClose = Math.abs(yLow - yHigh) < 12;
+  if (yHigh >= 6 && yHigh <= height - 6) {
+    const drawY = tooClose ? yHigh - 6 : yHigh;
+    const tw = ctx.measureText(hStr).width;
+    ctx.fillText(hStr, labelX, drawY);
+    occupiedLabels.push({ x1: labelX - 2, y1: drawY - 7, x2: labelX + tw + 2, y2: drawY + 7 });
+  }
+  if (yLow >= 6 && yLow <= height - 6) {
+    const drawY = tooClose ? yLow + 6 : yLow;
+    const tw = ctx.measureText(lStr).width;
+    ctx.fillText(lStr, labelX, drawY);
+    occupiedLabels.push({ x1: labelX - 2, y1: drawY - 7, x2: labelX + tw + 2, y2: drawY + 7 });
+  }
+
+  ctx.restore();
+}
+
 export function renderChartOverlay(
   ctx: CanvasRenderingContext2D,
   mapper: CoordMapper,
@@ -1178,7 +1359,8 @@ export function renderChartOverlay(
   volumeProfile?: VolumeProfileOptions,
   smcPulse?: SmcStructurePulseOverlay | null,
   footprintCandles?: FootprintCandlesOptions,
-  tickLevelDelta?: TickLevelDeltaOptions
+  tickLevelDelta?: TickLevelDeltaOptions,
+  htfCandle?: HtfCandleOverlayOptions
 ): void {
   const { width, height, priceScale, timeToX, priceToY } = mapper;
   ctx.clearRect(0, 0, width, height);
@@ -1218,37 +1400,186 @@ export function renderChartOverlay(
     renderTradePreviewOverlay(ctx, mapper, tradePreview);
   }
 
+  // Per-frame collision registry so HTF, Period, Strong/Weak, Swing, and BOS/CH labels never overlap
+  const occupiedLabels: LabelRect[] = [];
+  if (smc && smcConfig.enabled && smcConfig.showMtfTable) {
+    if (width < 480) {
+      occupiedLabels.push({ x1: width - 72, y1: 0, x2: width, y2: 76 });
+    } else {
+      occupiedLabels.push({ x1: width - 180, y1: 24, x2: width, y2: 88 });
+    }
+  }
+
+  // 0d. Render HTF Candle Projection Widget (right whitespace of live candles)
+  if (htfCandle?.enabled && htfCandle.state) {
+    renderHtfCandleWidget(ctx, mapper, htfCandle, occupiedLabels);
+  }
+
   // 1. Render Smart Money Concepts (SMC) Overlay
   if (smc && smcConfig.enabled) {
     const smcBoxStyle = resolveSmcBoxStyle(smcConfig);
 
-    // Period High/Low Reference Levels (PDH/PDL, PWH/PWL, PMH/PML)
+    // Period High/Low Reference Levels (PDH/PDL, PWH/PWL, PMH/PML) — anchored to exact high/low candle wicks
     if (smcConfig.showPeriodLevels) {
+      const anchorKlines = sessionBoxes?.klines ?? sessionBreaks?.klines ?? volumeProfile?.klines ?? [];
       ctx.save();
-      ctx.font = '500 10px "JetBrains Mono", monospace';
+      ctx.font = '600 10px "JetBrains Mono", monospace';
+      ctx.textBaseline = 'middle';
+
+      type ResolvedLevelDraw = {
+        label: string;
+        price: number;
+        y: number;
+        xStart: number;
+        color: string;
+        style: 'solid' | 'dashed' | 'dotted';
+      };
+
+      const drawList: ResolvedLevelDraw[] = [];
       for (const lvl of smc.periodLevels) {
+        const isDaily = lvl.label === 'PDH' || lvl.label === 'PDL';
+        const isWeekly = lvl.label === 'PWH' || lvl.label === 'PWL';
+        const isMonthly = lvl.label === 'PMH' || lvl.label === 'PML';
+        if (isDaily && smcConfig.showDailyLevels === false) continue;
+        if (isWeekly && smcConfig.showWeeklyLevels === false) continue;
+        if (isMonthly && smcConfig.showMonthlyLevels === false) continue;
+
         const y = priceToY(lvl.price);
         if (y === null || y < 6 || y > height - 6) continue;
-        ctx.strokeStyle = hexToRgba(smcConfig.levelColor, 0.42);
+
+        const isHigh = lvl.label === 'PDH' || lvl.label === 'PWH' || lvl.label === 'PMH';
+        let anchorTime: number | undefined = lvl.startTime;
+
+        if (lvl.startTime !== undefined && lvl.endTime !== undefined && anchorKlines.length > 0) {
+          let bestTime: number | null = null;
+          let bestExtreme = isHigh ? -Infinity : Infinity;
+          for (let i = 0; i < anchorKlines.length; i++) {
+            const c = anchorKlines[i];
+            if (c.time < lvl.startTime) continue;
+            if (c.time >= lvl.endTime) break;
+            if (isHigh) {
+              if (c.high > bestExtreme) {
+                bestExtreme = c.high;
+                bestTime = c.time;
+              }
+            } else {
+              if (c.low < bestExtreme) {
+                bestExtreme = c.low;
+                bestTime = c.time;
+              }
+            }
+          }
+          if (bestTime !== null) {
+            anchorTime = bestTime;
+          }
+        }
+
+        let xStart = 0;
+        if (anchorTime !== undefined) {
+          const rawX = timeToX(anchorTime);
+          if (rawX !== null) {
+            if (rawX >= width) continue;
+            xStart = Math.max(0, rawX);
+          } else if (anchorKlines.length > 0) {
+            const firstT = anchorKlines[0].time;
+            const lastT = anchorKlines[anchorKlines.length - 1].time;
+            if (anchorTime > lastT) continue;
+            xStart = anchorTime < firstT ? 0 : 0;
+          }
+        }
+
+        const rawColor = isDaily
+          ? smcConfig.dailyLevelColor
+          : isWeekly
+            ? smcConfig.weeklyLevelColor
+            : smcConfig.monthlyLevelColor;
+        const levelColor = rawColor || smcConfig.levelColor || '#facc15';
+        const levelStyle = (isDaily
+          ? smcConfig.dailyLevelStyle
+          : isWeekly
+            ? smcConfig.weeklyLevelStyle
+            : smcConfig.monthlyLevelStyle) ?? 'solid';
+
+        drawList.push({
+          label: lvl.label,
+          price: lvl.price,
+          y,
+          xStart,
+          color: levelColor,
+          style: levelStyle,
+        });
+      }
+
+      // Draw each horizontal line starting from its exact wick candle
+      const labelGroups: Array<{ y: number; labels: string[]; color: string }> = [];
+      for (const item of drawList) {
+        const yCrisp = Math.round(item.y) + 0.5;
+        const lineEnd = Math.max(item.xStart + 4, width - 46);
+        ctx.strokeStyle = hexToRgba(item.color, 0.88);
         ctx.lineWidth = 1;
-        ctx.setLineDash([4, 4]);
+        if (item.style === 'dashed') {
+          ctx.setLineDash([4, 4]);
+        } else if (item.style === 'dotted') {
+          ctx.setLineDash([1.5, 3]);
+        } else {
+          ctx.setLineDash([]);
+        }
         ctx.beginPath();
-        ctx.moveTo(0, Math.round(y) + 0.5);
-        ctx.lineTo(width, Math.round(y) + 0.5);
+        ctx.moveTo(item.xStart, yCrisp);
+        ctx.lineTo(lineEnd, yCrisp);
         ctx.stroke();
 
-        ctx.setLineDash([]);
-        const label = lvl.label;
-        const tw = ctx.measureText(label).width;
-        ctx.fillStyle = 'rgba(11, 14, 20, 0.85)';
-        ctx.fillRect(width - tw - 16, y - 14, tw + 10, 14);
-        ctx.fillStyle = smcConfig.levelColor;
-        ctx.fillText(label, width - tw - 11, y - 4);
+        // Merge labels that sit on virtually identical Y coordinates to avoid overlap
+        const existing = labelGroups.find((g) => Math.abs(g.y - item.y) <= 10);
+        if (existing) {
+          if (!existing.labels.includes(item.label)) {
+            existing.labels.push(item.label);
+          }
+        } else {
+          labelGroups.push({ y: item.y, labels: [item.label], color: item.color });
+        }
+      }
+
+      ctx.setLineDash([]);
+      for (const group of labelGroups) {
+        const text = group.labels.join(' · ');
+        const tw = ctx.measureText(text).width;
+        const baseX = Math.max(4, width - Math.max(40, tw + 8));
+        const shifts = [0, -13, 13, -26, 26];
+        let placedX = baseX;
+        let placedY = group.y;
+        let rect: LabelRect = { x1: baseX - 3, y1: group.y - 7, x2: baseX + tw + 3, y2: group.y + 7 };
+
+        for (const dy of shifts) {
+          const cy = Math.max(9, Math.min(height - 9, group.y + dy));
+          const candidate: LabelRect = { x1: baseX - 3, y1: cy - 7, x2: baseX + tw + 3, y2: cy + 7 };
+          if (!hasLabelCollision(occupiedLabels, candidate, 2)) {
+            placedY = cy;
+            rect = candidate;
+            break;
+          }
+        }
+        // If still colliding at the right edge (e.g. near HTF price label), slide left
+        if (hasLabelCollision(occupiedLabels, rect, 2)) {
+          const altX = Math.max(4, width - tw - 110);
+          const altRect: LabelRect = { x1: altX - 3, y1: group.y - 7, x2: altX + tw + 3, y2: group.y + 7 };
+          if (!hasLabelCollision(occupiedLabels, altRect, 2)) {
+            placedX = altX;
+            placedY = group.y;
+            rect = altRect;
+          }
+        }
+
+        occupiedLabels.push(rect);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+        ctx.fillRect(placedX - 3, placedY - 7, tw + 6, 14);
+        ctx.fillStyle = group.color;
+        ctx.fillText(text, placedX, placedY);
       }
       ctx.restore();
     }
 
-    // Order Blocks — invalidated zones (faded dashed) followed by active unmitigated zones (no text labels)
+    // Order Blocks — clean borderless translucent fills matching reference layout (no outline or midline)
     if (smcConfig.showOrderBlocks) {
       const obScale = smcBoxStyle.obScale;
       if (smcConfig.showObInvalidation !== false && smc.invalidatedOrderBlocks?.length > 0) {
@@ -1271,16 +1602,8 @@ export function renderChartOverlay(
           if (boxTop + boxHeight < 0 || boxTop > height) continue;
 
           const baseColor = ob.direction === 'bull' ? smcConfig.bullColor : smcConfig.bearColor;
-
-          // Faded translucent fill + faded dashed border scaled by obBoxOpacity
-          ctx.fillStyle = hexToRgba(baseColor, 0.055 * obScale);
-          ctx.strokeStyle = hexToRgba(baseColor, 0.36 * obScale);
-          ctx.lineWidth = 1;
-          ctx.setLineDash([4, 3]);
+          ctx.fillStyle = hexToRgba(baseColor, 0.08 * obScale);
           ctx.fillRect(left, boxTop, right - left, boxHeight);
-          ctx.strokeRect(left + 0.5, boxTop + 0.5, right - left - 1, boxHeight - 1);
-          ctx.setLineDash([]);
-          drawZoneMidLine(ctx, left, right, boxTop, boxHeight, (ob.top + ob.bottom) / 2, priceToY, 0.24 * obScale);
         }
         ctx.restore();
       }
@@ -1306,13 +1629,8 @@ export function renderChartOverlay(
         if (boxTop + boxHeight < 0 || boxTop > height) continue;
 
         const baseColor = ob.direction === 'bull' ? smcConfig.bullColor : smcConfig.bearColor;
-
-        ctx.fillStyle = hexToRgba(baseColor, 0.16 * obScale);
-        ctx.strokeStyle = hexToRgba(baseColor, 0.55 * obScale);
-        ctx.lineWidth = 1;
+        ctx.fillStyle = hexToRgba(baseColor, 0.22 * obScale);
         ctx.fillRect(left, boxTop, right - left, boxHeight);
-        ctx.strokeRect(left + 0.5, boxTop + 0.5, right - left - 1, boxHeight - 1);
-        drawZoneMidLine(ctx, left, right, boxTop, boxHeight, (ob.top + ob.bottom) / 2, priceToY, 0.42 * obScale);
       }
       ctx.restore();
     }
@@ -1477,6 +1795,17 @@ export function renderChartOverlay(
       const tw = ctx.measureText(tag).width;
       const textY = brk.direction === 'bull' ? y - 4 : y + 10;
 
+      const tagRect: LabelRect = {
+        x1: midX - tw / 2 - 2,
+        y1: textY - 9,
+        x2: midX + tw / 2 + 2,
+        y2: textY + 2,
+      };
+      if (intensity <= 0.01 && hasLabelCollision(occupiedLabels, tagRect, 1)) {
+        continue;
+      }
+      occupiedLabels.push(tagRect);
+
       if (intensity > 0.01) {
         const pillW = tw + 8;
         const pillH = isSwing ? 13 : 12;
@@ -1616,6 +1945,9 @@ export function renderChartOverlay(
         const tw = ctx.measureText(lbl.tag).width;
         const tx = Math.max(2, Math.min(width - tw - 2, x - tw / 2));
         const ty = lbl.direction === 'high' ? Math.max(9, y - 5) : Math.min(height - 3, y + 10);
+        const swingRect: LabelRect = { x1: tx - 2, y1: ty - 7.5, x2: tx + tw + 2, y2: ty + 2 };
+        if (hasLabelCollision(occupiedLabels, swingRect, 1)) continue;
+        occupiedLabels.push(swingRect);
 
         ctx.fillStyle = 'rgba(7, 9, 14, 0.72)';
         ctx.fillRect(tx - 2, ty - 7.5, tw + 4, 9.5);
@@ -1658,8 +1990,25 @@ export function renderChartOverlay(
         ctx.setLineDash([]);
 
         const tw = ctx.measureText(sw.label).width;
-        const labelX = Math.max(left + 2, right - tw - 4);
-        const labelY = sw.side === 'high' ? Math.max(10, y - 3) : Math.min(height - 3, y + 10);
+        let labelX = Math.max(left + 2, right - tw - 4);
+        let labelY = sw.side === 'high' ? Math.max(10, y - 3) : Math.min(height - 3, y + 10);
+        let swRect: LabelRect = { x1: labelX - 2, y1: labelY - 8, x2: labelX + tw + 2, y2: labelY + 2 };
+        if (hasLabelCollision(occupiedLabels, swRect, 2)) {
+          const altY = sw.side === 'high' ? Math.min(height - 3, y + 10) : Math.max(10, y - 3);
+          const altRect: LabelRect = { x1: labelX - 2, y1: altY - 8, x2: labelX + tw + 2, y2: altY + 2 };
+          if (!hasLabelCollision(occupiedLabels, altRect, 2)) {
+            labelY = altY;
+            swRect = altRect;
+          } else {
+            const leftX = Math.max(2, Math.min(labelX, left + 2));
+            const leftRect: LabelRect = { x1: leftX - 2, y1: labelY - 8, x2: leftX + tw + 2, y2: labelY + 2 };
+            if (!hasLabelCollision(occupiedLabels, leftRect, 2)) {
+              labelX = leftX;
+              swRect = leftRect;
+            }
+          }
+        }
+        occupiedLabels.push(swRect);
         ctx.fillStyle = 'rgba(7, 9, 14, 0.86)';
         ctx.fillRect(labelX - 2, labelY - 8, tw + 4, 10);
         ctx.fillStyle = hexToRgba(labelColor, isStrong ? 0.98 : 0.86);

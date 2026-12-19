@@ -70,6 +70,8 @@ export interface EqualLevel {
 export interface PeriodLevel {
   label: 'PDH' | 'PDL' | 'PWH' | 'PWL' | 'PMH' | 'PML';
   price: number;
+  startTime?: number;
+  endTime?: number;
 }
 
 export interface CisdLevel {
@@ -751,18 +753,21 @@ export function extractPeriodLevels(input: {
   const levels: PeriodLevel[] = [];
   if (input.daily && input.daily.length >= 2) {
     const prevDay = input.daily[input.daily.length - 2];
-    levels.push({ label: 'PDH', price: prevDay.high });
-    levels.push({ label: 'PDL', price: prevDay.low });
+    const curDay = input.daily[input.daily.length - 1];
+    levels.push({ label: 'PDH', price: prevDay.high, startTime: prevDay.time, endTime: curDay.time });
+    levels.push({ label: 'PDL', price: prevDay.low, startTime: prevDay.time, endTime: curDay.time });
   }
   if (input.weekly && input.weekly.length >= 2) {
     const prevWeek = input.weekly[input.weekly.length - 2];
-    levels.push({ label: 'PWH', price: prevWeek.high });
-    levels.push({ label: 'PWL', price: prevWeek.low });
+    const curWeek = input.weekly[input.weekly.length - 1];
+    levels.push({ label: 'PWH', price: prevWeek.high, startTime: prevWeek.time, endTime: curWeek.time });
+    levels.push({ label: 'PWL', price: prevWeek.low, startTime: prevWeek.time, endTime: curWeek.time });
   }
   if (input.monthly && input.monthly.length >= 2) {
     const prevMonth = input.monthly[input.monthly.length - 2];
-    levels.push({ label: 'PMH', price: prevMonth.high });
-    levels.push({ label: 'PML', price: prevMonth.low });
+    const curMonth = input.monthly[input.monthly.length - 1];
+    levels.push({ label: 'PMH', price: prevMonth.high, startTime: prevMonth.time, endTime: curMonth.time });
+    levels.push({ label: 'PML', price: prevMonth.low, startTime: prevMonth.time, endTime: curMonth.time });
   }
   return levels;
 }

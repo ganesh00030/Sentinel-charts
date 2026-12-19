@@ -637,7 +637,7 @@ export async function dispatchDeviceAlertNotification(input: {
       if (reg && typeof reg.showNotification === 'function') {
         await reg.showNotification(input.title, {
           body: input.body,
-          icon: '/icons/icon-192x192.png',
+          icon: '/icons/notification-icon.png',
           badge: '/icons/badge-72x72.png',
           tag: dedupeKey,
           data: {
@@ -655,7 +655,7 @@ export async function dispatchDeviceAlertNotification(input: {
     try {
       new Notification(input.title, {
         body: input.body,
-        icon: '/icons/icon-192x192.png',
+        icon: '/icons/notification-icon.png',
         tag: input.id,
       });
       return true;

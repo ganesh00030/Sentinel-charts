@@ -560,14 +560,36 @@ textarea.sentinel-vela-text-editor {
   }
 }
 
-/* Stabilize Vela chart legend controls & pane minimize/maximize buttons against hover flicker */
-[data-vela-pane] {
+/* Hide Vela's native price-pane legend & fold chevron (v 1) because Sentinel renders its own unified indicator legend stack */
+[data-vela-pane='price'],
+.vela-ind-fold {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* Stabilize Vela chart sub-pane legend controls & pane minimize/maximize buttons against hover flicker */
+[data-vela-pane]:not([data-vela-pane='price']) {
   z-index: 22 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: flex-start !important;
+  gap: 3px !important;
 }
 
 [data-vela-pane] > div {
-  gap: 2px;
-  min-height: 24px;
+  gap: 4px;
+  min-height: 22px;
+  border-radius: 5px;
+  padding: 1px 6px;
+  background-color: rgba(11, 14, 20, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+[data-vela-pane] > div:hover {
+  background-color: rgba(15, 20, 29, 0.94);
+  border-color: rgba(148, 163, 184, 0.34);
 }
 
 [data-vela-pane] .vela-ind-ctl,

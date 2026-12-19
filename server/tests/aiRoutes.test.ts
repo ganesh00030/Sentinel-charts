@@ -40,25 +40,25 @@ test('formatGeminiErrorResponse maps location-unsupported and high-demand errors
   assert.equal(busyErr.retryable, true);
 });
 
-test('resolveGeminiModelChain rejects deprecated models and falls back to gemini-3.1-flash-lite', () => {
-  assert.deepEqual(resolveGeminiModelChain(), ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
+test('resolveGeminiModelChain rejects deprecated models and falls back to gemini-4-hydrogen', () => {
+  assert.deepEqual(resolveGeminiModelChain(), ['gemini-4-helium', 'gemini-4-hydrogen']);
   assert.deepEqual(resolveGeminiModelChain('gemini-1.5-flash'), [
+    'gemini-4-helium',
     'gemini-4-hydrogen',
-    'gemini-3.1-flash-lite',
   ]);
   assert.deepEqual(resolveGeminiModelChain('gemini-2.0-flash'), [
+    'gemini-4-helium',
     'gemini-4-hydrogen',
-    'gemini-3.1-flash-lite',
   ]);
 });
 
 test('runWithModelFallbackAndRetry retries transient 503 and falls back to secondary model cleanly', async () => {
   const calls: string[] = [];
   const res = await runWithModelFallbackAndRetry(
-    ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+    ['gemini-4-helium', 'gemini-4-hydrogen'],
     async (model) => {
       calls.push(model);
-      if (model === 'gemini-4-hydrogen') {
+      if (model === 'gemini-4-helium') {
         throw new Error(
           '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
         );
@@ -68,19 +68,19 @@ test('runWithModelFallbackAndRetry retries transient 503 and falls back to secon
     { maxRetriesPerModel: 1, baseDelayMs: 1, sleepFn: async () => {} }
   );
 
-  assert.equal(res.model, 'gemini-3.1-flash-lite');
+  assert.equal(res.model, 'gemini-4-hydrogen');
   assert.deepEqual(res.data, { ok: true });
-  // Retried gemini-4-hydrogen once, then fell back to gemini-3.1-flash-lite
-  assert.deepEqual(calls, ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
+  // Retried gemini-4-helium once, then fell back to gemini-4-hydrogen
+  assert.deepEqual(calls, ['gemini-4-helium', 'gemini-4-helium', 'gemini-4-hydrogen']);
 });
 
 test('runWithModelFallbackAndRetry falls back on FAILED_PRECONDITION without pointless retries', async () => {
   const calls: string[] = [];
   const res = await runWithModelFallbackAndRetry(
-    ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'],
+    ['gemini-4-helium', 'gemini-4-hydrogen'],
     async (model) => {
       calls.push(model);
-      if (model === 'gemini-4-hydrogen') {
+      if (model === 'gemini-4-helium') {
         throw new Error(
           '{"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}'
         );
@@ -90,8 +90,8 @@ test('runWithModelFallbackAndRetry falls back on FAILED_PRECONDITION without poi
     { maxRetriesPerModel: 2, baseDelayMs: 1, sleepFn: async () => {} }
   );
 
-  assert.equal(res.model, 'gemini-3.1-flash-lite');
-  assert.deepEqual(calls, ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']);
+  assert.equal(res.model, 'gemini-4-hydrogen');
+  assert.deepEqual(calls, ['gemini-4-helium', 'gemini-4-hydrogen']);
 });
 
 test('extractJsonPayload strips markdown json fences safely', () => {

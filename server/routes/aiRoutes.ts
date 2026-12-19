@@ -1,5 +1,5 @@
 import express, { Router } from 'express';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { z } from 'zod';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { AiChartBotResponse } from '../../shared/types.ts';
@@ -64,8 +64,8 @@ const AiChartBotBodySchema = z.object({
     .optional(),
 });
 
-const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_GEMINI_MODEL = 'gemini-3.1-flash-lite';
+const PRIMARY_GEMINI_MODEL = 'gemini-4-helium';
+const FALLBACK_GEMINI_MODEL = 'gemini-4-hydrogen';
 
 const DEPRECATED_MODELS = new Set([
   'gemini-1.5-flash',
@@ -315,13 +315,15 @@ export function createAiRouter(db: AppDatabase): Router {
   router.use(createAuthMiddleware(db));
   const dailyLimitRaw = Number(process.env.AI_PER_DAY);
   const dailyLimit = Number.isFinite(dailyLimitRaw) && dailyLimitRaw > 0 ? Math.floor(dailyLimitRaw) : 100;
+  const aiRateLimitKey = (req: express.Request): string =>
+    (req as AuthenticatedRequest).user?.id ?? ipKeyGenerator(req.ip ?? '');
   router.use(
     rateLimit({
       windowMs: 60_000,
       limit: 10,
       standardHeaders: true,
       legacyHeaders: false,
-      keyGenerator: (req) => (req as AuthenticatedRequest).user?.id ?? req.ip ?? 'unknown',
+      keyGenerator: aiRateLimitKey,
     })
   );
   router.use(
@@ -330,7 +332,7 @@ export function createAiRouter(db: AppDatabase): Router {
       limit: dailyLimit,
       standardHeaders: true,
       legacyHeaders: false,
-      keyGenerator: (req) => (req as AuthenticatedRequest).user?.id ?? req.ip ?? 'unknown',
+      keyGenerator: aiRateLimitKey,
       message: { error: 'Daily AI analysis limit reached. Please try again tomorrow.' },
     })
   );

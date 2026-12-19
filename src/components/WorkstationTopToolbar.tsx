@@ -111,6 +111,31 @@ const CHART_TYPES: Array<{ id: ChartType; label: string }> = [
   { id: 'heikin_ashi', label: 'Heikin Ashi' },
 ];
 
+const TIMEFRAME_GROUPS: ReadonlyArray<{
+  label: string;
+  items: readonly BybitInterval[];
+}> = [
+  { label: 'Minutes', items: ['1', '3', '5', '15', '30'] },
+  { label: 'Hours', items: ['60', '120', '240', '360', '720'] },
+  { label: 'Days / Weeks / Months', items: ['D', 'W', 'M'] },
+];
+
+const TIMEFRAME_FULL_NAMES: Record<BybitInterval, string> = {
+  '1': '1 minute',
+  '3': '3 minutes',
+  '5': '5 minutes',
+  '15': '15 minutes',
+  '30': '30 minutes',
+  '60': '1 hour',
+  '120': '2 hours',
+  '240': '4 hours',
+  '360': '6 hours',
+  '720': '12 hours',
+  D: '1 day',
+  W: '1 week',
+  M: '1 month',
+};
+
 export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
   symbol,
   interval,
@@ -411,31 +436,41 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
 
         <Separator orientation="vertical" className="hidden lg:inline-block h-4 shrink-0" />
 
-        {/* Quick Favorite Timeframe Strip */}
-        <div role="group" aria-label="Favorite timeframes" className="hidden xl:flex items-center gap-0.5 shrink-0">
-          {quickFavoriteIntervals.map((tf) => {
-            const active = tf === interval;
-            return (
+        {/* Quick Favorite Timeframe Strip + Grouped Dropdown */}
+        <div ref={tfMenuRef} className="relative hidden lg:flex items-center gap-0.5 shrink-0">
+          <div role="group" aria-label="Favorite timeframes" className="hidden xl:flex items-center gap-0.5 shrink-0">
+            {quickFavoriteIntervals.map((tf) => {
+              const active = tf === interval;
+              return (
+                <Button
+                  key={tf}
+                  type="button"
+                  variant={active ? 'default' : 'ghost'}
+                  size="xs"
+                  onClick={() => onChangeInterval(tf)}
+                  className={`px-2 h-7 text-[11px] font-mono-tabular font-medium whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-primary text-primary-foreground font-semibold'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-accent'
+                  }`}
+                >
+                  {INTERVAL_LABELS[tf]}
+                </Button>
+              );
+            })}
+            {!favoriteTimeframes.includes(interval) && (
               <Button
-                key={tf}
                 type="button"
-                variant={active ? 'default' : 'ghost'}
+                variant="default"
                 size="xs"
-                onClick={() => onChangeInterval(tf)}
-                className={`px-2 h-7 text-[11px] font-medium whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-primary text-primary-foreground font-semibold'
-                    : 'text-muted-foreground hover:text-foreground hover:bg-accent'
-                }`}
+                onClick={() => setTfMenuOpen((v) => !v)}
+                className="px-2 h-7 text-[11px] font-mono-tabular font-semibold bg-primary text-primary-foreground whitespace-nowrap shrink-0"
               >
-                {INTERVAL_LABELS[tf]}
+                {INTERVAL_LABELS[interval]}
               </Button>
-            );
-          })}
-        </div>
+            )}
+          </div>
 
-        {/* Desktop Timeframe Dropdown */}
-        <div ref={tfMenuRef} className="relative hidden lg:block shrink-0">
           <Button
             type="button"
             variant="ghost"
@@ -449,69 +484,95 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
             }}
             aria-expanded={tfMenuOpen}
             aria-label="Select chart timeframe"
-            title="Select Timeframe (or type a number)"
-            className="inline-flex items-center gap-1 px-2 h-8 text-xs font-mono-tabular font-medium text-foreground hover:bg-accent whitespace-nowrap"
+            title="All Timeframes (or type a number)"
+            className="inline-flex items-center gap-1 px-1.5 xl:px-1 h-8 xl:h-7 text-xs font-mono-tabular font-medium text-foreground hover:bg-accent whitespace-nowrap rounded-md"
           >
-            <span>{INTERVAL_LABELS[interval]}</span>
-            <ChevronDown className="w-3 h-3 text-muted-foreground" aria-hidden="true" />
+            <span className="xl:hidden">{INTERVAL_LABELS[interval]}</span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-muted-foreground transition-transform duration-150 ${
+                tfMenuOpen ? 'rotate-180 text-foreground' : ''
+              }`}
+              aria-hidden="true"
+            />
           </Button>
 
           {tfMenuOpen && (
             <div
               role="menu"
               data-testid="timeframe-dropdown-menu"
-              className="absolute left-0 top-full mt-1 w-44 max-h-72 overflow-y-auto bg-popover text-popover-foreground border border-border rounded-md py-1 shadow-xl z-50"
+              className="absolute left-0 top-full mt-1 w-56 max-h-[75vh] overflow-y-auto bg-popover text-popover-foreground border border-border rounded-lg py-1.5 shadow-2xl z-50"
             >
-              <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground border-b border-border">
-                Timeframes & Favorites
-              </div>
-              {BYBIT_INTERVALS.map((tf) => {
-                const selected = tf === interval;
-                const isFav = favoriteTimeframes.includes(tf);
-                return (
-                  <div
-                    key={tf}
-                    className={`flex items-center justify-between px-2.5 py-1 text-xs transition-colors ${
-                      selected
-                        ? 'bg-primary/20 text-chart-1 font-semibold'
-                        : 'text-foreground hover:bg-accent'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        onChangeInterval(tf);
-                        setTfMenuOpen(false);
-                      }}
-                      className="flex-1 text-left font-mono-tabular py-0.5 cursor-pointer"
-                    >
-                      {INTERVAL_LABELS[tf]}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onToggleFavoriteTimeframe(tf);
-                      }}
-                      aria-label={
-                        isFav
-                          ? `Remove ${INTERVAL_LABELS[tf]} from favorites`
-                          : `Add ${INTERVAL_LABELS[tf]} to favorites`
-                      }
-                      className={`p-1 rounded cursor-pointer ${
-                        isFav ? 'text-chart-2' : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      <Star
-                        className="w-3 h-3"
-                        fill={isFav ? 'currentColor' : 'none'}
-                        aria-hidden="true"
-                      />
-                    </button>
+              {TIMEFRAME_GROUPS.map((group, groupIdx) => (
+                <div
+                  key={group.label}
+                  className={groupIdx > 0 ? 'mt-1 pt-1 border-t border-border/70' : ''}
+                >
+                  <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    {group.label}
                   </div>
-                );
-              })}
+                  <div className="space-y-0.5 px-1">
+                    {group.items.map((tf) => {
+                      const selected = tf === interval;
+                      const isFav = favoriteTimeframes.includes(tf);
+                      return (
+                        <div
+                          key={tf}
+                          className={`group flex items-center justify-between gap-2 px-2 py-1 rounded-md text-xs transition-colors ${
+                            selected
+                              ? 'bg-primary/20 text-chart-1 font-semibold'
+                              : 'text-foreground hover:bg-accent'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              onChangeInterval(tf);
+                              setTfMenuOpen(false);
+                            }}
+                            className="flex-1 flex items-center justify-between gap-2 text-left py-0.5 cursor-pointer"
+                          >
+                            <span className="font-mono-tabular font-semibold min-w-[2.25rem]">
+                              {INTERVAL_LABELS[tf]}
+                            </span>
+                            <span
+                              className={`flex-1 text-[11px] font-normal ${
+                                selected ? 'text-chart-1/90' : 'text-muted-foreground'
+                              }`}
+                            >
+                              {TIMEFRAME_FULL_NAMES[tf]}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleFavoriteTimeframe(tf);
+                            }}
+                            aria-label={
+                              isFav
+                                ? `Remove ${INTERVAL_LABELS[tf]} from favorites`
+                                : `Add ${INTERVAL_LABELS[tf]} to favorites`
+                            }
+                            title={isFav ? 'Remove from favorites' : 'Add to favorites'}
+                            className={`p-1 rounded cursor-pointer transition-opacity ${
+                              isFav
+                                ? 'text-chart-2 opacity-100'
+                                : 'text-muted-foreground/60 hover:text-foreground opacity-60 group-hover:opacity-100'
+                            }`}
+                          >
+                            <Star
+                              className="w-3 h-3"
+                              fill={isFav ? 'currentColor' : 'none'}
+                              aria-hidden="true"
+                            />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </div>

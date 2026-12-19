@@ -117,6 +117,12 @@ test('SMC engine (smc.py port) detects BOS/CHoCH, Order Blocks with origin, CISD
     smc.periodLevels.map((l) => l.label),
     ['PDH', 'PDL', 'PWH', 'PWL', 'PMH', 'PML']
   );
+  const expectedStart = candles[candles.length - 2].time;
+  const expectedEnd = candles[candles.length - 1].time;
+  assert.ok(
+    smc.periodLevels.every((l) => l.startTime === expectedStart && l.endTime === expectedEnd),
+    'Expected all period levels (PDH/PDL, PWH/PWL, PMH/PML) to carry startTime and endTime'
+  );
 
   const presentTime = candles[candles.length - 1].time;
   assert.ok(

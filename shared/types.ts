@@ -804,6 +804,10 @@ export interface SmcConfig {
   showCisd?: boolean;
   showOteZone?: boolean;
   showThreeDrive?: boolean;
+  showHtfCandle?: boolean;
+  htfOffsetBars?: number;
+  htfWidthBars?: number;
+  htfManualTf?: 'auto' | BybitInterval;
   showMtfTable: boolean;
   internalLength?: number;
   bullColor: string;
@@ -861,13 +865,13 @@ export const DEFAULT_SMC_CONFIG: SmcConfig = {
   showPeriodLevels: true,
   showDailyLevels: true,
   dailyLevelStyle: 'solid',
-  dailyLevelColor: '#2157f3',
+  dailyLevelColor: '#facc15',
   showWeeklyLevels: true,
   weeklyLevelStyle: 'solid',
-  weeklyLevelColor: '#2157f3',
+  weeklyLevelColor: '#facc15',
   showMonthlyLevels: true,
   monthlyLevelStyle: 'solid',
-  monthlyLevelColor: '#2157f3',
+  monthlyLevelColor: '#facc15',
   showPremiumDiscountZones: false,
   premiumZoneColor: '#F23645',
   equilibriumZoneColor: '#878b94',
@@ -875,11 +879,15 @@ export const DEFAULT_SMC_CONFIG: SmcConfig = {
   showCisd: false,
   showOteZone: false,
   showThreeDrive: false,
+  showHtfCandle: true,
+  htfOffsetBars: 30,
+  htfWidthBars: 6,
+  htfManualTf: 'auto',
   showMtfTable: true,
   internalLength: 5,
   bullColor: '#089981',
   bearColor: '#F23645',
-  levelColor: '#2157f3',
+  levelColor: '#facc15',
 };
 
 export type RsiSource = 'close' | 'open' | 'high' | 'low' | 'hl2' | 'hlc3' | 'ohlc4';

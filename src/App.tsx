@@ -1369,6 +1369,11 @@ export default function App() {
   const bridgedFirebaseUidRef = useRef<string | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileViewTab>('chart');
   const [indicatorsModalOpen, setIndicatorsModalOpen] = useState(false);
+  const [indicatorsModalFocusKey, setIndicatorsModalFocusKey] = useState<string | null>(null);
+  const handleOpenIndicators = useCallback((focusKey?: string) => {
+    setIndicatorsModalFocusKey(focusKey ?? null);
+    setIndicatorsModalOpen(true);
+  }, []);
   const [symbolSearchOpen, setSymbolSearchOpen] = useState(false);
   const [symbolSearchInitialQuery, setSymbolSearchInitialQuery] = useState('');
   const [intervalQuickOpen, setIntervalQuickOpen] = useState(false);
@@ -7793,7 +7798,7 @@ export default function App() {
           onChangeInterval={handleChangeInterval}
           onToggleFavoriteTimeframe={handleToggleFavoriteTimeframe}
           onChangeChartType={handleChangeChartType}
-          onOpenIndicators={() => setIndicatorsModalOpen(true)}
+          onOpenIndicators={() => handleOpenIndicators()}
           onChangeLayoutType={(lt) => {
             setLayoutType(lt);
             const count = getVisiblePaneCount(lt);
@@ -7978,7 +7983,9 @@ export default function App() {
                         }
                         onOpenChartSettings={() => setChartSettingsModalOpen(true)}
                         onOpenGoToDate={() => setGoToDateModalOpen(true)}
+                        onOpenIndicators={handleOpenIndicators}
                         onChangeIndicators={setIndicators}
+                        onToggleCustomScript={handleToggleScript}
                         onTradeFromDrawing={handleSendDrawingToTrade}
                         onActivatePane={() => {
                           if (!isTabActive) {
@@ -8778,6 +8785,7 @@ export default function App() {
           hasActiveDrawingTool={
             velaDrawingUi.activeTool !== null || velaDrawingUi.activeMode !== null
           }
+          hasSelectedDrawing={velaDrawingUi.selectedIds.length > 0}
           priceAlertToolActive={priceAlertToolActive}
           snapMode={velaDrawingUi.snapMode}
           canUndo={velaDrawingUi.canUndo}
@@ -9076,7 +9084,7 @@ export default function App() {
         onOpenChartSettings={() => setChartSettingsModalOpen(true)}
         onOpenWorkspaceSettings={() => setSettingsModalOpen(true)}
         onOpenGoToDate={() => setGoToDateModalOpen(true)}
-        onOpenIndicators={() => setIndicatorsModalOpen(true)}
+        onOpenIndicators={() => handleOpenIndicators()}
         onOpenDrawings={() => setDrawingsSheetOpen(true)}
         onOpenTradePanel={() => setTradeModalOpen(true)}
         onOpenSnapshot={handleOpenSnapshotModal}
@@ -9120,6 +9128,7 @@ export default function App() {
 
       <IndicatorsModal
         open={indicatorsModalOpen}
+        initialFocusKey={indicatorsModalFocusKey}
         indicators={indicators}
         presets={indicatorPresets}
         onChangeIndicators={setIndicators}
@@ -9128,7 +9137,10 @@ export default function App() {
         onSetDefaultPreset={handleSetDefaultIndicatorPreset}
         onDeletePreset={handleDeleteIndicatorPreset}
         onSaveCurrentSettings={handleSaveCurrentIndicatorSettings}
-        onClose={() => setIndicatorsModalOpen(false)}
+        onClose={() => {
+          setIndicatorsModalOpen(false);
+          setIndicatorsModalFocusKey(null);
+        }}
       />
 
       <AuthModal

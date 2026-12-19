@@ -129,10 +129,12 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   ChevronsRight,
   Clock,
   Copy,
   Crosshair,
+  Eye,
   EyeOff,
   GripHorizontal,
   GripVertical,
@@ -210,6 +212,11 @@ import {
   type PeriodLevel,
   type StructureBias,
 } from './smc';
+import {
+  computeLiveHtfCandleState,
+  resolveAutoHtfInterval,
+  type LiveHtfCandleState,
+} from './htfCandle';
 import { useSmcWorker } from './useSmcWorker';
 import { renderChartOverlay } from './canvasRenderer';
 import {
@@ -357,7 +364,9 @@ interface TradingChartPaneProps {
   onChangeTimezone?: (timezone: string) => void;
   onOpenChartSettings?: () => void;
   onOpenGoToDate?: () => void;
+  onOpenIndicators?: (focusKey?: string) => void;
   onChangeIndicators?: (next: IndicatorSettings) => void;
+  onToggleCustomScript?: (scriptId: string) => void;
   onTradeFromDrawing?: (draft: Omit<TradeSetupDraft, 'nonce'>) => void;
   onActivatePane: () => void;
   onCreateAlert?: (input: {
@@ -389,6 +398,7 @@ interface TradingChartPaneProps {
 
 const MTF_INTERVALS: readonly BybitInterval[] = ['15', '60', '240', 'D'];
 const EMPTY_KLINES: BybitKline[] = [];
+const EMPTY_POINT_MAP = new Map<number, never>();
 const PRICE_ALERT_CONDITIONS: ReadonlySet<AlertConditionType> = new Set([
   'price_above',
   'price_below',
@@ -450,7 +460,9 @@ export const TradingChartPane = memo(function TradingChartPane({
   onChangeTimezone,
   onOpenChartSettings,
   onOpenGoToDate,
+  onOpenIndicators,
   onChangeIndicators,
+  onToggleCustomScript,
   onTradeFromDrawing,
   onActivatePane,
   onCreateAlert,
@@ -527,6 +539,29 @@ export const TradingChartPane = memo(function TradingChartPane({
   const magicHiddenDrawingIdsRef = useRef<Set<string>>(new Set());
   const suppressDrawingPersistRef = useRef(false);
 
+  // Per-indicator individual hide/unhide state (separate from removing/disabling) + legend collapse state
+  const [hiddenIndicatorKeys, setHiddenIndicatorKeys] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem('sentinel_hidden_indicators_v1');
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? new Set(parsed.filter((k): k is string => typeof k === 'string'))
+        : new Set();
+    } catch {
+      return new Set();
+    }
+  });
+  const hiddenIndicatorKeysRef = useRef<Set<string>>(hiddenIndicatorKeys);
+  hiddenIndicatorKeysRef.current = hiddenIndicatorKeys;
+  const [indicatorsListCollapsed, setIndicatorsListCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('sentinel_indicators_collapsed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+
   const [seriesVersion, setSeriesVersion] = useState(0);
   const [viewportTick, setViewportTick] = useState(0);
   const [klineState, setKlineState] = useState<{
@@ -548,6 +583,15 @@ export const TradingChartPane = memo(function TradingChartPane({
   } | null>(null);
   const [periodLevels, setPeriodLevels] = useState<PeriodLevel[]>([]);
   const [mtfBias, setMtfBias] = useState<Record<string, StructureBias>>({});
+  const htfCandleBarsRef = useRef<{ symbol: string; tf: BybitInterval; bars: BybitKline[] }>({
+    symbol: '',
+    tf: 'D',
+    bars: [],
+  });
+  const htfCandleStateCacheRef = useRef<{
+    key: string;
+    state: LiveHtfCandleState | null;
+  }>({ key: '', state: null });
   const [priceAxisWidthPx, setPriceAxisWidthPx] = useState<number>(64);
   const [alertHoverGuide, setAlertHoverGuide] = useState<{
     y: number;
@@ -1410,7 +1454,8 @@ export const TradingChartPane = memo(function TradingChartPane({
     const macd = indicators.macd ? computeMACD(displayedKlines, 12, 26, 9) : [];
     const atr = indicators.atr ? computeATR(displayedKlines, 14) : [];
 
-    const toMap = <T extends { time: number }>(arr: T[]) => {
+    const toMap = <T extends { time: number }>(arr: T[]): Map<number, T> => {
+      if (arr.length === 0) return EMPTY_POINT_MAP as Map<number, T>;
       const m = new Map<number, T>();
       for (const item of arr) m.set(item.time, item);
       return m;
@@ -1894,8 +1939,10 @@ export const TradingChartPane = memo(function TradingChartPane({
       }
 
       const pulseNowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const hiddenKeys = hiddenIndicatorKeysRef.current;
+      const showSmcEffective = !hideAll && curInd.smc.enabled && !hiddenKeys.has('smc');
       const activeSmcPulse =
-        curInd.smc.enabled && smcPulseMapRef.current.size > 0
+        showSmcEffective && smcPulseMapRef.current.size > 0
           ? { pulsesByBreakId: smcPulseMapRef.current, nowMs: pulseNowMs }
           : null;
 
@@ -1910,8 +1957,8 @@ export const TradingChartPane = memo(function TradingChartPane({
           timeToX: mapTimeToX,
           priceToY,
         },
-        hideAll ? null : smcResultRef.current,
-        hideAll ? { ...curInd.smc, enabled: false } : curInd.smc,
+        showSmcEffective ? smcResultRef.current : null,
+        showSmcEffective ? curInd.smc : { ...curInd.smc, enabled: false },
         [],
         null,
         null,
@@ -1946,7 +1993,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         null,
         undefined,
         {
-          enabled: !hideAll && Boolean(curInd.volumeProfile),
+          enabled: !hideAll && Boolean(curInd.volumeProfile) && !hiddenKeys.has('volumeProfile'),
           klines: klinesRef.current,
           visibleRange: visibleTimeRange,
         },
@@ -1962,12 +2009,54 @@ export const TradingChartPane = memo(function TradingChartPane({
           bodyDownColor: cfg.symbol.bodyDownColor,
         },
         {
-          enabled: !hideAll && Boolean(curInd.tickLevel),
+          enabled: !hideAll && Boolean(curInd.tickLevel) && !hiddenKeys.has('tickLevel'),
           symbol: symbolRef.current,
           intervalSec: Math.max(60, intervalToSeconds(intervalRef.current)),
           klines: klinesRef.current,
           hoveredTimeSec: hoveredCandleTimeRef.current,
-        }
+        },
+        (() => {
+          const showHtf =
+            !hideAll &&
+            curInd.smc.showHtfCandle !== false &&
+            !hiddenKeys.has('htf');
+          if (!showHtf) return { enabled: false, state: null, klines: EMPTY_KLINES };
+          const htfStore = htfCandleBarsRef.current;
+          const spec = resolveAutoHtfInterval(intervalRef.current, curInd.smc.htfManualTf);
+          const bars =
+            htfStore.symbol === symbolRef.current && htfStore.tf === spec.tf
+              ? htfStore.bars
+              : EMPTY_KLINES;
+          const klines = klinesRef.current;
+          const lastBar = klines.length > 0 ? klines[klines.length - 1] : null;
+          const lastHtfBar = bars.length > 0 ? bars[bars.length - 1] : null;
+          const nowMs = Date.now();
+          const nowSec = Math.floor(nowMs / 1000);
+          const cacheKey = [
+            symbolRef.current,
+            spec.tf,
+            bars.length,
+            lastHtfBar ? `${lastHtfBar.time}:${lastHtfBar.high}:${lastHtfBar.low}:${lastHtfBar.close}` : '',
+            klines.length,
+            lastBar ? `${lastBar.time}:${lastBar.high}:${lastBar.low}:${lastBar.close}` : '',
+            liveTickerPx ?? '',
+            nowSec,
+          ].join('|');
+          let state: LiveHtfCandleState | null;
+          if (htfCandleStateCacheRef.current.key === cacheKey) {
+            state = htfCandleStateCacheRef.current.state;
+          } else {
+            state = computeLiveHtfCandleState(bars, klines, spec, liveTickerPx, nowMs);
+            htfCandleStateCacheRef.current = { key: cacheKey, state };
+          }
+          return {
+            enabled: true,
+            state,
+            klines,
+            offsetBars: curInd.smc.htfOffsetBars,
+            widthBars: curInd.smc.htfWidthBars,
+          };
+        })()
       );
 
       // Active order/position TP/SL staging shaded zone & vertical bracket spine (only while editing/dragging)
@@ -2735,7 +2824,10 @@ export const TradingChartPane = memo(function TradingChartPane({
     const bridge: VelaOverlayBridge = {
       viewport: null,
       rsiPaneTopPx: null,
-      showVolume: () => !magicHiddenRef.current && Boolean(indicatorsRef.current.volume),
+      showVolume: () =>
+        !magicHiddenRef.current &&
+        Boolean(indicatorsRef.current.volume) &&
+        !hiddenIndicatorKeysRef.current.has('volume'),
       getVolumeColors: () => ({
         up: 'rgba(16, 185, 129, 0.28)',
         down: 'rgba(244, 63, 94, 0.28)',
@@ -2752,7 +2844,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       getIndicatorData: (): VelaIndicatorBridgeData => {
         const d = indicatorSeriesDataRef.current;
         const enabledCustom = customScriptsRef.current
-          .filter((s) => s.enabled)
+          .filter((s) => s.enabled && !hiddenIndicatorKeysRef.current.has(`custom:${s.id}`))
           .map((script) => {
             const ev = evaluateCustomIndicator(script.sourceCode, klinesRef.current);
             return {
@@ -5406,6 +5498,88 @@ export const TradingChartPane = memo(function TradingChartPane({
     };
   }, [symbol, indicators.smc.enabled, indicators.smc.showPeriodLevels]);
 
+  // 4A. Fetch Higher Timeframe (HTF) candle independent of SMC so it is visible on the default chart view
+  useEffect(() => {
+    const showHtf =
+      !magicHidden &&
+      indicators.smc.showHtfCandle !== false &&
+      !hiddenIndicatorKeys.has('htf');
+    if (!showHtf) return;
+
+    const spec = resolveAutoHtfInterval(interval, indicators.smc.htfManualTf);
+    let cancelled = false;
+    let lastRolloverFetchAt = 0;
+
+    const checkRollover = () => {
+      const store = htfCandleBarsRef.current;
+      const bars =
+        store.symbol === symbol && store.tf === spec.tf ? store.bars : EMPTY_KLINES;
+      const livePx =
+        tickerLastPriceRef.current ??
+        klinesRef.current[klinesRef.current.length - 1]?.close ??
+        null;
+      const nowMs = Date.now();
+      const state = computeLiveHtfCandleState(bars, klinesRef.current, spec, livePx, nowMs);
+      if (state && state.timeLeftMs === 0 && nowMs - lastRolloverFetchAt > 5_000) {
+        lastRolloverFetchAt = nowMs;
+        void loadHtfBar();
+      }
+    };
+
+    const loadHtfBar = async () => {
+      if (
+        (spec.tf === '60' || spec.tf === '240' || spec.tf === 'D') &&
+        htfBuffersRef.current.symbol === symbol &&
+        htfBuffersRef.current.klinesByTf[spec.tf].length > 0 &&
+        (htfCandleBarsRef.current.symbol !== symbol || htfCandleBarsRef.current.tf !== spec.tf)
+      ) {
+        htfCandleBarsRef.current = {
+          symbol,
+          tf: spec.tf,
+          bars: htfBuffersRef.current.klinesByTf[spec.tf].slice(-3),
+        };
+        htfCandleStateCacheRef.current.key = '';
+        scheduleOverlayDraw();
+      }
+
+      const res = await fetchKlines({ symbol, interval: spec.tf, limit: 3 }).catch(() => null);
+      if (cancelled || !res || res.klines.length === 0) return;
+      htfCandleBarsRef.current = {
+        symbol,
+        tf: spec.tf,
+        bars: res.klines,
+      };
+      htfCandleStateCacheRef.current.key = '';
+      scheduleOverlayDraw();
+    };
+
+    const handleResumeBackfill = () => {
+      if (document.visibilityState === 'visible') {
+        lastRolloverFetchAt = Date.now();
+        void loadHtfBar();
+      }
+    };
+
+    void loadHtfBar();
+    const timer = window.setInterval(checkRollover, 5_000);
+    window.addEventListener('online', handleResumeBackfill);
+    document.addEventListener('visibilitychange', handleResumeBackfill);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('online', handleResumeBackfill);
+      document.removeEventListener('visibilitychange', handleResumeBackfill);
+    };
+  }, [
+    symbol,
+    interval,
+    magicHidden,
+    indicators.smc.showHtfCandle,
+    indicators.smc.htfManualTf,
+    hiddenIndicatorKeys,
+    scheduleOverlayDraw,
+  ]);
+
   // 4B. Listen for high-timeframe WebSocket events (HTF klines + alert_triggered) to pulse chart structure labels/lines
   useEffect(() => {
     if (!wsClient || !indicators.smc.enabled) return;
@@ -5604,7 +5778,32 @@ export const TradingChartPane = memo(function TradingChartPane({
       width: indicatorStyles.atr.lineWidth,
     });
 
-    if (!showInd || !indicators.rsi) {
+    // Apply per-indicator individual visibility flags to mounted Vela native handles
+    const hiddenKeys = hiddenIndicatorKeysRef.current;
+    const handleVisibilityPairs: ReadonlyArray<
+      readonly [Exclude<keyof VelaIndicatorHandles, 'overlay'>, boolean]
+    > = [
+      ['ema20', !hiddenKeys.has('ema20_50') && !hiddenKeys.has('ema20')],
+      ['ema50', !hiddenKeys.has('ema20_50') && !hiddenKeys.has('ema50')],
+      ['ema200', !hiddenKeys.has('ema200')],
+      ['sma50', !hiddenKeys.has('sma50')],
+      ['vwap', !hiddenKeys.has('vwap')],
+      ['bb', !hiddenKeys.has('bb')],
+      ['rsi', !hiddenKeys.has('rsi')],
+      ['macd', !hiddenKeys.has('macd')],
+      ['atr', !hiddenKeys.has('atr')],
+    ];
+    for (const [hk, visible] of handleVisibilityPairs) {
+      const handle = h[hk];
+      if (!handle) continue;
+      try {
+        handle.setVisible(visible);
+      } catch {
+        // Ignore stale handle
+      }
+    }
+
+    if (!showInd || !indicators.rsi || hiddenKeys.has('rsi')) {
       setRsiPaneTopPx((prev) => (prev === null ? prev : null));
       if (rsi1AxisTagRef.current) rsi1AxisTagRef.current.style.display = 'none';
       if (rsi2AxisTagRef.current) rsi2AxisTagRef.current.style.display = 'none';
@@ -5631,6 +5830,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     indicators.atr,
     indicatorStyles,
     enabledScriptsKey,
+    hiddenIndicatorKeys,
     scheduleOverlayDraw,
   ]);
 
@@ -7593,15 +7793,19 @@ export const TradingChartPane = memo(function TradingChartPane({
           className="pointer-events-none absolute inset-0 z-30 border border-chart-2/80 animate-active-pane-pulse"
         />
       )}
-      {/* Compact OHLCV Legend Bar (automatically clears Vela's left drawing toolbar gutter & top-right bias box) */}
+      {/* Compact OHLCV Legend Bar + Per-Indicator Separate Panels (automatically clears Vela's left drawing toolbar gutter & top-right bias box) */}
       <div
         style={{ left: leftHudOffsetPx, right: priceAxisWidthPx + 8 }}
         className={`pointer-events-none absolute top-1.5 ${
-          !magicHidden && indicators.smc.enabled && indicators.smc.showMtfTable
+          !magicHidden &&
+          indicators.smc.enabled &&
+          indicators.smc.showMtfTable &&
+          !hiddenIndicatorKeys.has('smc')
             ? 'pr-[54px] sm:pr-[176px]'
             : ''
-        } z-20 flex flex-wrap items-center gap-x-1.5 sm:gap-x-2 gap-y-0.5 text-[9.5px] sm:text-[11px]`}
+        } z-20 flex flex-col items-start gap-1 text-[9.5px] sm:text-[11px]`}
       >
+        <div className="flex flex-wrap items-center gap-x-1.5 sm:gap-x-2 gap-y-0.5 max-w-full">
         {chartSettings.statusLine.showTitle && (
           <span
             onPointerDownCapture={
@@ -7954,6 +8158,338 @@ export const TradingChartPane = memo(function TradingChartPane({
             </button>
           </div>
         )}
+        </div>
+
+        {/* Separate panel row per active indicator with individual Hide/Unhide, Settings, and Remove */}
+        {!magicHidden &&
+          (() => {
+            const activeRows: Array<{
+              key: string;
+              label: string;
+              colors: string[];
+              onRemove?: () => void;
+            }> = [];
+            if (indicators.smc.enabled) {
+              activeRows.push({
+                key: 'smc',
+                label: 'SMC',
+                colors: [indicators.smc.levelColor || '#facc15'],
+                onRemove: onChangeIndicators
+                  ? () =>
+                      onChangeIndicators({
+                        ...indicators,
+                        smc: { ...indicators.smc, enabled: false },
+                      })
+                  : undefined,
+              });
+            }
+            if (indicators.smc.showHtfCandle !== false) {
+              activeRows.push({
+                key: 'htf',
+                label: 'HTF',
+                colors: ['#00f2ff'],
+                onRemove: onChangeIndicators
+                  ? () =>
+                      onChangeIndicators({
+                        ...indicators,
+                        smc: { ...indicators.smc, showHtfCandle: false },
+                      })
+                  : undefined,
+              });
+            }
+            if (indicators.ema20 || indicators.ema50) {
+              const pairColors: string[] = [];
+              if (indicators.ema20) pairColors.push(indicatorStyles.ema20.color);
+              if (indicators.ema50) pairColors.push(indicatorStyles.ema50.color);
+              activeRows.push({
+                key: 'ema20_50',
+                label: 'E20,50',
+                colors: pairColors,
+                onRemove: onChangeIndicators
+                  ? () =>
+                      onChangeIndicators({
+                        ...indicators,
+                        ema20: false,
+                        ema50: false,
+                      })
+                  : undefined,
+              });
+            }
+            if (indicators.ema200) {
+              activeRows.push({
+                key: 'ema200',
+                label: 'E200',
+                colors: [indicatorStyles.ema200.color],
+                onRemove: onChangeIndicators
+                  ? () => onChangeIndicators({ ...indicators, ema200: false })
+                  : undefined,
+              });
+            }
+            if (indicators.sma50) {
+              activeRows.push({
+                key: 'sma50',
+                label: 'S50',
+                colors: [indicatorStyles.sma50.color],
+                onRemove: onChangeIndicators
+                  ? () => onChangeIndicators({ ...indicators, sma50: false })
+                  : undefined,
+              });
+            }
+            if (indicators.vwap) {
+              activeRows.push({
+                key: 'vwap',
+                label: 'VWAP',
+                colors: [indicatorStyles.vwap.color],
+                onRemove: onChangeIndicators
+                  ? () => onChangeIndicators({ ...indicators, vwap: false })
+                  : undefined,
+              });
+            }
+            if (indicators.bb) {
+              activeRows.push({
+                key: 'bb',
+                label: 'BB',
+                colors: [indicatorStyles.bb.upperColor],
+                onRemove: onChangeIndicators
+                  ? () => onChangeIndicators({ ...indicators, bb: false })
+                  : undefined,
+              });
+            }
+            if (indicators.volume) {
+              activeRows.push({
+                key: 'volume',
+                label: 'VOL',
+                colors: ['#10b981'],
+                onRemove: onChangeIndicators
+                  ? () => onChangeIndicators({ ...indicators, volume: false })
+                  : undefined,
+              });
+            }
+            if (indicators.volumeProfile) {
+              activeRows.push({
+                key: 'volumeProfile',
+                label: 'VP',
+                colors: ['#38bdf8'],
+                onRemove: onChangeIndicators
+                  ? () => onChangeIndicators({ ...indicators, volumeProfile: false })
+                  : undefined,
+              });
+            }
+            if (indicators.tickLevel) {
+              activeRows.push({
+                key: 'tickLevel',
+                label: 'TL',
+                colors: ['#a78bfa'],
+                onRemove: onChangeIndicators
+                  ? () => onChangeIndicators({ ...indicators, tickLevel: false })
+                  : undefined,
+              });
+            }
+            if (indicators.rsi) {
+              activeRows.push({
+                key: 'rsi',
+                label: 'RSI',
+                colors: [rsiCfg.rsi1Color],
+                onRemove: onChangeIndicators
+                  ? () => onChangeIndicators({ ...indicators, rsi: false })
+                  : undefined,
+              });
+            }
+            if (indicators.macd) {
+              activeRows.push({
+                key: 'macd',
+                label: 'MACD',
+                colors: [indicatorStyles.macd.macdColor],
+                onRemove: onChangeIndicators
+                  ? () => onChangeIndicators({ ...indicators, macd: false })
+                  : undefined,
+              });
+            }
+            if (indicators.atr) {
+              activeRows.push({
+                key: 'atr',
+                label: 'ATR',
+                colors: [indicatorStyles.atr.color],
+                onRemove: onChangeIndicators
+                  ? () => onChangeIndicators({ ...indicators, atr: false })
+                  : undefined,
+              });
+            }
+            for (const script of customScripts) {
+              if (!script.enabled) continue;
+              activeRows.push({
+                key: `custom:${script.id}`,
+                label: script.name,
+                colors: ['#38bdf8'],
+                onRemove: onToggleCustomScript
+                  ? () => onToggleCustomScript(script.id)
+                  : undefined,
+              });
+            }
+
+            if (activeRows.length === 0) return null;
+
+            const toggleRowVisibility = (rowKey: string) => {
+              const nextSet = new Set(hiddenIndicatorKeysRef.current);
+              const nextHidden = !nextSet.has(rowKey);
+              if (nextHidden) nextSet.add(rowKey);
+              else nextSet.delete(rowKey);
+              hiddenIndicatorKeysRef.current = nextSet;
+              setHiddenIndicatorKeys(nextSet);
+              try {
+                localStorage.setItem(
+                  'sentinel_hidden_indicators_v1',
+                  JSON.stringify(Array.from(nextSet))
+                );
+              } catch {
+                // Ignore storage quota errors
+              }
+              if (rowKey.startsWith('custom:')) {
+                indicatorVersionRef.current += 1;
+                handlesRef.current.custom?.setInputs({
+                  bridgeId: bridgeIdRef.current,
+                  version: indicatorVersionRef.current,
+                });
+              }
+              if (rowKey === 'volume' && chartRef.current) {
+                invalidateVelaScene(chartRef.current);
+              }
+              scheduleOverlayDraw();
+            };
+
+            const toggleCollapsed = () => {
+              setIndicatorsListCollapsed((prev) => {
+                const next = !prev;
+                try {
+                  localStorage.setItem('sentinel_indicators_collapsed_v1', next ? '1' : '0');
+                } catch {
+                  // Ignore storage quota errors
+                }
+                return next;
+              });
+            };
+
+            return (
+              <div
+                data-testid={`indicator-legend-stack-${paneId}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                className="pointer-events-auto flex flex-col items-start gap-[3px] select-none"
+              >
+                {indicatorsListCollapsed ? (
+                  <button
+                    type="button"
+                    data-testid={`indicator-legend-expand-${paneId}`}
+                    onClick={toggleCollapsed}
+                    title={`Show ${activeRows.length} active indicator${activeRows.length === 1 ? '' : 's'}`}
+                    aria-expanded={false}
+                    className="inline-flex items-center gap-1 px-1.5 h-5 rounded bg-background/85 hover:bg-accent border border-border text-[10.5px] font-mono-tabular font-medium text-foreground/90 cursor-pointer transition-colors"
+                  >
+                    <ChevronDown className="w-3 h-3 text-muted-foreground" aria-hidden="true" />
+                    <span>{activeRows.length}</span>
+                  </button>
+                ) : (
+                  <>
+                    {activeRows.map((row) => {
+                      const isHidden = hiddenIndicatorKeys.has(row.key);
+                      return (
+                        <div
+                          key={row.key}
+                          data-testid={`indicator-legend-row-${paneId}-${row.key}`}
+                          data-hidden={isHidden ? 'true' : 'false'}
+                          className={`group flex items-center gap-1.5 px-1.5 h-[22px] rounded border transition-colors ${
+                            isHidden
+                              ? 'bg-background/70 border-border/60 text-muted-foreground'
+                              : 'bg-background/65 sm:bg-background/45 hover:bg-[#0d1117]/92 border-border/50 sm:border-transparent hover:border-border text-foreground/90'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-[2px] shrink-0" aria-hidden="true">
+                            {row.colors.map((c, idx) => (
+                              <span
+                                key={`${row.key}-dot-${idx}`}
+                                className={`w-1.5 h-1.5 rounded-full transition-opacity ${
+                                  isHidden ? 'opacity-30' : 'opacity-90'
+                                }`}
+                                style={{ backgroundColor: c }}
+                              />
+                            ))}
+                          </span>
+                          <span
+                            className={`text-[10.5px] sm:text-[11px] font-medium leading-none truncate max-w-[160px] ${
+                              isHidden ? 'line-through opacity-60' : ''
+                            }`}
+                          >
+                            {row.label}
+                          </span>
+                          <div
+                            className={`flex items-center gap-0.5 ml-0.5 transition-opacity ${
+                              isHidden
+                                ? 'opacity-100'
+                                : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              data-testid={`indicator-toggle-eye-${paneId}-${row.key}`}
+                              onClick={() => toggleRowVisibility(row.key)}
+                              aria-pressed={isHidden}
+                              aria-label={isHidden ? `Show ${row.label}` : `Hide ${row.label}`}
+                              title={isHidden ? `Show ${row.label}` : `Hide ${row.label}`}
+                              className={`w-5 h-5 sm:w-4 sm:h-4 rounded inline-flex items-center justify-center cursor-pointer transition-colors ${
+                                isHidden
+                                  ? 'text-amber-400 hover:bg-accent'
+                                  : 'text-muted-foreground hover:text-foreground hover:bg-accent'
+                              }`}
+                            >
+                              {isHidden ? (
+                                <EyeOff className="w-3.5 h-3.5 sm:w-3 sm:h-3" aria-hidden="true" />
+                              ) : (
+                                <Eye className="w-3.5 h-3.5 sm:w-3 sm:h-3" aria-hidden="true" />
+                              )}
+                            </button>
+                            {onOpenIndicators && (
+                              <button
+                                type="button"
+                                data-testid={`indicator-settings-btn-${paneId}-${row.key}`}
+                                onClick={() => onOpenIndicators(row.key)}
+                                aria-label={`${row.label} settings`}
+                                title="Settings"
+                                className="w-5 h-5 sm:w-4 sm:h-4 rounded inline-flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-accent cursor-pointer transition-colors"
+                              >
+                                <Settings2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" aria-hidden="true" />
+                              </button>
+                            )}
+                            {row.onRemove && (
+                              <button
+                                type="button"
+                                data-testid={`indicator-remove-btn-${paneId}-${row.key}`}
+                                onClick={row.onRemove}
+                                aria-label={`Remove ${row.label}`}
+                                title="Remove"
+                                className="w-5 h-5 sm:w-4 sm:h-4 rounded inline-flex items-center justify-center text-muted-foreground hover:text-rose-400 hover:bg-rose-500/15 cursor-pointer transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      data-testid={`indicator-legend-collapse-${paneId}`}
+                      onClick={toggleCollapsed}
+                      title="Collapse indicators list"
+                      aria-expanded={true}
+                      className="inline-flex items-center justify-center w-6 h-4 rounded bg-background/75 hover:bg-accent border border-border/80 text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
+                    >
+                      <ChevronUp className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  </>
+                )}
+              </div>
+            );
+          })()}
       </div>
 
       {/* Optional Background Symbol Watermark */}
@@ -7973,7 +8509,8 @@ export const TradingChartPane = memo(function TradingChartPane({
         displayedKlines.length >= 2 &&
         !(loading && klines.length === 0) &&
         indicators.smc.enabled &&
-        indicators.smc.showMtfTable && (
+        indicators.smc.showMtfTable &&
+        !hiddenIndicatorKeys.has('smc') && (
         <div
           data-testid={`mobile-smc-bias-${paneId}`}
           aria-label="SMC Sentinel Bias"
@@ -8011,7 +8548,8 @@ export const TradingChartPane = memo(function TradingChartPane({
         displayedKlines.length >= 2 &&
         !(loading && klines.length === 0) &&
         indicators.smc.enabled &&
-        indicators.smc.showMtfTable && (
+        indicators.smc.showMtfTable &&
+        !hiddenIndicatorKeys.has('smc') && (
         <div
           data-testid={`desktop-smc-bias-${paneId}`}
           aria-label="SMC Multi-Timeframe Trend Table"
@@ -8046,28 +8584,19 @@ export const TradingChartPane = memo(function TradingChartPane({
       {/* @luxalgo/vela mount container (hosts WebGL/Canvas2D plot + Vela native docked drawing toolbar + native drawing overlays/popups) */}
       <div ref={containerRef} className="w-full h-full flex-1 min-h-0 touch-none" />
 
-      {/* RSI Details Layout pinned at Top-Left of the RSI Panel cleanly below Vela's Dual RSI native legend row so Close (x) & Eye never overlap or flicker */}
-      {!magicHidden && indicators.rsi && rsiPaneTopPx !== null && (
+      {/* RSI Details Layout pinned at Top-Left of the RSI Panel cleanly below Vela's native RSI legend pill (no duplicate RSI text when showLabels is off) */}
+      {!magicHidden &&
+        indicators.rsi &&
+        !hiddenIndicatorKeys.has('rsi') &&
+        rsiPaneTopPx !== null &&
+        (rsiCfg.showLabels === true || rsiEditOpen) && (
         <div
           data-testid={`rsi-panel-hud-${paneId}`}
           style={{ top: rsiPaneTopPx + 30, left: leftHudOffsetPx }}
           className="pointer-events-none absolute z-10 flex items-center gap-1.5 text-[10px]"
         >
           <div className="pointer-events-auto relative inline-flex items-center">
-            {rsiCfg.showLabels !== true ? (
-              <button
-                type="button"
-                data-testid={`rsi-quick-edit-btn-${paneId}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (onChangeIndicators) setRsiEditOpen((v) => !v);
-                }}
-                title="Edit RSI 2.0 settings"
-                className="text-[11px] font-medium tracking-wide text-[#cbd5e1]/85 hover:text-[#f8fafc] bg-transparent border-0 px-0.5 py-0 leading-none cursor-pointer transition-colors select-none"
-              >
-                RSI 2.0
-              </button>
-            ) : (
+            {rsiCfg.showLabels !== true ? null : (
               (() => {
                 const activeRsiTimeSec =
                   hoverInfo?.candle.time ?? mobileCrosshair?.timeSec ?? null;

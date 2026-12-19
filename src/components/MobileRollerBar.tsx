@@ -29,6 +29,7 @@ interface MobileRollerBarProps {
   activeInterval: BybitInterval;
   isFullscreen: boolean;
   hasActiveDrawingTool: boolean;
+  hasSelectedDrawing?: boolean;
   priceAlertToolActive: boolean;
   snapMode: SnapMode;
   canUndo?: boolean;
@@ -66,6 +67,7 @@ export const MobileRollerBar = memo(function MobileRollerBar({
   activeInterval,
   isFullscreen,
   hasActiveDrawingTool,
+  hasSelectedDrawing = false,
   priceAlertToolActive,
   snapMode,
   canUndo = false,
@@ -92,11 +94,18 @@ export const MobileRollerBar = memo(function MobileRollerBar({
   const holdTimerRef = useRef<number | null>(null);
   const holdTriggeredRef = useRef(false);
 
+  const actionsScrollRef = useRef<HTMLDivElement | null>(null);
+  const prevShowMagnetRef = useRef(false);
+  const showMagnetControl = hasActiveDrawingTool || hasSelectedDrawing;
+
   useEffect(() => {
-    if (!hasActiveDrawingTool) {
+    if (!showMagnetControl) {
       setMagnetMenuOpen(false);
+    } else if (!prevShowMagnetRef.current && actionsScrollRef.current) {
+      actionsScrollRef.current.scrollLeft = 0;
     }
-  }, [hasActiveDrawingTool]);
+    prevShowMagnetRef.current = showMagnetControl;
+  }, [showMagnetControl]);
 
   useEffect(() => {
     if (!magnetMenuOpen) return;
@@ -221,11 +230,12 @@ export const MobileRollerBar = memo(function MobileRollerBar({
       {/* Right: Horizontally Scrollable Action Strip + Horizontal 3-Dots All Settings */}
       <div className="flex items-center gap-0.5 min-w-0 flex-1 justify-end">
         <div
+          ref={actionsScrollRef}
           data-testid="roller-actions-scroll"
           aria-label="Scrollable chart quick tools"
           className="flex items-center gap-0.5 flex-nowrap overflow-x-auto min-w-0 pl-0.5 no-scrollbar touch-pan-x"
         >
-          {hasActiveDrawingTool && (
+          {showMagnetControl && (
             <Button
               ref={magnetBtnRef}
               type="button"
@@ -396,7 +406,7 @@ export const MobileRollerBar = memo(function MobileRollerBar({
       </div>
 
       {/* Floating Weak / Strong / Off Magnet Selector Popover */}
-      {hasActiveDrawingTool && magnetMenuOpen && magnetAnchor && (
+      {showMagnetControl && magnetMenuOpen && magnetAnchor && (
         <div
           ref={magnetMenuRef}
           role="menu"
