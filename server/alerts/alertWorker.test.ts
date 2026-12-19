@@ -187,7 +187,7 @@ test('AlertWorker persists optional price alert note and sends FCM HTTP v1 push 
       token: string;
       notification: { title: string; body: string };
       data: { symbol: string; note?: string };
-      android: { priority: string; notification: { channel_id: string } };
+      android: { priority: string; notification: { channel_id: string; icon?: string; color?: string } };
     };
     assert.equal(msg.token, 'device-fcm-token-123');
     assert.equal(msg.data.symbol, 'SOLUSDT');
@@ -195,6 +195,8 @@ test('AlertWorker persists optional price alert note and sends FCM HTTP v1 push 
     assert.ok(msg.notification.body.includes('Sweep liquidity and look for 15m reclaim'));
     assert.equal(msg.android.priority, 'HIGH');
     assert.equal(msg.android.notification.channel_id, 'sentinel_alerts_high');
+    assert.equal(msg.android.notification.icon, 'ic_stat_sentinel');
+    assert.equal(msg.android.notification.color, '#00E5FF');
   } finally {
     globalThis.fetch = prevFetch;
     if (prevSa === undefined) delete process.env.FCM_SERVICE_ACCOUNT_JSON;

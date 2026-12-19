@@ -5,7 +5,7 @@ import type { BybitRestClient } from '../bybit/restClient.ts';
 import {
   BybitApiError,
   BybitPrivateClient,
-  decryptVaultSecret,
+  decryptVaultSecretWithInfo,
   detectAlternateBybitEnvironment,
   encryptVaultSecret,
   formatBybitEnvironmentLabel,
@@ -68,6 +68,19 @@ function requireExplicitBodySlot(req: AuthenticatedRequest, res: Response): Bybi
   return raw;
 }
 
+function requireExplicitSlot(req: AuthenticatedRequest, res: Response): BybitAccountSlot | null {
+  const fromBody =
+    req.body && typeof req.body === 'object'
+      ? (req.body as Record<string, unknown>).accountSlot
+      : undefined;
+  const raw = fromBody ?? req.query.accountSlot ?? req.query.account;
+  if (raw !== 'bybit_1' && raw !== 'bybit_2') {
+    res.status(400).json({ error: 'accountSlot must be explicitly set to bybit_1 or bybit_2.' });
+    return null;
+  }
+  return raw;
+}
+
 function auditTradeAction(req: AuthenticatedRequest, action: string, meta: Record<string, unknown>): void {
   console.log(
     JSON.stringify({
@@ -116,10 +129,26 @@ export function resolveBybitTradeCredentials(
   const stored = db.getTradeCredentials(userId, slot);
   if (stored) {
     try {
-      const apiKey = decryptVaultSecret(stored.apiKeyEnc);
-      const apiSecret = decryptVaultSecret(stored.apiSecretEnc);
+      const keyInfo = decryptVaultSecretWithInfo(stored.apiKeyEnc);
+      const secretInfo = decryptVaultSecretWithInfo(stored.apiSecretEnc);
+      const apiKey = keyInfo.plaintext;
+      const apiSecret = secretInfo.plaintext;
       const environment = resolveBybitEnvironment(stored.environment, stored.testnet);
       const testnet = environment === 'testnet';
+      if (!keyInfo.usedPrimaryKey || !secretInfo.usedPrimaryKey) {
+        try {
+          db.upsertTradeCredentials(userId, {
+            apiKeyEnc: encryptVaultSecret(apiKey),
+            apiSecretEnc: encryptVaultSecret(apiSecret),
+            apiKeyMask: stored.apiKeyMask,
+            testnet,
+            environment,
+            accountSlot: slot,
+          });
+        } catch (migrateErr) {
+          console.warn('[trade] vault key migration failed', { userId, slot, err: migrateErr });
+        }
+      }
       return {
         creds: { apiKey, apiSecret, testnet, environment },
         status: {
@@ -251,7 +280,8 @@ export function createTradeRouter(
   });
 
   router.patch('/account-name', (req: AuthenticatedRequest, res) => {
-    const accountSlot = extractAccountSlot(req);
+    const accountSlot = requireExplicitSlot(req, res);
+    if (!accountSlot) return;
     const rawName = typeof req.body?.name === 'string' ? req.body.name : '';
     const accountName = db.setTradeAccountLabel(
       req.user!.id,
@@ -269,7 +299,8 @@ export function createTradeRouter(
   });
 
   router.put('/credentials', async (req: AuthenticatedRequest, res) => {
-    const accountSlot = extractAccountSlot(req);
+    const accountSlot = requireExplicitSlot(req, res);
+    if (!accountSlot) return;
     const apiKey =
       typeof req.body?.apiKey === 'string' ? sanitizeApiCredential(req.body.apiKey) : '';
     const apiSecret =
@@ -284,9 +315,30 @@ export function createTradeRouter(
         return;
       }
 
+      const warnings: string[] = [];
       if (verify) {
         const probe = new BybitPrivateClient({ apiKey, apiSecret, testnet, environment });
         await probe.verifyCredentials();
+        const meta = await probe.inspectApiKey();
+        if (meta?.canWithdraw) {
+          auditTradeAction(req, 'credentials-rejected-withdraw', { slot: accountSlot, environment });
+          res.status(400).json({
+            error:
+              'API keys with withdrawal permission are not allowed. Disable Withdraw permission in Bybit API Management and try again.',
+            code: 'BYBIT_KEY_HAS_WITHDRAW',
+          });
+          return;
+        }
+        if (meta === null) {
+          warnings.push('Could not verify API key permissions; ensure Withdraw is disabled and IP whitelist is enabled.');
+        } else {
+          if (meta.canTransfer) {
+            warnings.push('This API key has transfer permission. Disable transfers if not required.');
+          }
+          if (!meta.ipRestricted) {
+            warnings.push('This API key has no IP whitelist. Restrict it to your server outbound IP in Bybit API Management.');
+          }
+        }
       }
 
       const saved = db.upsertTradeCredentials(req.user!.id, {
@@ -304,6 +356,7 @@ export function createTradeRouter(
         slot: accountSlot,
         environment: saved.environment,
         verified: verify,
+        warningCount: warnings.length,
       });
       const status: BybitTradeStatus = {
         connected: true,
@@ -314,6 +367,7 @@ export function createTradeRouter(
         updatedAt: saved.updatedAt,
         accountSlot,
         accountName: labels[accountSlot],
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
       res.json(status);
     } catch (err) {
@@ -338,7 +392,8 @@ export function createTradeRouter(
   });
 
   router.delete('/credentials', (req: AuthenticatedRequest, res) => {
-    const accountSlot = extractAccountSlot(req);
+    const accountSlot = requireExplicitSlot(req, res);
+    if (!accountSlot) return;
     db.deleteTradeCredentials(req.user!.id, accountSlot);
     orderFillMonitor?.resetAccount(req.user!.id, accountSlot);
     auditTradeAction(req, 'credentials-delete', { slot: accountSlot });
@@ -436,7 +491,11 @@ export function createTradeRouter(
         ? rawTif
         : undefined;
     const rawOrderLinkId =
-      typeof req.body?.orderLinkId === 'string' ? req.body.orderLinkId.trim() : '';
+      typeof req.body?.orderLinkId === 'string'
+        ? req.body.orderLinkId.trim()
+        : typeof req.body?.clientOrderId === 'string'
+          ? req.body.clientOrderId.trim()
+          : '';
     const orderLinkId =
       rawOrderLinkId && ORDER_LINK_ID_RE.test(rawOrderLinkId) ? rawOrderLinkId : undefined;
 

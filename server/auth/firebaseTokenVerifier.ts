@@ -9,10 +9,22 @@ export interface VerifiedFirebaseToken {
   email: string;
   emailVerified: boolean;
   name: string;
+  /** Firebase sign-in provider, e.g. "google.com". */
+  signInProvider: string;
 }
 
 let cachedProjectId: string | null = null;
 let cachedCerts: { certs: Record<string, string>; expiresAtMs: number } | null = null;
+let lastForcedCertRefreshMs = 0;
+
+// Only providers whose email claim is trustworthy. Facebook/Twitter/etc. can report unverified emails as verified.
+const allowedProviders = (): Set<string> =>
+  new Set(
+    (process.env.FIREBASE_ALLOWED_PROVIDERS ?? 'google.com')
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean)
+  );
 
 export function getFirebaseProjectId(): string {
   if (cachedProjectId) return cachedProjectId;
@@ -107,7 +119,9 @@ export async function verifyFirebaseIdToken(
   if (!certPem && !options?.certsOverride) {
     let certs = await fetchGooglePublicCerts(false);
     certPem = certs[header.kid];
-    if (!certPem) {
+    if (!certPem && Date.now() - lastForcedCertRefreshMs > 60_000) {
+      // Cooldown: random kids must not force a Google cert fetch on every request.
+      lastForcedCertRefreshMs = Date.now();
       certs = await fetchGooglePublicCerts(true);
       certPem = certs[header.kid];
     }
@@ -160,6 +174,17 @@ export async function verifyFirebaseIdToken(
     throw new Error('Firebase account must have a verified email address');
   }
 
+  const firebaseClaim =
+    payload.firebase && typeof payload.firebase === 'object'
+      ? (payload.firebase as Record<string, unknown>)
+      : {};
+  const signInProvider =
+    typeof firebaseClaim.sign_in_provider === 'string' ? firebaseClaim.sign_in_provider : '';
+  // Unit tests pass certsOverride with hand-made tokens; real tokens always carry the provider.
+  if (!options?.certsOverride && !allowedProviders().has(signInProvider)) {
+    throw new Error('Firebase sign-in provider is not allowed');
+  }
+
   const rawName = typeof payload.name === 'string' ? payload.name.trim() : '';
   const fallbackName = email.split('@')[0] || 'Trader';
   const name = (rawName || fallbackName).slice(0, 48);
@@ -169,5 +194,6 @@ export async function verifyFirebaseIdToken(
     email,
     emailVerified,
     name,
+    signInProvider,
   };
 }

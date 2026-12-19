@@ -18,6 +18,7 @@ const USER_AGENT = 'SentinelCharts/1.0';
 const TIME_OFFSET_TTL_MS = 5 * 60 * 1000;
 
 const FALLBACK_EPHEMERAL_VAULT_SEED = crypto.randomBytes(32).toString('hex');
+const VAULT_SALT = 'sentinel-bybit-vault-salt-v1';
 
 const serverTimeOffsetCache = new Map<BybitAccountEnvironment, { offsetMs: number; syncedAt: number }>();
 
@@ -76,44 +77,79 @@ export function formatBybitEnvironmentLabel(environment: BybitAccountEnvironment
 }
 
 let warnedMissingVaultKey = false;
+let cachedVaultKeySig = '';
+let cachedVaultKeys: Buffer[] = [];
 
-function getVaultKey(): Buffer {
+function getVaultKeys(): Buffer[] {
   const dedicated = cleanKeyEnv(process.env.TRADE_ENCRYPTION_KEY);
-  if (!dedicated && process.env.NODE_ENV === 'production' && !warnedMissingVaultKey) {
-    warnedMissingVaultKey = true;
-    console.warn(
-      '[Vault] TRADE_ENCRYPTION_KEY is not set; falling back to JWT_SECRET. Set a dedicated 32+ char TRADE_ENCRYPTION_KEY env var.'
-    );
+  const jwtFallback = cleanKeyEnv(process.env.JWT_SECRET);
+  if (!dedicated && process.env.NODE_ENV === 'production') {
+    if (!jwtFallback) {
+      throw new Error(
+        'TRADE_ENCRYPTION_KEY is required in production (or JWT_SECRET for legacy vault migration).'
+      );
+    }
+    if (!warnedMissingVaultKey) {
+      warnedMissingVaultKey = true;
+      console.warn(
+        '[Vault] TRADE_ENCRYPTION_KEY is not set; falling back to JWT_SECRET. Set a dedicated 32+ char TRADE_ENCRYPTION_KEY env var.'
+      );
+    }
   }
-  const seed = dedicated || cleanKeyEnv(process.env.JWT_SECRET) || FALLBACK_EPHEMERAL_VAULT_SEED;
-  return crypto.scryptSync(seed, 'sentinel-bybit-vault-salt-v1', 32);
+
+  const seeds: string[] = [];
+  if (dedicated) seeds.push(dedicated);
+  if (jwtFallback && jwtFallback !== dedicated) seeds.push(jwtFallback);
+  if (seeds.length === 0) seeds.push(FALLBACK_EPHEMERAL_VAULT_SEED);
+
+  const sig = seeds.join('\0');
+  if (sig === cachedVaultKeySig && cachedVaultKeys.length > 0) {
+    return cachedVaultKeys;
+  }
+  cachedVaultKeys = seeds.map((seed) => crypto.scryptSync(seed, VAULT_SALT, 32));
+  cachedVaultKeySig = sig;
+  return cachedVaultKeys;
 }
 
 export function encryptVaultSecret(plaintext: string): string {
+  const [primaryKey] = getVaultKeys();
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', getVaultKey(), iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', primaryKey, iv);
   const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `${iv.toString('base64')}.${tag.toString('base64')}.${encrypted.toString('base64')}`;
 }
 
-export function decryptVaultSecret(payload: string): string {
+export function decryptVaultSecretWithInfo(payload: string): {
+  plaintext: string;
+  usedPrimaryKey: boolean;
+} {
   const parts = payload.split('.');
   if (parts.length !== 3) {
     throw new Error('Corrupted encrypted credential payload');
   }
   const [ivB64, tagB64, dataB64] = parts;
-  const decipher = crypto.createDecipheriv(
-    'aes-256-gcm',
-    getVaultKey(),
-    Buffer.from(ivB64, 'base64')
-  );
-  decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
-  const decrypted = Buffer.concat([
-    decipher.update(Buffer.from(dataB64, 'base64')),
-    decipher.final(),
-  ]);
-  return decrypted.toString('utf8');
+  const iv = Buffer.from(ivB64, 'base64');
+  const tag = Buffer.from(tagB64, 'base64');
+  const ciphertext = Buffer.from(dataB64, 'base64');
+
+  const keys = getVaultKeys();
+  let lastErr: unknown = null;
+  for (let i = 0; i < keys.length; i += 1) {
+    try {
+      const decipher = crypto.createDecipheriv('aes-256-gcm', keys[i], iv);
+      decipher.setAuthTag(tag);
+      const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+      return { plaintext: decrypted.toString('utf8'), usedPrimaryKey: i === 0 };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Failed to decrypt vault credential');
+}
+
+export function decryptVaultSecret(payload: string): string {
+  return decryptVaultSecretWithInfo(payload).plaintext;
 }
 
 export function maskApiKey(apiKey: string): string {
@@ -192,7 +228,7 @@ export function formatBybitApiError(params: {
     return `API key lacks required Bybit permissions (${rawMsg || 'Permission denied'}). Enable Read-Write, Contract/Derivatives Orders & Positions, and Wallet Read.`;
   }
   if (code === 10010) {
-    return `IP address not whitelisted on this Bybit API key. Remove IP restrictions or whitelist this server IP in Bybit API Management.`;
+    return `IP address not whitelisted on this Bybit API key. Add your server's outbound IP to the IP whitelist in Bybit API Management.`;
   }
   if (code === 10002) {
     return `Server clock sync mismatch with ${envLabel}. Please try again.`;
@@ -486,6 +522,38 @@ export class BybitPrivateClient {
     }
   }
 
+  public async inspectApiKey(): Promise<{
+    canWithdraw: boolean;
+    canTransfer: boolean;
+    readOnly: boolean;
+    ipRestricted: boolean;
+  } | null> {
+    try {
+      const info = await this.signedRequest<Record<string, unknown>>('GET', '/v5/user/query-api');
+      const perms =
+        info && typeof info.permissions === 'object' && info.permissions !== null
+          ? (info.permissions as Record<string, unknown>)
+          : {};
+      const readList = (k: string): string[] =>
+        Array.isArray(perms[k]) ? (perms[k] as unknown[]).map((v) => String(v)) : [];
+      const walletPerms = readList('Wallet');
+      const canWithdraw =
+        walletPerms.some((p) => /withdraw/i.test(p)) ||
+        readList('AccountTransfer').some((p) => /withdraw/i.test(p));
+      const canTransfer =
+        walletPerms.some((p) => /transfer/i.test(p)) ||
+        readList('AccountTransfer').length > 0;
+      const ips = Array.isArray(info?.ips)
+        ? (info.ips as unknown[]).map((v) => String(v).trim()).filter(Boolean)
+        : [];
+      const ipRestricted = ips.length > 0 && !ips.includes('*');
+      const readOnly = Number(info?.readOnly) === 1;
+      return { canWithdraw, canTransfer, readOnly, ipRestricted };
+    } catch {
+      return null;
+    }
+  }
+
   public async getPositions(symbol?: string): Promise<BybitPosition[]> {
     const params: Record<string, string> = { category: 'linear' };
     if (symbol) {
@@ -712,6 +780,10 @@ export class BybitPrivateClient {
           ? 'PostOnly'
           : (req.timeInForce ?? 'GTC')
         : (req.timeInForce === 'FOK' || req.timeInForce === 'IOC' ? req.timeInForce : 'IOC');
+    const resolvedOrderLinkId =
+      typeof req.orderLinkId === 'string' && /^[a-zA-Z0-9_-]{1,36}$/.test(req.orderLinkId)
+        ? req.orderLinkId
+        : crypto.randomUUID();
     const payload: Record<string, string | number | boolean | undefined> = {
       category: 'linear',
       symbol: req.symbol,
@@ -720,11 +792,9 @@ export class BybitPrivateClient {
       qty: formatBybitDecimal(req.qty),
       timeInForce: resolvedTimeInForce,
       reduceOnly: Boolean(req.reduceOnly),
+      orderLinkId: resolvedOrderLinkId,
       ...(typeof req.positionIdx === 'number' && Number.isInteger(req.positionIdx) && req.positionIdx >= 0
         ? { positionIdx: req.positionIdx }
-        : {}),
-      ...(typeof req.orderLinkId === 'string' && /^[a-zA-Z0-9_-]{1,36}$/.test(req.orderLinkId)
-        ? { orderLinkId: req.orderLinkId }
         : {}),
     };
 
@@ -760,16 +830,36 @@ export class BybitPrivateClient {
       }
     }
 
-    const res = await this.signedRequest<{ orderId?: string; orderLinkId?: string }>(
-      'POST',
-      '/v5/order/create',
-      payload
-    );
+    try {
+      const res = await this.signedRequest<{ orderId?: string; orderLinkId?: string }>(
+        'POST',
+        '/v5/order/create',
+        payload
+      );
 
-    return {
-      orderId: String(res.orderId ?? ''),
-      orderLinkId: String(res.orderLinkId ?? ''),
-    };
+      return {
+        orderId: String(res.orderId ?? ''),
+        orderLinkId: String(res.orderLinkId ?? resolvedOrderLinkId),
+      };
+    } catch (err) {
+      // If a host failover retry hit Bybit after the first host already accepted the order,
+      // Bybit returns 110072 (duplicate orderLinkId). Look up the existing order instead of failing.
+      if (err instanceof BybitApiError && err.retCode === 110072) {
+        const lookup = await this.signedRequest<{ list?: Array<Record<string, string>> }>(
+          'GET',
+          '/v5/order/realtime',
+          { category: 'linear', symbol: req.symbol, orderLinkId: resolvedOrderLinkId }
+        ).catch(() => null);
+        const existing = lookup?.list?.[0];
+        if (existing?.orderId) {
+          return {
+            orderId: String(existing.orderId),
+            orderLinkId: String(existing.orderLinkId ?? resolvedOrderLinkId),
+          };
+        }
+      }
+      throw err;
+    }
   }
 
   public async cancelOrder(symbol: string, orderId: string): Promise<{ orderId: string }> {

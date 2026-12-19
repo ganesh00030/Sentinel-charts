@@ -31,11 +31,17 @@ test('verifyPassword supports legacy scrypt:salt:hash format for transparent upg
   assert.equal(await verifyPassword('WrongPass', legacyHash), false);
 });
 
-test('signAccessToken and verifyAccessToken round-trip claims and reject tampered tokens', () => {
+test('signAccessToken and verifyAccessToken round-trip claims and reject tampered or aged-out tokens', () => {
   const token = signAccessToken({ id: 'user-123', email: 'desk@perpview.io', tokenVersion: 2 });
   const claims = verifyAccessToken(token);
 
-  assert.deepEqual(claims, { sub: 'user-123', email: 'desk@perpview.io', tv: 2, scope: 'full' });
+  assert.ok(claims);
+  assert.equal(claims.sub, 'user-123');
+  assert.equal(claims.email, 'desk@perpview.io');
+  assert.equal(claims.tv, 2);
+  assert.equal(claims.scope, 'full');
+  assert.equal(typeof claims.sia, 'number');
+  assert.ok(claims.sia > 0);
   assert.equal(verifyAccessToken(`${token}tampered`), null);
 
   const pollToken = signAccessToken(
@@ -43,4 +49,12 @@ test('signAccessToken and verifyAccessToken round-trip claims and reject tampere
     'poll'
   );
   assert.equal(verifyAccessToken(pollToken)?.scope, 'poll');
+
+  const agedSia = Math.floor(Date.now() / 1000) - 91 * 86_400;
+  const agedToken = signAccessToken(
+    { id: 'user-123', email: 'desk@perpview.io', tokenVersion: 2 },
+    'poll',
+    agedSia
+  );
+  assert.equal(verifyAccessToken(agedToken), null);
 });

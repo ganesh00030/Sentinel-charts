@@ -2093,6 +2093,8 @@ export class AlertWorker {
                       priority: 'HIGH',
                       notification: {
                         channel_id: 'sentinel_alerts_high',
+                        icon: 'ic_stat_sentinel',
+                        color: '#00E5FF',
                         sound: 'default',
                       },
                     },
@@ -2124,6 +2126,8 @@ export class AlertWorker {
             title: notificationTitle,
             body: message,
             android_channel_id: 'sentinel_alerts_high',
+            icon: 'ic_stat_sentinel',
+            color: '#00E5FF',
             sound: 'default',
           },
           data: { symbol, message, ...(note ? { note } : {}) },

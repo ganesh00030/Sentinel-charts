@@ -10,6 +10,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -45,7 +47,8 @@ public final class AlertNotificationHelper {
     public static final String LAST_POLL_DELIVERED_KEY = "last_poll_delivered";
     private static final String SEEN_IDS_KEY = "seen_alert_log_ids";
     private static final int MAX_SEEN_IDS = 200;
-    private static final int ACCENT_COLOR_GREEN = 0xFF00FF9D;
+    private static final int ACCENT_COLOR_CYAN = 0xFF00E5FF;
+    private static volatile Bitmap cachedLargeIcon = null;
     private static volatile boolean appInForeground = false;
 
     private AlertNotificationHelper() {}
@@ -410,9 +413,17 @@ public final class AlertNotificationHelper {
         }
         PendingIntent contentIntent = PendingIntent.getActivity(ctx, notifyId, launchIntent, pendingFlags);
 
+        if (cachedLargeIcon == null) {
+            try {
+                cachedLargeIcon = BitmapFactory.decodeResource(ctx.getResources(), R.mipmap.ic_launcher);
+            } catch (Throwable ignored) {
+                cachedLargeIcon = null;
+            }
+        }
+
         NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_sentinel)
-            .setColor(ACCENT_COLOR_GREEN)
+            .setColor(ACCENT_COLOR_CYAN)
             .setContentTitle(safeTitle)
             .setContentText(safeBody)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
@@ -422,6 +433,10 @@ public final class AlertNotificationHelper {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(contentIntent);
+
+        if (cachedLargeIcon != null) {
+            builder.setLargeIcon(cachedLargeIcon);
+        }
 
         manager.notify(notifyId, builder.build());
         return true;

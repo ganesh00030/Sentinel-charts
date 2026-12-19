@@ -23,6 +23,7 @@ import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
 
 export const PENDING_GOOGLE_HANDOFF_STORAGE_KEY = 'sentinel_pending_google_handoff_id';
+export const PENDING_GOOGLE_HANDOFF_SECRET_STORAGE_KEY = 'sentinel_pending_google_handoff_secret';
 
 export function buildExternalGoogleHandoffUrl(handoffId: string): string {
   const baseOrigin = (
@@ -109,11 +110,28 @@ export function AuthModal({
   }, [open, firebaseUsername]);
 
   const checkPendingHandoff = useCallback(async (handoffId: string) => {
+    let pollSecret: string | null = null;
     try {
-      const res = await pollGoogleHandoff(handoffId);
+      pollSecret = window.localStorage.getItem(PENDING_GOOGLE_HANDOFF_SECRET_STORAGE_KEY);
+    } catch {
+      pollSecret = null;
+    }
+    if (!pollSecret) {
+      try {
+        window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      setPendingHandoffId((prev) => (prev === null ? prev : null));
+      return;
+    }
+
+    try {
+      const res = await pollGoogleHandoff(handoffId, pollSecret);
       if (res.status === 'expired') {
         try {
           window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
+          window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_SECRET_STORAGE_KEY);
         } catch {
           // ignore
         }
@@ -123,6 +141,7 @@ export function AuthModal({
       if (res.status === 'completed' && res.token && res.user) {
         try {
           window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
+          window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_SECRET_STORAGE_KEY);
         } catch {
           // ignore
         }
@@ -169,9 +188,10 @@ export function AuthModal({
     clearFirebaseError();
     setStartingHandoff(true);
     try {
-      const { handoffId } = await startGoogleHandoff();
+      const { handoffId, pollSecret } = await startGoogleHandoff();
       try {
         window.localStorage.setItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY, handoffId);
+        window.localStorage.setItem(PENDING_GOOGLE_HANDOFF_SECRET_STORAGE_KEY, pollSecret);
       } catch {
         // ignore
       }

@@ -1185,6 +1185,7 @@ export interface BybitTradeStatus {
   updatedAt: string | null;
   accountSlot?: BybitAccountSlot;
   accountName?: string;
+  warnings?: string[];
 }
 
 export interface BybitWalletSummary {

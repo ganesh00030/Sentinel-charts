@@ -779,7 +779,11 @@ export async function exchangeFirebaseSession(idToken: string): Promise<AuthResp
   });
 }
 
-export async function startGoogleHandoff(): Promise<{ handoffId: string; expiresAt: number }> {
+export async function startGoogleHandoff(): Promise<{
+  handoffId: string;
+  pollSecret: string;
+  expiresAt: number;
+}> {
   return apiFetch('/api/auth/google-handoff/start', {
     method: 'POST',
     credentials: 'include',
@@ -814,7 +818,10 @@ export async function completeGoogleHandoff(input: {
   });
 }
 
-export async function pollGoogleHandoff(handoffId: string): Promise<{
+export async function pollGoogleHandoff(
+  handoffId: string,
+  pollSecret: string
+): Promise<{
   status: 'pending' | 'completed' | 'expired';
   token?: string;
   user?: UserProfile;
@@ -824,16 +831,24 @@ export async function pollGoogleHandoff(handoffId: string): Promise<{
   return apiFetch(`/api/auth/google-handoff/poll?id=${encodeURIComponent(handoffId)}`, {
     method: 'GET',
     credentials: 'include',
-    headers: { 'X-Requested-With': 'SentinelChart' },
+    headers: {
+      'X-Requested-With': 'SentinelChart',
+      'X-Handoff-Secret': pollSecret,
+    },
   });
 }
 
-export async function setTerminalPassword(password: string): Promise<{ ok: boolean }> {
+export async function setTerminalPassword(
+  password: string,
+  currentPassword?: string
+): Promise<{ ok: boolean }> {
   return apiFetch('/api/auth/terminal-password', {
     method: 'POST',
     credentials: 'include',
     headers: { 'X-Requested-With': 'SentinelChart' },
-    body: JSON.stringify({ password }),
+    body: JSON.stringify(
+      currentPassword ? { password, currentPassword } : { password }
+    ),
   });
 }
 

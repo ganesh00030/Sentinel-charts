@@ -137,9 +137,9 @@ test('POST /api/auth/logout enforces CSRF origin/header guard and clears session
   });
 });
 
-test('POST /api/auth/login returns structured ACCOUNT_NOT_FOUND, OAUTH_NO_PASSWORD, and INVALID_PASSWORD codes, and /api/auth/terminal-password unlocks Android login', async () => {
+test('POST /api/auth/login returns uniform INVALID_CREDENTIALS without account enumeration, and /api/auth/terminal-password unlocks Android login with recent-login & currentPassword guards', async () => {
   await withAuthServer(async (baseUrl, db) => {
-    // 1. Unknown email returns 401 + ACCOUNT_NOT_FOUND
+    // 1. Unknown email returns generic 401 + INVALID_CREDENTIALS
     const unknownRes = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -151,7 +151,7 @@ test('POST /api/auth/login returns structured ACCOUNT_NOT_FOUND, OAUTH_NO_PASSWO
     assert.equal(unknownRes.status, 401);
     const unknownData = (await unknownRes.json()) as { error: string; code: string };
     assert.equal(unknownData.error, 'Invalid email or password.');
-    assert.equal(unknownData.code, 'ACCOUNT_NOT_FOUND');
+    assert.equal(unknownData.code, 'INVALID_CREDENTIALS');
 
     // 2. Simulate Google-bridged account (oauth-only hash)
     const oauthUser = db.createUser('ganesh00030@gmail.com', 'Ganesh', 'oauth-only:google-sub');
@@ -168,9 +168,28 @@ test('POST /api/auth/login returns structured ACCOUNT_NOT_FOUND, OAUTH_NO_PASSWO
     assert.equal(oauthLoginRes.status, 401);
     const oauthLoginData = (await oauthLoginRes.json()) as { error: string; code: string };
     assert.equal(oauthLoginData.error, 'Invalid email or password.');
-    assert.equal(oauthLoginData.code, 'OAUTH_NO_PASSWORD');
+    assert.equal(oauthLoginData.code, 'INVALID_CREDENTIALS');
 
-    // 3. Set Terminal Password via authenticated POST /api/auth/terminal-password
+    // 3a. Stale OAuth session cannot set a terminal password
+    const staleSia = Math.floor(Date.now() / 1000) - 20 * 60;
+    const staleToken = signAccessToken(
+      { id: oauthUserId, email: 'ganesh00030@gmail.com' },
+      'full',
+      staleSia
+    );
+    const staleSetPwRes = await fetch(`${baseUrl}/api/auth/terminal-password`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${staleToken}`,
+      },
+      body: JSON.stringify({ password: 'AndroidTerminalPass99!' }),
+    });
+    assert.equal(staleSetPwRes.status, 403);
+    const staleSetPwData = (await staleSetPwRes.json()) as { code: string };
+    assert.equal(staleSetPwData.code, 'RECENT_LOGIN_REQUIRED');
+
+    // 3b. Fresh OAuth session can set Terminal Password via POST /api/auth/terminal-password
     const bridgeToken = signAccessToken({ id: oauthUserId, email: 'ganesh00030@gmail.com' });
     const setPwRes = await fetch(`${baseUrl}/api/auth/terminal-password`, {
       method: 'POST',
@@ -181,8 +200,22 @@ test('POST /api/auth/login returns structured ACCOUNT_NOT_FOUND, OAUTH_NO_PASSWO
       body: JSON.stringify({ password: 'AndroidTerminalPass99!' }),
     });
     assert.equal(setPwRes.status, 200);
+    const setPwData = (await setPwRes.json()) as { token: string };
 
-    // 4. Wrong password now returns INVALID_PASSWORD
+    // 3c. Changing an existing password requires currentPassword
+    const noCurrentRes = await fetch(`${baseUrl}/api/auth/terminal-password`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${setPwData.token}`,
+      },
+      body: JSON.stringify({ password: 'AnotherPassword123!' }),
+    });
+    assert.equal(noCurrentRes.status, 403);
+    const noCurrentData = (await noCurrentRes.json()) as { code: string };
+    assert.equal(noCurrentData.code, 'CURRENT_PASSWORD_REQUIRED');
+
+    // 4. Wrong password also returns generic INVALID_CREDENTIALS
     const wrongPwRes = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -193,7 +226,7 @@ test('POST /api/auth/login returns structured ACCOUNT_NOT_FOUND, OAUTH_NO_PASSWO
     });
     assert.equal(wrongPwRes.status, 401);
     const wrongPwData = (await wrongPwRes.json()) as { error: string; code: string };
-    assert.equal(wrongPwData.code, 'INVALID_PASSWORD');
+    assert.equal(wrongPwData.code, 'INVALID_CREDENTIALS');
 
     // 5. Correct Terminal Password succeeds on Android login
     const okLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
@@ -250,6 +283,85 @@ test('verifyFirebaseIdToken validates RS256 signature and claims', async () => {
   assert.equal(claims.email, 'ganesh00030@gmail.com');
   assert.equal(claims.emailVerified, true);
   assert.equal(claims.name, 'Ganesh Trader');
+  assert.equal(claims.signInProvider, '');
+});
+
+test('POST /api/auth/firebase-session pins account to the first Firebase uid and rejects a different uid for the same email', async () => {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  });
+  const projectId = 'test-pin-project';
+  const signToken = (uid: string) => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const header = Buffer.from(
+      JSON.stringify({ alg: 'RS256', kid: 'pin-kid-1', typ: 'JWT' })
+    ).toString('base64url');
+    const payload = Buffer.from(
+      JSON.stringify({
+        iss: `https://securetoken.google.com/${projectId}`,
+        aud: projectId,
+        sub: uid,
+        iat: nowSec - 5,
+        auth_time: nowSec - 5,
+        exp: nowSec + 3600,
+        email: 'owner@sentinel.test',
+        email_verified: true,
+        name: 'Owner',
+      })
+    ).toString('base64url');
+    const signer = crypto.createSign('RSA-SHA256');
+    signer.update(`${header}.${payload}`);
+    signer.end();
+    return `${header}.${payload}.${signer.sign(privateKey).toString('base64url')}`;
+  };
+
+  const db = new AppDatabase(':memory:');
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/api/auth',
+    createAuthRouter(db, {
+      firebaseVerifyOptions: {
+        projectId,
+        certsOverride: { 'pin-kid-1': publicKey },
+      },
+    })
+  );
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const firstRes = await fetch(`${baseUrl}/api/auth/firebase-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: signToken('firebase-uid-original') }),
+    });
+    assert.equal(firstRes.status, 200);
+    const firstData = (await firstRes.json()) as { user: { id: string } };
+    assert.equal(db.getAppSetting(`auth_firebase_uid_v1:${firstData.user.id}`), 'firebase-uid-original');
+
+    const sameRes = await fetch(`${baseUrl}/api/auth/firebase-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: signToken('firebase-uid-original') }),
+    });
+    assert.equal(sameRes.status, 200);
+
+    const hijackRes = await fetch(`${baseUrl}/api/auth/firebase-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken: signToken('firebase-uid-reassigned') }),
+    });
+    assert.equal(hijackRes.status, 401);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    db.close();
+  }
 });
 
 test('POST /api/user/layouts saves full UI layout JSON and broadcasts workspace_ui_updated to user room', async () => {
@@ -363,26 +475,36 @@ test('Google OAuth Handoff endpoints complete passwordless Gmail login for Andro
       body: JSON.stringify({}),
     });
     assert.equal(startRes.status, 201);
-    const { handoffId, expiresAt } = (await startRes.json()) as {
+    const { handoffId, pollSecret, expiresAt } = (await startRes.json()) as {
       handoffId: string;
+      pollSecret: string;
       expiresAt: number;
     };
     assert.match(handoffId, /^[a-f0-9]{32}$/);
+    assert.match(pollSecret, /^[a-f0-9]{64}$/);
     assert.ok(expiresAt > Date.now());
 
-    // 2. Poll before completion returns pending
-    const pollPendingRes = await fetch(
+    // 2. Poll without or with wrong secret returns expired
+    const pollNoSecretRes = await fetch(
       `${baseUrl}/api/auth/google-handoff/poll?id=${encodeURIComponent(handoffId)}`
+    );
+    assert.equal(pollNoSecretRes.status, 200);
+    assert.equal(((await pollNoSecretRes.json()) as { status: string }).status, 'expired');
+
+    // 2b. Poll with valid secret before completion returns pending
+    const pollPendingRes = await fetch(
+      `${baseUrl}/api/auth/google-handoff/poll?id=${encodeURIComponent(handoffId)}`,
+      { headers: { 'X-Handoff-Secret': pollSecret } }
     );
     assert.equal(pollPendingRes.status, 200);
     const pollPendingData = (await pollPendingRes.json()) as { status: string };
     assert.equal(pollPendingData.status, 'pending');
 
-    // 3. Desktop/Chrome can discover the pending handoff
+    // 3. /google-handoff/pending no longer leaks active handoffIds
     const pendingRes = await fetch(`${baseUrl}/api/auth/google-handoff/pending`);
     assert.equal(pendingRes.status, 200);
     const pendingData = (await pendingRes.json()) as { handoffId: string | null };
-    assert.equal(pendingData.handoffId, handoffId);
+    assert.equal(pendingData.handoffId, null);
 
     // 4. Browser completes Google Sign-In with a verified RS256 Firebase ID token
     const nowSec = Math.floor(Date.now() / 1000);
@@ -426,9 +548,18 @@ test('Google OAuth Handoff endpoints complete passwordless Gmail login for Andro
     assert.equal(completeData.ok, true);
     assert.equal(completeData.user.email, 'ganesh00030@gmail.com');
 
-    // 5. Android APK poll receives completed session token + Google credentials
+    // 5. Poll with wrong secret cannot steal the completed session
+    const pollStealRes = await fetch(
+      `${baseUrl}/api/auth/google-handoff/poll?id=${encodeURIComponent(handoffId)}`,
+      { headers: { 'X-Handoff-Secret': '0'.repeat(64) } }
+    );
+    assert.equal(pollStealRes.status, 200);
+    assert.equal(((await pollStealRes.json()) as { status: string }).status, 'expired');
+
+    // 5b. Android APK poll with matching secret receives completed session token + Google credentials
     const pollDoneRes = await fetch(
-      `${baseUrl}/api/auth/google-handoff/poll?id=${encodeURIComponent(handoffId)}`
+      `${baseUrl}/api/auth/google-handoff/poll?id=${encodeURIComponent(handoffId)}`,
+      { headers: { 'X-Handoff-Secret': pollSecret } }
     );
     assert.equal(pollDoneRes.status, 200);
     const pollDoneData = (await pollDoneRes.json()) as {
@@ -446,7 +577,8 @@ test('Google OAuth Handoff endpoints complete passwordless Gmail login for Andro
 
     // 6. Second poll for the same handoffId returns expired (single-use consumption)
     const pollAgainRes = await fetch(
-      `${baseUrl}/api/auth/google-handoff/poll?id=${encodeURIComponent(handoffId)}`
+      `${baseUrl}/api/auth/google-handoff/poll?id=${encodeURIComponent(handoffId)}`,
+      { headers: { 'X-Handoff-Secret': pollSecret } }
     );
     assert.equal(pollAgainRes.status, 200);
     const pollAgainData = (await pollAgainRes.json()) as { status: string };
@@ -469,12 +601,13 @@ test('initAuthSigningSecret persists fallback JWT signing secret in SQLite app_s
 
     const token = signAccessToken({ id: 'user-bg-poll', email: 'bg@sentinel.test' });
     const verified = verifyAccessToken(token);
-    assert.deepEqual(verified, {
-      sub: 'user-bg-poll',
-      email: 'bg@sentinel.test',
-      tv: 0,
-      scope: 'full',
-    });
+    assert.ok(verified);
+    assert.equal(verified.sub, 'user-bg-poll');
+    assert.equal(verified.email, 'bg@sentinel.test');
+    assert.equal(verified.tv, 0);
+    assert.equal(verified.scope, 'full');
+    assert.equal(typeof verified.sia, 'number');
+    assert.ok(verified.sia > 0);
   } finally {
     db.close();
     if (prevJwtSecret !== undefined) {

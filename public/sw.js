@@ -46,7 +46,7 @@ self.addEventListener('push', (event) => {
     self.registration.showNotification(payload.title, {
       body: payload.body,
       icon: '/icons/icon-192x192.png',
-      badge: '/icons/icon-72x72.png',
+      badge: '/icons/badge-72x72.png',
       tag,
       renotify: true,
       vibrate: [180, 90, 240],

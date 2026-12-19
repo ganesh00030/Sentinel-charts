@@ -98,6 +98,7 @@ test('tradeRoutes returns BYBIT_NOT_CONNECTED on a fresh deploy DB and recovers 
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
+        accountSlot: 'bybit_1',
         apiKey: 'RESTORED_KEY_12345678',
         apiSecret: 'RESTORED_SECRET_123456789012',
         environment: 'mainnet',

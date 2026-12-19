@@ -3,6 +3,7 @@ import { Router, type Request, type Response } from 'express';
 import type { AppDatabase } from '../db/database.ts';
 import {
   createAuthMiddleware,
+  dummyPasswordWork,
   hashPassword,
   isLegacyPasswordHash,
   signAccessToken,
@@ -15,8 +16,25 @@ import { verifyFirebaseIdToken } from '../auth/firebaseTokenVerifier.ts';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const AUTH_WINDOW_MS = 15 * 60 * 1000;
 const AUTH_MAX_ATTEMPTS = 30;
+const EMAIL_FAIL_MAX = 8;
+const RECENT_LOGIN_WINDOW_SEC = 15 * 60;
+const UNVERIFIED_PW_PREFIX = 'auth_unverified_pw_v1:';
 const SESSION_COOKIE_NAME = 'sentinel_session';
 const SESSION_COOKIE_MAX_AGE_SEC = 30 * 24 * 60 * 60;
+
+const registrationOpen = (): boolean =>
+  process.env.ALLOW_REGISTRATION?.trim().toLowerCase() !== 'false';
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'hex');
+  const bufB = Buffer.from(b, 'hex');
+  if (bufA.length !== 32 || bufB.length !== 32) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 const ALLOWED_COOKIE_ORIGINS = new Set(
   (process.env.CORS_ORIGINS ?? 'https://localhost,capacitor://localhost')
@@ -88,10 +106,10 @@ function isTrustedCookiePostOrigin(req: Request): boolean {
 }
 
 const GOOGLE_HANDOFF_TTL_MS = 10 * 60 * 1000;
-const GOOGLE_HANDOFF_RECENT_WINDOW_MS = 3 * 60 * 1000;
 
 interface GoogleHandoffSession {
   handoffId: string;
+  secretHash: string;
   status: 'pending' | 'completed';
   createdAt: number;
   expiresAt: number;
@@ -114,7 +132,30 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
   const router = Router();
   const requireAuth = createAuthMiddleware(db);
   const attemptsByIp = new Map<string, { count: number; resetAt: number }>();
+  const failedLoginsByEmail = new Map<string, { count: number; resetAt: number }>();
   const googleHandoffs = new Map<string, GoogleHandoffSession>();
+
+  const isEmailThrottled = (email: string): boolean => {
+    const now = Date.now();
+    const entry = failedLoginsByEmail.get(email);
+    if (!entry || now >= entry.resetAt) return false;
+    return entry.count >= EMAIL_FAIL_MAX;
+  };
+
+  const recordEmailFailure = (email: string): void => {
+    const now = Date.now();
+    const entry = failedLoginsByEmail.get(email);
+    if (!entry || now >= entry.resetAt) {
+      failedLoginsByEmail.set(email, { count: 1, resetAt: now + AUTH_WINDOW_MS });
+      if (failedLoginsByEmail.size > 5000) {
+        for (const [k, v] of failedLoginsByEmail) {
+          if (now >= v.resetAt) failedLoginsByEmail.delete(k);
+        }
+      }
+      return;
+    }
+    entry.count += 1;
+  };
 
   const pruneGoogleHandoffs = (now = Date.now()): void => {
     for (const [id, entry] of googleHandoffs) {
@@ -124,21 +165,64 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
     }
   };
 
-  const resolveOrCreateFirebaseUser = (claims: { email: string; name: string }) => {
+  // Pin each account to the Firebase uid that first claimed it, so a recycled/changed email
+  // (e.g. a reassigned Workspace address) can never inherit someone else's account.
+  const uidPinKey = (userId: string): string => `auth_firebase_uid_v1:${userId}`;
+  const uidPinningEnabled = (): boolean =>
+    process.env.FIREBASE_UID_PINNING?.trim().toLowerCase() !== 'false';
+
+  const resolveOrCreateFirebaseUser = (claims: { email: string; name: string; uid?: string }) => {
     const existing = db.findUserByEmail(claims.email);
-    return existing
-      ? {
-          id: existing.id,
-          email: existing.email,
-          displayName: existing.display_name,
-          createdAt: existing.created_at,
-          tokenVersion: Number(existing.token_version ?? 0) || 0,
+    if (existing) {
+      if (claims.uid && uidPinningEnabled()) {
+        const pinned = db.getAppSetting(uidPinKey(existing.id));
+        if (pinned && pinned !== claims.uid) {
+          throw new Error('Firebase identity does not match this account.');
         }
-      : db.createUser(
-          claims.email,
-          claims.name.length >= 2 ? claims.name : 'Trader',
-          `oauth-only:${crypto.randomBytes(24).toString('hex')}`
+        if (!pinned) {
+          db.setAppSetting(uidPinKey(existing.id), claims.uid);
+        }
+      }
+      let tokenVersion = Number(existing.token_version ?? 0) || 0;
+      const flagKey = `${UNVERIFIED_PW_PREFIX}${existing.id}`;
+      // Defend against pre-hijack: if an unverified password account is later claimed via
+      // verified Google Sign-In, clear the password and revoke prior sessions.
+      if (!existing.password_hash.startsWith('oauth-only:') && db.getAppSetting(flagKey) === '1') {
+        db.updateUserPassword(
+          existing.id,
+          `oauth-only:${crypto.randomBytes(24).toString('hex')}`,
+          true
         );
+        db.setAppSetting(flagKey, '0');
+        const refreshed = db.findUserById(existing.id);
+        tokenVersion = Number(refreshed?.tokenVersion ?? tokenVersion + 1) || tokenVersion + 1;
+        console.warn('[auth] cleared unverified password on Google claim', { userId: existing.id });
+      }
+      return {
+        id: existing.id,
+        email: existing.email,
+        displayName: existing.display_name,
+        createdAt: existing.created_at,
+        tokenVersion,
+      };
+    }
+
+    if (!registrationOpen()) {
+      const err = new Error('New account registration is closed.');
+      (err as Error & { statusCode?: number; code?: string }).statusCode = 403;
+      (err as Error & { statusCode?: number; code?: string }).code = 'REGISTRATION_CLOSED';
+      throw err;
+    }
+
+    const created = db.createUser(
+      claims.email,
+      claims.name.length >= 2 ? claims.name : 'Trader',
+      `oauth-only:${crypto.randomBytes(24).toString('hex')}`
+    );
+    if (claims.uid && uidPinningEnabled()) {
+      db.setAppSetting(uidPinKey(created.id), claims.uid);
+    }
+    return created;
   };
 
   const checkRateLimit = (ip: string): boolean => {
@@ -160,6 +244,11 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
   router.post('/register', async (req, res) => {
     if (!checkRateLimit(req.ip ?? 'unknown')) {
       res.status(429).json({ error: 'Too many authentication attempts. Please try again later.' });
+      return;
+    }
+
+    if (!registrationOpen()) {
+      res.status(403).json({ error: 'New account registration is closed.', code: 'REGISTRATION_CLOSED' });
       return;
     }
 
@@ -196,7 +285,14 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
     }
 
     const passwordHash = await hashPassword(password);
-    const user = db.createUser(email, displayName, passwordHash);
+    let user;
+    try {
+      user = db.createUser(email, displayName, passwordHash);
+    } catch {
+      res.status(409).json({ error: 'An account with this email already exists.', code: 'EMAIL_EXISTS' });
+      return;
+    }
+    db.setAppSetting(`${UNVERIFIED_PW_PREFIX}${user.id}`, '1');
 
     const token = signAccessToken(user);
     setSessionCookie(req, res, token);
@@ -217,20 +313,28 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
       return;
     }
 
-    const userRow = db.findUserByEmail(email);
-    if (!userRow) {
-      res.status(401).json({ error: 'Invalid email or password.', code: 'ACCOUNT_NOT_FOUND' });
+    if (isEmailThrottled(email)) {
+      res.status(429).json({
+        error: 'Too many failed sign-in attempts for this account. Please try again later.',
+      });
       return;
     }
-    if (userRow.password_hash.startsWith('oauth-only:')) {
-      res.status(401).json({ error: 'Invalid email or password.', code: 'OAUTH_NO_PASSWORD' });
+
+    const userRow = db.findUserByEmail(email);
+    if (!userRow || userRow.password_hash.startsWith('oauth-only:')) {
+      await dummyPasswordWork(password);
+      recordEmailFailure(email);
+      res.status(401).json({ error: 'Invalid email or password.', code: 'INVALID_CREDENTIALS' });
       return;
     }
     const valid = await verifyPassword(password, userRow.password_hash);
     if (!valid) {
-      res.status(401).json({ error: 'Invalid email or password.', code: 'INVALID_PASSWORD' });
+      recordEmailFailure(email);
+      res.status(401).json({ error: 'Invalid email or password.', code: 'INVALID_CREDENTIALS' });
       return;
     }
+
+    failedLoginsByEmail.delete(email);
 
     if (isLegacyPasswordHash(userRow.password_hash)) {
       const upgradedHash = await hashPassword(password);
@@ -269,8 +373,13 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
       setSessionCookie(req, res, token);
       res.json({ token, user });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Firebase token verification failed.';
-      res.status(401).json({ error: message, code: 'INVALID_FIREBASE_TOKEN' });
+      const coded = err as Error & { statusCode?: number; code?: string };
+      if (coded.statusCode === 403 && coded.code === 'REGISTRATION_CLOSED') {
+        res.status(403).json({ error: 'New account registration is closed.', code: 'REGISTRATION_CLOSED' });
+        return;
+      }
+      console.warn('[auth] firebase-session verification failed:', err instanceof Error ? err.message : err);
+      res.status(401).json({ error: 'Invalid Firebase sign-in token.', code: 'INVALID_FIREBASE_TOKEN' });
     }
   });
 
@@ -288,36 +397,25 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
     }
 
     const handoffId = crypto.randomBytes(16).toString('hex');
+    const pollSecret = crypto.randomBytes(32).toString('hex');
     const expiresAt = now + GOOGLE_HANDOFF_TTL_MS;
     googleHandoffs.set(handoffId, {
       handoffId,
+      secretHash: sha256Hex(pollSecret),
       status: 'pending',
       createdAt: now,
       expiresAt,
     });
 
-    res.status(201).json({ handoffId, expiresAt });
+    res.status(201).json({ handoffId, pollSecret, expiresAt });
   });
 
+  // Intentionally inert: exposing unauthenticated pending handoff IDs allowed session hijacking.
   router.get('/google-handoff/pending', (_req, res) => {
-    const now = Date.now();
-    pruneGoogleHandoffs(now);
-
-    let latest: GoogleHandoffSession | null = null;
-    for (const entry of googleHandoffs.values()) {
-      if (
-        entry.status === 'pending' &&
-        now - entry.createdAt <= GOOGLE_HANDOFF_RECENT_WINDOW_MS &&
-        (!latest || entry.createdAt > latest.createdAt)
-      ) {
-        latest = entry;
-      }
-    }
-
     res.json({
-      handoffId: latest?.handoffId ?? null,
-      createdAt: latest?.createdAt ?? null,
-      expiresAt: latest?.expiresAt ?? null,
+      handoffId: null,
+      createdAt: null,
+      expiresAt: null,
     });
   });
 
@@ -347,20 +445,10 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
       return;
     }
 
-    let entry = googleHandoffs.get(handoffId);
-    if (!entry) {
-      // Allow completing a valid hex handoffId even if server restarted between /start and /complete
-      if (!/^[a-f0-9]{16,64}$/i.test(handoffId)) {
-        res.status(404).json({ error: 'Google Sign-In session expired. Please try again.' });
-        return;
-      }
-      entry = {
-        handoffId,
-        status: 'pending',
-        createdAt: now,
-        expiresAt: now + GOOGLE_HANDOFF_TTL_MS,
-      };
-      googleHandoffs.set(handoffId, entry);
+    const entry = googleHandoffs.get(handoffId);
+    if (!entry || entry.status !== 'pending') {
+      res.status(404).json({ error: 'Google Sign-In session expired. Please try again.' });
+      return;
     }
 
     try {
@@ -378,8 +466,13 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
       setSessionCookie(req, res, token);
       res.json({ ok: true, user });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Firebase token verification failed.';
-      res.status(401).json({ error: message, code: 'INVALID_FIREBASE_TOKEN' });
+      const coded = err as Error & { statusCode?: number; code?: string };
+      if (coded.statusCode === 403 && coded.code === 'REGISTRATION_CLOSED') {
+        res.status(403).json({ error: 'New account registration is closed.', code: 'REGISTRATION_CLOSED' });
+        return;
+      }
+      console.warn('[auth] google-handoff verification failed:', err instanceof Error ? err.message : err);
+      res.status(401).json({ error: 'Invalid Firebase sign-in token.', code: 'INVALID_FIREBASE_TOKEN' });
     }
   });
 
@@ -388,13 +481,20 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
     pruneGoogleHandoffs(now);
 
     const handoffId = typeof req.query.id === 'string' ? req.query.id.trim() : '';
+    const headerSecret = req.headers['x-handoff-secret'];
+    const rawSecret =
+      typeof headerSecret === 'string'
+        ? headerSecret.trim()
+        : typeof req.query.secret === 'string'
+          ? req.query.secret.trim()
+          : '';
     if (!handoffId) {
       res.status(400).json({ status: 'expired', error: 'handoff id is required.' });
       return;
     }
 
     const entry = googleHandoffs.get(handoffId);
-    if (!entry) {
+    if (!entry || !rawSecret || !timingSafeHexEqual(sha256Hex(rawSecret), entry.secretHash)) {
       res.json({ status: 'expired' });
       return;
     }
@@ -418,9 +518,39 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
 
   router.post('/terminal-password', requireAuth, async (req: AuthenticatedRequest, res) => {
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
     if (password.length < 8 || password.length > 128) {
       res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
       return;
+    }
+
+    const userRow = db.findUserById(req.user!.id);
+    const fullRow = userRow ? db.findUserByEmail(userRow.email) : null;
+    if (!fullRow) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const hasExistingPassword = !fullRow.password_hash.startsWith('oauth-only:');
+    if (hasExistingPassword) {
+      if (!currentPassword || !(await verifyPassword(currentPassword, fullRow.password_hash))) {
+        res.status(403).json({
+          error: 'Current password is required to change your terminal password.',
+          code: 'CURRENT_PASSWORD_REQUIRED',
+        });
+        return;
+      }
+    } else {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const sia = req.claims?.sia ?? 0;
+      if (nowSec - sia > RECENT_LOGIN_WINDOW_SEC) {
+        res.status(403).json({
+          error: 'Please sign in again before setting a terminal password.',
+          code: 'RECENT_LOGIN_REQUIRED',
+        });
+        return;
+      }
     }
 
     const newHash = await hashPassword(password);
@@ -474,7 +604,7 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
       return;
     }
 
-    const refreshedToken = signAccessToken(user, claims.scope);
+    const refreshedToken = signAccessToken(user, claims.scope, claims.sia);
     setSessionCookie(req, res, refreshedToken);
     res.json({ authenticated: true, token: refreshedToken, user });
   });

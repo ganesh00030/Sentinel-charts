@@ -3,12 +3,13 @@ import { Check, Smartphone, X } from 'lucide-react';
 import type { AuthResponse, UserProfile } from '../../shared/types';
 import {
   completeGoogleHandoff,
-  fetchPendingGoogleHandoff,
   pollGoogleHandoff,
 } from '../lib/api';
-import { isNativeAndroid } from '../lib/nativeBridge';
 import { useFirebase } from '../contexts/FirebaseContext';
-import { PENDING_GOOGLE_HANDOFF_STORAGE_KEY } from './AuthModal';
+import {
+  PENDING_GOOGLE_HANDOFF_SECRET_STORAGE_KEY,
+  PENDING_GOOGLE_HANDOFF_STORAGE_KEY,
+} from './AuthModal';
 import { SentinelBotLogo } from './SentinelLogoIcon';
 import { Button } from '@/components/ui/button';
 
@@ -22,7 +23,6 @@ interface GoogleHandoffOverlayProps {
 export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayProps) {
   const {
     firebaseUser,
-    authReady,
     signingIn,
     signInWithGoogle,
     signInWithGoogleCredential,
@@ -43,11 +43,7 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
   const [completedUser, setCompletedUser] = useState<UserProfile | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [remotePendingHandoffId, setRemotePendingHandoffId] = useState<string | null>(null);
-  const [dismissedHandoffId, setDismissedHandoffId] = useState<string | null>(null);
-  const [approvingRemote, setApprovingRemote] = useState(false);
-
-  // 1. Background polling on Android APK / Web if localStorage has a pending handoffId
+  // 1. Background polling on Android APK / Web if localStorage has a pending handoffId + pollSecret
   useEffect(() => {
     if (urlHandoffId) return;
     let disposed = false;
@@ -55,19 +51,31 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
     const checkLocalPending = async () => {
       if (disposed) return;
       let localId: string | null = null;
+      let localSecret: string | null = null;
       try {
         localId = window.localStorage.getItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
+        localSecret = window.localStorage.getItem(PENDING_GOOGLE_HANDOFF_SECRET_STORAGE_KEY);
       } catch {
         return;
       }
-      if (!localId) return;
+      if (!localId || !localSecret) {
+        if (localId) {
+          try {
+            window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
 
       try {
-        const res = await pollGoogleHandoff(localId);
+        const res = await pollGoogleHandoff(localId, localSecret);
         if (disposed) return;
         if (res.status === 'expired') {
           try {
             window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
+            window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_SECRET_STORAGE_KEY);
           } catch {
             // ignore
           }
@@ -76,6 +84,7 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
         if (res.status === 'completed' && res.token && res.user) {
           try {
             window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
+            window.localStorage.removeItem(PENDING_GOOGLE_HANDOFF_SECRET_STORAGE_KEY);
           } catch {
             // ignore
           }
@@ -114,43 +123,6 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
       }
     };
   }, [urlHandoffId]);
-
-  const firebaseUid = firebaseUser?.uid ?? null;
-
-  // 2. Detect pending Android Google Sign-In request on an already-signed-in Desktop/Chrome session
-  useEffect(() => {
-    if (urlHandoffId || isNativeAndroid() || !authReady || !firebaseUid) {
-      setRemotePendingHandoffId((prev) => (prev === null ? prev : null));
-      return;
-    }
-
-    let disposed = false;
-    const checkRemotePending = async () => {
-      if (disposed) return;
-      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      try {
-        const localOwnId = window.localStorage.getItem(PENDING_GOOGLE_HANDOFF_STORAGE_KEY);
-        const res = await fetchPendingGoogleHandoff();
-        if (disposed) return;
-        const nextId =
-          res.handoffId && res.handoffId !== localOwnId ? res.handoffId : null;
-        setRemotePendingHandoffId((prev) => (prev === nextId ? prev : nextId));
-      } catch {
-        // ignore transient errors
-      }
-    };
-
-    void checkRemotePending();
-    const timer = setInterval(() => {
-      void checkRemotePending();
-    }, 3500);
-    window.addEventListener('focus', checkRemotePending);
-    return () => {
-      disposed = true;
-      clearInterval(timer);
-      window.removeEventListener('focus', checkRemotePending);
-    };
-  }, [urlHandoffId, authReady, firebaseUid]);
 
   const finishHandoffWithUser = useCallback(
     async (handoffId: string, fbUser: NonNullable<typeof firebaseUser>) => {
@@ -204,20 +176,6 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
       setError(err instanceof Error ? err.message : 'Google Sign-In failed');
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handleApproveRemoteHandoff = async () => {
-    if (!remotePendingHandoffId || !firebaseUser) return;
-    setApprovingRemote(true);
-    try {
-      await finishHandoffWithUser(remotePendingHandoffId, firebaseUser);
-      setDismissedHandoffId(remotePendingHandoffId);
-      setRemotePendingHandoffId(null);
-    } catch {
-      // ignore
-    } finally {
-      setApprovingRemote(false);
     }
   };
 
@@ -350,48 +308,6 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
               </>
             )}
           </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (
-    remotePendingHandoffId &&
-    remotePendingHandoffId !== dismissedHandoffId &&
-    firebaseUser?.email
-  ) {
-    return (
-      <div
-        data-testid="remote-android-handoff-banner"
-        className="fixed top-12 left-1/2 -translate-x-1/2 z-[80] max-w-lg w-[calc(100%-1.5rem)] bg-popover border border-chart-2/60 rounded-lg shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs backdrop-blur-md"
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          <Smartphone className="w-4 h-4 text-chart-1 shrink-0" />
-          <span className="text-foreground truncate">
-            Android App Google Sign-In requested for{' '}
-            <strong className="text-foreground font-semibold">{firebaseUser.email}</strong>
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          <Button
-            type="button"
-            size="xs"
-            disabled={approvingRemote}
-            onClick={() => void handleApproveRemoteHandoff()}
-            className="bg-emerald-500/15 border border-emerald-500/45 text-emerald-400 hover:bg-emerald-500/25 hover:text-emerald-300 font-semibold"
-          >
-            {approvingRemote ? 'Approving...' : 'Approve'}
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => setDismissedHandoffId(remotePendingHandoffId)}
-            aria-label="Dismiss Android sign-in request"
-            className="text-muted-foreground hover:text-foreground"
-          >
-            <X className="w-3.5 h-3.5" />
-          </Button>
         </div>
       </div>
     );

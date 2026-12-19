@@ -313,6 +313,8 @@ export async function runWithModelFallbackAndRetry<T>(
 export function createAiRouter(db: AppDatabase): Router {
   const router = Router();
   router.use(createAuthMiddleware(db));
+  const dailyLimitRaw = Number(process.env.AI_PER_DAY);
+  const dailyLimit = Number.isFinite(dailyLimitRaw) && dailyLimitRaw > 0 ? Math.floor(dailyLimitRaw) : 100;
   router.use(
     rateLimit({
       windowMs: 60_000,
@@ -320,6 +322,16 @@ export function createAiRouter(db: AppDatabase): Router {
       standardHeaders: true,
       legacyHeaders: false,
       keyGenerator: (req) => (req as AuthenticatedRequest).user?.id ?? req.ip ?? 'unknown',
+    })
+  );
+  router.use(
+    rateLimit({
+      windowMs: 24 * 60 * 60_000,
+      limit: dailyLimit,
+      standardHeaders: true,
+      legacyHeaders: false,
+      keyGenerator: (req) => (req as AuthenticatedRequest).user?.id ?? req.ip ?? 'unknown',
+      message: { error: 'Daily AI analysis limit reached. Please try again tomorrow.' },
     })
   );
   router.use(express.json({ limit: '64kb' }));

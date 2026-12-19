@@ -26,6 +26,10 @@ const SCRYPT_OPTS: crypto.ScryptOptions = {
 const JWT_ISSUER = 'sentinel-chart';
 const JWT_FULL_EXPIRY = '12h';
 const JWT_POLL_EXPIRY = '30d';
+const MAX_SESSION_DAYS_RAW = Number(process.env.AUTH_MAX_SESSION_DAYS);
+const MAX_SESSION_AGE_SEC =
+  (Number.isFinite(MAX_SESSION_DAYS_RAW) && MAX_SESSION_DAYS_RAW > 0 ? MAX_SESSION_DAYS_RAW : 90) *
+  86_400;
 
 const JWT_FALLBACK_SETTING_KEY = 'auth_jwt_fallback_secret_v1';
 
@@ -105,6 +109,11 @@ export function isLegacyPasswordHash(storedHash: string): boolean {
   return storedHash.startsWith('scrypt:');
 }
 
+export async function dummyPasswordWork(password: string): Promise<void> {
+  const safe = password && password.length <= 128 ? password : 'dummy-password-input';
+  await scryptAsync(safe, 'sentinel-dummy-salt-v1', SCRYPT_KEY_LENGTH, SCRYPT_OPTS);
+}
+
 export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
   if (!password || password.length > 128) return false;
   if (storedHash.startsWith('scrypt$')) {
@@ -159,17 +168,26 @@ export interface JwtClaims {
   email: string;
   tv: number;
   scope: TokenScope;
+  /** Epoch seconds when the original interactive sign-in occurred (preserved across refreshes). */
+  sia: number;
 }
 
 export function signAccessToken(
   user: Pick<UserProfile, 'id' | 'email' | 'tokenVersion'>,
-  scope: TokenScope = 'full'
+  scope: TokenScope = 'full',
+  sessionStartedAt?: number
 ): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const sia =
+    typeof sessionStartedAt === 'number' && Number.isInteger(sessionStartedAt) && sessionStartedAt > 0
+      ? sessionStartedAt
+      : nowSec;
   const payload: JwtClaims = {
     sub: user.id,
     email: user.email,
     tv: Number(user.tokenVersion ?? 0) || 0,
     scope,
+    sia,
   };
   return jwt.sign(payload, getJwtSecret(), {
     algorithm: 'HS256',
@@ -191,11 +209,22 @@ export function verifyAccessToken(token: string): JwtClaims | null {
     }
     const tv = typeof rec.tv === 'number' && Number.isInteger(rec.tv) && rec.tv >= 0 ? rec.tv : 0;
     const scope: TokenScope = rec.scope === 'poll' ? 'poll' : 'full';
+    const rawSia =
+      typeof rec.sia === 'number' && Number.isInteger(rec.sia) && rec.sia > 0
+        ? rec.sia
+        : typeof rec.iat === 'number' && Number.isInteger(rec.iat) && rec.iat > 0
+          ? rec.iat
+          : null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (rawSia === null || nowSec - rawSia > MAX_SESSION_AGE_SEC) {
+      return null;
+    }
     return {
       sub: rec.sub,
       email: rec.email,
       tv,
       scope,
+      sia: rawSia,
     };
   } catch {
     return null;
