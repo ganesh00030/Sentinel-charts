@@ -2080,6 +2080,72 @@ export class AppDatabase {
         ? Math.round(updatedAt)
         : Date.now();
     const nextTs = existing ? Math.max(incomingTs, existing.updatedAt + 1) : incomingTs;
+
+    let mergedJson = drawingsBySymbolJson;
+    if (existing) {
+      try {
+        const existingMap = JSON.parse(existing.drawingsBySymbolJson) as Record<string, unknown>;
+        const incomingMap = JSON.parse(drawingsBySymbolJson) as Record<string, unknown>;
+        if (
+          existingMap &&
+          typeof existingMap === 'object' &&
+          !Array.isArray(existingMap) &&
+          incomingMap &&
+          typeof incomingMap === 'object' &&
+          !Array.isArray(incomingMap)
+        ) {
+          const entryTs = (val: unknown): number => {
+            if (!val || typeof val !== 'object' || Array.isArray(val)) return 0;
+            const rec = val as { updatedAtMs?: unknown; deletedAtMs?: unknown };
+            const u =
+              typeof rec.updatedAtMs === 'number' && Number.isFinite(rec.updatedAtMs)
+                ? rec.updatedAtMs
+                : 0;
+            const d =
+              typeof rec.deletedAtMs === 'number' && Number.isFinite(rec.deletedAtMs)
+                ? rec.deletedAtMs
+                : 0;
+            return Math.max(u, d);
+          };
+          const merged: Record<string, unknown> = {};
+          const allKeys = new Set([
+            ...Object.keys(existingMap).map((k) => k.trim().toUpperCase()),
+            ...Object.keys(incomingMap).map((k) => k.trim().toUpperCase()),
+          ]);
+          const normExisting: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(existingMap)) {
+            const sym = k.trim().toUpperCase();
+            if (sym) normExisting[sym] = v;
+          }
+          const normIncoming: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(incomingMap)) {
+            const sym = k.trim().toUpperCase();
+            if (sym) normIncoming[sym] = v;
+          }
+          for (const sym of Array.from(allKeys).sort()) {
+            if (!sym) continue;
+            const exVal = normExisting[sym];
+            const inVal = normIncoming[sym];
+            if (exVal !== undefined && inVal === undefined) {
+              merged[sym] = exVal;
+            } else if (exVal === undefined && inVal !== undefined) {
+              merged[sym] = inVal;
+            } else if (exVal !== undefined && inVal !== undefined) {
+              const exTs = entryTs(exVal);
+              const inTs = entryTs(inVal);
+              merged[sym] = exTs > inTs && inTs > 0 ? exVal : inVal;
+            }
+          }
+          const serialized = JSON.stringify(merged);
+          if (serialized.length <= 1_000_000) {
+            mergedJson = serialized;
+          }
+        }
+      } catch {
+        mergedJson = drawingsBySymbolJson;
+      }
+    }
+
     const safeClientId =
       typeof sourceClientId === 'string' && sourceClientId.trim()
         ? sourceClientId.trim().slice(0, 80)
@@ -2093,10 +2159,10 @@ export class AppDatabase {
            updated_at = excluded.updated_at,
            source_client_id = excluded.source_client_id`
       )
-      .run(userId, drawingsBySymbolJson, nextTs, safeClientId);
+      .run(userId, mergedJson, nextTs, safeClientId);
     this.notifyMutated();
     return {
-      drawingsBySymbolJson,
+      drawingsBySymbolJson: mergedJson,
       updatedAt: nextTs,
       ...(safeClientId ? { sourceClientId: safeClientId } : {}),
     };

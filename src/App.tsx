@@ -203,6 +203,7 @@ import {
   EMPTY_VELA_DRAWING_UI_STATE,
   loadDirtyVelaDrawingSymbols,
   loadVelaDrawingsDoc,
+  loadVelaDrawingsMeta,
   loadVelaDrawingsSyncMap,
   loadVelaDrawingsUpdatedAtMs,
   loadVelaToolTemplates,
@@ -211,6 +212,7 @@ import {
   normalizeVelaToolTemplatesMap,
   onVelaDrawingsSaved,
   saveVelaDrawingsDoc,
+  saveVelaDrawingsMeta,
   saveVelaDrawingsUpdatedAtMs,
   saveVelaToolTemplates,
   type VelaDrawingControllerHandle,
@@ -6545,9 +6547,68 @@ export default function App() {
       const beReady = canPushBackend();
       if (!fbReady && !beReady) return;
 
-      const localSyncMap = loadVelaDrawingsSyncMap();
+      const rawLocalSyncMap = loadVelaDrawingsSyncMap();
+      const dirtySymSet = new Set(loadDirtyVelaDrawingSymbols().map((s) => s.trim().toUpperCase()));
+      const basePushTs = Math.max(
+        lastAppliedDrawingsTsRef.current,
+        loadVelaDrawingsUpdatedAtMs(),
+        Date.now()
+      );
+      let pushTs = basePushTs;
+      const localSyncMap: Record<string, SyncDrawingEntryLike> = {};
+      let metaAdjusted = false;
+      const metaSnapshot = loadVelaDrawingsMeta();
+
+      for (const [rawSym, entry] of Object.entries(rawLocalSyncMap)) {
+        const sym = rawSym.trim().toUpperCase();
+        if (!sym || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const entryObj = entry as SyncDrawingEntryLike;
+        const entryTs = Math.max(
+          typeof entryObj.updatedAtMs === 'number' && Number.isFinite(entryObj.updatedAtMs)
+            ? entryObj.updatedAtMs
+            : 0,
+          typeof entryObj.deletedAtMs === 'number' && Number.isFinite(entryObj.deletedAtMs)
+            ? entryObj.deletedAtMs
+            : 0
+        );
+        const lastEntry = lastSyncedDrawingsMapRef.current[sym];
+        const lastEntryTs = Math.max(
+          typeof lastEntry?.updatedAtMs === 'number' && Number.isFinite(lastEntry.updatedAtMs)
+            ? lastEntry.updatedAtMs
+            : 0,
+          typeof lastEntry?.deletedAtMs === 'number' && Number.isFinite(lastEntry.deletedAtMs)
+            ? lastEntry.deletedAtMs
+            : 0
+        );
+
+        if (dirtySymSet.has(sym) && (entryTs <= lastEntryTs || entryTs < basePushTs)) {
+          const nextSymTs = Math.max(entryTs, lastEntryTs + 1, basePushTs);
+          const isTombstone =
+            Array.isArray(entryObj.drawings) &&
+            entryObj.drawings.length === 0 &&
+            typeof entryObj.deletedAtMs === 'number' &&
+            entryObj.deletedAtMs > 0;
+          localSyncMap[sym] = {
+            ...entryObj,
+            updatedAtMs: nextSymTs,
+            ...(isTombstone ? { deletedAtMs: nextSymTs } : {}),
+          };
+          metaSnapshot[sym] = {
+            updatedAtMs: nextSymTs,
+            ...(isTombstone ? { deletedAtMs: nextSymTs } : {}),
+          };
+          metaAdjusted = true;
+          if (nextSymTs > pushTs) pushTs = nextSymTs;
+        } else {
+          localSyncMap[sym] = entryObj;
+          if (entryTs > pushTs) pushTs = entryTs;
+        }
+      }
+
+      if (metaAdjusted) {
+        saveVelaDrawingsMeta(metaSnapshot);
+      }
       const sig = buildCanonicalDrawingsSyncSig(localSyncMap);
-      const pushTs = Math.max(lastAppliedDrawingsTsRef.current, loadVelaDrawingsUpdatedAtMs(), Date.now());
       lastAppliedDrawingsTsRef.current = pushTs;
       saveVelaDrawingsUpdatedAtMs(pushTs);
 
@@ -6593,7 +6654,7 @@ export default function App() {
                 // Keep fbPack.sig fallback
               }
               lastFirebaseDrawingsSigRef.current = persistedSig;
-              maybeClearDirtySymbols(res.includedSymbols, sig);
+              maybeClearDirtySymbols(res.includedSymbols, persistedSig === fbPack.sig ? sig : persistedSig);
               const latestFbSig = computeBoundedSig(loadVelaDrawingsSyncMap()).sig;
               if (latestFbSig !== persistedSig && latestFbSig !== inFlightFirebaseDrawingsSigRef.current) {
                 schedulePush(250);
@@ -6636,7 +6697,7 @@ export default function App() {
                 // Keep bePack.sig fallback
               }
               lastBackendDrawingsSigRef.current = persistedSig;
-              maybeClearDirtySymbols(bePack.bounded.includedSymbols, sig);
+              maybeClearDirtySymbols(bePack.bounded.includedSymbols, persistedSig === bePack.sig ? sig : persistedSig);
               const latestBeSig = computeBoundedSig(loadVelaDrawingsSyncMap(), 900_000).sig;
               if (latestBeSig !== persistedSig && latestBeSig !== inFlightBackendDrawingsSigRef.current) {
                 schedulePush(250);

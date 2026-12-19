@@ -1555,12 +1555,22 @@ export function saveVelaDrawingsDoc(
   const cleanSymbol = normalizeDrawingSymbolKey(symbol);
   if (!cleanSymbol || typeof window === 'undefined') return;
   const cleanDoc = toPureVelaDrawingsDoc(doc);
-  const now =
+  const existingMeta = loadVelaDrawingsMeta()[cleanSymbol];
+  const existingGlobalTs = loadVelaDrawingsUpdatedAtMs();
+  const baseNow =
     typeof options?.updatedAtMs === 'number' &&
     Number.isFinite(options.updatedAtMs) &&
     options.updatedAtMs > 0
       ? Math.round(options.updatedAtMs)
       : Date.now();
+  const now = !options?.silent && !(typeof options?.updatedAtMs === 'number' && Number.isFinite(options.updatedAtMs) && options.updatedAtMs > 0)
+    ? Math.max(
+        baseNow,
+        (existingMeta?.updatedAtMs ?? 0) + 1,
+        (existingMeta?.deletedAtMs ?? 0) + 1,
+        existingGlobalTs + 1
+      )
+    : baseNow;
   const isEmpty = cleanDoc.drawings.length === 0;
   let hadExistingDrawings = false;
   try {
@@ -1595,7 +1605,7 @@ export function saveVelaDrawingsDoc(
   try {
     window.localStorage.setItem(`${DOC_STORAGE_PREFIX}${cleanSymbol}`, JSON.stringify(cleanDoc));
     if (!options?.silent) {
-      saveVelaDrawingsUpdatedAtMs(Math.max(loadVelaDrawingsUpdatedAtMs(), now));
+      saveVelaDrawingsUpdatedAtMs(Math.max(existingGlobalTs, now));
       updateVelaDrawingSymbolMeta(cleanSymbol, {
         updatedAtMs: now,
         ...(deletedAtMs ? { deletedAtMs } : {}),
@@ -1643,20 +1653,28 @@ export function clearVelaDrawingsDoc(
     deletedAtMs?: number;
   }
 ): void {
+  const cleanSymbol = normalizeDrawingSymbolKey(symbol);
+  const existingMeta = cleanSymbol ? loadVelaDrawingsMeta()[cleanSymbol] : undefined;
+  const existingGlobalTs = loadVelaDrawingsUpdatedAtMs();
   const deletedAtMs =
     typeof options?.deletedAtMs === 'number' &&
     Number.isFinite(options.deletedAtMs) &&
     options.deletedAtMs > 0
       ? Math.round(options.deletedAtMs)
       : !options?.silent
-        ? Date.now()
+        ? Math.max(
+            Date.now(),
+            (existingMeta?.updatedAtMs ?? 0) + 1,
+            (existingMeta?.deletedAtMs ?? 0) + 1,
+            existingGlobalTs + 1
+          )
         : undefined;
   saveVelaDrawingsDoc(
     symbol,
     { version: 1, drawings: [] } as unknown as DrawingsDocument,
     {
       ...options,
-      ...(deletedAtMs ? { deletedAtMs } : {}),
+      ...(deletedAtMs ? { updatedAtMs: options?.updatedAtMs ?? deletedAtMs, deletedAtMs } : {}),
     }
   );
 }

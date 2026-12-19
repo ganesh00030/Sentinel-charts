@@ -529,6 +529,41 @@ test('AppDatabase persists and returns sourceClientId on user_vela_drawings snap
     assert.ok(loaded);
     assert.equal(loaded.sourceClientId, 'tab_desktop_abc');
     assert.equal(loaded.updatedAt, 1234);
+
+    // Older incoming BTCUSDT (ts 1000) must NOT overwrite newer stored BTCUSDT (ts 1234),
+    // while new ETHUSDT (ts 2000) IS added cleanly.
+    const merged = db.saveVelaDrawingsSnapshot(
+      user.id,
+      JSON.stringify({
+        BTCUSDT: { version: 1, drawings: [{ id: 'stale' }], updatedAtMs: 1000 },
+        ETHUSDT: { version: 1, drawings: [{ id: 'eth1' }], updatedAtMs: 2000 },
+      }),
+      2000,
+      'tab_mobile_xyz'
+    );
+    const mergedMap = JSON.parse(merged.drawingsBySymbolJson) as Record<
+      string,
+      { drawings: Array<{ id: string }>; updatedAtMs: number }
+    >;
+    assert.deepEqual(mergedMap.BTCUSDT?.drawings, [{ id: 'd1' }]);
+    assert.deepEqual(mergedMap.ETHUSDT?.drawings, [{ id: 'eth1' }]);
+
+    // Partial payload containing only SOLUSDT must preserve BTCUSDT and ETHUSDT
+    const partial = db.saveVelaDrawingsSnapshot(
+      user.id,
+      JSON.stringify({
+        SOLUSDT: { version: 1, drawings: [{ id: 'sol1' }], updatedAtMs: 3000 },
+      }),
+      3000,
+      'tab_desktop_abc'
+    );
+    const partialMap = JSON.parse(partial.drawingsBySymbolJson) as Record<
+      string,
+      { drawings: Array<{ id: string }>; updatedAtMs: number }
+    >;
+    assert.deepEqual(partialMap.BTCUSDT?.drawings, [{ id: 'd1' }]);
+    assert.deepEqual(partialMap.ETHUSDT?.drawings, [{ id: 'eth1' }]);
+    assert.deepEqual(partialMap.SOLUSDT?.drawings, [{ id: 'sol1' }]);
   } finally {
     db.close();
   }
