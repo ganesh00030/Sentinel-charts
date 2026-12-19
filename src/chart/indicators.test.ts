@@ -837,3 +837,17 @@ test('SMC EQH and EQL levels anchor startPrice/endPrice to exact pivot candle hi
   assert.equal(eql.endPrice, endCandleL.low);
   assert.notEqual(eql.startPrice, eql.endPrice);
 });
+
+test('DEFAULT_SMC_CONFIG disables MTF Trend Table by default and normalizeSmcConfig migrates legacy v1', async () => {
+  const { DEFAULT_SMC_CONFIG, normalizeSmcConfig } = await import('../../shared/types');
+  assert.equal(DEFAULT_SMC_CONFIG.showMtfTable, false);
+  assert.equal(DEFAULT_SMC_CONFIG.smcConfigVersion, 2);
+
+  const migrated = normalizeSmcConfig({ showMtfTable: true });
+  assert.equal(migrated.showMtfTable, false);
+  assert.equal(migrated.smcConfigVersion, 2);
+
+  const explicitV2 = normalizeSmcConfig({ showMtfTable: true, smcConfigVersion: 2 });
+  assert.equal(explicitV2.showMtfTable, true);
+  assert.equal(explicitV2.smcConfigVersion, 2);
+});

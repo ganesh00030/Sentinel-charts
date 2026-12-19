@@ -7,6 +7,7 @@ import {
   buildCanonicalDrawingsSig,
   buildCanonicalDrawingsSyncSig,
   buildCanonicalWorkspaceSig,
+  normalizeHiddenIndicatorKeys,
   normalizeScopedChartViewportState,
   normalizeWorkspacePanesForSync,
   parseFirebaseUiStateJson,
@@ -145,6 +146,42 @@ test('buildCanonicalWorkspaceSig is identical across Desktop vs Mobile pane IDs 
 
   const changedWs = { ...mobileWs, activeInterval: '60' as const };
   assert.notEqual(buildCanonicalWorkspaceSig(desktopWs), buildCanonicalWorkspaceSig(changedWs));
+});
+
+test('normalizeHiddenIndicatorKeys and buildCanonicalWorkspaceSig sync indicator hide/unhide cleanly', () => {
+  assert.deepEqual(
+    normalizeHiddenIndicatorKeys(['smc', ' rsi ', 'smc', '', 42, 'ema20_50']),
+    ['ema20_50', 'rsi', 'smc']
+  );
+
+  const base = {
+    activeSymbol: 'BTCUSDT',
+    activeInterval: '15' as const,
+    layoutType: '1x1' as const,
+    watchlistSymbols: ['BTCUSDT'],
+    redFlagSymbols: [],
+  };
+
+  const legacySnap = {
+    ...base,
+    uiStateJson: JSON.stringify({ indicators: { rsi: true } }),
+  };
+  const explicitEmpty = {
+    ...base,
+    uiStateJson: JSON.stringify({ indicators: { rsi: true }, hiddenIndicatorKeys: [] }),
+  };
+  const hiddenOrderA = {
+    ...base,
+    uiStateJson: JSON.stringify({ indicators: { rsi: true }, hiddenIndicatorKeys: ['smc', 'rsi'] }),
+  };
+  const hiddenOrderB = {
+    ...base,
+    uiStateJson: JSON.stringify({ indicators: { rsi: true }, hiddenIndicatorKeys: ['rsi', 'smc'] }),
+  };
+
+  assert.equal(buildCanonicalWorkspaceSig(legacySnap), buildCanonicalWorkspaceSig(explicitEmpty));
+  assert.equal(buildCanonicalWorkspaceSig(hiddenOrderA), buildCanonicalWorkspaceSig(hiddenOrderB));
+  assert.notEqual(buildCanonicalWorkspaceSig(explicitEmpty), buildCanonicalWorkspaceSig(hiddenOrderA));
 });
 
 test('buildCanonicalDrawingsSig is invariant to symbol key insertion order', () => {

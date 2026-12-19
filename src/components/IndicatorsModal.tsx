@@ -211,7 +211,7 @@ const SMC_STRUCTURE_ITEMS = [
   { key: 'showEqualHL', label: 'Equal Highs / Lows', desc: 'EQH / EQL resting liquidity pools', defaultVal: true },
   { key: 'showLiquiditySweeps', label: 'Liquidity Sweeps (LS)', desc: 'Stop hunts & wick sweeps across key highs/lows', defaultVal: true },
   { key: 'showPeriodLevels', label: 'Period Levels (PDH/PDL · PWH/PWL · PMH/PML)', desc: 'Prior day, week, and month high/low reference lines', defaultVal: true },
-  { key: 'showMtfTable', label: 'MTF Trend Table', desc: 'Multi-timeframe structural bias summary matrix', defaultVal: true },
+  { key: 'showMtfTable', label: 'MTF Trend Table', desc: 'Multi-timeframe structural bias summary matrix', defaultVal: false },
 ] as const;
 
 const SMC_ZONE_ITEMS = [

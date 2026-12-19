@@ -809,6 +809,7 @@ export interface SmcConfig {
   htfWidthBars?: number;
   htfManualTf?: 'auto' | BybitInterval;
   showMtfTable: boolean;
+  smcConfigVersion?: number;
   internalLength?: number;
   bullColor: string;
   bearColor: string;
@@ -883,12 +884,26 @@ export const DEFAULT_SMC_CONFIG: SmcConfig = {
   htfOffsetBars: 30,
   htfWidthBars: 6,
   htfManualTf: 'auto',
-  showMtfTable: true,
+  showMtfTable: false,
+  smcConfigVersion: 2,
   internalLength: 5,
   bullColor: '#089981',
   bearColor: '#F23645',
   levelColor: '#facc15',
 };
+
+export function normalizeSmcConfig(raw?: Partial<SmcConfig> | null): SmcConfig {
+  if (!raw) return { ...DEFAULT_SMC_CONFIG };
+  const merged: SmcConfig = {
+    ...DEFAULT_SMC_CONFIG,
+    ...raw,
+  };
+  if ((raw.smcConfigVersion ?? 1) < 2) {
+    merged.showMtfTable = false;
+  }
+  merged.smcConfigVersion = 2;
+  return merged;
+}
 
 export type RsiSource = 'close' | 'open' | 'high' | 'low' | 'hl2' | 'hlc3' | 'ohlc4';
 
@@ -1908,6 +1923,7 @@ export interface WorkspaceBackupPayload {
   watchlists?: WatchlistCollection[];
   activeWatchlistId?: string;
   indicatorPresets?: IndicatorPreset[];
+  hiddenIndicatorKeys?: string[];
   sessionSettings?: TradingSessionSettings;
   chartSettings?: ChartSettings;
   drawingDefaults?: DrawingDefaultsConfig;

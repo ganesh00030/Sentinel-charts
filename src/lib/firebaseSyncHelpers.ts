@@ -79,6 +79,19 @@ export function sanitizeSymbolList(list: string[], maxSymbols = MAX_SYMBOLS_LIST
   return out;
 }
 
+export function normalizeHiddenIndicatorKeys(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.trim().slice(0, 64);
+    if (!cleaned) continue;
+    seen.add(cleaned);
+    if (seen.size >= 50) break;
+  }
+  return Array.from(seen).sort();
+}
+
 export function parseFirebaseUiStateJson(
   raw: string | undefined | null
 ): Record<string, unknown> | null {
@@ -539,6 +552,14 @@ export function buildCanonicalWorkspaceSig(ws: WorkspaceSigInput): string {
         }
       }
       copy.drawingTemplates = normalizedTemplates;
+    }
+    if ('hiddenIndicatorKeys' in copy) {
+      const normalizedHidden = normalizeHiddenIndicatorKeys(copy.hiddenIndicatorKeys);
+      if (normalizedHidden.length > 0) {
+        copy.hiddenIndicatorKeys = normalizedHidden;
+      } else {
+        delete copy.hiddenIndicatorKeys;
+      }
     }
     normalizedRich = copy;
   }

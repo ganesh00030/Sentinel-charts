@@ -28,6 +28,7 @@ import {
   normalizeBybitAccountSlot,
   normalizeIndicatorStyles,
   normalizeRsiConfig,
+  normalizeSmcConfig,
   normalizeTrendlineGeometry,
   sanitizeBybitAccountName,
   upgradeDefaultWatchlistCollectionsIfNeeded,
@@ -323,6 +324,7 @@ import {
   deleteFirebaseNote,
   loadFirebaseBybitAccountNames,
   normalizeDesktopTabsForSync,
+  normalizeHiddenIndicatorKeys,
   normalizeScopedChartViewportState,
   normalizeWorkspacePanesForSync,
   parseFirebaseUiStateJson,
@@ -454,6 +456,7 @@ const BYBIT_EXECUTIONS_STORAGE_KEY = 'sentinel_bybit_executions_v1';
 const BYBIT_EXECUTIONS_SLOT2_STORAGE_KEY = 'sentinel_bybit_executions_slot2_v1';
 const BYBIT_EXECUTIONS_CLEARED_AT_KEY = 'sentinel_bybit_executions_cleared_at_v1';
 const BYBIT_EXECUTIONS_CLEARED_AT_SLOT2_KEY = 'sentinel_bybit_executions_cleared_at_slot2_v1';
+const HIDDEN_INDICATORS_STORAGE_KEY = 'sentinel_hidden_indicators_v1';
 const DEFAULT_RIGHT_SIDEBAR_WIDTH = 364;
 const MIN_RIGHT_SIDEBAR_WIDTH = 260;
 const DEFAULT_FAVORITE_TIMEFRAMES: BybitInterval[] = ['1', '5', '15', '60', '240', 'D'];
@@ -894,7 +897,7 @@ export default function App() {
             ...def.indicators,
             rsiConfig: normalizeRsiConfig(def.indicators.rsiConfig),
             styles: normalizeIndicatorStyles(def.indicators.styles),
-            smc: { ...INITIAL_INDICATORS.smc, ...(def.indicators.smc ?? {}) },
+            smc: normalizeSmcConfig(def.indicators.smc),
           };
         }
       }
@@ -903,6 +906,26 @@ export default function App() {
     }
     return INITIAL_INDICATORS;
   });
+  const [hiddenIndicatorKeys, setHiddenIndicatorKeys] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(HIDDEN_INDICATORS_STORAGE_KEY);
+      if (!raw) return [];
+      return normalizeHiddenIndicatorKeys(JSON.parse(raw));
+    } catch {
+      return [];
+    }
+  });
+  const handleChangeHiddenIndicatorKeys = useCallback((nextKeys: string[]) => {
+    const normalized = normalizeHiddenIndicatorKeys(nextKeys);
+    try {
+      window.localStorage.setItem(HIDDEN_INDICATORS_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {
+      // ignore storage quota
+    }
+    setHiddenIndicatorKeys((prev) =>
+      JSON.stringify(prev) === JSON.stringify(normalized) ? prev : normalized
+    );
+  }, []);
   const [candleStyle, setCandleStyle] = useState<CandleStyleConfig>(() => {
     try {
       const raw = window.localStorage.getItem(INDICATOR_PRESETS_STORAGE_KEY);
@@ -1862,8 +1885,11 @@ export default function App() {
           ...parsed.indicators,
           rsiConfig: normalizeRsiConfig(parsed.indicators.rsiConfig),
           styles: normalizeIndicatorStyles(parsed.indicators.styles),
-          smc: { ...INITIAL_INDICATORS.smc, ...(parsed.indicators.smc ?? {}) },
+          smc: normalizeSmcConfig(parsed.indicators.smc),
         });
+      }
+      if (Array.isArray(parsed.hiddenIndicatorKeys)) {
+        handleChangeHiddenIndicatorKeys(parsed.hiddenIndicatorKeys);
       }
       const mergedSavedChartSettings = parsed.chartSettings
         ? mergeChartSettings(parsed.chartSettings)
@@ -4530,7 +4556,7 @@ export default function App() {
       ...preset.indicators,
       rsiConfig: normalizeRsiConfig(preset.indicators.rsiConfig),
       styles: normalizeIndicatorStyles(preset.indicators.styles),
-      smc: { ...INITIAL_INDICATORS.smc, ...(preset.indicators.smc ?? {}) },
+      smc: normalizeSmcConfig(preset.indicators.smc),
     });
     if (preset.candleStyle) {
       setCandleStyle({ ...preset.candleStyle });
@@ -4902,6 +4928,7 @@ export default function App() {
             panes,
             syncConfig,
             indicators,
+            hiddenIndicatorKeys,
             candleStyle,
             indicatorPresets,
             watchlists,
@@ -4945,6 +4972,7 @@ export default function App() {
       panes,
       syncConfig,
       indicators,
+      hiddenIndicatorKeys,
       candleStyle,
       watchlist: watchlists.find((w) => w.id === 'list-1')?.symbols ?? watchlist,
       watchlists,
@@ -4961,6 +4989,7 @@ export default function App() {
     panes,
     syncConfig,
     indicators,
+    hiddenIndicatorKeys,
     candleStyle,
     watchlist,
     watchlists,
@@ -4983,6 +5012,7 @@ export default function App() {
           panes,
           syncConfig,
           indicators,
+          hiddenIndicatorKeys,
           candleStyle,
           watchlist: watchlists.find((w) => w.id === 'list-1')?.symbols ?? watchlist,
           watchlists,
@@ -5009,6 +5039,7 @@ export default function App() {
           panes,
           syncConfig,
           indicators,
+          hiddenIndicatorKeys,
           candleStyle,
           indicatorPresets,
           watchlists,
@@ -5035,6 +5066,7 @@ export default function App() {
     panes,
     syncConfig,
     indicators,
+    hiddenIndicatorKeys,
     candleStyle,
     watchlist,
     watchlists,
@@ -5077,8 +5109,11 @@ export default function App() {
           ...payload.indicators,
           rsiConfig: normalizeRsiConfig(payload.indicators.rsiConfig),
           styles: normalizeIndicatorStyles(payload.indicators.styles),
-          smc: { ...INITIAL_INDICATORS.smc, ...(payload.indicators.smc ?? {}) },
+          smc: normalizeSmcConfig(payload.indicators.smc),
         });
+      }
+      if (Array.isArray(payload.hiddenIndicatorKeys)) {
+        handleChangeHiddenIndicatorKeys(payload.hiddenIndicatorKeys);
       }
       const mergedBackupChartSettings = payload.chartSettings
         ? mergeChartSettings(payload.chartSettings)
@@ -5442,11 +5477,14 @@ export default function App() {
             ...incomingInd,
             rsiConfig: normalizeRsiConfig(incomingInd.rsiConfig),
             styles: normalizeIndicatorStyles(incomingInd.styles),
-            smc: { ...INITIAL_INDICATORS.smc, ...(incomingInd.smc ?? {}) },
+            smc: normalizeSmcConfig(incomingInd.smc),
           };
           setIndicators((prev) =>
             JSON.stringify(prev) === JSON.stringify(nextInd) ? prev : nextInd
           );
+        }
+        if (Array.isArray(rich.hiddenIndicatorKeys)) {
+          handleChangeHiddenIndicatorKeys(rich.hiddenIndicatorKeys);
         }
         if (rich.candleStyle && typeof rich.candleStyle === 'object') {
           const remoteChartSettings =
@@ -5719,7 +5757,7 @@ export default function App() {
         setSyncNotice((prev) => (prev === input.sourceLabel ? prev : input.sourceLabel!));
       }
     },
-    [workspaceDeviceKind]
+    [workspaceDeviceKind, handleChangeHiddenIndicatorKeys]
   );
 
   applyRemoteWorkspaceUiRef.current = applyRemoteWorkspaceUi;
@@ -6138,6 +6176,7 @@ export default function App() {
       showFloatingFavoritesMobile,
       syncConfig,
       indicators,
+      hiddenIndicatorKeys,
       candleStyle,
       indicatorPresets,
       watchlists,
@@ -6191,6 +6230,7 @@ export default function App() {
     layoutType,
     syncConfig,
     indicators,
+    hiddenIndicatorKeys,
     candleStyle,
     indicatorPresets,
     sessionSettings,
@@ -7985,6 +8025,8 @@ export default function App() {
                         onOpenGoToDate={() => setGoToDateModalOpen(true)}
                         onOpenIndicators={handleOpenIndicators}
                         onChangeIndicators={setIndicators}
+                        hiddenIndicatorKeys={hiddenIndicatorKeys}
+                        onChangeHiddenIndicatorKeys={handleChangeHiddenIndicatorKeys}
                         onToggleCustomScript={handleToggleScript}
                         onTradeFromDrawing={handleSendDrawingToTrade}
                         onActivatePane={() => {

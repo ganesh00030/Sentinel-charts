@@ -366,6 +366,8 @@ interface TradingChartPaneProps {
   onOpenGoToDate?: () => void;
   onOpenIndicators?: (focusKey?: string) => void;
   onChangeIndicators?: (next: IndicatorSettings) => void;
+  hiddenIndicatorKeys?: string[];
+  onChangeHiddenIndicatorKeys?: (next: string[]) => void;
   onToggleCustomScript?: (scriptId: string) => void;
   onTradeFromDrawing?: (draft: Omit<TradeSetupDraft, 'nonce'>) => void;
   onActivatePane: () => void;
@@ -462,6 +464,8 @@ export const TradingChartPane = memo(function TradingChartPane({
   onOpenGoToDate,
   onOpenIndicators,
   onChangeIndicators,
+  hiddenIndicatorKeys: propHiddenIndicatorKeys,
+  onChangeHiddenIndicatorKeys,
   onToggleCustomScript,
   onTradeFromDrawing,
   onActivatePane,
@@ -539,8 +543,8 @@ export const TradingChartPane = memo(function TradingChartPane({
   const magicHiddenDrawingIdsRef = useRef<Set<string>>(new Set());
   const suppressDrawingPersistRef = useRef(false);
 
-  // Per-indicator individual hide/unhide state (separate from removing/disabling) + legend collapse state
-  const [hiddenIndicatorKeys, setHiddenIndicatorKeys] = useState<Set<string>>(() => {
+  // Per-indicator individual hide/unhide state (controlled cross-device via App when provided, with localStorage fallback)
+  const [localHiddenIndicatorKeys, setLocalHiddenIndicatorKeys] = useState<Set<string>>(() => {
     try {
       const raw = localStorage.getItem('sentinel_hidden_indicators_v1');
       if (!raw) return new Set();
@@ -552,8 +556,16 @@ export const TradingChartPane = memo(function TradingChartPane({
       return new Set();
     }
   });
+  const hiddenIndicatorKeys = useMemo(
+    () =>
+      propHiddenIndicatorKeys !== undefined
+        ? new Set(propHiddenIndicatorKeys)
+        : localHiddenIndicatorKeys,
+    [propHiddenIndicatorKeys, localHiddenIndicatorKeys]
+  );
   const hiddenIndicatorKeysRef = useRef<Set<string>>(hiddenIndicatorKeys);
   hiddenIndicatorKeysRef.current = hiddenIndicatorKeys;
+  const prevSyncedHiddenKeysRef = useRef<Set<string>>(hiddenIndicatorKeys);
   const [indicatorsListCollapsed, setIndicatorsListCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('sentinel_indicators_collapsed_v1') === '1';
@@ -5424,11 +5436,13 @@ export const TradingChartPane = memo(function TradingChartPane({
     }
   }, [smcResult, symbol, interval, replayActive, indicators.smc.enabled, triggerSmcStructurePulse]);
 
-  // 4. Fetch real Bybit D/W/M period levels + MTF SMC trend biases when SMC is enabled (staggered to avoid Bybit 10006 rate-limit bursts)
+  // 4. Fetch real Bybit D/W/M period levels (5-bar light fetch) and MTF SMC trend biases ONLY when enabled
   useEffect(() => {
     setPeriodLevels((prev) => (prev.length === 0 ? prev : []));
     setMtfBias((prev) => (Object.keys(prev).length === 0 ? prev : {}));
-    if (!indicators.smc.enabled) return;
+    const showPeriod = indicators.smc.enabled && indicators.smc.showPeriodLevels;
+    const showMtf = indicators.smc.enabled && indicators.smc.showMtfTable;
+    if (!showPeriod && !showMtf) return;
     let cancelled = false;
     htfBuffersRef.current = {
       symbol,
@@ -5438,10 +5452,11 @@ export const TradingChartPane = memo(function TradingChartPane({
     };
 
     const loadStaggered = async () => {
-      const dRes = await fetchKlines({ symbol, interval: 'D', limit: 250 }).catch(() => null);
+      const dLimit = showMtf ? 250 : 5;
+      const dRes = await fetchKlines({ symbol, interval: 'D', limit: dLimit }).catch(() => null);
       if (cancelled) return;
 
-      const [wRes, mRes] = indicators.smc.showPeriodLevels
+      const [wRes, mRes] = showPeriod
         ? await Promise.all([
             fetchKlines({ symbol, interval: 'W', limit: 5 }).catch(() => null),
             fetchKlines({ symbol, interval: 'M', limit: 5 }).catch(() => null),
@@ -5449,13 +5464,17 @@ export const TradingChartPane = memo(function TradingChartPane({
         : [null, null];
       if (cancelled) return;
 
-      setPeriodLevels(
-        extractPeriodLevels({
-          daily: dRes?.klines,
-          weekly: wRes?.klines,
-          monthly: mRes?.klines,
-        })
-      );
+      if (showPeriod) {
+        setPeriodLevels(
+          extractPeriodLevels({
+            daily: dRes?.klines,
+            weekly: wRes?.klines,
+            monthly: mRes?.klines,
+          })
+        );
+      }
+
+      if (!showMtf) return;
 
       const m15Res = await fetchKlines({ symbol, interval: '15', limit: 250 }).catch(() => null);
       if (cancelled) return;
@@ -5496,14 +5515,20 @@ export const TradingChartPane = memo(function TradingChartPane({
     return () => {
       cancelled = true;
     };
-  }, [symbol, indicators.smc.enabled, indicators.smc.showPeriodLevels]);
+  }, [
+    symbol,
+    indicators.smc.enabled,
+    indicators.smc.showPeriodLevels,
+    indicators.smc.showMtfTable,
+  ]);
 
   // 4A. Fetch Higher Timeframe (HTF) candle independent of SMC so it is visible on the default chart view
+  const htfHidden = hiddenIndicatorKeys.has('htf');
   useEffect(() => {
     const showHtf =
       !magicHidden &&
       indicators.smc.showHtfCandle !== false &&
-      !hiddenIndicatorKeys.has('htf');
+      !htfHidden;
     if (!showHtf) return;
 
     const spec = resolveAutoHtfInterval(interval, indicators.smc.htfManualTf);
@@ -5527,6 +5552,7 @@ export const TradingChartPane = memo(function TradingChartPane({
     };
 
     const loadHtfBar = async () => {
+      lastRolloverFetchAt = Date.now();
       if (
         (spec.tf === '60' || spec.tf === '240' || spec.tf === 'D') &&
         htfBuffersRef.current.symbol === symbol &&
@@ -5555,7 +5581,9 @@ export const TradingChartPane = memo(function TradingChartPane({
 
     const handleResumeBackfill = () => {
       if (document.visibilityState === 'visible') {
-        lastRolloverFetchAt = Date.now();
+        const nowMs = Date.now();
+        if (nowMs - lastRolloverFetchAt < 15_000) return;
+        lastRolloverFetchAt = nowMs;
         void loadHtfBar();
       }
     };
@@ -5576,14 +5604,16 @@ export const TradingChartPane = memo(function TradingChartPane({
     magicHidden,
     indicators.smc.showHtfCandle,
     indicators.smc.htfManualTf,
-    hiddenIndicatorKeys,
+    htfHidden,
     scheduleOverlayDraw,
   ]);
 
-  // 4B. Listen for high-timeframe WebSocket events (HTF klines + alert_triggered) to pulse chart structure labels/lines
+  // 4B. Listen for high-timeframe WebSocket events (extra HTF kline streams ONLY when MTF Trend Table is enabled)
   useEffect(() => {
     if (!wsClient || !indicators.smc.enabled) return;
-    const extraHtfIntervals = (['60', '240', 'D'] as const).filter((tf) => tf !== interval);
+    const extraHtfIntervals = indicators.smc.showMtfTable
+      ? (['60', '240', 'D'] as const).filter((tf) => tf !== interval)
+      : [];
     const extraTopics = extraHtfIntervals.map((tf) => `kline.${tf}.${symbol}`);
     if (extraTopics.length > 0) {
       wsClient.subscribe(extraTopics);
@@ -5618,6 +5648,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       }
 
       if (
+        indicatorsRef.current.smc.showMtfTable &&
         msg.type === 'kline' &&
         msg.symbol === symbolRef.current &&
         (msg.interval === '60' || msg.interval === '240' || msg.interval === 'D') &&
@@ -5690,7 +5721,14 @@ export const TradingChartPane = memo(function TradingChartPane({
         wsClient.unsubscribe(extraTopics);
       }
     };
-  }, [wsClient, symbol, interval, indicators.smc.enabled, triggerSmcStructurePulse]);
+  }, [
+    wsClient,
+    symbol,
+    interval,
+    indicators.smc.enabled,
+    indicators.smc.showMtfTable,
+    triggerSmcStructurePulse,
+  ]);
 
   // Stable key for enabled custom scripts so native indicator syncs cleanly when scripts change
   const enabledScriptsKey = useMemo(
@@ -5807,6 +5845,27 @@ export const TradingChartPane = memo(function TradingChartPane({
       setRsiPaneTopPx((prev) => (prev === null ? prev : null));
       if (rsi1AxisTagRef.current) rsi1AxisTagRef.current.style.display = 'none';
       if (rsi2AxisTagRef.current) rsi2AxisTagRef.current.style.display = 'none';
+    }
+
+    const prevHidden = prevSyncedHiddenKeysRef.current;
+    const hiddenKeysChanged =
+      prevHidden !== hiddenIndicatorKeys &&
+      (prevHidden.size !== hiddenIndicatorKeys.size ||
+        Array.from(hiddenIndicatorKeys).some((k) => !prevHidden.has(k)));
+    if (hiddenKeysChanged) {
+      prevSyncedHiddenKeysRef.current = hiddenIndicatorKeys;
+      if (h.custom) {
+        indicatorVersionRef.current += 1;
+        try {
+          h.custom.setInputs({
+            bridgeId: bridgeIdRef.current,
+            version: indicatorVersionRef.current,
+          });
+        } catch {
+          // Ignore stale custom handle
+        }
+      }
+      invalidateVelaScene(chart);
     }
 
     // Balance price vs newly mounted study pane height weights cleanly (mobile RSI panel default height is 50% of desktop)
@@ -8335,14 +8394,19 @@ export const TradingChartPane = memo(function TradingChartPane({
               if (nextHidden) nextSet.add(rowKey);
               else nextSet.delete(rowKey);
               hiddenIndicatorKeysRef.current = nextSet;
-              setHiddenIndicatorKeys(nextSet);
-              try {
-                localStorage.setItem(
-                  'sentinel_hidden_indicators_v1',
-                  JSON.stringify(Array.from(nextSet))
-                );
-              } catch {
-                // Ignore storage quota errors
+              const nextSorted = Array.from(nextSet).sort();
+              if (onChangeHiddenIndicatorKeys) {
+                onChangeHiddenIndicatorKeys(nextSorted);
+              } else {
+                setLocalHiddenIndicatorKeys(nextSet);
+                try {
+                  localStorage.setItem(
+                    'sentinel_hidden_indicators_v1',
+                    JSON.stringify(nextSorted)
+                  );
+                } catch {
+                  // Ignore storage quota errors
+                }
               }
               if (rowKey.startsWith('custom:')) {
                 indicatorVersionRef.current += 1;
