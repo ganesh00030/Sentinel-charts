@@ -1,5 +1,15 @@
 apply plugin: 'com.android.application'
 
+def sentinelKeystorePath = System.getenv('ANDROID_KEYSTORE_PATH')
+def sentinelKeystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
+def sentinelKeyAlias = System.getenv('ANDROID_KEY_ALIAS')
+def sentinelKeyPassword = System.getenv('ANDROID_KEY_PASSWORD')
+def hasSentinelSigning = sentinelKeystorePath &&
+        sentinelKeystorePassword &&
+        sentinelKeyAlias &&
+        sentinelKeyPassword &&
+        file(sentinelKeystorePath).exists()
+
 android {
     namespace = "io.sentinelchart.perpview"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -16,8 +26,26 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        if (hasSentinelSigning) {
+            sentinel {
+                storeFile file(sentinelKeystorePath)
+                storePassword sentinelKeystorePassword
+                keyAlias sentinelKeyAlias
+                keyPassword sentinelKeyPassword
+            }
+        }
+    }
     buildTypes {
+        debug {
+            if (hasSentinelSigning) {
+                signingConfig signingConfigs.sentinel
+            }
+        }
         release {
+            if (hasSentinelSigning) {
+                signingConfig signingConfigs.sentinel
+            }
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

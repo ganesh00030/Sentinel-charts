@@ -1,0 +1,23 @@
+title = "Sentinel Charts Gitleaks Config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Ignore localStorage key name constants (not credentials)"
+regexTarget = "secret"
+regexes = [
+  '''^sentinel_[a-z0-9_]+_v\d+$''',
+]
+
+[[allowlists]]
+description = "Ignore verified dummy values in unit tests only"
+condition = "AND"
+paths = [
+  '''^server/tests/webPushService\.test\.ts$''',
+  '''^server/tests/phase5\.test\.ts$''',
+]
+regexTarget = "secret"
+regexes = [
+  '''^(aBcDeFgHiJkLmNoPqRsT12|zYxWvUtSrQpOnMlKjIhG34|my_secret_1234567890|my_key_12345)$''',
+]
