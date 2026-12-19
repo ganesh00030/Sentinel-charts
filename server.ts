@@ -115,32 +115,76 @@ async function startServer(): Promise<void> {
     next();
   });
 
+  const rateLimitMessage = (msg: string) => ({ error: msg });
+
   const apiLimiter = rateLimit({
     windowMs: 60_000,
     limit: 300,
     standardHeaders: true,
     legacyHeaders: false,
+    message: rateLimitMessage('Too many requests. Please slow down and try again shortly.'),
   });
-  const authLimiter = rateLimit({
+  // Strict brute-force protection only on password-based / credential auth routes
+  const authCredentialLimiter = rateLimit({
     windowMs: 15 * 60_000,
     limit: 30,
     standardHeaders: true,
     legacyHeaders: false,
+    message: rateLimitMessage('Too many sign-in attempts. Please wait a few minutes and try again.'),
+  });
+  // Moderate limit for token/handoff session actions (not password brute-force targets)
+  const authActionLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: rateLimitMessage('Too many authentication requests. Please wait a moment and try again.'),
+  });
+  // High-frequency limit for read-only session checks and Android Google handoff polling
+  const authPollLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: 180,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: rateLimitMessage('Too many session checks. Please wait a moment and try again.'),
   });
   const tradeLimiter = rateLimit({
     windowMs: 60_000,
     limit: 30,
     standardHeaders: true,
     legacyHeaders: false,
+    message: rateLimitMessage('Too many trade requests. Please slow down and try again.'),
   });
   const aiLimiter = rateLimit({
     windowMs: 60_000,
     limit: 10,
     standardHeaders: true,
     legacyHeaders: false,
+    message: rateLimitMessage('AI rate limit reached. Please wait a minute and try again.'),
   });
   app.use('/api', apiLimiter);
-  app.use('/api/auth', authLimiter);
+  app.use(
+    ['/api/auth/login', '/api/auth/register', '/api/auth/terminal-password'],
+    authCredentialLimiter
+  );
+  app.use(
+    [
+      '/api/auth/firebase-session',
+      '/api/auth/google-handoff/start',
+      '/api/auth/google-handoff/complete',
+      '/api/auth/logout-all',
+    ],
+    authActionLimiter
+  );
+  app.use(
+    [
+      '/api/auth/google-handoff/pending',
+      '/api/auth/google-handoff/poll',
+      '/api/auth/session',
+      '/api/auth/me',
+    ],
+    authPollLimiter
+  );
   app.use('/api/trade', tradeLimiter);
   app.use('/api/ai', aiLimiter);
 
