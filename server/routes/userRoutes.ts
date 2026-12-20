@@ -24,6 +24,11 @@ import {
   normalizeTrendlineGeometry,
 } from '../../shared/types.ts';
 import { extractFilledPaperOrders } from '../../shared/orderFillAlerts.ts';
+import {
+  MAX_PAPER_EXECUTIONS,
+  MAX_PAPER_HISTORY,
+  reconcilePaperAccountState,
+} from '../../src/lib/paperTrading.ts';
 import type {
   AlertChannel,
   AlertConditionType,
@@ -347,7 +352,7 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
 
   const history: PaperClosedTrade[] = [];
   if (Array.isArray(r.history)) {
-    for (const item of r.history.slice(0, 200)) {
+    for (const item of r.history.slice(0, MAX_PAPER_HISTORY)) {
       if (!item || typeof item !== 'object') continue;
       const h = item as Record<string, unknown>;
       const id = typeof h.id === 'string' && h.id.trim() ? h.id.trim().slice(0, 80) : '';
@@ -403,7 +408,7 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
 
   const executions: TradeExecutionMarker[] = [];
   if (Array.isArray(r.executions)) {
-    for (const item of r.executions.slice(0, 200)) {
+    for (const item of r.executions.slice(0, MAX_PAPER_EXECUTIONS)) {
       if (!item || typeof item !== 'object') continue;
       const e = item as Record<string, unknown>;
       const id = typeof e.id === 'string' && e.id.trim() ? e.id.trim().slice(0, 96) : '';
@@ -1315,10 +1320,15 @@ export function createUserRouter(
         : undefined;
 
     const existing = db.getPaperAccount(userId);
-    const incomingTs = sanitized.updatedAt ?? Date.now();
+    const isExplicitReset = req.body?.reset === true;
+    const nextState =
+      !isExplicitReset && existing
+        ? reconcilePaperAccountState(sanitized, existing.state)
+        : sanitized;
+    const incomingTs = nextState.updatedAt ?? Date.now();
     // Monotonic server timestamp so rapid updates never go backwards across devices with slight clock skew
     const nextTs = existing ? Math.max(incomingTs, existing.updatedAt + 1) : incomingTs;
-    const saved = db.savePaperAccount(userId, sanitized, nextTs);
+    const saved = db.savePaperAccount(userId, nextState, nextTs);
 
     paperTradingWorker?.refreshUser(userId);
 

@@ -243,7 +243,7 @@ export function buildBoundedUiStateJson(
     if (!trimmed.paperAccount || typeof trimmed.paperAccount !== 'object') return;
     const pa = { ...(trimmed.paperAccount as Record<string, unknown>) };
     if (Array.isArray(pa.executions) && pa.executions.length > execLimit) {
-      pa.executions = pa.executions.slice(-execLimit);
+      pa.executions = pa.executions.slice(0, execLimit);
     }
     if (Array.isArray(pa.history) && pa.history.length > histLimit) {
       pa.history = pa.history.slice(0, histLimit);

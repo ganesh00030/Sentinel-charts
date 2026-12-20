@@ -10,7 +10,8 @@ import type {
 export const PAPER_ACCOUNT_STORAGE_KEY = 'sentinel_paper_account_v1';
 export const PAPER_ACCOUNT_SCOPED_PREFIX = 'sentinel_paper_account_v2:';
 export const DEFAULT_PAPER_BALANCE_USD = 10_000;
-const MAX_PAPER_EXECUTIONS = 200;
+export const MAX_PAPER_HISTORY = 200;
+export const MAX_PAPER_EXECUTIONS = 200;
 
 export function getPaperAccountStorageKey(userId?: string | null): string | null {
   const clean = typeof userId === 'string' ? userId.trim() : '';
@@ -156,9 +157,146 @@ export function hasPaperAccountActivity(state: PaperAccountState): boolean {
   );
 }
 
+export function isBlankResetPaperAccount(state: PaperAccountState): boolean {
+  return (
+    state.positions.length === 0 &&
+    state.orders.length === 0 &&
+    state.history.length === 0 &&
+    (state.executions?.length ?? 0) === 0 &&
+    Math.abs(state.balanceUsd - state.startingBalanceUsd) <= 1e-6
+  );
+}
+
+/**
+ * Deduplicates closed paper trades by `id` (primary wins on collision), sorts newest-first
+ * by `closedAt`, and caps at `limit`.
+ */
+export function mergePaperHistoryById(
+  primary: readonly PaperClosedTrade[],
+  secondary: readonly PaperClosedTrade[],
+  limit = MAX_PAPER_HISTORY
+): PaperClosedTrade[] {
+  const byId = new Map<string, PaperClosedTrade>();
+  for (const item of primary) {
+    if (!item || typeof item.id !== 'string' || !item.id) continue;
+    if (!byId.has(item.id)) byId.set(item.id, item);
+  }
+  for (const item of secondary) {
+    if (!item || typeof item.id !== 'string' || !item.id) continue;
+    if (!byId.has(item.id)) byId.set(item.id, item);
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0))
+    .slice(0, limit);
+}
+
+/**
+ * Deduplicates execution markers by `id` (primary wins on collision), sorts newest-first
+ * by `execTimeMs`, and caps at `limit`.
+ */
+export function mergePaperExecutionsById(
+  primary: readonly TradeExecutionMarker[],
+  secondary: readonly TradeExecutionMarker[],
+  limit = MAX_PAPER_EXECUTIONS
+): TradeExecutionMarker[] {
+  const byId = new Map<string, TradeExecutionMarker>();
+  for (const item of primary) {
+    if (!item || typeof item.id !== 'string' || !item.id) continue;
+    if (!byId.has(item.id)) byId.set(item.id, item);
+  }
+  for (const item of secondary) {
+    if (!item || typeof item.id !== 'string' || !item.id) continue;
+    if (!byId.has(item.id)) byId.set(item.id, item);
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => (b.execTimeMs || 0) - (a.execTimeMs || 0))
+    .slice(0, limit);
+}
+
+/**
+ * Deterministically merges a `secondary` paper account snapshot into `primary`:
+ * - Unions `history` and `executions` by ID so concurrent writes or compacted snapshots
+ *   never silently drop closed trades or execution arrows.
+ * - Prevents already-closed positions (`partial !== true`) or already-filled orders from
+ *   resurrecting if a stale client snapshot arrives after a server fill/close.
+ * - Only adjusts `balanceUsd` for secondary closed trades whose position/order was still
+ *   open in `primary` (never double-counting PnL for older truncated history rows).
+ */
+export function reconcilePaperAccountState(
+  primaryRaw: PaperAccountState,
+  secondaryRaw: PaperAccountState
+): PaperAccountState {
+  const primary = sanitizePaperAccountState(primaryRaw);
+  const secondary = sanitizePaperAccountState(secondaryRaw);
+
+  const mergedHistory = mergePaperHistoryById(
+    primary.history,
+    secondary.history,
+    MAX_PAPER_HISTORY
+  );
+  const mergedExecutions = mergePaperExecutionsById(
+    primary.executions ?? [],
+    secondary.executions ?? [],
+    MAX_PAPER_EXECUTIONS
+  );
+
+  const primaryHistoryIds = new Set(primary.history.map((h) => h.id));
+  const secondaryFullCloseById = new Map<string, PaperClosedTrade>();
+  for (const h of secondary.history) {
+    if (h.partial !== true && !primaryHistoryIds.has(h.id)) {
+      secondaryFullCloseById.set(h.id, h);
+    }
+  }
+
+  let balanceAdjustment = 0;
+  const closedPosIds = new Set<string>();
+  const remainingPositions = primary.positions.filter((pos) => {
+    const closedInSecondary = secondaryFullCloseById.get(pos.id);
+    if (closedInSecondary) {
+      balanceAdjustment += closedInSecondary.pnlUsd;
+      closedPosIds.add(pos.id);
+      return false;
+    }
+    return true;
+  });
+
+  const activeOrClosedIds = new Set<string>();
+  for (const pos of remainingPositions) activeOrClosedIds.add(pos.id);
+  for (const h of mergedHistory) {
+    if (h.partial !== true) activeOrClosedIds.add(h.id);
+  }
+  const remainingOrders = primary.orders.filter((ord) => {
+    if (activeOrClosedIds.has(ord.id)) {
+      const closedInSecondary = secondaryFullCloseById.get(ord.id);
+      if (closedInSecondary && !closedPosIds.has(ord.id)) {
+        balanceAdjustment += closedInSecondary.pnlUsd;
+        closedPosIds.add(ord.id);
+      }
+      return false;
+    }
+    return true;
+  });
+
+  const nextBalanceUsd =
+    balanceAdjustment !== 0
+      ? Math.max(0, primary.balanceUsd + balanceAdjustment)
+      : primary.balanceUsd;
+
+  return {
+    ...primary,
+    balanceUsd: nextBalanceUsd,
+    positions: remainingPositions,
+    orders: remainingOrders,
+    history: mergedHistory,
+    executions: mergedExecutions,
+    updatedAt: Math.max(primary.updatedAt ?? 0, secondary.updatedAt ?? 0),
+  };
+}
+
 /**
  * Merges local and cloud paper accounts without letting a fresh blank device wipe out
- * active desktop/mobile orders, positions, or trade history.
+ * active desktop/mobile orders, positions, or trade history, and preserves closed trades
+ * and execution markers across concurrent edits or compacted snapshots by ID union.
  */
 export function resolveMergedPaperAccount(
   local: PaperAccountState,
@@ -171,10 +309,11 @@ export function resolveMergedPaperAccount(
     };
   }
 
+  const cleanLocal = sanitizePaperAccountState(local);
   const cleanRemote = sanitizePaperAccountState(remote);
-  const localActive = hasPaperAccountActivity(local);
+  const localActive = hasPaperAccountActivity(cleanLocal);
   const remoteActive = hasPaperAccountActivity(cleanRemote);
-  const localTs = local.updatedAt ?? 0;
+  const localTs = cleanLocal.updatedAt ?? 0;
   const remoteTs = cleanRemote.updatedAt ?? 0;
 
   if (remoteActive && !localActive && localTs === 0) {
@@ -182,17 +321,38 @@ export function resolveMergedPaperAccount(
   }
   if (localActive && !remoteActive && remoteTs === 0) {
     return {
-      state: { ...local, updatedAt: localTs || Date.now() },
+      state: { ...cleanLocal, updatedAt: localTs || Date.now() },
       shouldPushLocalToCloud: true,
     };
   }
   if (remoteTs > localTs) {
-    return { state: cleanRemote, shouldPushLocalToCloud: false };
+    // Explicit blank reset on a newer device should clear state cleanly
+    if (isBlankResetPaperAccount(cleanRemote)) {
+      return { state: cleanRemote, shouldPushLocalToCloud: false };
+    }
+    const merged = reconcilePaperAccountState(cleanRemote, cleanLocal);
+    const contributedLocalTrades =
+      merged.history.length > cleanRemote.history.length ||
+      (merged.executions?.length ?? 0) > (cleanRemote.executions?.length ?? 0) ||
+      merged.positions.length !== cleanRemote.positions.length ||
+      merged.orders.length !== cleanRemote.orders.length;
+    return { state: merged, shouldPushLocalToCloud: contributedLocalTrades };
   }
   if (remoteTs === localTs) {
-    return { state: local, shouldPushLocalToCloud: false };
+    const merged = reconcilePaperAccountState(cleanLocal, cleanRemote);
+    const contributedLocalTrades =
+      merged.history.length > cleanRemote.history.length ||
+      (merged.executions?.length ?? 0) > (cleanRemote.executions?.length ?? 0) ||
+      merged.positions.length !== cleanRemote.positions.length ||
+      merged.orders.length !== cleanRemote.orders.length;
+    return { state: merged, shouldPushLocalToCloud: contributedLocalTrades };
   }
-  return { state: local, shouldPushLocalToCloud: true };
+  // Local timestamp is newer: honor explicit local blank reset
+  if (isBlankResetPaperAccount(cleanLocal)) {
+    return { state: cleanLocal, shouldPushLocalToCloud: true };
+  }
+  const merged = reconcilePaperAccountState(cleanLocal, cleanRemote);
+  return { state: merged, shouldPushLocalToCloud: true };
 }
 
 export function loadPaperAccount(userId?: string | null): PaperAccountState {
@@ -734,7 +894,7 @@ export function closePaperPosition(
     ...account,
     balanceUsd: Math.max(0, account.balanceUsd + pnlUsd),
     positions: account.positions.filter((p) => p.id !== positionId),
-    history: [closed, ...account.history].slice(0, 80),
+    history: [closed, ...account.history].slice(0, MAX_PAPER_HISTORY),
     executions: [exitExec, ...(account.executions ?? [])].slice(0, MAX_PAPER_EXECUTIONS),
     updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
   };
@@ -822,7 +982,7 @@ export function closePartialPaperPosition(
     ...account,
     balanceUsd: Math.max(0, account.balanceUsd + pnlUsd),
     positions: nextPositions,
-    history: [closedPart, ...account.history].slice(0, 80),
+    history: [closedPart, ...account.history].slice(0, MAX_PAPER_HISTORY),
     executions: [exitExec, ...(account.executions ?? [])].slice(0, MAX_PAPER_EXECUTIONS),
     updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
   };
@@ -879,7 +1039,7 @@ export function closeAllPaperPositionsForSymbol(
     ...account,
     balanceUsd: Math.max(0, account.balanceUsd + totalPnl),
     positions: account.positions.filter((p) => p.symbol !== symbol),
-    history: [...closedTrades, ...account.history].slice(0, 80),
+    history: [...closedTrades, ...account.history].slice(0, MAX_PAPER_HISTORY),
     executions: [...exitExecs, ...(account.executions ?? [])].slice(0, MAX_PAPER_EXECUTIONS),
     updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
   };
@@ -1214,7 +1374,7 @@ export function evaluatePaperAccountOnPrice(
       balanceUsd,
       positions: [...newlyFilledPositions, ...survivingPositions],
       orders: finalRemainingOrders,
-      history: nextHistory.slice(0, 80),
+      history: nextHistory.slice(0, MAX_PAPER_HISTORY),
       executions: nextExecutions.slice(0, MAX_PAPER_EXECUTIONS),
       updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
     },
@@ -1605,7 +1765,7 @@ export function evaluatePaperAccountOnCandles(
       balanceUsd,
       positions: openPositions,
       orders: openOrders,
-      history: nextHistory.slice(0, 80),
+      history: nextHistory.slice(0, MAX_PAPER_HISTORY),
       executions: nextExecutions.slice(0, MAX_PAPER_EXECUTIONS),
       updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
     },

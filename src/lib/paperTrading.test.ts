@@ -4,6 +4,7 @@ import {
   clearLegacyGlobalPaperAccount,
   clearPaperAccount,
   closeAllPaperPositionsForSymbol,
+  closePaperPosition,
   createDefaultPaperAccount,
   DEFAULT_PAPER_BALANCE_USD,
   evaluatePaperAccountOnCandles,
@@ -11,8 +12,11 @@ import {
   evaluatePaperAccountOnPrices,
   getPaperAccountStorageKey,
   loadPaperAccount,
+  MAX_PAPER_HISTORY,
   PAPER_ACCOUNT_STORAGE_KEY,
   placePaperOrder,
+  reconcilePaperAccountState,
+  resolveMergedPaperAccount,
   resolvePaperAccountStorageOwner,
   reversePaperPosition,
   savePaperAccount,
@@ -1153,6 +1157,146 @@ test('shouldPersistPaperToWorkspace blocks blank unhydrated accounts from overwr
   });
   assert.equal(shouldPersistPaperToWorkspace(active, false, false), false);
   assert.equal(shouldPersistPaperToWorkspace(active, true, false), true);
+});
+
+test('history retains up to MAX_PAPER_HISTORY (200) closed trades instead of truncating at 80', () => {
+  let acc = createDefaultPaperAccount(10_000, 1_700_000_000_000);
+  const seedHistory = Array.from({ length: 120 }, (_, i) => ({
+    id: `hist-seed-${i}`,
+    symbol: 'BTCUSDT',
+    side: 'Buy' as const,
+    qty: 0.01,
+    entryPrice: 60000,
+    exitPrice: 60500,
+    leverage: 10,
+    pnlUsd: 5,
+    reason: 'take_profit' as const,
+    openedAt: 1_700_000_000_000 - (i + 1) * 60_000,
+    closedAt: 1_700_000_000_000 - i * 60_000,
+  }));
+  acc = { ...acc, history: seedHistory };
+  acc = placePaperOrder(acc, {
+    id: 'pos-new-121',
+    symbol: 'ETHUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 1,
+    entryPrice: 3000,
+    livePrice: 3000,
+    leverage: 10,
+    takeProfit: null,
+    stopLoss: null,
+    nowMs: 1_700_000_010_000,
+  });
+  acc = closePaperPosition(acc, 'pos-new-121', 3100, 'manual', 1_700_000_020_000);
+  assert.equal(MAX_PAPER_HISTORY, 200);
+  assert.equal(acc.history.length, 121);
+  assert.equal(acc.history[0].id, 'pos-new-121');
+  assert.equal(acc.history[120].id, 'hist-seed-119');
+});
+
+test('reconcilePaperAccountState unions history & executions by ID, prevents closed trade resurrection, and avoids double-counting PnL', () => {
+  const closedByServer = {
+    id: 'pos-srv-closed',
+    symbol: 'SOLUSDT',
+    side: 'Buy' as const,
+    qty: 10,
+    entryPrice: 150,
+    exitPrice: 165,
+    leverage: 5,
+    pnlUsd: 150,
+    reason: 'take_profit' as const,
+    openedAt: 1_700_000_010_000,
+    closedAt: 1_700_000_050_000,
+  };
+  const olderTruncated = {
+    id: 'hist-older-99',
+    symbol: 'BTCUSDT',
+    side: 'Sell' as const,
+    qty: 0.1,
+    entryPrice: 65000,
+    exitPrice: 64000,
+    leverage: 10,
+    pnlUsd: 100,
+    reason: 'take_profit' as const,
+    openedAt: 1_699_999_000_000,
+    closedAt: 1_699_999_050_000,
+  };
+
+  // Server has closed SOL position + older BTC trade that a stale/truncated client lacked
+  const serverExisting = {
+    ...createDefaultPaperAccount(10_000, 1_700_000_050_000),
+    balanceUsd: 10_250,
+    positions: [],
+    orders: [],
+    history: [closedByServer, olderTruncated],
+    executions: [
+      {
+        id: 'exec-srv-exit',
+        broker: 'paper' as const,
+        symbol: 'SOLUSDT',
+        side: 'Sell' as const,
+        action: 'exit' as const,
+        qty: 10,
+        price: 165,
+        execTimeMs: 1_700_000_050_000,
+        reason: 'take_profit' as const,
+        pnlUsd: 150,
+      },
+    ],
+  };
+
+  // Stale client still holds pos-srv-closed open, lacks olderTruncated (already reflected in client balance 10_100), and adds a new Limit order
+  const staleClient = {
+    ...createDefaultPaperAccount(10_000, 1_700_000_060_000),
+    balanceUsd: 10_100,
+    positions: [
+      {
+        id: 'pos-srv-closed',
+        symbol: 'SOLUSDT',
+        side: 'Buy' as const,
+        qty: 10,
+        entryPrice: 150,
+        leverage: 5,
+        takeProfit: 165,
+        stopLoss: 145,
+        openedAt: 1_700_000_010_000,
+      },
+    ],
+    orders: [
+      {
+        id: 'ord-new-client',
+        symbol: 'ETHUSDT',
+        side: 'Buy' as const,
+        orderType: 'Limit' as const,
+        qty: 1,
+        price: 2900,
+        leverage: 10,
+        takeProfit: 3200,
+        stopLoss: 2800,
+        createdAt: 1_700_000_060_000,
+      },
+    ],
+    history: [],
+    executions: [],
+  };
+
+  const merged = reconcilePaperAccountState(staleClient, serverExisting);
+  assert.equal(merged.positions.length, 0);
+  assert.equal(merged.orders.length, 1);
+  assert.equal(merged.orders[0].id, 'ord-new-client');
+  assert.equal(merged.history.length, 2);
+  assert.equal(merged.history[0].id, 'pos-srv-closed');
+  assert.equal(merged.history[1].id, 'hist-older-99');
+  assert.equal(merged.executions?.length, 1);
+  // Balance adds +150 for pos-srv-closed (was still open on client), NOT +100 for olderTruncated
+  assert.equal(merged.balanceUsd, 10_250);
+
+  // Explicit newer blank reset clears state cleanly
+  const resetState = createDefaultPaperAccount(10_000, 1_700_000_100_000);
+  const afterReset = resolveMergedPaperAccount(serverExisting, resetState);
+  assert.equal(afterReset.state.history.length, 0);
+  assert.equal(afterReset.state.balanceUsd, 10_000);
 });
 
 

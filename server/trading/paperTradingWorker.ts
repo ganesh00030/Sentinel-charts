@@ -436,6 +436,7 @@ export class PaperTradingWorker {
       type: 'paper_account_updated',
       state: saved.state,
       updatedAt: saved.updatedAt,
+      sourceClientId: 'paper-trading-worker',
     });
 
     if (this.onOrderFilled && filledOrders.length > 0) {

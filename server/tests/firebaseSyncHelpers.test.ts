@@ -648,3 +648,32 @@ test('buildBoundedUiStateJson trims bulky UI blobs before dropping paperAccount 
   assert.equal(parsed.paperAccount.orders?.length, 1);
   assert.equal(parsed.paperAccount.history?.length, 1);
 });
+
+test('buildBoundedUiStateJson keeps newest paper executions when compacting newest-first array', () => {
+  const executions = Array.from({ length: 140 }, (_, i) => ({
+    id: `exec-newest-${i}`,
+    symbol: 'BTCUSDT',
+    execTimeMs: 1_700_000_000_000 - i * 1_000,
+    pad: 'x'.repeat(20),
+  }));
+  const raw = JSON.stringify({
+    activeWatchlistId: 'list-1',
+    paperAccount: {
+      balanceUsd: 10000,
+      startingBalanceUsd: 10000,
+      positions: [],
+      orders: [],
+      history: [{ id: 'hist-newest-0', symbol: 'BTCUSDT', pnlUsd: 10 }],
+      executions,
+      updatedAt: 1_700_000_123_000,
+    },
+  });
+  // Force the first compactPaper(100, 100) pass without dropping all executions
+  const bounded = buildBoundedUiStateJson(raw, raw.length - 500);
+  assert.ok(bounded);
+  const parsed = JSON.parse(bounded) as {
+    paperAccount?: { executions?: Array<{ id: string }> };
+  };
+  assert.ok(parsed.paperAccount?.executions && parsed.paperAccount.executions.length > 0);
+  assert.equal(parsed.paperAccount.executions[0].id, 'exec-newest-0');
+});

@@ -985,11 +985,16 @@ export async function fetchPaperAccount(): Promise<{
 
 export async function savePaperAccountCloud(
   state: PaperAccountState,
-  sourceClientId?: string
+  sourceClientId?: string,
+  options?: { reset?: boolean }
 ): Promise<{ paperAccount: PaperAccountState; updatedAt: number }> {
   return apiFetch('/api/user/paper-account', {
     method: 'PUT',
-    body: JSON.stringify({ state, sourceClientId }),
+    body: JSON.stringify({
+      state,
+      sourceClientId,
+      ...(options?.reset ? { reset: true } : {}),
+    }),
   });
 }
 
