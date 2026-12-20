@@ -2585,7 +2585,12 @@ export const TradingChartPane = memo(function TradingChartPane({
   const syncRsiOverlayAfterRender = useCallback((state: VelaRsiOverlayState) => {
     const r1El = rsi1AxisTagRef.current;
     const r2El = rsi2AxisTagRef.current;
-    const isRsiPaneHidden = !Number.isFinite(state.heightPx) || state.heightPx < 16;
+    const isRsiPaneHidden =
+      magicHiddenRef.current ||
+      !indicatorsRef.current.rsi ||
+      hiddenIndicatorKeysRef.current.has('rsi') ||
+      !Number.isFinite(state.heightPx) ||
+      state.heightPx < 16;
     if (isRsiPaneHidden) {
       lastRsiPaneTopPxRef.current = null;
       if (rsiPaneTopRafRef.current !== null) {
@@ -2895,7 +2900,13 @@ export const TradingChartPane = memo(function TradingChartPane({
         };
       },
       getRsiData: (): VelaRsiBridgeData | null => {
-        if (!indicatorsRef.current.rsi) return null;
+        if (
+          magicHiddenRef.current ||
+          !indicatorsRef.current.rsi ||
+          hiddenIndicatorKeysRef.current.has('rsi')
+        ) {
+          return null;
+        }
         const d = indicatorSeriesDataRef.current;
         const cfg = rsiCfgRef.current;
         return {
@@ -5772,6 +5783,8 @@ export const TradingChartPane = memo(function TradingChartPane({
     };
 
     const showInd = !magicHidden;
+    const hiddenKeys = hiddenIndicatorKeysRef.current;
+    const rsiHidden = hiddenKeys.has('rsi');
     syncHandle('ema20', showInd && indicators.ema20, 'sentinel.ema', {
       key: 'ema20',
       color: indicatorStyles.ema20.color,
@@ -5802,7 +5815,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       width: indicatorStyles.bb.lineWidth,
     });
     syncHandle('custom', showInd && enabledScriptsKey.length > 0, 'sentinel.custom');
-    syncHandle('rsi', showInd && indicators.rsi, 'sentinel.dual-rsi');
+    syncHandle('rsi', showInd && indicators.rsi && !rsiHidden, 'sentinel.dual-rsi');
     syncHandle('macd', showInd && indicators.macd, 'sentinel.macd', {
       macdColor: indicatorStyles.macd.macdColor,
       signalColor: indicatorStyles.macd.signalColor,
@@ -5817,7 +5830,6 @@ export const TradingChartPane = memo(function TradingChartPane({
     });
 
     // Apply per-indicator individual visibility flags to mounted Vela native handles
-    const hiddenKeys = hiddenIndicatorKeysRef.current;
     const handleVisibilityPairs: ReadonlyArray<
       readonly [Exclude<keyof VelaIndicatorHandles, 'overlay'>, boolean]
     > = [
@@ -5841,7 +5853,12 @@ export const TradingChartPane = memo(function TradingChartPane({
       }
     }
 
-    if (!showInd || !indicators.rsi || hiddenKeys.has('rsi')) {
+    if (!showInd || !indicators.rsi || rsiHidden) {
+      lastRsiPaneTopPxRef.current = null;
+      if (rsiPaneTopRafRef.current !== null) {
+        cancelAnimationFrame(rsiPaneTopRafRef.current);
+        rsiPaneTopRafRef.current = null;
+      }
       setRsiPaneTopPx((prev) => (prev === null ? prev : null));
       if (rsi1AxisTagRef.current) rsi1AxisTagRef.current.style.display = 'none';
       if (rsi2AxisTagRef.current) rsi2AxisTagRef.current.style.display = 'none';

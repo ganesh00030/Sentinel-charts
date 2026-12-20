@@ -569,9 +569,9 @@ textarea.sentinel-vela-text-editor {
 }
 
 /* Stabilize Vela chart sub-pane legend controls & pane minimize/maximize buttons against hover flicker */
-[data-vela-pane]:not([data-vela-pane='price']) {
+[data-vela-pane]:not([data-vela-pane='price']):not([hidden]) {
   z-index: 22 !important;
-  display: flex !important;
+  display: flex;
   flex-direction: column !important;
   align-items: flex-start !important;
   gap: 3px !important;

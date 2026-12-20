@@ -703,6 +703,31 @@ function createOverlayLayerInstance(): RendererLayerInstance {
   };
 }
 
+export function computeRsiCrossMarkerY(
+  rawY: number,
+  boundsTop: number,
+  height: number,
+  halfH = 5.2,
+  edgePad = 7
+): number | null {
+  if (
+    !Number.isFinite(rawY) ||
+    !Number.isFinite(boundsTop) ||
+    !Number.isFinite(height) ||
+    height < 16
+  ) {
+    return null;
+  }
+  const bottom = boundsTop + height;
+  // Skip markers outside visible pane bounds instead of clamping them onto the top/bottom edge
+  if (rawY < boundsTop - halfH || rawY > bottom + halfH) {
+    return null;
+  }
+  const minY = boundsTop + edgePad;
+  const maxY = bottom - edgePad;
+  return maxY < minY ? (boundsTop + bottom) / 2 : Math.max(minY, Math.min(maxY, rawY));
+}
+
 function createDualRsiLayerInstance(): RendererLayerInstance {
   let canvas: HTMLCanvasElement | null = null;
   return {
@@ -723,14 +748,28 @@ function createDualRsiLayerInstance(): RendererLayerInstance {
       const bridge = bridges.get(payload.bridgeId);
       if (!bridge) return;
 
-      const rsiData = bridge.getRsiData();
-      if (!rsiData || args.bars.length < 2 || args.coords.barCount < 2) return;
-
       const plotWidth = canvas.width / dpr;
       const width = Math.max(1, Math.floor(args.coords.width));
       const height = Math.max(0, Math.floor(args.bounds.height));
       const rightScaleWidth = Math.max(38, Math.round(plotWidth - width));
-      bridge.rsiPaneTopPx = height >= 16 ? args.bounds.top : null;
+
+      const rsiData = bridge.getRsiData();
+      if (!rsiData || args.bars.length < 2 || args.coords.barCount < 2 || height < 16) {
+        bridge.rsiPaneTopPx = null;
+        bridge.onRsiRender({
+          topPx: args.bounds.top,
+          heightPx: 0,
+          rightScaleWidth,
+          rsi1Val: null,
+          rsi1Y: null,
+          rsi2Val: null,
+          rsi2Y: null,
+          rsi2Color: '#10b981',
+        });
+        return;
+      }
+
+      bridge.rsiPaneTopPx = args.bounds.top;
 
       // Paint Regular-only divergence trend segments & 60/40 cross triangles directly inside RSI study pane
       if (
@@ -769,8 +808,6 @@ function createDualRsiLayerInstance(): RendererLayerInstance {
         }
 
         // 2. RSI 1 60/40 1st-Cross Triangle Arrows (TradingView solid blue ▲ at 60 & red ▼ at 40)
-        const minY = args.bounds.top + 7;
-        const maxY = args.bounds.top + height - 7;
         const halfW = 6;
         const halfH = 5.2;
         for (let i = 0; i < rsiData.rsi1CrossSignals.length; i++) {
@@ -783,10 +820,11 @@ function createDualRsiLayerInstance(): RendererLayerInstance {
                 ? rsiData.cfg.upperLevel
                 : rsiData.cfg.lowerLevel;
           const rawY = args.coords.priceToY(levelValue, args.scale, args.bounds);
-          if (!Number.isFinite(x) || !Number.isFinite(rawY)) continue;
+          if (!Number.isFinite(x)) continue;
           if (x < -halfW || x > width + halfW) continue;
 
-          const cy = Math.max(minY, Math.min(maxY, rawY));
+          const cy = computeRsiCrossMarkerY(rawY, args.bounds.top, height, halfH, 7);
+          if (cy === null) continue;
           ctx.beginPath();
           if (sig.direction === 'up') {
             ctx.moveTo(x, cy - halfH);

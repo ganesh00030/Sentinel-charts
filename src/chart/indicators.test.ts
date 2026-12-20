@@ -23,7 +23,11 @@ import {
 } from './indicators.ts';
 import { computeSmcAnalysis, extractPeriodLevels } from './smc.ts';
 import { findSmartMagnetSnap } from './smartMagnet.ts';
-import { buildDualRsiLineWidths, buildDualRsiPriceLines } from './velaPlugins.ts';
+import {
+  buildDualRsiLineWidths,
+  buildDualRsiPriceLines,
+  computeRsiCrossMarkerY,
+} from './velaPlugins.ts';
 import { computeSessionBoxes, getTradingSessionsSnapshot } from '../lib/sessions.ts';
 
 function makeSyntheticCandles(prices: number[]): BybitKline[] {
@@ -850,4 +854,25 @@ test('DEFAULT_SMC_CONFIG disables MTF Trend Table by default and normalizeSmcCon
   const explicitV2 = normalizeSmcConfig({ showMtfTable: true, smcConfigVersion: 2 });
   assert.equal(explicitV2.showMtfTable, true);
   assert.equal(explicitV2.smcConfigVersion, 2);
+});
+
+test('computeRsiCrossMarkerY skips out-of-bounds/collapsed RSI cross markers instead of clamping to pane edge', () => {
+  // Normal in-bounds markers stay at their exact Y coordinate
+  assert.equal(computeRsiCrossMarkerY(460, 400, 150), 460);
+  assert.equal(computeRsiCrossMarkerY(510, 400, 150), 510);
+
+  // Near-edge markers within halfH of the pane border pad cleanly inside the pane
+  assert.equal(computeRsiCrossMarkerY(403, 400, 150), 407);
+  assert.equal(computeRsiCrossMarkerY(548, 400, 150), 543);
+
+  // Far out-of-bounds (e.g., stale/price scale mismatch or zoomed RSI range) must return null, never clamp to top edge
+  assert.equal(computeRsiCrossMarkerY(-5000, 0, 400), null);
+  assert.equal(computeRsiCrossMarkerY(390, 400, 150), null);
+  assert.equal(computeRsiCrossMarkerY(560, 400, 150), null);
+
+  // Collapsed/hidden pane height or non-finite values return null
+  assert.equal(computeRsiCrossMarkerY(450, 400, 0), null);
+  assert.equal(computeRsiCrossMarkerY(450, 400, 12), null);
+  assert.equal(computeRsiCrossMarkerY(Number.NaN, 400, 150), null);
+  assert.equal(computeRsiCrossMarkerY(450, 400, Number.POSITIVE_INFINITY), null);
 });
