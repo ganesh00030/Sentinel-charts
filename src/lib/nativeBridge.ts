@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { PushNotifications } from '@capacitor/push-notifications';
@@ -67,26 +67,7 @@ interface SentinelDevicePlugin {
     versionCode: number;
     packageName: string;
   }>;
-  canInstallPackages(): Promise<{ allowed: boolean }>;
-  openInstallUnknownAppsSettings(): Promise<{ opened: boolean }>;
-  downloadAndInstallApk(options: {
-    url: string;
-    filename?: string;
-  }): Promise<{
-    installed: boolean;
-    permissionRequired?: boolean;
-    downloaded?: boolean;
-    filename?: string;
-  }>;
-  addListener(
-    eventName: 'apkDownloadProgress',
-    listenerFunc: (event: {
-      progressPct: number;
-      downloadedBytes: number;
-      totalBytes: number;
-      stage: 'connecting' | 'downloading' | 'ready';
-    }) => void
-  ): Promise<PluginListenerHandle>;
+  openReleaseDownloadUrl(options: { url: string }): Promise<{ opened: boolean }>;
 }
 
 const SentinelDevice = registerPlugin<SentinelDevicePlugin>('SentinelDevice');
@@ -931,13 +912,6 @@ export interface NativeAppVersionInfo {
   packageName: string;
 }
 
-export interface ApkDownloadProgressEvent {
-  progressPct: number;
-  downloadedBytes: number;
-  totalBytes: number;
-  stage: 'connecting' | 'downloading' | 'ready';
-}
-
 export async function getNativeAppVersionInfo(): Promise<NativeAppVersionInfo | null> {
   if (!isNativeAndroid()) return null;
   try {
@@ -947,62 +921,21 @@ export async function getNativeAppVersionInfo(): Promise<NativeAppVersionInfo | 
   }
 }
 
-export async function canAndroidInstallPackages(): Promise<boolean> {
-  if (!isNativeAndroid()) return false;
-  try {
-    const res = await SentinelDevice.canInstallPackages();
-    return Boolean(res?.allowed);
-  } catch {
-    return true;
-  }
-}
-
-export async function openAndroidInstallUnknownAppsSettings(): Promise<boolean> {
-  if (!isNativeAndroid()) return false;
-  try {
-    const res = await SentinelDevice.openInstallUnknownAppsSettings();
-    return Boolean(res?.opened);
-  } catch {
-    return false;
-  }
-}
-
-export async function downloadAndInstallAndroidApk(options: {
-  url: string;
-  filename?: string;
-  onProgress?: (event: ApkDownloadProgressEvent) => void;
-}): Promise<{
-  installed: boolean;
-  permissionRequired?: boolean;
-  downloaded?: boolean;
-  filename?: string;
+export async function openAndroidReleaseDownload(url: string): Promise<{
+  opened: boolean;
+  usedFallbackBrowser?: boolean;
 }> {
   if (!isNativeAndroid()) {
-    throw new Error('In-app APK installation is only available in the Android app.');
-  }
-  let handle: PluginListenerHandle | null = null;
-  if (options.onProgress) {
-    try {
-      handle = await SentinelDevice.addListener('apkDownloadProgress', options.onProgress);
-    } catch {
-      handle = null;
-    }
+    return { opened: false };
   }
   try {
-    return await SentinelDevice.downloadAndInstallApk({
-      url: options.url,
-      filename: options.filename,
-    });
-  } finally {
-    if (handle) {
-      try {
-        await handle.remove();
-      } catch {
-        // Ignore cleanup failures
-      }
-    }
+    const res = await SentinelDevice.openReleaseDownloadUrl({ url });
+    return { opened: Boolean(res?.opened) };
+  } catch {
+    return { opened: false, usedFallbackBrowser: true };
   }
 }
+
 
 
 

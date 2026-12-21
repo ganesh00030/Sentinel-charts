@@ -144,7 +144,7 @@ jobs:
             echo "ANDROID_KEYSTORE_BASE64 not set; falling back to default ephemeral debug signing."
           fi
 
-      - name: Build Android Debug APK
+      - name: Build Android APK
         working-directory: android
         env:
           ANDROID_VERSION_NAME: ${{ env.VERSION_NAME }}
@@ -155,8 +155,15 @@ jobs:
         run: |
           rm -rf app/build/outputs/apk
           chmod +x gradlew
-          ./gradlew assembleDebug
-          APK_SOURCE="app/build/outputs/apk/debug/app-debug.apk"
+          if [ -n "$ANDROID_KEYSTORE_PATH" ] && [ -f "$ANDROID_KEYSTORE_PATH" ]; then
+            echo "Building signed Release APK (debuggable=false)..."
+            ./gradlew assembleRelease
+            APK_SOURCE="app/build/outputs/apk/release/app-release.apk"
+          else
+            echo "No release keystore set; building Debug APK fallback..."
+            ./gradlew assembleDebug
+            APK_SOURCE="app/build/outputs/apk/debug/app-debug.apk"
+          fi
           if [ ! -s "$APK_SOURCE" ]; then
             echo "::error::Expected APK not produced at $APK_SOURCE"
             exit 1

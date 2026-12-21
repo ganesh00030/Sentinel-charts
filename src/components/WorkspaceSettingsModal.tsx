@@ -8,7 +8,6 @@ import {
   Globe,
   HardDrive,
   RefreshCw,
-  ShieldAlert,
   Sparkles,
   Upload,
   X,
@@ -23,6 +22,7 @@ import {
   formatApkSize,
   getBundledAppVersion,
   getDefaultGithubRepo,
+  isSafeGithubReleaseUrl,
   loadAppUpdaterSettings,
   resolveInstalledAppVersion,
   saveAppUpdaterSettings,
@@ -30,11 +30,8 @@ import {
   type InstalledAppVersion,
 } from '../lib/appUpdater';
 import {
-  canAndroidInstallPackages,
-  downloadAndInstallAndroidApk,
   isNativeAndroid,
-  openAndroidInstallUnknownAppsSettings,
-  type ApkDownloadProgressEvent,
+  openAndroidReleaseDownload,
 } from '../lib/nativeBridge';
 import { ConnectivityDiagnosticsModal } from './ConnectivityDiagnosticsModal';
 import {
@@ -100,9 +97,7 @@ export function WorkspaceSettingsModal({
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
-  const [canInstallApk, setCanInstallApk] = useState<boolean>(true);
   const [downloadingApk, setDownloadingApk] = useState(false);
-  const [downloadProgress, setDownloadProgress] = useState<ApkDownloadProgressEvent | null>(null);
 
   const nativeAndroid = isNativeAndroid();
 
@@ -131,14 +126,10 @@ export function WorkspaceSettingsModal({
       });
 
     void resolveInstalledAppVersion().then((ver) => {
-      if (!cancelled) setInstalledVersion(ver);
+      if (!cancelled) {
+        setInstalledVersion(ver);
+      }
     });
-
-    if (nativeAndroid) {
-      void canAndroidInstallPackages().then((allowed) => {
-        if (!cancelled) setCanInstallApk(allowed);
-      });
-    }
 
     if (focusSection === 'updates') {
       window.setTimeout(() => {
@@ -192,64 +183,39 @@ export function WorkspaceSettingsModal({
     }
   };
 
-  const handleInstallAndroidUpdate = async () => {
+  const handleDownloadUpdateApk = async () => {
     const asset = updateCheckResult?.latest.apkAsset;
-    if (!asset) {
-      setUpdateError('Latest GitHub Release does not contain an .apk asset.');
+    if (!asset || !isSafeGithubReleaseUrl(asset.downloadUrl)) {
+      setUpdateError('Latest release does not contain a valid APK download link.');
       return;
     }
 
     setUpdateError(null);
     setUpdateStatus(null);
-
-    if (nativeAndroid) {
-      const allowed = await canAndroidInstallPackages();
-      setCanInstallApk(allowed);
-      if (!allowed) {
-        await openAndroidInstallUnknownAppsSettings();
-        setUpdateStatus(
-          'Allow "Install unknown apps" for Sentinel Chart Terminal in Android settings, then tap Install APK again.'
-        );
-        return;
-      }
-    }
-
     setDownloadingApk(true);
-    setDownloadProgress({
-      progressPct: 0,
-      downloadedBytes: 0,
-      totalBytes: asset.size || 0,
-      stage: 'connecting',
-    });
 
     try {
-      const res = await downloadAndInstallAndroidApk({
-        url: asset.downloadUrl,
-        filename: asset.name,
-        onProgress: (ev) => {
-          setDownloadProgress(ev);
-        },
-      });
-      if (res.permissionRequired) {
-        setCanInstallApk(false);
-        setUpdateStatus(
-          'APK downloaded. Enable "Install unknown apps" permission and tap Install APK again.'
-        );
-      } else if (res.installed) {
-        setUpdateStatus('Android installer opened — confirm installation to finish updating.');
+      if (nativeAndroid) {
+        const res = await openAndroidReleaseDownload(asset.downloadUrl);
+        if (res.opened) {
+          setUpdateStatus('Download started in Android browser — tap the downloaded APK notification to install.');
+          return;
+        }
       }
+
+      const anchor = document.createElement('a');
+      anchor.href = asset.downloadUrl;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      setUpdateStatus('APK download started in browser.');
     } catch (err) {
-      setUpdateError(err instanceof Error ? err.message : 'Failed to download APK update.');
+      setUpdateError(err instanceof Error ? err.message : 'Unable to start APK download.');
     } finally {
       setDownloadingApk(false);
     }
-  };
-
-  const handleOpenUnknownSources = async () => {
-    await openAndroidInstallUnknownAppsSettings();
-    window.setTimeout(() => {
-      void canAndroidInstallPackages().then(setCanInstallApk);
-    }, 800);
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -390,75 +356,30 @@ export function WorkspaceSettingsModal({
 
                   {updateCheckResult.latest.notes && (
                     <p className="text-[11px] text-muted-foreground whitespace-pre-line line-clamp-4">
-                      {updateCheckResult.latest.notes}
+                      {updateCheckResult.latest.notes.replace(/[*`]/g, '')}
                     </p>
-                  )}
-
-                  {downloadingApk && downloadProgress && (
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[10px] font-mono-tabular text-foreground">
-                        <span>
-                          {downloadProgress.stage === 'connecting'
-                            ? 'Connecting to GitHub...'
-                            : downloadProgress.stage === 'ready'
-                              ? 'Launching Android installer...'
-                              : 'Downloading APK...'}
-                        </span>
-                        <span>
-                          {downloadProgress.progressPct >= 0
-                            ? `${downloadProgress.progressPct}%`
-                            : formatApkSize(downloadProgress.downloadedBytes)}
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-background overflow-hidden">
-                        <div
-                          className="h-full bg-emerald-500 transition-all duration-150"
-                          style={{
-                            width: `${
-                              downloadProgress.progressPct >= 0
-                                ? Math.min(100, Math.max(4, downloadProgress.progressPct))
-                                : 50
-                            }%`,
-                          }}
-                        />
-                      </div>
-                    </div>
                   )}
 
                   {updateCheckResult.latest.apkAsset && (
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       {nativeAndroid ? (
-                        <>
-                          {!canInstallApk && (
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => void handleOpenUnknownSources()}
-                              className="h-8 text-xs gap-1.5 border-amber-500/45 text-amber-300 hover:bg-amber-500/15"
-                            >
-                              <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>Allow Unknown Apps</span>
-                            </Button>
-                          )}
-                          <Button
-                            type="button"
-                            size="sm"
-                            data-testid="install-apk-update-btn"
-                            disabled={downloadingApk}
-                            onClick={() => void handleInstallAndroidUpdate()}
-                            className="h-8 text-xs font-semibold gap-1.5 bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/30"
-                          >
-                            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>
-                              {downloadingApk
-                                ? 'Downloading APK...'
-                                : updateCheckResult.updateAvailable
-                                  ? `Download & Install v${updateCheckResult.latest.version}`
-                                  : `Reinstall v${updateCheckResult.latest.version} APK`}
-                            </span>
-                          </Button>
-                        </>
+                        <Button
+                          type="button"
+                          size="sm"
+                          data-testid="install-apk-update-btn"
+                          disabled={downloadingApk}
+                          onClick={() => void handleDownloadUpdateApk()}
+                          className="h-8 text-xs font-semibold gap-1.5 bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/30"
+                        >
+                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {downloadingApk
+                              ? 'Opening Download...'
+                              : updateCheckResult.updateAvailable
+                                ? `Download Update v${updateCheckResult.latest.version}`
+                                : `Download v${updateCheckResult.latest.version} APK`}
+                          </span>
+                        </Button>
                       ) : (
                         <a
                           href={updateCheckResult.latest.apkAsset.downloadUrl}
