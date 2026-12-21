@@ -400,6 +400,7 @@ function paperAccountContentSig(state: PaperAccountState): string {
     o: state.orders,
     h: state.history,
     e: state.executions ?? [],
+    c: state.cancelledOrderIds ?? {},
   });
 }
 
@@ -1323,6 +1324,8 @@ export default function App() {
   const pendingFirebasePaperRef = useRef<{ uid: string; state: PaperAccountState } | null>(null);
   const lastSyncedPaperSigRef = useRef<string>('');
   const paperCloudPushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const paperCloudPushFirstQueuedAtRef = useRef<number>(0);
+  const pendingPaperPushRef = useRef<(() => void) | null>(null);
   const { firebaseUser, authReady, userDocReady, firebaseError, signOutFirebase } = useFirebase();
   const firebaseUserRef = useRef(firebaseUser);
   firebaseUserRef.current = firebaseUser;
@@ -2214,7 +2217,8 @@ export default function App() {
           return;
         }
         const isAuthoritativeServerExec = msg.sourceClientId === 'paper-trading-worker';
-        const localTs = paperAccountRef.current.updatedAt ?? 0;
+        const curLocal = paperAccountRef.current;
+        const localTs = curLocal.updatedAt ?? 0;
         const rawIncomingTs = msg.updatedAt ?? msg.state?.updatedAt ?? Date.now();
         const incoming = sanitizePaperAccountState({
           ...msg.state,
@@ -2223,14 +2227,22 @@ export default function App() {
             : rawIncomingTs,
         });
         const incomingTs = incoming.updatedAt ?? 0;
+        let nextState: PaperAccountState;
         if (!isAuthoritativeServerExec && localTs > 0 && incomingTs > 0 && incomingTs < localTs) {
-          return;
+          // Local snapshot has a newer clock: preserve pending local reset, otherwise union non-destructively
+          if (isBlankResetPaperAccount(curLocal) || paperResetPendingCloudRef.current) {
+            return;
+          }
+          nextState = reconcilePaperAccountState(curLocal, incoming);
+          if (paperAccountContentSig(nextState) === paperAccountContentSig(curLocal)) {
+            return;
+          }
+        } else {
+          nextState =
+            !isAuthoritativeServerExec && isBlankResetPaperAccount(incoming) && incomingTs > localTs
+              ? incoming
+              : reconcilePaperAccountState(incoming, curLocal);
         }
-        const curLocal = paperAccountRef.current;
-        const nextState =
-          !isAuthoritativeServerExec && isBlankResetPaperAccount(incoming) && incomingTs > localTs
-            ? incoming
-            : reconcilePaperAccountState(incoming, curLocal);
         const sig = paperAccountContentSig(nextState);
         lastSyncedPaperSigRef.current = sig;
         const storageOwner = resolvePaperAccountStorageOwner(
@@ -2555,10 +2567,44 @@ export default function App() {
     };
   }, [isResizingRightSidebar]);
 
+  // Flush any queued paper account cloud push on app background/pagehide without starving rapid updates
+  useEffect(() => {
+    const flushOnBackground = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'hidden') {
+        pendingPaperPushRef.current?.();
+      }
+    };
+    const flushOnUnload = () => {
+      pendingPaperPushRef.current?.();
+    };
+    window.addEventListener('pagehide', flushOnUnload);
+    window.addEventListener('beforeunload', flushOnUnload);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', flushOnBackground);
+    }
+    return () => {
+      window.removeEventListener('pagehide', flushOnUnload);
+      window.removeEventListener('beforeunload', flushOnUnload);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', flushOnBackground);
+      }
+      if (paperCloudPushTimerRef.current) {
+        clearTimeout(paperCloudPushTimerRef.current);
+        paperCloudPushTimerRef.current = null;
+      }
+      pendingPaperPushRef.current?.();
+    };
+  }, []);
+
   // Persist Vela Paper Trading account strictly per signed-in user + sync across that user's devices
   useEffect(() => {
     const activeUserId = user?.id ?? null;
-    if (!activeUserId || paperAccountUserIdRef.current !== activeUserId) return;
+    const activeOwnerId = paperAccountUserIdRef.current;
+    const isActiveSessionOwner =
+      Boolean(activeUserId) &&
+      (activeOwnerId === activeUserId ||
+        (Boolean(firebaseUserRef.current?.uid) && activeUserId === firebaseUserRef.current?.uid));
+    if (!activeUserId || !isActiveSessionOwner) return;
     const storageOwner = resolvePaperAccountStorageOwner(
       activeUserId,
       firebaseUserRef.current?.uid
@@ -2586,6 +2632,7 @@ export default function App() {
 
     if (paperCloudPushTimerRef.current) {
       clearTimeout(paperCloudPushTimerRef.current);
+      paperCloudPushTimerRef.current = null;
     }
 
     const payload: PaperAccountState = {
@@ -2593,6 +2640,7 @@ export default function App() {
       updatedAt: Math.max(Date.now(), (paperAccount.updatedAt ?? 0) + 1),
     };
     const clientId = paperSyncClientIdRef.current;
+    const expectedBackendUserId = paperAccountUserIdRef.current;
 
     const sendReset =
       paperResetPendingCloudRef.current && isBlankResetPaperAccount(payload);
@@ -2602,11 +2650,13 @@ export default function App() {
         clearTimeout(paperCloudPushTimerRef.current);
         paperCloudPushTimerRef.current = null;
       }
-      if (paperAccountUserIdRef.current !== activeUserId) return;
+      paperCloudPushFirstQueuedAtRef.current = 0;
+      pendingPaperPushRef.current = null;
+      if (!expectedBackendUserId || paperAccountUserIdRef.current !== expectedBackendUserId) return;
       lastSyncedPaperSigRef.current = sig;
       void savePaperAccountCloud(payload, clientId, sendReset ? { reset: true } : undefined)
         .then((res) => {
-          if (paperAccountUserIdRef.current !== activeUserId) return;
+          if (paperAccountUserIdRef.current !== expectedBackendUserId) return;
           if (sendReset) {
             paperResetPendingCloudRef.current = false;
           }
@@ -2615,7 +2665,7 @@ export default function App() {
             const serverSig = paperAccountContentSig(serverState);
             if (paperAccountContentSig(paperAccountRef.current) === sig) {
               if (serverSig !== sig) {
-                // Server merged back trades/executions from another device or worker — adopt immediately
+                // Server merged back trades/executions/orders from another device or worker — adopt immediately
                 lastSyncedPaperSigRef.current = serverSig;
                 paperAccountRef.current = serverState;
                 savePaperAccount(serverState, storageOwner);
@@ -2636,7 +2686,7 @@ export default function App() {
         .catch(() => {
           // Reset signature on network failure so next edit or reconnect retries cloud push
           if (
-            paperAccountUserIdRef.current === activeUserId &&
+            paperAccountUserIdRef.current === expectedBackendUserId &&
             lastSyncedPaperSigRef.current === sig
           ) {
             lastSyncedPaperSigRef.current = '';
@@ -2644,31 +2694,14 @@ export default function App() {
         });
     };
 
-    paperCloudPushTimerRef.current = setTimeout(pushNow, 250);
-
-    const flushOnBackground = () => {
-      if (
-        paperCloudPushTimerRef.current &&
-        (typeof document === 'undefined' || document.visibilityState === 'hidden')
-      ) {
-        pushNow();
-      }
-    };
-    window.addEventListener('pagehide', flushOnBackground);
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', flushOnBackground);
+    pendingPaperPushRef.current = pushNow;
+    const now = Date.now();
+    if (paperCloudPushFirstQueuedAtRef.current === 0) {
+      paperCloudPushFirstQueuedAtRef.current = now;
     }
-
-    return () => {
-      window.removeEventListener('pagehide', flushOnBackground);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', flushOnBackground);
-      }
-      if (paperCloudPushTimerRef.current) {
-        clearTimeout(paperCloudPushTimerRef.current);
-        paperCloudPushTimerRef.current = null;
-      }
-    };
+    const elapsedMs = now - paperCloudPushFirstQueuedAtRef.current;
+    const delayMs = elapsedMs >= 1_000 ? 0 : 250;
+    paperCloudPushTimerRef.current = setTimeout(pushNow, delayMs);
   }, [paperAccount, user]);
 
   // Reconcile cloud paper account on app/tab focus, network restore, or background poll so mobile reflects desktop orders even after sleep
@@ -5806,9 +5839,19 @@ export default function App() {
       firebaseUserRef.current?.uid
     );
     if (paperAccountUserIdRef.current !== targetUserId) {
-      if (paperCloudPushTimerRef.current) {
-        clearTimeout(paperCloudPushTimerRef.current);
-        paperCloudPushTimerRef.current = null;
+      const prevOwnerId = paperAccountUserIdRef.current;
+      const inMemoryBeforeAuth = paperAccountRef.current;
+      const isSameUserTransition =
+        prevOwnerId === null ||
+        prevOwnerId === firebaseUserRef.current?.uid ||
+        prevOwnerId === targetUserId;
+      if (!isSameUserTransition) {
+        if (paperCloudPushTimerRef.current) {
+          clearTimeout(paperCloudPushTimerRef.current);
+          paperCloudPushTimerRef.current = null;
+        }
+        paperCloudPushFirstQueuedAtRef.current = 0;
+        pendingPaperPushRef.current = null;
       }
       paperAccountUserIdRef.current = targetUserId;
       paperCloudHydratedRef.current = false;
@@ -5827,6 +5870,12 @@ export default function App() {
       const pendingFb = pendingFirebasePaperRef.current;
       if (pendingFb && firebaseUserRef.current?.uid === pendingFb.uid) {
         scopedLocal = resolveMergedPaperAccount(scopedLocal, pendingFb.state).state;
+      }
+      if (
+        isSameUserTransition &&
+        (hasPaperAccountActivity(inMemoryBeforeAuth) || (inMemoryBeforeAuth.updatedAt ?? 0) > 0)
+      ) {
+        scopedLocal = resolveMergedPaperAccount(scopedLocal, inMemoryBeforeAuth).state;
       }
       paperAccountRef.current = scopedLocal;
       setPaperAccount(scopedLocal);
@@ -6404,6 +6453,25 @@ export default function App() {
     const cachedName = loadCachedFirebaseUsername(firebaseUser.uid);
     if (cachedName) {
       setFirebaseUsername((prev) => prev ?? cachedName);
+    }
+
+    // Immediately hydrate cached local paper orders/positions under fb:<uid> before Render cold-start bridge completes
+    if (paperAccountUserIdRef.current === null) {
+      const preBridgeOwner = resolvePaperAccountStorageOwner(null, firebaseUser.uid);
+      paperAccountUserIdRef.current = firebaseUser.uid;
+      const cachedPaper = loadPaperAccount(preBridgeOwner);
+      const inMem = paperAccountRef.current;
+      const initialPaper =
+        hasPaperAccountActivity(inMem) || (inMem.updatedAt ?? 0) > 0
+          ? resolveMergedPaperAccount(cachedPaper, inMem).state
+          : cachedPaper;
+      if (
+        paperAccountContentSig(initialPaper) !== paperAccountContentSig(inMem) ||
+        (initialPaper.updatedAt ?? 0) !== (inMem.updatedAt ?? 0)
+      ) {
+        paperAccountRef.current = initialPaper;
+        setPaperAccount(initialPaper);
+      }
     }
 
     const nextEmail = firebaseUser.email ?? '';
@@ -7398,6 +7466,8 @@ export default function App() {
       clearTimeout(paperCloudPushTimerRef.current);
       paperCloudPushTimerRef.current = null;
     }
+    paperCloudPushFirstQueuedAtRef.current = 0;
+    pendingPaperPushRef.current = null;
     paperAccountUserIdRef.current = null;
     paperCloudHydratedRef.current = false;
     paperExplicitlyResetRef.current = false;

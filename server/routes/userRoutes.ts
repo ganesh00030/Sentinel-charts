@@ -28,6 +28,7 @@ import {
   MAX_PAPER_EXECUTIONS,
   MAX_PAPER_HISTORY,
   reconcilePaperAccountState,
+  sanitizeCancelledOrderIds,
 } from '../../src/lib/paperTrading.ts';
 import type {
   AlertChannel,
@@ -454,6 +455,7 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
     }
   }
 
+  const cancelledOrderIds = sanitizeCancelledOrderIds(r.cancelledOrderIds);
   const updatedAt =
     typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) && r.updatedAt > 0
       ? Math.round(r.updatedAt)
@@ -466,6 +468,7 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
     orders,
     history,
     executions,
+    ...(cancelledOrderIds ? { cancelledOrderIds } : {}),
     updatedAt,
   };
 }

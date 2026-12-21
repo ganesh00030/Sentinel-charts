@@ -61,6 +61,7 @@ import {
   computeLiveBybitWalletSummary,
 } from '../lib/bybitPnl';
 import {
+  cancelAllPaperOrders,
   cancelPaperOrder,
   canPlacePostOnlyLimitOrder,
   closePaperPosition,
@@ -2451,7 +2452,7 @@ export const TradePanel = memo(function TradePanel({
                     <button
                       type="button"
                       onClick={() => {
-                        setPaperAccount((prev) => ({ ...prev, orders: [] }));
+                        setPaperAccount((prev) => cancelAllPaperOrders(prev));
                         setNotice('Canceled all open paper orders.');
                       }}
                       className="text-rose-400 hover:underline cursor-pointer normal-case"

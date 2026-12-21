@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  cancelAllPaperOrders,
+  cancelPaperOrder,
   clearLegacyGlobalPaperAccount,
   clearPaperAccount,
   closeAllPaperPositionsForSymbol,
@@ -14,6 +16,7 @@ import {
   loadPaperAccount,
   MAX_PAPER_HISTORY,
   PAPER_ACCOUNT_STORAGE_KEY,
+  placePaperOcoOrders,
   placePaperOrder,
   reconcilePaperAccountState,
   resolveMergedPaperAccount,
@@ -1298,6 +1301,219 @@ test('reconcilePaperAccountState unions history & executions by ID, prevents clo
   assert.equal(afterReset.state.history.length, 0);
   assert.equal(afterReset.state.balanceUsd, 10_000);
 });
+
+test('resolveMergedPaperAccount and reconcilePaperAccountState preserve concurrent open orders and positions across devices even with clock skew', () => {
+  const base = createDefaultPaperAccount(10_000, 1_700_000_000_000);
+
+  // Device A (server) has an open XVSUSDT limit order and an open BTC position
+  let serverAcc = placePaperOrder(base, {
+    id: 'ord-xvs-desktop',
+    symbol: 'XVSUSDT',
+    side: 'Sell',
+    orderType: 'Limit',
+    qty: 100,
+    entryPrice: 2.27,
+    livePrice: 2.13,
+    leverage: 10,
+    takeProfit: 2.14,
+    stopLoss: 2.33,
+    nowMs: 1_700_000_010_000,
+  });
+  serverAcc = placePaperOrder(serverAcc, {
+    id: 'pos-btc-desktop',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 0.1,
+    entryPrice: 60_000,
+    livePrice: 60_000,
+    leverage: 10,
+    takeProfit: 63_000,
+    stopLoss: 58_500,
+    nowMs: 1_700_000_020_000,
+  });
+
+  // Device B (mobile with +60s clock skew) places its own ETHUSDT limit order before seeing XVSUSDT/BTCUSDT
+  const mobileAcc = placePaperOrder(base, {
+    id: 'ord-eth-mobile',
+    symbol: 'ETHUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 2,
+    entryPrice: 2_800,
+    livePrice: 2_950,
+    leverage: 10,
+    takeProfit: 3_100,
+    stopLoss: 2_700,
+    nowMs: 1_700_000_080_000,
+  });
+
+  // Even though mobile updatedAt > server updatedAt, BOTH orders and the open BTC position survive
+  const merged = resolveMergedPaperAccount(mobileAcc, serverAcc);
+  assert.equal(merged.shouldPushLocalToCloud, true);
+  assert.deepEqual(
+    merged.state.orders.map((o) => o.id).sort(),
+    ['ord-eth-mobile', 'ord-xvs-desktop']
+  );
+  assert.deepEqual(merged.state.positions.map((p) => p.id), ['pos-btc-desktop']);
+
+  // Also test primary winning on level edits for the same order ID while preserving secondary-only orders
+  const desktopEdited = updatePaperOrderLevels(serverAcc, 'ord-xvs-desktop', {
+    price: 2.28,
+    takeProfit: 2.12,
+  });
+  const mergedWithEdit = reconcilePaperAccountState(desktopEdited, mobileAcc);
+  const editedOrd = mergedWithEdit.orders.find((o) => o.id === 'ord-xvs-desktop');
+  assert.equal(editedOrd?.price, 2.28);
+  assert.equal(editedOrd?.takeProfit, 2.12);
+  assert.ok(mergedWithEdit.orders.some((o) => o.id === 'ord-eth-mobile'));
+});
+
+test('explicit cancelPaperOrder, cancelAllPaperOrders, and OCO sibling cancel never resurrect from stale snapshots', () => {
+  let acc = createDefaultPaperAccount(10_000, 1_700_000_000_000);
+  acc = placePaperOrder(acc, {
+    id: 'ord-keep',
+    symbol: 'XVSUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 50,
+    entryPrice: 2.0,
+    livePrice: 2.15,
+    leverage: 10,
+    takeProfit: 2.3,
+    stopLoss: 1.9,
+    nowMs: 1_700_000_010_000,
+  });
+  acc = placePaperOrder(acc, {
+    id: 'ord-cancel-me',
+    symbol: 'SOLUSDT',
+    side: 'Sell',
+    orderType: 'Limit',
+    qty: 5,
+    entryPrice: 180,
+    livePrice: 160,
+    leverage: 10,
+    takeProfit: 150,
+    stopLoss: 190,
+    nowMs: 1_700_000_020_000,
+  });
+
+  // Stale desktop snapshot still has ord-cancel-me AND concurrently added ord-new-desktop
+  const staleRemoteWithConcurrent = placePaperOrder(acc, {
+    id: 'ord-new-desktop',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 0.1,
+    entryPrice: 58_000,
+    livePrice: 60_000,
+    leverage: 10,
+    takeProfit: 62_000,
+    stopLoss: 57_000,
+    nowMs: 1_700_000_030_000,
+  });
+
+  // Mobile cancels ord-cancel-me cleanly
+  const mobileCancelled = cancelPaperOrder(acc, 'ord-cancel-me');
+  assert.equal(mobileCancelled.orders.length, 1);
+  assert.ok((mobileCancelled.cancelledOrderIds?.['ord-cancel-me'] ?? 0) > 0);
+
+  // Merge: ord-cancel-me stays deleted, while ord-keep and ord-new-desktop remain active
+  const mergedSingle = resolveMergedPaperAccount(mobileCancelled, staleRemoteWithConcurrent);
+  assert.deepEqual(
+    mergedSingle.state.orders.map((o) => o.id).sort(),
+    ['ord-keep', 'ord-new-desktop']
+  );
+
+  // Bulk cancel clears all orders currently held and prevents stale resurrection
+  const bulkCleared = cancelAllPaperOrders(acc);
+  assert.equal(bulkCleared.orders.length, 0);
+  const mergedBulk = reconcilePaperAccountState(bulkCleared, acc);
+  assert.equal(mergedBulk.orders.length, 0);
+
+  // OCO sibling cancellation records tombstone so stale snapshot cannot resurrect filled sibling
+  const ocoRes = placePaperOcoOrders(createDefaultPaperAccount(10_000, 1_700_000_000_000), {
+    ocoGroupId: 'oco-sync-1',
+    symbol: 'BTCUSDT',
+    leverage: 10,
+    livePrice: 60_000,
+    nowMs: 1_700_000_005_000,
+    primary: {
+      id: 'oco-buy',
+      side: 'Buy',
+      orderType: 'Limit',
+      qty: 0.1,
+      entryPrice: 59_000,
+      takeProfit: 62_000,
+      stopLoss: 58_000,
+    },
+    secondary: {
+      id: 'oco-sell',
+      side: 'Sell',
+      orderType: 'Stop',
+      qty: 0.1,
+      entryPrice: 57_000,
+      takeProfit: 54_000,
+      stopLoss: 58_500,
+    },
+  });
+  assert.equal(ocoRes.placed, true);
+  const filledOco = evaluatePaperAccountOnPrice(
+    ocoRes.next,
+    'BTCUSDT',
+    58_900,
+    1_700_000_050_000,
+    1_700_000_050_000
+  );
+  assert.equal(filledOco.changed, true);
+  assert.equal(filledOco.next.positions.length, 1);
+  assert.equal(filledOco.next.orders.length, 0);
+  assert.ok((filledOco.next.cancelledOrderIds?.['oco-sell'] ?? 0) > 0);
+
+  const reconciledOco = reconcilePaperAccountState(filledOco.next, ocoRes.next);
+  assert.equal(reconciledOco.orders.length, 0);
+  assert.equal(reconciledOco.positions.length, 1);
+});
+
+test('reconcilePaperAccountState adopts filled position from server and removes duplicate pending order even when stale client has newer updatedAt', () => {
+  const placed = placePaperOrder(createDefaultPaperAccount(10_000, 1_700_000_000_000), {
+    id: 'ord-fill-race',
+    symbol: 'XVSUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 100,
+    entryPrice: 2.1,
+    livePrice: 2.2,
+    leverage: 10,
+    takeProfit: 2.4,
+    stopLoss: 2.0,
+    nowMs: 1_700_000_010_000,
+  });
+
+  // Server worker filled ord-fill-race into an open position
+  const serverFilled = evaluatePaperAccountOnPrice(
+    placed,
+    'XVSUSDT',
+    2.09,
+    1_700_000_020_000,
+    1_700_000_020_000
+  );
+  assert.equal(serverFilled.changed, true);
+  assert.equal(serverFilled.next.positions.length, 1);
+  assert.equal(serverFilled.next.orders.length, 0);
+
+  // Stale client still has ord-fill-race pending with higher clock-skew updatedAt
+  const staleClientWithSkew = {
+    ...placed,
+    updatedAt: 1_700_000_090_000,
+  };
+
+  const merged = resolveMergedPaperAccount(staleClientWithSkew, serverFilled.next);
+  assert.equal(merged.state.positions.length, 1);
+  assert.equal(merged.state.positions[0].id, 'ord-fill-race');
+  assert.equal(merged.state.orders.length, 0);
+});
+
 
 
 

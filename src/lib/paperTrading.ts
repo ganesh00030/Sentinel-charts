@@ -12,6 +12,9 @@ export const PAPER_ACCOUNT_SCOPED_PREFIX = 'sentinel_paper_account_v2:';
 export const DEFAULT_PAPER_BALANCE_USD = 10_000;
 export const MAX_PAPER_HISTORY = 200;
 export const MAX_PAPER_EXECUTIONS = 200;
+export const MAX_PAPER_ORDERS = 100;
+export const MAX_PAPER_POSITIONS = 100;
+export const MAX_CANCELLED_ORDER_IDS = 200;
 
 export function getPaperAccountStorageKey(userId?: string | null): string | null {
   const clean = typeof userId === 'string' ? userId.trim() : '';
@@ -122,9 +125,74 @@ function sanitizePaperExecutions(raw: unknown): TradeExecutionMarker[] {
   return out.slice(0, MAX_PAPER_EXECUTIONS);
 }
 
+export function sanitizeCancelledOrderIds(
+  raw: unknown,
+  limit = MAX_CANCELLED_ORDER_IDS
+): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const entries: Array<[string, number]> = [];
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanId = typeof key === 'string' ? key.trim().slice(0, 96) : '';
+    if (!cleanId) continue;
+    if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) continue;
+    entries.push([cleanId, Math.round(val)]);
+  }
+  if (entries.length === 0) return undefined;
+  entries.sort((a, b) => b[1] - a[1]);
+  const out: Record<string, number> = {};
+  for (const [id, ts] of entries.slice(0, limit)) {
+    out[id] = ts;
+  }
+  return out;
+}
+
+export function mergeCancelledOrderIds(
+  primary?: Record<string, number> | null,
+  secondary?: Record<string, number> | null,
+  limit = MAX_CANCELLED_ORDER_IDS
+): Record<string, number> | undefined {
+  const merged = new Map<string, number>();
+  for (const src of [primary, secondary]) {
+    if (!src || typeof src !== 'object') continue;
+    for (const [id, ts] of Object.entries(src)) {
+      const cleanId = typeof id === 'string' ? id.trim().slice(0, 96) : '';
+      if (!cleanId || typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) continue;
+      const rounded = Math.round(ts);
+      const prev = merged.get(cleanId) ?? 0;
+      if (rounded > prev) merged.set(cleanId, rounded);
+    }
+  }
+  if (merged.size === 0) return undefined;
+  const sorted = Array.from(merged.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit);
+  const out: Record<string, number> = {};
+  for (const [id, ts] of sorted) {
+    out[id] = ts;
+  }
+  return out;
+}
+
+function recordCancelledOrderIds(
+  existing: Record<string, number> | undefined,
+  ids: readonly string[],
+  cancelledAtMs: number
+): Record<string, number> | undefined {
+  if (ids.length === 0) return existing;
+  const addition: Record<string, number> = {};
+  const ts = Math.max(1, Math.round(cancelledAtMs));
+  for (const id of ids) {
+    if (typeof id === 'string' && id.trim()) {
+      addition[id.trim().slice(0, 96)] = ts;
+    }
+  }
+  return mergeCancelledOrderIds(addition, existing, MAX_CANCELLED_ORDER_IDS);
+}
+
 export function sanitizePaperAccountState(raw: unknown): PaperAccountState {
   if (!raw || typeof raw !== 'object') return createDefaultPaperAccount();
   const parsed = raw as Partial<PaperAccountState>;
+  const cancelledOrderIds = sanitizeCancelledOrderIds(parsed.cancelledOrderIds);
   return {
     balanceUsd:
       typeof parsed.balanceUsd === 'number' && Number.isFinite(parsed.balanceUsd)
@@ -140,6 +208,7 @@ export function sanitizePaperAccountState(raw: unknown): PaperAccountState {
     orders: Array.isArray(parsed.orders) ? parsed.orders : [],
     history: Array.isArray(parsed.history) ? parsed.history : [],
     executions: sanitizePaperExecutions(parsed.executions),
+    ...(cancelledOrderIds ? { cancelledOrderIds } : {}),
     updatedAt:
       typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) && parsed.updatedAt >= 0
         ? parsed.updatedAt
@@ -215,10 +284,11 @@ export function mergePaperExecutionsById(
 
 /**
  * Deterministically merges a `secondary` paper account snapshot into `primary`:
- * - Unions `history` and `executions` by ID so concurrent writes or compacted snapshots
- *   never silently drop closed trades or execution arrows.
- * - Prevents already-closed positions (`partial !== true`) or already-filled orders from
- *   resurrecting if a stale client snapshot arrives after a server fill/close.
+ * - Unions `orders` and open `positions` by ID (with `primary` winning on matching IDs) so
+ *   concurrent multi-device order placements or compacted snapshots never drop resting orders.
+ * - Excludes orders recorded in `cancelledOrderIds` (explicit single/bulk/OCO cancellations) and
+ *   orders/positions already filled or fully closed (`partial !== true`).
+ * - Unions `history` and `executions` by ID so closed trades or execution arrows are never lost.
  * - Only adjusts `balanceUsd` for secondary closed trades whose position/order was still
  *   open in `primary` (never double-counting PnL for older truncated history rows).
  */
@@ -239,6 +309,11 @@ export function reconcilePaperAccountState(
     secondary.executions ?? [],
     MAX_PAPER_EXECUTIONS
   );
+  const mergedCancelled = mergeCancelledOrderIds(
+    primary.cancelledOrderIds,
+    secondary.cancelledOrderIds,
+    MAX_CANCELLED_ORDER_IDS
+  );
 
   const primaryHistoryIds = new Set(primary.history.map((h) => h.id));
   const secondaryFullCloseById = new Map<string, PaperClosedTrade>();
@@ -250,7 +325,7 @@ export function reconcilePaperAccountState(
 
   let balanceAdjustment = 0;
   const closedPosIds = new Set<string>();
-  const remainingPositions = primary.positions.filter((pos) => {
+  const primaryPositions = primary.positions.filter((pos) => {
     const closedInSecondary = secondaryFullCloseById.get(pos.id);
     if (closedInSecondary) {
       balanceAdjustment += closedInSecondary.pnlUsd;
@@ -260,18 +335,81 @@ export function reconcilePaperAccountState(
     return true;
   });
 
-  const activeOrClosedIds = new Set<string>();
-  for (const pos of remainingPositions) activeOrClosedIds.add(pos.id);
+  const mergedFullClosedIds = new Set<string>();
   for (const h of mergedHistory) {
-    if (h.partial !== true) activeOrClosedIds.add(h.id);
+    if (h.partial !== true) mergedFullClosedIds.add(h.id);
   }
-  const remainingOrders = primary.orders.filter((ord) => {
+
+  const primaryPosIds = new Set(primary.positions.map((p) => p.id));
+  let oldestPrimaryClosedAt = 0;
+  if (primary.history.length >= MAX_PAPER_HISTORY) {
+    let minClosed = Number.POSITIVE_INFINITY;
+    for (const h of primary.history) {
+      if (typeof h.closedAt === 'number' && Number.isFinite(h.closedAt) && h.closedAt > 0 && h.closedAt < minClosed) {
+        minClosed = h.closedAt;
+      }
+    }
+    if (Number.isFinite(minClosed)) oldestPrimaryClosedAt = minClosed;
+  }
+
+  const remainingPositions: PaperPosition[] = [...primaryPositions];
+  const seenPosIds = new Set(remainingPositions.map((p) => p.id));
+  for (const pos of secondary.positions) {
+    if (!pos || typeof pos.id !== 'string' || !pos.id) continue;
+    if (seenPosIds.has(pos.id) || primaryPosIds.has(pos.id)) continue;
+    if (mergedFullClosedIds.has(pos.id)) continue;
+    if (oldestPrimaryClosedAt > 0 && pos.openedAt > 0 && pos.openedAt < oldestPrimaryClosedAt) {
+      continue;
+    }
+    seenPosIds.add(pos.id);
+    remainingPositions.push(pos);
+  }
+
+  const activeOrClosedIds = new Set<string>(mergedFullClosedIds);
+  for (const pos of remainingPositions) activeOrClosedIds.add(pos.id);
+
+  let oldestPrimaryCancelledAt = 0;
+  if (primary.cancelledOrderIds && Object.keys(primary.cancelledOrderIds).length >= MAX_CANCELLED_ORDER_IDS) {
+    let minCancel = Number.POSITIVE_INFINITY;
+    for (const ts of Object.values(primary.cancelledOrderIds)) {
+      if (ts > 0 && ts < minCancel) minCancel = ts;
+    }
+    if (Number.isFinite(minCancel)) oldestPrimaryCancelledAt = minCancel;
+  }
+
+  const combinedOrders: PaperOrder[] = [];
+  const seenOrderIds = new Set<string>();
+  for (const ord of primary.orders) {
+    if (!ord || typeof ord.id !== 'string' || !ord.id || seenOrderIds.has(ord.id)) continue;
+    seenOrderIds.add(ord.id);
+    combinedOrders.push(ord);
+  }
+  const primaryOrderIds = new Set(seenOrderIds);
+  for (const ord of secondary.orders) {
+    if (!ord || typeof ord.id !== 'string' || !ord.id || seenOrderIds.has(ord.id)) continue;
+    if (
+      !primaryOrderIds.has(ord.id) &&
+      oldestPrimaryCancelledAt > 0 &&
+      ord.createdAt > 0 &&
+      ord.createdAt < oldestPrimaryCancelledAt
+    ) {
+      continue;
+    }
+    seenOrderIds.add(ord.id);
+    combinedOrders.push(ord);
+  }
+
+  const remainingOrders = combinedOrders.filter((ord) => {
     if (activeOrClosedIds.has(ord.id)) {
       const closedInSecondary = secondaryFullCloseById.get(ord.id);
       if (closedInSecondary && !closedPosIds.has(ord.id)) {
         balanceAdjustment += closedInSecondary.pnlUsd;
         closedPosIds.add(ord.id);
       }
+      return false;
+    }
+    const cancelledAt = mergedCancelled?.[ord.id];
+    if (typeof cancelledAt === 'number' && cancelledAt >= (ord.createdAt || 0)) {
       return false;
     }
     return true;
@@ -285,18 +423,45 @@ export function reconcilePaperAccountState(
   return {
     ...primary,
     balanceUsd: nextBalanceUsd,
-    positions: remainingPositions,
-    orders: remainingOrders,
+    positions: remainingPositions.slice(0, MAX_PAPER_POSITIONS),
+    orders: remainingOrders.slice(0, MAX_PAPER_ORDERS),
     history: mergedHistory,
     executions: mergedExecutions,
+    ...(mergedCancelled ? { cancelledOrderIds: mergedCancelled } : {}),
     updatedAt: Math.max(primary.updatedAt ?? 0, secondary.updatedAt ?? 0),
   };
 }
 
+function didMergeChangeRemote(merged: PaperAccountState, remote: PaperAccountState): boolean {
+  if (
+    merged.history.length !== remote.history.length ||
+    (merged.executions?.length ?? 0) !== (remote.executions?.length ?? 0) ||
+    merged.positions.length !== remote.positions.length ||
+    merged.orders.length !== remote.orders.length
+  ) {
+    return true;
+  }
+  const remotePosIds = new Set(remote.positions.map((p) => p.id));
+  if (merged.positions.some((p) => !remotePosIds.has(p.id))) return true;
+  const remoteOrdIds = new Set(remote.orders.map((o) => o.id));
+  if (merged.orders.some((o) => !remoteOrdIds.has(o.id))) return true;
+  const remoteHistIds = new Set(remote.history.map((h) => h.id));
+  if (merged.history.some((h) => !remoteHistIds.has(h.id))) return true;
+  const remoteExecIds = new Set((remote.executions ?? []).map((e) => e.id));
+  if ((merged.executions ?? []).some((e) => !remoteExecIds.has(e.id))) return true;
+  if (merged.cancelledOrderIds) {
+    const remoteCancelled = remote.cancelledOrderIds ?? {};
+    for (const id of Object.keys(merged.cancelledOrderIds)) {
+      if (remoteCancelled[id] === undefined) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Merges local and cloud paper accounts without letting a fresh blank device wipe out
- * active desktop/mobile orders, positions, or trade history, and preserves closed trades
- * and execution markers across concurrent edits or compacted snapshots by ID union.
+ * active desktop/mobile orders, positions, or trade history, and preserves active orders,
+ * closed trades, and execution markers across concurrent edits or compacted snapshots by ID union.
  */
 export function resolveMergedPaperAccount(
   local: PaperAccountState,
@@ -331,21 +496,11 @@ export function resolveMergedPaperAccount(
       return { state: cleanRemote, shouldPushLocalToCloud: false };
     }
     const merged = reconcilePaperAccountState(cleanRemote, cleanLocal);
-    const contributedLocalTrades =
-      merged.history.length > cleanRemote.history.length ||
-      (merged.executions?.length ?? 0) > (cleanRemote.executions?.length ?? 0) ||
-      merged.positions.length !== cleanRemote.positions.length ||
-      merged.orders.length !== cleanRemote.orders.length;
-    return { state: merged, shouldPushLocalToCloud: contributedLocalTrades };
+    return { state: merged, shouldPushLocalToCloud: didMergeChangeRemote(merged, cleanRemote) };
   }
   if (remoteTs === localTs) {
     const merged = reconcilePaperAccountState(cleanLocal, cleanRemote);
-    const contributedLocalTrades =
-      merged.history.length > cleanRemote.history.length ||
-      (merged.executions?.length ?? 0) > (cleanRemote.executions?.length ?? 0) ||
-      merged.positions.length !== cleanRemote.positions.length ||
-      merged.orders.length !== cleanRemote.orders.length;
-    return { state: merged, shouldPushLocalToCloud: contributedLocalTrades };
+    return { state: merged, shouldPushLocalToCloud: didMergeChangeRemote(merged, cleanRemote) };
   }
   // Local timestamp is newer: honor explicit local blank reset
   if (isBlankResetPaperAccount(cleanLocal)) {
@@ -1074,19 +1229,29 @@ export function reversePaperPosition(
 export function cancelPaperOrder(account: PaperAccountState, orderId: string): PaperAccountState {
   const nextOrders = account.orders.filter((o) => o.id !== orderId);
   if (nextOrders.length === account.orders.length) return account;
+  const nextUpdatedAt = Math.max(Date.now(), (account.updatedAt ?? 0) + 1);
+  const cancelledOrderIds = recordCancelledOrderIds(account.cancelledOrderIds, [orderId], nextUpdatedAt);
   return {
     ...account,
     orders: nextOrders,
-    updatedAt: Math.max(Date.now(), (account.updatedAt ?? 0) + 1),
+    ...(cancelledOrderIds ? { cancelledOrderIds } : {}),
+    updatedAt: nextUpdatedAt,
   };
 }
 
 export function cancelAllPaperOrders(account: PaperAccountState): PaperAccountState {
   if (account.orders.length === 0) return account;
+  const nextUpdatedAt = Math.max(Date.now(), (account.updatedAt ?? 0) + 1);
+  const cancelledOrderIds = recordCancelledOrderIds(
+    account.cancelledOrderIds,
+    account.orders.map((o) => o.id),
+    nextUpdatedAt
+  );
   return {
     ...account,
     orders: [],
-    updatedAt: Math.max(Date.now(), (account.updatedAt ?? 0) + 1),
+    ...(cancelledOrderIds ? { cancelledOrderIds } : {}),
+    updatedAt: nextUpdatedAt,
   };
 }
 
@@ -1297,9 +1462,11 @@ export function evaluatePaperAccountOnPrice(
 
   // 2. Check pending Limit / Stop orders created at or before this tick for fill (with OCO sibling cancellation)
   const triggeredOcoGroups = new Set<string>();
+  const cancelledOcoOrderIds: string[] = [];
   for (const ord of account.orders) {
     if (ord.ocoGroupId && triggeredOcoGroups.has(ord.ocoGroupId)) {
       changed = true;
+      cancelledOcoOrderIds.push(ord.id);
       continue;
     }
     if (ord.symbol !== symbol || safePriceTimeMs < ord.createdAt) {
@@ -1358,12 +1525,25 @@ export function evaluatePaperAccountOnPrice(
 
   const finalRemainingOrders =
     triggeredOcoGroups.size > 0
-      ? remainingOrders.filter((o) => !o.ocoGroupId || !triggeredOcoGroups.has(o.ocoGroupId))
+      ? remainingOrders.filter((o) => {
+          if (o.ocoGroupId && triggeredOcoGroups.has(o.ocoGroupId)) {
+            cancelledOcoOrderIds.push(o.id);
+            return false;
+          }
+          return true;
+        })
       : remainingOrders;
 
   if (!changed) {
     return { next: account, changed: false, filledOrderIds: [], closedPositionIds: [] };
   }
+
+  const nextUpdatedAt = Math.max(nowMs, (account.updatedAt ?? 0) + 1);
+  const nextCancelledOrderIds = recordCancelledOrderIds(
+    account.cancelledOrderIds,
+    cancelledOcoOrderIds,
+    nextUpdatedAt
+  );
 
   return {
     changed: true,
@@ -1376,7 +1556,8 @@ export function evaluatePaperAccountOnPrice(
       orders: finalRemainingOrders,
       history: nextHistory.slice(0, MAX_PAPER_HISTORY),
       executions: nextExecutions.slice(0, MAX_PAPER_EXECUTIONS),
-      updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
+      ...(nextCancelledOrderIds ? { cancelledOrderIds: nextCancelledOrderIds } : {}),
+      updatedAt: nextUpdatedAt,
     },
   };
 }
@@ -1532,6 +1713,8 @@ export function evaluatePaperAccountOnCandles(
   const filledOrderIds: string[] = [];
   const closedPositionIds: string[] = [];
 
+  const cancelledOcoOrderIds: string[] = [];
+
   for (const bar of ordered) {
     const barStartMs = bar.startMs;
 
@@ -1607,6 +1790,7 @@ export function evaluatePaperAccountOnCandles(
       for (const ord of openOrders) {
         if (ord.ocoGroupId && triggeredOcoGroups.has(ord.ocoGroupId)) {
           changed = true;
+          cancelledOcoOrderIds.push(ord.id);
           continue;
         }
         if (ord.symbol !== symbol || barStartMs <= ord.createdAt) {
@@ -1747,7 +1931,13 @@ export function evaluatePaperAccountOnCandles(
       }
       openOrders =
         triggeredOcoGroups.size > 0
-          ? remainingOrders.filter((o) => !o.ocoGroupId || !triggeredOcoGroups.has(o.ocoGroupId))
+          ? remainingOrders.filter((o) => {
+              if (o.ocoGroupId && triggeredOcoGroups.has(o.ocoGroupId)) {
+                cancelledOcoOrderIds.push(o.id);
+                return false;
+              }
+              return true;
+            })
           : remainingOrders;
     }
   }
@@ -1755,6 +1945,13 @@ export function evaluatePaperAccountOnCandles(
   if (!changed) {
     return { next: account, changed: false, filledOrderIds: [], closedPositionIds: [] };
   }
+
+  const nextUpdatedAt = Math.max(nowMs, (account.updatedAt ?? 0) + 1);
+  const nextCancelledOrderIds = recordCancelledOrderIds(
+    account.cancelledOrderIds,
+    cancelledOcoOrderIds,
+    nextUpdatedAt
+  );
 
   return {
     changed: true,
@@ -1767,7 +1964,8 @@ export function evaluatePaperAccountOnCandles(
       orders: openOrders,
       history: nextHistory.slice(0, MAX_PAPER_HISTORY),
       executions: nextExecutions.slice(0, MAX_PAPER_EXECUTIONS),
-      updatedAt: Math.max(nowMs, (account.updatedAt ?? 0) + 1),
+      ...(nextCancelledOrderIds ? { cancelledOrderIds: nextCancelledOrderIds } : {}),
+      updatedAt: nextUpdatedAt,
     },
   };
 }

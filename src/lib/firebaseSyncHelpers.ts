@@ -282,10 +282,11 @@ export function buildBoundedUiStateJson(
   serialized = JSON.stringify(trimmed);
   if (serialized.length <= maxChars) return serialized;
 
-  // Compact history gently while preserving active positions, orders, and balances
+  // Compact history and cancellation tombstones gently while preserving active positions, orders, and balances
   if (trimmed.paperAccount && typeof trimmed.paperAccount === 'object') {
     const pa = { ...(trimmed.paperAccount as Record<string, unknown>) };
     pa.executions = [];
+    delete pa.cancelledOrderIds;
     if (Array.isArray(pa.history) && pa.history.length > 30) {
       pa.history = pa.history.slice(0, 30);
     }

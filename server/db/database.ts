@@ -27,6 +27,7 @@ import {
   SMC_JSON_REPLACEMENT_EPOCH,
   dedupeSmcSentinelRules,
 } from '../../src/lib/smcSentinelConfig.ts';
+import { sanitizeCancelledOrderIds } from '../../src/lib/paperTrading.ts';
 
 export interface DbUserRow {
   id: string;
@@ -2020,6 +2021,7 @@ export class AppDatabase {
       typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0
         ? Math.round(updatedAt)
         : Date.now();
+    const cancelledOrderIds = sanitizeCancelledOrderIds(state.cancelledOrderIds);
     const normalized: PaperAccountState = {
       balanceUsd:
         typeof state.balanceUsd === 'number' && Number.isFinite(state.balanceUsd)
@@ -2033,6 +2035,7 @@ export class AppDatabase {
       orders: Array.isArray(state.orders) ? state.orders.slice(0, 100) : [],
       history: Array.isArray(state.history) ? state.history.slice(0, 200) : [],
       executions: Array.isArray(state.executions) ? state.executions.slice(0, 200) : [],
+      ...(cancelledOrderIds ? { cancelledOrderIds } : {}),
       updatedAt: ts,
     };
     this.db

@@ -1629,6 +1629,8 @@ export interface PaperAccountState {
   orders: PaperOrder[];
   history: PaperClosedTrade[];
   executions?: TradeExecutionMarker[];
+  /** Bounded map of explicitly cancelled orderId -> cancelledAtMs so stale snapshots never resurrect cancelled orders */
+  cancelledOrderIds?: Record<string, number>;
   updatedAt?: number;
 }
 
