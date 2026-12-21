@@ -10,6 +10,21 @@ def hasSentinelSigning = sentinelKeystorePath &&
         sentinelKeyPassword &&
         file(sentinelKeystorePath).exists()
 
+def sentinelVersionName = (System.getenv('ANDROID_VERSION_NAME') ?: project.findProperty('androidVersionName') ?: '1.0.0').toString().trim()
+if (sentinelVersionName.isEmpty()) {
+    sentinelVersionName = '1.0.0'
+}
+def sentinelVersionCodeRaw = (System.getenv('ANDROID_VERSION_CODE') ?: project.findProperty('androidVersionCode') ?: '1').toString().trim()
+def sentinelVersionCode = 1
+try {
+    def parsedCode = Integer.parseInt(sentinelVersionCodeRaw)
+    if (parsedCode > 0) {
+        sentinelVersionCode = parsedCode
+    }
+} catch (Exception ignored) {
+    sentinelVersionCode = 1
+}
+
 android {
     namespace = "io.sentinelchart.perpview"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -17,8 +32,8 @@ android {
         applicationId "io.sentinelchart.perpview"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode sentinelVersionCode
+        versionName sentinelVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

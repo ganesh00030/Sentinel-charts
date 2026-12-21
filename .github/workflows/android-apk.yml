@@ -3,6 +3,23 @@ name: Build Sentinel Chart Terminal Android APK
 on:
   workflow_dispatch:
     inputs:
+      app_version:
+        description: 'App Release Version (e.g., 1.0.1)'
+        required: true
+        default: '1.0.1'
+      version_code:
+        description: 'Android integer versionCode (optional; auto-computed if blank)'
+        required: false
+        default: ''
+      create_github_release:
+        description: 'Publish APK as a GitHub Release'
+        required: false
+        type: boolean
+        default: true
+      release_notes:
+        description: 'Optional GitHub Release changelog notes'
+        required: false
+        default: ''
       render_url:
         description: 'Render Web Service HTTPS URL (e.g., https://your-service.onrender.com)'
         required: false
@@ -14,7 +31,7 @@ on:
         default: true
 
 permissions:
-  contents: read
+  contents: write
   actions: write
 
 jobs:
@@ -23,6 +40,48 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      - name: Resolve & validate APK version
+        env:
+          INPUT_APP_VERSION: ${{ github.event.inputs.app_version }}
+          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
+          GH_RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          RAW_VER=$(printf '%s' "$INPUT_APP_VERSION" | tr -d '[:space:]' | sed 's/^[vV]//')
+          if ! printf '%s' "$RAW_VER" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?([+-][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid app_version '$INPUT_APP_VERSION'. Use semantic format such as 1.0.1 or 1.2.0."
+            exit 1
+          fi
+
+          RAW_CODE=$(printf '%s' "$INPUT_VERSION_CODE" | tr -d '[:space:]')
+          if [ -n "$RAW_CODE" ]; then
+            if ! printf '%s' "$RAW_CODE" | grep -Eq '^[0-9]+$' || [ "$RAW_CODE" -lt 1 ] || [ "$RAW_CODE" -gt 2100000000 ]; then
+              echo "::error::Invalid version_code '$INPUT_VERSION_CODE'. Must be an integer between 1 and 2100000000."
+              exit 1
+            fi
+            RESOLVED_CODE="$RAW_CODE"
+          else
+            CORE_VER=$(printf '%s' "$RAW_VER" | sed -E 's/[+-].*$//')
+            MAJOR=$(printf '%s' "$CORE_VER" | cut -d. -f1)
+            MINOR=$(printf '%s' "$CORE_VER" | cut -d. -f2)
+            PATCH=$(printf '%s' "$CORE_VER" | cut -d. -f3)
+            MINOR=${MINOR:-0}
+            PATCH=${PATCH:-0}
+            if [ "$MAJOR" -le 20 ] && [ "$MINOR" -le 99 ] && [ "$PATCH" -le 99 ] && [ "$GH_RUN_NUMBER" -lt 1000 ]; then
+              RESOLVED_CODE=$((MAJOR * 10000000 + MINOR * 100000 + PATCH * 1000 + GH_RUN_NUMBER))
+            else
+              RESOLVED_CODE="$GH_RUN_NUMBER"
+            fi
+          fi
+
+          APK_FILE_SAFE_VER=$(printf '%s' "$RAW_VER" | sed 's/[^0-9A-Za-z._-]/_/g')
+          {
+            echo "VERSION_NAME=$RAW_VER"
+            echo "VERSION_CODE=$RESOLVED_CODE"
+            echo "RELEASE_TAG=v$RAW_VER"
+            echo "APK_ASSET_NAME=sentinel-chart-terminal-v${APK_FILE_SAFE_VER}.apk"
+          } >> "$GITHUB_ENV"
+          echo "Resolved release v$RAW_VER (Android versionCode=$RESOLVED_CODE)"
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v5
@@ -45,6 +104,9 @@ jobs:
 
       - name: Build web assets & sync Capacitor Android
         env:
+          VITE_APP_VERSION: ${{ env.VERSION_NAME }}
+          VITE_APP_BUILD_CODE: ${{ env.VERSION_CODE }}
+          VITE_GITHUB_REPO: ${{ github.repository }}
           VITE_API_BASE_URL: ${{ github.event.inputs.render_url || secrets.RENDER_API_BASE_URL || vars.RENDER_API_BASE_URL || '' }}
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY || vars.VITE_FIREBASE_API_KEY || '' }}
           VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN || vars.VITE_FIREBASE_AUTH_DOMAIN || '' }}
@@ -85,6 +147,8 @@ jobs:
       - name: Build Android Debug APK
         working-directory: android
         env:
+          ANDROID_VERSION_NAME: ${{ env.VERSION_NAME }}
+          ANDROID_VERSION_CODE: ${{ env.VERSION_CODE }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -92,6 +156,12 @@ jobs:
           rm -rf app/build/outputs/apk
           chmod +x gradlew
           ./gradlew assembleDebug
+          APK_SOURCE="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -s "$APK_SOURCE" ]; then
+            echo "::error::Expected APK not produced at $APK_SOURCE"
+            exit 1
+          fi
+          cp "$APK_SOURCE" "$RUNNER_TEMP/$APK_ASSET_NAME"
 
       - name: Remove temporary signing keystore
         if: always()
@@ -112,5 +182,34 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: sentinel-chart-terminal-android-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ runner.temp }}/${{ env.APK_ASSET_NAME }}
           retention-days: 14
+
+      - name: Publish GitHub Release APK
+        if: ${{ github.event.inputs.create_github_release != false && github.event.inputs.create_github_release != 'false' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_RELEASE_NOTES: ${{ github.event.inputs.release_notes }}
+        run: |
+          APK_PATH="$RUNNER_TEMP/$APK_ASSET_NAME"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          if [ -n "$(printf '%s' "$INPUT_RELEASE_NOTES" | tr -d '[:space:]')" ]; then
+            printf '%s\n\n**Build Info:** `v%s` (versionCode `%s`, commit `%.7s`)\n' \
+              "$INPUT_RELEASE_NOTES" "$VERSION_NAME" "$VERSION_CODE" "${{ github.sha }}" > "$NOTES_FILE"
+          else
+            printf 'Sentinel Chart Terminal Android APK `v%s` (build `%s`, commit `%.7s`).\n' \
+              "$VERSION_NAME" "$VERSION_CODE" "${{ github.sha }}" > "$NOTES_FILE"
+          fi
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Updating existing release $RELEASE_TAG with $APK_ASSET_NAME"
+            gh release upload "$RELEASE_TAG" "$APK_PATH" --clobber
+            gh release edit "$RELEASE_TAG" --title "Sentinel Chart Terminal $RELEASE_TAG" --notes-file "$NOTES_FILE"
+          else
+            echo "Creating GitHub Release $RELEASE_TAG with $APK_ASSET_NAME"
+            gh release create "$RELEASE_TAG" "$APK_PATH" \
+              --target "${{ github.sha }}" \
+              --title "Sentinel Chart Terminal $RELEASE_TAG" \
+              --notes-file "$NOTES_FILE"
+          fi
+

@@ -83,6 +83,7 @@ interface WorkstationTopToolbarProps {
   onOpenSnapshot: () => void;
   onToggleFullscreen: () => void;
   onOpenSettings: () => void;
+  appUpdateAvailable?: boolean;
   onSaveLayout: () => void;
   onToggleRightSidebar: () => void;
   onOpenProfileSettings: () => void;
@@ -169,6 +170,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
   onOpenSnapshot,
   onToggleFullscreen,
   onOpenSettings,
+  appUpdateAvailable = false,
   onSaveLayout,
   onToggleRightSidebar,
   onOpenProfileSettings,
@@ -1022,11 +1024,21 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
           variant="ghost"
           size="icon-sm"
           onClick={onOpenSettings}
-          aria-label="Workspace settings and JSON backup"
-          title="Settings & Backup (JSON)"
-          className="text-muted-foreground hover:text-foreground"
+          aria-label="App settings, updater, and JSON backup"
+          title={
+            appUpdateAvailable
+              ? 'Update Available · Open App Settings'
+              : 'App Settings, Updater & Backup'
+          }
+          className="relative text-muted-foreground hover:text-foreground"
         >
           <Settings className="w-4 h-4" aria-hidden="true" />
+          {appUpdateAvailable && (
+            <span
+              className="absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-background"
+              aria-hidden="true"
+            />
+          )}
         </Button>
 
         <Button

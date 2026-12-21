@@ -48,6 +48,7 @@ interface MobileRollerBarProps {
   onOpenSymbolSearch: () => void;
   onOpenTimeframePicker: () => void;
   onOpenAllSettings: () => void;
+  appUpdateAvailable?: boolean;
 }
 
 const MAGNET_OPTIONS: ReadonlyArray<{
@@ -86,6 +87,7 @@ export const MobileRollerBar = memo(function MobileRollerBar({
   onOpenSymbolSearch,
   onOpenTimeframePicker,
   onOpenAllSettings,
+  appUpdateAvailable = false,
 }: MobileRollerBarProps) {
   const [magnetMenuOpen, setMagnetMenuOpen] = useState(false);
   const [magnetAnchor, setMagnetAnchor] = useState<{ left: number; bottom: number } | null>(null);
@@ -398,10 +400,16 @@ export const MobileRollerBar = memo(function MobileRollerBar({
           data-testid="mobile-all-settings-btn"
           onClick={onOpenAllSettings}
           aria-label="Open all app settings and tools"
-          title="All Settings & Tools"
-          className="w-7 h-7 shrink-0 text-foreground"
+          title={appUpdateAvailable ? 'All Settings & Tools (Update available)' : 'All Settings & Tools'}
+          className="relative w-7 h-7 shrink-0 text-foreground"
         >
           <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+          {appUpdateAvailable && (
+            <span
+              className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-emerald-400"
+              aria-hidden="true"
+            />
+          )}
         </Button>
       </div>
 

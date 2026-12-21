@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import { PushNotifications } from '@capacitor/push-notifications';
@@ -62,6 +62,31 @@ interface SentinelDevicePlugin {
     filename: string;
   }): Promise<{ copied: boolean }>;
   tickHaptic(): Promise<{ performed: boolean }>;
+  getAppVersion(): Promise<{
+    versionName: string;
+    versionCode: number;
+    packageName: string;
+  }>;
+  canInstallPackages(): Promise<{ allowed: boolean }>;
+  openInstallUnknownAppsSettings(): Promise<{ opened: boolean }>;
+  downloadAndInstallApk(options: {
+    url: string;
+    filename?: string;
+  }): Promise<{
+    installed: boolean;
+    permissionRequired?: boolean;
+    downloaded?: boolean;
+    filename?: string;
+  }>;
+  addListener(
+    eventName: 'apkDownloadProgress',
+    listenerFunc: (event: {
+      progressPct: number;
+      downloadedBytes: number;
+      totalBytes: number;
+      stage: 'connecting' | 'downloading' | 'ready';
+    }) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 const SentinelDevice = registerPlugin<SentinelDevicePlugin>('SentinelDevice');
@@ -899,5 +924,85 @@ export async function copySnapshotImageToClipboard(
     message: 'Snapshot image copied to clipboard — paste directly into Telegram, X, or Discord.',
   };
 }
+
+export interface NativeAppVersionInfo {
+  versionName: string;
+  versionCode: number;
+  packageName: string;
+}
+
+export interface ApkDownloadProgressEvent {
+  progressPct: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  stage: 'connecting' | 'downloading' | 'ready';
+}
+
+export async function getNativeAppVersionInfo(): Promise<NativeAppVersionInfo | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await SentinelDevice.getAppVersion();
+  } catch {
+    return null;
+  }
+}
+
+export async function canAndroidInstallPackages(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await SentinelDevice.canInstallPackages();
+    return Boolean(res?.allowed);
+  } catch {
+    return true;
+  }
+}
+
+export async function openAndroidInstallUnknownAppsSettings(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await SentinelDevice.openInstallUnknownAppsSettings();
+    return Boolean(res?.opened);
+  } catch {
+    return false;
+  }
+}
+
+export async function downloadAndInstallAndroidApk(options: {
+  url: string;
+  filename?: string;
+  onProgress?: (event: ApkDownloadProgressEvent) => void;
+}): Promise<{
+  installed: boolean;
+  permissionRequired?: boolean;
+  downloaded?: boolean;
+  filename?: string;
+}> {
+  if (!isNativeAndroid()) {
+    throw new Error('In-app APK installation is only available in the Android app.');
+  }
+  let handle: PluginListenerHandle | null = null;
+  if (options.onProgress) {
+    try {
+      handle = await SentinelDevice.addListener('apkDownloadProgress', options.onProgress);
+    } catch {
+      handle = null;
+    }
+  }
+  try {
+    return await SentinelDevice.downloadAndInstallApk({
+      url: options.url,
+      filename: options.filename,
+    });
+  } finally {
+    if (handle) {
+      try {
+        await handle.remove();
+      } catch {
+        // Ignore cleanup failures
+      }
+    }
+  }
+}
+
 
 

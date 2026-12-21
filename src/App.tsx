@@ -288,6 +288,13 @@ import type { PnlSnapshotPayload } from './chart/pnlSnapshotComposer';
 import { TradePanel, type TradeLevelDragPatch } from './components/TradePanel';
 import { AiChartBotPanel } from './components/AiChartBotPanel';
 import { WorkspaceSettingsModal } from './components/WorkspaceSettingsModal';
+import {
+  AUTO_UPDATE_CHECK_INTERVAL_MS,
+  checkForAppUpdate,
+  loadAppUpdaterSettings,
+  saveAppUpdaterSettings,
+  type AppUpdateCheckResult,
+} from './lib/appUpdater';
 import { ChartSettingsModal } from './components/ChartSettingsModal';
 import { GoToDateModal } from './components/GoToDateModal';
 import { TimeframePickerModal } from './components/TimeframePickerModal';
@@ -1473,6 +1480,40 @@ export default function App() {
     }
   }, []);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsFocusSection, setSettingsFocusSection] = useState<'updates' | null>(null);
+  const [appUpdateResult, setAppUpdateResult] = useState<AppUpdateCheckResult | null>(null);
+  const [appUpdateBannerDismissedVersion, setAppUpdateBannerDismissedVersion] = useState<string>(
+    () => loadAppUpdaterSettings().dismissedVersion || ''
+  );
+
+  useEffect(() => {
+    const prefs = loadAppUpdaterSettings();
+    if (!prefs.autoCheckEnabled || !prefs.githubRepo) return;
+    const elapsed = Date.now() - prefs.lastCheckedAtMs;
+    if (prefs.lastCheckedAtMs > 0 && elapsed < AUTO_UPDATE_CHECK_INTERVAL_MS) return;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void checkForAppUpdate(prefs.githubRepo, controller.signal)
+        .then((res) => {
+          const latestPrefs = loadAppUpdaterSettings();
+          saveAppUpdaterSettings({
+            ...latestPrefs,
+            lastCheckedAtMs: res.checkedAtMs,
+          });
+          setAppUpdateResult(res);
+        })
+        .catch(() => {
+          // Silent background check failure (offline or rate-limited)
+        });
+    }, 4000);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, []);
+
   const [chartSettingsModalOpen, setChartSettingsModalOpen] = useState(false);
   const [goToDateModalOpen, setGoToDateModalOpen] = useState(false);
   const [timeframePickerOpen, setTimeframePickerOpen] = useState(false);
@@ -7968,7 +8009,11 @@ export default function App() {
           }}
           onOpenSnapshot={handleOpenSnapshotModal}
           onToggleFullscreen={() => setChartFullscreen((v) => !v)}
-          onOpenSettings={() => setSettingsModalOpen(true)}
+          onOpenSettings={() => {
+            setSettingsFocusSection(null);
+            setSettingsModalOpen(true);
+          }}
+          appUpdateAvailable={Boolean(appUpdateResult?.updateAvailable)}
           onSaveLayout={() => void handleSaveLayout()}
           onToggleRightSidebar={() => setRightSidebarOpen((v) => !v)}
           photoUrl={firebaseUser?.photoURL ?? null}
@@ -8962,6 +9007,7 @@ export default function App() {
           }}
           onOpenTimeframePicker={() => setTimeframePickerOpen(true)}
           onOpenAllSettings={() => setMobileAllSettingsOpen(true)}
+          appUpdateAvailable={Boolean(appUpdateResult?.updateAvailable)}
         />
       )}
 
@@ -9229,7 +9275,15 @@ export default function App() {
           setSessionSettings((prev) => ({ ...prev, showSessionBoxes: !prev.showSessionBoxes }))
         }
         onOpenChartSettings={() => setChartSettingsModalOpen(true)}
-        onOpenWorkspaceSettings={() => setSettingsModalOpen(true)}
+        onOpenWorkspaceSettings={() => {
+          setSettingsFocusSection(null);
+          setSettingsModalOpen(true);
+        }}
+        onOpenAppUpdates={() => {
+          setSettingsFocusSection('updates');
+          setSettingsModalOpen(true);
+        }}
+        updateAvailable={Boolean(appUpdateResult?.updateAvailable)}
         onOpenGoToDate={() => setGoToDateModalOpen(true)}
         onOpenIndicators={() => handleOpenIndicators()}
         onOpenDrawings={() => setDrawingsSheetOpen(true)}
@@ -9344,7 +9398,10 @@ export default function App() {
             setMobileTab('alerts');
           }
         }}
-        onOpenWorkspaceSettings={() => setSettingsModalOpen(true)}
+        onOpenWorkspaceSettings={() => {
+          setSettingsFocusSection(null);
+          setSettingsModalOpen(true);
+        }}
         onOpenAuth={() => setAuthModalOpen(true)}
         onLogout={handleLogout}
         onClose={() => setProfileSettingsOpen(false)}
@@ -9477,17 +9534,23 @@ export default function App() {
 
       <WorkspaceSettingsModal
         open={settingsModalOpen}
+        focusSection={settingsFocusSection}
         lastAutoSaveAt={lastAutoSaveAt}
         autoSaveEnabled={autoSaveEnabled}
         sessionSettings={sessionSettings}
         aiBotEnabled={aiBotEnabled}
+        latestUpdateResult={appUpdateResult}
+        onUpdateResultChange={setAppUpdateResult}
         onToggleAiBot={handleToggleAiBotEnabled}
         onToggleAutoSave={() => setAutoSaveEnabled((v) => !v)}
         onTriggerAutoSaveNow={performBackgroundAutoSave}
         onChangeSessionSettings={setSessionSettings}
         onDownloadBackup={handleDownloadWorkspaceBackup}
         onRestoreBackup={handleRestoreWorkspaceBackup}
-        onClose={() => setSettingsModalOpen(false)}
+        onClose={() => {
+          setSettingsModalOpen(false);
+          setSettingsFocusSection(null);
+        }}
       />
 
       <ChartSettingsModal
@@ -9554,6 +9617,57 @@ export default function App() {
           />
         </DialogContent>
       </Dialog>
+
+      {appUpdateResult?.updateAvailable &&
+        appUpdateResult.latest.version !== appUpdateBannerDismissedVersion && (
+          <div
+            role="status"
+            data-testid="app-update-available-banner"
+            className="fixed bottom-16 lg:bottom-4 right-3 z-50 max-w-xs rounded-xl border border-emerald-500/45 bg-popover/95 backdrop-blur px-3.5 py-2.5 shadow-2xl flex items-center justify-between gap-3"
+          >
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-foreground truncate">
+                Update v{appUpdateResult.latest.version} Ready
+              </div>
+              <div className="text-[11px] text-muted-foreground truncate">
+                {appUpdateResult.hasApkAsset
+                  ? 'New GitHub Release APK available'
+                  : 'New GitHub Release published'}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  setSettingsFocusSection('updates');
+                  setSettingsModalOpen(true);
+                }}
+                className="h-7 px-2.5 text-[11px] font-semibold bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/30"
+              >
+                Update
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label="Dismiss update notification"
+                onClick={() => {
+                  const ver = appUpdateResult.latest.version;
+                  setAppUpdateBannerDismissedVersion(ver);
+                  const latestPrefs = loadAppUpdaterSettings();
+                  saveAppUpdaterSettings({
+                    ...latestPrefs,
+                    dismissedVersion: ver,
+                  });
+                }}
+                className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+              >
+                Later
+              </Button>
+            </div>
+          </div>
+        )}
     </div>
   );
 }

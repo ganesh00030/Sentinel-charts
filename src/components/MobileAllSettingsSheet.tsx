@@ -15,6 +15,7 @@ import {
   Search,
   Settings,
   SlidersHorizontal,
+  Sparkles,
   User,
   X,
 } from 'lucide-react';
@@ -37,6 +38,8 @@ interface MobileAllSettingsSheetProps {
   onToggleSessionBoxes: () => void;
   onOpenChartSettings: () => void;
   onOpenWorkspaceSettings: () => void;
+  onOpenAppUpdates?: () => void;
+  updateAvailable?: boolean;
   onOpenGoToDate: () => void;
   onOpenIndicators: () => void;
   onOpenDrawings: () => void;
@@ -76,6 +79,8 @@ export function MobileAllSettingsSheet({
   onToggleSessionBoxes,
   onOpenChartSettings,
   onOpenWorkspaceSettings,
+  onOpenAppUpdates,
+  updateAvailable = false,
   onOpenGoToDate,
   onOpenIndicators,
   onOpenDrawings,
@@ -210,6 +215,30 @@ export function MobileAllSettingsSheet({
                     {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Chart'}
                   </span>
                 </Button>
+
+                {onOpenAppUpdates && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    data-testid="mobile-app-updates-btn"
+                    onClick={() => runAndClose(onOpenAppUpdates)}
+                    className={`col-span-2 justify-between gap-2 px-3 py-2.5 h-auto rounded-lg bg-background/60 text-xs text-foreground ${
+                      updateAvailable
+                        ? 'border-emerald-500/50 bg-emerald-500/10 hover:border-emerald-400'
+                        : 'border-border hover:border-chart-2'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <Sparkles className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
+                      <span className="truncate font-medium">App Auto-Updater &amp; APK</span>
+                    </span>
+                    {updateAvailable && (
+                      <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                        Update Ready
+                      </span>
+                    )}
+                  </Button>
+                )}
               </div>
 
               {/* Inline Trading Sessions Toggles */}
