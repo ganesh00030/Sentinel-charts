@@ -288,6 +288,9 @@ public final class BackgroundAlertStreamManager {
 
                 String trimmedToken = token.trim();
                 String cleanBase = baseUrl.trim().replaceAll("/+$", "");
+                if (!AlertNotificationHelper.isAllowedHttpsApiBaseUrl(cleanBase)) {
+                    break;
+                }
                 activeSseToken = trimmedToken;
                 activeSseBaseUrl = cleanBase;
                 authErrorFrameDetected = false;
@@ -305,6 +308,7 @@ public final class BackgroundAlertStreamManager {
 
                     conn = (HttpURLConnection) new URL(streamUrl).openConnection();
                     activeSseConn = conn;
+                    conn.setInstanceFollowRedirects(false);
                     conn.setRequestMethod("GET");
                     conn.setConnectTimeout(SSE_CONNECT_TIMEOUT_MS);
                     conn.setReadTimeout(SSE_READ_TIMEOUT_MS);

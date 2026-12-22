@@ -385,7 +385,7 @@ export function WorkspaceSettingsModal({
                                 : `Download v${updateCheckResult.latest.version} APK`}
                           </span>
                         </Button>
-                      ) : (
+                      ) : isSafeGithubReleaseUrl(updateCheckResult.latest.apkAsset.downloadUrl) ? (
                         <a
                           href={updateCheckResult.latest.apkAsset.downloadUrl}
                           target="_blank"
@@ -398,7 +398,7 @@ export function WorkspaceSettingsModal({
                             Download {updateCheckResult.latest.tagName} APK
                           </span>
                         </a>
-                      )}
+                      ) : null}
                     </div>
                   )}
                 </div>

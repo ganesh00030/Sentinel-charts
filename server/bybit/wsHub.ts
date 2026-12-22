@@ -29,6 +29,29 @@ const BYBIT_STALE_TIMEOUT_MS = 45_000;
 const BYBIT_DATA_WATCHDOG_MS = 25_000;
 const MAX_TOPICS_PER_CLIENT = 64;
 const BYBIT_SUBSCRIBE_CHUNK_SIZE = 10;
+const MAX_CLIENT_WS_PAYLOAD_BYTES = 256 * 1024;
+const MAX_WS_CONNECTIONS_PER_IP = 30;
+
+function parseDefaultAllowedOrigins(): Set<string> {
+  return new Set(
+    (process.env.CORS_ORIGINS ?? 'https://localhost,capacitor://localhost')
+      .split(',')
+      .map((o) => o.trim())
+      .filter(Boolean)
+  );
+}
+
+function resolveClientIp(req: http.IncomingMessage): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    const first = fwd.split(',')[0]?.trim();
+    if (first) return first;
+  } else if (Array.isArray(fwd) && fwd[0]?.trim()) {
+    const first = fwd[0].split(',')[0]?.trim();
+    if (first) return first;
+  }
+  return req.socket?.remoteAddress ?? 'unknown';
+}
 
 export type TickerListener = (symbol: string, delta: Partial<BybitTicker>) => void;
 export type KlineListener = (symbol: string, interval: BybitInterval, kline: BybitKline) => void;
@@ -62,6 +85,9 @@ export class BybitWsHub {
   private readonly topicSubscribers = new Map<string, Set<DownstreamSink>>();
   // Map<DownstreamSink, Set<topic>>
   private readonly clientTopics = new Map<DownstreamSink, Set<string>>();
+  // Active WS connection counts by client IP
+  private readonly ipConnections = new Map<string, number>();
+  private allowedOrigins: Set<string> = parseDefaultAllowedOrigins();
   // Active HTTP SSE sinks indexed by clientId for POST /api/market/stream/control
   private readonly sseClients = new Map<string, DownstreamSink>();
   // Map<serverOwnerId, Set<topic>> for 24/7 server-side alert subscriptions
@@ -75,18 +101,45 @@ export class BybitWsHub {
   private readonly tickerListeners = new Set<TickerListener>();
   private readonly klineListeners = new Set<KlineListener>();
   private readonly reconnectListeners = new Set<ReconnectListener>();
-  private userValidator: ((userId: string) => boolean) | null = null;
+  private userValidator: ((userId: string, tokenVersion?: number) => boolean) | null = null;
   private silentWatchdogStrikes = 0;
   private cryptocapFeed: CryptocapUsdtDFeed | null = null;
   private cryptocapUnsubscribes: Array<() => void> = [];
 
-  public setUserValidator(validator: ((userId: string) => boolean) | null): void {
+  public setUserValidator(
+    validator: ((userId: string, tokenVersion?: number) => boolean) | null
+  ): void {
     this.userValidator = validator;
   }
 
+  public setAllowedOrigins(origins: Iterable<string>): void {
+    this.allowedOrigins = new Set(Array.from(origins, (o) => o.trim()).filter(Boolean));
+  }
+
   public attach(server: http.Server): void {
-    this.wss = new WebSocketServer({ server, path: '/ws' });
-    this.wss.on('connection', (client) => this.handleClientConnection(client));
+    this.wss = new WebSocketServer({
+      server,
+      path: '/ws',
+      maxPayload: MAX_CLIENT_WS_PAYLOAD_BYTES,
+      verifyClient: ({ origin, req }, callback) => {
+        if (typeof origin === 'string' && origin.length > 0) {
+          const host = typeof req.headers.host === 'string' ? req.headers.host : '';
+          const sameOriginMatch =
+            host.length > 0 && (origin === `https://${host}` || origin === `http://${host}`);
+          if (!sameOriginMatch && !this.allowedOrigins.has(origin)) {
+            callback(false, 403, 'Origin not allowed');
+            return;
+          }
+        }
+        const ip = resolveClientIp(req);
+        if ((this.ipConnections.get(ip) ?? 0) >= MAX_WS_CONNECTIONS_PER_IP) {
+          callback(false, 429, 'Too many WebSocket connections');
+          return;
+        }
+        callback(true);
+      },
+    });
+    this.wss.on('connection', (client, req) => this.handleClientConnection(client, req));
     this.connectUpstream();
   }
 
@@ -346,7 +399,23 @@ export class BybitWsHub {
     return true;
   }
 
-  private handleClientConnection(client: WebSocket): void {
+  private handleClientConnection(client: WebSocket, req?: http.IncomingMessage): void {
+    const ip = req ? resolveClientIp(req) : null;
+    let ipReleased = false;
+    if (ip) {
+      this.ipConnections.set(ip, (this.ipConnections.get(ip) ?? 0) + 1);
+    }
+    const releaseIp = () => {
+      if (!ip || ipReleased) return;
+      ipReleased = true;
+      const next = (this.ipConnections.get(ip) ?? 1) - 1;
+      if (next <= 0) {
+        this.ipConnections.delete(ip);
+      } else {
+        this.ipConnections.set(ip, next);
+      }
+    };
+
     const sink: DownstreamSink = {
       isOpen: () => client.readyState === WebSocket.OPEN,
       sendSerialized: (serialized: string) => {
@@ -384,8 +453,14 @@ export class BybitWsHub {
       }
     });
 
-    client.on('close', () => this.cleanupClient(sink));
-    client.on('error', () => this.cleanupClient(sink));
+    client.on('close', () => {
+      releaseIp();
+      this.cleanupClient(sink);
+    });
+    client.on('error', () => {
+      releaseIp();
+      this.cleanupClient(sink);
+    });
   }
 
   private processClientMessage(client: DownstreamSink, parsed: ClientWsMessage): void {
@@ -419,7 +494,7 @@ export class BybitWsHub {
     const trimmed = token.trim();
     if (!trimmed) return;
     const claims = verifyAccessToken(trimmed);
-    if (!claims || (this.userValidator && !this.userValidator(claims.sub))) {
+    if (!claims || (this.userValidator && !this.userValidator(claims.sub, claims.tv))) {
       this.sendToClient(client, { type: 'error', message: 'Invalid WebSocket auth token' });
       return;
     }

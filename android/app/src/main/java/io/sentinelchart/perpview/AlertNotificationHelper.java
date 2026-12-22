@@ -19,6 +19,7 @@ import android.os.Build;
 import android.os.PowerManager;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+import java.net.URI;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -225,13 +226,36 @@ public final class AlertNotificationHelper {
         prefs.edit().putBoolean(BG_SYNC_ENABLED_KEY, enabled).commit();
     }
 
+    public static boolean isAllowedHttpsApiBaseUrl(String rawUrl) {
+        if (rawUrl == null) return false;
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty()) return false;
+        try {
+            URI uri = new URI(trimmed);
+            if (!"https".equalsIgnoreCase(uri.getScheme())) return false;
+            if (uri.getRawUserInfo() != null && !uri.getRawUserInfo().isEmpty()) return false;
+            String host = uri.getHost();
+            if (host == null || host.isEmpty()) return false;
+            int port = uri.getPort();
+            if (port != -1 && port != 443) return false;
+            if (uri.getRawQuery() != null && !uri.getRawQuery().isEmpty()) return false;
+            if (uri.getRawFragment() != null && !uri.getRawFragment().isEmpty()) return false;
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public static String getEffectiveApiBaseUrl(Context ctx) {
         if (ctx != null) {
             try {
                 SharedPreferences prefs = ctx.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE);
                 String stored = prefs.getString(API_BASE_URL_KEY, null);
                 if (stored != null && !stored.trim().isEmpty()) {
-                    return stored.trim().replaceAll("/+$", "");
+                    String cleaned = stored.trim().replaceAll("/+$", "");
+                    if (isAllowedHttpsApiBaseUrl(cleaned)) {
+                        return cleaned;
+                    }
                 }
             } catch (Throwable ignored) {
                 // Fall back to default URL

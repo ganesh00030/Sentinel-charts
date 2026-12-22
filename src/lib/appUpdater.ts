@@ -132,13 +132,18 @@ export function isSafeGithubReleaseUrl(rawUrl: string | null | undefined): boole
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== '443') return false;
     const host = parsed.hostname.toLowerCase();
-    return (
-      host === 'github.com' ||
-      host === 'api.github.com' ||
-      host === 'githubusercontent.com' ||
-      host.endsWith('.githubusercontent.com')
-    );
+    const pathname = parsed.pathname || '';
+    if (pathname.includes('..')) return false;
+    if (host === 'github.com') {
+      return /^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/releases(?:\/|$)/.test(pathname);
+    }
+    if (host === 'api.github.com') {
+      return /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/releases(?:\/|$)/.test(pathname);
+    }
+    return host === 'githubusercontent.com' || host.endsWith('.githubusercontent.com');
   } catch {
     return false;
   }
@@ -157,7 +162,9 @@ export function selectPreferredApkAsset(
     const name = typeof item?.name === 'string' ? item.name.trim() : '';
     const downloadUrl =
       typeof item?.browser_download_url === 'string' ? item.browser_download_url.trim() : '';
-    if (!name.toLowerCase().endsWith('.apk')) continue;
+    const lowerName = name.toLowerCase();
+    if (!lowerName.endsWith('.apk')) continue;
+    if (lowerName.includes('unsigned')) continue;
     if (!isSafeGithubReleaseUrl(downloadUrl)) continue;
     candidates.push({
       name,
@@ -173,10 +180,7 @@ export function selectPreferredApkAsset(
   candidates.sort((a, b) => {
     const aPreferred = a.name.toLowerCase().includes('sentinel') ? 1 : 0;
     const bPreferred = b.name.toLowerCase().includes('sentinel') ? 1 : 0;
-    if (aPreferred !== bPreferred) return bPreferred - aPreferred;
-    const aUnsigned = a.name.toLowerCase().includes('unsigned') ? 1 : 0;
-    const bUnsigned = b.name.toLowerCase().includes('unsigned') ? 1 : 0;
-    return aUnsigned - bUnsigned;
+    return bPreferred - aPreferred;
   });
   return candidates[0];
 }
@@ -266,7 +270,7 @@ export function loadAppUpdaterSettings(): AppUpdaterSettings {
 export function saveAppUpdaterSettings(next: AppUpdaterSettings): AppUpdaterSettings {
   const normalized: AppUpdaterSettings = {
     autoCheckEnabled: Boolean(next.autoCheckEnabled),
-    githubRepo: normalizeGithubRepoSlug(next.githubRepo) ?? next.githubRepo.trim(),
+    githubRepo: normalizeGithubRepoSlug(next.githubRepo) ?? getDefaultGithubRepo(),
     lastCheckedAtMs:
       typeof next.lastCheckedAtMs === 'number' && Number.isFinite(next.lastCheckedAtMs)
         ? next.lastCheckedAtMs

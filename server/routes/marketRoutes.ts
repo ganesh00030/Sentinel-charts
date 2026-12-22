@@ -169,7 +169,8 @@ export function createMarketRouter(
     const requireAuth = req.query.requireAuth === '1' || req.query.requireAuth === 'true';
     if (requireAuth) {
       const claims = authToken ? verifyAccessToken(authToken) : null;
-      if (!claims || (db && !db.findUserById(claims.sub))) {
+      const user = claims && db ? db.findUserById(claims.sub) : undefined;
+      if (!claims || (db && (!user || claims.tv !== (user.tokenVersion ?? 0)))) {
         res.status(401).json({ error: 'Invalid or expired session token' });
         return;
       }

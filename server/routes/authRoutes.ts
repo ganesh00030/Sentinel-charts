@@ -482,12 +482,7 @@ export function createAuthRouter(db: AppDatabase, options?: AuthRouterOptions): 
 
     const handoffId = typeof req.query.id === 'string' ? req.query.id.trim() : '';
     const headerSecret = req.headers['x-handoff-secret'];
-    const rawSecret =
-      typeof headerSecret === 'string'
-        ? headerSecret.trim()
-        : typeof req.query.secret === 'string'
-          ? req.query.secret.trim()
-          : '';
+    const rawSecret = typeof headerSecret === 'string' ? headerSecret.trim() : '';
     if (!handoffId) {
       res.status(400).json({ status: 'expired', error: 'handoff id is required.' });
       return;

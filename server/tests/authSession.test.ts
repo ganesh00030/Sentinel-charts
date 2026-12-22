@@ -615,3 +615,161 @@ test('initAuthSigningSecret persists fallback JWT signing secret in SQLite app_s
     }
   }
 });
+
+test('GET /api/auth/google-handoff/poll rejects query-string secret without X-Handoff-Secret header', async () => {
+  const db = new AppDatabase(':memory:');
+  const app = express();
+  app.use(express.json());
+  app.use('/api/auth', createAuthRouter(db));
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const startRes = await fetch(`${baseUrl}/api/auth/google-handoff/start`, { method: 'POST' });
+    assert.equal(startRes.status, 201);
+    const { handoffId, pollSecret } = (await startRes.json()) as {
+      handoffId: string;
+      pollSecret: string;
+    };
+
+    const queryOnlyRes = await fetch(
+      `${baseUrl}/api/auth/google-handoff/poll?id=${encodeURIComponent(handoffId)}&secret=${encodeURIComponent(pollSecret)}`
+    );
+    assert.equal(queryOnlyRes.status, 200);
+    assert.equal(((await queryOnlyRes.json()) as { status: string }).status, 'expired');
+
+    const headerRes = await fetch(
+      `${baseUrl}/api/auth/google-handoff/poll?id=${encodeURIComponent(handoffId)}`,
+      { headers: { 'X-Handoff-Secret': pollSecret } }
+    );
+    assert.equal(headerRes.status, 200);
+    assert.equal(((await headerRes.json()) as { status: string }).status, 'pending');
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    db.close();
+  }
+});
+
+test('SSE /api/market/stream?requireAuth=1 rejects revoked JWT after tokenVersion bump', async () => {
+  const { createMarketRouter } = await import('../routes/marketRoutes.ts');
+  const { BybitWsHub } = await import('../bybit/wsHub.ts');
+  const db = new AppDatabase(':memory:');
+  const user = db.createUser('sse-revoke@sentinel.test', 'SSE Trader', 'hash');
+  const oldToken = signAccessToken(user);
+  const wsHub = new BybitWsHub();
+
+  const app = express();
+  app.use(
+    '/api/market',
+    createMarketRouter(undefined as unknown as Parameters<typeof createMarketRouter>[0], wsHub, db)
+  );
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    db.bumpUserTokenVersion(user.id);
+    const revokedRes = await fetch(
+      `${baseUrl}/api/market/stream?clientId=client_revoke_test_1&requireAuth=1`,
+      { headers: { Authorization: `Bearer ${oldToken}` } }
+    );
+    assert.equal(revokedRes.status, 401);
+  } finally {
+    wsHub.close();
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    db.close();
+  }
+});
+
+test('BybitWsHub enforces Origin allowlist, tokenVersion revocation, and maxPayload limit', async () => {
+  const { default: WebSocket } = await import('ws');
+  const { BybitWsHub } = await import('../bybit/wsHub.ts');
+  const db = new AppDatabase(':memory:');
+  const user = db.createUser('ws-revoke@sentinel.test', 'WS Trader', 'hash');
+  const oldToken = signAccessToken(user);
+  db.bumpUserTokenVersion(user.id);
+  const freshUser = db.findUserById(user.id)!;
+  const freshToken = signAccessToken(freshUser);
+
+  const wsHub = new BybitWsHub();
+  wsHub.setAllowedOrigins(['https://allowed.example']);
+  wsHub.setUserValidator((userId, tokenVersion) => {
+    const row = db.findUserById(userId);
+    if (!row) return false;
+    return tokenVersion === undefined || (row.tokenVersion ?? 0) === tokenVersion;
+  });
+
+  const server = http.createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const wsUrl = `ws://127.0.0.1:${addr.port}/ws`;
+  wsHub.attach(server);
+
+  const waitForOpen = (ws: InstanceType<typeof WebSocket>) =>
+    new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', (err) => reject(err));
+    });
+
+  try {
+    // 1. Disallowed Origin rejected with HTTP 403
+    const badOriginStatus = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl, { headers: { Origin: 'https://evil.example' } });
+      ws.once('unexpected-response', (_req, res) => {
+        res.resume();
+        resolve(res.statusCode ?? 0);
+      });
+      ws.once('open', () => {
+        ws.close();
+        reject(new Error('Expected 403 for disallowed origin'));
+      });
+      ws.once('error', () => {});
+    });
+    assert.equal(badOriginStatus, 403);
+
+    // 2. Absent Origin allowed (native/non-browser), revoked token rejected, fresh token accepted
+    const ws = new WebSocket(wsUrl);
+    await waitForOpen(ws);
+    const messages: Array<{ type?: string; message?: string }> = [];
+    ws.on('message', (data) => {
+      messages.push(JSON.parse(data.toString()) as { type?: string; message?: string });
+    });
+
+    ws.send(JSON.stringify({ op: 'auth', token: oldToken }));
+    await new Promise((r) => setTimeout(r, 80));
+    assert.ok(
+      messages.some((m) => m.type === 'error' && m.message === 'Invalid WebSocket auth token'),
+      'expected revoked JWT to be rejected'
+    );
+    assert.equal(
+      wsHub.sendToUser(user.id, { type: 'pong', ts: 1 }),
+      0,
+      'revoked socket must not be registered in userClients'
+    );
+
+    ws.send(JSON.stringify({ op: 'auth', token: freshToken }));
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(
+      wsHub.sendToUser(user.id, { type: 'pong', ts: 2 }),
+      1,
+      'valid current tokenVersion socket must receive user messages'
+    );
+
+    // 3. Oversized payload (>256 KiB) closes socket cleanly
+    const closeCode = await new Promise<number>((resolve) => {
+      ws.once('close', (code) => resolve(code));
+      ws.send('x'.repeat(300 * 1024));
+    });
+    assert.equal(closeCode, 1009);
+  } finally {
+    wsHub.close();
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    db.close();
+  }
+});

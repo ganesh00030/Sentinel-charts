@@ -9,6 +9,7 @@ import {
   isSafeGithubReleaseUrl,
   normalizeGithubRepoSlug,
   normalizeVersionString,
+  saveAppUpdaterSettings,
   selectPreferredApkAsset,
 } from './appUpdater';
 
@@ -42,9 +43,17 @@ describe('appUpdater version comparison and URL guards', () => {
     assert.equal(normalizeGithubRepoSlug('singleword'), null);
   });
 
-  it('accepts only HTTPS GitHub release and asset hosts', () => {
+  it('accepts only HTTPS GitHub release and asset hosts without userInfo or non-443 ports', () => {
     assert.equal(
       isSafeGithubReleaseUrl('https://github.com/owner/repo/releases/download/v1.0.1/app.apk'),
+      true
+    );
+    assert.equal(
+      isSafeGithubReleaseUrl('https://github.com/owner/repo/releases'),
+      true
+    );
+    assert.equal(
+      isSafeGithubReleaseUrl('https://api.github.com/repos/owner/repo/releases/latest'),
       true
     );
     assert.equal(
@@ -56,13 +65,29 @@ describe('appUpdater version comparison and URL guards', () => {
       false
     );
     assert.equal(
+      isSafeGithubReleaseUrl('https://user:pass@github.com/owner/repo/releases/download/v1.0.1/app.apk'),
+      false
+    );
+    assert.equal(
+      isSafeGithubReleaseUrl('https://github.com:8443/owner/repo/releases/download/v1.0.1/app.apk'),
+      false
+    );
+    assert.equal(
+      isSafeGithubReleaseUrl('https://github.com/owner/repo/raw/main/evil.apk'),
+      false
+    );
+    assert.equal(
+      isSafeGithubReleaseUrl('https://api.github.com/repos/owner/repo/contents/evil.apk'),
+      false
+    );
+    assert.equal(
       isSafeGithubReleaseUrl('https://evilgithubusercontent.com/payload.apk'),
       false
     );
     assert.equal(isSafeGithubReleaseUrl('javascript:alert(1)'), false);
   });
 
-  it('selects preferred safe Sentinel APK asset from GitHub release assets', () => {
+  it('selects preferred safe signed Sentinel APK asset and skips unsigned APKs', () => {
     const selected = selectPreferredApkAsset([
       {
         name: 'checksums.txt',
@@ -90,6 +115,26 @@ describe('appUpdater version comparison and URL guards', () => {
     assert.ok(selected);
     assert.equal(selected.name, 'sentinel-chart-terminal-v1.0.1.apk');
     assert.equal(formatApkSize(selected.size), '14.8 MB');
+
+    const onlyUnsigned = selectPreferredApkAsset([
+      {
+        name: 'sentinel-chart-terminal-v1.0.1-unsigned.apk',
+        size: 15_500_000,
+        browser_download_url:
+          'https://github.com/owner/repo/releases/download/v1.0.1/sentinel-chart-terminal-v1.0.1-unsigned.apk',
+      },
+    ]);
+    assert.equal(onlyUnsigned, null);
+  });
+
+  it('falls back to default GitHub repo when saveAppUpdaterSettings gets an invalid slug', () => {
+    const saved = saveAppUpdaterSettings({
+      autoCheckEnabled: true,
+      githubRepo: 'https://evil.example/not/github',
+      lastCheckedAtMs: 0,
+      dismissedVersion: '',
+    });
+    assert.equal(saved.githubRepo, 'ganesh00030/Sentinel-charts');
   });
 
   it('shows APK updater only on mobile and tablet modes, not desktop', () => {

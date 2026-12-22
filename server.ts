@@ -197,7 +197,12 @@ async function startServer(): Promise<void> {
   const bybitRest = new BybitRestClient();
   bybitRest.setCryptocapFeed(cryptocapFeed);
   const wsHub = new BybitWsHub();
-  wsHub.setUserValidator((userId) => Boolean(db.findUserById(userId)));
+  wsHub.setAllowedOrigins(ALLOWED_ORIGINS);
+  wsHub.setUserValidator((userId, tokenVersion) => {
+    const user = db.findUserById(userId);
+    if (!user) return false;
+    return tokenVersion === undefined || (user.tokenVersion ?? 0) === tokenVersion;
+  });
   wsHub.setCryptocapFeed(cryptocapFeed);
   const telegramService = new TelegramService(db);
   const alertWorker = new AlertWorker(db, bybitRest, wsHub, telegramService);

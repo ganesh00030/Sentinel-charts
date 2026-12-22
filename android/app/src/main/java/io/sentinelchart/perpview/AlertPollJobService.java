@@ -215,16 +215,19 @@ public class AlertPollJobService extends JobService {
                 token == null ||
                 token.trim().isEmpty() ||
                 baseUrl == null ||
-                baseUrl.trim().isEmpty()
+                baseUrl.trim().isEmpty() ||
+                !AlertNotificationHelper.isAllowedHttpsApiBaseUrl(baseUrl)
             ) {
                 return PollOutcome.NO_CREDENTIALS;
             }
 
+            final int maxResponseChars = 1024 * 1024;
             String endpoint = baseUrl + "/api/user/alerts/logs?limit=15";
             HttpURLConnection conn = null;
             try {
                 URL url = new URL(endpoint);
                 conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod("GET");
                 conn.setConnectTimeout(connectTimeoutMs);
                 conn.setReadTimeout(readTimeoutMs);
@@ -252,9 +255,21 @@ public class AlertPollJobService extends JobService {
                 try (BufferedReader reader = new BufferedReader(
                     new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)
                 )) {
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        sb.append(line);
+                    char[] buf = new char[4096];
+                    int total = 0;
+                    int read;
+                    while ((read = reader.read(buf)) != -1) {
+                        total += read;
+                        if (total > maxResponseChars) {
+                            AlertNotificationHelper.recordPollOutcome(
+                                ctx,
+                                code,
+                                0,
+                                "Alert logs response too large"
+                            );
+                            return PollOutcome.NETWORK_ERROR;
+                        }
+                        sb.append(buf, 0, read);
                     }
                 }
 

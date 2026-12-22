@@ -34,7 +34,7 @@ import com.getcapacitor.annotation.PermissionCallback;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
-import java.net.URL;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
@@ -232,7 +232,14 @@ public class MainActivity extends BridgeActivity {
                     SharedPreferences prefs = ctx.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE);
                     SharedPreferences.Editor editor = prefs.edit();
                     if (apiBaseUrl != null && !apiBaseUrl.trim().isEmpty()) {
-                        editor.putString(API_BASE_URL_KEY, apiBaseUrl.trim().replaceAll("/+$", ""));
+                        String cleanedUrl = apiBaseUrl.trim().replaceAll("/+$", "");
+                        if (!AlertNotificationHelper.isAllowedHttpsApiBaseUrl(cleanedUrl)) {
+                            JSObject invalidRes = new JSObject();
+                            invalidRes.put("configured", false);
+                            call.resolve(invalidRes);
+                            return;
+                        }
+                        editor.putString(API_BASE_URL_KEY, cleanedUrl);
                     }
                     if (token != null && !token.trim().isEmpty()) {
                         editor.putString(AUTH_TOKEN_KEY, token.trim());
@@ -919,8 +926,15 @@ public class MainActivity extends BridgeActivity {
                 return false;
             }
             try {
-                URL parsed = new URL(rawUrl.trim());
-                if (!"https".equalsIgnoreCase(parsed.getProtocol())) {
+                URI parsed = new URI(rawUrl.trim());
+                if (!"https".equalsIgnoreCase(parsed.getScheme())) {
+                    return false;
+                }
+                if (parsed.getRawUserInfo() != null && !parsed.getRawUserInfo().isEmpty()) {
+                    return false;
+                }
+                int port = parsed.getPort();
+                if (port != -1 && port != 443) {
                     return false;
                 }
                 String host = parsed.getHost();
