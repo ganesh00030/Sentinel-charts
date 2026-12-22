@@ -841,7 +841,7 @@ export async function pollGoogleHandoff(
 export async function setTerminalPassword(
   password: string,
   currentPassword?: string
-): Promise<{ ok: boolean }> {
+): Promise<{ ok: boolean; token?: string; user?: UserProfile }> {
   return apiFetch('/api/auth/terminal-password', {
     method: 'POST',
     credentials: 'include',

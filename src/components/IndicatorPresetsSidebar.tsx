@@ -9,7 +9,6 @@ import {
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { ScrollArea } from '@/components/ui/scroll-area';
 
@@ -54,7 +53,7 @@ export const IndicatorPresetsSidebar = memo(function IndicatorPresetsSidebar({
       className="flex-1 flex flex-col min-h-0 bg-background text-foreground"
     >
       {/* Active Indicator Snapshot + One-Click Quick Save */}
-      <div className="p-3 border-b border-border bg-card/90 space-y-2.5 shrink-0">
+      <div className="p-3 border-b border-white/[0.07] bg-white/[0.02] backdrop-blur-md space-y-2.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-[10px] font-sentinel font-bold uppercase tracking-wider text-muted-foreground">
@@ -129,17 +128,24 @@ export const IndicatorPresetsSidebar = memo(function IndicatorPresetsSidebar({
               const tags = summarizeEnabledIndicators(preset.indicators);
               const isMatched = doesPresetMatchIndicators(preset, indicators);
               return (
-                <Card
+                <div
                   key={preset.id}
-                  size="sm"
                   data-testid={`sidebar-preset-item-${preset.id}`}
-                  className={`py-0 transition-colors ${
+                  className={`p-px rounded-xl transition-colors ${
                     isMatched
-                      ? 'bg-emerald-500/10 border-emerald-500/50 ring-emerald-500/30'
-                      : 'bg-card hover:border-primary/45'
+                      ? 'bg-gradient-to-b from-emerald-400/50 via-emerald-500/20 to-white/[0.03]'
+                      : 'bg-gradient-to-b from-white/[0.14] via-white/[0.05] to-white/[0.02] hover:from-chart-1/40 hover:via-white/[0.12]'
                   }`}
                 >
-                  <CardContent className="p-2.5 flex items-start justify-between gap-2">
+                  <div
+                    className={`relative rounded-[11px] backdrop-blur-md p-2.5 flex items-start justify-between gap-2 overflow-hidden ${
+                      isMatched ? 'bg-emerald-950/35' : 'bg-popover/72'
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-3 top-0 h-px bg-gradient-to-r from-transparent via-white/[0.14] to-transparent"
+                    />
                     <button
                       type="button"
                       data-testid={`sidebar-apply-preset-${preset.id}`}
@@ -224,8 +230,8 @@ export const IndicatorPresetsSidebar = memo(function IndicatorPresetsSidebar({
                         <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       </Button>
                     </div>
-                  </CardContent>
-                </Card>
+                  </div>
+                </div>
               );
             })
           )}

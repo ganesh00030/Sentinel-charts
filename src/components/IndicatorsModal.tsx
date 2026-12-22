@@ -225,6 +225,32 @@ const SMC_ZONE_ITEMS = [
 
 const SMC_TOTAL_LAYERS = SMC_STRUCTURE_ITEMS.length + SMC_ZONE_ITEMS.length;
 
+function GlassPanel({
+  children,
+  className = '',
+  innerClassName = '',
+}: {
+  children: React.ReactNode;
+  className?: string;
+  innerClassName?: string;
+}) {
+  return (
+    <div
+      className={`p-px rounded-2xl bg-gradient-to-b from-white/[0.13] via-white/[0.05] to-white/[0.02] ${className}`}
+    >
+      <div
+        className={`relative rounded-[15px] bg-popover/66 backdrop-blur-md overflow-hidden ${innerClassName}`}
+      >
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-4 top-0 h-px bg-gradient-to-r from-transparent via-white/[0.12] to-transparent"
+        />
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export function IndicatorsModal({
   open,
   initialFocusKey = null,
@@ -554,7 +580,7 @@ export function IndicatorsModal({
       <div
         key={item.key}
         className={`group flex items-center justify-between gap-3 px-3 py-2.5 min-h-[48px] transition-colors ${
-          enabled ? 'bg-primary/[0.06]' : 'hover:bg-accent/50'
+          enabled ? 'bg-chart-2/[0.10]' : 'hover:bg-white/[0.04]'
         }`}
       >
         <button
@@ -630,7 +656,7 @@ export function IndicatorsModal({
     return (
       <div
         className={`group flex items-center justify-between gap-3 px-3 py-2.5 min-h-[48px] transition-colors ${
-          enabled ? 'bg-primary/[0.06]' : 'hover:bg-accent/50'
+          enabled ? 'bg-chart-2/[0.10]' : 'hover:bg-white/[0.04]'
         }`}
       >
         <button
@@ -686,17 +712,23 @@ export function IndicatorsModal({
   const renderCategoryGroup = (title: string, items: ReadonlyArray<BuiltInIndicatorMeta>, includeSmc = false) => {
     if (items.length === 0 && !includeSmc) return null;
     return (
-      <section className="space-y-1.5">
-        <div className="flex items-center justify-between px-1 pb-1 border-b border-border/70">
-          <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
-          <span className="text-[11px] font-mono-tabular text-muted-foreground/80">
+      <section className="space-y-2">
+        <div className="flex items-center gap-3 px-0.5">
+          <h3 className="text-[10.5px] font-semibold uppercase tracking-[0.11em] text-muted-foreground/85 shrink-0">
+            {title}
+          </h3>
+          <span
+            aria-hidden="true"
+            className="h-px flex-1 bg-gradient-to-r from-white/[0.12] via-white/[0.05] to-transparent"
+          />
+          <span className="text-[11px] font-mono-tabular text-muted-foreground/80 shrink-0">
             {items.length + (includeSmc ? 1 : 0)}
           </span>
         </div>
-        <div className="rounded-lg border border-border/80 bg-card/40 divide-y divide-border/60 overflow-hidden">
+        <GlassPanel innerClassName="divide-y divide-white/[0.06]">
           {items.map(renderBuiltInRow)}
           {includeSmc && renderSmcCatalogRow()}
-        </div>
+        </GlassPanel>
       </section>
     );
   };
@@ -708,7 +740,7 @@ export function IndicatorsModal({
     return (
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
         {/* Sub-menu Header & Breadcrumb (Vela IndicatorInputsDialog style) */}
-        <div className="px-4 sm:px-5 pt-3 pb-0 border-b border-border bg-card/30 shrink-0 space-y-3">
+        <div className="px-4 sm:px-5 pt-3 pb-0 border-b border-white/[0.07] bg-white/[0.02] shrink-0 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Button
@@ -782,7 +814,7 @@ export function IndicatorsModal({
         {/* Sub-menu Body */}
         <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4">
           {rsiSubTab === 'inputs' && (
-            <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60">
+            <GlassPanel innerClassName="divide-y divide-white/[0.06]">
               <div className="flex items-center justify-between gap-4 px-3.5 py-3">
                 <div>
                   <div className="text-xs font-medium text-foreground">RSI 1 Length</div>
@@ -898,11 +930,11 @@ export function IndicatorsModal({
                   />
                 </div>
               </div>
-            </div>
+            </GlassPanel>
           )}
 
           {rsiSubTab === 'signals' && (
-            <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60">
+            <GlassPanel innerClassName="divide-y divide-white/[0.06]">
               <div className="flex items-center justify-between gap-4 px-3.5 py-3 min-h-[52px]">
                 <div>
                   <div className="text-xs font-medium text-foreground">
@@ -958,11 +990,11 @@ export function IndicatorsModal({
                   className="w-24 h-9 bg-background border-input text-xs font-mono-tabular text-right"
                 />
               </div>
-            </div>
+            </GlassPanel>
           )}
 
           {rsiSubTab === 'style' && (
-            <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60">
+            <GlassPanel innerClassName="divide-y divide-white/[0.06]">
               <div className="flex items-center justify-between gap-4 px-3.5 py-3">
                 <div>
                   <div className="text-xs font-medium text-foreground">RSI 1 Line</div>
@@ -1031,7 +1063,7 @@ export function IndicatorsModal({
                   className="w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
                 />
               </div>
-            </div>
+            </GlassPanel>
           )}
         </div>
       </div>
@@ -1078,7 +1110,7 @@ export function IndicatorsModal({
 
     return (
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-        <div className="px-4 sm:px-5 pt-3 pb-3 border-b border-border bg-card/30 shrink-0">
+        <div className="px-4 sm:px-5 pt-3 pb-3 border-b border-white/[0.07] bg-white/[0.02] shrink-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Button
@@ -1125,7 +1157,7 @@ export function IndicatorsModal({
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-4">
-          <div className="rounded-lg border border-border bg-card/30 divide-y divide-border/60">
+          <GlassPanel innerClassName="divide-y divide-white/[0.06]">
             {rows.map((row) => (
               <div key={row.key} className="p-3.5 space-y-3">
                 <div className="flex items-center justify-between gap-3">
@@ -1175,7 +1207,7 @@ export function IndicatorsModal({
                 </div>
               </div>
             ))}
-          </div>
+          </GlassPanel>
         </div>
       </div>
     );
@@ -1218,7 +1250,7 @@ export function IndicatorsModal({
 
     return (
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-        <div className="px-4 sm:px-5 pt-3 pb-3 border-b border-border bg-card/30 shrink-0">
+        <div className="px-4 sm:px-5 pt-3 pb-3 border-b border-white/[0.07] bg-white/[0.02] shrink-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <Button
@@ -1259,7 +1291,7 @@ export function IndicatorsModal({
 
         <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-4">
           {key === 'bb' ? (
-            <div className="rounded-lg border border-border bg-card/30 divide-y divide-border/60">
+            <GlassPanel innerClassName="divide-y divide-white/[0.06]">
               <div className="flex items-center justify-between gap-4 px-3.5 py-3">
                 <div>
                   <div className="text-xs font-medium text-foreground">Band Line Thickness</div>
@@ -1299,9 +1331,9 @@ export function IndicatorsModal({
                   </div>
                 </div>
               ))}
-            </div>
+            </GlassPanel>
           ) : key === 'macd' ? (
-            <div className="rounded-lg border border-border bg-card/30 divide-y divide-border/60">
+            <GlassPanel innerClassName="divide-y divide-white/[0.06]">
               <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
                 <div>
                   <div className="text-xs font-medium text-foreground">MACD Line</div>
@@ -1379,9 +1411,9 @@ export function IndicatorsModal({
                   className="w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
                 />
               </div>
-            </div>
+            </GlassPanel>
           ) : (
-            <div className="rounded-lg border border-border bg-card/30 divide-y divide-border/60">
+            <GlassPanel innerClassName="divide-y divide-white/[0.06]">
               <div className="flex items-center justify-between gap-4 px-3.5 py-3">
                 <div>
                   <div className="text-xs font-medium text-foreground">Line Preview</div>
@@ -1423,7 +1455,7 @@ export function IndicatorsModal({
                   className="w-9 h-9 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
                 />
               </div>
-            </div>
+            </GlassPanel>
           )}
         </div>
       </div>
@@ -1435,7 +1467,7 @@ export function IndicatorsModal({
     return (
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
         {/* SMC Header + Sub-Menu Tabs */}
-        <div className="px-4 sm:px-5 pt-3.5 pb-0 border-b border-border bg-card/30 shrink-0 space-y-3">
+        <div className="px-4 sm:px-5 pt-3.5 pb-0 border-b border-white/[0.07] bg-white/[0.02] shrink-0 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
@@ -1515,7 +1547,7 @@ export function IndicatorsModal({
 
         {/* SMC Sub-Menu Body */}
         <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4">
-          <div className="rounded-lg border border-border bg-card/50 p-3.5 space-y-3">
+          <GlassPanel innerClassName="p-3.5 space-y-3">
             <div className="flex items-center justify-between gap-4">
               <div className="min-w-0">
                 <div className="text-xs font-medium text-foreground">HTF Candle</div>
@@ -1596,7 +1628,7 @@ export function IndicatorsModal({
                 </label>
               </div>
             )}
-          </div>
+          </GlassPanel>
 
           <div className={!enabled ? 'opacity-65 space-y-4' : 'space-y-4'}>
           {!enabled && (
@@ -1614,7 +1646,7 @@ export function IndicatorsModal({
           )}
 
           {smcSubTab === 'structures' && (
-            <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60">
+            <GlassPanel innerClassName="divide-y divide-white/[0.06]">
               {SMC_STRUCTURE_ITEMS.map((item) => {
                 const rawVal = indicators.smc[item.key];
                 const checked = rawVal === undefined ? item.defaultVal : Boolean(rawVal);
@@ -1635,11 +1667,11 @@ export function IndicatorsModal({
                   </label>
                 );
               })}
-            </div>
+            </GlassPanel>
           )}
 
           {smcSubTab === 'zones' && (
-            <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60">
+            <GlassPanel innerClassName="divide-y divide-white/[0.06]">
               {SMC_ZONE_ITEMS.map((item) => {
                 const rawVal = indicators.smc[item.key];
                 const checked = rawVal === undefined ? item.defaultVal : Boolean(rawVal);
@@ -1660,11 +1692,11 @@ export function IndicatorsModal({
                   </label>
                 );
               })}
-            </div>
+            </GlassPanel>
           )}
 
           {smcSubTab === 'parameters' && (
-            <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60">
+            <GlassPanel innerClassName="divide-y divide-white/[0.06]">
               <div className="flex items-center justify-between gap-4 px-3.5 py-3">
                 <div>
                   <div className="text-xs font-medium text-foreground">Swing Length</div>
@@ -1777,12 +1809,12 @@ export function IndicatorsModal({
                   onCheckedChange={(c) => updateSmc({ fvgAutoThreshold: Boolean(c) })}
                 />
               </div>
-            </div>
+            </GlassPanel>
           )}
 
           {smcSubTab === 'style' && (
             <div className="space-y-4">
-              <div className="rounded-lg border border-border bg-card/40 p-3.5 space-y-3">
+              <GlassPanel innerClassName="p-3.5 space-y-3">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-foreground">Box Fill Opacity</span>
                   <button
@@ -1832,9 +1864,9 @@ export function IndicatorsModal({
                     );
                   })}
                 </div>
-              </div>
+              </GlassPanel>
 
-              <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60">
+              <GlassPanel innerClassName="divide-y divide-white/[0.06]">
                 {(
                   [
                     { label: 'Bullish Structure & OB', key: 'bullColor', fallback: '#10b981' },
@@ -1859,7 +1891,7 @@ export function IndicatorsModal({
                     />
                   </label>
                 ))}
-              </div>
+              </GlassPanel>
             </div>
           )}
           </div>
@@ -1872,7 +1904,7 @@ export function IndicatorsModal({
     return (
       <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4">
         {/* Save Current Active Setup as Named Preset */}
-        <section className="rounded-lg border border-border bg-card/50 p-3.5 space-y-3">
+        <GlassPanel innerClassName="p-3.5 space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div>
               <h3 className="text-xs font-semibold text-foreground">Save Current Setup as Preset</h3>
@@ -1912,7 +1944,7 @@ export function IndicatorsModal({
               <span>Save Preset</span>
             </Button>
           </div>
-        </section>
+        </GlassPanel>
 
         {/* Saved Presets List */}
         <section className="space-y-2">
@@ -1928,7 +1960,7 @@ export function IndicatorsModal({
               No saved presets yet. Enter a name above or click <strong className="text-foreground">Save Preset</strong> to store your current indicators.
             </div>
           ) : (
-            <div className="rounded-lg border border-border bg-card/40 divide-y divide-border/60 overflow-hidden">
+            <GlassPanel innerClassName="divide-y divide-white/[0.06]">
               {presets.map((preset) => {
                 const matched = doesPresetMatchIndicators(preset, indicators);
                 const tags = summarizeEnabledIndicators(preset.indicators);
@@ -2010,7 +2042,7 @@ export function IndicatorsModal({
                   </div>
                 );
               })}
-            </div>
+            </GlassPanel>
           )}
         </section>
       </div>
@@ -2025,7 +2057,7 @@ export function IndicatorsModal({
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
         {/* Vela-style Search Bar */}
         {(isAll || activeCategory === 'overlays' || activeCategory === 'oscillators' || activeCategory === 'volume') && (
-          <div className="px-4 sm:px-5 py-3 border-b border-border/70 bg-card/20 shrink-0">
+          <div className="px-4 sm:px-5 py-3 border-b border-white/[0.07] bg-white/[0.02] shrink-0">
             <div className="relative flex items-center">
               <Search
                 className="w-4 h-4 text-muted-foreground absolute left-3 pointer-events-none"
@@ -2038,7 +2070,7 @@ export function IndicatorsModal({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search indicators (E20, E200, VWAP, RSI, VP, SMC...)"
                 aria-label="Search indicators"
-                className="h-10 pl-9 pr-9 bg-background border-input text-xs sm:text-[13px] text-foreground"
+                className="h-10 pl-9 pr-9 bg-black/25 border-white/[0.12] text-xs sm:text-[13px] text-foreground"
               />
               {searchQuery && (
                 <button
@@ -2057,7 +2089,10 @@ export function IndicatorsModal({
         <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-5">
           {/* Vela-style "On chart · N" elevated summary panel when in All view */}
           {isAll && (onChartBuiltIns.length > 0 || showSmcOnChart) && (
-            <section className="rounded-lg border border-border bg-card/70 p-3 space-y-2">
+            <GlassPanel
+              className="from-chart-1/35 via-white/[0.08] to-white/[0.02]"
+              innerClassName="p-3 space-y-2 bg-popover/74"
+            >
               <div className="flex items-center justify-between px-1">
                 <h3 className="text-xs font-medium text-foreground font-mono-tabular">
                   On chart · {onChartBuiltIns.length + (showSmcOnChart ? 1 : 0)}
@@ -2209,7 +2244,7 @@ export function IndicatorsModal({
                   </div>
                 )}
               </div>
-            </section>
+            </GlassPanel>
           )}
 
           {/* Category Groups */}
@@ -2270,71 +2305,91 @@ export function IndicatorsModal({
       <DialogContent
         showCloseButton={false}
         aria-labelledby="indicators-modal-title"
-        className="w-[calc(100vw-1rem)] sm:max-w-4xl h-[90dvh] sm:h-[640px] max-h-[90dvh] bg-popover border border-border rounded-xl p-0 gap-0 overflow-hidden flex flex-col shadow-2xl"
+        className="fixed top-auto bottom-0 left-0 right-0 translate-x-0 translate-y-0 max-w-none w-full rounded-t-[24px] rounded-b-none p-px pb-0 sm:top-1/2 sm:bottom-auto sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:-translate-y-1/2 sm:w-[calc(100vw-2rem)] sm:max-w-4xl sm:rounded-[22px] sm:p-px h-[90dvh] sm:h-[650px] max-h-[90dvh] bg-gradient-to-b from-white/[0.22] via-white/[0.08] to-white/[0.04] border-0 ring-0 gap-0 overflow-hidden flex flex-col shadow-[0_32px_90px_-20px_rgba(0,0,0,0.92)]"
       >
-        {/* Clean Vela Header */}
-        <DialogHeader className="px-4 sm:px-5 py-3 border-b border-border flex-row items-center justify-between gap-3 space-y-0 bg-card/50 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <DialogTitle id="indicators-modal-title" className="text-sm sm:text-base font-semibold text-foreground">
-              Indicators
-            </DialogTitle>
-            <span className="text-xs font-mono-tabular text-muted-foreground truncate">
-              · {activeCount} active
-            </span>
+        <div className="relative flex flex-col min-h-0 flex-1 rounded-t-[23px] sm:rounded-[21px] bg-background/86 backdrop-blur-2xl overflow-hidden">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-[radial-gradient(ellipse_70%_60%_at_50%_0%,rgba(129,140,248,0.13),transparent_72%)]"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-12 top-0 h-px bg-gradient-to-r from-transparent via-chart-1/45 to-transparent"
+          />
+
+          {/* Mobile sheet grab handle */}
+          <div aria-hidden="true" className="sm:hidden relative flex justify-center pt-2.5 pb-1 shrink-0">
+            <span className="h-1 w-9 rounded-full bg-white/20" />
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={onClose}
-            aria-label="Close indicators modal"
-            className="h-9 w-9 text-muted-foreground hover:text-foreground shrink-0"
-          >
-            <X className="w-4 h-4" aria-hidden="true" />
-          </Button>
-        </DialogHeader>
 
-        {/* Main Split Layout (Left Category Sidebar on Desktop, Horizontal Nav Strip on Mobile) */}
-        <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
-          <nav
-            aria-label="Indicator categories"
-            className="flex md:flex-col gap-1 px-2.5 py-2 md:py-3 md:w-[216px] border-b md:border-b-0 md:border-r border-border bg-background/50 overflow-x-auto md:overflow-y-auto shrink-0 touch-pan-x md:touch-pan-y [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          >
-            {categories.map((cat) => {
-              const Icon = cat.icon;
-              const selected = activeCategory === cat.id && subMenu === null;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => selectCategory(cat.id)}
-                  aria-current={selected ? 'page' : undefined}
-                  className={`flex items-center justify-between gap-2 px-3 py-2 min-h-[40px] rounded-lg text-xs font-medium transition-colors shrink-0 md:w-full text-left cursor-pointer whitespace-nowrap ${
-                    selected
-                      ? 'bg-primary text-primary-foreground shadow-xs'
-                      : 'text-muted-foreground hover:text-foreground hover:bg-accent'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{cat.label}</span>
-                  </span>
-                  {cat.count && (
-                    <span
-                      className={`text-[11px] font-mono-tabular shrink-0 ${
-                        selected ? 'text-primary-foreground/85' : 'text-muted-foreground'
-                      }`}
-                    >
-                      {cat.count}
+          {/* Glass Header */}
+          <DialogHeader className="relative px-4 sm:px-5 pt-2 pb-3 sm:py-3.5 border-b border-white/[0.07] flex-row items-center justify-between gap-3 space-y-0 bg-white/[0.02] shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="size-8 rounded-[10px] bg-chart-2/14 ring-1 ring-inset ring-chart-1/25 flex items-center justify-center shrink-0">
+                <SlidersHorizontal className="size-4 text-chart-1" aria-hidden="true" />
+              </div>
+              <div className="flex items-center gap-2 min-w-0">
+                <DialogTitle id="indicators-modal-title" className="text-[15px] font-semibold tracking-[-0.015em] text-foreground">
+                  Indicators
+                </DialogTitle>
+                <span className="text-xs font-mono-tabular text-muted-foreground truncate">
+                  · {activeCount} active
+                </span>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={onClose}
+              aria-label="Close indicators modal"
+              className="size-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/[0.08] shrink-0"
+            >
+              <X className="size-4" aria-hidden="true" />
+            </Button>
+          </DialogHeader>
+
+          {/* Main Split Layout (Left Category Sidebar on Desktop, Horizontal Nav Strip on Mobile) */}
+          <div className="relative flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+            <nav
+              aria-label="Indicator categories"
+              className="flex md:flex-col gap-1 px-2.5 py-2 md:py-3 md:w-[216px] border-b md:border-b-0 md:border-r border-white/[0.07] bg-black/20 overflow-x-auto md:overflow-y-auto shrink-0 touch-pan-x md:touch-pan-y [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
+              {categories.map((cat) => {
+                const Icon = cat.icon;
+                const selected = activeCategory === cat.id && subMenu === null;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => selectCategory(cat.id)}
+                    aria-current={selected ? 'page' : undefined}
+                    className={`flex items-center justify-between gap-2 px-3 py-2 min-h-[40px] rounded-xl text-xs font-medium transition-all shrink-0 md:w-full text-left cursor-pointer whitespace-nowrap ${
+                      selected
+                        ? 'bg-gradient-to-r from-chart-2/25 to-white/[0.08] text-foreground ring-1 ring-inset ring-chart-1/35 shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className={`w-4 h-4 shrink-0 ${selected ? 'text-chart-1' : ''}`} aria-hidden="true" />
+                      <span className="truncate">{cat.label}</span>
                     </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+                    {cat.count && (
+                      <span
+                        className={`text-[11px] font-mono-tabular shrink-0 ${
+                          selected ? 'text-chart-1' : 'text-muted-foreground/85'
+                        }`}
+                      >
+                        {cat.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
 
-          {/* Main Workspace Area */}
-          <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden bg-background/20">
+            {/* Main Workspace Area */}
+            <div className="flex-1 min-w-0 flex flex-col min-h-0 overflow-hidden bg-transparent">
             {notice && (
               <div
                 role="status"
@@ -2360,7 +2415,7 @@ export function IndicatorsModal({
         </div>
 
         {/* Clean Unambiguous Footer */}
-        <DialogFooter className="mx-0 mb-0 px-4 sm:px-5 py-2.5 border-t border-border flex-row items-center justify-between gap-2 shrink-0 bg-card/50 sm:justify-between">
+        <DialogFooter className="relative mx-0 mb-0 px-4 sm:px-5 py-2.5 pb-safe border-t border-white/[0.07] flex-row items-center justify-between gap-2 shrink-0 bg-white/[0.02] sm:justify-between">
           <div className="flex items-center gap-2 min-w-0">
             <Button
               type="button"
@@ -2369,9 +2424,9 @@ export function IndicatorsModal({
               data-testid="save-indicator-settings-btn"
               onClick={handleSetAsDefault}
               title="Save current indicators and parameters as your startup default setup"
-              className="h-9 sm:h-8 text-xs gap-1.5 whitespace-nowrap"
+              className="h-9 sm:h-8 rounded-lg border-white/[0.14] bg-white/[0.04] hover:bg-white/[0.08] text-xs gap-1.5 whitespace-nowrap"
             >
-              <Star className="w-3.5 h-3.5 text-primary" aria-hidden="true" />
+              <Star className="w-3.5 h-3.5 text-chart-1" aria-hidden="true" />
               <span>Set as Default</span>
             </Button>
 
@@ -2384,7 +2439,7 @@ export function IndicatorsModal({
                   selectCategory('presets');
                   window.setTimeout(() => presetInputRef.current?.focus(), 40);
                 }}
-                className="h-9 sm:h-8 text-xs text-muted-foreground hover:text-foreground gap-1.5 whitespace-nowrap"
+                className="h-9 sm:h-8 rounded-lg text-xs text-muted-foreground hover:text-foreground hover:bg-white/[0.06] gap-1.5 whitespace-nowrap"
               >
                 <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">Save as Preset</span>
@@ -2401,12 +2456,13 @@ export function IndicatorsModal({
               type="button"
               size="sm"
               onClick={onClose}
-              className="h-9 sm:h-8 px-4 text-xs font-semibold"
+              className="h-9 sm:h-8 px-4 rounded-lg text-xs font-semibold"
             >
               Done
             </Button>
           </div>
         </DialogFooter>
+        </div>
       </DialogContent>
     </Dialog>
   );

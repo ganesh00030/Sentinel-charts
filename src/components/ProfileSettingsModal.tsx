@@ -196,28 +196,42 @@ export function ProfileSettingsModal({
         showCloseButton={false}
         data-testid="profile-settings-modal"
         aria-label="Profile Settings"
-        className="sm:max-w-lg max-h-[90dvh] bg-popover border border-border rounded-xl p-0 gap-0 overflow-hidden shadow-2xl flex flex-col"
+        className="fixed top-auto bottom-0 left-0 right-0 translate-x-0 translate-y-0 max-w-none w-full rounded-t-[24px] rounded-b-none p-px pb-0 sm:top-1/2 sm:bottom-auto sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:-translate-y-1/2 sm:max-w-[540px] sm:rounded-[22px] sm:p-px bg-gradient-to-b from-white/[0.22] via-white/[0.08] to-white/[0.04] border-0 ring-0 gap-0 overflow-hidden shadow-[0_32px_90px_-20px_rgba(0,0,0,0.92)] max-h-[90dvh] sm:max-h-[86dvh] flex flex-col"
       >
-        <DialogHeader className="px-5 py-3.5 border-b border-border flex-row items-center justify-between gap-2 space-y-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <UserCheck className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
-            <DialogTitle className="text-sm font-semibold tracking-wide text-foreground truncate">
-              Profile Settings
-            </DialogTitle>
+        <div className="relative flex flex-col min-h-0 flex-1 rounded-t-[23px] sm:rounded-[21px] bg-background/88 backdrop-blur-2xl overflow-hidden">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-[radial-gradient(ellipse_75%_65%_at_50%_0%,rgba(16,185,129,0.10),transparent_72%)]"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-emerald-400/35 to-transparent"
+          />
+          <div aria-hidden="true" className="sm:hidden relative flex justify-center pt-2.5 pb-1 shrink-0">
+            <span className="h-1 w-9 rounded-full bg-white/20" />
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            onClick={onClose}
-            aria-label="Close profile settings"
-            className="text-muted-foreground hover:text-foreground shrink-0"
-          >
-            <X className="w-4 h-4" aria-hidden="true" />
-          </Button>
-        </DialogHeader>
+          <DialogHeader className="relative px-5 pt-2 pb-3.5 sm:py-4 border-b border-white/[0.07] flex-row items-center justify-between gap-2 space-y-0 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="size-8 rounded-[10px] bg-emerald-500/12 ring-1 ring-inset ring-emerald-400/20 flex items-center justify-center shrink-0">
+                <UserCheck className="size-4 text-emerald-400 shrink-0" aria-hidden="true" />
+              </div>
+              <DialogTitle className="text-[15px] font-semibold tracking-[-0.015em] text-foreground truncate">
+                Profile Settings
+              </DialogTitle>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={onClose}
+              aria-label="Close profile settings"
+              className="size-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/[0.08] shrink-0"
+            >
+              <X className="size-4" aria-hidden="true" />
+            </Button>
+          </DialogHeader>
 
-        <div className="p-4 sm:p-5 space-y-4 overflow-y-auto overscroll-contain touch-pan-y">
+          <div className="relative p-4 sm:p-5 pb-safe space-y-4 overflow-y-auto overscroll-contain touch-pan-y">
           {/* Identity Summary Card */}
           <section className="rounded-xl bg-background/70 border border-border p-3.5 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -609,6 +623,7 @@ export function ProfileSettingsModal({
               <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Sign Out</span>
             </Button>
+          </div>
           </div>
         </div>
       </DialogContent>

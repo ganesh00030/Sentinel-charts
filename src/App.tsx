@@ -9229,7 +9229,7 @@ export default function App() {
               ? { right: rightSidebarOpen ? `${effectiveRightSidebarWidth + 60}px` : '64px' }
               : undefined
           }
-          className="pointer-events-none fixed bottom-16 right-3 lg:bottom-12 z-50 flex flex-col gap-2.5 max-w-[360px] w-[calc(100vw-24px)] transition-[right] duration-300 ease-out"
+          className="pointer-events-none fixed bottom-16 right-3 lg:bottom-12 z-50 flex flex-col gap-1.5 max-w-[356px] w-[calc(100vw-24px)] transition-[right] duration-300 ease-out"
         >
           <AnimatePresence mode="popLayout" initial={false}>
             {toasts.length > 0 && (
@@ -9267,7 +9267,7 @@ export default function App() {
                   data-testid="toast-clear-all"
                   onClick={handleClearAllToasts}
                   aria-label="Clear all alert notifications"
-                  className="pointer-events-auto h-7 px-2.5 rounded-lg bg-popover/90 hover:bg-accent backdrop-blur-xl border border-border/90 text-muted-foreground hover:text-foreground shadow-[0_10px_28px_-10px_rgba(0,0,0,0.7)] text-[11px] font-medium font-mono-tabular whitespace-nowrap shrink-0 transition-colors"
+                  className="pointer-events-auto h-6 px-2 rounded-lg bg-popover/78 hover:bg-white/[0.1] backdrop-blur-2xl border border-white/[0.14] text-muted-foreground hover:text-foreground shadow-[0_8px_22px_-8px_rgba(0,0,0,0.75)] text-[10.5px] font-medium font-mono-tabular whitespace-nowrap shrink-0 transition-colors"
                 >
                   <X className="size-3" aria-hidden="true" />
                   <span>{toasts.length > 1 ? `Clear all (${toasts.length})` : 'Clear all'}</span>

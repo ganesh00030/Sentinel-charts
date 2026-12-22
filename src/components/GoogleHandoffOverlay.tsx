@@ -13,8 +13,7 @@ import {
 import { SentinelBotLogo } from './SentinelLogoIcon';
 import { Button } from '@/components/ui/button';
 
-const ANDROID_APP_RETURN_INTENT =
-  'intent://#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;package=io.sentinelchart.perpview;launchFlags=0x10000000;end';
+const ANDROID_APP_RETURN_INTENT = 'sentinelchart://auth-complete';
 
 interface GoogleHandoffOverlayProps {
   onAuthenticated: (auth: AuthResponse) => void;
@@ -185,30 +184,41 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
         role="dialog"
         aria-modal="true"
         data-testid="google-handoff-overlay"
-        className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+        className="fixed inset-0 z-[90] bg-black/72 backdrop-blur-lg flex items-center justify-center p-4"
       >
-        <div className="w-full max-w-md bg-popover border border-border rounded-xl shadow-2xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-border flex items-center justify-between bg-card/50">
-            <div className="flex items-center gap-2.5">
-              <SentinelBotLogo className="w-6 h-6" />
-              <h2 className="text-sm font-semibold tracking-wide text-foreground">
-                Google Sign-In · Sentinel Chart
-              </h2>
+        <div className="w-full max-w-md p-px rounded-[22px] bg-gradient-to-b from-white/[0.22] via-white/[0.08] to-white/[0.03] shadow-[0_32px_90px_-20px_rgba(0,0,0,0.92)]">
+          <div className="relative rounded-[21px] bg-background/88 backdrop-blur-2xl overflow-hidden">
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-[radial-gradient(ellipse_75%_65%_at_50%_0%,rgba(129,140,248,0.14),transparent_72%)]"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-chart-1/40 to-transparent"
+            />
+            <div className="relative px-5 py-4 border-b border-white/[0.07] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="size-8 rounded-xl bg-chart-2/14 ring-1 ring-inset ring-chart-1/25 flex items-center justify-center">
+                  <SentinelBotLogo className="size-4.5" />
+                </div>
+                <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-foreground">
+                  Google Sign-In · Sentinel Chart
+                </h2>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => {
+                  clearUrlHandoffParam();
+                  setUrlHandoffId(null);
+                }}
+                aria-label="Close Google Sign-In handoff"
+                className="size-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/[0.08]"
+              >
+                <X className="size-4" />
+              </Button>
             </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => {
-                clearUrlHandoffParam();
-                setUrlHandoffId(null);
-              }}
-              aria-label="Close Google Sign-In handoff"
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <X className="w-4 h-4" />
-            </Button>
-          </div>
 
           <div className="p-5 space-y-4">
             {completedUser ? (
@@ -307,6 +317,7 @@ export function GoogleHandoffOverlay({ onAuthenticated }: GoogleHandoffOverlayPr
                 )}
               </>
             )}
+          </div>
           </div>
         </div>
       </div>

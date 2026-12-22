@@ -68,6 +68,44 @@ interface SentinelDevicePlugin {
     packageName: string;
   }>;
   openReleaseDownloadUrl(options: { url: string }): Promise<{ opened: boolean }>;
+  canInstallApkUpdates(): Promise<{ allowed: boolean }>;
+  openUnknownAppSourcesSettings(): Promise<{ opened: boolean }>;
+  cancelApkUpdateDownload(): Promise<{ cancelled: boolean }>;
+  downloadAndVerifyApkUpdate(options: { url: string }): Promise<{
+    downloaded: boolean;
+    versionName: string;
+    versionCode: number;
+    size: number;
+    canInstallPackages: boolean;
+  }>;
+  installDownloadedApkUpdate(): Promise<{
+    started: boolean;
+    needsPermission: boolean;
+  }>;
+  openInAppAuthTab(options: { url: string }): Promise<{
+    opened: boolean;
+    mode?: 'custom_tab' | 'browser_fallback';
+  }>;
+  addListener(
+    eventName: 'updateDownloadProgress',
+    listenerFunc: (event: ApkUpdateDownloadProgress) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+}
+
+export type ApkUpdateDownloadPhase =
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'installing'
+  | 'cancelled'
+  | 'error';
+
+export interface ApkUpdateDownloadProgress {
+  phase: ApkUpdateDownloadPhase;
+  progress: number;
+  bytesDownloaded: number;
+  totalBytes: number;
+  message: string;
 }
 
 const SentinelDevice = registerPlugin<SentinelDevicePlugin>('SentinelDevice');
@@ -936,6 +974,98 @@ export async function openAndroidReleaseDownload(url: string): Promise<{
   }
 }
 
+export async function canInstallAndroidApkUpdates(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await SentinelDevice.canInstallApkUpdates();
+    return Boolean(res?.allowed);
+  } catch {
+    return false;
+  }
+}
 
+export async function openAndroidUnknownAppSourcesSettings(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await SentinelDevice.openUnknownAppSourcesSettings();
+    return Boolean(res?.opened);
+  } catch {
+    return false;
+  }
+}
 
+export async function cancelAndroidApkUpdateDownload(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await SentinelDevice.cancelApkUpdateDownload();
+    return Boolean(res?.cancelled);
+  } catch {
+    return false;
+  }
+}
 
+export async function downloadAndVerifyAndroidApkUpdate(
+  url: string,
+  onProgress?: (event: ApkUpdateDownloadProgress) => void
+): Promise<{
+  downloaded: boolean;
+  versionName: string;
+  versionCode: number;
+  size: number;
+  canInstallPackages: boolean;
+}> {
+  if (!isNativeAndroid()) {
+    throw new Error('In-app APK updates are only available in the Android app.');
+  }
+  let handle: { remove: () => Promise<void> } | null = null;
+  if (onProgress) {
+    try {
+      handle = await SentinelDevice.addListener('updateDownloadProgress', (evt) => {
+        onProgress({
+          phase: evt?.phase ?? 'downloading',
+          progress: typeof evt?.progress === 'number' ? evt.progress : 0,
+          bytesDownloaded: typeof evt?.bytesDownloaded === 'number' ? evt.bytesDownloaded : 0,
+          totalBytes: typeof evt?.totalBytes === 'number' ? evt.totalBytes : 0,
+          message: typeof evt?.message === 'string' ? evt.message : '',
+        });
+      });
+    } catch {
+      handle = null;
+    }
+  }
+  try {
+    return await SentinelDevice.downloadAndVerifyApkUpdate({ url });
+  } finally {
+    if (handle) {
+      await handle.remove().catch(() => {});
+    }
+  }
+}
+
+export async function installDownloadedAndroidApkUpdate(): Promise<{
+  started: boolean;
+  needsPermission: boolean;
+}> {
+  if (!isNativeAndroid()) {
+    return { started: false, needsPermission: false };
+  }
+  const res = await SentinelDevice.installDownloadedApkUpdate();
+  return {
+    started: Boolean(res?.started),
+    needsPermission: Boolean(res?.needsPermission),
+  };
+}
+
+export async function openInAppGoogleAuthTab(url: string): Promise<{
+  opened: boolean;
+  mode?: 'custom_tab' | 'browser_fallback';
+}> {
+  if (!isNativeAndroid()) {
+    return { opened: false };
+  }
+  const res = await SentinelDevice.openInAppAuthTab({ url });
+  return {
+    opened: Boolean(res?.opened),
+    mode: res?.mode,
+  };
+}

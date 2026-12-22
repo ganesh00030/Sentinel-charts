@@ -10,6 +10,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
+import android.graphics.Color;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
@@ -21,6 +25,8 @@ import android.os.VibratorManager;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
+import androidx.browser.customtabs.CustomTabColorSchemeParams;
+import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.JSObject;
@@ -31,12 +37,17 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.net.URI;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends BridgeActivity {
     @Override
@@ -139,6 +150,11 @@ public class MainActivity extends BridgeActivity {
         private static final String AUTH_TOKEN_KEY = AlertNotificationHelper.AUTH_TOKEN_KEY;
         private static final String API_BASE_URL_KEY = AlertNotificationHelper.API_BASE_URL_KEY;
         private static final int MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
+        private static final long MAX_APK_BYTES = 150L * 1024L * 1024L;
+        private static final long MIN_APK_BYTES = 100L * 1024L;
+        private static final String UPDATE_APK_FILENAME = "sentinel-update.apk";
+        private final AtomicBoolean updateDownloadCancelled = new AtomicBoolean(false);
+        private final AtomicBoolean updateDownloadInFlight = new AtomicBoolean(false);
 
         @Override
         public void load() {
@@ -951,6 +967,105 @@ public class MainActivity extends BridgeActivity {
             }
         }
 
+        private void emitUpdateProgress(
+            String phase,
+            int progress,
+            long bytesDownloaded,
+            long totalBytes,
+            String message
+        ) {
+            JSObject evt = new JSObject();
+            evt.put("phase", phase);
+            evt.put("progress", progress);
+            evt.put("bytesDownloaded", bytesDownloaded);
+            evt.put("totalBytes", totalBytes);
+            evt.put("message", message != null ? message : "");
+            notifyListeners("updateDownloadProgress", evt);
+        }
+
+        @SuppressWarnings("deprecation")
+        private static long extractVersionCode(PackageInfo info) {
+            if (info == null) return 0L;
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? info.getLongVersionCode()
+                : (long) info.versionCode;
+        }
+
+        @SuppressWarnings("deprecation")
+        private static Signature[] extractSignatures(PackageInfo info) {
+            if (info == null) return null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                SigningInfo si = info.signingInfo;
+                if (si == null) return null;
+                return si.hasMultipleSigners()
+                    ? si.getApkContentsSigners()
+                    : si.getSigningCertificateHistory();
+            }
+            return info.signatures;
+        }
+
+        private static boolean signaturesMatch(Signature[] a, Signature[] b) {
+            if (a == null || b == null || a.length == 0 || b.length == 0) {
+                return false;
+            }
+            for (Signature sigA : a) {
+                for (Signature sigB : b) {
+                    if (sigA != null && sigA.equals(sigB)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        @SuppressWarnings("deprecation")
+        private static boolean isAllowedInAppAuthUrl(Context ctx, String rawUrl) {
+            if (rawUrl == null || rawUrl.trim().isEmpty()) {
+                return false;
+            }
+            try {
+                URI parsed = new URI(rawUrl.trim());
+                if (!"https".equalsIgnoreCase(parsed.getScheme())) {
+                    return false;
+                }
+                if (parsed.getRawUserInfo() != null && !parsed.getRawUserInfo().isEmpty()) {
+                    return false;
+                }
+                int port = parsed.getPort();
+                if (port != -1 && port != 443) {
+                    return false;
+                }
+                String host = parsed.getHost();
+                if (host == null || host.isEmpty()) {
+                    return false;
+                }
+                String normalizedHost = host.toLowerCase(Locale.US);
+                if (
+                    normalizedHost.equals("firebaseapp.com")
+                    || normalizedHost.endsWith(".firebaseapp.com")
+                    || normalizedHost.equals("web.app")
+                    || normalizedHost.endsWith(".web.app")
+                    || normalizedHost.equals("accounts.google.com")
+                ) {
+                    return true;
+                }
+                if (ctx != null) {
+                    SharedPreferences prefs = ctx.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE);
+                    String configuredApi = prefs.getString(API_BASE_URL_KEY, "");
+                    if (configuredApi != null && !configuredApi.trim().isEmpty()) {
+                        URI apiUri = new URI(configuredApi.trim());
+                        String apiHost = apiUri.getHost();
+                        if (apiHost != null && normalizedHost.equals(apiHost.toLowerCase(Locale.US))) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
         @PluginMethod
         public void openReleaseDownloadUrl(PluginCall call) {
             Context ctx = getContext();
@@ -974,6 +1089,353 @@ public class MainActivity extends BridgeActivity {
                     call.resolve(result);
                 } catch (Throwable err) {
                     call.reject("Unable to open release download link: " + err.getMessage());
+                }
+            });
+        }
+
+        @PluginMethod
+        public void canInstallApkUpdates(PluginCall call) {
+            boolean allowed = true;
+            try {
+                Context ctx = getContext();
+                if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    allowed = ctx.getPackageManager().canRequestPackageInstalls();
+                }
+            } catch (Throwable ignored) {
+                allowed = false;
+            }
+            JSObject result = new JSObject();
+            result.put("allowed", allowed);
+            call.resolve(result);
+        }
+
+        @PluginMethod
+        public void openUnknownAppSourcesSettings(PluginCall call) {
+            boolean opened = false;
+            try {
+                Context ctx = getContext();
+                Activity activity = getActivity();
+                if (ctx != null && activity != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Intent settingsIntent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + ctx.getPackageName())
+                    );
+                    settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(settingsIntent);
+                    opened = true;
+                }
+            } catch (Throwable ignored) {
+                opened = false;
+            }
+            JSObject result = new JSObject();
+            result.put("opened", opened);
+            call.resolve(result);
+        }
+
+        @PluginMethod
+        public void cancelApkUpdateDownload(PluginCall call) {
+            updateDownloadCancelled.set(true);
+            JSObject result = new JSObject();
+            result.put("cancelled", true);
+            call.resolve(result);
+        }
+
+        @SuppressWarnings("deprecation")
+        @PluginMethod
+        public void downloadAndVerifyApkUpdate(PluginCall call) {
+            Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Android context unavailable.");
+                return;
+            }
+            String rawUrl = call.getString("url", "");
+            if (!isAllowedApkDownloadUrl(rawUrl)) {
+                call.reject("Update URL must be a valid HTTPS GitHub Release link.");
+                return;
+            }
+            if (!updateDownloadInFlight.compareAndSet(false, true)) {
+                call.reject("An update download is already in progress.");
+                return;
+            }
+
+            updateDownloadCancelled.set(false);
+            Context appCtx = ctx.getApplicationContext();
+
+            new Thread(() -> {
+                HttpURLConnection conn = null;
+                File partFile = null;
+                try {
+                    File updatesDir = new File(appCtx.getCacheDir(), "updates");
+                    if (!updatesDir.exists() && !updatesDir.mkdirs()) {
+                        throw new Exception("Unable to create in-app update cache directory.");
+                    }
+                    File targetApk = new File(updatesDir, UPDATE_APK_FILENAME);
+                    partFile = new File(updatesDir, UPDATE_APK_FILENAME + ".part");
+                    if (partFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        partFile.delete();
+                    }
+                    if (targetApk.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        targetApk.delete();
+                    }
+
+                    emitUpdateProgress("downloading", 0, 0L, 0L, "Connecting to release server...");
+
+                    String currentUrl = rawUrl.trim();
+                    int redirects = 0;
+                    int statusCode = 0;
+                    while (true) {
+                        if (updateDownloadCancelled.get()) {
+                            throw new Exception("Download cancelled.");
+                        }
+                        if (!isAllowedApkDownloadUrl(currentUrl)) {
+                            throw new Exception("Blocked redirect to untrusted download host.");
+                        }
+                        conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                        conn.setInstanceFollowRedirects(false);
+                        conn.setConnectTimeout(15_000);
+                        conn.setReadTimeout(30_000);
+                        conn.setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*");
+                        conn.setRequestProperty("User-Agent", "SentinelChartTerminal-Updater");
+                        conn.connect();
+                        statusCode = conn.getResponseCode();
+                        if (
+                            statusCode == HttpURLConnection.HTTP_MOVED_TEMP
+                            || statusCode == HttpURLConnection.HTTP_MOVED_PERM
+                            || statusCode == HttpURLConnection.HTTP_SEE_OTHER
+                            || statusCode == 307
+                            || statusCode == 308
+                        ) {
+                            String location = conn.getHeaderField("Location");
+                            conn.disconnect();
+                            conn = null;
+                            if (location == null || location.trim().isEmpty()) {
+                                throw new Exception("Release redirect missing destination URL.");
+                            }
+                            redirects += 1;
+                            if (redirects > 5) {
+                                throw new Exception("Too many redirects while downloading update.");
+                            }
+                            currentUrl = new URL(new URL(currentUrl), location.trim()).toString();
+                            continue;
+                        }
+                        break;
+                    }
+
+                    if (statusCode < 200 || statusCode >= 300) {
+                        throw new Exception("Download failed (HTTP " + statusCode + ").");
+                    }
+
+                    long totalBytes = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                        ? conn.getContentLengthLong()
+                        : (long) conn.getContentLength();
+                    if (totalBytes > MAX_APK_BYTES) {
+                        throw new Exception("APK file exceeds maximum allowed size.");
+                    }
+
+                    long downloaded = 0L;
+                    long lastEmitMs = 0L;
+                    byte[] header = new byte[4];
+                    int headerRead = 0;
+
+                    try (
+                        InputStream in = new BufferedInputStream(conn.getInputStream(), 32 * 1024);
+                        FileOutputStream out = new FileOutputStream(partFile)
+                    ) {
+                        byte[] buf = new byte[32 * 1024];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            if (updateDownloadCancelled.get()) {
+                                throw new Exception("Download cancelled.");
+                            }
+                            if (headerRead < 4) {
+                                int toCopy = Math.min(4 - headerRead, n);
+                                System.arraycopy(buf, 0, header, headerRead, toCopy);
+                                headerRead += toCopy;
+                            }
+                            downloaded += n;
+                            if (downloaded > MAX_APK_BYTES) {
+                                throw new Exception("APK download exceeded maximum allowed size.");
+                            }
+                            out.write(buf, 0, n);
+
+                            long nowMs = System.currentTimeMillis();
+                            if (nowMs - lastEmitMs >= 80L || (totalBytes > 0 && downloaded == totalBytes)) {
+                                lastEmitMs = nowMs;
+                                int pct = totalBytes > 0
+                                    ? (int) Math.min(99L, (downloaded * 100L) / totalBytes)
+                                    : 0;
+                                emitUpdateProgress("downloading", pct, downloaded, Math.max(totalBytes, 0L), "Downloading update...");
+                            }
+                        }
+                        out.flush();
+                    }
+
+                    if (downloaded < MIN_APK_BYTES) {
+                        throw new Exception("Downloaded file is too small to be a valid APK.");
+                    }
+                    if (headerRead < 4 || header[0] != 0x50 || header[1] != 0x4B || header[2] != 0x03 || header[3] != 0x04) {
+                        throw new Exception("Downloaded file is not a valid APK package.");
+                    }
+
+                    emitUpdateProgress("verifying", 99, downloaded, Math.max(totalBytes, downloaded), "Verifying package signature...");
+
+                    PackageManager pm = appCtx.getPackageManager();
+                    int sigFlag = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                        ? PackageManager.GET_SIGNING_CERTIFICATES
+                        : PackageManager.GET_SIGNATURES;
+                    PackageInfo archiveInfo = pm.getPackageArchiveInfo(partFile.getAbsolutePath(), sigFlag);
+                    if (archiveInfo == null || archiveInfo.packageName == null) {
+                        throw new Exception("Could not inspect downloaded APK package.");
+                    }
+                    String expectedPkg = appCtx.getPackageName();
+                    if (!expectedPkg.equals(archiveInfo.packageName)) {
+                        throw new Exception("Downloaded APK package does not match Sentinel Chart Terminal.");
+                    }
+
+                    PackageInfo installedInfo = pm.getPackageInfo(expectedPkg, sigFlag);
+                    long installedCode = extractVersionCode(installedInfo);
+                    long archiveCode = extractVersionCode(archiveInfo);
+                    if (archiveCode > 0 && installedCode > 0 && archiveCode < installedCode) {
+                        throw new Exception("Downloaded APK is older than the installed version.");
+                    }
+
+                    Signature[] installedSigs = extractSignatures(installedInfo);
+                    Signature[] archiveSigs = extractSignatures(archiveInfo);
+                    if (!signaturesMatch(installedSigs, archiveSigs)) {
+                        throw new Exception("Update signing key does not match the installed app.");
+                    }
+
+                    if (!partFile.renameTo(targetApk)) {
+                        throw new Exception("Failed to finalize downloaded APK file.");
+                    }
+
+                    boolean canInstall = true;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        canInstall = pm.canRequestPackageInstalls();
+                    }
+
+                    emitUpdateProgress("ready", 100, downloaded, downloaded, "Update verified and ready to install.");
+
+                    JSObject result = new JSObject();
+                    result.put("downloaded", true);
+                    result.put("versionName", archiveInfo.versionName != null ? archiveInfo.versionName : "");
+                    result.put("versionCode", archiveCode);
+                    result.put("size", downloaded);
+                    result.put("canInstallPackages", canInstall);
+                    call.resolve(result);
+                } catch (Throwable err) {
+                    if (partFile != null && partFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        partFile.delete();
+                    }
+                    boolean wasCancelled = updateDownloadCancelled.get();
+                    String msg = err.getMessage() != null ? err.getMessage() : "Unable to download update.";
+                    emitUpdateProgress(wasCancelled ? "cancelled" : "error", 0, 0L, 0L, msg);
+                    call.reject(msg);
+                } finally {
+                    if (conn != null) {
+                        conn.disconnect();
+                    }
+                    updateDownloadInFlight.set(false);
+                }
+            }, "sentinel-apk-updater").start();
+        }
+
+        @PluginMethod
+        public void installDownloadedApkUpdate(PluginCall call) {
+            Context ctx = getContext();
+            Activity activity = getActivity();
+            if (ctx == null || activity == null) {
+                call.reject("Android activity unavailable.");
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ctx.getPackageManager().canRequestPackageInstalls()) {
+                JSObject result = new JSObject();
+                result.put("started", false);
+                result.put("needsPermission", true);
+                call.resolve(result);
+                return;
+            }
+            File apkFile = new File(new File(ctx.getCacheDir(), "updates"), UPDATE_APK_FILENAME);
+            if (!apkFile.exists() || apkFile.length() < MIN_APK_BYTES) {
+                call.reject("No verified update APK found. Download the update first.");
+                return;
+            }
+            try {
+                Uri contentUri = FileProvider.getUriForFile(
+                    ctx,
+                    ctx.getPackageName() + ".fileprovider",
+                    apkFile
+                );
+                Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                installIntent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+                installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                installIntent.putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true);
+
+                activity.runOnUiThread(() -> {
+                    try {
+                        emitUpdateProgress("installing", 100, apkFile.length(), apkFile.length(), "Opening Android installer...");
+                        activity.startActivity(installIntent);
+                        JSObject result = new JSObject();
+                        result.put("started", true);
+                        result.put("needsPermission", false);
+                        call.resolve(result);
+                    } catch (Throwable err) {
+                        call.reject("Unable to launch Android installer: " + err.getMessage());
+                    }
+                });
+            } catch (Throwable err) {
+                call.reject("Failed to prepare APK installer: " + err.getMessage());
+            }
+        }
+
+        @PluginMethod
+        public void openInAppAuthTab(PluginCall call) {
+            Context ctx = getContext();
+            Activity activity = getActivity();
+            if (ctx == null || activity == null) {
+                call.reject("Android activity unavailable.");
+                return;
+            }
+            String rawUrl = call.getString("url", "");
+            if (!isAllowedInAppAuthUrl(ctx, rawUrl)) {
+                call.reject("Sign-in URL must be an authorized HTTPS Google/Firebase endpoint.");
+                return;
+            }
+            Uri targetUri = Uri.parse(rawUrl.trim());
+            activity.runOnUiThread(() -> {
+                try {
+                    CustomTabColorSchemeParams darkColors = new CustomTabColorSchemeParams.Builder()
+                        .setToolbarColor(Color.parseColor("#07090e"))
+                        .setSecondaryToolbarColor(Color.parseColor("#0f1218"))
+                        .setNavigationBarColor(Color.parseColor("#07090e"))
+                        .build();
+                    CustomTabsIntent customTabsIntent = new CustomTabsIntent.Builder()
+                        .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
+                        .setDefaultColorSchemeParams(darkColors)
+                        .setShowTitle(true)
+                        .setUrlBarHidingEnabled(true)
+                        .setShareState(CustomTabsIntent.SHARE_STATE_OFF)
+                        .build();
+                    customTabsIntent.launchUrl(activity, targetUri);
+                    JSObject result = new JSObject();
+                    result.put("opened", true);
+                    result.put("mode", "custom_tab");
+                    call.resolve(result);
+                } catch (Throwable ignored) {
+                    try {
+                        Intent fallbackIntent = new Intent(Intent.ACTION_VIEW, targetUri);
+                        fallbackIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        activity.startActivity(fallbackIntent);
+                        JSObject result = new JSObject();
+                        result.put("opened", true);
+                        result.put("mode", "browser_fallback");
+                        call.resolve(result);
+                    } catch (Throwable fallbackErr) {
+                        call.reject("Unable to open sign-in screen: " + fallbackErr.getMessage());
+                    }
                 }
             });
         }
