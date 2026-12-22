@@ -27,7 +27,12 @@ import {
   SMC_JSON_REPLACEMENT_EPOCH,
   dedupeSmcSentinelRules,
 } from '../../src/lib/smcSentinelConfig.ts';
-import { sanitizeCancelledOrderIds } from '../../src/lib/paperTrading.ts';
+import {
+  MAX_PAPER_EXECUTIONS,
+  MAX_PAPER_HISTORY,
+  dedupePaperExecutions,
+  sanitizeCancelledOrderIds,
+} from '../../src/lib/paperTrading.ts';
 
 export interface DbUserRow {
   id: string;
@@ -1958,7 +1963,9 @@ export class AppDatabase {
     return Boolean(row?.found);
   }
 
-  public getPaperAccount(userId: string): { state: PaperAccountState; updatedAt: number } | null {
+  public getPaperAccount(
+    userId: string
+  ): { state: PaperAccountState; updatedAt: number; needsHealing?: boolean } | null {
     const row = this.db
       .prepare('SELECT state_json, updated_at FROM user_paper_accounts WHERE user_id = ?')
       .get(userId) as { state_json: string; updated_at: number } | undefined;
@@ -1967,12 +1974,21 @@ export class AppDatabase {
       const parsed = JSON.parse(row.state_json) as PaperAccountState;
       if (!parsed || typeof parsed !== 'object') return null;
       const updatedAt = Number(row.updated_at) || Date.now();
+      const history = Array.isArray(parsed.history) ? parsed.history.slice(0, MAX_PAPER_HISTORY) : [];
+      const rawExecutions = Array.isArray(parsed.executions) ? parsed.executions : [];
+      const executions = dedupePaperExecutions(rawExecutions, history, MAX_PAPER_EXECUTIONS);
+      const needsHealing =
+        rawExecutions.length !== executions.length ||
+        rawExecutions.some((item, idx) => item?.id !== executions[idx]?.id);
       return {
         state: {
           ...parsed,
+          history,
+          executions,
           updatedAt,
         },
         updatedAt,
+        ...(needsHealing ? { needsHealing: true } : {}),
       };
     } catch {
       return null;
@@ -1997,10 +2013,15 @@ export class AppDatabase {
         const positionsCount = Array.isArray(parsed.positions) ? parsed.positions.length : 0;
         if (ordersCount === 0 && positionsCount === 0) continue;
         const updatedAt = Number(row.updated_at) || Date.now();
+        const history = Array.isArray(parsed.history) ? parsed.history.slice(0, MAX_PAPER_HISTORY) : [];
+        const rawExecutions = Array.isArray(parsed.executions) ? parsed.executions : [];
+        const executions = dedupePaperExecutions(rawExecutions, history, MAX_PAPER_EXECUTIONS);
         active.push({
           userId: row.user_id,
           state: {
             ...parsed,
+            history,
+            executions,
             updatedAt,
           },
           updatedAt,
@@ -2022,6 +2043,9 @@ export class AppDatabase {
         ? Math.round(updatedAt)
         : Date.now();
     const cancelledOrderIds = sanitizeCancelledOrderIds(state.cancelledOrderIds);
+    const history = Array.isArray(state.history) ? state.history.slice(0, MAX_PAPER_HISTORY) : [];
+    const rawExecutions = Array.isArray(state.executions) ? state.executions : [];
+    const executions = dedupePaperExecutions(rawExecutions, history, MAX_PAPER_EXECUTIONS);
     const normalized: PaperAccountState = {
       balanceUsd:
         typeof state.balanceUsd === 'number' && Number.isFinite(state.balanceUsd)
@@ -2033,8 +2057,8 @@ export class AppDatabase {
           : 10_000,
       positions: Array.isArray(state.positions) ? state.positions.slice(0, 100) : [],
       orders: Array.isArray(state.orders) ? state.orders.slice(0, 100) : [],
-      history: Array.isArray(state.history) ? state.history.slice(0, 200) : [],
-      executions: Array.isArray(state.executions) ? state.executions.slice(0, 200) : [],
+      history,
+      executions,
       ...(cancelledOrderIds ? { cancelledOrderIds } : {}),
       updatedAt: ts,
     };

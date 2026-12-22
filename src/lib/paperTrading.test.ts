@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  arePaperAccountsEquivalent,
   cancelAllPaperOrders,
   cancelPaperOrder,
   clearLegacyGlobalPaperAccount,
@@ -8,13 +9,16 @@ import {
   closeAllPaperPositionsForSymbol,
   closePaperPosition,
   createDefaultPaperAccount,
+  dedupePaperExecutions,
   DEFAULT_PAPER_BALANCE_USD,
   evaluatePaperAccountOnCandles,
   evaluatePaperAccountOnPrice,
   evaluatePaperAccountOnPrices,
+  getCanonicalPaperExecutionKey,
   getPaperAccountStorageKey,
   loadPaperAccount,
   MAX_PAPER_HISTORY,
+  mergePaperExecutionsById,
   PAPER_ACCOUNT_STORAGE_KEY,
   placePaperOcoOrders,
   placePaperOrder,
@@ -22,6 +26,7 @@ import {
   resolveMergedPaperAccount,
   resolvePaperAccountStorageOwner,
   reversePaperPosition,
+  sanitizePaperAccountState,
   savePaperAccount,
   shouldPersistPaperToWorkspace,
   updatePaperOrderLevels,
@@ -1513,6 +1518,463 @@ test('reconcilePaperAccountState adopts filled position from server and removes 
   assert.equal(merged.state.positions[0].id, 'ord-fill-race');
   assert.equal(merged.state.orders.length, 0);
 });
+
+test('getCanonicalPaperExecutionKey and dedupePaperExecutions collapse legacy full exits while preserving partial exits', () => {
+  // Full-exit canonicalization (large and small timestamps)
+  assert.equal(getCanonicalPaperExecutionKey('pp-nmr-1-exit'), 'pp-nmr-1-exit');
+  assert.equal(
+    getCanonicalPaperExecutionKey('pp-nmr-1-exit-1766408220001'),
+    'pp-nmr-1-exit'
+  );
+  assert.equal(
+    getCanonicalPaperExecutionKey('pp-nmr-1-exit-1766408220001-1766408225432'),
+    'pp-nmr-1-exit'
+  );
+  assert.equal(getCanonicalPaperExecutionKey('pos-1-exit-2000'), 'pos-1-exit');
+  assert.equal(getCanonicalPaperExecutionKey('pos-1-exit-2000-2005'), 'pos-1-exit');
+
+  // Entry, partial exits, and unrelated IDs remain untouched
+  assert.equal(getCanonicalPaperExecutionKey('pp-nmr-1-entry'), 'pp-nmr-1-entry');
+  assert.equal(
+    getCanonicalPaperExecutionKey('pp-nmr-1-part-exit-1766408000000'),
+    'pp-nmr-1-part-exit-1766408000000'
+  );
+  assert.equal(
+    getCanonicalPaperExecutionKey('pp-nmr-1-part-exit-100-200'),
+    'pp-nmr-1-part-exit-100-200'
+  );
+  assert.equal(getCanonicalPaperExecutionKey('pp-nmr-1-part-exit'), 'pp-nmr-1-part-exit');
+  assert.equal(getCanonicalPaperExecutionKey('exec-srv-exit'), 'exec-srv-exit');
+
+  // Collapse 3 identical legacy NMRUSDT TP exits + preserve 2 distinct partial exits
+  const history = [
+    {
+      id: 'pp-nmr-1',
+      symbol: 'NMRUSDT',
+      side: 'Buy' as const,
+      qty: 1162,
+      entryPrice: 8.552,
+      exitPrice: 8.731,
+      leverage: 10,
+      pnlUsd: 208,
+      reason: 'take_profit' as const,
+      orderCreatedAt: 1_766_393_682_000,
+      openedAt: 1_766_396_864_000,
+      closedAt: 1_766_408_220_001,
+    },
+  ];
+  const rawExecs = [
+    {
+      id: 'pp-nmr-1-exit-1766408220099',
+      broker: 'paper' as const,
+      symbol: 'NMRUSDT',
+      side: 'Sell' as const,
+      action: 'exit' as const,
+      qty: 1162,
+      price: 8.731,
+      execTimeMs: 1_766_408_220_099,
+      reason: 'take_profit' as const,
+      pnlUsd: 208,
+    },
+    {
+      id: 'pp-nmr-1-exit-1766408220001-1766408225432',
+      broker: 'paper' as const,
+      symbol: 'NMRUSDT',
+      side: 'Sell' as const,
+      action: 'exit' as const,
+      qty: 1162,
+      price: 8.731,
+      execTimeMs: 1_766_408_220_001,
+      reason: 'take_profit' as const,
+      pnlUsd: 208,
+    },
+    {
+      id: 'pp-nmr-1-exit-1766408220001-1766408226999',
+      broker: 'paper' as const,
+      symbol: 'NMRUSDT',
+      side: 'Sell' as const,
+      action: 'exit' as const,
+      qty: 1162,
+      price: 8.731,
+      execTimeMs: 1_766_408_220_001,
+      reason: 'take_profit' as const,
+      pnlUsd: 208,
+    },
+    {
+      id: 'pp-nmr-1-part-exit-1766400000000',
+      broker: 'paper' as const,
+      symbol: 'NMRUSDT',
+      side: 'Sell' as const,
+      action: 'exit' as const,
+      qty: 200,
+      price: 8.65,
+      execTimeMs: 1_766_400_000_000,
+      reason: 'manual' as const,
+      pnlUsd: 19.6,
+    },
+    {
+      id: 'pp-nmr-1-part-exit-1766403600000',
+      broker: 'paper' as const,
+      symbol: 'NMRUSDT',
+      side: 'Sell' as const,
+      action: 'exit' as const,
+      qty: 150,
+      price: 8.7,
+      execTimeMs: 1_766_403_600_000,
+      reason: 'manual' as const,
+      pnlUsd: 22.2,
+    },
+  ];
+
+  const deduped = dedupePaperExecutions(rawExecs, history);
+  assert.equal(deduped.length, 3);
+  assert.equal(deduped[0].id, 'pp-nmr-1-exit');
+  // Winner matched history.closedAt (1_766_408_220_001) instead of live tick (1_766_408_220_099)
+  assert.equal(deduped[0].execTimeMs, 1_766_408_220_001);
+  assert.equal(deduped[1].id, 'pp-nmr-1-part-exit-1766403600000');
+  assert.equal(deduped[2].id, 'pp-nmr-1-part-exit-1766400000000');
+
+  // Without history, colliding legacy entries prefer already-canonical ID, else earliest execTimeMs
+  const withCanonical = mergePaperExecutionsById(
+    [
+      {
+        id: 'pos-a-exit-5000',
+        broker: 'paper',
+        symbol: 'BTCUSDT',
+        side: 'Sell',
+        action: 'exit',
+        qty: 1,
+        price: 100,
+        execTimeMs: 5000,
+      },
+    ],
+    [
+      {
+        id: 'pos-a-exit',
+        broker: 'paper',
+        symbol: 'BTCUSDT',
+        side: 'Sell',
+        action: 'exit',
+        qty: 1,
+        price: 101,
+        execTimeMs: 5001,
+      },
+    ]
+  );
+  assert.equal(withCanonical.length, 1);
+  assert.equal(withCanonical[0].id, 'pos-a-exit');
+  assert.equal(withCanonical[0].price, 101);
+
+  const primaryCanonicalWins = mergePaperExecutionsById(
+    [
+      {
+        id: 'pos-b-exit',
+        broker: 'paper',
+        symbol: 'BTCUSDT',
+        side: 'Sell',
+        action: 'exit',
+        qty: 1,
+        price: 200,
+        execTimeMs: 6000,
+      },
+    ],
+    [
+      {
+        id: 'pos-b-exit',
+        broker: 'paper',
+        symbol: 'BTCUSDT',
+        side: 'Sell',
+        action: 'exit',
+        qty: 1,
+        price: 199,
+        execTimeMs: 5999,
+      },
+    ]
+  );
+  assert.equal(primaryCanonicalWins.length, 1);
+  assert.equal(primaryCanonicalWins[0].price, 200);
+});
+
+test('all full-close paths emit canonical ${id}-exit and multi-device closes never duplicate executions', () => {
+  const base = createDefaultPaperAccount(10_000, 1_700_000_000_000);
+  const opened = placePaperOrder(base, {
+    id: 'pp-canon-1',
+    symbol: 'NMRUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 100,
+    entryPrice: 8.5,
+    livePrice: 8.5,
+    leverage: 10,
+    takeProfit: 8.7,
+    stopLoss: 8.3,
+    nowMs: 1_700_000_001_000,
+  });
+
+  // closePaperPosition
+  const closedManual = closePaperPosition(opened, 'pp-canon-1', 8.6, 'manual', 1_700_000_010_000);
+  assert.equal(closedManual.executions?.find((e) => e.action === 'exit')?.id, 'pp-canon-1-exit');
+
+  // closeAllPaperPositionsForSymbol
+  const closedAll = closeAllPaperPositionsForSymbol(opened, 'NMRUSDT', 8.6, 1_700_000_010_000);
+  assert.equal(closedAll.executions?.find((e) => e.action === 'exit')?.id, 'pp-canon-1-exit');
+
+  // evaluatePaperAccountOnPrice (two devices ticking at different ms)
+  const devAPrice = evaluatePaperAccountOnPrice(
+    opened,
+    'NMRUSDT',
+    8.72,
+    1_700_000_020_100,
+    1_700_000_020_100
+  );
+  const devBPrice = evaluatePaperAccountOnPrice(
+    opened,
+    'NMRUSDT',
+    8.73,
+    1_700_000_020_950,
+    1_700_000_020_950
+  );
+  assert.equal(devAPrice.next.executions?.find((e) => e.action === 'exit')?.id, 'pp-canon-1-exit');
+  assert.equal(devBPrice.next.executions?.find((e) => e.action === 'exit')?.id, 'pp-canon-1-exit');
+
+  // evaluatePaperAccountOnCandles (server worker + web + mobile hitting the same 1m bar at different nowMs)
+  const bar = { time: 1_700_000_060, startTimeMs: 1_700_000_060_000, open: 8.55, high: 8.75, low: 8.54, close: 8.73 };
+  const workerCandle = evaluatePaperAccountOnCandles(opened, 'NMRUSDT', [bar], 1_700_000_065_000);
+  const webCandle = evaluatePaperAccountOnCandles(opened, 'NMRUSDT', [bar], 1_700_000_066_500);
+  const mobileCandle = evaluatePaperAccountOnCandles(opened, 'NMRUSDT', [bar], 1_700_000_068_200);
+  assert.equal(workerCandle.next.executions?.find((e) => e.action === 'exit')?.id, 'pp-canon-1-exit');
+  assert.equal(webCandle.next.executions?.find((e) => e.action === 'exit')?.id, 'pp-canon-1-exit');
+  assert.equal(mobileCandle.next.executions?.find((e) => e.action === 'exit')?.id, 'pp-canon-1-exit');
+
+  const mergedAll = reconcilePaperAccountState(
+    reconcilePaperAccountState(workerCandle.next, webCandle.next),
+    mobileCandle.next
+  );
+  assert.equal(mergedAll.history.length, 1);
+  assert.equal(mergedAll.executions?.filter((e) => e.action === 'exit').length, 1);
+  assert.equal(mergedAll.executions?.filter((e) => e.action === 'entry').length, 1);
+
+  // Same-bar Limit fill + SL / TP branches in evaluatePaperAccountOnCandles
+  const restSl = placePaperOrder(base, {
+    id: 'pp-sb-sl',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 0.1,
+    entryPrice: 60_000,
+    livePrice: 61_000,
+    leverage: 10,
+    takeProfit: 63_000,
+    stopLoss: 59_000,
+    nowMs: 1_700_000_001_000,
+  });
+  const sbSl = evaluatePaperAccountOnCandles(
+    restSl,
+    'BTCUSDT',
+    [{ time: 1_700_000_060, startTimeMs: 1_700_000_060_000, open: 60_500, high: 60_600, low: 58_800, close: 59_200 }],
+    1_700_000_070_000
+  );
+  assert.equal(sbSl.next.executions?.find((e) => e.action === 'exit')?.id, 'pp-sb-sl-exit');
+
+  const restTp = placePaperOrder(base, {
+    id: 'pp-sb-tp',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 0.1,
+    entryPrice: 60_000,
+    livePrice: 61_000,
+    leverage: 10,
+    takeProfit: 63_000,
+    stopLoss: 59_000,
+    nowMs: 1_700_000_001_000,
+  });
+  const sbTp = evaluatePaperAccountOnCandles(
+    restTp,
+    'BTCUSDT',
+    [{ time: 1_700_000_060, startTimeMs: 1_700_000_060_000, open: 60_500, high: 63_500, low: 59_900, close: 63_200 }],
+    1_700_000_070_000
+  );
+  assert.equal(sbTp.next.executions?.find((e) => e.action === 'exit')?.id, 'pp-sb-tp-exit');
+});
+
+test('resolveMergedPaperAccount heals legacy dirty remote once and sanitizePaperAccountState dedups arrays', () => {
+  const dirtyRemote = {
+    ...createDefaultPaperAccount(10_000, 1_700_000_050_000),
+    balanceUsd: 10_208,
+    positions: [
+      {
+        id: 'pos-dup',
+        symbol: 'BTCUSDT',
+        side: 'Buy' as const,
+        qty: 1,
+        entryPrice: 60_000,
+        leverage: 10,
+        takeProfit: 65_000,
+        stopLoss: 58_000,
+        openedAt: 1_700_000_010_000,
+      },
+      {
+        id: 'pos-dup',
+        symbol: 'BTCUSDT',
+        side: 'Buy' as const,
+        qty: 1,
+        entryPrice: 60_000,
+        leverage: 10,
+        takeProfit: 65_000,
+        stopLoss: 58_000,
+        openedAt: 1_700_000_010_000,
+      },
+    ],
+    history: [
+      {
+        id: 'pp-nmr-dirty',
+        symbol: 'NMRUSDT',
+        side: 'Buy' as const,
+        qty: 1162,
+        entryPrice: 8.552,
+        exitPrice: 8.731,
+        leverage: 10,
+        pnlUsd: 208,
+        reason: 'take_profit' as const,
+        openedAt: 1_700_000_001_000,
+        closedAt: 1_700_000_040_001,
+      },
+    ],
+    executions: [
+      {
+        id: 'pp-nmr-dirty-exit-1700000040001-1700000041000',
+        broker: 'paper' as const,
+        symbol: 'NMRUSDT',
+        side: 'Sell' as const,
+        action: 'exit' as const,
+        qty: 1162,
+        price: 8.731,
+        execTimeMs: 1_700_000_040_001,
+        reason: 'take_profit' as const,
+        pnlUsd: 208,
+      },
+      {
+        id: 'pp-nmr-dirty-exit-1700000040001-1700000042000',
+        broker: 'paper' as const,
+        symbol: 'NMRUSDT',
+        side: 'Sell' as const,
+        action: 'exit' as const,
+        qty: 1162,
+        price: 8.731,
+        execTimeMs: 1_700_000_040_001,
+        reason: 'take_profit' as const,
+        pnlUsd: 208,
+      },
+      {
+        id: 'pp-nmr-dirty-exit-1700000040001-1700000043000',
+        broker: 'paper' as const,
+        symbol: 'NMRUSDT',
+        side: 'Sell' as const,
+        action: 'exit' as const,
+        qty: 1162,
+        price: 8.731,
+        execTimeMs: 1_700_000_040_001,
+        reason: 'take_profit' as const,
+        pnlUsd: 208,
+      },
+    ],
+  };
+
+  const sanitized = sanitizePaperAccountState(dirtyRemote);
+  assert.equal(sanitized.positions.length, 1);
+  assert.equal(sanitized.executions?.length, 1);
+  assert.equal(sanitized.executions?.[0].id, 'pp-nmr-dirty-exit');
+
+  // Even when local is blank or older, comparing against RAW dirty remote triggers 1 healing push
+  const localOlder = createDefaultPaperAccount(10_000, 1_700_000_000_000);
+  const firstMerge = resolveMergedPaperAccount(localOlder, dirtyRemote);
+  assert.equal(firstMerge.shouldPushLocalToCloud, true);
+  assert.equal(firstMerge.state.executions?.length, 1);
+  assert.equal(firstMerge.state.executions?.[0].id, 'pp-nmr-dirty-exit');
+  assert.equal(firstMerge.state.updatedAt, 1_700_000_050_001);
+
+  // Second sync against healed remote is a no-op (no ping-pong)
+  const secondMerge = resolveMergedPaperAccount(firstMerge.state, firstMerge.state);
+  assert.equal(secondMerge.shouldPushLocalToCloud, false);
+  assert.equal(arePaperAccountsEquivalent(dirtyRemote, firstMerge.state), false);
+  assert.equal(arePaperAccountsEquivalent(firstMerge.state, sanitized), true);
+});
+
+test('reconcilePaperAccountState merges open position TP/SL per-field, preserves explicit clears, and retains trailingStop activation', () => {
+  const base = createDefaultPaperAccount(10_000, 1_700_000_000_000);
+  const opened = placePaperOrder(base, {
+    id: 'pp-pos-merge',
+    symbol: 'ETHUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 1,
+    entryPrice: 3_000,
+    livePrice: 3_000,
+    leverage: 10,
+    takeProfit: 3_300,
+    stopLoss: 2_800,
+    trailingStop: { callbackDist: 50, activationPrice: 3_100, activated: false },
+    nowMs: 1_700_000_001_000,
+  });
+
+  // Device A bumps updatedAt with an unrelated order while keeping older SL/TP & unactivated trailing stop
+  const deviceA = placePaperOrder(opened, {
+    id: 'ord-unrelated',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 0.1,
+    entryPrice: 55_000,
+    livePrice: 60_000,
+    leverage: 10,
+    takeProfit: null,
+    stopLoss: null,
+    nowMs: 1_700_000_050_000,
+  });
+
+  // Device B updates SL to BE (newer stopLossUpdatedAt), clears TP (newer takeProfitUpdatedAt), and activates trailing stop
+  const deviceBBase = updatePaperPositionLevels(
+    opened,
+    'pp-pos-merge',
+    { stopLoss: 3_010, takeProfit: null },
+    3_120,
+    1_700_000_020_000
+  );
+  const deviceB = {
+    ...deviceBBase,
+    positions: deviceBBase.positions.map((p) =>
+      p.id === 'pp-pos-merge' && p.trailingStop
+        ? { ...p, trailingStop: { ...p.trailingStop, activated: true } }
+        : p
+    ),
+  };
+
+  const merged = reconcilePaperAccountState(deviceA, deviceB);
+  const pos = merged.positions.find((p) => p.id === 'pp-pos-merge');
+  assert.ok(pos);
+  assert.equal(pos.stopLoss, 3_010);
+  assert.equal(pos.stopLossUpdatedAt, 1_700_000_020_000);
+  // Explicit clear on Device B must stay null (not resurrected by Device A's stale 3_300)
+  assert.equal(pos.takeProfit, null);
+  assert.equal(pos.takeProfitUpdatedAt, 1_700_000_020_000);
+  assert.equal(pos.trailingStop?.activated, true);
+  // Unrelated order from Device A survives
+  assert.ok(merged.orders.some((o) => o.id === 'ord-unrelated'));
+
+  // Opposite direction: when Device A already cleared TP at 20_000 and Device B set TP at 10_000, clear wins
+  const devASetEarlier = updatePaperPositionLevels(
+    opened,
+    'pp-pos-merge',
+    { takeProfit: 3_400 },
+    3_050,
+    1_700_000_010_000
+  );
+  const mergedClearWins = reconcilePaperAccountState(deviceB, devASetEarlier);
+  assert.equal(mergedClearWins.positions.find((p) => p.id === 'pp-pos-merge')?.takeProfit, null);
+});
+
+
 
 
 

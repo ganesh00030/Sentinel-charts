@@ -27,6 +27,8 @@ import { extractFilledPaperOrders } from '../../shared/orderFillAlerts.ts';
 import {
   MAX_PAPER_EXECUTIONS,
   MAX_PAPER_HISTORY,
+  arePaperAccountsEquivalent,
+  dedupePaperExecutions,
   reconcilePaperAccountState,
   sanitizeCancelledOrderIds,
 } from '../../src/lib/paperTrading.ts';
@@ -455,6 +457,7 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
     }
   }
 
+  const dedupedExecutions = dedupePaperExecutions(executions, history, MAX_PAPER_EXECUTIONS);
   const cancelledOrderIds = sanitizeCancelledOrderIds(r.cancelledOrderIds);
   const updatedAt =
     typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) && r.updatedAt > 0
@@ -467,7 +470,7 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
     positions,
     orders,
     history,
-    executions,
+    executions: dedupedExecutions,
     ...(cancelledOrderIds ? { cancelledOrderIds } : {}),
     updatedAt,
   };
@@ -1302,6 +1305,9 @@ export function createUserRouter(
     const userId = req.user!.id;
     await paperTradingWorker?.reconcileUserNow(userId).catch(() => {});
     const saved = db.getPaperAccount(userId);
+    if (saved?.needsHealing) {
+      db.savePaperAccount(userId, saved.state, saved.updatedAt);
+    }
     res.json({
       paperAccount: saved?.state ?? null,
       updatedAt: saved?.updatedAt ?? 0,
@@ -1324,10 +1330,33 @@ export function createUserRouter(
 
     const existing = db.getPaperAccount(userId);
     const isExplicitReset = req.body?.reset === true;
+    const isStaleIncoming =
+      !isExplicitReset &&
+      Boolean(
+        existing &&
+          typeof sanitized.updatedAt === 'number' &&
+          sanitized.updatedAt > 0 &&
+          existing.updatedAt > 0 &&
+          sanitized.updatedAt < existing.updatedAt
+      );
     const nextState =
       !isExplicitReset && existing
-        ? reconcilePaperAccountState(sanitized, existing.state)
+        ? isStaleIncoming
+          ? reconcilePaperAccountState(existing.state, sanitized)
+          : reconcilePaperAccountState(sanitized, existing.state)
         : sanitized;
+
+    if (!isExplicitReset && existing && arePaperAccountsEquivalent(nextState, existing.state)) {
+      if (existing.needsHealing) {
+        db.savePaperAccount(userId, existing.state, existing.updatedAt);
+      }
+      res.json({
+        paperAccount: existing.state,
+        updatedAt: existing.updatedAt,
+      });
+      return;
+    }
+
     const incomingTs = nextState.updatedAt ?? Date.now();
     // Monotonic server timestamp so rapid updates never go backwards across devices with slight clock skew
     const nextTs = existing ? Math.max(incomingTs, existing.updatedAt + 1) : incomingTs;
@@ -1416,6 +1445,9 @@ export function createUserRouter(
     const symbol = normalizeSymbol(req.query.symbol) ?? undefined;
     await paperTradingWorker?.reconcileUserNow(userId).catch(() => {});
     const paperSaved = db.getPaperAccount(userId);
+    if (paperSaved?.needsHealing) {
+      db.savePaperAccount(userId, paperSaved.state, paperSaved.updatedAt);
+    }
     const velaDrawingsSaved = db.getVelaDrawingsSnapshot(userId);
     res.json({
       watchlist: db.getWatchlist(userId),

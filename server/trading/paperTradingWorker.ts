@@ -9,6 +9,7 @@ import type { AppDatabase } from '../db/database.ts';
 import type { BybitRestClient } from '../bybit/restClient.ts';
 import type { BybitWsHub } from '../bybit/wsHub.ts';
 import {
+  arePaperAccountsEquivalent,
   buildPaperReconcileKlinePlan,
   combineReconcileCandles,
   evaluatePaperAccountOnCandles,
@@ -422,6 +423,9 @@ export class PaperTradingWorker {
     nextState: PaperAccountState,
     filledOrderIds: readonly string[] = []
   ): void {
+    if (arePaperAccountsEquivalent(prevState, nextState)) {
+      return;
+    }
     const filledOrders =
       this.onOrderFilled && filledOrderIds.length > 0
         ? extractFilledPaperOrders(prevState, nextState, filledOrderIds)

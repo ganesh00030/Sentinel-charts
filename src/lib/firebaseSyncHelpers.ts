@@ -284,9 +284,26 @@ export function buildBoundedUiStateJson(
 
   // Compact history and cancellation tombstones gently while preserving active positions, orders, and balances
   if (trimmed.paperAccount && typeof trimmed.paperAccount === 'object') {
+    const trimCancelledOrderIds = (
+      raw: unknown,
+      limit: number
+    ): Record<string, number> | undefined => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+      const entries = Object.entries(raw as Record<string, unknown>).filter(
+        (entry): entry is [string, number] =>
+          typeof entry[0] === 'string' &&
+          entry[0].length > 0 &&
+          typeof entry[1] === 'number' &&
+          Number.isFinite(entry[1]) &&
+          entry[1] > 0
+      );
+      if (entries.length === 0) return undefined;
+      entries.sort((a, b) => b[1] - a[1]);
+      return Object.fromEntries(entries.slice(0, limit));
+    };
+
     const pa = { ...(trimmed.paperAccount as Record<string, unknown>) };
     pa.executions = [];
-    delete pa.cancelledOrderIds;
     if (Array.isArray(pa.history) && pa.history.length > 30) {
       pa.history = pa.history.slice(0, 30);
     }
@@ -296,6 +313,31 @@ export function buildBoundedUiStateJson(
     if (Array.isArray(pa.orders) && pa.orders.length > 50) {
       pa.orders = pa.orders.slice(0, 50);
     }
+    const keptCancelled50 = trimCancelledOrderIds(pa.cancelledOrderIds, 50);
+    if (keptCancelled50) {
+      pa.cancelledOrderIds = keptCancelled50;
+    } else {
+      delete pa.cancelledOrderIds;
+    }
+    trimmed.paperAccount = pa;
+    serialized = JSON.stringify(trimmed);
+    if (serialized.length <= maxChars) return serialized;
+
+    if (Array.isArray(pa.history) && pa.history.length > 10) {
+      pa.history = pa.history.slice(0, 10);
+    }
+    const keptCancelled20 = trimCancelledOrderIds(pa.cancelledOrderIds, 20);
+    if (keptCancelled20) {
+      pa.cancelledOrderIds = keptCancelled20;
+    } else {
+      delete pa.cancelledOrderIds;
+    }
+    trimmed.paperAccount = pa;
+    serialized = JSON.stringify(trimmed);
+    if (serialized.length <= maxChars) return serialized;
+
+    pa.history = [];
+    delete pa.cancelledOrderIds;
     trimmed.paperAccount = pa;
     serialized = JSON.stringify(trimmed);
     if (serialized.length <= maxChars) return serialized;

@@ -1553,6 +1553,8 @@ export default function App() {
   const [autoSaveEnabled, setAutoSaveEnabled] = useState(true);
   const [lastAutoSaveAt, setLastAutoSaveAt] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
+  const userRef = useRef<UserProfile | null>(user);
+  userRef.current = user;
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
 
@@ -1568,6 +1570,13 @@ export default function App() {
   const [wsClient] = useState(() => new PerpWsClient());
   const wsRef = useRef<PerpWsClient | null>(wsClient);
   wsRef.current = wsClient;
+  const shouldDeferPaperEvalToServer = useCallback((): boolean => {
+    const activeUser = userRef.current;
+    if (!activeUser || paperAccountUserIdRef.current !== activeUser.id) return false;
+    if (!paperCloudHydratedRef.current) return false;
+    const health = wsRef.current?.getHealth();
+    return Boolean(health?.connected && health.transport !== 'direct-bybit');
+  }, []);
   const [streamHealth, setStreamHealth] = useState<WsStreamHealth>(() => wsClient.getHealth());
   const snapshotCaptureRef = useRef<(() => string | null) | null>(null);
   const pendingTickersRef = useRef<Record<string, Partial<BybitTicker>>>({});
@@ -2349,7 +2358,7 @@ export default function App() {
             price: rawLastPrice,
             receivedAtMs: tickNow,
           };
-          if (!replayActiveRef.current) {
+          if (!replayActiveRef.current && !shouldDeferPaperEvalToServer()) {
             const curPaper = paperAccountRef.current;
             const hasOpenForSymbol =
               curPaper.orders.some((o) => o.symbol === msg.symbol) ||
@@ -2446,7 +2455,7 @@ export default function App() {
       unsubAuthErr();
       unsubMsg();
     };
-  }, [wsClient, pushAlertToast]);
+  }, [wsClient, pushAlertToast, shouldDeferPaperEvalToServer]);
 
   useEffect(() => {
     return () => {
@@ -2728,6 +2737,26 @@ export default function App() {
                   );
                 }
               }
+            } else if (
+              !(
+                paperResetPendingCloudRef.current &&
+                isBlankResetPaperAccount(paperAccountRef.current)
+              )
+            ) {
+              const curLocal = paperAccountRef.current;
+              const localTs = curLocal.updatedAt ?? 0;
+              const serverTs = serverState.updatedAt ?? 0;
+              const merged =
+                serverTs > localTs
+                  ? reconcilePaperAccountState(serverState, curLocal)
+                  : reconcilePaperAccountState(curLocal, serverState);
+              const mergedSig = paperAccountContentSig(merged);
+              if (mergedSig !== paperAccountContentSig(curLocal)) {
+                lastSyncedPaperSigRef.current = mergedSig === serverSig ? serverSig : '';
+                paperAccountRef.current = merged;
+                savePaperAccount(merged, storageOwner);
+                setPaperAccount(merged);
+              }
             }
           }
         })
@@ -2839,8 +2868,9 @@ export default function App() {
 
   // Live-only paper evaluation: strictly consumes verified live session ticks (WS/REST),
   // NEVER stale localStorage cached tickers, bar-replay candles, or coarse/cached chart klines.
+  // Defers to the authoritative 24/7 server worker when signed in with an active backend stream.
   useEffect(() => {
-    if (replayActive) return;
+    if (replayActive || shouldDeferPaperEvalToServer()) return;
     if (paperAccount.orders.length === 0 && paperAccount.positions.length === 0) return;
     const samples = liveSessionPricesRef.current;
     if (Object.keys(samples).length === 0) return;
@@ -2853,6 +2883,10 @@ export default function App() {
     liveSessionPricesVersion,
     paperAccount.orders.length,
     paperAccount.positions.length,
+    streamConnected,
+    streamHealth.transport,
+    user,
+    shouldDeferPaperEvalToServer,
   ]);
 
   // Guest/local-mode Paper Limit & Stop order-fill alerts (signed-in users receive 24/7 server WS + FCM + Web Push)
@@ -2888,13 +2922,13 @@ export default function App() {
   }, [paperAccount.orders, paperAccount.positions]);
 
   useEffect(() => {
-    if (replayActive || !trackedPaperTargetsKey) return;
+    if (replayActive || !trackedPaperTargetsKey || shouldDeferPaperEvalToServer()) return;
     let disposed = false;
     let inFlight = false;
     let rerunQueued = false;
 
     const reconcileAllTrackedPaperSymbols = async () => {
-      if (disposed) return;
+      if (disposed || shouldDeferPaperEvalToServer()) return;
       if (inFlight) {
         rerunQueued = true;
         return;
@@ -2949,7 +2983,7 @@ export default function App() {
                 bars = combineReconcileCandles(coarsePage.klines, finePage.klines);
               }
 
-              if (disposed || bars.length === 0) continue;
+              if (disposed || bars.length === 0 || shouldDeferPaperEvalToServer()) continue;
               const latestClose = bars[bars.length - 1]?.close;
               const evalNow = Date.now();
               if (typeof latestClose === 'number' && Number.isFinite(latestClose) && latestClose > 0) {
@@ -3029,7 +3063,14 @@ export default function App() {
         document.removeEventListener('visibilitychange', onResume);
       }
     };
-  }, [replayActive, trackedPaperTargetsKey]);
+  }, [
+    replayActive,
+    trackedPaperTargetsKey,
+    streamConnected,
+    streamHealth.transport,
+    user,
+    shouldDeferPaperEvalToServer,
+  ]);
 
   const handleCancelPaperOrder = useCallback((orderId: string) => {
     setPaperAccount((prev) => cancelPaperOrder(prev, orderId));
@@ -5710,18 +5751,18 @@ export default function App() {
 
           if (storageOwner) {
             const curPaper = paperAccountRef.current;
-            const incomingPaperTs = incomingPaper.updatedAt ?? 0;
-            const localPaperTs = curPaper.updatedAt ?? 0;
-            const allowWorkspacePaperMerge =
-              incomingPaperTs > localPaperTs ||
-              (!hasPaperAccountActivity(curPaper) &&
-                localPaperTs === 0 &&
-                hasPaperAccountActivity(incomingPaper));
-            if (allowWorkspacePaperMerge) {
+            if (
+              !(
+                paperResetPendingCloudRef.current &&
+                isBlankResetPaperAccount(curPaper)
+              )
+            ) {
               const merged = resolveMergedPaperAccount(curPaper, incomingPaper);
               const mergedSig = paperAccountContentSig(merged.state);
               if (mergedSig !== paperAccountContentSig(curPaper)) {
-                lastSyncedPaperSigRef.current = '';
+                lastSyncedPaperSigRef.current = merged.shouldPushLocalToCloud
+                  ? ''
+                  : lastSyncedPaperSigRef.current;
                 savePaperAccount(merged.state, storageOwner);
                 paperAccountRef.current = merged.state;
                 setPaperAccount(merged.state);

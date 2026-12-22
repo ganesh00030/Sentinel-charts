@@ -4,6 +4,10 @@ import type {
   PaperAccountState,
   TradeExecutionMarker,
 } from '../../shared/types';
+import {
+  dedupePaperExecutions,
+  getCanonicalPaperExecutionKey,
+} from '../lib/paperTrading';
 import type { CoordMapper } from './canvasRenderer';
 import {
   computeMarkerFillFlashFrame,
@@ -48,15 +52,25 @@ export function derivePaperExecutionMarkers(
 ): TradeExecutionMarker[] {
   if (!account) return [];
 
-  const result: TradeExecutionMarker[] = [];
   const seenIds = new Set<string>();
   const explicit = Array.isArray(account.executions) ? account.executions : [];
+  const validExplicit: TradeExecutionMarker[] = [];
 
   for (const m of explicit) {
     if (!m || m.broker !== 'paper' || m.qty <= 0 || m.price <= 0 || m.execTimeMs <= 0) continue;
-    if (seenIds.has(m.id)) continue;
+    validExplicit.push(m);
+  }
+
+  const result: TradeExecutionMarker[] = dedupePaperExecutions(
+    validExplicit,
+    account.history,
+    Math.max(validExplicit.length, 1)
+  );
+  for (const m of result) {
     seenIds.add(m.id);
-    result.push(m);
+    if (m.action === 'exit') {
+      seenIds.add(getCanonicalPaperExecutionKey(m.id));
+    }
   }
 
   const hasMatchingMarker = (
@@ -69,7 +83,7 @@ export function derivePaperExecutionMarkers(
     qty: number
   ): boolean => {
     for (const cid of idCandidates) {
-      if (seenIds.has(cid)) return true;
+      if (seenIds.has(cid) || seenIds.has(getCanonicalPaperExecutionKey(cid))) return true;
     }
     return result.some((r) => {
       if (idPrefixes.some((pref) => r.id.startsWith(pref))) return true;
@@ -144,7 +158,7 @@ export function derivePaperExecutionMarkers(
     }
     if (tr.exitPrice > 0 && tr.closedAt > 0) {
       const exitSide: 'Buy' | 'Sell' = tr.side === 'Buy' ? 'Sell' : 'Buy';
-      const exitId = `${tr.id}-exit-${tr.closedAt}`;
+      const exitId = `${tr.id}-exit`;
       if (
         !hasMatchingMarker(
           [exitId],
@@ -294,8 +308,25 @@ export function clusterExecutionArrows(
     }
   >();
 
+  const paperInput: TradeExecutionMarker[] = [];
+  const otherInput: TradeExecutionMarker[] = [];
   for (const m of markers) {
     if (!m || m.symbol !== symbol || m.qty <= 0 || m.price <= 0) continue;
+    if (m.broker === 'paper' && typeof m.id === 'string' && m.id) {
+      paperInput.push(m);
+    } else {
+      otherInput.push(m);
+    }
+  }
+  const dedupedMarkers =
+    paperInput.length > 0
+      ? [
+          ...dedupePaperExecutions(paperInput, undefined, paperInput.length),
+          ...otherInput,
+        ]
+      : otherInput;
+
+  for (const m of dedupedMarkers) {
     const execSec = Math.floor(m.execTimeMs / 1000);
     const candle = findExecutionCandle(klines, execSec, intervalSec);
     if (!candle) continue;

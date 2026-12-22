@@ -86,7 +86,127 @@ export function createDefaultPaperAccount(
   };
 }
 
-function sanitizePaperExecutions(raw: unknown): TradeExecutionMarker[] {
+const LEGACY_FULL_EXIT_ID_RE = /^(.+)-exit-\d+(?:-\d+)?$/;
+const PARTIAL_EXIT_ID_RE = /-part-exit(?:-\d+)*$/;
+
+/**
+ * Maps legacy timestamped full-close execution marker IDs
+ * (`<baseId>-exit-<ts>` or `<baseId>-exit-<exitAt>-<nowMs>`) to the deterministic
+ * canonical ID `<baseId>-exit`, while leaving partial-close markers
+ * (`<baseId>-part-exit-<ts>`), entry markers (`<baseId>-entry`), and unrelated IDs untouched.
+ */
+export function getCanonicalPaperExecutionKey(id: string): string {
+  if (typeof id !== 'string' || !id) return id;
+  if (PARTIAL_EXIT_ID_RE.test(id)) return id;
+  const match = LEGACY_FULL_EXIT_ID_RE.exec(id);
+  if (!match) return id;
+  return `${match[1]}-exit`;
+}
+
+function dedupeById<T extends { id?: unknown }>(raw: unknown): T[] {
+  if (!Array.isArray(raw)) return [];
+  const out: T[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const id = (item as { id?: unknown }).id;
+    if (typeof id === 'string' && id) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
+    out.push(item as T);
+  }
+  return out;
+}
+
+/**
+ * Deduplicates paper execution markers by exact ID and canonical full-exit key
+ * (`<baseId>-exit`). For collapsed legacy full-exit markers, prefers:
+ * 1) an entry whose `execTimeMs` matches the non-partial `history` trade's `closedAt`,
+ * 2) an entry already carrying the canonical `<baseId>-exit` ID,
+ * 3) for colliding legacy IDs, the earliest valid `execTimeMs` (ties broken by first-seen
+ *    order so `primary` wins).
+ * Rewrites winning full-exit markers to `<baseId>-exit`, sorts newest-first by `execTimeMs`,
+ * and caps at `limit`.
+ */
+export function dedupePaperExecutions(
+  raw: readonly TradeExecutionMarker[],
+  history?: readonly PaperClosedTrade[],
+  limit = MAX_PAPER_EXECUTIONS
+): TradeExecutionMarker[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+
+  const closedAtByTradeId = new Map<string, number>();
+  if (Array.isArray(history)) {
+    for (const h of history) {
+      if (!h || h.partial === true || typeof h.id !== 'string' || !h.id) continue;
+      if (typeof h.closedAt === 'number' && Number.isFinite(h.closedAt) && h.closedAt > 0) {
+        if (!closedAtByTradeId.has(h.id)) {
+          closedAtByTradeId.set(h.id, h.closedAt);
+        }
+      }
+    }
+  }
+
+  const byKey = new Map<
+    string,
+    { marker: TradeExecutionMarker; matchesHistory: boolean; isCanonical: boolean }
+  >();
+
+  for (const item of raw) {
+    if (!item || typeof item.id !== 'string' || !item.id) continue;
+    const isPaperFullExit =
+      item.action === 'exit' && (!item.broker || item.broker === 'paper');
+    const canonicalKey = isPaperFullExit ? getCanonicalPaperExecutionKey(item.id) : item.id;
+    const isCanonicalFullExit =
+      isPaperFullExit && canonicalKey.endsWith('-exit') && !PARTIAL_EXIT_ID_RE.test(canonicalKey);
+    const baseTradeId = isCanonicalFullExit ? canonicalKey.slice(0, -'-exit'.length) : '';
+    const targetClosedAt = baseTradeId ? closedAtByTradeId.get(baseTradeId) : undefined;
+    const matchesHistory =
+      typeof targetClosedAt === 'number' && item.execTimeMs === targetClosedAt;
+    const isCanonical = item.id === canonicalKey;
+    const normalized: TradeExecutionMarker =
+      isCanonicalFullExit && item.id !== canonicalKey
+        ? { ...item, id: canonicalKey }
+        : item;
+
+    const existing = byKey.get(canonicalKey);
+    if (!existing) {
+      byKey.set(canonicalKey, { marker: normalized, matchesHistory, isCanonical });
+      continue;
+    }
+
+    if (!isCanonicalFullExit) {
+      continue;
+    }
+
+    const existingMatches = existing.matchesHistory;
+    const replace =
+      (matchesHistory && !existingMatches) ||
+      (matchesHistory === existingMatches && isCanonical && !existing.isCanonical) ||
+      (matchesHistory === existingMatches &&
+        !isCanonical &&
+        !existing.isCanonical &&
+        Number.isFinite(normalized.execTimeMs) &&
+        normalized.execTimeMs > 0 &&
+        (!Number.isFinite(existing.marker.execTimeMs) ||
+          existing.marker.execTimeMs <= 0 ||
+          normalized.execTimeMs < existing.marker.execTimeMs));
+
+    if (replace) {
+      byKey.set(canonicalKey, { marker: normalized, matchesHistory, isCanonical });
+    }
+  }
+
+  return Array.from(byKey.values(), (v) => v.marker)
+    .sort((a, b) => (b.execTimeMs || 0) - (a.execTimeMs || 0))
+    .slice(0, limit);
+}
+
+function sanitizePaperExecutions(
+  raw: unknown,
+  history?: readonly PaperClosedTrade[]
+): TradeExecutionMarker[] {
   if (!Array.isArray(raw)) return [];
   const out: TradeExecutionMarker[] = [];
   for (const item of raw) {
@@ -122,7 +242,7 @@ function sanitizePaperExecutions(raw: unknown): TradeExecutionMarker[] {
       sourceDrawingId: typeof rec.sourceDrawingId === 'string' ? rec.sourceDrawingId : undefined,
     });
   }
-  return out.slice(0, MAX_PAPER_EXECUTIONS);
+  return dedupePaperExecutions(out, history, MAX_PAPER_EXECUTIONS);
 }
 
 export function sanitizeCancelledOrderIds(
@@ -193,6 +313,9 @@ export function sanitizePaperAccountState(raw: unknown): PaperAccountState {
   if (!raw || typeof raw !== 'object') return createDefaultPaperAccount();
   const parsed = raw as Partial<PaperAccountState>;
   const cancelledOrderIds = sanitizeCancelledOrderIds(parsed.cancelledOrderIds);
+  const positions = dedupeById<PaperPosition>(parsed.positions);
+  const orders = dedupeById<PaperOrder>(parsed.orders);
+  const history = dedupeById<PaperClosedTrade>(parsed.history);
   return {
     balanceUsd:
       typeof parsed.balanceUsd === 'number' && Number.isFinite(parsed.balanceUsd)
@@ -204,10 +327,10 @@ export function sanitizePaperAccountState(raw: unknown): PaperAccountState {
       parsed.startingBalanceUsd > 0
         ? parsed.startingBalanceUsd
         : DEFAULT_PAPER_BALANCE_USD,
-    positions: Array.isArray(parsed.positions) ? parsed.positions : [],
-    orders: Array.isArray(parsed.orders) ? parsed.orders : [],
-    history: Array.isArray(parsed.history) ? parsed.history : [],
-    executions: sanitizePaperExecutions(parsed.executions),
+    positions,
+    orders,
+    history,
+    executions: sanitizePaperExecutions(parsed.executions, history),
     ...(cancelledOrderIds ? { cancelledOrderIds } : {}),
     updatedAt:
       typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) && parsed.updatedAt >= 0
@@ -260,35 +383,163 @@ export function mergePaperHistoryById(
 }
 
 /**
- * Deduplicates execution markers by `id` (primary wins on collision), sorts newest-first
- * by `execTimeMs`, and caps at `limit`.
+ * Deduplicates execution markers by exact ID and canonical full-exit key
+ * (`<baseId>-exit`), sorts newest-first by `execTimeMs`, and caps at `limit`.
  */
 export function mergePaperExecutionsById(
   primary: readonly TradeExecutionMarker[],
   secondary: readonly TradeExecutionMarker[],
-  limit = MAX_PAPER_EXECUTIONS
+  limit = MAX_PAPER_EXECUTIONS,
+  history?: readonly PaperClosedTrade[]
 ): TradeExecutionMarker[] {
-  const byId = new Map<string, TradeExecutionMarker>();
-  for (const item of primary) {
-    if (!item || typeof item.id !== 'string' || !item.id) continue;
-    if (!byId.has(item.id)) byId.set(item.id, item);
+  return dedupePaperExecutions([...primary, ...secondary], history, limit);
+}
+
+function mergeOpenPositionPair(primary: PaperPosition, secondary: PaperPosition): PaperPosition {
+  let changed = false;
+  let takeProfit = primary.takeProfit;
+  let takeProfitUpdatedAt = primary.takeProfitUpdatedAt;
+  let stopLoss = primary.stopLoss;
+  let stopLossUpdatedAt = primary.stopLossUpdatedAt;
+  let trailingStop = primary.trailingStop;
+
+  const primTpTs = primary.takeProfitUpdatedAt ?? 0;
+  const secTpTs = secondary.takeProfitUpdatedAt ?? 0;
+  if (secTpTs > primTpTs) {
+    takeProfit = secondary.takeProfit;
+    takeProfitUpdatedAt = secondary.takeProfitUpdatedAt;
+    changed = true;
   }
-  for (const item of secondary) {
-    if (!item || typeof item.id !== 'string' || !item.id) continue;
-    if (!byId.has(item.id)) byId.set(item.id, item);
+
+  const primSlTs = primary.stopLossUpdatedAt ?? 0;
+  const secSlTs = secondary.stopLossUpdatedAt ?? 0;
+  if (secSlTs > primSlTs) {
+    stopLoss = secondary.stopLoss;
+    stopLossUpdatedAt = secondary.stopLossUpdatedAt;
+    changed = true;
   }
-  return Array.from(byId.values())
-    .sort((a, b) => (b.execTimeMs || 0) - (a.execTimeMs || 0))
-    .slice(0, limit);
+
+  if (
+    primary.trailingStop &&
+    secondary.trailingStop?.activated === true &&
+    primary.trailingStop.activated !== true
+  ) {
+    trailingStop = { ...primary.trailingStop, activated: true };
+    changed = true;
+  }
+
+  if (!changed) return primary;
+
+  const next: PaperPosition = {
+    ...primary,
+    takeProfit,
+    stopLoss,
+  };
+  if (takeProfitUpdatedAt !== undefined) {
+    next.takeProfitUpdatedAt = takeProfitUpdatedAt;
+  } else {
+    delete next.takeProfitUpdatedAt;
+  }
+  if (stopLossUpdatedAt !== undefined) {
+    next.stopLossUpdatedAt = stopLossUpdatedAt;
+  } else {
+    delete next.stopLossUpdatedAt;
+  }
+  if (trailingStop !== undefined) {
+    next.trailingStop = trailingStop;
+  }
+  return next;
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    return value === 0 ? 0 : value;
+  }
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeValue(item));
+  }
+  const obj = value as Record<string, unknown>;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(obj).sort()) {
+    const val = obj[key];
+    if (val === undefined) continue;
+    sorted[key] = canonicalizeValue(val);
+  }
+  return sorted;
+}
+
+function sortItemsForComparison<T>(items: readonly T[] | undefined): T[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  return [...items].sort((a, b) => {
+    const aid =
+      a && typeof a === 'object' && typeof (a as { id?: unknown }).id === 'string'
+        ? (a as { id: string }).id
+        : '';
+    const bid =
+      b && typeof b === 'object' && typeof (b as { id?: unknown }).id === 'string'
+        ? (b as { id: string }).id
+        : '';
+    if (aid !== bid) return aid < bid ? -1 : 1;
+    const as = JSON.stringify(canonicalizeValue(a));
+    const bs = JSON.stringify(canonicalizeValue(b));
+    return as < bs ? -1 : as > bs ? 1 : 0;
+  });
+}
+
+/**
+ * Checks structural equality between two paper accounts while ignoring `updatedAt`
+ * and array/object key ordering. Compares raw `executions` IDs as well so legacy
+ * non-canonical/duplicate exit markers are detected as different from healed state.
+ */
+export function arePaperAccountsEquivalent(
+  a: PaperAccountState,
+  b: PaperAccountState
+): boolean {
+  if (!a || !b) return false;
+  if (
+    Math.abs((a.balanceUsd ?? 0) - (b.balanceUsd ?? 0)) > 1e-9 ||
+    Math.abs((a.startingBalanceUsd ?? 0) - (b.startingBalanceUsd ?? 0)) > 1e-9
+  ) {
+    return false;
+  }
+  const payloadA = {
+    positions: sortItemsForComparison(a.positions),
+    orders: sortItemsForComparison(a.orders),
+    history: sortItemsForComparison(a.history),
+    executions: sortItemsForComparison(a.executions),
+    cancelledOrderIds:
+      a.cancelledOrderIds && Object.keys(a.cancelledOrderIds).length > 0
+        ? a.cancelledOrderIds
+        : null,
+  };
+  const payloadB = {
+    positions: sortItemsForComparison(b.positions),
+    orders: sortItemsForComparison(b.orders),
+    history: sortItemsForComparison(b.history),
+    executions: sortItemsForComparison(b.executions),
+    cancelledOrderIds:
+      b.cancelledOrderIds && Object.keys(b.cancelledOrderIds).length > 0
+        ? b.cancelledOrderIds
+        : null,
+  };
+  return (
+    JSON.stringify(canonicalizeValue(payloadA)) === JSON.stringify(canonicalizeValue(payloadB))
+  );
 }
 
 /**
  * Deterministically merges a `secondary` paper account snapshot into `primary`:
- * - Unions `orders` and open `positions` by ID (with `primary` winning on matching IDs) so
- *   concurrent multi-device order placements or compacted snapshots never drop resting orders.
+ * - Unions `orders` and open `positions` by ID (with `primary` winning on matching IDs,
+ *   except per-field TP/SL edits with newer `*UpdatedAt` and monotonic trailing stop
+ *   activation) so concurrent multi-device order placements or edits are preserved.
  * - Excludes orders recorded in `cancelledOrderIds` (explicit single/bulk/OCO cancellations) and
  *   orders/positions already filled or fully closed (`partial !== true`).
- * - Unions `history` and `executions` by ID so closed trades or execution arrows are never lost.
+ * - Unions `history` and `executions` by ID (and canonical full-exit key `<baseId>-exit`)
+ *   so closed trades or execution arrows are never lost or duplicated.
  * - Only adjusts `balanceUsd` for secondary closed trades whose position/order was still
  *   open in `primary` (never double-counting PnL for older truncated history rows).
  */
@@ -307,7 +558,8 @@ export function reconcilePaperAccountState(
   const mergedExecutions = mergePaperExecutionsById(
     primary.executions ?? [],
     secondary.executions ?? [],
-    MAX_PAPER_EXECUTIONS
+    MAX_PAPER_EXECUTIONS,
+    mergedHistory
   );
   const mergedCancelled = mergeCancelledOrderIds(
     primary.cancelledOrderIds,
@@ -323,17 +575,26 @@ export function reconcilePaperAccountState(
     }
   }
 
+  const secondaryPosById = new Map<string, PaperPosition>();
+  for (const pos of secondary.positions) {
+    if (pos && typeof pos.id === 'string' && pos.id && !secondaryPosById.has(pos.id)) {
+      secondaryPosById.set(pos.id, pos);
+    }
+  }
+
   let balanceAdjustment = 0;
   const closedPosIds = new Set<string>();
-  const primaryPositions = primary.positions.filter((pos) => {
+  const primaryPositions: PaperPosition[] = [];
+  for (const pos of primary.positions) {
     const closedInSecondary = secondaryFullCloseById.get(pos.id);
     if (closedInSecondary) {
       balanceAdjustment += closedInSecondary.pnlUsd;
       closedPosIds.add(pos.id);
-      return false;
+      continue;
     }
-    return true;
-  });
+    const secPos = secondaryPosById.get(pos.id);
+    primaryPositions.push(secPos ? mergeOpenPositionPair(pos, secPos) : pos);
+  }
 
   const mergedFullClosedIds = new Set<string>();
   for (const h of mergedHistory) {
@@ -432,30 +693,8 @@ export function reconcilePaperAccountState(
   };
 }
 
-function didMergeChangeRemote(merged: PaperAccountState, remote: PaperAccountState): boolean {
-  if (
-    merged.history.length !== remote.history.length ||
-    (merged.executions?.length ?? 0) !== (remote.executions?.length ?? 0) ||
-    merged.positions.length !== remote.positions.length ||
-    merged.orders.length !== remote.orders.length
-  ) {
-    return true;
-  }
-  const remotePosIds = new Set(remote.positions.map((p) => p.id));
-  if (merged.positions.some((p) => !remotePosIds.has(p.id))) return true;
-  const remoteOrdIds = new Set(remote.orders.map((o) => o.id));
-  if (merged.orders.some((o) => !remoteOrdIds.has(o.id))) return true;
-  const remoteHistIds = new Set(remote.history.map((h) => h.id));
-  if (merged.history.some((h) => !remoteHistIds.has(h.id))) return true;
-  const remoteExecIds = new Set((remote.executions ?? []).map((e) => e.id));
-  if ((merged.executions ?? []).some((e) => !remoteExecIds.has(e.id))) return true;
-  if (merged.cancelledOrderIds) {
-    const remoteCancelled = remote.cancelledOrderIds ?? {};
-    for (const id of Object.keys(merged.cancelledOrderIds)) {
-      if (remoteCancelled[id] === undefined) return true;
-    }
-  }
-  return false;
+function didMergeChangeRemote(merged: PaperAccountState, rawRemote: PaperAccountState): boolean {
+  return !arePaperAccountsEquivalent(merged, rawRemote);
 }
 
 /**
@@ -482,7 +721,11 @@ export function resolveMergedPaperAccount(
   const remoteTs = cleanRemote.updatedAt ?? 0;
 
   if (remoteActive && !localActive && localTs === 0) {
-    return { state: cleanRemote, shouldPushLocalToCloud: false };
+    const healedRemote = didMergeChangeRemote(cleanRemote, remote);
+    return {
+      state: healedRemote ? { ...cleanRemote, updatedAt: remoteTs + 1 } : cleanRemote,
+      shouldPushLocalToCloud: healedRemote,
+    };
   }
   if (localActive && !remoteActive && remoteTs === 0) {
     return {
@@ -496,11 +739,19 @@ export function resolveMergedPaperAccount(
       return { state: cleanRemote, shouldPushLocalToCloud: false };
     }
     const merged = reconcilePaperAccountState(cleanRemote, cleanLocal);
-    return { state: merged, shouldPushLocalToCloud: didMergeChangeRemote(merged, cleanRemote) };
+    const changedRemote = didMergeChangeRemote(merged, remote);
+    return {
+      state: changedRemote ? { ...merged, updatedAt: Math.max(remoteTs, localTs) + 1 } : merged,
+      shouldPushLocalToCloud: changedRemote,
+    };
   }
   if (remoteTs === localTs) {
     const merged = reconcilePaperAccountState(cleanLocal, cleanRemote);
-    return { state: merged, shouldPushLocalToCloud: didMergeChangeRemote(merged, cleanRemote) };
+    const changedRemote = didMergeChangeRemote(merged, remote);
+    return {
+      state: changedRemote ? { ...merged, updatedAt: Math.max(remoteTs, localTs) + 1 } : merged,
+      shouldPushLocalToCloud: changedRemote,
+    };
   }
   // Local timestamp is newer: honor explicit local blank reset
   if (isBlankResetPaperAccount(cleanLocal)) {
@@ -1034,7 +1285,7 @@ export function closePaperPosition(
     closedAt: nowMs,
   };
   const exitExec: TradeExecutionMarker = {
-    id: `${target.id}-exit-${nowMs}`,
+    id: `${target.id}-exit`,
     broker: 'paper',
     symbol: target.symbol,
     side: target.side === 'Buy' ? 'Sell' : 'Buy',
@@ -1163,7 +1414,7 @@ export function closeAllPaperPositionsForSymbol(
     const pnlUsd = computePaperPositionPnl(pos, safeExit);
     totalPnl += pnlUsd;
     exitExecs.push({
-      id: `${pos.id}-exit-${nowMs}`,
+      id: `${pos.id}-exit`,
       broker: 'paper',
       symbol: pos.symbol,
       side: pos.side === 'Buy' ? 'Sell' : 'Buy',
@@ -1314,18 +1565,12 @@ export function updatePaperPositionLevels(
     const tpChanged = sanitized.takeProfit !== pos.takeProfit;
     const slChanged = sanitized.stopLoss !== pos.stopLoss;
 
-    const nextTpUpdatedAt =
-      sanitized.takeProfit === null
-        ? undefined
-        : tpChanged
-          ? Math.max(nowMs, pos.openedAt)
-          : pos.takeProfitUpdatedAt;
-    const nextSlUpdatedAt =
-      sanitized.stopLoss === null
-        ? undefined
-        : slChanged
-          ? Math.max(nowMs, pos.openedAt)
-          : pos.stopLossUpdatedAt;
+    const nextTpUpdatedAt = tpChanged
+      ? Math.max(nowMs, pos.openedAt)
+      : pos.takeProfitUpdatedAt;
+    const nextSlUpdatedAt = slChanged
+      ? Math.max(nowMs, pos.openedAt)
+      : pos.stopLossUpdatedAt;
 
     const nextPos: PaperPosition = {
       ...pos,
@@ -1442,7 +1687,7 @@ export function evaluatePaperAccountOnPrice(
         closedAt,
       });
       nextExecutions.unshift({
-        id: `${pos.id}-exit-${closedAt}`,
+        id: `${pos.id}-exit`,
         broker: 'paper',
         symbol: pos.symbol,
         side: pos.side === 'Buy' ? 'Sell' : 'Buy',
@@ -1763,7 +2008,7 @@ export function evaluatePaperAccountOnCandles(
             closedAt: exitAt,
           });
           nextExecutions.unshift({
-            id: `${pos.id}-exit-${exitAt}-${nowMs}`,
+            id: `${pos.id}-exit`,
             broker: 'paper',
             symbol: pos.symbol,
             side: pos.side === 'Buy' ? 'Sell' : 'Buy',
@@ -1883,7 +2128,7 @@ export function evaluatePaperAccountOnCandles(
             closedAt: exitAt,
           });
           nextExecutions.unshift({
-            id: `${ord.id}-exit-${exitAt}-${nowMs}`,
+            id: `${ord.id}-exit`,
             broker: 'paper',
             symbol: ord.symbol,
             side: ord.side === 'Buy' ? 'Sell' : 'Buy',
@@ -1914,7 +2159,7 @@ export function evaluatePaperAccountOnCandles(
             closedAt: exitAt,
           });
           nextExecutions.unshift({
-            id: `${ord.id}-exit-${exitAt}-${nowMs}`,
+            id: `${ord.id}-exit`,
             broker: 'paper',
             symbol: ord.symbol,
             side: ord.side === 'Buy' ? 'Sell' : 'Buy',

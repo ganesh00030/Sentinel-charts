@@ -677,3 +677,381 @@ test('buildBoundedUiStateJson keeps newest paper executions when compacting newe
   assert.ok(parsed.paperAccount?.executions && parsed.paperAccount.executions.length > 0);
   assert.equal(parsed.paperAccount.executions[0].id, 'exec-newest-0');
 });
+
+test('buildBoundedUiStateJson preserves newest cancelledOrderIds before shedding tombstones', () => {
+  const cancelledOrderIds: Record<string, number> = {};
+  for (let i = 1; i <= 70; i += 1) {
+    cancelledOrderIds[`ord-cancel-${String(i).padStart(2, '0')}`] = 1_700_000_000_000 + i * 1_000;
+  }
+  const raw = JSON.stringify({
+    activeWatchlistId: 'list-1',
+    paperAccount: {
+      balanceUsd: 10000,
+      startingBalanceUsd: 10000,
+      positions: [{ id: 'pos-1', symbol: 'BTCUSDT' }],
+      orders: [{ id: 'ord-open', symbol: 'ETHUSDT' }],
+      history: Array.from({ length: 40 }, (_, i) => ({
+        id: `hist-${i}`,
+        symbol: 'BTCUSDT',
+        pnlUsd: 5,
+        pad: 'h'.repeat(10),
+      })),
+      executions: Array.from({ length: 40 }, (_, i) => ({
+        id: `ex-${i}`,
+        symbol: 'BTCUSDT',
+        pad: 'e'.repeat(15),
+      })),
+      cancelledOrderIds,
+      updatedAt: 1_700_000_200_000,
+    },
+  });
+
+  // Tight enough to enter the post-executions compaction pass, big enough to retain top 50 tombstones
+  const targetMax = 2_800;
+  assert.ok(raw.length > targetMax);
+  const bounded = buildBoundedUiStateJson(raw, targetMax);
+  assert.ok(bounded);
+  assert.ok(bounded.length <= targetMax, `expected <= ${targetMax}, got ${bounded.length}`);
+  const parsed = JSON.parse(bounded) as {
+    paperAccount?: {
+      executions?: unknown[];
+      history?: unknown[];
+      cancelledOrderIds?: Record<string, number>;
+    };
+  };
+  assert.deepEqual(parsed.paperAccount?.executions, []);
+  assert.ok(parsed.paperAccount?.cancelledOrderIds);
+  const keptIds = Object.keys(parsed.paperAccount.cancelledOrderIds);
+  assert.ok(keptIds.length <= 50 && keptIds.length > 0);
+  assert.ok('ord-cancel-70' in parsed.paperAccount.cancelledOrderIds);
+  assert.ok(!('ord-cancel-01' in parsed.paperAccount.cancelledOrderIds));
+});
+
+test('AppDatabase heals legacy 3x duplicate exit executions while preserving distinct part-exit rows', async () => {
+  const { AppDatabase } = await import('../db/database.ts');
+  const db = new AppDatabase(':memory:');
+  try {
+    const user = db.createUser('paper-heal@sentinel.test', 'Paper Trader', 'hash');
+    const legacyState = {
+      balanceUsd: 10208,
+      startingBalanceUsd: 10000,
+      positions: [],
+      orders: [],
+      history: [
+        {
+          id: 'nmr-1',
+          symbol: 'NMRUSDT',
+          side: 'Buy',
+          qty: 1162,
+          entryPrice: 8.552,
+          exitPrice: 8.731,
+          leverage: 10,
+          pnlUsd: 208,
+          reason: 'take_profit',
+          closedAt: 1_700_000_060_000,
+        },
+      ],
+      executions: [
+        {
+          id: 'nmr-1-exit-1700000060001-1700000060900',
+          broker: 'paper',
+          symbol: 'NMRUSDT',
+          side: 'Sell',
+          action: 'exit',
+          qty: 1162,
+          price: 8.731,
+          execTimeMs: 1_700_000_060_001,
+          reason: 'take_profit',
+          pnlUsd: 208,
+        },
+        {
+          id: 'nmr-1-exit-1700000060000-1700000060500',
+          broker: 'paper',
+          symbol: 'NMRUSDT',
+          side: 'Sell',
+          action: 'exit',
+          qty: 1162,
+          price: 8.731,
+          execTimeMs: 1_700_000_060_000,
+          reason: 'take_profit',
+          pnlUsd: 208,
+        },
+        {
+          id: 'nmr-1-exit-1700000060002',
+          broker: 'paper',
+          symbol: 'NMRUSDT',
+          side: 'Sell',
+          action: 'exit',
+          qty: 1162,
+          price: 8.731,
+          execTimeMs: 1_700_000_060_002,
+          reason: 'take_profit',
+          pnlUsd: 208,
+        },
+        {
+          id: 'nmr-1-part-exit-1700000030000',
+          broker: 'paper',
+          symbol: 'NMRUSDT',
+          side: 'Sell',
+          action: 'exit',
+          qty: 100,
+          price: 8.65,
+          execTimeMs: 1_700_000_030_000,
+          reason: 'manual',
+          pnlUsd: 9.8,
+        },
+      ],
+      updatedAt: 5000,
+    };
+
+    // Inject raw legacy row directly to simulate pre-fix SQLite state
+    db.db
+      .prepare('INSERT INTO user_paper_accounts (user_id, state_json, updated_at) VALUES (?, ?, ?)')
+      .run(user.id, JSON.stringify(legacyState), 5000);
+
+    const loaded = db.getPaperAccount(user.id);
+    assert.ok(loaded);
+    assert.equal(loaded.needsHealing, true);
+    assert.equal(loaded.state.executions?.length, 2);
+    assert.equal(loaded.state.executions?.[0].id, 'nmr-1-exit');
+    assert.equal(loaded.state.executions?.[0].execTimeMs, 1_700_000_060_000);
+    assert.equal(loaded.state.executions?.[1].id, 'nmr-1-part-exit-1700000030000');
+
+    // Saving permanently heals SQLite so subsequent reads report clean state
+    db.savePaperAccount(user.id, loaded.state, loaded.updatedAt);
+    const reloaded = db.getPaperAccount(user.id);
+    assert.ok(reloaded);
+    assert.equal(reloaded.needsHealing, undefined);
+    assert.equal(reloaded.state.executions?.length, 2);
+    assert.equal(reloaded.state.executions?.[0].id, 'nmr-1-exit');
+  } finally {
+    db.close();
+  }
+});
+
+test('PUT /api/user/paper-account guards stale clients, skips no-op broadcasts, and heals dirty SQLite rows', async () => {
+  const express = (await import('express')).default;
+  const http = await import('node:http');
+  const { AppDatabase } = await import('../db/database.ts');
+  const { createUserRouter } = await import('../routes/userRoutes.ts');
+  const { signAccessToken } = await import('../auth/authService.ts');
+
+  const db = new AppDatabase(':memory:');
+  const user = db.createUser('paper-route@sentinel.test', 'Route Trader', 'hash');
+  const broadcasts: Array<{ userId: string; message: { type?: string; updatedAt?: number } }> = [];
+  const mockWsHub = {
+    sendToUser(targetUserId: string, message: { type?: string; updatedAt?: number }) {
+      broadcasts.push({ userId: targetUserId, message });
+    },
+  };
+
+  const app = express();
+  app.use(express.json());
+  app.use(
+    '/api/user',
+    createUserRouter(
+      db,
+      undefined as unknown as Parameters<typeof createUserRouter>[1],
+      undefined,
+      undefined,
+      mockWsHub as unknown as Parameters<typeof createUserRouter>[4]
+    )
+  );
+
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const token = signAccessToken({ id: user.id, email: user.email });
+
+  try {
+    // Seed raw dirty row with 2 duplicate legacy exits
+    const dirtyRow = {
+      balanceUsd: 10208,
+      startingBalanceUsd: 10000,
+      positions: [
+        {
+          id: 'pos-open',
+          symbol: 'BTCUSDT',
+          side: 'Buy',
+          qty: 1,
+          entryPrice: 50000,
+          leverage: 10,
+          takeProfit: 52000,
+          stopLoss: 49500,
+          stopLossUpdatedAt: 2000,
+          openedAt: 1000,
+        },
+      ],
+      orders: [],
+      history: [
+        {
+          id: 'nmr-1',
+          symbol: 'NMRUSDT',
+          side: 'Buy',
+          qty: 1162,
+          entryPrice: 8.552,
+          exitPrice: 8.731,
+          pnlUsd: 208,
+          reason: 'take_profit',
+          closedAt: 1_700_000_060_000,
+        },
+      ],
+      executions: [
+        {
+          id: 'nmr-1-exit-1700000060000-1700000060111',
+          broker: 'paper',
+          symbol: 'NMRUSDT',
+          side: 'Sell',
+          action: 'exit',
+          qty: 1162,
+          price: 8.731,
+          execTimeMs: 1_700_000_060_000,
+          reason: 'take_profit',
+          pnlUsd: 208,
+        },
+        {
+          id: 'nmr-1-exit-1700000060000-1700000060999',
+          broker: 'paper',
+          symbol: 'NMRUSDT',
+          side: 'Sell',
+          action: 'exit',
+          qty: 1162,
+          price: 8.731,
+          execTimeMs: 1_700_000_060_000,
+          reason: 'take_profit',
+          pnlUsd: 208,
+        },
+      ],
+      updatedAt: 5000,
+    };
+    db.db
+      .prepare('INSERT INTO user_paper_accounts (user_id, state_json, updated_at) VALUES (?, ?, ?)')
+      .run(user.id, JSON.stringify(dirtyRow), 5000);
+
+    // 1) Equivalent clean PUT must heal the dirty SQLite row WITHOUT bumping updatedAt or broadcasting
+    const healRes = await fetch(`${baseUrl}/api/user/paper-account`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        sourceClientId: 'tab_a',
+        state: {
+          ...dirtyRow,
+          executions: [
+            {
+              ...dirtyRow.executions[0],
+              id: 'nmr-1-exit',
+            },
+          ],
+          updatedAt: 5000,
+        },
+      }),
+    });
+    assert.equal(healRes.status, 200);
+    const healBody = (await healRes.json()) as {
+      updatedAt: number;
+      paperAccount: { executions: Array<{ id: string }> };
+    };
+    assert.equal(healBody.updatedAt, 5000);
+    assert.equal(healBody.paperAccount.executions.length, 1);
+    assert.equal(healBody.paperAccount.executions[0].id, 'nmr-1-exit');
+    assert.equal(broadcasts.length, 0);
+    assert.equal(db.getPaperAccount(user.id)?.needsHealing, undefined);
+
+    // 2) Stale client (updatedAt: 1000 < 5000) with old balance/SL and a duplicate legacy exit + new order:
+    //    server balance/SL must win, duplicate exit must collapse, new order must union cleanly
+    const staleRes = await fetch(`${baseUrl}/api/user/paper-account`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        sourceClientId: 'stale_mobile',
+        state: {
+          balanceUsd: 10000,
+          startingBalanceUsd: 10000,
+          positions: [
+            {
+              ...dirtyRow.positions[0],
+              stopLoss: 48000,
+              stopLossUpdatedAt: 1000,
+            },
+          ],
+          orders: [
+            {
+              id: 'ord-new',
+              symbol: 'ETHUSDT',
+              side: 'Buy',
+              orderType: 'Limit',
+              qty: 1,
+              price: 2500,
+              leverage: 10,
+              takeProfit: null,
+              stopLoss: null,
+              createdAt: 4000,
+            },
+          ],
+          history: dirtyRow.history,
+          executions: [dirtyRow.executions[1]],
+          updatedAt: 1000,
+        },
+      }),
+    });
+    assert.equal(staleRes.status, 200);
+    const staleBody = (await staleRes.json()) as {
+      updatedAt: number;
+      paperAccount: {
+        balanceUsd: number;
+        positions: Array<{ stopLoss: number }>;
+        orders: Array<{ id: string }>;
+        executions: Array<{ id: string }>;
+      };
+    };
+    assert.ok(staleBody.updatedAt > 5000);
+    assert.equal(staleBody.paperAccount.balanceUsd, 10208);
+    assert.equal(staleBody.paperAccount.positions[0].stopLoss, 49500);
+    assert.deepEqual(
+      staleBody.paperAccount.orders.map((o) => o.id),
+      ['ord-new']
+    );
+    assert.deepEqual(
+      staleBody.paperAccount.executions.map((e) => e.id),
+      ['nmr-1-exit']
+    );
+    assert.equal(broadcasts.length, 1);
+
+    // 3) Re-sending the exact stale legacy exit again with no new changes is a strict no-op
+    const noopRes = await fetch(`${baseUrl}/api/user/paper-account`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        sourceClientId: 'old_apk',
+        state: {
+          ...staleBody.paperAccount,
+          executions: [
+            {
+              ...dirtyRow.executions[1],
+              id: 'nmr-1-exit-1700000060000-1700000077777',
+            },
+          ],
+          updatedAt: staleBody.updatedAt,
+        },
+      }),
+    });
+    assert.equal(noopRes.status, 200);
+    const noopBody = (await noopRes.json()) as { updatedAt: number };
+    assert.equal(noopBody.updatedAt, staleBody.updatedAt);
+    assert.equal(broadcasts.length, 1);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+});
