@@ -4,6 +4,7 @@ import {
   compareAppVersions,
   formatApkSize,
   getDefaultGithubRepo,
+  isMobileOrTabletMode,
   isNewerAppVersion,
   isSafeGithubReleaseUrl,
   normalizeGithubRepoSlug,
@@ -89,5 +90,95 @@ describe('appUpdater version comparison and URL guards', () => {
     assert.ok(selected);
     assert.equal(selected.name, 'sentinel-chart-terminal-v1.0.1.apk');
     assert.equal(formatApkSize(selected.size), '14.8 MB');
+  });
+
+  it('shows APK updater only on mobile and tablet modes, not desktop', () => {
+    // Standard desktop browser
+    assert.equal(
+      isMobileOrTabletMode({
+        isNativeAndroid: false,
+        viewportWidth: 1440,
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0',
+        maxTouchPoints: 0,
+        isCoarsePrimaryPointer: false,
+        isHoverNone: false,
+      }),
+      false
+    );
+
+    // Touchscreen laptop (desktop mode, fine primary pointer)
+    assert.equal(
+      isMobileOrTabletMode({
+        isNativeAndroid: false,
+        viewportWidth: 1536,
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0',
+        maxTouchPoints: 10,
+        isCoarsePrimaryPointer: false,
+        isHoverNone: false,
+      }),
+      false
+    );
+
+    // Mobile phone
+    assert.equal(
+      isMobileOrTabletMode({
+        isNativeAndroid: false,
+        viewportWidth: 390,
+        userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile Chrome/131.0',
+        maxTouchPoints: 5,
+        isCoarsePrimaryPointer: true,
+        isHoverNone: true,
+      }),
+      true
+    );
+
+    // Landscape Android tablet (>1024px)
+    assert.equal(
+      isMobileOrTabletMode({
+        isNativeAndroid: false,
+        viewportWidth: 1280,
+        userAgent: 'Mozilla/5.0 (Linux; Android 14; SM-X710) Chrome/131.0',
+        maxTouchPoints: 10,
+        isCoarsePrimaryPointer: true,
+        isHoverNone: true,
+      }),
+      true
+    );
+
+    // Tablet portrait viewport even with desktop UA
+    assert.equal(
+      isMobileOrTabletMode({
+        isNativeAndroid: false,
+        viewportWidth: 820,
+        userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0',
+        maxTouchPoints: 0,
+        isCoarsePrimaryPointer: false,
+        isHoverNone: false,
+      }),
+      true
+    );
+
+    // iPadOS reporting Macintosh UA
+    assert.equal(
+      isMobileOrTabletMode({
+        isNativeAndroid: false,
+        viewportWidth: 1180,
+        userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15',
+        maxTouchPoints: 5,
+        isCoarsePrimaryPointer: true,
+        isHoverNone: true,
+      }),
+      true
+    );
+
+    // Native Android app (always show)
+    assert.equal(
+      isMobileOrTabletMode({
+        isNativeAndroid: true,
+        viewportWidth: 1440,
+        userAgent: 'SentinelChartTerminal',
+      }),
+      true
+    );
   });
 });

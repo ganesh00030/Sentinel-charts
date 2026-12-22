@@ -383,3 +383,49 @@ export function formatApkSize(bytes: number): string {
   const kb = Math.max(1, Math.round(bytes / 1024));
   return `${kb} KB`;
 }
+
+export interface ApkUpdaterDeviceContext {
+  isNativeAndroid: boolean;
+  viewportWidth: number;
+  userAgent: string;
+  maxTouchPoints?: number;
+  isCoarsePrimaryPointer?: boolean;
+  isHoverNone?: boolean;
+}
+
+export function isMobileOrTabletMode(ctx: ApkUpdaterDeviceContext): boolean {
+  if (ctx.isNativeAndroid) return true;
+  if (Number.isFinite(ctx.viewportWidth) && ctx.viewportWidth < 1024) return true;
+
+  const ua = String(ctx.userAgent || '');
+  if (/android|ipad|tablet|silk|playbook|kindle|mobile/i.test(ua)) return true;
+
+  // iPadOS 13+ reports Macintosh UA with multi-touch support
+  if (/macintosh/i.test(ua) && (ctx.maxTouchPoints ?? 0) > 1) return true;
+
+  // Touch-primary device without hover (e.g. wide tablets using desktop UA)
+  if (ctx.isCoarsePrimaryPointer && ctx.isHoverNone) return true;
+
+  return false;
+}
+
+export function detectMobileOrTabletMode(viewportWidth?: number): boolean {
+  if (typeof window === 'undefined') return false;
+  const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+  const isCoarsePrimaryPointer =
+    typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : false;
+  const isHoverNone =
+    typeof window.matchMedia === 'function'
+      ? window.matchMedia('(hover: none)').matches
+      : false;
+  return isMobileOrTabletMode({
+    isNativeAndroid: isNativeAndroid(),
+    viewportWidth: viewportWidth ?? window.innerWidth,
+    userAgent: nav?.userAgent ?? '',
+    maxTouchPoints: nav?.maxTouchPoints ?? 0,
+    isCoarsePrimaryPointer,
+    isHoverNone,
+  });
+}

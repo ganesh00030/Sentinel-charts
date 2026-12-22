@@ -46,6 +46,7 @@ import { Separator } from '@/components/ui/separator';
 
 interface WorkspaceSettingsModalProps {
   open: boolean;
+  showAppUpdater?: boolean;
   focusSection?: 'updates' | null;
   lastAutoSaveAt: string | null;
   autoSaveEnabled: boolean;
@@ -64,6 +65,7 @@ interface WorkspaceSettingsModalProps {
 
 export function WorkspaceSettingsModal({
   open,
+  showAppUpdater = true,
   focusSection = null,
   lastAutoSaveAt,
   autoSaveEnabled,
@@ -125,22 +127,24 @@ export function WorkspaceSettingsModal({
         if (!cancelled) setAiKeyConfigured(null);
       });
 
-    void resolveInstalledAppVersion().then((ver) => {
-      if (!cancelled) {
-        setInstalledVersion(ver);
-      }
-    });
+    if (showAppUpdater) {
+      void resolveInstalledAppVersion().then((ver) => {
+        if (!cancelled) {
+          setInstalledVersion(ver);
+        }
+      });
 
-    if (focusSection === 'updates') {
-      window.setTimeout(() => {
-        updaterSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 60);
+      if (focusSection === 'updates') {
+        window.setTimeout(() => {
+          updaterSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      }
     }
 
     return () => {
       cancelled = true;
     };
-  }, [open, focusSection, nativeAndroid]);
+  }, [open, focusSection, nativeAndroid, showAppUpdater]);
 
   const handleToggleAutoCheck = (checked: boolean) => {
     const saved = saveAppUpdaterSettings({
@@ -269,12 +273,13 @@ export function WorkspaceSettingsModal({
           </DialogHeader>
 
           <div className="p-4 space-y-3.5 overflow-y-auto overscroll-contain touch-pan-y">
-            {/* App Auto-Updater & GitHub Release APK */}
-            <section
-              ref={updaterSectionRef}
-              data-testid="app-updater-section"
-              className="bg-background/70 border border-border rounded-lg p-3.5 space-y-3"
-            >
+            {/* App Auto-Updater & GitHub Release APK (Mobile & Tablet only) */}
+            {showAppUpdater && (
+              <section
+                ref={updaterSectionRef}
+                data-testid="app-updater-section"
+                className="bg-background/70 border border-border rounded-lg p-3.5 space-y-3"
+              >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <Sparkles className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
@@ -414,7 +419,8 @@ export function WorkspaceSettingsModal({
                   {updateError}
                 </div>
               )}
-            </section>
+              </section>
+            )}
 
             {/* Trading Sessions Overlay & Progress Pill */}
             <section className="bg-background/70 border border-border rounded-lg p-3.5 space-y-3">

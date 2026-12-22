@@ -1024,11 +1024,15 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
           variant="ghost"
           size="icon-sm"
           onClick={onOpenSettings}
-          aria-label="App settings, updater, and JSON backup"
+          aria-label={
+            appUpdateAvailable
+              ? 'Update available — open app settings'
+              : 'Workspace settings and JSON backup'
+          }
           title={
             appUpdateAvailable
               ? 'Update Available · Open App Settings'
-              : 'App Settings, Updater & Backup'
+              : 'Settings & Backup (JSON)'
           }
           className="relative text-muted-foreground hover:text-foreground"
         >

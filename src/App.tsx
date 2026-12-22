@@ -291,6 +291,7 @@ import { WorkspaceSettingsModal } from './components/WorkspaceSettingsModal';
 import {
   AUTO_UPDATE_CHECK_INTERVAL_MS,
   checkForAppUpdate,
+  detectMobileOrTabletMode,
   loadAppUpdaterSettings,
   saveAppUpdaterSettings,
   type AppUpdateCheckResult,
@@ -1481,12 +1482,18 @@ export default function App() {
   }, []);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [settingsFocusSection, setSettingsFocusSection] = useState<'updates' | null>(null);
+  const [showApkUpdater, setShowApkUpdater] = useState<boolean>(() => detectMobileOrTabletMode());
   const [appUpdateResult, setAppUpdateResult] = useState<AppUpdateCheckResult | null>(null);
   const [appUpdateBannerDismissedVersion, setAppUpdateBannerDismissedVersion] = useState<string>(
     () => loadAppUpdaterSettings().dismissedVersion || ''
   );
 
   useEffect(() => {
+    setShowApkUpdater(detectMobileOrTabletMode());
+  }, [isDesktopViewport]);
+
+  useEffect(() => {
+    if (!showApkUpdater) return;
     const prefs = loadAppUpdaterSettings();
     if (!prefs.autoCheckEnabled || !prefs.githubRepo) return;
     const elapsed = Date.now() - prefs.lastCheckedAtMs;
@@ -1512,7 +1519,7 @@ export default function App() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, []);
+  }, [showApkUpdater]);
 
   const [chartSettingsModalOpen, setChartSettingsModalOpen] = useState(false);
   const [goToDateModalOpen, setGoToDateModalOpen] = useState(false);
@@ -8013,7 +8020,7 @@ export default function App() {
             setSettingsFocusSection(null);
             setSettingsModalOpen(true);
           }}
-          appUpdateAvailable={Boolean(appUpdateResult?.updateAvailable)}
+          appUpdateAvailable={showApkUpdater && Boolean(appUpdateResult?.updateAvailable)}
           onSaveLayout={() => void handleSaveLayout()}
           onToggleRightSidebar={() => setRightSidebarOpen((v) => !v)}
           photoUrl={firebaseUser?.photoURL ?? null}
@@ -9007,7 +9014,7 @@ export default function App() {
           }}
           onOpenTimeframePicker={() => setTimeframePickerOpen(true)}
           onOpenAllSettings={() => setMobileAllSettingsOpen(true)}
-          appUpdateAvailable={Boolean(appUpdateResult?.updateAvailable)}
+          appUpdateAvailable={showApkUpdater && Boolean(appUpdateResult?.updateAvailable)}
         />
       )}
 
@@ -9279,11 +9286,15 @@ export default function App() {
           setSettingsFocusSection(null);
           setSettingsModalOpen(true);
         }}
-        onOpenAppUpdates={() => {
-          setSettingsFocusSection('updates');
-          setSettingsModalOpen(true);
-        }}
-        updateAvailable={Boolean(appUpdateResult?.updateAvailable)}
+        onOpenAppUpdates={
+          showApkUpdater
+            ? () => {
+                setSettingsFocusSection('updates');
+                setSettingsModalOpen(true);
+              }
+            : undefined
+        }
+        updateAvailable={showApkUpdater && Boolean(appUpdateResult?.updateAvailable)}
         onOpenGoToDate={() => setGoToDateModalOpen(true)}
         onOpenIndicators={() => handleOpenIndicators()}
         onOpenDrawings={() => setDrawingsSheetOpen(true)}
@@ -9534,12 +9545,13 @@ export default function App() {
 
       <WorkspaceSettingsModal
         open={settingsModalOpen}
-        focusSection={settingsFocusSection}
+        showAppUpdater={showApkUpdater}
+        focusSection={showApkUpdater ? settingsFocusSection : null}
         lastAutoSaveAt={lastAutoSaveAt}
         autoSaveEnabled={autoSaveEnabled}
         sessionSettings={sessionSettings}
         aiBotEnabled={aiBotEnabled}
-        latestUpdateResult={appUpdateResult}
+        latestUpdateResult={showApkUpdater ? appUpdateResult : null}
         onUpdateResultChange={setAppUpdateResult}
         onToggleAiBot={handleToggleAiBotEnabled}
         onToggleAutoSave={() => setAutoSaveEnabled((v) => !v)}
@@ -9618,7 +9630,8 @@ export default function App() {
         </DialogContent>
       </Dialog>
 
-      {appUpdateResult?.updateAvailable &&
+      {showApkUpdater &&
+        appUpdateResult?.updateAvailable &&
         appUpdateResult.latest.version !== appUpdateBannerDismissedVersion && (
           <div
             role="status"
