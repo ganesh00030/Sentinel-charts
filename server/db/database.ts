@@ -968,6 +968,7 @@ export class AppDatabase {
   public createAlert(
     userId: string,
     input: {
+      id?: string;
       symbol: string;
       timeframe: string;
       conditionType: AlertRuleRecord['conditionType'];
@@ -979,7 +980,25 @@ export class AppDatabase {
       frequency?: AlertTriggerFrequency;
     }
   ): AlertRuleRecord {
-    const id = randomUUID();
+    const requestedId =
+      typeof input.id === 'string' && /^[a-zA-Z0-9_-]{4,80}$/.test(input.id.trim())
+        ? input.id.trim()
+        : null;
+    if (requestedId) {
+      const existingRow = this.db
+        .prepare(
+          'SELECT id, user_id, symbol, timeframe, condition_type, threshold_value, threshold_upper, trendline_json, note, channels_json, trigger_frequency, active, triggered_count, last_triggered_at, created_at FROM alert_rules WHERE id = ?'
+        )
+        .get(requestedId) as Record<string, unknown> | undefined;
+      if (existingRow) {
+        if (String(existingRow.user_id) !== userId) {
+          throw new Error('FORBIDDEN_RESOURCE');
+        }
+        return this.mapAlertRow(existingRow);
+      }
+    }
+
+    const id = requestedId ?? randomUUID();
     const now = new Date().toISOString();
     const channelsJson = JSON.stringify(input.channels);
     const frequency: AlertTriggerFrequency = input.frequency === 'once' ? 'once' : 'every_time';

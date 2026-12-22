@@ -3,11 +3,13 @@ import {
   Activity,
   Bot,
   Check,
+  ChevronRight,
   Clock,
   Download,
   Globe,
   HardDrive,
   RefreshCw,
+  SlidersHorizontal,
   Sparkles,
   Upload,
   X,
@@ -42,7 +44,6 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
-import { Separator } from '@/components/ui/separator';
 
 interface WorkspaceSettingsModalProps {
   open: boolean;
@@ -61,6 +62,80 @@ interface WorkspaceSettingsModalProps {
   onDownloadBackup: () => Promise<string | void> | void;
   onRestoreBackup: (payload: WorkspaceBackupPayload) => void;
   onClose: () => void;
+}
+
+function SectionDivider({ label }: { label: string }) {
+  return (
+    <div className="flex items-center gap-3 px-0.5">
+      <h3 className="text-[10.5px] font-semibold uppercase tracking-[0.11em] text-muted-foreground/85 shrink-0">
+        {label}
+      </h3>
+      <span
+        aria-hidden="true"
+        className="h-px flex-1 bg-gradient-to-r from-white/[0.12] via-white/[0.05] to-transparent"
+      />
+    </div>
+  );
+}
+
+function IconWell({
+  children,
+  tone,
+  size = 'md',
+}: {
+  children: React.ReactNode;
+  tone: 'indigo' | 'sky' | 'emerald' | 'amber';
+  size?: 'md' | 'lg';
+}) {
+  const toneClass =
+    tone === 'emerald'
+      ? 'bg-emerald-500/12 text-emerald-400 ring-emerald-400/20'
+      : tone === 'sky'
+        ? 'bg-sky-500/12 text-sky-400 ring-sky-400/20'
+        : tone === 'amber'
+          ? 'bg-amber-500/12 text-amber-400 ring-amber-400/20'
+          : 'bg-chart-2/14 text-chart-1 ring-chart-1/25';
+
+  const sizeClass = size === 'lg' ? 'size-9 rounded-xl' : 'size-8 rounded-[10px]';
+
+  return (
+    <div
+      aria-hidden="true"
+      className={`shrink-0 ring-1 ring-inset flex items-center justify-center ${sizeClass} ${toneClass}`}
+    >
+      {children}
+    </div>
+  );
+}
+
+function GlassCard({
+  children,
+  className = '',
+  interactive = false,
+  innerClassName = '',
+}: {
+  children: React.ReactNode;
+  className?: string;
+  interactive?: boolean;
+  innerClassName?: string;
+}) {
+  const borderClass = interactive
+    ? 'bg-gradient-to-b from-white/[0.14] via-white/[0.06] to-white/[0.02] hover:from-chart-1/40 hover:via-white/[0.12] hover:to-white/[0.03]'
+    : 'bg-gradient-to-b from-white/[0.12] via-white/[0.05] to-white/[0.02]';
+
+  return (
+    <div className={`p-px rounded-2xl transition-colors duration-200 ${borderClass} ${className}`}>
+      <div
+        className={`relative h-full rounded-[15px] bg-popover/72 backdrop-blur-md p-4 flex flex-col overflow-hidden ${innerClassName}`}
+      >
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-4 top-0 h-px bg-gradient-to-r from-transparent via-white/[0.14] to-transparent"
+        />
+        {children}
+      </div>
+    </div>
+  );
 }
 
 export function WorkspaceSettingsModal({
@@ -202,7 +277,9 @@ export function WorkspaceSettingsModal({
       if (nativeAndroid) {
         const res = await openAndroidReleaseDownload(asset.downloadUrl);
         if (res.opened) {
-          setUpdateStatus('Download started in Android browser — tap the downloaded APK notification to install.');
+          setUpdateStatus(
+            'Download started in Android browser — tap the downloaded APK notification to install.'
+          );
           return;
         }
       }
@@ -248,409 +325,486 @@ export function WorkspaceSettingsModal({
     }
   };
 
+  const lastCheckedLabel =
+    updaterSettings.lastCheckedAtMs > 0
+      ? new Date(updaterSettings.lastCheckedAtMs).toLocaleString([], {
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : 'Not checked yet';
+
+  const lastAutoSaveLabel = lastAutoSaveAt
+    ? new Date(lastAutoSaveAt).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : 'Pending';
+
   return (
     <>
       <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
         <DialogContent
           showCloseButton={false}
           aria-label="Workspace Settings and Backup"
-          className="sm:max-w-md bg-popover border border-border rounded-xl p-0 gap-0 overflow-hidden shadow-2xl max-h-[90dvh] flex flex-col"
+          className="fixed top-auto bottom-0 left-0 right-0 translate-x-0 translate-y-0 max-w-none w-full rounded-t-[24px] rounded-b-none p-px pb-0 sm:top-1/2 sm:bottom-auto sm:left-1/2 sm:right-auto sm:-translate-x-1/2 sm:-translate-y-1/2 sm:max-w-[680px] sm:rounded-[22px] sm:p-px bg-gradient-to-b from-white/[0.22] via-white/[0.08] to-white/[0.04] border-0 ring-0 gap-0 overflow-hidden shadow-[0_32px_90px_-20px_rgba(0,0,0,0.92)] max-h-[90dvh] sm:max-h-[86dvh] flex flex-col"
         >
-          <DialogHeader className="px-4 py-3 border-b border-border flex-row items-center justify-between space-y-0">
-            <DialogTitle className="text-sm font-semibold tracking-wide text-foreground">
-              App Settings &amp; Backup
-            </DialogTitle>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              onClick={onClose}
-              aria-label="Close app settings"
-              className="text-muted-foreground hover:text-foreground"
-            >
-              <X className="w-4 h-4" aria-hidden="true" />
-            </Button>
-          </DialogHeader>
+          <div className="relative flex flex-col min-h-0 flex-1 rounded-t-[23px] sm:rounded-[21px] bg-background/88 backdrop-blur-2xl overflow-hidden">
+            {/* Subtle top atmospheric glow */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-[radial-gradient(ellipse_75%_65%_at_50%_0%,rgba(129,140,248,0.12),transparent_72%)]"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-10 top-0 h-px bg-gradient-to-r from-transparent via-chart-1/40 to-transparent"
+            />
 
-          <div className="p-4 space-y-3.5 overflow-y-auto overscroll-contain touch-pan-y">
-            {/* App Auto-Updater & GitHub Release APK (Mobile & Tablet only) */}
-            {showAppUpdater && (
-              <section
-                ref={updaterSectionRef}
-                data-testid="app-updater-section"
-                className="bg-background/70 border border-border rounded-lg p-3.5 space-y-3"
-              >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Sparkles className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
-                  <div className="min-w-0">
-                    <h3 className="text-xs font-semibold text-foreground">
-                      App Auto-Updater (APK Releases)
-                    </h3>
-                    <p className="text-[11px] text-muted-foreground">
-                      Automatically check for and install newer app updates.
-                    </p>
-                  </div>
-                </div>
-                <span className="shrink-0 rounded border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] font-mono-tabular font-semibold text-foreground">
-                  v{installedVersion.versionName} · #{installedVersion.versionCode}
-                </span>
-              </div>
+            {/* Mobile sheet grab handle */}
+            <div aria-hidden="true" className="sm:hidden relative flex justify-center pt-2.5 pb-1 shrink-0">
+              <span className="h-1 w-9 rounded-full bg-white/20" />
+            </div>
 
-              <label className="flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer pt-2 border-t border-border">
-                <span>Auto-check for updates on launch</span>
-                <Switch
-                  size="sm"
-                  data-testid="toggle-auto-updater"
-                  checked={updaterSettings.autoCheckEnabled}
-                  onCheckedChange={handleToggleAutoCheck}
-                />
-              </label>
-
-              <div className="flex items-center justify-between gap-2">
+            <DialogHeader className="relative px-4 sm:px-6 pt-2 pb-3.5 sm:py-4 border-b border-white/[0.07] flex-row items-center justify-between gap-3 space-y-0 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <IconWell tone="indigo" size="lg">
+                  <SlidersHorizontal className="size-4" />
+                </IconWell>
                 <div className="min-w-0">
-                  <p className="text-[10px] text-muted-foreground font-mono-tabular">
-                    {updaterSettings.lastCheckedAtMs > 0
-                      ? `Last checked: ${new Date(updaterSettings.lastCheckedAtMs).toLocaleString([], {
-                          month: 'short',
-                          day: 'numeric',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}`
-                      : 'Not checked yet'}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  data-testid="check-updates-btn"
-                  disabled={checkingUpdates || downloadingApk}
-                  onClick={() => void handleCheckForUpdates()}
-                  className="h-8 px-3 text-xs font-semibold gap-1.5 shrink-0 border-border hover:border-chart-2"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${checkingUpdates ? 'animate-spin' : ''}`}
-                    aria-hidden="true"
-                  />
-                  <span>{checkingUpdates ? 'Checking...' : 'Check Updates'}</span>
-                </Button>
-              </div>
-
-              {updateCheckResult && (
-                <div
-                  data-testid="updater-release-card"
-                  className={`rounded-md border p-2.5 space-y-2 ${
-                    updateCheckResult.updateAvailable
-                      ? 'bg-emerald-500/10 border-emerald-500/40'
-                      : 'bg-muted/25 border-border'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-foreground truncate">
-                      {updateCheckResult.updateAvailable
-                        ? `Update Available: v${updateCheckResult.latest.version}`
-                        : `Latest Release: v${updateCheckResult.latest.version}`}
-                    </div>
-                    <div className="text-[10px] text-muted-foreground font-mono-tabular">
-                      {updateCheckResult.latest.apkAsset
-                        ? `${updateCheckResult.latest.apkAsset.name} (${formatApkSize(updateCheckResult.latest.apkAsset.size)})`
-                        : 'No APK file attached to this release'}
-                    </div>
-                  </div>
-
-                  {updateCheckResult.latest.notes && (
-                    <p className="text-[11px] text-muted-foreground whitespace-pre-line line-clamp-4">
-                      {updateCheckResult.latest.notes.replace(/[*`]/g, '')}
-                    </p>
-                  )}
-
-                  {updateCheckResult.latest.apkAsset && (
-                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                      {nativeAndroid ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          data-testid="install-apk-update-btn"
-                          disabled={downloadingApk}
-                          onClick={() => void handleDownloadUpdateApk()}
-                          className="h-8 text-xs font-semibold gap-1.5 bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 hover:bg-emerald-500/30"
-                        >
-                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>
-                            {downloadingApk
-                              ? 'Opening Download...'
-                              : updateCheckResult.updateAvailable
-                                ? `Download Update v${updateCheckResult.latest.version}`
-                                : `Download v${updateCheckResult.latest.version} APK`}
-                          </span>
-                        </Button>
-                      ) : isSafeGithubReleaseUrl(updateCheckResult.latest.apkAsset.downloadUrl) ? (
-                        <a
-                          href={updateCheckResult.latest.apkAsset.downloadUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          data-testid="download-release-apk-link"
-                          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md bg-emerald-500/15 border border-emerald-500/45 text-emerald-400 hover:bg-emerald-500/25 text-xs font-semibold"
-                        >
-                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>
-                            Download {updateCheckResult.latest.tagName} APK
-                          </span>
-                        </a>
-                      ) : null}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {updateStatus && (
-                <div className="flex items-center gap-1.5 text-[11px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/35 rounded-md px-2.5 py-1.5">
-                  <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>{updateStatus}</span>
-                </div>
-              )}
-
-              {updateError && (
-                <div
-                  role="alert"
-                  className="text-[11px] text-destructive bg-destructive/10 border border-destructive/35 rounded-md px-2.5 py-1.5"
-                >
-                  {updateError}
-                </div>
-              )}
-              </section>
-            )}
-
-            {/* Trading Sessions Overlay & Progress Pill */}
-            <section className="bg-background/70 border border-border rounded-lg p-3.5 space-y-3">
-              <div className="flex items-center gap-2">
-                <Globe className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
-                <div>
-                  <h3 className="text-xs font-semibold text-foreground">Trading Sessions (UTC)</h3>
-                  <p className="text-[11px] text-muted-foreground">
-                    Asia (00:00–09:00), London (08:00–17:00), and New York (13:00–22:00).
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-2.5 pt-2 border-t border-border">
-                <label className="flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer">
-                  <span>Show Session Progress Pill on Chart</span>
-                  <Switch
-                    size="sm"
-                    data-testid="toggle-session-clock"
-                    checked={sessionSettings.showClock}
-                    onCheckedChange={(checked) =>
-                      onChangeSessionSettings({
-                        ...sessionSettings,
-                        showClock: checked,
-                      })
-                    }
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer">
-                  <span>Session Boxes on Chart</span>
-                  <Switch
-                    size="sm"
-                    data-testid="toggle-session-boxes"
-                    checked={sessionSettings.showSessionBoxes}
-                    onCheckedChange={(checked) =>
-                      onChangeSessionSettings({
-                        ...sessionSettings,
-                        showSessionBoxes: checked,
-                      })
-                    }
-                  />
-                </label>
-              </div>
-            </section>
-
-            {/* AI Chart Bot (Server-Side API Key) */}
-            <section className="bg-background/70 border border-border rounded-lg p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Bot className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
-                  <div className="min-w-0">
-                    <h3 className="text-xs font-semibold text-foreground">AI Chart Bot</h3>
-                    <p className="text-[11px] text-muted-foreground">
-                      Disabled by default to keep the terminal lightweight.
-                    </p>
-                  </div>
-                </div>
-                <Switch
-                  size="sm"
-                  data-testid="toggle-ai-chart-bot"
-                  aria-label="Enable AI Chart Bot"
-                  checked={aiBotEnabled}
-                  onCheckedChange={onToggleAiBot}
-                />
-              </div>
-
-              <div className="pt-2 border-t border-border flex items-center justify-between gap-2 text-[11px]">
-                <span className="text-muted-foreground">
-                  Gemini API key stays securely in server environment secrets.
-                </span>
-                <span
-                  className={`font-mono-tabular font-semibold shrink-0 ${
-                    aiKeyConfigured === true
-                      ? 'text-emerald-400'
-                      : aiKeyConfigured === false
-                        ? 'text-amber-300'
-                        : 'text-muted-foreground'
-                  }`}
-                >
-                  {aiKeyConfigured === true
-                    ? 'Configured on Server'
-                    : aiKeyConfigured === false
-                      ? 'Add GEMINI_API_KEY in Render Env'
-                      : 'Checking...'}
-                </span>
-              </div>
-            </section>
-
-            {/* JSON Backup & Restore */}
-            <section className="bg-background/70 border border-border rounded-lg p-3.5 space-y-3">
-              <div className="flex items-center gap-2">
-                <HardDrive className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
-                <div>
-                  <h3 className="text-xs font-semibold text-foreground">Workspace Backup (JSON)</h3>
-                  <p className="text-[11px] text-muted-foreground">
-                    Export or restore layout, indicator presets, watchlists, sessions &amp; drawings.
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <Button
-                  type="button"
-                  data-testid="workspace-backup-btn"
-                  onClick={() => {
-                    void (async () => {
-                      try {
-                        const msg = await onDownloadBackup();
-                        setError(null);
-                        setStatus(msg || 'Workspace backup JSON downloaded.');
-                      } catch (err) {
-                        setStatus(null);
-                        setError(
-                          err instanceof Error ? err.message : 'Failed to save workspace backup JSON.'
-                        );
-                      }
-                    })();
-                  }}
-                  className="bg-emerald-500/15 border border-emerald-500/45 text-emerald-400 hover:bg-emerald-500/25 hover:text-emerald-300 text-xs font-semibold gap-1.5"
-                >
-                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Backup</span>
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="text-xs font-semibold gap-1.5"
-                >
-                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Restore JSON</span>
-                </Button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="application/json,.json"
-                  onChange={(e) => void handleFileChange(e)}
-                  className="hidden"
-                />
-              </div>
-            </section>
-
-            {/* 15-Minute Background Auto-Save */}
-            <section className="bg-background/70 border border-border rounded-lg p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-chart-1 shrink-0" aria-hidden="true" />
-                  <div>
-                    <h3 className="text-xs font-semibold text-foreground">15-Minute Auto-Save</h3>
-                    <p className="text-[11px] text-muted-foreground">
-                      Automatically saves layout, indicators &amp; watchlists every 15 minutes.
-                    </p>
-                  </div>
-                </div>
-                <Switch
-                  size="sm"
-                  aria-label="Enable 15-minute background auto-save"
-                  checked={autoSaveEnabled}
-                  onCheckedChange={() => onToggleAutoSave()}
-                />
-              </div>
-
-              <Separator />
-
-              <div className="flex items-center justify-between text-[11px] font-mono-tabular">
-                <span className="text-muted-foreground">
-                  Last Auto-Save:{' '}
-                  <strong className="text-foreground">
-                    {lastAutoSaveAt
-                      ? new Date(lastAutoSaveAt).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          second: '2-digit',
-                        })
-                      : 'Pending'}
-                  </strong>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onTriggerAutoSaveNow();
-                    setError(null);
-                    setStatus('Workspace auto-saved just now.');
-                  }}
-                  className="text-emerald-400 hover:underline font-medium cursor-pointer"
-                >
-                  Save Now
-                </button>
-              </div>
-            </section>
-
-            {/* Connectivity Diagnostics Panel Link */}
-            <section className="bg-background/70 border border-border rounded-lg p-3.5 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <Activity className="w-4 h-4 text-chart-2 shrink-0" aria-hidden="true" />
-                <div className="min-w-0">
-                  <h3 className="text-xs font-semibold text-foreground">Bybit &amp; API Diagnostics</h3>
-                  <p className="text-[11px] text-muted-foreground truncate">
-                    Test REST latency and WebSocket connection.
+                  <DialogTitle className="text-[15.5px] font-semibold tracking-[-0.015em] text-foreground leading-tight">
+                    App Settings &amp; Backup
+                  </DialogTitle>
+                  <p className="text-[11.5px] text-muted-foreground mt-0.5 leading-tight truncate">
+                    Terminal preferences, session overlays, backups &amp; diagnostics
                   </p>
                 </div>
               </div>
               <Button
                 type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setShowDiagnostics(true)}
-                className="text-chart-1 border-border hover:border-chart-2 text-xs font-semibold shrink-0"
+                variant="ghost"
+                size="icon-sm"
+                onClick={onClose}
+                aria-label="Close app settings"
+                className="size-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-white/[0.08] shrink-0 transition-colors"
               >
-                Test Latency
+                <X className="size-4" aria-hidden="true" />
               </Button>
-            </section>
+            </DialogHeader>
 
-            {status && (
-              <div className="flex items-center gap-1.5 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/40 rounded-md px-3 py-2">
-                <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{status}</span>
-              </div>
-            )}
+            <div className="relative px-4 sm:px-6 pt-4 pb-6 pb-safe space-y-5 overflow-y-auto overscroll-contain touch-pan-y [scrollbar-width:thin]">
+              {/* System & Updates (Mobile & Tablet only) */}
+              {showAppUpdater && (
+                <section
+                  ref={updaterSectionRef}
+                  data-testid="app-updater-section"
+                  className="space-y-2.5"
+                >
+                  <SectionDivider label="System & Updates" />
+                  <GlassCard innerClassName="gap-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <IconWell tone="indigo">
+                          <Sparkles className="size-4" />
+                        </IconWell>
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-semibold text-foreground leading-snug tracking-[-0.01em]">
+                            App Auto-Updater
+                          </div>
+                          <div className="text-[11px] font-mono-tabular text-muted-foreground mt-0.5">
+                            Installed v{installedVersion.versionName} · Build {installedVersion.versionCode}
+                          </div>
+                        </div>
+                      </div>
 
-            {error && (
-              <div
-                role="alert"
-                className="text-xs text-destructive bg-destructive/10 border border-destructive/40 rounded-md px-3 py-2"
-              >
-                {error}
-              </div>
-            )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-testid="check-updates-btn"
+                        disabled={checkingUpdates || downloadingApk}
+                        onClick={() => void handleCheckForUpdates()}
+                        className="h-8 px-3 rounded-lg text-[11.5px] font-medium gap-1.5 shrink-0 whitespace-nowrap border-white/[0.14] bg-white/[0.04] hover:bg-white/[0.08] hover:border-chart-1/50 transition-colors"
+                      >
+                        <RefreshCw
+                          className={`size-3.5 ${checkingUpdates ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <span>{checkingUpdates ? 'Checking...' : 'Check Updates'}</span>
+                      </Button>
+                    </div>
+
+                    <div className="h-px bg-gradient-to-r from-white/[0.08] via-white/[0.06] to-transparent" />
+
+                    <label className="flex items-center justify-between gap-3 min-h-[36px] cursor-pointer">
+                      <div className="min-w-0">
+                        <div className="text-[12.5px] font-medium text-foreground leading-snug">
+                          Auto-check on launch
+                        </div>
+                        <div className="text-[11px] font-mono-tabular text-muted-foreground mt-0.5">
+                          Last checked: {lastCheckedLabel}
+                        </div>
+                      </div>
+                      <Switch
+                        size="sm"
+                        data-testid="toggle-auto-updater"
+                        checked={updaterSettings.autoCheckEnabled}
+                        onCheckedChange={handleToggleAutoCheck}
+                        className="shrink-0"
+                      />
+                    </label>
+
+                    {(updateCheckResult || updateStatus || updateError) && (
+                      <div className="space-y-2.5 pt-0.5">
+                        {updateCheckResult && (
+                          <div
+                            data-testid="updater-release-card"
+                            className={`rounded-xl border p-3 space-y-2 ${
+                              updateCheckResult.updateAvailable
+                                ? 'bg-emerald-500/[0.08] border-emerald-500/30'
+                                : 'bg-white/[0.03] border-white/[0.08]'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-[12.5px] font-semibold text-foreground truncate">
+                                {updateCheckResult.updateAvailable
+                                  ? `Update available · v${updateCheckResult.latest.version}`
+                                  : `Latest release · v${updateCheckResult.latest.version}`}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground font-mono-tabular mt-0.5 truncate">
+                                {updateCheckResult.latest.apkAsset
+                                  ? `${updateCheckResult.latest.apkAsset.name} · ${formatApkSize(updateCheckResult.latest.apkAsset.size)}`
+                                  : 'No APK file attached to this release'}
+                              </div>
+                            </div>
+
+                            {updateCheckResult.latest.notes && (
+                              <p className="text-[11px] text-muted-foreground whitespace-pre-line line-clamp-4 leading-relaxed">
+                                {updateCheckResult.latest.notes.replace(/[*`]/g, '')}
+                              </p>
+                            )}
+
+                            {updateCheckResult.latest.apkAsset && (
+                              <div className="pt-0.5">
+                                {nativeAndroid ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    data-testid="install-apk-update-btn"
+                                    disabled={downloadingApk}
+                                    onClick={() => void handleDownloadUpdateApk()}
+                                    className="w-full h-9 rounded-lg text-xs font-semibold gap-1.5 bg-emerald-500/18 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/28"
+                                  >
+                                    <Download className="size-3.5" aria-hidden="true" />
+                                    <span>
+                                      {downloadingApk
+                                        ? 'Opening Download...'
+                                        : updateCheckResult.updateAvailable
+                                          ? `Download Update v${updateCheckResult.latest.version}`
+                                          : `Download v${updateCheckResult.latest.version} APK`}
+                                    </span>
+                                  </Button>
+                                ) : isSafeGithubReleaseUrl(
+                                    updateCheckResult.latest.apkAsset.downloadUrl
+                                  ) ? (
+                                  <a
+                                    href={updateCheckResult.latest.apkAsset.downloadUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-testid="download-release-apk-link"
+                                    className="inline-flex items-center justify-center gap-1.5 w-full h-9 px-3 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 text-xs font-semibold transition-colors"
+                                  >
+                                    <Download className="size-3.5" aria-hidden="true" />
+                                    <span>Download {updateCheckResult.latest.tagName} APK</span>
+                                  </a>
+                                ) : null}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {updateStatus && (
+                          <div className="flex items-start gap-2 text-[11.5px] text-emerald-400">
+                            <Check className="size-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                            <span className="leading-snug">{updateStatus}</span>
+                          </div>
+                        )}
+
+                        {updateError && (
+                          <div
+                            role="alert"
+                            className="text-[11.5px] text-destructive leading-snug"
+                          >
+                            {updateError}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </GlassCard>
+                </section>
+              )}
+
+              {/* Chart & Intelligence */}
+              <section className="space-y-2.5">
+                <SectionDivider label="Chart & Intelligence" />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Trading Sessions Card */}
+                  <GlassCard innerClassName="gap-3.5">
+                    <div className="flex items-start gap-3">
+                      <IconWell tone="sky">
+                        <Globe className="size-4" />
+                      </IconWell>
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold text-foreground leading-snug tracking-[-0.01em]">
+                          Trading Sessions
+                        </div>
+                        <div className="text-[11px] font-mono-tabular text-muted-foreground mt-0.5 leading-snug">
+                          Asia 00–09 · London 08–17 · NY 13–22 UTC
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-auto pt-3 border-t border-white/[0.07] space-y-2">
+                      <label className="flex items-center justify-between gap-3 min-h-[34px] text-[12.5px] text-foreground/95 cursor-pointer">
+                        <span>Session progress pill</span>
+                        <Switch
+                          size="sm"
+                          data-testid="toggle-session-clock"
+                          checked={sessionSettings.showClock}
+                          onCheckedChange={(checked) =>
+                            onChangeSessionSettings({
+                              ...sessionSettings,
+                              showClock: checked,
+                            })
+                          }
+                        />
+                      </label>
+
+                      <label className="flex items-center justify-between gap-3 min-h-[34px] text-[12.5px] text-foreground/95 cursor-pointer">
+                        <span>Session boxes on chart</span>
+                        <Switch
+                          size="sm"
+                          data-testid="toggle-session-boxes"
+                          checked={sessionSettings.showSessionBoxes}
+                          onCheckedChange={(checked) =>
+                            onChangeSessionSettings({
+                              ...sessionSettings,
+                              showSessionBoxes: checked,
+                            })
+                          }
+                        />
+                      </label>
+                    </div>
+                  </GlassCard>
+
+                  {/* AI Chart Bot Card */}
+                  <GlassCard innerClassName="gap-3.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <IconWell tone="emerald">
+                          <Bot className="size-4" />
+                        </IconWell>
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-semibold text-foreground leading-snug tracking-[-0.01em]">
+                            AI Chart Bot
+                          </div>
+                          <p className="text-[11px] text-muted-foreground mt-0.5 leading-relaxed">
+                            Optional assistant kept off by default to stay lightweight.
+                          </p>
+                        </div>
+                      </div>
+                      <Switch
+                        size="sm"
+                        data-testid="toggle-ai-chart-bot"
+                        aria-label="Enable AI Chart Bot"
+                        checked={aiBotEnabled}
+                        onCheckedChange={onToggleAiBot}
+                        className="shrink-0 mt-0.5"
+                      />
+                    </div>
+
+                    <div className="mt-auto pt-3 border-t border-white/[0.07] flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-muted-foreground truncate">Server API secret</span>
+                      <span
+                        className={`font-mono-tabular font-medium shrink-0 ${
+                          aiKeyConfigured === true
+                            ? 'text-emerald-400'
+                            : aiKeyConfigured === false
+                              ? 'text-amber-300'
+                              : 'text-muted-foreground'
+                        }`}
+                      >
+                        {aiKeyConfigured === true
+                          ? 'Configured'
+                          : aiKeyConfigured === false
+                            ? 'Missing key'
+                            : 'Checking...'}
+                      </span>
+                    </div>
+                  </GlassCard>
+                </div>
+              </section>
+
+              {/* Backup & Auto-Save */}
+              <section className="space-y-2.5">
+                <SectionDivider label="Backup & Sync" />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Workspace Backup Card */}
+                  <GlassCard innerClassName="gap-3.5">
+                    <div className="flex items-start gap-3">
+                      <IconWell tone="emerald">
+                        <HardDrive className="size-4" />
+                      </IconWell>
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold text-foreground leading-snug tracking-[-0.01em]">
+                          Workspace Backup
+                        </div>
+                        <p className="text-[11px] text-muted-foreground mt-0.5 leading-relaxed">
+                          Export or restore layout, watchlists, indicators &amp; drawings as JSON.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mt-auto pt-1 grid grid-cols-2 gap-2">
+                      <Button
+                        type="button"
+                        data-testid="workspace-backup-btn"
+                        onClick={() => {
+                          void (async () => {
+                            try {
+                              const msg = await onDownloadBackup();
+                              setError(null);
+                              setStatus(msg || 'Workspace backup JSON downloaded.');
+                            } catch (err) {
+                              setStatus(null);
+                              setError(
+                                err instanceof Error
+                                  ? err.message
+                                  : 'Failed to save workspace backup JSON.'
+                              );
+                            }
+                          })();
+                        }}
+                        className="h-9 rounded-xl bg-emerald-500/14 border border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/22 hover:text-emerald-200 text-xs font-semibold gap-1.5 whitespace-nowrap"
+                      >
+                        <Download className="size-3.5" aria-hidden="true" />
+                        <span>Backup</span>
+                      </Button>
+
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="h-9 rounded-xl border-white/[0.14] bg-white/[0.04] hover:bg-white/[0.08] text-xs font-semibold gap-1.5 whitespace-nowrap"
+                      >
+                        <Upload className="size-3.5" aria-hidden="true" />
+                        <span>Restore JSON</span>
+                      </Button>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="application/json,.json"
+                        onChange={(e) => void handleFileChange(e)}
+                        className="hidden"
+                      />
+                    </div>
+                  </GlassCard>
+
+                  {/* 15-Minute Auto-Save Card */}
+                  <GlassCard innerClassName="gap-3.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <IconWell tone="indigo">
+                          <Clock className="size-4" />
+                        </IconWell>
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-semibold text-foreground leading-snug tracking-[-0.01em]">
+                            15-min Auto-Save
+                          </div>
+                          <p className="text-[11px] text-muted-foreground mt-0.5 leading-relaxed">
+                            Background snapshots of your layout, indicators &amp; watchlists.
+                          </p>
+                        </div>
+                      </div>
+                      <Switch
+                        size="sm"
+                        aria-label="Enable 15-minute background auto-save"
+                        checked={autoSaveEnabled}
+                        onCheckedChange={() => onToggleAutoSave()}
+                        className="shrink-0 mt-0.5"
+                      />
+                    </div>
+
+                    <div className="mt-auto pt-3 border-t border-white/[0.07] flex items-center justify-between gap-2 text-[11px] font-mono-tabular">
+                      <span className="text-muted-foreground truncate">
+                        Last: <strong className="text-foreground font-medium">{lastAutoSaveLabel}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onTriggerAutoSaveNow();
+                          setError(null);
+                          setStatus('Workspace auto-saved just now.');
+                        }}
+                        className="text-emerald-400 hover:text-emerald-300 font-medium cursor-pointer shrink-0 whitespace-nowrap transition-colors"
+                      >
+                        Save now
+                      </button>
+                    </div>
+                  </GlassCard>
+                </div>
+              </section>
+
+              {/* Network & Diagnostics */}
+              <section className="space-y-2.5">
+                <SectionDivider label="Network" />
+                <GlassCard interactive innerClassName="p-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowDiagnostics(true)}
+                    className="group w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.03] active:bg-white/[0.05] transition-colors cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <IconWell tone="amber">
+                        <Activity className="size-4" />
+                      </IconWell>
+                      <div className="min-w-0">
+                        <div className="text-[13px] font-semibold text-foreground leading-snug tracking-[-0.01em]">
+                          Bybit &amp; API Diagnostics
+                        </div>
+                        <div className="text-[11px] text-muted-foreground mt-0.5 truncate">
+                          Probe REST latency and live WebSocket connectivity
+                        </div>
+                      </div>
+                    </div>
+                    <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-chart-1 shrink-0 whitespace-nowrap">
+                      <span>Test Latency</span>
+                      <ChevronRight
+                        aria-hidden="true"
+                        className="size-3.5 text-muted-foreground group-hover:text-chart-1 group-hover:translate-x-0.5 transition-all"
+                      />
+                    </span>
+                  </button>
+                </GlassCard>
+              </section>
+
+              {status && (
+                <div className="flex items-start gap-2 text-xs text-emerald-400 bg-emerald-500/[0.08] border border-emerald-500/30 rounded-xl px-3.5 py-2.5">
+                  <Check className="size-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span className="leading-snug">{status}</span>
+                </div>
+              )}
+
+              {error && (
+                <div
+                  role="alert"
+                  className="text-xs text-destructive bg-destructive/[0.08] border border-destructive/30 rounded-xl px-3.5 py-2.5 leading-snug"
+                >
+                  {error}
+                </div>
+              )}
+            </div>
           </div>
         </DialogContent>
       </Dialog>

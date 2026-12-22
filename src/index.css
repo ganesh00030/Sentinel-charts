@@ -104,10 +104,31 @@
   animation: active-pane-pulse 2.8s ease-in-out infinite;
 }
 
+@keyframes sentinel-toast-countdown {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.sentinel-toast-progress {
+  animation-name: sentinel-toast-countdown;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-active-pane-pulse {
     animation: none;
     opacity: 0.85;
+  }
+  .sentinel-toast-progress {
+    animation: none;
+    transform: scaleX(0);
+    opacity: 0;
   }
 }
 

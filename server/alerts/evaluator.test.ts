@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateTrendlinePriceAt, type BybitKline, type TrendlineAlertGeometry } from '../../shared/types.ts';
-import { evaluateCandleAlert, evaluatePriceAlert } from './evaluator.ts';
+import {
+  evaluateCandleAlert,
+  evaluatePriceAlert,
+  evaluatePriceAlertOnCandle,
+} from './evaluator.ts';
 
 function buildCandles(closes: number[]): BybitKline[] {
   const base = 1700000000;
@@ -179,6 +183,108 @@ test('evaluateTrendlinePriceAt and evaluatePriceAlert handle diagonal trendlines
   );
   assert.ok(below?.triggered);
   assert.match(below.message, /below trendline 60000/);
+});
+
+test('evaluatePriceAlertOnCandle catches post-creation 1m wicks while ignoring pre-creation bars', () => {
+  const createdMs = Date.UTC(2026, 11, 22, 10, 5, 30);
+
+  // 1. Bar finished completely before creation -> must ignore
+  const oldBar: BybitKline = {
+    time: Math.floor(Date.UTC(2026, 11, 22, 10, 4, 0) / 1000),
+    startTimeMs: Date.UTC(2026, 11, 22, 10, 4, 0),
+    open: 99,
+    high: 105,
+    low: 98,
+    close: 102,
+    volume: 10,
+    turnover: 1000,
+    confirm: true,
+  };
+  assert.equal(
+    evaluatePriceAlertOnCandle({
+      conditionType: 'price_above',
+      thresholdValue: 100,
+      symbol: 'BTCUSDT',
+      bar: oldBar,
+      ruleCreatedAtMs: createdMs,
+    }),
+    null
+  );
+
+  // 2. Straddling bar (opened 10:05:00 < created 10:05:30): wick above 100 may have happened pre-creation
+  const straddleUnclosed: BybitKline = {
+    time: Math.floor(Date.UTC(2026, 11, 22, 10, 5, 0) / 1000),
+    startTimeMs: Date.UTC(2026, 11, 22, 10, 5, 0),
+    open: 99,
+    high: 104,
+    low: 98,
+    close: 99.5,
+    volume: 10,
+    turnover: 1000,
+    confirm: false,
+  };
+  assert.equal(
+    evaluatePriceAlertOnCandle({
+      conditionType: 'price_above',
+      thresholdValue: 100,
+      symbol: 'BTCUSDT',
+      bar: straddleUnclosed,
+      ruleCreatedAtMs: createdMs,
+      nowMs: Date.UTC(2026, 11, 22, 10, 5, 45),
+    }),
+    null
+  );
+
+  // Straddling bar closed strictly above threshold after creation -> safe to trigger on close
+  const straddleClosedAbove: BybitKline = {
+    ...straddleUnclosed,
+    close: 100.8,
+    confirm: true,
+  };
+  const straddleHit = evaluatePriceAlertOnCandle({
+    conditionType: 'price_above',
+    thresholdValue: 100,
+    symbol: 'BTCUSDT',
+    bar: straddleClosedAbove,
+    ruleCreatedAtMs: createdMs,
+    nowMs: Date.UTC(2026, 11, 22, 10, 6, 5),
+  });
+  assert.ok(straddleHit?.triggered);
+  assert.equal(straddleHit.triggerPrice, 100.8);
+
+  // 3. Full post-creation bar (opened 10:06:00 >= created 10:05:30): fast wick hits 100.5 then closes 99
+  const postBar: BybitKline = {
+    time: Math.floor(Date.UTC(2026, 11, 22, 10, 6, 0) / 1000),
+    startTimeMs: Date.UTC(2026, 11, 22, 10, 6, 0),
+    open: 99.2,
+    high: 100.5,
+    low: 98.8,
+    close: 99.0,
+    volume: 10,
+    turnover: 1000,
+    confirm: true,
+  };
+  const wickHit = evaluatePriceAlertOnCandle({
+    conditionType: 'price_above',
+    thresholdValue: 100,
+    symbol: 'BTCUSDT',
+    bar: postBar,
+    ruleCreatedAtMs: createdMs,
+    nowMs: Date.UTC(2026, 11, 22, 10, 7, 5),
+  });
+  assert.ok(wickHit?.triggered);
+  assert.equal(wickHit.triggerPrice, 100.5);
+
+  const downHit = evaluatePriceAlertOnCandle({
+    conditionType: 'price_below',
+    thresholdValue: 99,
+    symbol: 'BTCUSDT',
+    bar: postBar,
+    ruleCreatedAtMs: createdMs,
+    nowMs: Date.UTC(2026, 11, 22, 10, 7, 5),
+  });
+  assert.ok(downHit?.triggered);
+  assert.equal(downHit.triggerPrice, 98.8);
 });
 
 

@@ -101,3 +101,53 @@ test('AppDatabase persists trigger_frequency and atomically disarms one-time ale
   }
 });
 
+test('AppDatabase.createAlert is idempotent for same-user client IDs and isolates cross-user collisions', () => {
+  const db = new AppDatabase(':memory:');
+  try {
+    const userA = db.createUser('a@example.com', 'User A', 'scrypt:salt:hash');
+    const userB = db.createUser('b@example.com', 'User B', 'scrypt:salt:hash');
+
+    const created = db.createAlert(userA.id, {
+      id: 'alert_sync_12345',
+      symbol: 'BTCUSDT',
+      timeframe: '15',
+      conditionType: 'price_above',
+      thresholdValue: 100000,
+      channels: ['in_app'],
+      frequency: 'once',
+    });
+    assert.equal(created.id, 'alert_sync_12345');
+
+    // Disarm the alert, then retry createAlert with same ID -> must NOT resurrect it
+    db.toggleAlert(userA.id, created.id, false);
+    const reSynced = db.createAlert(userA.id, {
+      id: 'alert_sync_12345',
+      symbol: 'BTCUSDT',
+      timeframe: '15',
+      conditionType: 'price_above',
+      thresholdValue: 100000,
+      channels: ['in_app'],
+      frequency: 'once',
+    });
+    assert.equal(reSynced.id, created.id);
+    assert.equal(reSynced.active, false);
+
+    // Another user attempting to claim the same ID must be rejected
+    assert.throws(
+      () =>
+        db.createAlert(userB.id, {
+          id: 'alert_sync_12345',
+          symbol: 'ETHUSDT',
+          timeframe: '15',
+          conditionType: 'price_below',
+          thresholdValue: 2000,
+          channels: ['in_app'],
+          frequency: 'once',
+        }),
+      /FORBIDDEN_RESOURCE/
+    );
+  } finally {
+    db.close();
+  }
+});
+

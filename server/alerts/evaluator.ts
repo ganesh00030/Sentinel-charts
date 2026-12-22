@@ -213,6 +213,250 @@ export function evaluatePriceAlert(
   return null;
 }
 
+/**
+ * Evaluates a price, rectangle, or trendline alert against a 1-minute (or custom-interval) candle.
+ * Enforces strict post-creation guards so historical wicks from before the alert was armed never
+ * cause false triggers:
+ *  - Candles closing at or before `ruleCreatedAtMs` are ignored.
+ *  - Candles straddling `ruleCreatedAtMs` (`startTimeMs < ruleCreatedAtMs < closeTimeMs`) only check
+ *    their confirmed `close` price (never intra-bar `high`/`low`).
+ *  - Candles opened strictly at or after `ruleCreatedAtMs` evaluate full `[low, high]` wick touch.
+ */
+export function evaluatePriceAlertOnCandle(params: {
+  conditionType: AlertConditionType;
+  thresholdValue: number;
+  symbol: string;
+  bar: BybitKline;
+  prevBarClose?: number | null;
+  ruleCreatedAtMs: number;
+  thresholdUpper?: number | null;
+  trendline?: TrendlineAlertGeometry | null;
+  intervalSec?: number;
+  nowMs?: number;
+}): AlertEvaluationResult | null {
+  const {
+    conditionType,
+    thresholdValue,
+    symbol,
+    bar,
+    prevBarClose = null,
+    ruleCreatedAtMs,
+    thresholdUpper,
+    trendline,
+    intervalSec = 60,
+    nowMs = Date.now(),
+  } = params;
+
+  const startTimeMs =
+    typeof bar.startTimeMs === 'number' && Number.isFinite(bar.startTimeMs) && bar.startTimeMs > 0
+      ? bar.startTimeMs
+      : bar.time * 1000;
+  const closeTimeMs = startTimeMs + intervalSec * 1000;
+
+  if (
+    !Number.isFinite(bar.high) ||
+    !Number.isFinite(bar.low) ||
+    !Number.isFinite(bar.close) ||
+    !Number.isFinite(bar.open) ||
+    bar.high <= 0 ||
+    bar.low <= 0 ||
+    bar.close <= 0
+  ) {
+    return null;
+  }
+
+  // Entire bar finished before the alert was created
+  if (closeTimeMs <= ruleCreatedAtMs) return null;
+
+  const fullBarAfterCreation = startTimeMs >= ruleCreatedAtMs;
+  const barConfirmedClosed = Boolean(bar.confirm) || nowMs >= closeTimeMs;
+
+  if (!fullBarAfterCreation) {
+    if (!barConfirmedClosed) return null;
+    if (conditionType === 'price_above' && bar.close >= thresholdValue) {
+      return {
+        triggered: true,
+        triggerPrice: bar.close,
+        message: `${symbol} crossed above ${thresholdValue} (Close: ${bar.close})`,
+      };
+    }
+    if (conditionType === 'price_below' && bar.close <= thresholdValue) {
+      return {
+        triggered: true,
+        triggerPrice: bar.close,
+        message: `${symbol} crossed below ${thresholdValue} (Close: ${bar.close})`,
+      };
+    }
+    if (isRectangleCondition(conditionType)) {
+      const upperRaw =
+        typeof thresholdUpper === 'number' && Number.isFinite(thresholdUpper) && thresholdUpper > 0
+          ? thresholdUpper
+          : thresholdValue;
+      if (!Number.isFinite(thresholdValue) || thresholdValue <= 0 || upperRaw <= 0) return null;
+      const low = Math.min(thresholdValue, upperRaw);
+      const high = Math.max(thresholdValue, upperRaw);
+      const inside = bar.close >= low && bar.close <= high;
+      if (conditionType === 'rect_inside' && inside) {
+        return {
+          triggered: true,
+          triggerPrice: bar.close,
+          message: `${symbol} inside rectangle ${low}–${high} (Close: ${bar.close})`,
+        };
+      }
+      if (conditionType === 'rect_outside' && !inside) {
+        return {
+          triggered: true,
+          triggerPrice: bar.close,
+          message: `${symbol} outside rectangle ${low}–${high} (Close: ${bar.close})`,
+        };
+      }
+    }
+    if (isTrendlineAlertCondition(conditionType) && trendline) {
+      const lineClose = evaluateTrendlinePriceAt(trendline, closeTimeMs);
+      if (lineClose !== null && lineClose > 0) {
+        const lineLabel = formatTrendlineLevel(lineClose);
+        if (conditionType === 'trendline_above' && bar.close > lineClose) {
+          return {
+            triggered: true,
+            triggerPrice: bar.close,
+            message: `${symbol} above trendline ${lineLabel} (Close: ${bar.close})`,
+          };
+        }
+        if (conditionType === 'trendline_below' && bar.close < lineClose) {
+          return {
+            triggered: true,
+            triggerPrice: bar.close,
+            message: `${symbol} below trendline ${lineLabel} (Close: ${bar.close})`,
+          };
+        }
+      }
+    }
+    return null;
+  }
+
+  // Full bar strictly opened at or after rule creation: safe to check intra-bar high/low wicks
+  if (conditionType === 'price_above') {
+    if (bar.high >= thresholdValue) {
+      return {
+        triggered: true,
+        triggerPrice: bar.high,
+        message: `${symbol} crossed above ${thresholdValue} (High: ${bar.high})`,
+      };
+    }
+    return null;
+  }
+
+  if (conditionType === 'price_below') {
+    if (bar.low <= thresholdValue) {
+      return {
+        triggered: true,
+        triggerPrice: bar.low,
+        message: `${symbol} crossed below ${thresholdValue} (Low: ${bar.low})`,
+      };
+    }
+    return null;
+  }
+
+  if (isRectangleCondition(conditionType)) {
+    const upperRaw =
+      typeof thresholdUpper === 'number' && Number.isFinite(thresholdUpper) && thresholdUpper > 0
+        ? thresholdUpper
+        : thresholdValue;
+    if (!Number.isFinite(thresholdValue) || thresholdValue <= 0 || upperRaw <= 0) return null;
+    const low = Math.min(thresholdValue, upperRaw);
+    const high = Math.max(thresholdValue, upperRaw);
+    const isInside = (p: number) => p >= low && p <= high;
+    const refBefore = prevBarClose !== null && Number.isFinite(prevBarClose) ? prevBarClose : bar.open;
+    const barOverlaps = bar.low <= high && bar.high >= low;
+    const barExits = bar.low < low || bar.high > high;
+
+    if (conditionType === 'rect_enter' && !isInside(refBefore) && barOverlaps) {
+      const triggerPx = refBefore > high ? high : low;
+      return {
+        triggered: true,
+        triggerPrice: triggerPx,
+        message: `${symbol} entered rectangle ${low}–${high} (Last: ${bar.close})`,
+      };
+    }
+    if (conditionType === 'rect_exit' && isInside(refBefore) && barExits) {
+      const triggerPx = bar.high > high ? bar.high : bar.low;
+      return {
+        triggered: true,
+        triggerPrice: triggerPx,
+        message: `${symbol} exited rectangle ${low}–${high} (Last: ${bar.close})`,
+      };
+    }
+    if (conditionType === 'rect_inside' && barOverlaps) {
+      return {
+        triggered: true,
+        triggerPrice: bar.close,
+        message: `${symbol} inside rectangle ${low}–${high} (Last: ${bar.close})`,
+      };
+    }
+    if (conditionType === 'rect_outside' && barExits) {
+      const triggerPx = bar.high > high ? bar.high : bar.low;
+      return {
+        triggered: true,
+        triggerPrice: triggerPx,
+        message: `${symbol} outside rectangle ${low}–${high} (Last: ${bar.close})`,
+      };
+    }
+    return null;
+  }
+
+  if (isTrendlineAlertCondition(conditionType)) {
+    if (!trendline) return null;
+    const lineStart = evaluateTrendlinePriceAt(trendline, startTimeMs);
+    const lineEnd = evaluateTrendlinePriceAt(trendline, closeTimeMs);
+    if (lineStart === null || lineEnd === null || lineStart <= 0 || lineEnd <= 0) return null;
+    const lineLabel = formatTrendlineLevel(lineEnd);
+    const refBefore = prevBarClose !== null && Number.isFinite(prevBarClose) ? prevBarClose : bar.open;
+    const refLine = lineStart;
+    const crossedUp = refBefore < refLine && bar.high >= lineEnd;
+    const crossedDown = refBefore > refLine && bar.low <= lineEnd;
+
+    if (conditionType === 'trendline_cross_up' && crossedUp) {
+      return {
+        triggered: true,
+        triggerPrice: bar.high,
+        message: `${symbol} crossed above trendline ${lineLabel} (High: ${bar.high})`,
+      };
+    }
+    if (conditionType === 'trendline_cross_down' && crossedDown) {
+      return {
+        triggered: true,
+        triggerPrice: bar.low,
+        message: `${symbol} crossed below trendline ${lineLabel} (Low: ${bar.low})`,
+      };
+    }
+    if (conditionType === 'trendline_cross' && (crossedUp || crossedDown)) {
+      const dirWord = crossedUp ? 'crossed above' : 'crossed below';
+      const triggerPx = crossedUp ? bar.high : bar.low;
+      return {
+        triggered: true,
+        triggerPrice: triggerPx,
+        message: `${symbol} ${dirWord} trendline ${lineLabel} (Last: ${bar.close})`,
+      };
+    }
+    if (conditionType === 'trendline_above' && bar.high > lineEnd) {
+      return {
+        triggered: true,
+        triggerPrice: bar.high,
+        message: `${symbol} above trendline ${lineLabel} (High: ${bar.high})`,
+      };
+    }
+    if (conditionType === 'trendline_below' && bar.low < lineEnd) {
+      return {
+        triggered: true,
+        triggerPrice: bar.low,
+        message: `${symbol} below trendline ${lineLabel} (Low: ${bar.low})`,
+      };
+    }
+  }
+
+  return null;
+}
+
 export function evaluateCandleAlert(
   conditionType: AlertConditionType,
   thresholdValue: number,

@@ -875,25 +875,42 @@ export function createUserRouter(
         ? req.body.note.trim().slice(0, 240)
         : null;
 
-    const alert = db.createAlert(req.user!.id, {
-      symbol,
-      timeframe,
-      conditionType,
-      thresholdValue,
-      thresholdUpper,
-      trendline,
-      note,
-      channels,
-      frequency,
-    });
-    const pushCfg = db.getUserPushConfig(req.user!.id);
-    const effectiveChatId = pushCfg.telegramChatId || tg.getDefaultChatId();
-    const shouldSyncTopic = Boolean(
-      channels.includes('telegram') &&
-        isSupergroupChatId(effectiveChatId) &&
-        (pushCfg.telegramChatId ? pushCfg.telegramAutoTopics : tg.isEnvAutoTopicsEnabled())
-    );
-    alertWorker?.refresh(shouldSyncTopic);
+    const requestedId =
+      typeof req.body?.id === 'string' && /^[a-zA-Z0-9_-]{4,80}$/.test(req.body.id.trim())
+        ? req.body.id.trim()
+        : undefined;
+
+    let alert;
+    try {
+      alert = db.createAlert(req.user!.id, {
+        ...(requestedId ? { id: requestedId } : {}),
+        symbol,
+        timeframe,
+        conditionType,
+        thresholdValue,
+        thresholdUpper,
+        trendline,
+        note,
+        channels,
+        frequency,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.message === 'FORBIDDEN_RESOURCE') {
+        res.status(403).json({ error: 'Forbidden alert resource' });
+        return;
+      }
+      throw err;
+    }
+    if (alert.active) {
+      const pushCfg = db.getUserPushConfig(req.user!.id);
+      const effectiveChatId = pushCfg.telegramChatId || tg.getDefaultChatId();
+      const shouldSyncTopic = Boolean(
+        channels.includes('telegram') &&
+          isSupergroupChatId(effectiveChatId) &&
+          (pushCfg.telegramChatId ? pushCfg.telegramAutoTopics : tg.isEnvAutoTopicsEnabled())
+      );
+      alertWorker?.refresh(shouldSyncTopic);
+    }
     res.status(201).json({ alert });
   });
 

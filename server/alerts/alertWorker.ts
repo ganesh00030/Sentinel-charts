@@ -27,7 +27,11 @@ import {
   upgradeDefaultAlertsWatchlistIfNeeded,
   upgradeDefaultSmcRulesIfNeeded,
 } from '../../src/lib/smcSentinelConfig.ts';
-import { evaluateCandleAlert, evaluatePriceAlert } from './evaluator.ts';
+import {
+  evaluateCandleAlert,
+  evaluatePriceAlert,
+  evaluatePriceAlertOnCandle,
+} from './evaluator.ts';
 import {
   BOT_TF_TO_BYBIT,
   BYBIT_TO_SMC_TF,
@@ -71,6 +75,11 @@ const STARTUP_CATCHUP_GRACE_MS = 10 * 60_000;
 const RECONCILE_FAILURE_COOLDOWN_MS = 45_000;
 const RECONCILE_CONCURRENCY = 10;
 const ROLLOVER_RECONCILE_DEBOUNCE_MS = 1_500;
+const STALE_PRICE_TICK_MS = 60_000;
+const PRICE_RECONCILE_MIN_GAP_MS = 30_000;
+const PRICE_RECONCILE_WS_HEALTHY_GAP_MS = 60_000;
+const PRICE_RECONCILE_CONCURRENCY = 2;
+const MAX_PRICE_RECONCILE_LIMIT = 200;
 const ENV_DEFAULT_USER_ID = '__env_default__';
 
 const PRICE_CONDITIONS = new Set([
@@ -225,6 +234,9 @@ export class AlertWorker {
 
   private readonly lastPriceBySymbol = new Map<string, number>();
   private readonly lastTickerAtBySymbol = new Map<string, number>();
+  private readonly lastPriceRestReconcileAt = new Map<string, number>();
+  private readonly lastPriceAlertBarTime = new Map<string, number>();
+  private priceReconcileInFlight: Promise<number> | null = null;
   private readonly candleBuffers = new Map<string, BybitKline[]>();
   private readonly hydratedBufferKeys = new Set<string>();
   private readonly loadingKeys = new Set<string>();
@@ -288,6 +300,7 @@ export class AlertWorker {
           includeSmc: true,
           includeActiveRules: true,
         });
+        void this.reconcileActivePriceAlerts(Date.now(), { force: true });
       });
     }
     if (this.activeRuleReconcileTimer) clearInterval(this.activeRuleReconcileTimer);
@@ -296,12 +309,14 @@ export class AlertWorker {
         includeSmc: false,
         includeActiveRules: true,
       });
+      void this.reconcileActivePriceAlerts(Date.now(), { force: false });
     }, RECONCILE_ACTIVE_RULE_POLL_MS);
     this.activeRuleReconcileTimer.unref?.();
 
     this.scheduleNextSmcHybridSweep();
 
     this.refresh(false);
+    void this.reconcileActivePriceAlerts(Date.now(), { force: true });
 
     const byUser = new Map<string, number>();
     let defaultChatExtra = 0;
@@ -487,12 +502,31 @@ export class AlertWorker {
       this.pendingPreloadKeys.push({ symbol, interval });
     };
 
+    const activePriceSymbols = new Set<string>();
+    const activeRuleIds = new Set<string>();
     for (const rule of this.activeRules) {
+      activeRuleIds.add(rule.id);
       if (PRICE_CONDITIONS.has(rule.conditionType)) {
         topics.add(`tickers.${rule.symbol}`);
+        activePriceSymbols.add(rule.symbol);
       } else if (isValidInterval(rule.timeframe)) {
         topics.add(`kline.${rule.timeframe}.${rule.symbol}`);
         queuePreload(rule.symbol, rule.timeframe);
+      }
+    }
+
+    // Prune stale ticker price baselines for symbols no longer actively watched so a future
+    // alert on the same symbol never compares against an old cached price from hours ago.
+    for (const sym of Array.from(this.lastPriceBySymbol.keys())) {
+      if (!activePriceSymbols.has(sym)) {
+        this.lastPriceBySymbol.delete(sym);
+        this.lastTickerAtBySymbol.delete(sym);
+        this.lastPriceRestReconcileAt.delete(sym);
+      }
+    }
+    for (const ruleId of Array.from(this.lastPriceAlertBarTime.keys())) {
+      if (!activeRuleIds.has(ruleId)) {
+        this.lastPriceAlertBarTime.delete(ruleId);
       }
     }
 
@@ -710,8 +744,12 @@ export class AlertWorker {
     const price = delta.lastPrice;
     if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) return;
     const nowMs = Date.now();
-    const prev = this.lastPriceBySymbol.get(symbol) ?? null;
-    const prevTimeMs = this.lastTickerAtBySymbol.get(symbol) ?? null;
+    const rawPrev = this.lastPriceBySymbol.get(symbol) ?? null;
+    const rawPrevTimeMs = this.lastTickerAtBySymbol.get(symbol) ?? null;
+    const isPrevStale =
+      rawPrevTimeMs === null || nowMs - rawPrevTimeMs > STALE_PRICE_TICK_MS;
+    const prev = isPrevStale ? null : rawPrev;
+    const prevTimeMs = isPrevStale ? null : rawPrevTimeMs;
     this.lastPriceBySymbol.set(symbol, price);
     this.lastTickerAtBySymbol.set(symbol, nowMs);
 
@@ -733,6 +771,151 @@ export class AlertWorker {
       );
       if (result?.triggered) {
         void this.dispatchAlert(rule, result.triggerPrice, result.message);
+      }
+    }
+  }
+
+  private getPriceRuleSinceMs(rule: AlertRuleRecord): number {
+    const createdMs = Date.parse(rule.createdAt);
+    const baseCreatedMs = Number.isFinite(createdMs) ? createdMs : 0;
+    const triggeredMs = rule.lastTriggeredAt ? Date.parse(rule.lastTriggeredAt) : NaN;
+    if (Number.isFinite(triggeredMs) && triggeredMs > baseCreatedMs) {
+      return triggeredMs;
+    }
+    return baseCreatedMs;
+  }
+
+  private evaluatePriceRulesOnBar(
+    symbol: string,
+    bar: BybitKline,
+    prevBarClose: number | null,
+    nowMs = Date.now(),
+    intervalSec = 60
+  ): number {
+    const rules = this.activeRules.filter(
+      (r) => r.symbol === symbol && PRICE_CONDITIONS.has(r.conditionType)
+    );
+    if (rules.length === 0) return 0;
+    let triggered = 0;
+    for (const rule of rules) {
+      if (this.isOnCooldown(rule.id)) continue;
+      const lastBarTime = this.lastPriceAlertBarTime.get(rule.id) ?? 0;
+      if (bar.time <= lastBarTime) continue;
+      const sinceMs = this.getPriceRuleSinceMs(rule);
+      const result = evaluatePriceAlertOnCandle({
+        conditionType: rule.conditionType,
+        thresholdValue: rule.thresholdValue,
+        symbol,
+        bar,
+        prevBarClose,
+        ruleCreatedAtMs: sinceMs,
+        thresholdUpper: rule.thresholdUpper,
+        trendline: rule.trendline,
+        intervalSec,
+        nowMs,
+      });
+      if (result?.triggered) {
+        this.lastPriceAlertBarTime.set(rule.id, bar.time);
+        triggered += 1;
+        void this.dispatchAlert(rule, result.triggerPrice, result.message);
+      }
+    }
+    return triggered;
+  }
+
+  /**
+   * Reconciles active price/rectangle/trendline alerts against recent 1m candles so fast wicks
+   * skipped by Bybit's throttled ticker stream, brief WS disconnects, or server restarts never
+   * leave a reached price alert stuck as armed.
+   */
+  public async reconcileActivePriceAlerts(
+    nowMs = Date.now(),
+    options?: { force?: boolean }
+  ): Promise<number> {
+    if (this.priceReconcileInFlight) {
+      return this.priceReconcileInFlight;
+    }
+
+    const force = Boolean(options?.force);
+    const rulesBySymbol = new Map<string, Array<AlertRuleRecord & { userId: string }>>();
+    for (const rule of this.activeRules) {
+      if (!PRICE_CONDITIONS.has(rule.conditionType)) continue;
+      const list = rulesBySymbol.get(rule.symbol);
+      if (list) list.push(rule);
+      else rulesBySymbol.set(rule.symbol, [rule]);
+    }
+    if (rulesBySymbol.size === 0) return 0;
+
+    const dueSymbols: Array<{ symbol: string; limit: number }> = [];
+    for (const [symbol, rules] of rulesBySymbol.entries()) {
+      const lastRestAt = this.lastPriceRestReconcileAt.get(symbol) ?? 0;
+      const lastTickerAt = this.lastTickerAtBySymbol.get(symbol) ?? 0;
+      const wsFresh = lastTickerAt > 0 && nowMs - lastTickerAt < STALE_PRICE_TICK_MS;
+      const minGap = wsFresh ? PRICE_RECONCILE_WS_HEALTHY_GAP_MS : PRICE_RECONCILE_MIN_GAP_MS;
+      if (!force && nowMs - lastRestAt < minGap) {
+        continue;
+      }
+
+      let earliestSinceMs = nowMs;
+      for (const r of rules) {
+        const s = this.getPriceRuleSinceMs(r);
+        if (s > 0 && s < earliestSinceMs) earliestSinceMs = s;
+      }
+      const lookbackAnchorMs =
+        !force && lastRestAt > earliestSinceMs
+          ? Math.max(earliestSinceMs, lastRestAt - 120_000)
+          : earliestSinceMs;
+      const gapMinutes = Math.ceil(Math.max(0, nowMs - lookbackAnchorMs) / 60_000) + 2;
+      const limit = Math.max(5, Math.min(MAX_PRICE_RECONCILE_LIMIT, gapMinutes));
+      dueSymbols.push({ symbol, limit });
+    }
+    if (dueSymbols.length === 0) return 0;
+
+    const work = (async () => {
+      let triggeredCount = 0;
+      let cursor = 0;
+      const workerCount = Math.min(PRICE_RECONCILE_CONCURRENCY, dueSymbols.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < dueSymbols.length) {
+          const item = dueSymbols[cursor];
+          cursor += 1;
+          try {
+            const res = await this.bybitRest.getKlines({
+              symbol: item.symbol,
+              interval: '1',
+              limit: item.limit,
+              bypassCache: true,
+            });
+            const klines = res.klines;
+            if (!Array.isArray(klines) || klines.length === 0) continue;
+            this.lastPriceRestReconcileAt.set(item.symbol, nowMs);
+
+            for (let i = 0; i < klines.length; i += 1) {
+              const bar = klines[i];
+              const prevBarClose = i > 0 ? klines[i - 1].close : null;
+              triggeredCount += this.evaluatePriceRulesOnBar(
+                item.symbol,
+                bar,
+                prevBarClose,
+                nowMs,
+                60
+              );
+            }
+          } catch {
+            // Non-fatal: next tick or scheduled sweep retries cleanly
+          }
+        }
+      });
+      await Promise.all(workers);
+      return triggeredCount;
+    })();
+
+    this.priceReconcileInFlight = work;
+    try {
+      return await work;
+    } finally {
+      if (this.priceReconcileInFlight === work) {
+        this.priceReconcileInFlight = null;
       }
     }
   }
@@ -1171,7 +1354,25 @@ export class AlertWorker {
     const rules = this.activeRules.filter(
       (r) => r.symbol === symbol && r.timeframe === interval && !PRICE_CONDITIONS.has(r.conditionType)
     );
+    const hasPriceRules =
+      interval === '1' &&
+      this.activeRules.some((r) => r.symbol === symbol && PRICE_CONDITIONS.has(r.conditionType));
     const smcEntries = this.smcIndexByKey.get(key) ?? [];
+
+    // Opportunistically evaluate price alerts on live 1m kline wicks if that stream is already flowing
+    if (hasPriceRules) {
+      const existingBuf = this.candleBuffers.get(key);
+      let prevClose: number | null = null;
+      if (existingBuf && existingBuf.length > 0) {
+        const last = existingBuf[existingBuf.length - 1];
+        if (last.time < kline.time) {
+          prevClose = last.close;
+        } else if (existingBuf.length >= 2) {
+          prevClose = existingBuf[existingBuf.length - 2].close;
+        }
+      }
+      this.evaluatePriceRulesOnBar(symbol, kline, prevClose, Date.now(), 60);
+    }
 
     // Always keep HTF/period buffers updated when we already track them for MTF strategies
     const shouldKeepBuffer =

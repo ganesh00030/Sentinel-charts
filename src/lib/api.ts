@@ -1107,6 +1107,7 @@ export async function fetchUserAlerts(): Promise<{ alerts: AlertRuleRecord[] }> 
 }
 
 export async function createUserAlert(input: {
+  id?: string;
   symbol: string;
   timeframe: BybitInterval;
   conditionType: AlertConditionType;

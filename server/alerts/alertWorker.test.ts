@@ -422,6 +422,156 @@ test('AlertWorker and db.listAlertLogs isolate in_app-only alerts from Push/WebP
   }
 });
 
+test('AlertWorker clears stale ticker baselines after unpinning/expiry so newly armed crosses trigger reliably', async () => {
+  const db = new AppDatabase(':memory:');
+  const { sentToUser, wsHub, bybitRest, telegram } = createStubEnv();
+  const worker = new AlertWorker(
+    db,
+    bybitRest as never,
+    wsHub as never,
+    telegram as never,
+    { batchWindowMs: 0 }
+  );
+
+  try {
+    const user = db.createUser('stale@example.com', 'Stale Trader', 'scrypt:salt:hash');
+    const oldRule = db.createAlert(user.id, {
+      symbol: 'SOLUSDT',
+      timeframe: '15',
+      conditionType: 'price_below',
+      thresholdValue: 180,
+      channels: ['in_app'],
+      frequency: 'once',
+    });
+
+    worker.refresh(false);
+    // Cache an old high price of 200 on SOLUSDT
+    worker.handleTicker('SOLUSDT', { lastPrice: 200 });
+
+    // Remove the old rule so SOLUSDT is unpinned -> stale baseline must be pruned on refresh
+    db.deleteAlert(user.id, oldRule.id);
+    worker.refresh(false);
+
+    // Later SOLUSDT drops and user arms price_above 160; first tick arrives at 160.5
+    const newRule = db.createAlert(user.id, {
+      symbol: 'SOLUSDT',
+      timeframe: '15',
+      conditionType: 'price_above',
+      thresholdValue: 160,
+      channels: ['in_app'],
+      frequency: 'once',
+    });
+    worker.refresh(false);
+
+    worker.handleTicker('SOLUSDT', { lastPrice: 160.5 });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    assert.equal(db.findAlertById(user.id, newRule.id)?.active, false);
+    const live = sentToUser.find((m) => m.payload.log?.alertId === newRule.id)?.payload.log;
+    assert.ok(live, 'Expected alert to fire instead of being blocked by stale prev=200');
+    assert.equal(live.disarmed, true);
+
+    // Also verify TTL expiry even while symbol stays pinned
+    const secondRule = db.createAlert(user.id, {
+      symbol: 'AVAXUSDT',
+      timeframe: '15',
+      conditionType: 'price_above',
+      thresholdValue: 40,
+      channels: ['in_app'],
+      frequency: 'once',
+    });
+    worker.refresh(false);
+    (worker as unknown as { lastPriceBySymbol: Map<string, number> }).lastPriceBySymbol.set('AVAXUSDT', 55);
+    (worker as unknown as { lastTickerAtBySymbol: Map<string, number> }).lastTickerAtBySymbol.set(
+      'AVAXUSDT',
+      Date.now() - 120_000
+    );
+
+    worker.handleTicker('AVAXUSDT', { lastPrice: 41 });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    assert.equal(db.findAlertById(user.id, secondRule.id)?.active, false);
+  } finally {
+    worker.stop();
+    db.close();
+  }
+});
+
+test('AlertWorker.reconcileActivePriceAlerts catches missed 1m wicks and disarms one-time price alerts', async () => {
+  const db = new AppDatabase(':memory:');
+  const { sentToUser, wsHub, telegram } = createStubEnv();
+
+  let nowMs = Date.now();
+  const createdMs = nowMs;
+  const barBeforeStartMs = Math.floor(createdMs / 60_000) * 60_000 - 60_000;
+  const barAfterStartMs = Math.floor(createdMs / 60_000) * 60_000 + 60_000;
+
+  const bybitRest = {
+    getTickers: async () => [],
+    getKlines: async () => ({
+      klines: [
+        {
+          time: Math.floor(barBeforeStartMs / 1000),
+          startTimeMs: barBeforeStartMs,
+          open: 99,
+          high: 110, // pre-creation spike MUST NOT trigger
+          low: 98,
+          close: 99,
+          volume: 100,
+          turnover: 9900,
+          confirm: true,
+        },
+        {
+          time: Math.floor(barAfterStartMs / 1000),
+          startTimeMs: barAfterStartMs,
+          open: 99.5,
+          high: 102.4, // post-creation wick skipped by throttled ticker MUST trigger
+          low: 99.1,
+          close: 99.4,
+          volume: 100,
+          turnover: 9940,
+          confirm: true,
+        },
+      ],
+    }),
+  };
+
+  const worker = new AlertWorker(
+    db,
+    bybitRest as never,
+    wsHub as never,
+    telegram as never,
+    { batchWindowMs: 0 }
+  );
+
+  try {
+    const user = db.createUser('wick@example.com', 'Wick Trader', 'scrypt:salt:hash');
+    const rule = db.createAlert(user.id, {
+      symbol: 'LINKUSDT',
+      timeframe: '15',
+      conditionType: 'price_above',
+      thresholdValue: 101,
+      channels: ['in_app'],
+      frequency: 'once',
+    });
+
+    worker.refresh(false);
+    nowMs = barAfterStartMs + 65_000;
+    const triggeredCount = await worker.reconcileActivePriceAlerts(nowMs, { force: true });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    assert.equal(triggeredCount, 1);
+    assert.equal(db.findAlertById(user.id, rule.id)?.active, false);
+    const hitLog = sentToUser.find((m) => m.payload.log?.alertId === rule.id)?.payload.log;
+    assert.ok(hitLog);
+    assert.equal(hitLog.triggerPrice, 102.4);
+    assert.equal(hitLog.disarmed, true);
+  } finally {
+    worker.stop();
+    db.close();
+  }
+});
+
 
 
 

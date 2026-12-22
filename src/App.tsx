@@ -1,18 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   BarChart3,
   Bell,
-  BellOff,
   Bookmark,
   Briefcase,
   FileText,
-  Filter,
   Layers,
   List,
   Plus,
   X,
 } from 'lucide-react';
+import { ALERT_TOAST_DISMISS_MS, AlertToastCard } from './components/AlertToastCard';
 import { type DrawingTypeKey, type SnapMode } from '@luxalgo/vela';
 import {
   BYBIT_ACCOUNT_SLOTS,
@@ -132,6 +131,7 @@ import {
 } from './chart/tradeJournalSnapshot';
 import {
   applyAlertTriggeredToRules,
+  isDisarmedOnceAlert,
   mergeBackendAlertsSnapshot,
   mergeFirebaseAlertsSnapshot,
 } from './lib/alertMerge';
@@ -1031,6 +1031,8 @@ export default function App() {
   const alertsRef = useRef<AlertRuleRecord[]>(alerts);
   alertsRef.current = alerts;
   const backendAlertIdsRef = useRef<Set<string>>(new Set());
+  const backendAlertsHydratedRef = useRef(false);
+  const pendingBackendAlertSyncAtRef = useRef<Map<string, number>>(new Map());
   const disarmedOnceAlertIdsRef = useRef<Set<string>>(new Set());
   const lastSeenAlertMsRef = useRef<number>((() => {
     try {
@@ -1053,6 +1055,9 @@ export default function App() {
   const expandedToastFilterIdRef = useRef<string | null>(null);
   expandedToastFilterIdRef.current = expandedToastFilterId;
   const toastDismissTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const toastDismissMetaRef = useRef<
+    Map<string, { startedAt: number; remainingMs: number; paused: boolean }>
+  >(new Map());
   const [smcConfigSyncVersion, setSmcConfigSyncVersion] = useState(0);
   const [drawingTemplatesSyncVersion, setDrawingTemplatesSyncVersion] = useState(0);
   const drawingTemplatesHydratedRef = useRef(false);
@@ -1349,6 +1354,60 @@ export default function App() {
     for (const id of ids) {
       if (!id) continue;
       void toggleFirebaseAlert(fbUser.uid, id, false).catch(() => {});
+    }
+  });
+  const syncOrphanedAlertsToBackendRef = useRef((candidates: readonly AlertRuleRecord[]) => {
+    if (!backendAlertsHydratedRef.current || !getAccessToken() || candidates.length === 0) return;
+    const nowMs = Date.now();
+    for (const rule of candidates) {
+      if (!rule.active) continue;
+      if (!/^[a-zA-Z0-9_-]{4,80}$/.test(rule.id)) continue;
+      if (backendAlertIdsRef.current.has(rule.id)) continue;
+      if (disarmedOnceAlertIdsRef.current.has(rule.id)) continue;
+      const lastAttemptAt = pendingBackendAlertSyncAtRef.current.get(rule.id) ?? 0;
+      if (nowMs - lastAttemptAt < 60_000) continue;
+
+      let channels: string[] = ['in_app', 'telegram', 'fcm'];
+      try {
+        const parsed = JSON.parse(rule.channelsJson);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          channels = parsed.map(String);
+        }
+      } catch {
+        // default channels
+      }
+
+      pendingBackendAlertSyncAtRef.current.set(rule.id, nowMs);
+      void createUserAlert({
+        id: rule.id,
+        symbol: rule.symbol,
+        timeframe: rule.timeframe as BybitInterval,
+        conditionType: rule.conditionType,
+        thresholdValue: rule.thresholdValue,
+        ...(typeof rule.thresholdUpper === 'number' && rule.thresholdUpper > 0
+          ? { thresholdUpper: rule.thresholdUpper }
+          : {}),
+        ...(rule.trendline ? { trendline: rule.trendline } : {}),
+        channels,
+        frequency: rule.frequency,
+        ...(rule.note ? { note: rule.note } : {}),
+      })
+        .then((res) => {
+          backendAlertIdsRef.current.add(res.alert.id);
+          pendingBackendAlertSyncAtRef.current.delete(rule.id);
+          if (isDisarmedOnceAlert(res.alert)) {
+            disarmedOnceAlertIdsRef.current.add(res.alert.id);
+            syncDisarmedAlertsToFirebaseRef.current([res.alert.id]);
+          }
+          setAlerts((prev) =>
+            prev.some((a) => a.id === res.alert.id)
+              ? prev.map((a) => (a.id === res.alert.id ? res.alert : a))
+              : [res.alert, ...prev]
+          );
+        })
+        .catch(() => {
+          // Leave cooldown in place so next catch-up cycle retries without spamming
+        });
     }
   });
   const firebaseWorkspaceHydratedRef = useRef(false);
@@ -1661,6 +1720,7 @@ export default function App() {
               clearTimeout(existingTimer);
               toastDismissTimersRef.current.delete(t.id);
             }
+            toastDismissMetaRef.current.delete(t.id);
           } else {
             filtered.push(t);
           }
@@ -1711,22 +1771,87 @@ export default function App() {
     updateMutedAlertFilters(() => ({ ...EMPTY_MUTED_ALERT_FILTERS }));
   }, [updateMutedAlertFilters]);
 
-  const scheduleToastAutoDismiss = useCallback((logId: string, delayMs = 9000) => {
+  const scheduleToastAutoDismiss = useCallback(
+    (logId: string, delayMs = ALERT_TOAST_DISMISS_MS) => {
+      const prevTimer = toastDismissTimersRef.current.get(logId);
+      if (prevTimer) {
+        clearTimeout(prevTimer);
+        toastDismissTimersRef.current.delete(logId);
+      }
+      if (expandedToastFilterIdRef.current === logId) {
+        toastDismissMetaRef.current.set(logId, {
+          startedAt: Date.now(),
+          remainingMs: delayMs,
+          paused: true,
+        });
+        return;
+      }
+      toastDismissMetaRef.current.set(logId, {
+        startedAt: Date.now(),
+        remainingMs: delayMs,
+        paused: false,
+      });
+      const timer = setTimeout(() => {
+        toastDismissTimersRef.current.delete(logId);
+        if (expandedToastFilterIdRef.current === logId) {
+          toastDismissMetaRef.current.set(logId, {
+            startedAt: Date.now(),
+            remainingMs: 4000,
+            paused: true,
+          });
+          return;
+        }
+        toastDismissMetaRef.current.delete(logId);
+        setToasts((prev) => prev.filter((t) => t.id !== logId));
+      }, delayMs);
+      toastDismissTimersRef.current.set(logId, timer);
+    },
+    []
+  );
+
+  const pauseToastAutoDismiss = useCallback((logId: string) => {
+    const meta = toastDismissMetaRef.current.get(logId);
+    if (!meta || meta.paused) return;
     const prevTimer = toastDismissTimersRef.current.get(logId);
     if (prevTimer) {
       clearTimeout(prevTimer);
-    }
-    const timer = setTimeout(() => {
       toastDismissTimersRef.current.delete(logId);
-      if (expandedToastFilterIdRef.current === logId) {
-        // Keep toast open while user is selecting a mute filter; check again shortly
-        scheduleToastAutoDismiss(logId, 4000);
-        return;
-      }
-      setToasts((prev) => prev.filter((t) => t.id !== logId));
-    }, delayMs);
-    toastDismissTimersRef.current.set(logId, timer);
+    }
+    const elapsed = Math.max(0, Date.now() - meta.startedAt);
+    toastDismissMetaRef.current.set(logId, {
+      startedAt: Date.now(),
+      remainingMs: Math.max(400, meta.remainingMs - elapsed),
+      paused: true,
+    });
   }, []);
+
+  const resumeToastAutoDismiss = useCallback(
+    (logId: string) => {
+      const meta = toastDismissMetaRef.current.get(logId);
+      if (!meta || !meta.paused) return;
+      if (expandedToastFilterIdRef.current === logId) return;
+      scheduleToastAutoDismiss(logId, meta.remainingMs);
+    },
+    [scheduleToastAutoDismiss]
+  );
+
+  const handleToggleToastFilter = useCallback(
+    (logId: string) => {
+      const prevExpanded = expandedToastFilterIdRef.current;
+      const nextExpanded = prevExpanded === logId ? null : logId;
+      expandedToastFilterIdRef.current = nextExpanded;
+      setExpandedToastFilterId(nextExpanded);
+      if (prevExpanded && prevExpanded !== nextExpanded) {
+        resumeToastAutoDismiss(prevExpanded);
+      }
+      if (nextExpanded) {
+        pauseToastAutoDismiss(nextExpanded);
+      } else {
+        resumeToastAutoDismiss(logId);
+      }
+    },
+    [pauseToastAutoDismiss, resumeToastAutoDismiss]
+  );
 
   const handleDismissToast = useCallback((logId: string) => {
     const prevTimer = toastDismissTimersRef.current.get(logId);
@@ -1734,6 +1859,7 @@ export default function App() {
       clearTimeout(prevTimer);
       toastDismissTimersRef.current.delete(logId);
     }
+    toastDismissMetaRef.current.delete(logId);
     setExpandedToastFilterId((cur) => (cur === logId ? null : cur));
     setToasts((prev) => prev.filter((item) => item.id !== logId));
   }, []);
@@ -1741,15 +1867,18 @@ export default function App() {
   const handleClearAllToasts = useCallback(() => {
     toastDismissTimersRef.current.forEach((timer) => clearTimeout(timer));
     toastDismissTimersRef.current.clear();
+    toastDismissMetaRef.current.clear();
     setExpandedToastFilterId(null);
     setToasts([]);
   }, []);
 
   useEffect(() => {
     const timers = toastDismissTimersRef.current;
+    const metas = toastDismissMetaRef.current;
     return () => {
       timers.forEach((timer) => clearTimeout(timer));
       timers.clear();
+      metas.clear();
     };
   }, []);
 
@@ -1796,7 +1925,7 @@ export default function App() {
         if (prev.some((t) => t.id === log.id || matchesExistingFillTag(t))) return prev;
         return [log, ...prev].slice(0, 4);
       });
-      scheduleToastAutoDismiss(log.id, 9000);
+      scheduleToastAutoDismiss(log.id, ALERT_TOAST_DISMISS_MS);
 
       const pushChannelEnabled =
         log.pushRequested !== undefined
@@ -6149,6 +6278,7 @@ export default function App() {
       }
       if (Array.isArray(ws?.alerts)) {
         backendAlertIdsRef.current = new Set(ws.alerts.map((a) => a.id));
+        backendAlertsHydratedRef.current = true;
         const includeFirestoreOnly = Boolean(firebaseUserRef.current && userDocReadyRef.current);
         const preview = mergeBackendAlertsSnapshot(
           alertsRef.current,
@@ -6169,6 +6299,9 @@ export default function App() {
         });
         if (preview.staleActiveCloudIds.length > 0) {
           syncDisarmedAlertsToFirebaseRef.current(preview.staleActiveCloudIds);
+        }
+        if (includeFirestoreOnly) {
+          syncOrphanedAlertsToBackendRef.current(preview.next);
         }
       }
       if (Array.isArray(ws?.alertLogs)) {
@@ -6702,6 +6835,7 @@ export default function App() {
         if (preview.staleActiveCloudIds.length > 0) {
           syncDisarmedAlertsToFirebaseRef.current(preview.staleActiveCloudIds);
         }
+        syncOrphanedAlertsToBackendRef.current(cloudAlerts);
       },
       reportFirestoreSyncError
     );
@@ -7433,6 +7567,7 @@ export default function App() {
               .then((alertRes) => {
                 if (disposed || !Array.isArray(alertRes?.alerts)) return;
                 backendAlertIdsRef.current = new Set(alertRes.alerts.map((a) => a.id));
+                backendAlertsHydratedRef.current = true;
                 const includeFirestoreOnly = Boolean(
                   firebaseUserRef.current && userDocReadyRef.current
                 );
@@ -7461,6 +7596,9 @@ export default function App() {
                 });
                 if (preview.staleActiveCloudIds.length > 0) {
                   syncDisarmedAlertsToFirebaseRef.current(preview.staleActiveCloudIds);
+                }
+                if (includeFirestoreOnly) {
+                  syncOrphanedAlertsToBackendRef.current(preview.next);
                 }
               })
               .catch(() => {
@@ -7546,6 +7684,8 @@ export default function App() {
     void clearNativeAuthToken();
     void syncAndroidBackgroundAlertPoller(false);
     backendAlertIdsRef.current.clear();
+    backendAlertsHydratedRef.current = false;
+    pendingBackendAlertSyncAtRef.current.clear();
     disarmedOnceAlertIdsRef.current.clear();
     if (firebaseUser) {
       void signOutFirebase().catch(() => {});
@@ -9079,205 +9219,80 @@ export default function App() {
         />
       )}
 
-      {/* In-App Live Alert Notification Toasts (SMC_bot grouped styling + direct Rule/Event mute filter toggle) */}
-      <div
-        aria-live="polite"
-        aria-label="Triggered alert notifications"
-        style={
-          isDesktopViewport
-            ? { right: rightSidebarOpen ? `${effectiveRightSidebarWidth + 60}px` : '64px' }
-            : undefined
-        }
-        className="pointer-events-none fixed bottom-16 right-3 lg:bottom-12 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-24px)] transition-[right] duration-300 ease-out"
-      >
-        <AnimatePresence mode="popLayout" initial={false}>
-          {toasts.length > 0 && (
-            <motion.div
-              key="toast-clear-all-bar"
-              layout="position"
-              initial={{ opacity: 0, x: 56, y: 18, scale: 0.9 }}
-              animate={{ opacity: 1, x: 0, y: 0, scale: 1 }}
-              exit={{
-                opacity: 0,
-                x: 64,
-                y: 12,
-                scale: 0.92,
-                transition: { duration: 0.16, ease: [0.32, 0, 0.67, 0] },
-              }}
-              transition={{
-                type: 'spring',
-                stiffness: 420,
-                damping: 22,
-                mass: 0.8,
-                opacity: { duration: 0.18, ease: 'easeOut' },
-              }}
-              className="flex justify-end"
-            >
-              <Button
-                variant="secondary"
-                size="xs"
-                data-testid="toast-clear-all"
-                onClick={handleClearAllToasts}
-                aria-label="Clear all alert notifications"
-                className="pointer-events-auto shadow-md border border-border"
-              >
-                <X className="size-3" aria-hidden="true" />
-                <span>{toasts.length > 1 ? `Clear all (${toasts.length})` : 'Clear all'}</span>
-              </Button>
-            </motion.div>
-          )}
-
-          {toasts.map((t) => {
-            const view = formatAlertToastDisplay(t);
-            const filterOpen = expandedToastFilterId === t.id;
-            const headerColor =
-              view.kind === 'bullish'
-                ? 'text-emerald-500'
-                : view.kind === 'bearish'
-                  ? 'text-destructive'
-                  : 'text-primary';
-
-            return (
+      {/* In-App Live Alert Notification Toasts (elevated glass cards + spring physics + pause-synced countdown) */}
+      <MotionConfig reducedMotion="user">
+        <div
+          aria-live="polite"
+          aria-label="Triggered alert notifications"
+          style={
+            isDesktopViewport
+              ? { right: rightSidebarOpen ? `${effectiveRightSidebarWidth + 60}px` : '64px' }
+              : undefined
+          }
+          className="pointer-events-none fixed bottom-16 right-3 lg:bottom-12 z-50 flex flex-col gap-2.5 max-w-[360px] w-[calc(100vw-24px)] transition-[right] duration-300 ease-out"
+        >
+          <AnimatePresence mode="popLayout" initial={false}>
+            {toasts.length > 0 && (
               <motion.div
-                key={t.id}
+                key="toast-clear-all-bar"
                 layout="position"
-                initial={{ opacity: 0, x: 96, y: 36, scale: 0.9 }}
+                initial={{ opacity: 0, x: 24, y: 12, scale: 0.94 }}
                 animate={{ opacity: 1, x: 0, y: 0, scale: 1 }}
                 exit={{
                   opacity: 0,
-                  x: 96,
-                  y: 20,
-                  scale: 0.92,
-                  transition: { duration: 0.2, ease: [0.32, 0, 0.67, 0] },
+                  x: 36,
+                  y: 6,
+                  scale: 0.94,
+                  transition: {
+                    type: 'spring',
+                    stiffness: 420,
+                    damping: 34,
+                    mass: 0.6,
+                    opacity: { duration: 0.16, ease: [0.32, 0.72, 0, 1] },
+                  },
                 }}
                 transition={{
                   type: 'spring',
-                  stiffness: 400,
-                  damping: 21,
-                  mass: 0.85,
-                  opacity: { duration: 0.2, ease: 'easeOut' },
+                  stiffness: 380,
+                  damping: 30,
+                  mass: 0.65,
+                  layout: { type: 'spring', stiffness: 360, damping: 32, mass: 0.7 },
+                  opacity: { duration: 0.2, ease: [0.22, 1, 0.36, 1] },
                 }}
-                role="status"
-                data-testid={`alert-toast-${t.id}`}
-                className="pointer-events-auto bg-popover/95 backdrop-blur-md border border-border text-popover-foreground shadow-xl rounded-xl px-3.5 py-3 space-y-2"
+                className="flex justify-end origin-bottom-right will-change-transform"
               >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-2 min-w-0">
-                    <Bell className={`size-4 shrink-0 mt-0.5 ${headerColor}`} aria-hidden="true" />
-                    <div className="min-w-0">
-                      <div className={`text-xs font-semibold leading-snug ${headerColor}`}>
-                        {view.headerTitle}
-                      </div>
-
-                      {view.pairs.length > 0 && view.kind !== 'price' && (
-                        <div className="mt-1.5 space-y-0.5 font-mono-tabular text-[11.5px] text-foreground">
-                          {view.pairs.slice(0, 6).map((sym) => (
-                            <button
-                              key={sym}
-                              type="button"
-                              onClick={() => handleSelectSymbol(sym)}
-                              className="flex items-center gap-1.5 w-full text-left hover:text-primary transition-colors cursor-pointer"
-                            >
-                              <span className="font-semibold">
-                                {isCryptocapUsdtD(sym) ? sym : `${sym}.P`}
-                              </span>
-                              {view.tfShort && (
-                                <span className="text-muted-foreground">· {view.tfShort}</span>
-                              )}
-                            </button>
-                          ))}
-                          {view.pairs.length > 6 && (
-                            <div className="text-[10.5px] text-muted-foreground">
-                              +{view.pairs.length - 6} more pairs
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {view.detailLine && (
-                        <div className="text-[11.5px] text-muted-foreground mt-1 leading-snug break-words">
-                          {view.detailLine}
-                        </div>
-                      )}
-
-                      {view.note && (
-                        <div className="mt-1.5 rounded-md bg-muted border border-border px-2 py-1 text-[11px] text-foreground leading-snug break-words">
-                          Note: {view.note}
-                        </div>
-                      )}
-
-                      <div className="text-[10px] font-mono-tabular text-muted-foreground mt-1.5 flex items-center gap-1.5 flex-wrap">
-                        <span>{view.timeFooter}</span>
-                        {t.deliveredChannels.length > 0 && (
-                          <span>· {t.deliveredChannels.join(', ')}</span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    <Button
-                      variant={filterOpen ? 'secondary' : 'ghost'}
-                      size="icon-xs"
-                      data-testid={`toast-filter-toggle-${t.id}`}
-                      aria-expanded={filterOpen}
-                      aria-label="Filter or mute alert"
-                      onClick={() =>
-                        setExpandedToastFilterId((cur) => (cur === t.id ? null : t.id))
-                      }
-                    >
-                      <Filter className="size-3.5" aria-hidden="true" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      onClick={() => handleDismissToast(t.id)}
-                      aria-label="Dismiss alert toast"
-                    >
-                      <X className="size-3.5" aria-hidden="true" />
-                    </Button>
-                  </div>
-                </div>
-
-                {filterOpen && (
-                  <div
-                    data-testid={`toast-filter-menu-${t.id}`}
-                    className="pt-2 border-t border-border space-y-1.5"
-                  >
-                    <div className="text-[10px] font-mono-tabular uppercase tracking-wider text-muted-foreground flex items-center gap-1">
-                      <BellOff className="size-3 text-primary" aria-hidden="true" />
-                      <span>Mute Future Toasts</span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {view.ruleIds.length > 0 && (
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          data-testid={`toast-mute-rule-${t.id}`}
-                          onClick={() => handleMuteAlertRule(view.ruleIds, view.ruleDisplayName)}
-                        >
-                          Mute rule: {view.ruleDisplayName}
-                        </Button>
-                      )}
-                      {view.eventIds.map((evId) => (
-                        <Button
-                          key={evId}
-                          variant="secondary"
-                          size="xs"
-                          data-testid={`toast-mute-event-${evId}`}
-                          onClick={() => handleMuteAlertEvent(evId)}
-                        >
-                          Mute {formatAlertEventLabel(evId)}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  data-testid="toast-clear-all"
+                  onClick={handleClearAllToasts}
+                  aria-label="Clear all alert notifications"
+                  className="pointer-events-auto h-7 px-2.5 rounded-lg bg-popover/90 hover:bg-accent backdrop-blur-xl border border-border/90 text-muted-foreground hover:text-foreground shadow-[0_10px_28px_-10px_rgba(0,0,0,0.7)] text-[11px] font-medium font-mono-tabular whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                  <span>{toasts.length > 1 ? `Clear all (${toasts.length})` : 'Clear all'}</span>
+                </Button>
               </motion.div>
-            );
-          })}
-        </AnimatePresence>
-      </div>
+            )}
+
+            {toasts.map((t) => (
+              <AlertToastCard
+                key={t.id}
+                toast={t}
+                filterOpen={expandedToastFilterId === t.id}
+                dismissDurationMs={ALERT_TOAST_DISMISS_MS}
+                onSelectSymbol={handleSelectSymbol}
+                onToggleFilter={handleToggleToastFilter}
+                onDismiss={handleDismissToast}
+                onMuteRule={handleMuteAlertRule}
+                onMuteEvent={handleMuteAlertEvent}
+                onPauseTimer={pauseToastAutoDismiss}
+                onResumeTimer={resumeToastAutoDismiss}
+              />
+            ))}
+          </AnimatePresence>
+        </div>
+      </MotionConfig>
 
       {/* Modals */}
       <SymbolSearchModal
