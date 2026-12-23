@@ -10,6 +10,7 @@ import {
   Clock,
   Maximize2,
   Play,
+  Power,
   RotateCcw,
   Save,
   Shield,
@@ -208,20 +209,36 @@ export const AutoTradePanel = memo(function AutoTradePanel({
   const [expandedLogIds, setExpandedLogIds] = useState<Record<string, boolean>>({});
   const [draft, setDraft] = useState<AutoTradeConfig>(config);
   const [justSaved, setJustSaved] = useState(false);
+  const [killConfirmOpen, setKillConfirmOpen] = useState(false);
+  const [justKilled, setJustKilled] = useState(false);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const killTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedSig = useMemo(() => JSON.stringify(config), [config]);
   const draftSig = useMemo(() => JSON.stringify(draft), [draft]);
   const isDirty = savedSig !== draftSig;
 
   useEffect(() => {
     setDraft(config);
-  }, [savedSig]);
+    if (!config.enabled) {
+      setKillConfirmOpen(false);
+    }
+  }, [savedSig, config.enabled]);
 
   useEffect(() => {
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      if (killTimerRef.current) clearTimeout(killTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!killConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setKillConfirmOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [killConfirmOpen]);
 
   const update = (patch: Partial<AutoTradeConfig>) => {
     setJustSaved(false);
@@ -246,22 +263,45 @@ export const AutoTradePanel = memo(function AutoTradePanel({
   const bothDraftBybitArmed = Boolean(draft.armedAccounts?.bybit_1 && draft.armedAccounts?.bybit_2);
   const bothConfigBybitArmed = Boolean(config.armedAccounts?.bybit_1 && config.armedAccounts?.bybit_2);
 
-  const handleToggleArm = () => {
-    const anyArmed = armedPlatforms.length > 0;
-    const nextArmed = anyArmed
-      ? { paper: false, bybit_1: false, bybit_2: false }
-      : {
-          paper: draft.platform === 'paper',
-          bybit_1: draft.platform === 'bybit_1',
-          bybit_2: draft.platform === 'bybit_2',
-        };
+  const handleConfirmKillAll = () => {
+    const nextArmed = { paper: false, bybit_1: false, bybit_2: false };
     const next: AutoTradeConfig = {
       ...draft,
       armedAccounts: nextArmed,
-      enabled: nextArmed.paper || nextArmed.bybit_1 || nextArmed.bybit_2,
+      enabled: false,
     };
     setDraft(next);
     onChangeConfig(next);
+    setKillConfirmOpen(false);
+    setJustKilled(true);
+    setJustSaved(true);
+    void triggerHaptic('medium');
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => setJustSaved(false), 2000);
+    if (killTimerRef.current) clearTimeout(killTimerRef.current);
+    killTimerRef.current = setTimeout(() => setJustKilled(false), 2400);
+  };
+
+  const handleToggleArm = () => {
+    const anyArmed = armedPlatforms.length > 0;
+    if (anyArmed) {
+      setKillConfirmOpen((prev) => !prev);
+      void triggerHaptic('light');
+      return;
+    }
+    const nextArmed = {
+      paper: draft.platform === 'paper',
+      bybit_1: draft.platform === 'bybit_1',
+      bybit_2: draft.platform === 'bybit_2',
+    };
+    const next: AutoTradeConfig = {
+      ...draft,
+      armedAccounts: nextArmed,
+      enabled: true,
+    };
+    setDraft(next);
+    onChangeConfig(next);
+    setJustKilled(false);
     setJustSaved(true);
     void triggerHaptic('medium');
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -542,6 +582,26 @@ export const AutoTradePanel = memo(function AutoTradePanel({
             <span>{justSaved && !isDirty ? 'Saved' : 'Save'}</span>
           </button>
 
+          {armedPlatforms.length > 0 && (
+            <button
+              type="button"
+              data-testid="auto-trade-kill-switch-btn"
+              onClick={() => {
+                setKillConfirmOpen((prev) => !prev);
+                void triggerHaptic('light');
+              }}
+              title="Kill Switch: disarm Paper, bybit_1, and bybit_2 on all synced devices"
+              className={`px-2 py-1.5 rounded-lg text-[10.5px] font-bold flex items-center gap-1 transition-all cursor-pointer border active:scale-95 ${
+                killConfirmOpen
+                  ? 'bg-rose-500/30 text-rose-100 border-rose-400/60 shadow-[0_0_16px_-6px_rgba(244,63,94,0.85)]'
+                  : 'bg-rose-500/15 text-rose-300 border-rose-400/40 hover:bg-rose-500/25'
+              }`}
+            >
+              <Power className="w-3 h-3" aria-hidden="true" />
+              <span>Kill</span>
+            </button>
+          )}
+
           <button
             type="button"
             role="switch"
@@ -550,7 +610,7 @@ export const AutoTradePanel = memo(function AutoTradePanel({
             onClick={handleToggleArm}
             title={
               armedPlatforms.length > 0
-                ? 'Disarm all armed accounts'
+                ? 'Open Kill Switch confirmation to disarm all armed accounts'
                 : `Arm ${draft.platform}`
             }
             className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold tracking-wide transition-all cursor-pointer border active:scale-95 ${
@@ -567,6 +627,56 @@ export const AutoTradePanel = memo(function AutoTradePanel({
           </button>
         </div>
       </div>
+
+      {/* Kill Switch Inline Yes/No Confirmation */}
+      {killConfirmOpen && armedPlatforms.length > 0 && (
+        <div
+          role="alertdialog"
+          aria-label="Confirm disarm all platforms"
+          data-testid="auto-trade-kill-confirm"
+          className="shrink-0 px-3 py-2 border-b border-rose-400/35 bg-rose-950/55 backdrop-blur-xl flex flex-col gap-1.5"
+        >
+          <div className="flex items-start gap-1.5 text-[10.5px] leading-snug text-rose-100">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-300" aria-hidden="true" />
+            <span>
+              Disarm all armed platforms (
+              <span className="font-mono-tabular font-semibold">
+                {armedPlatforms.map((p) => (p === 'paper' ? 'Paper' : p)).join(', ')}
+              </span>
+              ) across all synced devices?
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              data-testid="auto-trade-kill-yes"
+              onClick={handleConfirmKillAll}
+              className="py-1.5 px-2 rounded-lg bg-rose-500/30 hover:bg-rose-500/45 border border-rose-400/60 text-rose-50 text-[10.5px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors active:scale-[0.98]"
+            >
+              <Power className="w-3 h-3" aria-hidden="true" />
+              Yes, Disarm All
+            </button>
+            <button
+              type="button"
+              data-testid="auto-trade-kill-no"
+              onClick={() => setKillConfirmOpen(false)}
+              className="py-1.5 px-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.14] text-foreground text-[10.5px] font-semibold cursor-pointer transition-colors active:scale-[0.98]"
+            >
+              No, Keep Armed
+            </button>
+          </div>
+        </div>
+      )}
+
+      {justKilled && !config.enabled && !killConfirmOpen && (
+        <div
+          data-testid="auto-trade-kill-done"
+          className="shrink-0 px-3 py-1 border-b border-emerald-400/25 bg-emerald-500/10 text-[10px] font-semibold text-emerald-200 flex items-center gap-1.5"
+        >
+          <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+          <span>Kill Switch executed — all platforms disarmed &amp; synced.</span>
+        </div>
+      )}
 
       {/* Mode Switcher: Auto Trade Strategy vs Multi-Account Prop Guard (Bybit API Only) */}
       <div className="shrink-0 px-3 py-1.5 border-b border-white/[0.06] bg-card/55 backdrop-blur-lg flex items-center gap-1.5">
