@@ -1108,3 +1108,160 @@ export function computeAutoTradeSetup(params: {
 
   return baseResult;
 }
+
+export interface AutoTradePositionDrawing {
+  id: string;
+  type: 'longposition' | 'shortposition';
+  paneId: 'price';
+  anchors: Array<{ time: number; price: number }>;
+  style: {
+    lineColor: string;
+    lineWidth: number;
+    lineStyle: 'solid';
+  };
+  text?: {
+    value: string;
+    size: 'small' | 'normal';
+    hAlign: 'left' | 'center' | 'right';
+    vAlign: 'top' | 'middle' | 'bottom';
+  };
+  locked: boolean;
+  visible: boolean;
+  zIndex: number;
+  createdAt: number;
+  props: {
+    accountBalance: number;
+    riskPercent: number;
+    profitColor: string;
+    lossColor: string;
+  };
+}
+
+export function getSmcTimeframeDurationMs(tf: SmcSentinelTimeframe): number {
+  const interval = mapTimeframeToBybitInterval(tf);
+  return INTERVAL_DURATION_MS[interval] ?? 900_000;
+}
+
+/**
+ * Builds a deterministic Vela Long/Short Position drawing spanning exactly
+ * `candlesWidth` candles (default 10) of the timeframe whose alert triggered the trade.
+ * Vela anchor timestamps are in milliseconds and ordered [entry, stop, target].
+ */
+export function buildAutoTradePositionDrawing(params: {
+  symbol: string;
+  timeframe: SmcSentinelTimeframe;
+  side: 'Buy' | 'Sell';
+  entryPrice: number;
+  stopLoss: number;
+  takeProfit: number | null;
+  candleTimeSec?: number;
+  candleCloseMs?: number;
+  candlesWidth?: number;
+  accountBalanceUsd?: number;
+  riskPercent?: number;
+  label?: string;
+  zIndex?: number;
+  createdAtMs?: number;
+}): AutoTradePositionDrawing | null {
+  const cleanSymbol = params.symbol.trim().toUpperCase();
+  const entry = params.entryPrice;
+  const rawStop = params.stopLoss;
+  if (
+    !cleanSymbol ||
+    !Number.isFinite(entry) ||
+    entry <= 0 ||
+    !Number.isFinite(rawStop) ||
+    rawStop <= 0
+  ) {
+    return null;
+  }
+
+  const tfDurationMs = getSmcTimeframeDurationMs(params.timeframe);
+  const candlesWidth =
+    typeof params.candlesWidth === 'number' && Number.isFinite(params.candlesWidth) && params.candlesWidth > 0
+      ? Math.round(params.candlesWidth)
+      : 10;
+  const createdAt =
+    typeof params.createdAtMs === 'number' && Number.isFinite(params.createdAtMs) && params.createdAtMs > 0
+      ? Math.round(params.createdAtMs)
+      : Date.now();
+
+  const rawStartMs =
+    typeof params.candleTimeSec === 'number' && Number.isFinite(params.candleTimeSec) && params.candleTimeSec > 0
+      ? Math.round(params.candleTimeSec * 1000)
+      : typeof params.candleCloseMs === 'number' && Number.isFinite(params.candleCloseMs) && params.candleCloseMs > 0
+        ? Math.round(params.candleCloseMs - tfDurationMs)
+        : createdAt;
+  const startTimeMs = rawStartMs;
+  const endTimeMs = startTimeMs + candlesWidth * tfDurationMs;
+
+  const isLong = params.side === 'Buy';
+  const minGap = Math.max(Math.abs(entry) * 0.0002, 1e-8);
+  const stopPrice = isLong
+    ? Math.min(rawStop, entry - minGap)
+    : Math.max(rawStop, entry + minGap);
+  const riskDist = Math.max(Math.abs(entry - stopPrice), minGap);
+  const fallbackTarget = isLong ? entry + riskDist * 2 : entry - riskDist * 2;
+  const rawTarget =
+    typeof params.takeProfit === 'number' && Number.isFinite(params.takeProfit) && params.takeProfit > 0
+      ? params.takeProfit
+      : fallbackTarget;
+  const targetPrice = isLong
+    ? Math.max(rawTarget, entry + minGap)
+    : Math.min(rawTarget, entry - minGap);
+
+  const safeBalance =
+    typeof params.accountBalanceUsd === 'number' &&
+    Number.isFinite(params.accountBalanceUsd) &&
+    params.accountBalanceUsd > 0
+      ? Number(params.accountBalanceUsd.toFixed(2))
+      : 10_000;
+  const safeRiskPct =
+    typeof params.riskPercent === 'number' &&
+    Number.isFinite(params.riskPercent) &&
+    params.riskPercent > 0
+      ? Number(params.riskPercent.toFixed(2))
+      : 1;
+
+  const id = `auto-pos-${cleanSymbol}-${params.timeframe}-${isLong ? 'long' : 'short'}-${Math.round(startTimeMs)}`;
+
+  return {
+    id,
+    type: isLong ? 'longposition' : 'shortposition',
+    paneId: 'price',
+    anchors: [
+      { time: startTimeMs, price: entry },
+      { time: endTimeMs, price: stopPrice },
+      { time: endTimeMs, price: targetPrice },
+    ],
+    style: {
+      lineColor: isLong ? '#10b981' : '#f43f5e',
+      lineWidth: 2,
+      lineStyle: 'solid',
+    },
+    ...(params.label?.trim()
+      ? {
+          text: {
+            value: params.label.trim(),
+            size: 'small' as const,
+            hAlign: 'left' as const,
+            vAlign: 'top' as const,
+          },
+        }
+      : {}),
+    locked: false,
+    visible: true,
+    zIndex:
+      typeof params.zIndex === 'number' && Number.isFinite(params.zIndex)
+        ? params.zIndex
+        : 100,
+    createdAt,
+    props: {
+      accountBalance: safeBalance,
+      riskPercent: safeRiskPct,
+      profitColor: '#2962FF',
+      lossColor: '#787B86',
+    },
+  };
+}
+

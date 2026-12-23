@@ -174,7 +174,7 @@ const SIZING_MODES: ReadonlyArray<{
   { id: 'units', label: 'Units', unitTag: 'QTY', hint: 'Exact base contract quantity' },
 ];
 
-const QUICK_RR_PRESETS = [1, 1.5, 2, 3, 5] as const;
+const QUICK_RR_PRESETS = [1, 1.5, 2, 2.1, 3, 5] as const;
 const BROKER_MODE_STORAGE_KEY = 'sentinel_trade_broker_mode_v1';
 
 export const TradePanel = memo(function TradePanel({

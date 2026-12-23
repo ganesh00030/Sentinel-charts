@@ -475,3 +475,53 @@ test('allowedAccountIds restricts live execution strictly to the individually ar
   }
 });
 
+test('same-account duplicate ticker trade is blocked when that account already holds an open position', async () => {
+  const { db, userId, cleanup } = makeTempDb();
+  try {
+    const b1 = makeMockState(10_000);
+    const b2 = makeMockState(10_000);
+    b1.positions.push({
+      symbol: 'RAYDIUMUSDT',
+      side: 'Sell',
+      size: 100,
+      avgPrice: 1.2,
+      markPrice: 1.2,
+      positionValue: 120,
+      leverage: 10,
+      unrealisedPnl: 0,
+      takeProfit: 1.15,
+      stopLoss: 1.23,
+      liqPrice: 1.32,
+      createdTime: Date.now(),
+      updatedTime: Date.now(),
+    });
+    const guard = new PropFirmGuardService(db, {
+      credentialResolver: (_u, slot) => ({
+        creds: { apiKey: slot, apiSecret: 's', environment: 'demo' },
+        status: makeStatus(slot, true),
+      }),
+      clientFactory: (creds) => makeMockClient(creds.apiKey === 'bybit_1' ? b1 : b2),
+    });
+
+    const res = await guard.executeCopiedTrade(userId, {
+      symbol: 'RAYDIUMUSDT',
+      side: 'Sell',
+      orderType: 'Market',
+      entryPrice: 1.199,
+      stopLoss: 1.21,
+      takeProfit: 1.175,
+      globalRiskPct: 1,
+      allowedAccountIds: ['bybit_1'],
+      smcEventId: 'ev-dup-same-account',
+    });
+
+    assert.equal(res.results.length, 1);
+    assert.equal(res.results[0].accountId, 'bybit_1');
+    assert.equal(res.results[0].status, 'skipped');
+    assert.equal(res.results[0].auditAction, 'SKIPPED_CROSS_ACCOUNT_TICKER_CONFLICT');
+    assert.equal(b1.placedOrders.length, 0);
+  } finally {
+    cleanup();
+  }
+});
+

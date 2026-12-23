@@ -1027,6 +1027,25 @@ export function applyTrailingStopRatchet(
   return { position: nextPos, changed: true };
 }
 
+export function hasActivePaperSymbol(account: PaperAccountState, symbol: string): boolean {
+  const clean = symbol.trim().toUpperCase();
+  if (!clean) return false;
+  if (
+    account.positions.some(
+      (p) => p.symbol.trim().toUpperCase() === clean && Number.isFinite(p.qty) && p.qty > 0
+    )
+  ) {
+    return true;
+  }
+  return account.orders.some(
+    (o) =>
+      o.symbol.trim().toUpperCase() === clean &&
+      !o.reduceOnly &&
+      Number.isFinite(o.qty) &&
+      o.qty > 0
+  );
+}
+
 export function placePaperOrder(
   account: PaperAccountState,
   input: {
@@ -1045,10 +1064,23 @@ export function placePaperOrder(
     reduceOnly?: boolean;
     ocoGroupId?: string;
     sourceDrawingId?: string;
+    rejectIfSymbolOpen?: boolean;
+    maxOpenPositions?: number;
     nowMs?: number;
   }
 ): PaperAccountState {
   if (!Number.isFinite(input.qty) || input.qty <= 0) {
+    return account;
+  }
+  // Never insert duplicate order/position IDs (prevents cross-device alert double-fills)
+  if (
+    account.positions.some((p) => p.id === input.id) ||
+    account.orders.some((o) => o.id === input.id)
+  ) {
+    return account;
+  }
+  // Auto-trade guard: block duplicate entries on tickers that already have an open position or working entry order
+  if (!input.reduceOnly && input.rejectIfSymbolOpen && hasActivePaperSymbol(account, input.symbol)) {
     return account;
   }
   const now = input.nowMs ?? Date.now();
@@ -1112,6 +1144,15 @@ export function placePaperOrder(
         }
       }
       return nextAcc;
+    }
+
+    if (
+      typeof input.maxOpenPositions === 'number' &&
+      Number.isFinite(input.maxOpenPositions) &&
+      input.maxOpenPositions >= 0 &&
+      account.positions.length >= input.maxOpenPositions
+    ) {
+      return account;
     }
 
     const { takeProfit, stopLoss } = sanitizeBracketLevels(

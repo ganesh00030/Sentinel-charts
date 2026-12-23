@@ -1550,7 +1550,7 @@ export const AutoTradePanel = memo(function AutoTradePanel({
                     type="number"
                     min={0.5}
                     max={20}
-                    step={0.25}
+                    step={0.1}
                     data-testid="auto-trade-rr-input"
                     value={draft.fixedRrRatio}
                     onChange={(e) =>
@@ -1560,7 +1560,7 @@ export const AutoTradePanel = memo(function AutoTradePanel({
                   />
                 </div>
                 <div className="flex flex-wrap gap-1">
-                  {[1.5, 2, 2.5, 3, 4].map((rr) => (
+                  {[1.5, 2, 2.1, 2.5, 3, 4].map((rr) => (
                     <button
                       key={rr}
                       type="button"

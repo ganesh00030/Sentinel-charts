@@ -4,10 +4,12 @@ import type { AlertLogRecord, BybitKline } from '../../shared/types.ts';
 import {
   buildAutoTradeDedupKey,
   buildAutoTradeLogSummary,
+  buildAutoTradePositionDrawing,
   computeAutoTradeSetup,
   createDefaultAutoTradeConfig,
   formatMatchedEventLabels,
   getClosedKlines,
+  getSmcTimeframeDurationMs,
   matchAlertToAutoTrade,
   quantizePriceToTick,
   quantizeQtyToStep,
@@ -202,4 +204,53 @@ test('formatMatchedEventLabels and buildAutoTradeLogSummary explain why trades t
     simulated: true,
   });
   assert.match(sim, /Manual 4H Bullish Long paper test/);
+});
+
+test('buildAutoTradePositionDrawing builds 10-candle Long/Short Vela drawings with exact clamping and deterministic IDs', () => {
+  assert.equal(getSmcTimeframeDurationMs('15m'), 900_000);
+  assert.equal(getSmcTimeframeDurationMs('1H'), 3_600_000);
+  assert.equal(getSmcTimeframeDurationMs('4H'), 14_400_000);
+
+  const candleSec = 1_700_000_000;
+  const longBox = buildAutoTradePositionDrawing({
+    symbol: 'raydiumusdt',
+    timeframe: '15m',
+    side: 'Buy',
+    entryPrice: 1.2,
+    stopLoss: 1.18,
+    takeProfit: 1.242,
+    candleTimeSec: candleSec,
+    candlesWidth: 10,
+    accountBalanceUsd: 10_000,
+    riskPercent: 1,
+    label: 'AUTO 15m LONG · PAPER',
+  });
+  assert.ok(longBox);
+  assert.equal(longBox.type, 'longposition');
+  assert.equal(longBox.id, `auto-pos-RAYDIUMUSDT-15m-long-${candleSec * 1000}`);
+  assert.equal(longBox.anchors[0].time, candleSec * 1000);
+  assert.equal(longBox.anchors[1].time - longBox.anchors[0].time, 10 * 900_000);
+  assert.equal(longBox.anchors[2].time - longBox.anchors[0].time, 10 * 900_000);
+  assert.equal(longBox.anchors[0].price, 1.2);
+  assert.equal(longBox.anchors[1].price, 1.18);
+  assert.equal(longBox.anchors[2].price, 1.242);
+
+  // Short with null TP falls back to 2R below entry and spans 10 x 4H candles
+  const shortBox = buildAutoTradePositionDrawing({
+    symbol: 'BTCUSDT',
+    timeframe: '4H',
+    side: 'Sell',
+    entryPrice: 95_000,
+    stopLoss: 96_000,
+    takeProfit: null,
+    candleTimeSec: candleSec,
+    accountBalanceUsd: 1_000,
+    riskPercent: 0.5,
+  });
+  assert.ok(shortBox);
+  assert.equal(shortBox.type, 'shortposition');
+  assert.equal(shortBox.anchors[1].time - shortBox.anchors[0].time, 10 * 14_400_000);
+  assert.equal(shortBox.anchors[2].price, 93_000);
+  assert.ok(shortBox.anchors[1].price > shortBox.anchors[0].price);
+  assert.ok(shortBox.anchors[2].price < shortBox.anchors[0].price);
 });

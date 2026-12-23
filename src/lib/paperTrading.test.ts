@@ -16,6 +16,7 @@ import {
   evaluatePaperAccountOnPrices,
   getCanonicalPaperExecutionKey,
   getPaperAccountStorageKey,
+  hasActivePaperSymbol,
   loadPaperAccount,
   MAX_PAPER_HISTORY,
   mergePaperExecutionsById,
@@ -1972,6 +1973,113 @@ test('reconcilePaperAccountState merges open position TP/SL per-field, preserves
   );
   const mergedClearWins = reconcilePaperAccountState(deviceB, devASetEarlier);
   assert.equal(mergedClearWins.positions.find((p) => p.id === 'pp-pos-merge')?.takeProfit, null);
+});
+
+test('hasActivePaperSymbol and placePaperOrder auto-trade guards block duplicate ticker entries, duplicate IDs, and maxOpenPositions overflow', () => {
+  const base = createDefaultPaperAccount(10_000);
+  assert.equal(hasActivePaperSymbol(base, 'RAYDIUMUSDT'), false);
+
+  const opened = placePaperOrder(base, {
+    id: 'auto-paper-RAYDIUMUSDT-15m-1000',
+    symbol: 'RAYDIUMUSDT',
+    side: 'Sell',
+    orderType: 'Market',
+    qty: 100,
+    entryPrice: 1.2,
+    livePrice: 1.2,
+    leverage: 10,
+    takeProfit: 1.15,
+    stopLoss: 1.22,
+    rejectIfSymbolOpen: true,
+    maxOpenPositions: 2,
+    nowMs: 1_700_000_000_000,
+  });
+  assert.equal(opened.positions.length, 1);
+  assert.equal(hasActivePaperSymbol(opened, 'raydiumusdt'), true);
+
+  // Duplicate ticker with different order ID is rejected when rejectIfSymbolOpen is true
+  const blockedDupSym = placePaperOrder(opened, {
+    id: 'auto-paper-RAYDIUMUSDT-15m-2000',
+    symbol: 'RAYDIUMUSDT',
+    side: 'Sell',
+    orderType: 'Market',
+    qty: 100,
+    entryPrice: 1.199,
+    livePrice: 1.199,
+    leverage: 10,
+    takeProfit: 1.15,
+    stopLoss: 1.22,
+    rejectIfSymbolOpen: true,
+    maxOpenPositions: 2,
+    nowMs: 1_700_000_001_000,
+  });
+  assert.equal(blockedDupSym.positions.length, 1);
+
+  // Duplicate order ID is always rejected
+  const blockedDupId = placePaperOrder(opened, {
+    id: 'auto-paper-RAYDIUMUSDT-15m-1000',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 0.1,
+    entryPrice: 95_000,
+    livePrice: 95_000,
+    leverage: 10,
+    takeProfit: 97_000,
+    stopLoss: 94_000,
+    nowMs: 1_700_000_001_000,
+  });
+  assert.equal(blockedDupId.positions.length, 1);
+
+  // Manual order without rejectIfSymbolOpen still allows stacking
+  const manualStacked = placePaperOrder(opened, {
+    id: 'manual-stack-1',
+    symbol: 'RAYDIUMUSDT',
+    side: 'Sell',
+    orderType: 'Market',
+    qty: 50,
+    entryPrice: 1.2,
+    livePrice: 1.2,
+    leverage: 10,
+    takeProfit: 1.15,
+    stopLoss: 1.22,
+    nowMs: 1_700_000_002_000,
+  });
+  assert.equal(manualStacked.positions.length, 2);
+
+  // maxOpenPositions blocks a third position on a different symbol
+  const blockedMax = placePaperOrder(manualStacked, {
+    id: 'auto-paper-ETHUSDT-15m-3000',
+    symbol: 'ETHUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 1,
+    entryPrice: 3_500,
+    livePrice: 3_500,
+    leverage: 10,
+    takeProfit: 3_700,
+    stopLoss: 3_400,
+    rejectIfSymbolOpen: true,
+    maxOpenPositions: 2,
+    nowMs: 1_700_000_003_000,
+  });
+  assert.equal(blockedMax.positions.length, 2);
+
+  // Working non-reduceOnly entry order also counts as active symbol
+  const withPending = placePaperOrder(base, {
+    id: 'pend-1',
+    symbol: 'PENDLEUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 100,
+    entryPrice: 0.9,
+    livePrice: 1.0,
+    leverage: 10,
+    takeProfit: 1.1,
+    stopLoss: 0.85,
+    nowMs: 1_700_000_004_000,
+  });
+  assert.equal(hasActivePaperSymbol(withPending, 'PENDLEUSDT'), true);
 });
 
 
