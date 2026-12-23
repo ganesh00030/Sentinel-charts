@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
+  CFT_LIVE_ACCOUNT_PRESETS,
   DEFAULT_BYBIT_ACCOUNT_NAMES,
   DEFAULT_WATCHLIST_SYMBOLS,
   normalizeBybitAccountSlot,
@@ -460,9 +461,9 @@ export class AppDatabase {
         daily_dd_limit_pct REAL DEFAULT 5.0,
         overall_dd_floor_usdt REAL,
         profit_target_usdt REAL,
-        profit_target_pct REAL DEFAULT 10.0,
+        profit_target_pct REAL,
         risk_pct_override REAL,
-        daily_reset_cutoff_utc TEXT NOT NULL DEFAULT '00:00',
+        daily_reset_cutoff_utc TEXT NOT NULL DEFAULT '00:05',
         routing_mode TEXT NOT NULL DEFAULT 'ROTATE_ALTERNATING' CHECK(routing_mode IN ('ALLOW_BOTH_COPY', 'ROTATE_ALTERNATING', 'PRIMARY_ONLY')),
         primary_account_id TEXT NOT NULL DEFAULT 'bybit_1' CHECK(primary_account_id IN ('bybit_1', 'bybit_2')),
         flatten_on_breach INTEGER NOT NULL DEFAULT 0,
@@ -523,6 +524,71 @@ export class AppDatabase {
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
     `);
+
+    // Upgrade untouched legacy placeholder rows to verified CFT Live Stage rules
+    const cftMigrateNow = new Date().toISOString();
+    const b1Preset = CFT_LIVE_ACCOUNT_PRESETS.bybit_1;
+    const b2Preset = CFT_LIVE_ACCOUNT_PRESETS.bybit_2;
+    this.db
+      .prepare(
+        `UPDATE exchange_accounts
+         SET starting_balance_usdt = ?,
+             daily_dd_limit_usdt = ?,
+             daily_dd_limit_pct = ?,
+             overall_dd_floor_usdt = ?,
+             profit_target_usdt = ?,
+             profit_target_pct = ?,
+             daily_reset_cutoff_utc = ?,
+             updated_at = ?
+         WHERE account_id = 'bybit_1'
+           AND starting_balance_usdt = 10000
+           AND daily_dd_limit_usdt IS NULL
+           AND daily_dd_limit_pct = 5.0
+           AND overall_dd_floor_usdt = 9000
+           AND profit_target_usdt IS NULL
+           AND profit_target_pct = 10.0
+           AND daily_reset_cutoff_utc = '00:00'`
+      )
+      .run(
+        b1Preset.startingBalanceUsdt,
+        b1Preset.dailyDdLimitUsdt,
+        b1Preset.dailyDdLimitPct,
+        b1Preset.overallDdFloorUsdt,
+        b1Preset.profitTargetUsdt,
+        b1Preset.profitTargetPct,
+        b1Preset.dailyResetCutoffUtc,
+        cftMigrateNow
+      );
+    this.db
+      .prepare(
+        `UPDATE exchange_accounts
+         SET starting_balance_usdt = ?,
+             daily_dd_limit_usdt = ?,
+             daily_dd_limit_pct = ?,
+             overall_dd_floor_usdt = ?,
+             profit_target_usdt = ?,
+             profit_target_pct = ?,
+             daily_reset_cutoff_utc = ?,
+             updated_at = ?
+         WHERE account_id = 'bybit_2'
+           AND starting_balance_usdt = 10000
+           AND daily_dd_limit_usdt IS NULL
+           AND daily_dd_limit_pct = 5.0
+           AND overall_dd_floor_usdt = 9000
+           AND profit_target_usdt IS NULL
+           AND profit_target_pct = 10.0
+           AND daily_reset_cutoff_utc = '00:00'`
+      )
+      .run(
+        b2Preset.startingBalanceUsdt,
+        b2Preset.dailyDdLimitUsdt,
+        b2Preset.dailyDdLimitPct,
+        b2Preset.overallDdFloorUsdt,
+        b2Preset.profitTargetUsdt,
+        b2Preset.profitTargetPct,
+        b2Preset.dailyResetCutoffUtc,
+        cftMigrateNow
+      );
 
     // Non-destructive column migration for existing SQLite databases
     const layoutCols = this.db.prepare('PRAGMA table_info(chart_layouts)').all() as Array<{ name: string }>;
@@ -2891,8 +2957,9 @@ export class AppDatabase {
       return this.mapExchangeAccountRow(existing);
     }
 
+    const preset = CFT_LIVE_ACCOUNT_PRESETS[slot];
     const labels = this.getTradeAccountLabels(userId);
-    const defaultLabel = labels[slot] || (slot === 'bybit_1' ? 'CFT Bybit 1' : 'CFT Bybit 2');
+    const defaultLabel = labels[slot] || preset.label;
     // Inherit routing mode from sibling account if already configured
     const siblingSlot: BybitAccountSlot = slot === 'bybit_1' ? 'bybit_2' : 'bybit_1';
     const sibling = this.db
@@ -2916,9 +2983,23 @@ export class AppDatabase {
           profit_target_usdt, profit_target_pct, risk_pct_override,
           daily_reset_cutoff_utc, routing_mode, primary_account_id,
           flatten_on_breach, is_locked, lock_reason, updated_at
-        ) VALUES (?, ?, ?, 1, 10000, NULL, 5.0, 9000, NULL, 10.0, NULL, '00:00', ?, ?, 0, 0, NULL, ?)`
+        ) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 0, 0, NULL, ?)`
       )
-      .run(userId, slot, defaultLabel, routingMode, primaryAccountId, new Date().toISOString());
+      .run(
+        userId,
+        slot,
+        defaultLabel,
+        preset.startingBalanceUsdt,
+        preset.dailyDdLimitUsdt,
+        preset.dailyDdLimitPct,
+        preset.overallDdFloorUsdt,
+        preset.profitTargetUsdt,
+        preset.profitTargetPct,
+        preset.dailyResetCutoffUtc,
+        routingMode,
+        primaryAccountId,
+        new Date().toISOString()
+      );
 
     const row = this.db
       .prepare('SELECT * FROM exchange_accounts WHERE user_id = ? AND account_id = ?')

@@ -2257,3 +2257,69 @@ export interface PropGuardCopyTradeResponse {
   results: PropGuardCopyTradeAccountResult[];
   symbolLocks: SymbolExecutionLockRecord[];
 }
+
+export interface CftLiveAccountPreset {
+  accountId: BybitAccountSlot;
+  label: string;
+  programName: string;
+  stageLabel: string;
+  profitSplitPct: number;
+  leverage: string;
+  minDaysTraded: number;
+  maxDaysTraded: string;
+  startingBalanceUsdt: number;
+  dailyDdLimitPct: number;
+  dailyDdLimitUsdt: number | null;
+  overallDdPct: number;
+  overallDdFloorUsdt: number;
+  profitTargetUsdt: number | null;
+  profitTargetPct: number | null;
+  dailyResetCutoffUtc: string;
+}
+
+/**
+ * Verified Crypto Fund Trader (cryptofundtrader.com) Live Stage rules:
+ * - Daily loss limit resets daily at 00:05 UTC (12:05 AM UTC) evaluated on live equity.
+ * - Both accounts are Live Stage (80% profit split, 0 min days, indefinite duration, up to 1:100 leverage, no profit-target lock).
+ * - bybit_1: 2-Phase Live Stage ($1,000 base) -> 5% daily max loss, 10% static overall max loss ($900 floor).
+ * - bybit_2: 1-Phase Classic Live Stage ($10,000 base) -> 3% daily max loss, 6% static overall max loss ($9,400 floor).
+ */
+export const CFT_LIVE_ACCOUNT_PRESETS: Record<BybitAccountSlot, CftLiveAccountPreset> = {
+  bybit_1: {
+    accountId: 'bybit_1',
+    label: 'CFT 2-Phase Live ($1k)',
+    programName: '2 Phases',
+    stageLabel: 'Live Stage',
+    profitSplitPct: 80,
+    leverage: 'Up to 1:100',
+    minDaysTraded: 0,
+    maxDaysTraded: 'Indefinite',
+    startingBalanceUsdt: 1000,
+    dailyDdLimitPct: 5,
+    dailyDdLimitUsdt: null,
+    overallDdPct: 10,
+    overallDdFloorUsdt: 900,
+    profitTargetUsdt: null,
+    profitTargetPct: null,
+    dailyResetCutoffUtc: '00:05',
+  },
+  bybit_2: {
+    accountId: 'bybit_2',
+    label: 'CFT 1-Phase Classic Live ($10k)',
+    programName: '1 Phase · Classic',
+    stageLabel: 'Live Stage',
+    profitSplitPct: 80,
+    leverage: 'Up to 1:100',
+    minDaysTraded: 0,
+    maxDaysTraded: 'Indefinite',
+    startingBalanceUsdt: 10000,
+    dailyDdLimitPct: 3,
+    dailyDdLimitUsdt: null,
+    overallDdPct: 6,
+    overallDdFloorUsdt: 9400,
+    profitTargetUsdt: null,
+    profitTargetPct: null,
+    dailyResetCutoffUtc: '00:05',
+  },
+};
+

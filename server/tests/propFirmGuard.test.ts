@@ -379,3 +379,61 @@ test('evaluateAccountGuardMetrics calculates exact distances and PAPER never app
     cleanup();
   }
 });
+
+test('CFT Live Stage defaults & live API balance sync configure bybit_1 ($1k 2P) and bybit_2 ($10k 1P Classic)', async () => {
+  const { db, userId, cleanup } = makeTempDb();
+  try {
+    const b1 = makeMockState(1_042.5);
+    const b2 = makeMockState(10_820.0);
+    const fixedNow = Date.UTC(2026, 11, 23, 8, 0, 0);
+
+    const guard = new PropFirmGuardService(db, {
+      nowMs: () => fixedNow,
+      credentialResolver: (_u, slot) => ({
+        creds: { apiKey: slot, apiSecret: 's', environment: 'demo' },
+        status: makeStatus(slot, true),
+      }),
+      clientFactory: (creds) => makeMockClient(creds.apiKey === 'bybit_1' ? b1 : b2),
+    });
+
+    const synced = await guard.syncAllUserAccounts(userId);
+    const c1 = synced.accounts.bybit_1.config;
+    const c2 = synced.accounts.bybit_2.config;
+
+    // bybit_1: CFT 2-Phase Live ($1,000 base, 5% daily, 10% static floor = $900, 00:05 UTC, no target lock)
+    assert.equal(c1.startingBalanceUsdt, 1_000);
+    assert.equal(c1.dailyDdLimitPct, 5);
+    assert.equal(c1.overallDdFloorUsdt, 900);
+    assert.equal(c1.profitTargetUsdt, null);
+    assert.equal(c1.profitTargetPct, null);
+    assert.equal(c1.dailyResetCutoffUtc, '00:05');
+    assert.equal(synced.accounts.bybit_1.dailyState.currentEquity, 1_042.5);
+    assert.equal(synced.accounts.bybit_1.metrics.distanceToFloorUsdt, 142.5);
+    assert.equal(synced.accounts.bybit_1.metrics.effectiveProfitTargetUsdt, null);
+    assert.equal(synced.accounts.bybit_1.dailyState.isTargetReached, false);
+    assert.equal(c1.isLocked, false);
+
+    // bybit_2: CFT 1-Phase Classic Live ($10,000 base, 3% daily, 6% static floor = $9,400, 00:05 UTC, no target lock)
+    assert.equal(c2.startingBalanceUsdt, 10_000);
+    assert.equal(c2.dailyDdLimitPct, 3);
+    assert.equal(c2.overallDdFloorUsdt, 9_400);
+    assert.equal(c2.profitTargetUsdt, null);
+    assert.equal(c2.profitTargetPct, null);
+    assert.equal(c2.dailyResetCutoffUtc, '00:05');
+    assert.equal(synced.accounts.bybit_2.dailyState.currentEquity, 10_820.0);
+    assert.equal(synced.accounts.bybit_2.metrics.distanceToFloorUsdt, 1_420.0);
+    assert.equal(synced.accounts.bybit_2.metrics.effectiveProfitTargetUsdt, null);
+    assert.equal(synced.accounts.bybit_2.dailyState.isTargetReached, false);
+    assert.equal(c2.isLocked, false);
+
+    // Live Stage profit never triggers target pause, while static $900 floor still protects bybit_1
+    b1.wallet.totalEquity = 899;
+    await guard.syncAccount(userId, 'bybit_1');
+    const locked = guard.getStatus(userId);
+    assert.equal(locked.accounts.bybit_1.dailyState.isOverallLocked, true);
+    assert.equal(locked.accounts.bybit_2.config.isLocked, false);
+  } finally {
+    cleanup();
+  }
+});
+

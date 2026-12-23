@@ -11,12 +11,13 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
-import type {
-  BybitAccountSlot,
-  PropGuardAccountSnapshot,
-  PropGuardRoutingMode,
-  PropGuardStatusResponse,
-  UpdateExchangeAccountGuardInput,
+import {
+  CFT_LIVE_ACCOUNT_PRESETS,
+  type BybitAccountSlot,
+  type PropGuardAccountSnapshot,
+  type PropGuardRoutingMode,
+  type PropGuardStatusResponse,
+  type UpdateExchangeAccountGuardInput,
 } from '../../shared/types';
 import {
   getPropGuardStatus,
@@ -152,9 +153,14 @@ function AccountGuardCard({
   }, [serverSig]);
 
   const { dailyState, metrics, config } = snapshot;
+  const preset = CFT_LIVE_ACCOUNT_PRESETS[snapshot.accountId];
   const isLocked = config.isLocked || dailyState.isDailyLocked || dailyState.isOverallLocked;
   const isTargetReached = dailyState.isTargetReached || config.lockReason === 'PROFIT_TARGET_REACHED';
   const isWarn = !isLocked && !isTargetReached && metrics.softWarningTriggered;
+  const isLiveNoTarget =
+    metrics.effectiveProfitTargetUsdt === null &&
+    config.profitTargetUsdt === null &&
+    config.profitTargetPct === null;
 
   const ddBarPct = Math.max(0, Math.min(100, metrics.dailyDdUsedPct));
   const floorPct =
@@ -258,6 +264,39 @@ function AccountGuardCard({
     }
   };
 
+  const handleApplyCftPreset = async () => {
+    setFormError(null);
+    const nextDraft: AccountDraft = {
+      ...draft,
+      label: preset.label,
+      startingBalanceUsdt: String(preset.startingBalanceUsdt),
+      dailyDdLimitUsdt: '',
+      dailyDdLimitPct: String(preset.dailyDdLimitPct),
+      overallDdFloorUsdt: String(preset.overallDdFloorUsdt),
+      profitTargetUsdt: '',
+      profitTargetPct: '',
+      dailyResetCutoffUtc: preset.dailyResetCutoffUtc,
+    };
+    setDraft(nextDraft);
+    try {
+      await onSave(snapshot.accountId, {
+        label: preset.label,
+        startingBalanceUsdt: preset.startingBalanceUsdt,
+        dailyDdLimitUsdt: null,
+        dailyDdLimitPct: preset.dailyDdLimitPct,
+        overallDdFloorUsdt: preset.overallDdFloorUsdt,
+        profitTargetUsdt: null,
+        profitTargetPct: null,
+        dailyResetCutoffUtc: preset.dailyResetCutoffUtc,
+      });
+      setSavedFlag(true);
+      void triggerHaptic('medium');
+      setTimeout(() => setSavedFlag(false), 1800);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to apply CFT preset');
+    }
+  };
+
   return (
     <div
       data-testid={`prop-guard-card-${snapshot.accountId}`}
@@ -298,6 +337,9 @@ function AccountGuardCard({
               ) : (
                 <span>ACCOUNT DISABLED</span>
               )}
+            </div>
+            <div className="text-[9px] font-mono-tabular text-cyan-200/80 mt-0.5 truncate">
+              {preset.programName} · {preset.stageLabel} · {preset.profitSplitPct}% Split · {preset.leverage} · {preset.maxDaysTraded}
             </div>
           </div>
 
@@ -417,7 +459,7 @@ function AccountGuardCard({
               </div>
             )}
             <div className="text-[9px] text-muted-foreground">
-              Floor: {fmtUsd(metrics.overallDdFloorUsdt)}
+              Floor: {fmtUsd(metrics.overallDdFloorUsdt)} ({preset.overallDdPct}% static)
             </div>
           </div>
 
@@ -425,15 +467,21 @@ function AccountGuardCard({
             <div className="flex items-center justify-between text-[9.5px]">
               <span className="text-muted-foreground flex items-center gap-1">
                 <Target className="w-3 h-3 text-emerald-300" aria-hidden="true" />
-                Target Dist.
+                {isLiveNoTarget ? 'Stage' : 'Target Dist.'}
               </span>
               <span
-                className={`font-bold ${isTargetReached ? 'text-emerald-300' : 'text-foreground'}`}
+                className={`font-bold ${
+                  isTargetReached || isLiveNoTarget ? 'text-emerald-300' : 'text-foreground'
+                }`}
               >
-                {isTargetReached ? 'Reached' : fmtUsd(metrics.distanceToTargetUsdt)}
+                {isLiveNoTarget
+                  ? 'Live · 80%'
+                  : isTargetReached
+                    ? 'Reached'
+                    : fmtUsd(metrics.distanceToTargetUsdt)}
               </span>
             </div>
-            {metrics.progressToTargetPct !== null && (
+            {!isLiveNoTarget && metrics.progressToTargetPct !== null && (
               <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
                 <div
                   className="h-full bg-emerald-400"
@@ -442,8 +490,9 @@ function AccountGuardCard({
               </div>
             )}
             <div className="text-[9px] text-muted-foreground">
-              Target: {fmtUsd(metrics.effectiveProfitTargetUsdt)}
-              {metrics.progressToTargetPct !== null ? ` (${metrics.progressToTargetPct}%)` : ''}
+              {isLiveNoTarget
+                ? `No target lock · Base ${fmtUsd(config.startingBalanceUsdt)}`
+                : `Target: ${fmtUsd(metrics.effectiveProfitTargetUsdt)}${metrics.progressToTargetPct !== null ? ` (${metrics.progressToTargetPct}%)` : ''}`}
             </div>
           </div>
         </div>
@@ -553,6 +602,15 @@ function AccountGuardCard({
 
         {showConfig && (
           <div className="space-y-2 pt-1 border-t border-white/[0.06]">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleApplyCftPreset()}
+              data-testid={`prop-guard-preset-${snapshot.accountId}`}
+              className="w-full py-1 px-2 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 text-[10px] font-semibold cursor-pointer transition-colors"
+            >
+              Apply {preset.label}: {preset.dailyDdLimitPct}% Daily / {preset.overallDdPct}% Static ({fmtUsd(preset.overallDdFloorUsdt)}) · 00:05 UTC
+            </button>
             <div className="grid grid-cols-2 gap-1.5">
               <label className="space-y-0.5 col-span-2">
                 <span className="text-[9.5px] text-muted-foreground">Account Label</span>
@@ -578,7 +636,7 @@ function AccountGuardCard({
                 <span className="text-[9.5px] text-muted-foreground">Daily Reset (UTC)</span>
                 <input
                   type="text"
-                  placeholder="00:00"
+                  placeholder="00:05"
                   value={draft.dailyResetCutoffUtc}
                   onChange={(e) => setDraft((p) => ({ ...p, dailyResetCutoffUtc: e.target.value }))}
                   className="w-full h-7 rounded-md bg-black/30 border border-white/[0.12] px-2 text-[11px] font-mono-tabular text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
@@ -737,11 +795,28 @@ export const PropFirmGuardPanel = memo(function PropFirmGuardPanel({
   }, []);
 
   useEffect(() => {
-    void loadStatus();
+    let active = true;
+    void (async () => {
+      await loadStatus();
+      if (!active) return;
+      // Immediately fetch live Bybit API equity, positions, orders & realized PnL
+      setSyncing(true);
+      try {
+        const synced = await syncPropGuardAccounts();
+        if (active) setStatus(synced);
+      } catch {
+        // Keep cached snapshot if offline or keys missing
+      } finally {
+        if (active) setSyncing(false);
+      }
+    })();
     const id = setInterval(() => {
       void loadStatus();
     }, 15_000);
-    return () => clearInterval(id);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
   }, [loadStatus]);
 
   const handleSync = async () => {
