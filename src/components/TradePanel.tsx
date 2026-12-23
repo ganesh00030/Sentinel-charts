@@ -60,6 +60,7 @@ import {
   computeLiveBybitPositionPnl,
   computeLiveBybitWalletSummary,
 } from '../lib/bybitPnl';
+import { PaperPnlStatsPanel } from './PaperPnlStatsPanel';
 import {
   cancelAllPaperOrders,
   cancelPaperOrder,
@@ -2159,6 +2160,15 @@ export const TradePanel = memo(function TradePanel({
                 </span>
               </span>
             </div>
+
+            <PaperPnlStatsPanel
+              history={paperAccount.history}
+              unrealizedPnlUsd={paperUnrealizedPnl}
+              startingBalanceUsd={paperAccount.startingBalanceUsd}
+              openPositionsCount={paperAccount.positions.length}
+              variant="mini"
+              testId="trade-panel-paper-pnl-stats"
+            />
 
             {paperAccount.positions.length > 0 && (
               <div className="space-y-1.5">

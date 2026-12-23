@@ -63,6 +63,7 @@ import {
   formatCommissionUsd,
   roundBreakevenPriceToTick,
 } from '../lib/positionFees';
+import { PaperPnlStatsPanel } from './PaperPnlStatsPanel';
 import { BrokerAccountDropdownMenu } from './BrokerAccountDropdownMenu';
 import { BybitPnlChart } from './BybitPnlChart';
 import { CommissionRateEditor, useCommissionRatePct } from './CommissionRateEditor';
@@ -492,7 +493,7 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
     setEditingPaperTarget(null);
     setPaperTpSlError(null);
     setConfirmResetPaper(false);
-    if (nextMode === 'paper' && (paperSubTab === 'closed_pnl' || paperSubTab === 'overall_pnl')) {
+    if (nextMode === 'paper' && paperSubTab === 'closed_pnl') {
       setPaperSubTab('positions');
     }
     if (activeTab !== 'paper') {
@@ -769,11 +770,13 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
                   { id: 'positions', label: 'Positions', count: paperAccount.positions.length },
                   { id: 'orders', label: 'Orders', count: paperAccount.orders.length },
                   { id: 'history', label: 'History', count: paperAccount.history.length },
+                  { id: 'overall_pnl', label: 'P&L', count: null },
                 ] as const
               ).map((sub) => (
                 <button
                   key={sub.id}
                   type="button"
+                  data-testid={`desktop-paper-subtab-${sub.id}`}
                   onClick={() => setPaperSubTab(sub.id)}
                   className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
                     paperSubTab === sub.id
@@ -781,8 +784,13 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
                       : 'text-muted-foreground hover:text-foreground hover:bg-accent border border-transparent'
                   }`}
                 >
-                  {sub.label}{' '}
-                  <span className="font-mono-tabular opacity-80">({sub.count})</span>
+                  {sub.label}
+                  {sub.count !== null && (
+                    <>
+                      {' '}
+                      <span className="font-mono-tabular opacity-80">({sub.count})</span>
+                    </>
+                  )}
                 </button>
               ))}
             </div>
@@ -1610,7 +1618,18 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
                   Closed paper trades and TP/SL executions will be logged here.
                 </div>
               ) : (
-                <table className="w-full text-left border-collapse text-xs font-mono-tabular">
+                <>
+                  <div className="px-3.5 pt-2.5 pb-1.5">
+                    <PaperPnlStatsPanel
+                      history={paperAccount.history}
+                      unrealizedPnlUsd={paperEquity.unrealizedPnl}
+                      startingBalanceUsd={paperAccount.startingBalanceUsd}
+                      openPositionsCount={paperAccount.positions.length}
+                      variant="mini"
+                      testId="desktop-paper-history-mini-stats"
+                    />
+                  </div>
+                  <table className="w-full text-left border-collapse text-xs font-mono-tabular">
                   <thead className="sticky top-0 bg-card text-[10.5px] uppercase tracking-wider text-muted-foreground border-b border-border">
                     <tr>
                       <th className="py-2 px-3.5">Symbol</th>
@@ -1732,7 +1751,21 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
                     })}
                   </tbody>
                 </table>
+                </>
               ))}
+
+            {paperSubTab === 'overall_pnl' && (
+              <div className="p-3.5">
+                <PaperPnlStatsPanel
+                  history={paperAccount.history}
+                  unrealizedPnlUsd={paperEquity.unrealizedPnl}
+                  startingBalanceUsd={paperAccount.startingBalanceUsd}
+                  openPositionsCount={paperAccount.positions.length}
+                  variant="full"
+                  testId="desktop-paper-pnl-stats-panel"
+                />
+              </div>
+            )}
           </div>
         </div>
       )}

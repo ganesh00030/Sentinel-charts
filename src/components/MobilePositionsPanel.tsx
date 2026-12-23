@@ -53,6 +53,7 @@ import {
   roundBreakevenPriceToTick,
 } from '../lib/positionFees';
 import { BrokerAccountDropdownMenu } from './BrokerAccountDropdownMenu';
+import { PaperPnlStatsPanel } from './PaperPnlStatsPanel';
 import { BybitPnlChart } from './BybitPnlChart';
 import { CommissionRateEditor, useCommissionRatePct } from './CommissionRateEditor';
 import { LivePnlPulseBadge } from './LivePnlPulseBadge';
@@ -235,7 +236,7 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
     setConfirmReset(false);
     if (
       (subTab === 'replay' && nextMode === 'bybit' && replayPositions.length === 0) ||
-      ((subTab === 'closed_pnl' || subTab === 'overall_pnl') && nextMode === 'paper')
+      (subTab === 'closed_pnl' && nextMode === 'paper')
     ) {
       setSubTab('positions');
     }
@@ -352,6 +353,7 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
           { id: 'positions', label: `Positions (${paperAccount.positions.length})` },
           { id: 'orders', label: `Orders (${paperAccount.orders.length})` },
           { id: 'history', label: `History (${paperAccount.history.length})` },
+          { id: 'overall_pnl', label: 'P&L' },
           ...(showReplaySubTab
             ? [{ id: 'replay' as const, label: `Replay (${replayPositions.length})` }]
             : []),
@@ -2412,7 +2414,16 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                   Closed paper trades and TP/SL executions will appear here.
                 </div>
               ) : (
-                paperAccount.history.map((item) => {
+                <>
+                  <PaperPnlStatsPanel
+                    history={paperAccount.history}
+                    unrealizedPnlUsd={paperEquity.unrealizedPnl}
+                    startingBalanceUsd={paperAccount.startingBalanceUsd}
+                    openPositionsCount={paperAccount.positions.length}
+                    variant="mini"
+                    testId="mobile-paper-history-mini-stats"
+                  />
+                  {paperAccount.history.map((item) => {
                   const precision = item.entryPrice < 1 ? 5 : item.entryPrice < 100 ? 3 : 2;
                   const lev = item.leverage && item.leverage > 0 ? item.leverage : 1;
                   const notional = item.entryPrice * item.qty;
@@ -2518,8 +2529,20 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                       </div>
                     </div>
                   );
-                })
+                })}
+                </>
               ))}
+
+            {subTab === 'overall_pnl' && (
+              <PaperPnlStatsPanel
+                history={paperAccount.history}
+                unrealizedPnlUsd={paperEquity.unrealizedPnl}
+                startingBalanceUsd={paperAccount.startingBalanceUsd}
+                openPositionsCount={paperAccount.positions.length}
+                variant="compact"
+                testId="mobile-paper-pnl-stats-panel"
+              />
+            )}
 
           </>
         )}
