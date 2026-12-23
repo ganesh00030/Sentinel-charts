@@ -525,3 +525,63 @@ test('same-account duplicate ticker trade is blocked when that account already h
   }
 });
 
+test('executeCopiedTrade applies independent per-account fixed USD risk overrides', async () => {
+  const { db, userId, cleanup } = makeTempDb();
+  try {
+    const b1 = makeMockState(1_000);
+    const b2 = makeMockState(10_000);
+    const guard = new PropFirmGuardService(db, {
+      credentialResolver: (_u, slot) => ({
+        creds: { apiKey: slot, apiSecret: 's', environment: 'demo' },
+        status: makeStatus(slot, true),
+      }),
+      clientFactory: (creds) => makeMockClient(creds.apiKey === 'bybit_1' ? b1 : b2),
+    });
+
+    db.setExchangeAccountRouting(userId, 'ALLOW_BOTH_COPY', 'bybit_1');
+    const overrides = {
+      bybit_1: { riskMode: 'risk_usd' as const, riskValue: 5, leverage: 10 },
+      bybit_2: { riskMode: 'risk_usd' as const, riskValue: 50, leverage: 25 },
+    };
+
+    // Trade 1 on bybit_1: SL distance = 5 -> $5 risk => qty = 1
+    const r1 = await guard.executeCopiedTrade(userId, {
+      symbol: 'SOLUSDT',
+      side: 'Buy',
+      orderType: 'Market',
+      entryPrice: 180,
+      stopLoss: 175,
+      takeProfit: 190.5,
+      globalRiskPct: 1,
+      allowedAccountIds: ['bybit_1'],
+      accountRiskOverrides: overrides,
+      smcEventId: 'ev-risk-1',
+    });
+    assert.equal(r1.results[0].accountId, 'bybit_1');
+    assert.equal(r1.results[0].status, 'filled');
+    assert.equal(b1.placedOrders.length, 1);
+    assert.equal(b1.placedOrders[0].qty, 1);
+
+    // Trade 2 on bybit_2: SL distance = 5 -> $50 risk => qty = 10
+    const r2 = await guard.executeCopiedTrade(userId, {
+      symbol: 'AVAXUSDT',
+      side: 'Buy',
+      orderType: 'Market',
+      entryPrice: 40,
+      stopLoss: 35,
+      takeProfit: 50.5,
+      globalRiskPct: 1,
+      allowedAccountIds: ['bybit_2'],
+      accountRiskOverrides: overrides,
+      smcEventId: 'ev-risk-2',
+    });
+    assert.equal(r2.results[0].accountId, 'bybit_2');
+    assert.equal(r2.results[0].status, 'filled');
+    assert.equal(b2.placedOrders.length, 1);
+    assert.equal(b2.placedOrders[0].qty, 10);
+  } finally {
+    cleanup();
+  }
+});
+
+

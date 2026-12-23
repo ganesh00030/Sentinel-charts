@@ -1219,11 +1219,25 @@ export class PropFirmGuardService {
       }
 
       const equity = guardCheck.equity ?? cfg.startingBalanceUsdt;
-      const riskPctApplied = Math.max(
-        0.05,
-        Math.min(MAX_COPY_RISK_PCT, cfg.riskPctOverride ?? req.globalRiskPct)
-      );
-      const targetRiskUsd = (equity * riskPctApplied) / 100;
+      const slotRiskOverride = req.accountRiskOverrides?.[slot];
+      let riskPctApplied: number;
+      let targetRiskUsd: number;
+      if (slotRiskOverride?.riskMode === 'risk_usd' && slotRiskOverride.riskValue > 0) {
+        targetRiskUsd = Math.max(0.5, Math.min(100_000, slotRiskOverride.riskValue));
+        riskPctApplied =
+          equity > 0
+            ? Math.min(MAX_COPY_RISK_PCT, Number(((targetRiskUsd / equity) * 100).toFixed(2)))
+            : 0;
+      } else if (slotRiskOverride?.riskMode === 'risk_pct' && slotRiskOverride.riskValue > 0) {
+        riskPctApplied = Math.max(0.05, Math.min(MAX_COPY_RISK_PCT, slotRiskOverride.riskValue));
+        targetRiskUsd = (equity * riskPctApplied) / 100;
+      } else {
+        riskPctApplied = Math.max(
+          0.05,
+          Math.min(MAX_COPY_RISK_PCT, cfg.riskPctOverride ?? req.globalRiskPct)
+        );
+        targetRiskUsd = (equity * riskPctApplied) / 100;
+      }
 
       if (!Number.isFinite(slDist) || slDist <= 0 || equity <= 0) {
         this.releaseLock(userId, symbol, slot);

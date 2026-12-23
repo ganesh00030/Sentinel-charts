@@ -21,6 +21,13 @@ export interface AutoTradeArmedAccounts {
   bybit_1: boolean;
   bybit_2: boolean;
 }
+export interface AutoTradeAccountRiskConfig {
+  riskMode: AutoTradeRiskMode;
+  riskValue: number;
+  leverage: number;
+  maxConcurrentPositions: number;
+  cooldownMinutes: number;
+}
 export type AutoTradeStrategyFocus = 'ema_csd' | 'ema' | 'csd' | 'rules';
 export type AutoTradeRiskMode = 'risk_pct' | 'risk_usd';
 export type AutoTradeSlMode = 'internal_swing' | 'atr' | 'hybrid';
@@ -168,6 +175,8 @@ export interface AutoTradeConfig {
   leverage: number;
   maxConcurrentPositions: number;
   cooldownMinutes: number;
+  /** Independent risk & position sizing per account (paper, bybit_1, bybit_2). */
+  accountRisks: Record<AutoTradePlatform, AutoTradeAccountRiskConfig>;
   slMode: AutoTradeSlMode;
   swingBufferTicks: number;
   swingBufferPct: number;
@@ -277,7 +286,46 @@ export function getArmedPlatforms(config: Pick<AutoTradeConfig, 'enabled' | 'pla
   return config.enabled ? [config.platform] : [];
 }
 
+export function getAccountRiskConfig(
+  config: Pick<
+    AutoTradeConfig,
+    'riskMode' | 'riskValue' | 'leverage' | 'maxConcurrentPositions' | 'cooldownMinutes' | 'accountRisks'
+  >,
+  platform: AutoTradePlatform
+): AutoTradeAccountRiskConfig {
+  const custom = config.accountRisks?.[platform];
+  if (custom) return custom;
+  return {
+    riskMode: config.riskMode,
+    riskValue: config.riskValue,
+    leverage: config.leverage,
+    maxConcurrentPositions: config.maxConcurrentPositions,
+    cooldownMinutes: config.cooldownMinutes,
+  };
+}
+
 export function createDefaultAutoTradeConfig(): AutoTradeConfig {
+  const paperRisk: AutoTradeAccountRiskConfig = {
+    riskMode: 'risk_usd',
+    riskValue: 50,
+    leverage: 20,
+    maxConcurrentPositions: 5,
+    cooldownMinutes: 15,
+  };
+  const bybit1Risk: AutoTradeAccountRiskConfig = {
+    riskMode: 'risk_usd',
+    riskValue: 5,
+    leverage: 20,
+    maxConcurrentPositions: 3,
+    cooldownMinutes: 15,
+  };
+  const bybit2Risk: AutoTradeAccountRiskConfig = {
+    riskMode: 'risk_usd',
+    riskValue: 50,
+    leverage: 20,
+    maxConcurrentPositions: 5,
+    cooldownMinutes: 15,
+  };
   return {
     enabled: false,
     platform: 'paper',
@@ -296,11 +344,16 @@ export function createDefaultAutoTradeConfig(): AutoTradeConfig {
     symbolScope: 'all',
     timeframes: ['15m', '1H', '4H'],
     entryMode: 'candle_close',
-    riskMode: 'risk_pct',
-    riskValue: 1,
-    leverage: 10,
-    maxConcurrentPositions: 3,
-    cooldownMinutes: 15,
+    riskMode: paperRisk.riskMode,
+    riskValue: paperRisk.riskValue,
+    leverage: paperRisk.leverage,
+    maxConcurrentPositions: paperRisk.maxConcurrentPositions,
+    cooldownMinutes: paperRisk.cooldownMinutes,
+    accountRisks: {
+      paper: paperRisk,
+      bybit_1: bybit1Risk,
+      bybit_2: bybit2Risk,
+    },
     slMode: 'internal_swing',
     swingBufferTicks: 5,
     swingBufferPct: 0.08,
@@ -413,6 +466,66 @@ export function normalizeAutoTradeConfig(raw: unknown): AutoTradeConfig {
     ? src.selectedRuleIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
     : def.selectedRuleIds;
 
+  const legacyRiskMode: AutoTradeRiskMode =
+    src.riskMode === 'risk_usd' || src.riskMode === 'risk_pct' ? src.riskMode : def.riskMode;
+  const legacyRiskValue = clampFinite(
+    src.riskValue,
+    def.riskValue,
+    0.05,
+    legacyRiskMode === 'risk_pct' ? 25 : 100_000
+  );
+  const legacyLeverage = Math.round(clampFinite(src.leverage, def.leverage, 1, 100));
+  const legacyMaxPositions = Math.round(
+    clampFinite(src.maxConcurrentPositions, def.maxConcurrentPositions, 1, 20)
+  );
+  const legacyCooldown = Math.round(
+    clampFinite(src.cooldownMinutes, def.cooldownMinutes, 0, 1440)
+  );
+
+  const normalizeAccountRisk = (
+    rawAcc: unknown,
+    fallback: AutoTradeAccountRiskConfig
+  ): AutoTradeAccountRiskConfig => {
+    const rec =
+      rawAcc && typeof rawAcc === 'object'
+        ? (rawAcc as Partial<AutoTradeAccountRiskConfig>)
+        : {};
+    const rm: AutoTradeRiskMode =
+      rec.riskMode === 'risk_usd' || rec.riskMode === 'risk_pct'
+        ? rec.riskMode
+        : fallback.riskMode;
+    return {
+      riskMode: rm,
+      riskValue: clampFinite(rec.riskValue, fallback.riskValue, 0.05, rm === 'risk_pct' ? 25 : 100_000),
+      leverage: Math.round(clampFinite(rec.leverage, fallback.leverage, 1, 100)),
+      maxConcurrentPositions: Math.round(
+        clampFinite(rec.maxConcurrentPositions, fallback.maxConcurrentPositions, 1, 20)
+      ),
+      cooldownMinutes: Math.round(
+        clampFinite(rec.cooldownMinutes, fallback.cooldownMinutes, 0, 1440)
+      ),
+    };
+  };
+
+  const legacyFallback: AutoTradeAccountRiskConfig = {
+    riskMode: legacyRiskMode,
+    riskValue: legacyRiskValue,
+    leverage: legacyLeverage,
+    maxConcurrentPositions: legacyMaxPositions,
+    cooldownMinutes: legacyCooldown,
+  };
+  const rawAccountRisks =
+    src.accountRisks && typeof src.accountRisks === 'object'
+      ? (src.accountRisks as Partial<Record<AutoTradePlatform, unknown>>)
+      : null;
+
+  const accountRisks: Record<AutoTradePlatform, AutoTradeAccountRiskConfig> = {
+    paper: normalizeAccountRisk(rawAccountRisks?.paper, legacyFallback),
+    bybit_1: normalizeAccountRisk(rawAccountRisks?.bybit_1, legacyFallback),
+    bybit_2: normalizeAccountRisk(rawAccountRisks?.bybit_2, legacyFallback),
+  };
+  const activeRisk = accountRisks[platform];
+
   return {
     enabled: anyArmed,
     platform,
@@ -427,11 +540,12 @@ export function normalizeAutoTradeConfig(raw: unknown): AutoTradeConfig {
     symbolScope,
     timeframes: rawTfs.length > 0 ? Array.from(new Set(rawTfs)) : [...def.timeframes],
     entryMode: 'candle_close',
-    riskMode,
-    riskValue: clampFinite(src.riskValue, def.riskValue, 0.05, riskMode === 'risk_pct' ? 25 : 100_000),
-    leverage: Math.round(clampFinite(src.leverage, def.leverage, 1, 100)),
-    maxConcurrentPositions: Math.round(clampFinite(src.maxConcurrentPositions, def.maxConcurrentPositions, 1, 20)),
-    cooldownMinutes: Math.round(clampFinite(src.cooldownMinutes, def.cooldownMinutes, 0, 1440)),
+    riskMode: activeRisk.riskMode,
+    riskValue: activeRisk.riskValue,
+    leverage: activeRisk.leverage,
+    maxConcurrentPositions: activeRisk.maxConcurrentPositions,
+    cooldownMinutes: activeRisk.cooldownMinutes,
+    accountRisks,
     slMode,
     swingBufferTicks: Math.round(clampFinite(src.swingBufferTicks, def.swingBufferTicks, 0, 500)),
     swingBufferPct: clampFinite(src.swingBufferPct, def.swingBufferPct, 0, 5),
@@ -832,6 +946,7 @@ export function computeAutoTradeSetup(params: {
   klines: BybitKline[];
   side: 'Buy' | 'Sell';
   config: AutoTradeConfig;
+  platform?: AutoTradePlatform;
   accountBalanceUsd: number;
   instrument?: Pick<BybitPerpInstrument, 'priceScale' | 'tickSize' | 'qtyStep' | 'minOrderQty' | 'maxLeverage'> | null;
   nowMs?: number;
@@ -843,6 +958,7 @@ export function computeAutoTradeSetup(params: {
     klines,
     side,
     config,
+    platform,
     accountBalanceUsd,
     instrument,
     nowMs = Date.now(),
@@ -859,7 +975,8 @@ export function computeAutoTradeSetup(params: {
   const qtyStep = instrument?.qtyStep && instrument.qtyStep > 0 ? instrument.qtyStep : 0.001;
   const minOrderQty = instrument?.minOrderQty && instrument.minOrderQty > 0 ? instrument.minOrderQty : qtyStep;
   const maxLev = instrument?.maxLeverage && instrument.maxLeverage > 0 ? instrument.maxLeverage : 100;
-  const effLeverage = Math.max(1, Math.min(config.leverage, maxLev));
+  const activeRiskCfg = platform ? getAccountRiskConfig(config, platform) : config;
+  const effLeverage = Math.max(1, Math.min(activeRiskCfg.leverage, maxLev));
 
   const emptyErr = (error: string): AutoTradeComputedSetup => ({
     valid: false,
@@ -1047,8 +1164,8 @@ export function computeAutoTradeSetup(params: {
     entryPrice,
     takeProfit,
     stopLoss,
-    sizingMode: config.riskMode === 'risk_pct' ? 'risk_pct_balance' : 'risk_usd',
-    sizingValue: config.riskValue,
+    sizingMode: activeRiskCfg.riskMode === 'risk_pct' ? 'risk_pct_balance' : 'risk_usd',
+    sizingValue: activeRiskCfg.riskValue,
     accountBalanceUsd: safeBalance,
     leverage: effLeverage,
     tickSize,

@@ -333,6 +333,42 @@ export function createPropGuardRouter(
       allowedAccountIds = valid;
     }
 
+    const rawOverrides = body.accountRiskOverrides;
+    let accountRiskOverrides: PropGuardCopyTradeRequest['accountRiskOverrides'];
+    if (rawOverrides && typeof rawOverrides === 'object' && !Array.isArray(rawOverrides)) {
+      const parsedOverrides: NonNullable<PropGuardCopyTradeRequest['accountRiskOverrides']> = {};
+      for (const slot of ['bybit_1', 'bybit_2'] as const) {
+        const entry = (rawOverrides as Record<string, unknown>)[slot];
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const rec = entry as Record<string, unknown>;
+        const riskMode = rec.riskMode === 'risk_usd' ? 'risk_usd' : rec.riskMode === 'risk_pct' ? 'risk_pct' : null;
+        const riskValue = Number(rec.riskValue);
+        const leverage = rec.leverage === undefined ? undefined : Number(rec.leverage);
+        if (!riskMode || !Number.isFinite(riskValue) || riskValue <= 0) {
+          res.status(400).json({ error: `Invalid accountRiskOverrides for ${slot}.` });
+          return;
+        }
+        if (riskMode === 'risk_pct' && (riskValue < 0.05 || riskValue > 25)) {
+          res.status(400).json({ error: `${slot} risk_pct must be between 0.05 and 25.` });
+          return;
+        }
+        if (riskMode === 'risk_usd' && (riskValue < 0.5 || riskValue > 100_000)) {
+          res.status(400).json({ error: `${slot} risk_usd must be between 0.5 and 100000.` });
+          return;
+        }
+        parsedOverrides[slot] = {
+          riskMode,
+          riskValue,
+          ...(typeof leverage === 'number' && Number.isFinite(leverage) && leverage >= 1 && leverage <= 100
+            ? { leverage: Math.round(leverage) }
+            : {}),
+        };
+      }
+      if (Object.keys(parsedOverrides).length > 0) {
+        accountRiskOverrides = parsedOverrides;
+      }
+    }
+
     const payload: PropGuardCopyTradeRequest = {
       symbol,
       side,
@@ -351,6 +387,7 @@ export function createPropGuardRouter(
           ? trailingActivationPrice
           : null,
       globalRiskPct,
+      ...(accountRiskOverrides ? { accountRiskOverrides } : {}),
       ...(allowedAccountIds ? { allowedAccountIds } : {}),
       smcEventId: typeof body.smcEventId === 'string' ? body.smcEventId.slice(0, 120) : undefined,
       timeframe: typeof body.timeframe === 'string' ? body.timeframe.slice(0, 16) : undefined,

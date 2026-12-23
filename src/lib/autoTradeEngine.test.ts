@@ -8,9 +8,11 @@ import {
   computeAutoTradeSetup,
   createDefaultAutoTradeConfig,
   formatMatchedEventLabels,
+  getAccountRiskConfig,
   getClosedKlines,
   getSmcTimeframeDurationMs,
   matchAlertToAutoTrade,
+  normalizeAutoTradeConfig,
   quantizePriceToTick,
   quantizeQtyToStep,
 } from './autoTradeEngine.ts';
@@ -254,3 +256,67 @@ test('buildAutoTradePositionDrawing builds 10-candle Long/Short Vela drawings wi
   assert.ok(shortBox.anchors[1].price > shortBox.anchors[0].price);
   assert.ok(shortBox.anchors[2].price < shortBox.anchors[0].price);
 });
+
+test('per-account risk configs migrate cleanly, clamp independently, and size each account separately', () => {
+  // Legacy config missing accountRisks migrates top-level risk to all 3 accounts
+  const migrated = normalizeAutoTradeConfig({
+    enabled: true,
+    platform: 'bybit_1',
+    riskMode: 'risk_usd',
+    riskValue: 12,
+    leverage: 15,
+    maxConcurrentPositions: 4,
+    cooldownMinutes: 20,
+  });
+  assert.equal(getAccountRiskConfig(migrated, 'paper').riskValue, 12);
+  assert.equal(getAccountRiskConfig(migrated, 'bybit_1').riskValue, 12);
+  assert.equal(getAccountRiskConfig(migrated, 'bybit_2').riskValue, 12);
+  assert.equal(getAccountRiskConfig(migrated, 'bybit_1').leverage, 15);
+  assert.equal(getAccountRiskConfig(migrated, 'bybit_2').maxConcurrentPositions, 4);
+
+  // Explicit accountRisks remain completely independent and clamp individually
+  const custom = normalizeAutoTradeConfig({
+    ...createDefaultAutoTradeConfig(),
+    accountRisks: {
+      paper: { riskMode: 'risk_usd', riskValue: 50, leverage: 20, maxConcurrentPositions: 5, cooldownMinutes: 15 },
+      bybit_1: { riskMode: 'risk_usd', riskValue: 5, leverage: 10, maxConcurrentPositions: 2, cooldownMinutes: 30 },
+      bybit_2: { riskMode: 'risk_usd', riskValue: 50, leverage: 25, maxConcurrentPositions: 6, cooldownMinutes: 10 },
+    },
+  });
+  assert.equal(custom.accountRisks.bybit_1.riskValue, 5);
+  assert.equal(custom.accountRisks.bybit_1.leverage, 10);
+  assert.equal(custom.accountRisks.bybit_2.riskValue, 50);
+  assert.equal(custom.accountRisks.bybit_2.leverage, 25);
+
+  const klines = makeTrendingKlines(80, 100, 0.2);
+  const afterCloseMs = (klines[klines.length - 1].time + 900) * 1000 + 2000;
+  const setup1 = computeAutoTradeSetup({
+    symbol: 'SOLUSDT',
+    interval: '15',
+    klines,
+    side: 'Buy',
+    config: { ...custom, slMode: 'atr', atrPeriod: 14, atrMultiplier: 1.5 },
+    platform: 'bybit_1',
+    accountBalanceUsd: 1_000,
+    instrument: { priceScale: 2, tickSize: 0.01, qtyStep: 0.01, minOrderQty: 0.01, maxLeverage: 50 },
+    nowMs: afterCloseMs,
+  });
+  const setup2 = computeAutoTradeSetup({
+    symbol: 'SOLUSDT',
+    interval: '15',
+    klines,
+    side: 'Buy',
+    config: { ...custom, slMode: 'atr', atrPeriod: 14, atrMultiplier: 1.5 },
+    platform: 'bybit_2',
+    accountBalanceUsd: 10_000,
+    instrument: { priceScale: 2, tickSize: 0.01, qtyStep: 0.01, minOrderQty: 0.01, maxLeverage: 50 },
+    nowMs: afterCloseMs,
+  });
+
+  assert.equal(setup1.valid, true);
+  assert.equal(setup2.valid, true);
+  assert.ok(setup1.riskUsd > 4 && setup1.riskUsd <= 5.1, `Expected ~$5 risk on bybit_1, got ${setup1.riskUsd}`);
+  assert.ok(setup2.riskUsd > 45 && setup2.riskUsd <= 51, `Expected ~$50 risk on bybit_2, got ${setup2.riskUsd}`);
+  assert.ok(setup2.qty > setup1.qty * 9 && setup2.qty < setup1.qty * 11);
+});
+

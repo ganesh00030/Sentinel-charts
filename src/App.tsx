@@ -298,6 +298,7 @@ import {
   buildAutoTradeLogSummary,
   buildAutoTradePositionDrawing,
   computeAutoTradeSetup,
+  getAccountRiskConfig,
   loadAutoTradeConfig,
   loadAutoTradeLogs,
   loadAutoTradeUpdatedAtMs,
@@ -8390,6 +8391,7 @@ export default function App() {
       const orderId = `auto-test-${nowMs}-${Math.random().toString(36).slice(2, 6)}`;
       const liveMark =
         autoTradeDepsRef.current.tickers[setup.symbol]?.lastPrice ?? setup.entryPrice;
+      const paperLeverage = getAccountRiskConfig(autoTradeConfigRef.current, 'paper').leverage;
       setPaperAccount((prev) =>
         placePaperOrder(prev, {
           id: orderId,
@@ -8399,7 +8401,7 @@ export default function App() {
           qty: setup.qty,
           entryPrice: setup.entryPrice,
           livePrice: liveMark > 0 ? liveMark : setup.entryPrice,
-          leverage: autoTradeConfigRef.current.leverage,
+          leverage: paperLeverage,
           takeProfit: setup.takeProfit,
           stopLoss: setup.stopLoss,
           trailingStop: setup.trailingStop ?? undefined,
@@ -8449,7 +8451,7 @@ export default function App() {
         qty: setup.qty,
         notionalUsd: setup.notionalUsd,
         marginUsd: setup.marginUsd,
-        leverage: autoTradeConfigRef.current.leverage,
+        leverage: paperLeverage,
         riskUsd: setup.riskUsd,
         rewardUsd: setup.rewardUsd,
         riskReward: setup.riskReward,
@@ -8616,27 +8618,29 @@ export default function App() {
         continue;
       }
 
-      const lastTradeAt = autoTradeLastAtBySymbolRef.current[sym] ?? 0;
-      if (cfg.cooldownMinutes > 0 && Date.now() - lastTradeAt < cfg.cooldownMinutes * 60_000) {
-        logSkipped(cfg.platform, sym, `Cooldown active (${cfg.cooldownMinutes}m)`);
-        continue;
-      }
-
       // Synchronously filter & reserve accounts BEFORE any await so burst alerts can NEVER
-      // double-enter the same ticker or exceed maxConcurrentPositions.
+      // double-enter the same ticker or exceed each account's own maxConcurrentPositions/cooldown.
+      const paperRisk = getAccountRiskConfig(cfg, 'paper');
+      const nowCheckMs = Date.now();
       let runPaper = false;
       if (armedPaper) {
         const paperSymLock = `paper:${sym}`;
+        const lastPaperAt = autoTradeLastAtBySymbolRef.current[paperSymLock] ?? 0;
         if (
           autoTradeSymbolInFlightRef.current.has(paperSymLock) ||
           hasActivePaperSymbol(paperAccountRef.current, sym)
         ) {
           logSkipped('paper', sym, `${sym} already has an open position or pending entry in paper`);
         } else if (
-          paperAccountRef.current.positions.length + autoTradeReservedSlotsRef.current.paper >=
-          cfg.maxConcurrentPositions
+          paperRisk.cooldownMinutes > 0 &&
+          nowCheckMs - lastPaperAt < paperRisk.cooldownMinutes * 60_000
         ) {
-          logSkipped('paper', sym, `Max open positions (${cfg.maxConcurrentPositions}) reached`);
+          logSkipped('paper', sym, `Cooldown active (${paperRisk.cooldownMinutes}m)`);
+        } else if (
+          paperAccountRef.current.positions.length + autoTradeReservedSlotsRef.current.paper >=
+          paperRisk.maxConcurrentPositions
+        ) {
+          logSkipped('paper', sym, `Max open positions (${paperRisk.maxConcurrentPositions}) reached`);
         } else {
           runPaper = true;
         }
@@ -8684,6 +8688,8 @@ export default function App() {
             hasActiveBybitSymbol(slot, sym)
         );
         for (const slot of connectedSlots) {
+          const slotRisk = getAccountRiskConfig(cfg, slot);
+          const lastSlotAt = autoTradeLastAtBySymbolRef.current[`${slot}:${sym}`] ?? 0;
           if (otherBybitHolder) {
             const ownerMsg =
               otherBybitHolder === slot
@@ -8691,11 +8697,16 @@ export default function App() {
                 : `${sym} blocked: ${otherBybitHolder} already holds an open position or pending entry on ${sym}`;
             logSkipped(slot, sym, ownerMsg);
           } else if (
+            slotRisk.cooldownMinutes > 0 &&
+            nowCheckMs - lastSlotAt < slotRisk.cooldownMinutes * 60_000
+          ) {
+            logSkipped(slot, sym, `Cooldown active (${slotRisk.cooldownMinutes}m) on ${slot}`);
+          } else if (
             (deps.bybitDashboards[slot]?.positions.length ?? 0) +
               autoTradeReservedSlotsRef.current[slot] >=
-            cfg.maxConcurrentPositions
+            slotRisk.maxConcurrentPositions
           ) {
-            logSkipped(slot, sym, `Max open positions (${cfg.maxConcurrentPositions}) reached on ${slot}`);
+            logSkipped(slot, sym, `Max open positions (${slotRisk.maxConcurrentPositions}) reached on ${slot}`);
           } else {
             eligibleBybitSlots.push(slot);
           }
@@ -8748,8 +8759,8 @@ export default function App() {
           if (runPaper) {
             if (hasActivePaperSymbol(paperAccountRef.current, sym)) {
               logSkipped('paper', sym, `${sym} already has an open position or pending entry in paper`);
-            } else if (paperAccountRef.current.positions.length >= cfg.maxConcurrentPositions) {
-              logSkipped('paper', sym, `Max open positions (${cfg.maxConcurrentPositions}) reached`);
+            } else if (paperAccountRef.current.positions.length >= paperRisk.maxConcurrentPositions) {
+              logSkipped('paper', sym, `Max open positions (${paperRisk.maxConcurrentPositions}) reached`);
             } else {
               const paperBal = paperAccountRef.current.balanceUsd;
               const paperSetup = computeAutoTradeSetup({
@@ -8758,6 +8769,7 @@ export default function App() {
                 klines,
                 side: match.side!,
                 config: cfg,
+                platform: 'paper',
                 accountBalanceUsd: paperBal,
                 instrument,
                 fallbackEntryPrice: fallbackPrice,
@@ -8789,12 +8801,12 @@ export default function App() {
                   qty: paperSetup.qty,
                   entryPrice: paperSetup.entryPrice,
                   livePrice: paperSetup.entryPrice,
-                  leverage: cfg.leverage,
+                  leverage: paperRisk.leverage,
                   takeProfit: paperSetup.takeProfit,
                   stopLoss: paperSetup.stopLoss,
                   trailingStop: paperSetup.trailingStop ?? undefined,
                   rejectIfSymbolOpen: true,
-                  maxOpenPositions: cfg.maxConcurrentPositions,
+                  maxOpenPositions: paperRisk.maxConcurrentPositions,
                   nowMs,
                 };
                 const nextPaper = placePaperOrder(paperAccountRef.current, orderInput);
@@ -8802,15 +8814,16 @@ export default function App() {
                   logSkipped(
                     'paper',
                     sym,
-                    `${sym} skipped: duplicate entry or max open positions (${cfg.maxConcurrentPositions}) reached`
+                    `${sym} skipped: duplicate entry or max open positions (${paperRisk.maxConcurrentPositions}) reached`
                   );
                 } else {
                   paperAccountRef.current = nextPaper;
                   setPaperAccount((prev) => placePaperOrder(prev, orderInput));
                   anyExecuted = true;
+                  autoTradeLastAtBySymbolRef.current[`paper:${sym}`] = nowMs;
                   const paperRiskPct =
-                    cfg.riskMode === 'risk_pct'
-                      ? cfg.riskValue
+                    paperRisk.riskMode === 'risk_pct'
+                      ? paperRisk.riskValue
                       : paperBal > 0
                         ? Math.max(0.05, Math.min(25, (paperSetup.riskUsd / paperBal) * 100))
                         : 1;
@@ -8850,7 +8863,7 @@ export default function App() {
                     qty: paperSetup.qty,
                     notionalUsd: paperSetup.notionalUsd,
                     marginUsd: paperSetup.marginUsd,
-                    leverage: cfg.leverage,
+                    leverage: paperRisk.leverage,
                     riskUsd: paperSetup.riskUsd,
                     rewardUsd: paperSetup.rewardUsd,
                     riskReward: paperSetup.riskReward,
@@ -8885,6 +8898,7 @@ export default function App() {
           //    - Both armed -> uses Rotate / Copy Both / Primary Only + atomic same-ticker mutex
           if (eligibleBybitSlots.length > 0) {
             const refSlot = eligibleBybitSlots[0];
+            const refRisk = getAccountRiskConfig(cfg, refSlot);
             const refDash = deps.bybitDashboards[refSlot];
             const refBal =
               refDash?.wallet?.totalAvailableBalance ?? refDash?.wallet?.totalEquity ?? 10_000;
@@ -8894,6 +8908,7 @@ export default function App() {
               klines,
               side: match.side!,
               config: cfg,
+              platform: refSlot,
               accountBalanceUsd: refBal,
               instrument,
               fallbackEntryPrice: fallbackPrice,
@@ -8917,11 +8932,22 @@ export default function App() {
             } else {
               const smcEventId = `smc-${sym}-${match.timeframe}-${Math.round(closeTimeMs)}`;
               const globalRiskPct =
-                cfg.riskMode === 'risk_pct'
-                  ? cfg.riskValue
+                refRisk.riskMode === 'risk_pct'
+                  ? refRisk.riskValue
                   : bybitSetup.entryPrice > 0 && refBal > 0
                     ? Math.max(0.05, Math.min(25, (bybitSetup.riskUsd / refBal) * 100))
                     : 1;
+              const accountRiskOverrides: Partial<
+                Record<BybitAccountSlot, { riskMode: 'risk_pct' | 'risk_usd'; riskValue: number; leverage: number }>
+              > = {};
+              for (const slot of eligibleBybitSlots) {
+                const sr = getAccountRiskConfig(cfg, slot);
+                accountRiskOverrides[slot] = {
+                  riskMode: sr.riskMode,
+                  riskValue: sr.riskValue,
+                  leverage: sr.leverage,
+                };
+              }
               const copyRes = await executePropGuardCopyTrade({
                 symbol: sym,
                 side: bybitSetup.side,
@@ -8932,6 +8958,7 @@ export default function App() {
                 trailingStopDist: bybitSetup.trailingStop?.callbackDist ?? null,
                 trailingActivationPrice: bybitSetup.trailingStop?.activationPrice ?? null,
                 globalRiskPct,
+                accountRiskOverrides,
                 allowedAccountIds: eligibleBybitSlots,
                 smcEventId,
                 timeframe: match.timeframe!,
@@ -8942,10 +8969,19 @@ export default function App() {
                 anyExecuted = true;
               }
               for (const accRes of copyRes.results) {
+                const slotRisk = getAccountRiskConfig(cfg, accRes.accountId);
                 if (accRes.status === 'filled') {
+                  autoTradeLastAtBySymbolRef.current[`${accRes.accountId}:${sym}`] = fillTs;
                   const slotDash = deps.bybitDashboards[accRes.accountId];
                   const slotBal =
                     slotDash?.wallet?.totalAvailableBalance ?? slotDash?.wallet?.totalEquity ?? refBal;
+                  const appliedPct =
+                    accRes.riskPctApplied ??
+                    (slotRisk.riskMode === 'risk_pct'
+                      ? slotRisk.riskValue
+                      : slotBal > 0
+                        ? Math.max(0.05, Math.min(25, (slotRisk.riskValue / slotBal) * 100))
+                        : globalRiskPct);
                   appendAutoTradePositionDrawing({
                     symbol: sym,
                     timeframe: match.timeframe!,
@@ -8956,10 +8992,12 @@ export default function App() {
                     candleTimeSec: bybitSetup.candleTimeSec,
                     candleCloseMs: bybitSetup.candleCloseMs || closeTimeMs,
                     accountBalanceUsd: slotBal,
-                    riskPercent: globalRiskPct,
+                    riskPercent: appliedPct,
                     platform: accRes.accountId,
                   });
                 }
+                const notionalUsd = accRes.qty ? accRes.qty * bybitSetup.entryPrice : bybitSetup.notionalUsd;
+                const marginUsd = slotRisk.leverage > 0 ? notionalUsd / slotRisk.leverage : bybitSetup.marginUsd;
                 pushAutoTradeLog({
                   id: accRes.orderId || `pg-${accRes.accountId}-${fillTs}-${Math.random().toString(36).slice(2, 6)}`,
                   timestampMs: fillTs,
@@ -8981,11 +9019,14 @@ export default function App() {
                   internalSwingLow: bybitSetup.internalSwingLow,
                   internalSwingHigh: bybitSetup.internalSwingHigh,
                   qty: accRes.qty ?? bybitSetup.qty,
-                  notionalUsd: accRes.qty ? accRes.qty * bybitSetup.entryPrice : bybitSetup.notionalUsd,
-                  marginUsd: bybitSetup.marginUsd,
-                  leverage: cfg.leverage,
-                  riskUsd: accRes.riskUsd ?? bybitSetup.riskUsd,
-                  rewardUsd: bybitSetup.rewardUsd,
+                  notionalUsd,
+                  marginUsd,
+                  leverage: slotRisk.leverage,
+                  riskUsd: accRes.riskUsd ?? (slotRisk.riskMode === 'risk_usd' ? slotRisk.riskValue : bybitSetup.riskUsd),
+                  rewardUsd:
+                    bybitSetup.riskReward && accRes.riskUsd
+                      ? accRes.riskUsd * bybitSetup.riskReward
+                      : bybitSetup.rewardUsd,
                   riskReward: bybitSetup.riskReward,
                   trailingSummary: bybitSetup.trailingSummary ?? undefined,
                   trailingActivationPrice: bybitSetup.trailingStop?.activationPrice ?? null,
@@ -9015,10 +9056,8 @@ export default function App() {
           }
 
           if (anyExecuted) {
-            const doneTs = Date.now();
             autoTradeDedupRef.current.add(dedupKey);
             saveExecutedDedupKeys(autoTradeDedupRef.current);
-            autoTradeLastAtBySymbolRef.current[sym] = doneTs;
           }
         } catch (err) {
           const errTs = Date.now();
@@ -9861,26 +9900,10 @@ export default function App() {
               )}
 
               {rightTab === 'auto-trade' && (
-                <AutoTradePanel
-                  symbol={activeSymbol}
-                  interval={activePane.interval}
-                  klines={activeKlines}
-                  instrument={activeInstrument}
-                  livePrice={tickers[activeSymbol]?.lastPrice}
-                  config={autoTradeConfig}
-                  onChangeConfig={handleUpdateAutoTradeConfig}
-                  logs={autoTradeLogs}
-                  onClearLogs={handleClearAutoTradeLogs}
-                  smcRules={loadSmcSentinelRules()}
-                  paperBalanceUsd={paperAccount.balanceUsd}
-                  paperOpenPositionsCount={paperAccount.positions.length}
-                  bybitAccountNames={bybitAccountNames}
-                  bybitStatuses={bybitStatuses}
-                  bybitDashboards={bybitDashboards}
-                  instrumentsBySymbol={instrumentsBySymbol}
-                  onSelectSymbol={handleSelectSymbol}
-                  onExecuteManualPaperTest={handleManualAutoTradePaperTest}
-                />
+                <div className="p-4 text-center space-y-2 text-xs text-muted-foreground">
+                  <div className="text-foreground font-semibold">Auto Trade open in fullscreen</div>
+                  <p className="text-[11px]">Use the fullscreen workstation to manage per-account sizing, arming, and logs.</p>
+                </div>
               )}
 
               {rightTab === 'alerts' && (
@@ -10683,6 +10706,39 @@ export default function App() {
           />
         </DialogContent>
       </Dialog>
+
+      {isDesktopViewport && rightSidebarOpen && rightTab === 'auto-trade' && (
+        <div
+          data-testid="auto-trade-fullscreen-overlay"
+          className="fixed inset-0 z-[95] bg-[#0B0E14] text-foreground flex flex-col overflow-hidden"
+        >
+          <AutoTradePanel
+            symbol={activeSymbol}
+            interval={activePane.interval}
+            klines={activeKlines}
+            instrument={activeInstrument}
+            livePrice={tickers[activeSymbol]?.lastPrice}
+            config={autoTradeConfig}
+            onChangeConfig={handleUpdateAutoTradeConfig}
+            logs={autoTradeLogs}
+            onClearLogs={handleClearAutoTradeLogs}
+            smcRules={loadSmcSentinelRules()}
+            paperBalanceUsd={paperAccount.balanceUsd}
+            paperOpenPositionsCount={paperAccount.positions.length}
+            bybitAccountNames={bybitAccountNames}
+            bybitStatuses={bybitStatuses}
+            bybitDashboards={bybitDashboards}
+            instrumentsBySymbol={instrumentsBySymbol}
+            onSelectSymbol={(sym) => {
+              handleSelectSymbol(sym);
+              setRightSidebarOpen(false);
+            }}
+            onExecuteManualPaperTest={handleManualAutoTradePaperTest}
+            fullscreenDesktop
+            onClose={() => setRightSidebarOpen(false)}
+          />
+        </div>
+      )}
 
       {showApkUpdater &&
         appUpdateResult?.updateAvailable &&

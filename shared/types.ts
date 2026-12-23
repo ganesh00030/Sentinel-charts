@@ -2227,6 +2227,12 @@ export interface PropGuardStatusResponse {
   serverTimeIso: string;
 }
 
+export interface PropGuardAccountRiskOverride {
+  riskMode: 'risk_pct' | 'risk_usd';
+  riskValue: number;
+  leverage?: number;
+}
+
 export interface PropGuardCopyTradeRequest {
   symbol: string;
   side: 'Buy' | 'Sell';
@@ -2237,6 +2243,7 @@ export interface PropGuardCopyTradeRequest {
   trailingStopDist?: number | null;
   trailingActivationPrice?: number | null;
   globalRiskPct: number;
+  accountRiskOverrides?: Partial<Record<BybitAccountSlot, PropGuardAccountRiskOverride>>;
   leverage?: number;
   allowedAccountIds?: BybitAccountSlot[];
   smcEventId?: string;
