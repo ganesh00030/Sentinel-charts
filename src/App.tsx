@@ -4,6 +4,7 @@ import {
   BarChart3,
   Bell,
   Bookmark,
+  Bot,
   Briefcase,
   FileText,
   Layers,
@@ -101,6 +102,7 @@ import {
   fetchVelaDrawingsSnapshot,
   getAccessToken,
   logoutUser,
+  executePropGuardCopyTrade,
   placeBybitOrder,
   registerBybitVaultRestoreHandler,
   registerSessionRefreshHandler,
@@ -286,6 +288,24 @@ import { SnapshotModal } from './components/SnapshotModal';
 import { PnlSnapshotModal } from './components/PnlSnapshotModal';
 import type { PnlSnapshotPayload } from './chart/pnlSnapshotComposer';
 import { TradePanel, type TradeLevelDragPatch } from './components/TradePanel';
+import { AutoTradePanel } from './components/AutoTradePanel';
+import {
+  appendAutoTradeLog,
+  buildAutoTradeDedupKey,
+  buildAutoTradeLogSummary,
+  computeAutoTradeSetup,
+  loadAutoTradeConfig,
+  loadAutoTradeLogs,
+  loadExecutedDedupKeys,
+  mapTimeframeToBybitInterval,
+  matchAlertToAutoTrade,
+  saveAutoTradeConfig,
+  saveAutoTradeLogs,
+  saveExecutedDedupKeys,
+  type AutoTradeComputedSetup,
+  type AutoTradeConfig,
+  type AutoTradeExecutionLog,
+} from './lib/autoTradeEngine';
 import { AiChartBotPanel } from './components/AiChartBotPanel';
 import { WorkspaceSettingsModal } from './components/WorkspaceSettingsModal';
 import {
@@ -378,6 +398,7 @@ import {
   hasPaperAccountActivity,
   isBlankResetPaperAccount,
   loadPaperAccount,
+  placePaperOrder,
   reconcilePaperAccountState,
   resolveMergedPaperAccount,
   resolvePaperAccountStorageOwner,
@@ -417,6 +438,7 @@ const EMPTY_ACTIVE_KLINES: BybitKline[] = [];
 type RightTab =
   | 'watchlist'
   | 'trade'
+  | 'auto-trade'
   | 'alerts'
   | 'notes'
   | 'objects'
@@ -1188,6 +1210,33 @@ export default function App() {
   const bybitStatus = bybitStatuses[activeBybitSlot];
   const bybitDashboard = bybitDashboards[activeBybitSlot];
   const refreshBybitAccountRef = useRef<(() => Promise<void>) | null>(null);
+  const [autoTradeConfig, setAutoTradeConfig] = useState<AutoTradeConfig>(() =>
+    loadAutoTradeConfig()
+  );
+  const autoTradeConfigRef = useRef<AutoTradeConfig>(autoTradeConfig);
+  autoTradeConfigRef.current = autoTradeConfig;
+  const [autoTradeLogs, setAutoTradeLogs] = useState<AutoTradeExecutionLog[]>(() =>
+    loadAutoTradeLogs()
+  );
+  const autoTradeDedupRef = useRef<Set<string>>(loadExecutedDedupKeys());
+  const autoTradeInFlightRef = useRef<Set<string>>(new Set());
+  const autoTradeLastAtBySymbolRef = useRef<Record<string, number>>({});
+  const handleAutoTradeAlertRef = useRef<((log: AlertLogRecord) => void) | null>(null);
+  const handleUpdateAutoTradeConfig = useCallback((next: AutoTradeConfig) => {
+    setAutoTradeConfig(next);
+    saveAutoTradeConfig(next);
+  }, []);
+  const pushAutoTradeLog = useCallback((entry: AutoTradeExecutionLog) => {
+    setAutoTradeLogs((prev) => {
+      const next = appendAutoTradeLog(prev, entry);
+      saveAutoTradeLogs(next);
+      return next;
+    });
+  }, []);
+  const handleClearAutoTradeLogs = useCallback(() => {
+    setAutoTradeLogs([]);
+    saveAutoTradeLogs([]);
+  }, []);
   const [tradeBrokerMode, setTradeBrokerMode] = useState<TradeBrokerMode>(() => {
     try {
       const saved = window.localStorage.getItem(TRADE_BROKER_MODE_STORAGE_KEY);
@@ -2370,6 +2419,7 @@ export default function App() {
 
       if (msg.type === 'alert_triggered') {
         pushAlertToast(msg.log);
+        handleAutoTradeAlertRef.current?.(msg.log);
         const disarmedIds = new Set<string>();
         if (msg.log.disarmed && !msg.log.message.startsWith('[TEST]')) {
           disarmedIds.add(msg.log.alertId);
@@ -5713,7 +5763,7 @@ export default function App() {
         }
         if (
           typeof rich.rightTab === 'string' &&
-          ['watchlist', 'trade', 'alerts', 'notes', 'objects', 'presets'].includes(
+          ['watchlist', 'trade', 'auto-trade', 'alerts', 'notes', 'objects', 'presets'].includes(
             rich.rightTab
           )
         ) {
@@ -8127,6 +8177,521 @@ export default function App() {
   };
 
   const activeAlertCount = alerts.filter((a) => a.active).length;
+
+  const autoTradeDepsRef = useRef({
+    activeSymbol,
+    activeInterval: activePane.interval,
+    activeKlines,
+    instrumentsBySymbol,
+    tickers,
+    bybitDashboards,
+    bybitStatuses,
+  });
+  autoTradeDepsRef.current = {
+    activeSymbol,
+    activeInterval: activePane.interval,
+    activeKlines,
+    instrumentsBySymbol,
+    tickers,
+    bybitDashboards,
+    bybitStatuses,
+  };
+
+  const handleManualAutoTradePaperTest = useCallback(
+    (setup: AutoTradeComputedSetup) => {
+      if (!setup.valid) return;
+      const nowMs = Date.now();
+      const orderId = `auto-test-${nowMs}-${Math.random().toString(36).slice(2, 6)}`;
+      const liveMark =
+        autoTradeDepsRef.current.tickers[setup.symbol]?.lastPrice ?? setup.entryPrice;
+      setPaperAccount((prev) =>
+        placePaperOrder(prev, {
+          id: orderId,
+          symbol: setup.symbol,
+          side: setup.side,
+          orderType: 'Market',
+          qty: setup.qty,
+          entryPrice: setup.entryPrice,
+          livePrice: liveMark > 0 ? liveMark : setup.entryPrice,
+          leverage: autoTradeConfigRef.current.leverage,
+          takeProfit: setup.takeProfit,
+          stopLoss: setup.stopLoss,
+          trailingStop: setup.trailingStop ?? undefined,
+          nowMs,
+        })
+      );
+      const testTf =
+        setup.interval === '15'
+          ? '15m'
+          : setup.interval === '30'
+            ? '30m'
+            : setup.interval === '60'
+              ? '1H'
+              : setup.interval === '120'
+                ? '2H'
+                : setup.interval === '240'
+                  ? '4H'
+                  : setup.interval === '360'
+                    ? '6H'
+                    : setup.interval === '720'
+                      ? '12H'
+                      : setup.interval === 'D'
+                        ? '1D'
+                        : setup.interval === 'W'
+                          ? '1W'
+                          : 'M';
+      pushAutoTradeLog({
+        id: orderId,
+        timestampMs: nowMs,
+        status: 'filled',
+        platform: 'paper',
+        strategyTag: 'RULE',
+        symbol: setup.symbol,
+        timeframe: testTf,
+        side: setup.side,
+        entryPrice: setup.entryPrice,
+        stopLoss: setup.stopLoss,
+        takeProfit: setup.takeProfit,
+        priceScale: setup.priceScale,
+        tickSize: setup.tickSize,
+        slSource: setup.slSource,
+        slDist: setup.slDist,
+        slPct: setup.slPct,
+        atrValue: setup.atrValue,
+        internalSwingLow: setup.internalSwingLow,
+        internalSwingHigh: setup.internalSwingHigh,
+        qty: setup.qty,
+        notionalUsd: setup.notionalUsd,
+        marginUsd: setup.marginUsd,
+        leverage: autoTradeConfigRef.current.leverage,
+        riskUsd: setup.riskUsd,
+        rewardUsd: setup.rewardUsd,
+        riskReward: setup.riskReward,
+        trailingSummary: setup.trailingSummary ?? undefined,
+        trailingActivationPrice: setup.trailingStop?.activationPrice ?? null,
+        trailingCallbackDist: setup.trailingStop?.callbackDist ?? null,
+        candleCloseMs: setup.candleCloseMs || undefined,
+        matchedEvents: [],
+        summary: buildAutoTradeLogSummary({
+          status: 'filled',
+          strategyTag: 'RULE',
+          side: setup.side,
+          timeframe: testTf,
+          slSource: setup.slSource,
+          simulated: true,
+        }),
+        reason: `Paper test fill (${setup.slSource})`,
+        orderId,
+        simulated: true,
+      });
+      void triggerHaptic('medium');
+    },
+    [pushAutoTradeLog]
+  );
+
+  handleAutoTradeAlertRef.current = (log: AlertLogRecord) => {
+    const cfg = autoTradeConfigRef.current;
+    if (!cfg.enabled) return;
+    const deps = autoTradeDepsRef.current;
+    const smcRules = loadSmcSentinelRules();
+    const match = matchAlertToAutoTrade(log, cfg, smcRules, deps.activeSymbol);
+    if (!match.matched || !match.side || !match.timeframe || !match.strategyTag) {
+      return;
+    }
+
+    const bybitInterval = mapTimeframeToBybitInterval(match.timeframe);
+    const parsedAlertTs = log.triggeredAt ? Date.parse(log.triggeredAt) : NaN;
+    const alertTriggeredAtMs =
+      Number.isFinite(parsedAlertTs) && parsedAlertTs > 0 ? parsedAlertTs : Date.now();
+    const closeTimeMs =
+      typeof log.closeTimeMs === 'number' && Number.isFinite(log.closeTimeMs) && log.closeTimeMs > 0
+        ? log.closeTimeMs
+        : alertTriggeredAtMs;
+    const alertMessage = typeof log.message === 'string' && log.message.trim() ? log.message.trim() : undefined;
+
+    for (const sym of match.symbols) {
+      const dedupKey = buildAutoTradeDedupKey({
+        symbol: sym,
+        timeframe: match.timeframe,
+        side: match.side,
+        closeTimeMs,
+      });
+      if (autoTradeDedupRef.current.has(dedupKey) || autoTradeInFlightRef.current.has(dedupKey)) {
+        continue;
+      }
+
+      const lastTradeAt = autoTradeLastAtBySymbolRef.current[sym] ?? 0;
+      if (cfg.cooldownMinutes > 0 && Date.now() - lastTradeAt < cfg.cooldownMinutes * 60_000) {
+        const skipTs = Date.now();
+        const reason = `Cooldown active (${cfg.cooldownMinutes}m)`;
+        pushAutoTradeLog({
+          id: `skip-${skipTs}-${sym}`,
+          timestampMs: skipTs,
+          status: 'skipped',
+          platform: cfg.platform,
+          strategyTag: match.strategyTag,
+          symbol: sym,
+          timeframe: match.timeframe,
+          side: match.side,
+          candleCloseMs: closeTimeMs,
+          alertTriggeredAtMs,
+          latencyMs: Math.max(0, skipTs - alertTriggeredAtMs),
+          matchedEvents: match.matchedEvents,
+          ruleName: log.ruleName,
+          alertMessage,
+          summary: buildAutoTradeLogSummary({
+            status: 'skipped',
+            strategyTag: match.strategyTag,
+            side: match.side,
+            timeframe: match.timeframe,
+            ruleName: log.ruleName,
+            matchedEvents: match.matchedEvents,
+            reason,
+          }),
+          reason,
+        });
+        continue;
+      }
+
+      autoTradeInFlightRef.current.add(dedupKey);
+      const runAsync = async () => {
+        try {
+          let openCount = 0;
+          let balanceUsd = 0;
+          if (cfg.platform === 'paper') {
+            openCount = paperAccountRef.current.positions.length;
+            balanceUsd = paperAccountRef.current.balanceUsd;
+          } else {
+            const status = deps.bybitStatuses[cfg.platform];
+            const dash = deps.bybitDashboards[cfg.platform];
+            if (!status?.connected) {
+              const errTs = Date.now();
+              const reason = `${cfg.platform} not connected`;
+              pushAutoTradeLog({
+                id: `err-${errTs}-${sym}`,
+                timestampMs: errTs,
+                status: 'error',
+                platform: cfg.platform,
+                strategyTag: match.strategyTag!,
+                symbol: sym,
+                timeframe: match.timeframe!,
+                side: match.side!,
+                candleCloseMs: closeTimeMs,
+                alertTriggeredAtMs,
+                latencyMs: Math.max(0, errTs - alertTriggeredAtMs),
+                matchedEvents: match.matchedEvents,
+                ruleName: log.ruleName,
+                alertMessage,
+                summary: buildAutoTradeLogSummary({
+                  status: 'error',
+                  strategyTag: match.strategyTag!,
+                  side: match.side!,
+                  timeframe: match.timeframe!,
+                  ruleName: log.ruleName,
+                  matchedEvents: match.matchedEvents,
+                  reason,
+                }),
+                reason,
+              });
+              return;
+            }
+            openCount = dash?.positions.length ?? 0;
+            balanceUsd =
+              dash?.wallet?.totalAvailableBalance ?? dash?.wallet?.totalEquity ?? 0;
+          }
+
+          if (openCount >= cfg.maxConcurrentPositions) {
+            const skipTs = Date.now();
+            const reason = `Max open positions (${cfg.maxConcurrentPositions}) reached`;
+            pushAutoTradeLog({
+              id: `skip-${skipTs}-${sym}`,
+              timestampMs: skipTs,
+              status: 'skipped',
+              platform: cfg.platform,
+              strategyTag: match.strategyTag!,
+              symbol: sym,
+              timeframe: match.timeframe!,
+              side: match.side!,
+              candleCloseMs: closeTimeMs,
+              alertTriggeredAtMs,
+              latencyMs: Math.max(0, skipTs - alertTriggeredAtMs),
+              matchedEvents: match.matchedEvents,
+              ruleName: log.ruleName,
+              alertMessage,
+              summary: buildAutoTradeLogSummary({
+                status: 'skipped',
+                strategyTag: match.strategyTag!,
+                side: match.side!,
+                timeframe: match.timeframe!,
+                ruleName: log.ruleName,
+                matchedEvents: match.matchedEvents,
+                reason,
+              }),
+              reason,
+            });
+            return;
+          }
+
+          let klines: BybitKline[];
+          if (
+            sym === deps.activeSymbol &&
+            bybitInterval === deps.activeInterval &&
+            deps.activeKlines.length >= 25
+          ) {
+            klines = deps.activeKlines;
+          } else {
+            const fetched = await fetchKlines({ symbol: sym, interval: bybitInterval, limit: 200 });
+            klines = fetched.klines;
+          }
+
+          const instrument = deps.instrumentsBySymbol.get(sym) ?? null;
+          const fallbackPrice = log.triggerPrice || deps.tickers[sym]?.lastPrice;
+          const setup = computeAutoTradeSetup({
+            symbol: sym,
+            interval: bybitInterval,
+            klines,
+            side: match.side!,
+            config: cfg,
+            accountBalanceUsd: balanceUsd,
+            instrument,
+            fallbackEntryPrice: fallbackPrice,
+          });
+
+          if (!setup.valid) {
+            const skipTs = Date.now();
+            const reason = setup.error ?? 'Setup validation failed';
+            pushAutoTradeLog({
+              id: `skip-${skipTs}-${sym}`,
+              timestampMs: skipTs,
+              status: 'skipped',
+              platform: cfg.platform,
+              strategyTag: match.strategyTag!,
+              symbol: sym,
+              timeframe: match.timeframe!,
+              side: match.side!,
+              entryPrice: setup.entryPrice || undefined,
+              stopLoss: setup.stopLoss || undefined,
+              takeProfit: setup.takeProfit,
+              priceScale: setup.priceScale,
+              tickSize: setup.tickSize,
+              slSource: setup.slSource,
+              slDist: setup.slDist || undefined,
+              slPct: setup.slPct || undefined,
+              atrValue: setup.atrValue,
+              internalSwingLow: setup.internalSwingLow,
+              internalSwingHigh: setup.internalSwingHigh,
+              candleCloseMs: setup.candleCloseMs || closeTimeMs,
+              alertTriggeredAtMs,
+              latencyMs: Math.max(0, skipTs - alertTriggeredAtMs),
+              matchedEvents: match.matchedEvents,
+              ruleName: log.ruleName,
+              alertMessage,
+              summary: buildAutoTradeLogSummary({
+                status: 'skipped',
+                strategyTag: match.strategyTag!,
+                side: match.side!,
+                timeframe: match.timeframe!,
+                ruleName: log.ruleName,
+                matchedEvents: match.matchedEvents,
+                slSource: setup.slSource,
+                reason,
+              }),
+              reason,
+            });
+            return;
+          }
+
+          const nowMs = Date.now();
+          if (cfg.platform === 'paper') {
+            const orderId = `auto-${nowMs}-${Math.random().toString(36).slice(2, 7)}`;
+            setPaperAccount((prev) =>
+              placePaperOrder(prev, {
+                id: orderId,
+                symbol: sym,
+                side: setup.side,
+                orderType: 'Market',
+                qty: setup.qty,
+                entryPrice: setup.entryPrice,
+                livePrice: setup.entryPrice,
+                leverage: cfg.leverage,
+                takeProfit: setup.takeProfit,
+                stopLoss: setup.stopLoss,
+                trailingStop: setup.trailingStop ?? undefined,
+                nowMs,
+              })
+            );
+            autoTradeDedupRef.current.add(dedupKey);
+            saveExecutedDedupKeys(autoTradeDedupRef.current);
+            autoTradeLastAtBySymbolRef.current[sym] = nowMs;
+            pushAutoTradeLog({
+              id: orderId,
+              timestampMs: nowMs,
+              status: 'filled',
+              platform: 'paper',
+              strategyTag: match.strategyTag!,
+              symbol: sym,
+              timeframe: match.timeframe!,
+              side: setup.side,
+              entryPrice: setup.entryPrice,
+              stopLoss: setup.stopLoss,
+              takeProfit: setup.takeProfit,
+              priceScale: setup.priceScale,
+              tickSize: setup.tickSize,
+              slSource: setup.slSource,
+              slDist: setup.slDist,
+              slPct: setup.slPct,
+              atrValue: setup.atrValue,
+              internalSwingLow: setup.internalSwingLow,
+              internalSwingHigh: setup.internalSwingHigh,
+              qty: setup.qty,
+              notionalUsd: setup.notionalUsd,
+              marginUsd: setup.marginUsd,
+              leverage: cfg.leverage,
+              riskUsd: setup.riskUsd,
+              rewardUsd: setup.rewardUsd,
+              riskReward: setup.riskReward,
+              trailingSummary: setup.trailingSummary ?? undefined,
+              trailingActivationPrice: setup.trailingStop?.activationPrice ?? null,
+              trailingCallbackDist: setup.trailingStop?.callbackDist ?? null,
+              candleCloseMs: setup.candleCloseMs || closeTimeMs,
+              alertTriggeredAtMs,
+              latencyMs: Math.max(0, nowMs - alertTriggeredAtMs),
+              matchedEvents: match.matchedEvents,
+              ruleName: log.ruleName,
+              alertMessage,
+              summary: buildAutoTradeLogSummary({
+                status: 'filled',
+                strategyTag: match.strategyTag!,
+                side: setup.side,
+                timeframe: match.timeframe!,
+                ruleName: log.ruleName,
+                matchedEvents: match.matchedEvents,
+                slSource: setup.slSource,
+              }),
+              reason: `${match.strategyTag} close entry (${setup.slSource})`,
+              orderId,
+            });
+          } else {
+            // Route Bybit API auto-trade alerts through Multi-Account Prop-Firm Guard
+            // (enforces per-account drawdown/floor/target locks, routing mode, Risk % override,
+            // and mandatory atomic cross-account same-ticker mutex; PAPER is completely excluded)
+            const smcEventId = `smc-${sym}-${match.timeframe}-${Math.round(closeTimeMs)}`;
+            const globalRiskPct =
+              cfg.riskMode === 'risk_pct'
+                ? cfg.riskValue
+                : setup.entryPrice > 0 && balanceUsd > 0
+                  ? Math.max(0.05, Math.min(25, (setup.riskUsd / balanceUsd) * 100))
+                  : 1;
+            const copyRes = await executePropGuardCopyTrade({
+              symbol: sym,
+              side: setup.side,
+              orderType: 'Market',
+              entryPrice: setup.entryPrice,
+              stopLoss: setup.stopLoss,
+              takeProfit: setup.takeProfit,
+              trailingStopDist: setup.trailingStop?.callbackDist ?? null,
+              trailingActivationPrice: setup.trailingStop?.activationPrice ?? null,
+              globalRiskPct,
+              smcEventId,
+              timeframe: match.timeframe!,
+              ruleName: log.ruleName,
+            });
+            const fillTs = Date.now();
+            const anyFilled = copyRes.results.some((r) => r.status === 'filled');
+            if (anyFilled) {
+              autoTradeDedupRef.current.add(dedupKey);
+              saveExecutedDedupKeys(autoTradeDedupRef.current);
+              autoTradeLastAtBySymbolRef.current[sym] = fillTs;
+            }
+            for (const accRes of copyRes.results) {
+              pushAutoTradeLog({
+                id: accRes.orderId || `pg-${accRes.accountId}-${fillTs}-${Math.random().toString(36).slice(2, 6)}`,
+                timestampMs: fillTs,
+                status: accRes.status,
+                platform: accRes.accountId,
+                strategyTag: match.strategyTag!,
+                symbol: sym,
+                timeframe: match.timeframe!,
+                side: setup.side,
+                entryPrice: setup.entryPrice,
+                stopLoss: setup.stopLoss,
+                takeProfit: setup.takeProfit,
+                priceScale: setup.priceScale,
+                tickSize: setup.tickSize,
+                slSource: setup.slSource,
+                slDist: setup.slDist,
+                slPct: setup.slPct,
+                atrValue: setup.atrValue,
+                internalSwingLow: setup.internalSwingLow,
+                internalSwingHigh: setup.internalSwingHigh,
+                qty: accRes.qty ?? setup.qty,
+                notionalUsd: accRes.qty ? accRes.qty * setup.entryPrice : setup.notionalUsd,
+                marginUsd: setup.marginUsd,
+                leverage: cfg.leverage,
+                riskUsd: accRes.riskUsd ?? setup.riskUsd,
+                rewardUsd: setup.rewardUsd,
+                riskReward: setup.riskReward,
+                trailingSummary: setup.trailingSummary ?? undefined,
+                trailingActivationPrice: setup.trailingStop?.activationPrice ?? null,
+                trailingCallbackDist: setup.trailingStop?.callbackDist ?? null,
+                candleCloseMs: setup.candleCloseMs || closeTimeMs,
+                alertTriggeredAtMs,
+                latencyMs: Math.max(0, fillTs - alertTriggeredAtMs),
+                matchedEvents: match.matchedEvents,
+                ruleName: log.ruleName,
+                alertMessage,
+                summary: buildAutoTradeLogSummary({
+                  status: accRes.status,
+                  strategyTag: match.strategyTag!,
+                  side: setup.side,
+                  timeframe: match.timeframe!,
+                  ruleName: log.ruleName,
+                  matchedEvents: match.matchedEvents,
+                  slSource: setup.slSource,
+                  reason: accRes.reason,
+                }),
+                reason: `${copyRes.routingMode} · ${accRes.reason}`,
+                orderId: accRes.orderId,
+              });
+            }
+            void refreshBybitAccountRef.current?.();
+          }
+        } catch (err) {
+          const errTs = Date.now();
+          const reason = err instanceof Error ? err.message : 'Auto-trade execution failed';
+          pushAutoTradeLog({
+            id: `err-${errTs}-${sym}`,
+            timestampMs: errTs,
+            status: 'error',
+            platform: cfg.platform,
+            strategyTag: match.strategyTag!,
+            symbol: sym,
+            timeframe: match.timeframe!,
+            side: match.side!,
+            candleCloseMs: closeTimeMs,
+            alertTriggeredAtMs,
+            latencyMs: Math.max(0, errTs - alertTriggeredAtMs),
+            matchedEvents: match.matchedEvents,
+            ruleName: log.ruleName,
+            alertMessage,
+            summary: buildAutoTradeLogSummary({
+              status: 'error',
+              strategyTag: match.strategyTag!,
+              side: match.side!,
+              timeframe: match.timeframe!,
+              ruleName: log.ruleName,
+              matchedEvents: match.matchedEvents,
+              reason,
+            }),
+            reason,
+          });
+        } finally {
+          autoTradeInFlightRef.current.delete(dedupKey);
+        }
+      };
+      void runAsync();
+    }
+  };
   const maximizeShortcutHint = shortcutConfig.bindings.toggleMaximizePane
     ? formatShortcutCombo(shortcutConfig.bindings.toggleMaximizePane)
     : undefined;
@@ -8619,6 +9184,35 @@ export default function App() {
           </div>
         )}
 
+        {!isDesktopViewport && !chartFullscreen && mobileTab === 'auto-trade' && (
+          <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-background">
+            <AutoTradePanel
+              symbol={activeSymbol}
+              interval={activePane.interval}
+              klines={activeKlines}
+              instrument={activeInstrument}
+              livePrice={tickers[activeSymbol]?.lastPrice}
+              config={autoTradeConfig}
+              onChangeConfig={handleUpdateAutoTradeConfig}
+              logs={autoTradeLogs}
+              onClearLogs={handleClearAutoTradeLogs}
+              smcRules={loadSmcSentinelRules()}
+              paperBalanceUsd={paperAccount.balanceUsd}
+              paperOpenPositionsCount={paperAccount.positions.length}
+              bybitAccountNames={bybitAccountNames}
+              bybitStatuses={bybitStatuses}
+              bybitDashboards={bybitDashboards}
+              instrumentsBySymbol={instrumentsBySymbol}
+              onSelectSymbol={(sym) => {
+                handleSelectSymbol(sym);
+                setMobileTab('chart');
+              }}
+              onExecuteManualPaperTest={handleManualAutoTradePaperTest}
+              compact
+            />
+          </div>
+        )}
+
         {!isDesktopViewport && !chartFullscreen && mobileTab === 'positions' && (
           <div className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-x-hidden lg:hidden bg-background">
             <MobilePositionsPanel
@@ -8893,6 +9487,29 @@ export default function App() {
                 />
               )}
 
+              {rightTab === 'auto-trade' && (
+                <AutoTradePanel
+                  symbol={activeSymbol}
+                  interval={activePane.interval}
+                  klines={activeKlines}
+                  instrument={activeInstrument}
+                  livePrice={tickers[activeSymbol]?.lastPrice}
+                  config={autoTradeConfig}
+                  onChangeConfig={handleUpdateAutoTradeConfig}
+                  logs={autoTradeLogs}
+                  onClearLogs={handleClearAutoTradeLogs}
+                  smcRules={loadSmcSentinelRules()}
+                  paperBalanceUsd={paperAccount.balanceUsd}
+                  paperOpenPositionsCount={paperAccount.positions.length}
+                  bybitAccountNames={bybitAccountNames}
+                  bybitStatuses={bybitStatuses}
+                  bybitDashboards={bybitDashboards}
+                  instrumentsBySymbol={instrumentsBySymbol}
+                  onSelectSymbol={handleSelectSymbol}
+                  onExecuteManualPaperTest={handleManualAutoTradePaperTest}
+                />
+              )}
+
               {rightTab === 'alerts' && (
                 <SmcAlertsPanel
                   symbol={activeSymbol}
@@ -9008,6 +9625,7 @@ export default function App() {
                   [
                     { id: 'watchlist', label: 'Watch', icon: List },
                     { id: 'trade', label: 'Trade', icon: Briefcase },
+                    { id: 'auto-trade', label: 'Auto', icon: Bot },
                     { id: 'alerts', label: 'Alerts', icon: Bell, badge: activeAlertCount },
                     { id: 'notes', label: 'Notes', icon: FileText },
                     { id: 'objects', label: 'Obj', icon: Layers },
@@ -9060,6 +9678,12 @@ export default function App() {
                         <SidebarMenuBadge className="top-0.5 right-0.5 min-w-[14px] h-[14px] px-1 rounded-full bg-primary text-primary-foreground text-[9px] font-mono-tabular font-bold">
                           {tab.badge > 9 ? '9+' : tab.badge}
                         </SidebarMenuBadge>
+                      )}
+                      {tab.id === 'auto-trade' && autoTradeConfig.enabled && (
+                        <span
+                          className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 animate-pulse ring-2 ring-sidebar"
+                          aria-hidden="true"
+                        />
                       )}
                     </SidebarMenuItem>
                   );
@@ -9215,6 +9839,7 @@ export default function App() {
           alertLogCount={alertLogs.length}
           noteCount={notes.length}
           replayActive={replayActive}
+          autoTradeArmed={autoTradeConfig.enabled}
           onSelectTab={handleMobileTabSelect}
         />
       )}

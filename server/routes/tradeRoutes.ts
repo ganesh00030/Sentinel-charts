@@ -23,6 +23,7 @@ import {
   type PlaceBybitOrderRequest,
 } from '../../shared/types.ts';
 import type { BybitOrderFillMonitor } from '../trading/bybitOrderFillMonitor.ts';
+import type { PropFirmGuardService } from '../trading/propFirmGuardService.ts';
 
 const SYMBOL_RE = /^[A-Z0-9]{2,20}$/;
 const ORDER_LINK_ID_RE = /^[a-zA-Z0-9_-]{1,36}$/;
@@ -252,7 +253,8 @@ async function lookupInstrument(
 export function createTradeRouter(
   db: AppDatabase,
   bybitRest?: BybitRestClient,
-  orderFillMonitor?: BybitOrderFillMonitor
+  orderFillMonitor?: BybitOrderFillMonitor,
+  propGuard?: PropFirmGuardService
 ): Router {
   const router = Router();
   router.use(createAuthMiddleware(db));
@@ -420,6 +422,7 @@ export function createTradeRouter(
       const client = new BybitPrivateClient(creds);
       const dashboard = await client.getDashboard(symbol);
       void orderFillMonitor?.processDashboardSnapshot(req.user!.id, accountSlot, dashboard).catch(() => {});
+      void propGuard?.processDashboardSnapshot(req.user!.id, accountSlot, dashboard).catch(() => {});
       res.json({ ...dashboard, accountSlot });
     } catch (err) {
       console.error('[trade] dashboard error', { userId: req.user!.id, slot: accountSlot, err });
@@ -540,7 +543,30 @@ export function createTradeRouter(
       return;
     }
 
+    let propGuardLockAcquired = false;
     try {
+      // Mandatory Prop-Firm Guard & Cross-Account Same-Ticker Mutex for ALL non-reduceOnly Bybit orders
+      // (reduceOnly closing orders always bypass locks so open risk can always be reduced)
+      if (!reduceOnly && propGuard) {
+        const guardCheck = await propGuard.acquirePreTradeGuardAndLock({
+          userId: req.user!.id,
+          accountId: accountSlot,
+          symbol,
+          side,
+          smcEventId: orderLinkId ?? null,
+        });
+        if (!guardCheck.allowed) {
+          res.status(409).json({
+            error: guardCheck.reason ?? 'Order blocked by Prop-Firm Drawdown / Ticker Conflict Guard.',
+            code: guardCheck.auditAction ?? 'PROP_GUARD_BLOCKED',
+            accountSlot,
+            symbol,
+          });
+          return;
+        }
+        propGuardLockAcquired = guardCheck.lockAcquired;
+      }
+
       const inst = await lookupInstrument(bybitRest, symbol);
       const tickSize = inst?.tickSize ?? 0;
       const qtyStep = inst?.qtyStep ?? 0;
@@ -608,6 +634,9 @@ export function createTradeRouter(
       }
       res.status(201).json(placed);
     } catch (err) {
+      if (propGuardLockAcquired && propGuard) {
+        propGuard.releaseLock(req.user!.id, symbol, accountSlot);
+      }
       console.error('[trade] order error', { userId: req.user!.id, slot: accountSlot, symbol, err });
       const mapped = mapBybitUpstreamError(err, 'Bybit order submission failed');
       res.status(mapped.status).json({ error: mapped.error });

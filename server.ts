@@ -17,11 +17,13 @@ import { assertAuthConfig, initAuthSigningSecret } from './server/auth/authServi
 import { createMarketRouter } from './server/routes/marketRoutes.ts';
 import { createUserRouter } from './server/routes/userRoutes.ts';
 import { createTradeRouter } from './server/routes/tradeRoutes.ts';
+import { createPropGuardRouter } from './server/routes/propGuardRoutes.ts';
 import { createAiRouter } from './server/routes/aiRoutes.ts';
 import { AlertWorker } from './server/alerts/alertWorker.ts';
 import { TelegramService } from './server/alerts/telegramService.ts';
 import { PaperTradingWorker } from './server/trading/paperTradingWorker.ts';
 import { BybitOrderFillMonitor } from './server/trading/bybitOrderFillMonitor.ts';
+import { PropFirmGuardService } from './server/trading/propFirmGuardService.ts';
 import { CryptocapUsdtDFeed } from './server/market/cryptocapFeed.ts';
 import {
   renderRuntimeFirebaseConfigScript,
@@ -216,6 +218,10 @@ async function startServer(): Promise<void> {
       await alertWorker.dispatchOrderFillNotification(userId, payload);
     },
   });
+  const propFirmGuard = new PropFirmGuardService(db, {
+    telegramService,
+    bybitRest,
+  });
 
   app.get('/healthz', (_req, res) => {
     res.status(200).json({ ok: true, service: 'sentinel-chart-bybit-backend' });
@@ -231,7 +237,8 @@ async function startServer(): Promise<void> {
     '/api/user',
     createUserRouter(db, bybitRest, alertWorker, telegramService, wsHub, paperTradingWorker)
   );
-  app.use('/api/trade', createTradeRouter(db, bybitRest, bybitOrderFillMonitor));
+  app.use('/api/trade', createTradeRouter(db, bybitRest, bybitOrderFillMonitor, propFirmGuard));
+  app.use('/api/prop-guard', createPropGuardRouter(db, propFirmGuard));
   app.use('/api/ai', createAiRouter(db));
 
   // Expose strictly public Firebase Web SDK identifiers at runtime so Render deployments
@@ -507,12 +514,14 @@ async function startServer(): Promise<void> {
       alertWorker.start();
       paperTradingWorker.start();
       bybitOrderFillMonitor.start();
+      propFirmGuard.start();
     });
   });
 
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    propFirmGuard.stop();
     bybitOrderFillMonitor.stop();
     paperTradingWorker.stop();
     alertWorker.stop();

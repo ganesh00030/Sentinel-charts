@@ -1,5 +1,5 @@
 import { memo, type ComponentType } from 'react';
-import { BarChart3, Bookmark, Briefcase, History, Layers } from 'lucide-react';
+import { BarChart3, Bookmark, Bot, Briefcase, History, Layers } from 'lucide-react';
 import { triggerHaptic } from '../lib/nativeBridge';
 import {
   SmcAlertsIcon,
@@ -14,6 +14,7 @@ export type MobileViewTab =
   | 'markets'
   | 'chart'
   | 'trade'
+  | 'auto-trade'
   | 'positions'
   | 'presets'
   | 'backtest'
@@ -30,6 +31,7 @@ interface MobileBottomNavProps {
   alertLogCount?: number;
   noteCount: number;
   replayActive: boolean;
+  autoTradeArmed?: boolean;
   onSelectTab: (tab: MobileViewTab) => void;
 }
 
@@ -41,6 +43,7 @@ export const MobileBottomNav = memo(function MobileBottomNav({
   alertLogCount = 0,
   noteCount,
   replayActive,
+  autoTradeArmed = false,
   onSelectTab,
 }: MobileBottomNavProps) {
   const items: Array<{
@@ -52,6 +55,7 @@ export const MobileBottomNav = memo(function MobileBottomNav({
     { id: 'markets', label: 'Watchlist', icon: SmcMarketsIcon },
     { id: 'chart', label: 'Chart', icon: SmcChartIcon },
     { id: 'trade', label: 'Trade', icon: Briefcase },
+    { id: 'auto-trade', label: 'Auto', icon: Bot, badge: autoTradeArmed },
     {
       id: 'positions',
       label: 'Positions',
@@ -134,7 +138,11 @@ export const MobileBottomNav = memo(function MobileBottomNav({
                   </Badge>
                 )}
                 {item.badge === true && (
-                  <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-primary" />
+                  <span
+                    className={`absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${
+                      item.id === 'auto-trade' ? 'bg-emerald-400 animate-pulse' : 'bg-primary'
+                    }`}
+                  />
                 )}
               </div>
               <span className="text-[8.5px] font-medium leading-none tracking-tight whitespace-nowrap">

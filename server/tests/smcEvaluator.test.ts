@@ -154,10 +154,14 @@ test('AppDatabase stores and retrieves smc_event_configs and merges smc_event_lo
   }
 });
 
-test('DEFAULT_SMC_SENTINEL_RULES matches the 12 JSON rules and 76 watchlist pairs with valid event IDs', () => {
-  assert.equal(DEFAULT_SMC_SENTINEL_RULES.length, 12);
-  assert.equal(DEFAULT_SMC_SENTINEL_RULES[0].id, 'al_fib_6279_rev');
+test('DEFAULT_SMC_SENTINEL_RULES matches the 13 JSON rules and 76 watchlist pairs with valid event IDs', () => {
+  assert.equal(DEFAULT_SMC_SENTINEL_RULES.length, 13);
+  assert.equal(DEFAULT_SMC_SENTINEL_RULES[0].id, 'smc-rule-1797618363376');
+  assert.equal(DEFAULT_SMC_SENTINEL_RULES[0].name, 'Ema Rsi');
+  assert.deepEqual(DEFAULT_SMC_SENTINEL_RULES[0].events, ['ema_rsi_trend']);
   assert.ok(DEFAULT_SMC_SENTINEL_RULES.some((r) => r.id === 'al_fib_6279_rev' && r.enabled));
+  const d41Rule = DEFAULT_SMC_SENTINEL_RULES.find((r) => r.id === 'smc-rule-1797187300790');
+  assert.deepEqual(d41Rule?.timeframes, ['1H', '4H', '1D', '15m']);
   const wd4Rule = DEFAULT_SMC_SENTINEL_RULES.find((r) => r.id === '6dc7fef7');
   assert.equal(wd4Rule?.name, 'WD4 C/B + Rsi');
   assert.deepEqual(wd4Rule?.timeframes, ['4H', '1D', '1W']);
@@ -235,7 +239,7 @@ test('DEFAULT_SMC_SENTINEL_RULES matches the 12 JSON rules and 76 watchlist pair
     { ...DEFAULT_SMC_SENTINEL_RULES[3], id: 'smc-rule-htf-fvg-dtap' },
   ]);
   assert.equal(upgraded.upgraded, true);
-  assert.equal(upgraded.rules.length, 12);
+  assert.equal(upgraded.rules.length, 13);
 
   const legacy74 = DEFAULT_ALERTS_WATCHLIST.filter((s) => s !== 'OKBUSDT' && s !== 'CLANKERUSDT');
   const upgraded74 = upgradeDefaultAlertsWatchlistIfNeeded(legacy74);
@@ -1409,8 +1413,8 @@ test('HTF FVG D-Tap fires immediately on LTF CHoCH/CISD even during a forming HT
     epochDb = new AppDatabase(epochDbPath);
     const replaced = epochDb.getSmcEventConfig(user.id);
     assert.ok(replaced);
-    assert.equal(replaced.rules.length, 12);
-    assert.equal(replaced.rules[0].id, 'al_fib_6279_rev');
+    assert.equal(replaced.rules.length, 13);
+    assert.equal(replaced.rules[0].id, 'smc-rule-1797618363376');
     assert.equal(replaced.watchlist.length, 76);
     assert.equal(replaced.watchlist[2], 'XAUUSDT');
 

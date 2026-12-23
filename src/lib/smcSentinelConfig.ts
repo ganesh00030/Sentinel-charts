@@ -402,12 +402,25 @@ export const ALL_SMC_EVENTS_MAP: Record<string, SmcEventDefinition> = Object.fro
   SMC_EVENT_GROUPS.flatMap((g) => g.events.map((ev) => [ev.id, ev]))
 );
 
-export const SMC_JSON_REPLACEMENT_EPOCH = '2026-12-14-json-12-v1';
+export const SMC_JSON_REPLACEMENT_EPOCH = '2026-12-23-json-13-v1';
 
 /** Exact 76 Bybit USDT linear perpetual pairs from the canonical alerts JSON */
 export const DEFAULT_ALERTS_WATCHLIST: string[] = [...DEFAULT_WATCHLIST_SYMBOLS];
 
 export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
+  {
+    id: 'smc-rule-1797618363376',
+    name: 'Ema Rsi',
+    enabled: true,
+    timeframes: ['1H', '4H', '15m', '1D'],
+    events: ['ema_rsi_trend'],
+    combine: 'all',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    channels: ['in_app', 'telegram', 'fcm'],
+    updatedAt: 1797620599369,
+  },
   {
     id: 'al_fib_6279_rev',
     name: 'Fib  V ch/csd',
@@ -425,14 +438,14 @@ export const DEFAULT_SMC_SENTINEL_RULES: SmcSentinelAlertRule[] = [
     id: 'smc-rule-1797187300790',
     name: 'D41 $$$ + csd',
     enabled: true,
-    timeframes: ['1H', '4H', '1D'],
+    timeframes: ['1H', '4H', '1D', '15m'],
     events: ['cisd_after_sweep'],
     combine: 'all',
     directions: ['bullish', 'bearish'],
     trendFilter: 'any',
     symbols: [],
     channels: ['in_app', 'telegram', 'fcm'],
-    updatedAt: 1797263001020,
+    updatedAt: 1797527648316,
   },
   {
     id: 'c5c0af6e',

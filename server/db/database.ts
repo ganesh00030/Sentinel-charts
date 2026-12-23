@@ -9,16 +9,31 @@ import {
   normalizeTrendlineGeometry,
   sanitizeBybitAccountName,
   upgradeDefaultWatchlistSymbolsIfNeeded,
+  type AccountDailyStateRecord,
   type AlertLogRecord,
   type AlertRuleRecord,
   type AlertTriggerFrequency,
   type AnalysisNoteRecord,
+  type AutoTradeAuditEventType,
+  type AutoTradeAuditLog,
+  type AutoTradeExecutionMode,
+  type AutoTradeOrderRecord,
+  type AutoTradeOrderStatus,
+  type AutoTradeSettings,
+  type AutoTradeTpMode,
+  type AutoTradeWatchlistOverride,
   type BybitAccountSlot,
   type ChartLayoutRecord,
   type DrawingRecord,
+  type ExchangeAccountGuardConfig,
+  type ExecutionAuditLogRecord,
   type PaperAccountState,
+  type PropGuardAuditAction,
+  type PropGuardRoutingMode,
   type SmcSentinelAlertRule,
+  type SymbolExecutionLockRecord,
   type TrendlineAlertGeometry,
+  type UpdateExchangeAccountGuardInput,
   type UserProfile,
 } from '../../shared/types.ts';
 import {
@@ -331,6 +346,182 @@ export class AppDatabase {
       );
       CREATE INDEX IF NOT EXISTS idx_ai_trade_rules_user_status ON ai_trade_rules(user_id, status, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_ai_trade_rules_active ON ai_trade_rules(status, symbol);
+
+      CREATE TABLE IF NOT EXISTS auto_trade_settings (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        execution_mode TEXT NOT NULL DEFAULT 'paper',
+        risk_pct REAL NOT NULL DEFAULT 1.0,
+        atr_period INTEGER NOT NULL DEFAULT 14,
+        atr_multiplier REAL NOT NULL DEFAULT 1.0,
+        tp_mode TEXT NOT NULL DEFAULT 'fixed_rr',
+        fixed_rr_ratio REAL NOT NULL DEFAULT 2.1,
+        breakeven_trigger_r REAL NOT NULL DEFAULT 1.0,
+        trailing_enabled INTEGER NOT NULL DEFAULT 1,
+        trailing_activation_r REAL NOT NULL DEFAULT 1.2,
+        trailing_callback_r REAL NOT NULL DEFAULT 0.5,
+        paper_fee_bps REAL NOT NULL DEFAULT 5.5,
+        paper_slippage_bps REAL NOT NULL DEFAULT 2.0,
+        leverage INTEGER NOT NULL DEFAULT 10,
+        max_concurrent_positions INTEGER NOT NULL DEFAULT 3,
+        max_leverage_cap INTEGER NOT NULL DEFAULT 20,
+        max_slippage_bps REAL NOT NULL DEFAULT 15.0,
+        max_spread_bps REAL NOT NULL DEFAULT 15.0,
+        daily_drawdown_limit_pct REAL NOT NULL DEFAULT 3.0,
+        max_consecutive_losses INTEGER NOT NULL DEFAULT 3,
+        circuit_breaker_paused INTEGER NOT NULL DEFAULT 0,
+        circuit_breaker_reason TEXT,
+        circuit_breaker_paused_at TEXT,
+        allowed_events_json TEXT NOT NULL,
+        allowed_timeframes_json TEXT NOT NULL,
+        cooldown_minutes INTEGER NOT NULL DEFAULT 15,
+        ignore_test_alerts INTEGER NOT NULL DEFAULT 1,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS auto_trade_watchlist (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        symbol TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        risk_pct_override REAL,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (user_id, symbol)
+      );
+
+      CREATE TABLE IF NOT EXISTS auto_trade_orders (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        smc_event_id TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL UNIQUE,
+        symbol TEXT NOT NULL,
+        side TEXT NOT NULL,
+        timeframe TEXT NOT NULL,
+        mode TEXT NOT NULL,
+        status TEXT NOT NULL,
+        broker_order_id TEXT,
+        entry_price REAL NOT NULL,
+        actual_fill_price REAL,
+        slippage_bps REAL,
+        stop_loss REAL NOT NULL,
+        take_profit REAL,
+        qty REAL NOT NULL,
+        filled_qty REAL NOT NULL DEFAULT 0,
+        risk_pct REAL NOT NULL,
+        risk_usd REAL NOT NULL,
+        atr_value REAL,
+        internal_swing_price REAL,
+        opposing_swing_price REAL,
+        fees_usd REAL NOT NULL DEFAULT 0,
+        realized_pnl_usd REAL,
+        broker_response_json TEXT,
+        error_message TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_auto_trade_orders_user ON auto_trade_orders(user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_auto_trade_orders_status ON auto_trade_orders(status, symbol);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_auto_trade_orders_event_sym ON auto_trade_orders(user_id, smc_event_id, symbol);
+
+      CREATE TABLE IF NOT EXISTS auto_trade_execution_logs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        smc_event_id TEXT NOT NULL,
+        order_id TEXT,
+        symbol TEXT NOT NULL,
+        side TEXT,
+        timeframe TEXT,
+        mode TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        internal_swing_price REAL,
+        atr_value REAL,
+        atr_multiplier REAL,
+        risk_pct_applied REAL,
+        entry_price REAL,
+        actual_fill_price REAL,
+        slippage_bps REAL,
+        stop_loss REAL,
+        take_profit REAL,
+        qty REAL,
+        broker_response_json TEXT,
+        message TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_auto_trade_logs_user ON auto_trade_execution_logs(user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_auto_trade_logs_event ON auto_trade_execution_logs(smc_event_id);
+
+      -- Multi-Account Prop-Firm Drawdown & Execution Guard (bybit_1 & bybit_2 ONLY; excludes PAPER)
+      CREATE TABLE IF NOT EXISTS exchange_accounts (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        account_id TEXT NOT NULL CHECK(account_id IN ('bybit_1', 'bybit_2')),
+        label TEXT NOT NULL,
+        is_enabled INTEGER NOT NULL DEFAULT 1,
+        starting_balance_usdt REAL NOT NULL DEFAULT 10000,
+        daily_dd_limit_usdt REAL,
+        daily_dd_limit_pct REAL DEFAULT 5.0,
+        overall_dd_floor_usdt REAL,
+        profit_target_usdt REAL,
+        profit_target_pct REAL DEFAULT 10.0,
+        risk_pct_override REAL,
+        daily_reset_cutoff_utc TEXT NOT NULL DEFAULT '00:00',
+        routing_mode TEXT NOT NULL DEFAULT 'ROTATE_ALTERNATING' CHECK(routing_mode IN ('ALLOW_BOTH_COPY', 'ROTATE_ALTERNATING', 'PRIMARY_ONLY')),
+        primary_account_id TEXT NOT NULL DEFAULT 'bybit_1' CHECK(primary_account_id IN ('bybit_1', 'bybit_2')),
+        flatten_on_breach INTEGER NOT NULL DEFAULT 0,
+        is_locked INTEGER NOT NULL DEFAULT 0,
+        lock_reason TEXT,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (user_id, account_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS account_daily_state (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        account_id TEXT NOT NULL CHECK(account_id IN ('bybit_1', 'bybit_2')),
+        trading_date TEXT NOT NULL,
+        start_of_day_equity REAL NOT NULL DEFAULT 0,
+        current_equity REAL NOT NULL DEFAULT 0,
+        realized_pnl REAL NOT NULL DEFAULT 0,
+        unrealized_pnl REAL NOT NULL DEFAULT 0,
+        daily_dd_used_usdt REAL NOT NULL DEFAULT 0,
+        is_daily_locked INTEGER NOT NULL DEFAULT 0,
+        is_overall_locked INTEGER NOT NULL DEFAULT 0,
+        is_target_reached INTEGER NOT NULL DEFAULT 0,
+        soft_warning_sent_at TEXT,
+        target_alert_sent_at TEXT,
+        lock_alert_sent_at TEXT,
+        locked_at TEXT,
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (user_id, account_id, trading_date)
+      );
+      CREATE INDEX IF NOT EXISTS idx_account_daily_state_lookup ON account_daily_state(user_id, account_id, trading_date DESC);
+
+      CREATE TABLE IF NOT EXISTS symbol_execution_locks (
+        symbol TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        owner_account_id TEXT NOT NULL CHECK(owner_account_id IN ('bybit_1', 'bybit_2')),
+        smc_event_id TEXT,
+        locked_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_symbol_execution_locks_user ON symbol_execution_locks(user_id, owner_account_id);
+
+      CREATE TABLE IF NOT EXISTS execution_audit_logs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        account_id TEXT NOT NULL,
+        symbol TEXT,
+        side TEXT,
+        smc_event_id TEXT,
+        action TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        details_json TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_execution_audit_logs_user ON execution_audit_logs(user_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_execution_audit_logs_sym ON execution_audit_logs(user_id, symbol, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS prop_guard_rotation_state (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        last_assigned_account_id TEXT CHECK(last_assigned_account_id IN ('bybit_1', 'bybit_2')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
     `);
 
     // Non-destructive column migration for existing SQLite databases
@@ -2212,6 +2403,1025 @@ export class AppDatabase {
       updatedAt: nextTs,
       ...(safeClientId ? { sourceClientId: safeClientId } : {}),
     };
+  }
+
+  // ==================== Automated Trade Execution (OMS / Risk / Audit) ====================
+
+  public getAutoTradeSettings(userId: string): AutoTradeSettings | null {
+    const row = this.db
+      .prepare('SELECT * FROM auto_trade_settings WHERE user_id = ?')
+      .get(userId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+
+    let allowedEvents: string[] = [];
+    let allowedTimeframes: AutoTradeSettings['allowedTimeframes'] = ['15m', '1H', '4H'];
+    try {
+      const parsed = JSON.parse(String(row.allowed_events_json ?? '[]'));
+      if (Array.isArray(parsed)) allowedEvents = parsed.map(String);
+    } catch {
+      allowedEvents = [];
+    }
+    try {
+      const parsed = JSON.parse(String(row.allowed_timeframes_json ?? '[]'));
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        allowedTimeframes = parsed.map(String) as AutoTradeSettings['allowedTimeframes'];
+      }
+    } catch {
+      allowedTimeframes = ['15m', '1H', '4H'];
+    }
+
+    return {
+      enabled: Number(row.enabled) === 1,
+      executionMode: (String(row.execution_mode ?? 'paper') as AutoTradeExecutionMode),
+      riskPct: Number(row.risk_pct ?? 1),
+      atrPeriod: Number(row.atr_period ?? 14),
+      atrMultiplier: Number(row.atr_multiplier ?? 1),
+      tpMode: (String(row.tp_mode ?? 'fixed_rr') as AutoTradeTpMode),
+      fixedRrRatio: Number(row.fixed_rr_ratio ?? 2.1),
+      breakevenTriggerR: Number(row.breakeven_trigger_r ?? 1),
+      trailingEnabled: Number(row.trailing_enabled) === 1,
+      trailingActivationR: Number(row.trailing_activation_r ?? 1.2),
+      trailingCallbackR: Number(row.trailing_callback_r ?? 0.5),
+      paperFeeBps: Number(row.paper_fee_bps ?? 5.5),
+      paperSlippageBps: Number(row.paper_slippage_bps ?? 2),
+      leverage: Number(row.leverage ?? 10),
+      maxConcurrentPositions: Number(row.max_concurrent_positions ?? 3),
+      maxLeverageCap: Number(row.max_leverage_cap ?? 20),
+      maxSlippageBps: Number(row.max_slippage_bps ?? 15),
+      maxSpreadBps: Number(row.max_spread_bps ?? 15),
+      dailyDrawdownLimitPct: Number(row.daily_drawdown_limit_pct ?? 3),
+      maxConsecutiveLosses: Number(row.max_consecutive_losses ?? 3),
+      circuitBreakerPaused: Number(row.circuit_breaker_paused) === 1,
+      circuitBreakerReason: row.circuit_breaker_reason ? String(row.circuit_breaker_reason) : null,
+      circuitBreakerPausedAt: row.circuit_breaker_paused_at ? String(row.circuit_breaker_paused_at) : null,
+      allowedEvents,
+      allowedTimeframes,
+      cooldownMinutes: Number(row.cooldown_minutes ?? 15),
+      ignoreTestAlerts: Number(row.ignore_test_alerts) !== 0,
+      updatedAt: String(row.updated_at ?? new Date().toISOString()),
+    };
+  }
+
+  public upsertAutoTradeSettings(
+    userId: string,
+    settings: AutoTradeSettings
+  ): AutoTradeSettings {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO auto_trade_settings (
+          user_id, enabled, execution_mode, risk_pct, atr_period, atr_multiplier,
+          tp_mode, fixed_rr_ratio, breakeven_trigger_r, trailing_enabled,
+          trailing_activation_r, trailing_callback_r, paper_fee_bps, paper_slippage_bps,
+          leverage, max_concurrent_positions, max_leverage_cap, max_slippage_bps,
+          max_spread_bps, daily_drawdown_limit_pct, max_consecutive_losses,
+          circuit_breaker_paused, circuit_breaker_reason, circuit_breaker_paused_at,
+          allowed_events_json, allowed_timeframes_json, cooldown_minutes,
+          ignore_test_alerts, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+          enabled = excluded.enabled,
+          execution_mode = excluded.execution_mode,
+          risk_pct = excluded.risk_pct,
+          atr_period = excluded.atr_period,
+          atr_multiplier = excluded.atr_multiplier,
+          tp_mode = excluded.tp_mode,
+          fixed_rr_ratio = excluded.fixed_rr_ratio,
+          breakeven_trigger_r = excluded.breakeven_trigger_r,
+          trailing_enabled = excluded.trailing_enabled,
+          trailing_activation_r = excluded.trailing_activation_r,
+          trailing_callback_r = excluded.trailing_callback_r,
+          paper_fee_bps = excluded.paper_fee_bps,
+          paper_slippage_bps = excluded.paper_slippage_bps,
+          leverage = excluded.leverage,
+          max_concurrent_positions = excluded.max_concurrent_positions,
+          max_leverage_cap = excluded.max_leverage_cap,
+          max_slippage_bps = excluded.max_slippage_bps,
+          max_spread_bps = excluded.max_spread_bps,
+          daily_drawdown_limit_pct = excluded.daily_drawdown_limit_pct,
+          max_consecutive_losses = excluded.max_consecutive_losses,
+          circuit_breaker_paused = excluded.circuit_breaker_paused,
+          circuit_breaker_reason = excluded.circuit_breaker_reason,
+          circuit_breaker_paused_at = excluded.circuit_breaker_paused_at,
+          allowed_events_json = excluded.allowed_events_json,
+          allowed_timeframes_json = excluded.allowed_timeframes_json,
+          cooldown_minutes = excluded.cooldown_minutes,
+          ignore_test_alerts = excluded.ignore_test_alerts,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        userId,
+        settings.enabled ? 1 : 0,
+        settings.executionMode,
+        settings.riskPct,
+        settings.atrPeriod,
+        settings.atrMultiplier,
+        settings.tpMode,
+        settings.fixedRrRatio,
+        settings.breakevenTriggerR,
+        settings.trailingEnabled ? 1 : 0,
+        settings.trailingActivationR,
+        settings.trailingCallbackR,
+        settings.paperFeeBps,
+        settings.paperSlippageBps,
+        settings.leverage,
+        settings.maxConcurrentPositions,
+        settings.maxLeverageCap,
+        settings.maxSlippageBps,
+        settings.maxSpreadBps,
+        settings.dailyDrawdownLimitPct,
+        settings.maxConsecutiveLosses,
+        settings.circuitBreakerPaused ? 1 : 0,
+        settings.circuitBreakerReason,
+        settings.circuitBreakerPausedAt,
+        JSON.stringify(settings.allowedEvents),
+        JSON.stringify(settings.allowedTimeframes),
+        settings.cooldownMinutes,
+        settings.ignoreTestAlerts ? 1 : 0,
+        now
+      );
+    this.notifyMutated();
+    return { ...settings, updatedAt: now };
+  }
+
+  public getAutoTradeWatchlistOverrides(userId: string): Record<string, AutoTradeWatchlistOverride> {
+    const rows = this.db
+      .prepare(
+        'SELECT symbol, enabled, risk_pct_override, updated_at FROM auto_trade_watchlist WHERE user_id = ?'
+      )
+      .all(userId) as Array<{
+      symbol: string;
+      enabled: number;
+      risk_pct_override: number | null;
+      updated_at: string;
+    }>;
+    const out: Record<string, AutoTradeWatchlistOverride> = {};
+    for (const r of rows) {
+      const sym = String(r.symbol).toUpperCase();
+      out[sym] = {
+        symbol: sym,
+        enabled: Number(r.enabled) === 1,
+        riskPctOverride:
+          typeof r.risk_pct_override === 'number' && Number.isFinite(r.risk_pct_override)
+            ? r.risk_pct_override
+            : null,
+        updatedAt: String(r.updated_at),
+      };
+    }
+    return out;
+  }
+
+  public setAutoTradeWatchlistOverride(
+    userId: string,
+    symbol: string,
+    enabled: boolean,
+    riskPctOverride: number | null
+  ): AutoTradeWatchlistOverride {
+    const sym = symbol.trim().toUpperCase();
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO auto_trade_watchlist (user_id, symbol, enabled, risk_pct_override, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, symbol) DO UPDATE SET
+           enabled = excluded.enabled,
+           risk_pct_override = excluded.risk_pct_override,
+           updated_at = excluded.updated_at`
+      )
+      .run(userId, sym, enabled ? 1 : 0, riskPctOverride, now);
+    this.notifyMutated();
+    return { symbol: sym, enabled, riskPctOverride, updatedAt: now };
+  }
+
+  private mapAutoTradeOrderRow(row: Record<string, unknown>): AutoTradeOrderRecord {
+    return {
+      id: String(row.id),
+      userId: String(row.user_id),
+      smcEventId: String(row.smc_event_id),
+      idempotencyKey: String(row.idempotency_key),
+      symbol: String(row.symbol),
+      side: row.side === 'Sell' ? 'Sell' : 'Buy',
+      timeframe: String(row.timeframe),
+      mode: String(row.mode) as AutoTradeExecutionMode,
+      status: String(row.status) as AutoTradeOrderStatus,
+      brokerOrderId: row.broker_order_id ? String(row.broker_order_id) : null,
+      entryPrice: Number(row.entry_price),
+      actualFillPrice: row.actual_fill_price === null ? null : Number(row.actual_fill_price),
+      slippageBps: row.slippage_bps === null ? null : Number(row.slippage_bps),
+      stopLoss: Number(row.stop_loss),
+      takeProfit: row.take_profit === null ? null : Number(row.take_profit),
+      qty: Number(row.qty),
+      filledQty: Number(row.filled_qty ?? 0),
+      riskPct: Number(row.risk_pct),
+      riskUsd: Number(row.risk_usd),
+      atrValue: row.atr_value === null ? null : Number(row.atr_value),
+      internalSwingPrice: row.internal_swing_price === null ? null : Number(row.internal_swing_price),
+      opposingSwingPrice: row.opposing_swing_price === null ? null : Number(row.opposing_swing_price),
+      feesUsd: Number(row.fees_usd ?? 0),
+      realizedPnlUsd: row.realized_pnl_usd === null ? null : Number(row.realized_pnl_usd),
+      brokerResponseJson: row.broker_response_json ? String(row.broker_response_json) : null,
+      errorMessage: row.error_message ? String(row.error_message) : null,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  public insertAutoTradeOrderIdempotent(order: Omit<AutoTradeOrderRecord, 'createdAt' | 'updatedAt'>): boolean {
+    const now = new Date().toISOString();
+    const res = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO auto_trade_orders (
+          id, user_id, smc_event_id, idempotency_key, symbol, side, timeframe, mode, status,
+          broker_order_id, entry_price, actual_fill_price, slippage_bps, stop_loss, take_profit,
+          qty, filled_qty, risk_pct, risk_usd, atr_value, internal_swing_price,
+          opposing_swing_price, fees_usd, realized_pnl_usd, broker_response_json,
+          error_message, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        order.id,
+        order.userId,
+        order.smcEventId,
+        order.idempotencyKey,
+        order.symbol,
+        order.side,
+        order.timeframe,
+        order.mode,
+        order.status,
+        order.brokerOrderId,
+        order.entryPrice,
+        order.actualFillPrice,
+        order.slippageBps,
+        order.stopLoss,
+        order.takeProfit,
+        order.qty,
+        order.filledQty,
+        order.riskPct,
+        order.riskUsd,
+        order.atrValue,
+        order.internalSwingPrice,
+        order.opposingSwingPrice,
+        order.feesUsd,
+        order.realizedPnlUsd,
+        order.brokerResponseJson,
+        order.errorMessage,
+        now,
+        now
+      );
+    if (res.changes > 0) this.notifyMutated();
+    return res.changes > 0;
+  }
+
+  public updateAutoTradeOrder(
+    orderId: string,
+    patch: Partial<{
+      status: AutoTradeOrderStatus;
+      brokerOrderId: string | null;
+      actualFillPrice: number | null;
+      slippageBps: number | null;
+      filledQty: number;
+      feesUsd: number;
+      realizedPnlUsd: number | null;
+      brokerResponseJson: string | null;
+      errorMessage: string | null;
+    }>
+  ): void {
+    const existing = this.db
+      .prepare('SELECT * FROM auto_trade_orders WHERE id = ?')
+      .get(orderId) as Record<string, unknown> | undefined;
+    if (!existing) return;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `UPDATE auto_trade_orders SET
+          status = ?, broker_order_id = ?, actual_fill_price = ?, slippage_bps = ?,
+          filled_qty = ?, fees_usd = ?, realized_pnl_usd = ?, broker_response_json = ?,
+          error_message = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        patch.status ?? String(existing.status),
+        patch.brokerOrderId !== undefined ? patch.brokerOrderId : existing.broker_order_id,
+        patch.actualFillPrice !== undefined ? patch.actualFillPrice : existing.actual_fill_price,
+        patch.slippageBps !== undefined ? patch.slippageBps : existing.slippage_bps,
+        patch.filledQty !== undefined ? patch.filledQty : Number(existing.filled_qty ?? 0),
+        patch.feesUsd !== undefined ? patch.feesUsd : Number(existing.fees_usd ?? 0),
+        patch.realizedPnlUsd !== undefined ? patch.realizedPnlUsd : existing.realized_pnl_usd,
+        patch.brokerResponseJson !== undefined ? patch.brokerResponseJson : existing.broker_response_json,
+        patch.errorMessage !== undefined ? patch.errorMessage : existing.error_message,
+        now,
+        orderId
+      );
+    this.notifyMutated();
+  }
+
+  public getAutoTradeOrders(userId: string, limit = 50): AutoTradeOrderRecord[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.trunc(limit)));
+    const rows = this.db
+      .prepare(
+        'SELECT * FROM auto_trade_orders WHERE user_id = ? ORDER BY created_at DESC LIMIT ?'
+      )
+      .all(userId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapAutoTradeOrderRow(r));
+  }
+
+  public listActiveAutoTradeOrders(userId?: string): AutoTradeOrderRecord[] {
+    const rows = userId
+      ? (this.db
+          .prepare(
+            "SELECT * FROM auto_trade_orders WHERE user_id = ? AND status IN ('pending', 'open', 'partially_filled') ORDER BY created_at DESC"
+          )
+          .all(userId) as Array<Record<string, unknown>>)
+      : (this.db
+          .prepare(
+            "SELECT * FROM auto_trade_orders WHERE status IN ('pending', 'open', 'partially_filled') ORDER BY created_at DESC"
+          )
+          .all() as Array<Record<string, unknown>>);
+    return rows.map((r) => this.mapAutoTradeOrderRow(r));
+  }
+
+  public insertAutoTradeExecutionLog(
+    log: Omit<AutoTradeAuditLog, 'createdAt'>
+  ): AutoTradeAuditLog {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO auto_trade_execution_logs (
+          id, user_id, smc_event_id, order_id, symbol, side, timeframe, mode, event_type,
+          internal_swing_price, atr_value, atr_multiplier, risk_pct_applied,
+          entry_price, actual_fill_price, slippage_bps, stop_loss, take_profit, qty,
+          broker_response_json, message, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        log.id,
+        log.userId,
+        log.smcEventId,
+        log.orderId,
+        log.symbol,
+        log.side,
+        log.timeframe,
+        log.mode,
+        log.eventType,
+        log.internalSwingPrice,
+        log.atrValue,
+        log.atrMultiplier,
+        log.riskPctApplied,
+        log.entryPrice,
+        log.actualFillPrice,
+        log.slippageBps,
+        log.stopLoss,
+        log.takeProfit,
+        log.qty,
+        log.brokerResponseJson,
+        log.message,
+        now
+      );
+    this.notifyMutated();
+    return { ...log, createdAt: now };
+  }
+
+  public getAutoTradeExecutionLogs(userId: string, limit = 100): AutoTradeAuditLog[] {
+    const safeLimit = Math.max(1, Math.min(300, Math.trunc(limit)));
+    const rows = this.db
+      .prepare(
+        'SELECT * FROM auto_trade_execution_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?'
+      )
+      .all(userId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      id: String(row.id),
+      userId: String(row.user_id),
+      smcEventId: String(row.smc_event_id),
+      orderId: row.order_id ? String(row.order_id) : null,
+      symbol: String(row.symbol),
+      side: row.side === 'Buy' ? 'Buy' : row.side === 'Sell' ? 'Sell' : null,
+      timeframe: row.timeframe ? String(row.timeframe) : null,
+      mode: String(row.mode) as AutoTradeExecutionMode,
+      eventType: String(row.event_type) as AutoTradeAuditEventType,
+      internalSwingPrice: row.internal_swing_price === null ? null : Number(row.internal_swing_price),
+      atrValue: row.atr_value === null ? null : Number(row.atr_value),
+      atrMultiplier: row.atr_multiplier === null ? null : Number(row.atr_multiplier),
+      riskPctApplied: row.risk_pct_applied === null ? null : Number(row.risk_pct_applied),
+      entryPrice: row.entry_price === null ? null : Number(row.entry_price),
+      actualFillPrice: row.actual_fill_price === null ? null : Number(row.actual_fill_price),
+      slippageBps: row.slippage_bps === null ? null : Number(row.slippage_bps),
+      stopLoss: row.stop_loss === null ? null : Number(row.stop_loss),
+      takeProfit: row.take_profit === null ? null : Number(row.take_profit),
+      qty: row.qty === null ? null : Number(row.qty),
+      brokerResponseJson: row.broker_response_json ? String(row.broker_response_json) : null,
+      message: String(row.message),
+      createdAt: String(row.created_at),
+    }));
+  }
+
+  public getLastAutoTradeTimeForSymbol(userId: string, symbol: string): number {
+    const row = this.db
+      .prepare(
+        "SELECT created_at FROM auto_trade_orders WHERE user_id = ? AND symbol = ? AND status IN ('pending', 'open', 'partially_filled', 'filled') ORDER BY created_at DESC LIMIT 1"
+      )
+      .get(userId, symbol.toUpperCase()) as { created_at?: string } | undefined;
+    if (!row?.created_at) return 0;
+    const ms = Date.parse(row.created_at);
+    return Number.isFinite(ms) ? ms : 0;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Multi-Account Prop-Firm Drawdown & Execution Guard (bybit_1 & bybit_2 only)
+  // ---------------------------------------------------------------------------
+
+  private mapExchangeAccountRow(row: Record<string, unknown>): ExchangeAccountGuardConfig {
+    const accountId: BybitAccountSlot = row.account_id === 'bybit_2' ? 'bybit_2' : 'bybit_1';
+    const rawRouting = String(row.routing_mode ?? 'ROTATE_ALTERNATING');
+    const routingMode: PropGuardRoutingMode =
+      rawRouting === 'ALLOW_BOTH_COPY' || rawRouting === 'PRIMARY_ONLY'
+        ? rawRouting
+        : 'ROTATE_ALTERNATING';
+    const primaryAccountId: BybitAccountSlot =
+      row.primary_account_id === 'bybit_2' ? 'bybit_2' : 'bybit_1';
+    return {
+      accountId,
+      label: String(row.label ?? DEFAULT_BYBIT_ACCOUNT_NAMES[accountId]),
+      isEnabled: Number(row.is_enabled ?? 1) === 1,
+      startingBalanceUsdt: Number(row.starting_balance_usdt ?? 10000) || 10000,
+      dailyDdLimitUsdt:
+        row.daily_dd_limit_usdt === null || row.daily_dd_limit_usdt === undefined
+          ? null
+          : Number(row.daily_dd_limit_usdt),
+      dailyDdLimitPct:
+        row.daily_dd_limit_pct === null || row.daily_dd_limit_pct === undefined
+          ? null
+          : Number(row.daily_dd_limit_pct),
+      overallDdFloorUsdt:
+        row.overall_dd_floor_usdt === null || row.overall_dd_floor_usdt === undefined
+          ? null
+          : Number(row.overall_dd_floor_usdt),
+      profitTargetUsdt:
+        row.profit_target_usdt === null || row.profit_target_usdt === undefined
+          ? null
+          : Number(row.profit_target_usdt),
+      profitTargetPct:
+        row.profit_target_pct === null || row.profit_target_pct === undefined
+          ? null
+          : Number(row.profit_target_pct),
+      riskPctOverride:
+        row.risk_pct_override === null || row.risk_pct_override === undefined
+          ? null
+          : Number(row.risk_pct_override),
+      dailyResetCutoffUtc: /^\d{2}:\d{2}$/.test(String(row.daily_reset_cutoff_utc ?? ''))
+        ? String(row.daily_reset_cutoff_utc)
+        : '00:00',
+      routingMode,
+      primaryAccountId,
+      flattenOnBreach: Number(row.flatten_on_breach ?? 0) === 1,
+      isLocked: Number(row.is_locked ?? 0) === 1,
+      lockReason: row.lock_reason ? String(row.lock_reason) : null,
+      updatedAt: String(row.updated_at ?? new Date().toISOString()),
+    };
+  }
+
+  public ensureExchangeAccountConfig(
+    userId: string,
+    accountId: BybitAccountSlot
+  ): ExchangeAccountGuardConfig {
+    const slot: BybitAccountSlot = accountId === 'bybit_2' ? 'bybit_2' : 'bybit_1';
+    const existing = this.db
+      .prepare('SELECT * FROM exchange_accounts WHERE user_id = ? AND account_id = ?')
+      .get(userId, slot) as Record<string, unknown> | undefined;
+    if (existing) {
+      return this.mapExchangeAccountRow(existing);
+    }
+
+    const labels = this.getTradeAccountLabels(userId);
+    const defaultLabel = labels[slot] || (slot === 'bybit_1' ? 'CFT Bybit 1' : 'CFT Bybit 2');
+    // Inherit routing mode from sibling account if already configured
+    const siblingSlot: BybitAccountSlot = slot === 'bybit_1' ? 'bybit_2' : 'bybit_1';
+    const sibling = this.db
+      .prepare(
+        'SELECT routing_mode, primary_account_id FROM exchange_accounts WHERE user_id = ? AND account_id = ?'
+      )
+      .get(userId, siblingSlot) as
+      | { routing_mode?: string; primary_account_id?: string }
+      | undefined;
+    const routingMode =
+      sibling?.routing_mode === 'ALLOW_BOTH_COPY' || sibling?.routing_mode === 'PRIMARY_ONLY'
+        ? sibling.routing_mode
+        : 'ROTATE_ALTERNATING';
+    const primaryAccountId = sibling?.primary_account_id === 'bybit_2' ? 'bybit_2' : 'bybit_1';
+
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO exchange_accounts (
+          user_id, account_id, label, is_enabled, starting_balance_usdt,
+          daily_dd_limit_usdt, daily_dd_limit_pct, overall_dd_floor_usdt,
+          profit_target_usdt, profit_target_pct, risk_pct_override,
+          daily_reset_cutoff_utc, routing_mode, primary_account_id,
+          flatten_on_breach, is_locked, lock_reason, updated_at
+        ) VALUES (?, ?, ?, 1, 10000, NULL, 5.0, 9000, NULL, 10.0, NULL, '00:00', ?, ?, 0, 0, NULL, ?)`
+      )
+      .run(userId, slot, defaultLabel, routingMode, primaryAccountId, new Date().toISOString());
+
+    const row = this.db
+      .prepare('SELECT * FROM exchange_accounts WHERE user_id = ? AND account_id = ?')
+      .get(userId, slot) as Record<string, unknown>;
+    return this.mapExchangeAccountRow(row);
+  }
+
+  public getExchangeAccountConfigs(
+    userId: string
+  ): Record<BybitAccountSlot, ExchangeAccountGuardConfig> {
+    return {
+      bybit_1: this.ensureExchangeAccountConfig(userId, 'bybit_1'),
+      bybit_2: this.ensureExchangeAccountConfig(userId, 'bybit_2'),
+    };
+  }
+
+  public updateExchangeAccountConfig(
+    userId: string,
+    accountId: BybitAccountSlot,
+    patch: UpdateExchangeAccountGuardInput
+  ): ExchangeAccountGuardConfig {
+    const current = this.ensureExchangeAccountConfig(userId, accountId);
+    const nextLabel =
+      typeof patch.label === 'string' && patch.label.trim().length > 0
+        ? sanitizeBybitAccountName(patch.label, accountId)
+        : current.label;
+    const nextEnabled = typeof patch.isEnabled === 'boolean' ? patch.isEnabled : current.isEnabled;
+    const nextStart =
+      typeof patch.startingBalanceUsdt === 'number' &&
+      Number.isFinite(patch.startingBalanceUsdt) &&
+      patch.startingBalanceUsdt > 0
+        ? patch.startingBalanceUsdt
+        : current.startingBalanceUsdt;
+    const nextDailyUsdt =
+      patch.dailyDdLimitUsdt === undefined
+        ? current.dailyDdLimitUsdt
+        : patch.dailyDdLimitUsdt === null
+          ? null
+          : Math.max(0, patch.dailyDdLimitUsdt);
+    const nextDailyPct =
+      patch.dailyDdLimitPct === undefined
+        ? current.dailyDdLimitPct
+        : patch.dailyDdLimitPct === null
+          ? null
+          : Math.max(0, Math.min(100, patch.dailyDdLimitPct));
+    const nextFloor =
+      patch.overallDdFloorUsdt === undefined
+        ? current.overallDdFloorUsdt
+        : patch.overallDdFloorUsdt === null
+          ? null
+          : Math.max(0, patch.overallDdFloorUsdt);
+    const nextTargetUsdt =
+      patch.profitTargetUsdt === undefined
+        ? current.profitTargetUsdt
+        : patch.profitTargetUsdt === null
+          ? null
+          : Math.max(0, patch.profitTargetUsdt);
+    const nextTargetPct =
+      patch.profitTargetPct === undefined
+        ? current.profitTargetPct
+        : patch.profitTargetPct === null
+          ? null
+          : Math.max(0, patch.profitTargetPct);
+    const nextRiskOverride =
+      patch.riskPctOverride === undefined
+        ? current.riskPctOverride
+        : patch.riskPctOverride === null
+          ? null
+          : Math.max(0.05, Math.min(25, patch.riskPctOverride));
+    const nextCutoff =
+      typeof patch.dailyResetCutoffUtc === 'string' &&
+      /^([01]\d|2[0-3]):[0-5]\d$/.test(patch.dailyResetCutoffUtc.trim())
+        ? patch.dailyResetCutoffUtc.trim()
+        : current.dailyResetCutoffUtc;
+    const nextRouting: PropGuardRoutingMode =
+      patch.routingMode === 'ALLOW_BOTH_COPY' ||
+      patch.routingMode === 'ROTATE_ALTERNATING' ||
+      patch.routingMode === 'PRIMARY_ONLY'
+        ? patch.routingMode
+        : current.routingMode;
+    const nextPrimary: BybitAccountSlot =
+      patch.primaryAccountId === 'bybit_1' || patch.primaryAccountId === 'bybit_2'
+        ? patch.primaryAccountId
+        : current.primaryAccountId;
+    const nextFlatten =
+      typeof patch.flattenOnBreach === 'boolean'
+        ? patch.flattenOnBreach
+        : current.flattenOnBreach;
+    const nowIso = new Date().toISOString();
+
+    this.db
+      .prepare(
+        `UPDATE exchange_accounts SET
+          label = ?,
+          is_enabled = ?,
+          starting_balance_usdt = ?,
+          daily_dd_limit_usdt = ?,
+          daily_dd_limit_pct = ?,
+          overall_dd_floor_usdt = ?,
+          profit_target_usdt = ?,
+          profit_target_pct = ?,
+          risk_pct_override = ?,
+          daily_reset_cutoff_utc = ?,
+          routing_mode = ?,
+          primary_account_id = ?,
+          flatten_on_breach = ?,
+          updated_at = ?
+        WHERE user_id = ? AND account_id = ?`
+      )
+      .run(
+        nextLabel,
+        nextEnabled ? 1 : 0,
+        nextStart,
+        nextDailyUsdt,
+        nextDailyPct,
+        nextFloor,
+        nextTargetUsdt,
+        nextTargetPct,
+        nextRiskOverride,
+        nextCutoff,
+        nextRouting,
+        nextPrimary,
+        nextFlatten ? 1 : 0,
+        nowIso,
+        userId,
+        accountId
+      );
+
+    // Keep routing selector synchronized across both accounts
+    if (patch.routingMode !== undefined || patch.primaryAccountId !== undefined) {
+      this.ensureExchangeAccountConfig(userId, accountId === 'bybit_1' ? 'bybit_2' : 'bybit_1');
+      this.db
+        .prepare(
+          'UPDATE exchange_accounts SET routing_mode = ?, primary_account_id = ?, updated_at = ? WHERE user_id = ?'
+        )
+        .run(nextRouting, nextPrimary, nowIso, userId);
+    }
+
+    return this.ensureExchangeAccountConfig(userId, accountId);
+  }
+
+  public setExchangeAccountRouting(
+    userId: string,
+    routingMode: PropGuardRoutingMode,
+    primaryAccountId: BybitAccountSlot
+  ): void {
+    this.ensureExchangeAccountConfig(userId, 'bybit_1');
+    this.ensureExchangeAccountConfig(userId, 'bybit_2');
+    const nowIso = new Date().toISOString();
+    this.db
+      .prepare(
+        'UPDATE exchange_accounts SET routing_mode = ?, primary_account_id = ?, updated_at = ? WHERE user_id = ?'
+      )
+      .run(routingMode, primaryAccountId, nowIso, userId);
+  }
+
+  public setExchangeAccountLock(
+    userId: string,
+    accountId: BybitAccountSlot,
+    isLocked: boolean,
+    lockReason: string | null
+  ): void {
+    this.ensureExchangeAccountConfig(userId, accountId);
+    this.db
+      .prepare(
+        'UPDATE exchange_accounts SET is_locked = ?, lock_reason = ?, updated_at = ? WHERE user_id = ? AND account_id = ?'
+      )
+      .run(isLocked ? 1 : 0, lockReason, new Date().toISOString(), userId, accountId);
+  }
+
+  private mapAccountDailyStateRow(row: Record<string, unknown>): AccountDailyStateRecord & {
+    targetAlertSentAt: string | null;
+    lockAlertSentAt: string | null;
+  } {
+    return {
+      accountId: row.account_id === 'bybit_2' ? 'bybit_2' : 'bybit_1',
+      tradingDate: String(row.trading_date),
+      startOfDayEquity: Number(row.start_of_day_equity ?? 0) || 0,
+      currentEquity: Number(row.current_equity ?? 0) || 0,
+      realizedPnl: Number(row.realized_pnl ?? 0) || 0,
+      unrealizedPnl: Number(row.unrealized_pnl ?? 0) || 0,
+      dailyDdUsedUsdt: Number(row.daily_dd_used_usdt ?? 0) || 0,
+      isDailyLocked: Number(row.is_daily_locked ?? 0) === 1,
+      isOverallLocked: Number(row.is_overall_locked ?? 0) === 1,
+      isTargetReached: Number(row.is_target_reached ?? 0) === 1,
+      softWarningSentAt: row.soft_warning_sent_at ? String(row.soft_warning_sent_at) : null,
+      targetAlertSentAt: row.target_alert_sent_at ? String(row.target_alert_sent_at) : null,
+      lockAlertSentAt: row.lock_alert_sent_at ? String(row.lock_alert_sent_at) : null,
+      lockedAt: row.locked_at ? String(row.locked_at) : null,
+      updatedAt: String(row.updated_at ?? new Date().toISOString()),
+    };
+  }
+
+  public getOrCreateAccountDailyState(
+    userId: string,
+    accountId: BybitAccountSlot,
+    tradingDate: string,
+    fallbackStartEquity: number
+  ): AccountDailyStateRecord & {
+    targetAlertSentAt: string | null;
+    lockAlertSentAt: string | null;
+  } {
+    const existing = this.db
+      .prepare(
+        'SELECT * FROM account_daily_state WHERE user_id = ? AND account_id = ? AND trading_date = ?'
+      )
+      .get(userId, accountId, tradingDate) as Record<string, unknown> | undefined;
+    if (existing) {
+      return this.mapAccountDailyStateRow(existing);
+    }
+    const safeStart =
+      Number.isFinite(fallbackStartEquity) && fallbackStartEquity > 0 ? fallbackStartEquity : 0;
+    const nowIso = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO account_daily_state (
+          user_id, account_id, trading_date, start_of_day_equity, current_equity,
+          realized_pnl, unrealized_pnl, daily_dd_used_usdt,
+          is_daily_locked, is_overall_locked, is_target_reached,
+          soft_warning_sent_at, target_alert_sent_at, lock_alert_sent_at, locked_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL, ?)`
+      )
+      .run(userId, accountId, tradingDate, safeStart, safeStart, nowIso);
+    const created = this.db
+      .prepare(
+        'SELECT * FROM account_daily_state WHERE user_id = ? AND account_id = ? AND trading_date = ?'
+      )
+      .get(userId, accountId, tradingDate) as Record<string, unknown>;
+    return this.mapAccountDailyStateRow(created);
+  }
+
+  public upsertAccountDailyState(
+    userId: string,
+    state: AccountDailyStateRecord & {
+      targetAlertSentAt?: string | null;
+      lockAlertSentAt?: string | null;
+    }
+  ): void {
+    const nowIso = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO account_daily_state (
+          user_id, account_id, trading_date, start_of_day_equity, current_equity,
+          realized_pnl, unrealized_pnl, daily_dd_used_usdt,
+          is_daily_locked, is_overall_locked, is_target_reached,
+          soft_warning_sent_at, target_alert_sent_at, lock_alert_sent_at, locked_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(user_id, account_id, trading_date) DO UPDATE SET
+          start_of_day_equity = excluded.start_of_day_equity,
+          current_equity = excluded.current_equity,
+          realized_pnl = excluded.realized_pnl,
+          unrealized_pnl = excluded.unrealized_pnl,
+          daily_dd_used_usdt = excluded.daily_dd_used_usdt,
+          is_daily_locked = excluded.is_daily_locked,
+          is_overall_locked = excluded.is_overall_locked,
+          is_target_reached = excluded.is_target_reached,
+          soft_warning_sent_at = COALESCE(excluded.soft_warning_sent_at, account_daily_state.soft_warning_sent_at),
+          target_alert_sent_at = COALESCE(excluded.target_alert_sent_at, account_daily_state.target_alert_sent_at),
+          lock_alert_sent_at = COALESCE(excluded.lock_alert_sent_at, account_daily_state.lock_alert_sent_at),
+          locked_at = excluded.locked_at,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        userId,
+        state.accountId,
+        state.tradingDate,
+        state.startOfDayEquity,
+        state.currentEquity,
+        state.realizedPnl,
+        state.unrealizedPnl,
+        state.dailyDdUsedUsdt,
+        state.isDailyLocked ? 1 : 0,
+        state.isOverallLocked ? 1 : 0,
+        state.isTargetReached ? 1 : 0,
+        state.softWarningSentAt ?? null,
+        state.targetAlertSentAt ?? null,
+        state.lockAlertSentAt ?? null,
+        state.lockedAt ?? null,
+        nowIso
+      );
+  }
+
+  public clearDailyStateLocks(
+    userId: string,
+    accountId: BybitAccountSlot,
+    tradingDate: string
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE account_daily_state
+         SET is_daily_locked = 0, is_overall_locked = 0, is_target_reached = 0, locked_at = NULL, updated_at = ?
+         WHERE user_id = ? AND account_id = ? AND trading_date = ?`
+      )
+      .run(new Date().toISOString(), userId, accountId, tradingDate);
+  }
+
+  public listSymbolExecutionLocks(userId: string): SymbolExecutionLockRecord[] {
+    const rows = this.db
+      .prepare(
+        'SELECT symbol, owner_account_id, smc_event_id, locked_at FROM symbol_execution_locks WHERE user_id = ? ORDER BY locked_at DESC'
+      )
+      .all(userId) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      symbol: String(r.symbol),
+      ownerAccountId: r.owner_account_id === 'bybit_2' ? 'bybit_2' : 'bybit_1',
+      smcEventId: r.smc_event_id ? String(r.smc_event_id) : null,
+      lockedAt: String(r.locked_at),
+    }));
+  }
+
+  public getSymbolExecutionLock(symbol: string): (SymbolExecutionLockRecord & { userId: string }) | null {
+    const row = this.db
+      .prepare(
+        'SELECT symbol, user_id, owner_account_id, smc_event_id, locked_at FROM symbol_execution_locks WHERE symbol = ?'
+      )
+      .get(symbol.trim().toUpperCase()) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      symbol: String(row.symbol),
+      userId: String(row.user_id),
+      ownerAccountId: row.owner_account_id === 'bybit_2' ? 'bybit_2' : 'bybit_1',
+      smcEventId: row.smc_event_id ? String(row.smc_event_id) : null,
+      lockedAt: String(row.locked_at),
+    };
+  }
+
+  /**
+   * Atomic cross-account mutex acquisition using an immediate SQLite transaction.
+   * Ensures bybit_1 and bybit_2 can NEVER simultaneously hold or open the same ticker.
+   */
+  public tryAcquireSymbolExecutionLock(params: {
+    userId: string;
+    symbol: string;
+    ownerAccountId: BybitAccountSlot;
+    smcEventId?: string | null;
+  }): { acquired: boolean; existingLock: SymbolExecutionLockRecord | null } {
+    const sym = params.symbol.trim().toUpperCase();
+    const tx = this.db.transaction(() => {
+      const existing = this.db
+        .prepare(
+          'SELECT symbol, user_id, owner_account_id, smc_event_id, locked_at FROM symbol_execution_locks WHERE symbol = ?'
+        )
+        .get(sym) as Record<string, unknown> | undefined;
+
+      if (existing) {
+        const owner: BybitAccountSlot =
+          existing.owner_account_id === 'bybit_2' ? 'bybit_2' : 'bybit_1';
+        const existingUser = String(existing.user_id);
+        if (existingUser !== params.userId || owner !== params.ownerAccountId) {
+          return {
+            acquired: false,
+            existingLock: {
+              symbol: String(existing.symbol),
+              ownerAccountId: owner,
+              smcEventId: existing.smc_event_id ? String(existing.smc_event_id) : null,
+              lockedAt: String(existing.locked_at),
+            },
+          };
+        }
+        // Same owner account already holds this symbol mutex
+        return {
+          acquired: false,
+          existingLock: {
+            symbol: String(existing.symbol),
+            ownerAccountId: owner,
+            smcEventId: existing.smc_event_id ? String(existing.smc_event_id) : null,
+            lockedAt: String(existing.locked_at),
+          },
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      this.db
+        .prepare(
+          `INSERT INTO symbol_execution_locks (symbol, user_id, owner_account_id, smc_event_id, locked_at)
+           VALUES (?, ?, ?, ?, ?)`
+        )
+        .run(sym, params.userId, params.ownerAccountId, params.smcEventId ?? null, nowIso);
+      return { acquired: true, existingLock: null };
+    });
+
+    return tx.immediate();
+  }
+
+  public releaseSymbolExecutionLock(
+    userId: string,
+    symbol: string,
+    ownerAccountId?: BybitAccountSlot
+  ): boolean {
+    const sym = symbol.trim().toUpperCase();
+    if (ownerAccountId) {
+      const res = this.db
+        .prepare(
+          'DELETE FROM symbol_execution_locks WHERE user_id = ? AND symbol = ? AND owner_account_id = ?'
+        )
+        .run(userId, sym, ownerAccountId);
+      return res.changes > 0;
+    }
+    const res = this.db
+      .prepare('DELETE FROM symbol_execution_locks WHERE user_id = ? AND symbol = ?')
+      .run(userId, sym);
+    return res.changes > 0;
+  }
+
+  public recordExecutionAuditLog(input: {
+    userId: string;
+    accountId: BybitAccountSlot | 'system';
+    symbol?: string | null;
+    side?: 'Buy' | 'Sell' | null;
+    smcEventId?: string | null;
+    action: PropGuardAuditAction;
+    reason: string;
+    details?: Record<string, unknown> | null;
+  }): ExecutionAuditLogRecord {
+    const id = `pga-${randomUUID()}`;
+    const createdAt = new Date().toISOString();
+    const safeSym = input.symbol ? input.symbol.trim().toUpperCase() : null;
+    const detailsJson = input.details ? JSON.stringify(input.details) : null;
+    this.db
+      .prepare(
+        `INSERT INTO execution_audit_logs (
+          id, user_id, account_id, symbol, side, smc_event_id, action, reason, details_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        input.userId,
+        input.accountId,
+        safeSym,
+        input.side ?? null,
+        input.smcEventId ?? null,
+        input.action,
+        input.reason.slice(0, 600),
+        detailsJson,
+        createdAt
+      );
+    return {
+      id,
+      accountId: input.accountId,
+      symbol: safeSym,
+      side: input.side ?? null,
+      smcEventId: input.smcEventId ?? null,
+      action: input.action,
+      reason: input.reason.slice(0, 600),
+      detailsJson,
+      createdAt,
+    };
+  }
+
+  public listExecutionAuditLogs(userId: string, limit = 80): ExecutionAuditLogRecord[] {
+    const safeLimit = Math.max(1, Math.min(250, Math.round(limit)));
+    const rows = this.db
+      .prepare(
+        'SELECT * FROM execution_audit_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT ?'
+      )
+      .all(userId, safeLimit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      accountId:
+        r.account_id === 'bybit_1' || r.account_id === 'bybit_2' ? r.account_id : 'system',
+      symbol: r.symbol ? String(r.symbol) : null,
+      side: r.side === 'Buy' ? 'Buy' : r.side === 'Sell' ? 'Sell' : null,
+      smcEventId: r.smc_event_id ? String(r.smc_event_id) : null,
+      action: String(r.action) as PropGuardAuditAction,
+      reason: String(r.reason),
+      detailsJson: r.details_json ? String(r.details_json) : null,
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  public getPropGuardRotationAccount(userId: string): BybitAccountSlot | null {
+    const row = this.db
+      .prepare(
+        'SELECT last_assigned_account_id FROM prop_guard_rotation_state WHERE user_id = ?'
+      )
+      .get(userId) as { last_assigned_account_id?: string | null } | undefined;
+    if (row?.last_assigned_account_id === 'bybit_1' || row?.last_assigned_account_id === 'bybit_2') {
+      return row.last_assigned_account_id;
+    }
+    return null;
+  }
+
+  public setPropGuardRotationAccount(userId: string, accountId: BybitAccountSlot): void {
+    this.db
+      .prepare(
+        `INSERT INTO prop_guard_rotation_state (user_id, last_assigned_account_id, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           last_assigned_account_id = excluded.last_assigned_account_id,
+           updated_at = excluded.updated_at`
+      )
+      .run(userId, accountId, new Date().toISOString());
+  }
+
+  public listPropGuardCandidateUserIds(): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT DISTINCT user_id FROM bybit_trade_accounts
+         UNION
+         SELECT DISTINCT user_id FROM exchange_accounts`
+      )
+      .all() as Array<{ user_id: string }>;
+    return rows.map((r) => String(r.user_id)).filter(Boolean);
   }
 
   public countUsers(): number {

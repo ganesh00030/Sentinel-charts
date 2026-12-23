@@ -1403,4 +1403,62 @@ export async function askAiChartBot(payload: AiChartBotRequest): Promise<AiChart
   });
 }
 
+export async function getPropGuardStatus(): Promise<import('../../shared/types').PropGuardStatusResponse> {
+  return apiFetch('/api/prop-guard/status');
+}
 
+export async function syncPropGuardAccounts(
+  accountId?: BybitAccountSlot
+): Promise<import('../../shared/types').PropGuardStatusResponse> {
+  return apiFetch('/api/prop-guard/sync', {
+    method: 'POST',
+    body: JSON.stringify(accountId ? { accountId } : {}),
+  });
+}
+
+export async function updatePropGuardAccountConfig(
+  accountId: BybitAccountSlot,
+  patch: import('../../shared/types').UpdateExchangeAccountGuardInput
+): Promise<import('../../shared/types').PropGuardStatusResponse> {
+  return apiFetch(`/api/prop-guard/accounts/${encodeURIComponent(accountId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function updatePropGuardRouting(
+  routingMode: import('../../shared/types').PropGuardRoutingMode,
+  primaryAccountId: BybitAccountSlot
+): Promise<import('../../shared/types').PropGuardStatusResponse> {
+  return apiFetch('/api/prop-guard/routing', {
+    method: 'PATCH',
+    body: JSON.stringify({ routingMode, primaryAccountId }),
+  });
+}
+
+export async function manualUnlockPropGuardAccount(
+  accountId: BybitAccountSlot,
+  reason: string
+): Promise<import('../../shared/types').PropGuardStatusResponse> {
+  return apiFetch(`/api/prop-guard/accounts/${encodeURIComponent(accountId)}/unlock`, {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export async function releasePropGuardSymbolLock(
+  symbol: string
+): Promise<import('../../shared/types').PropGuardStatusResponse> {
+  return apiFetch(`/api/prop-guard/locks/${encodeURIComponent(symbol.trim().toUpperCase())}/release`, {
+    method: 'POST',
+  });
+}
+
+export async function executePropGuardCopyTrade(
+  payload: import('../../shared/types').PropGuardCopyTradeRequest
+): Promise<import('../../shared/types').PropGuardCopyTradeResponse> {
+  return apiFetch('/api/prop-guard/execute-copy', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}

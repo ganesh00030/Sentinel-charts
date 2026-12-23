@@ -1,0 +1,1010 @@
+import type {
+  AlertLogRecord,
+  BybitAccountSlot,
+  BybitInterval,
+  BybitKline,
+  BybitPerpInstrument,
+  PaperTrailingStopConfig,
+  SmcDirection,
+  SmcSentinelAlertRule,
+  SmcSentinelTimeframe,
+} from '../../shared/types.ts';
+import { computeATR } from '../chart/indicators.ts';
+import { extractLatestStructureExtremes } from '../chart/smc.ts';
+import { deriveDecimalsFromTickSize } from './format.ts';
+import { calculateTradeRisk } from './riskCalculator.ts';
+
+export type AutoTradePlatform = 'paper' | BybitAccountSlot;
+export type AutoTradeStrategyFocus = 'ema_csd' | 'ema' | 'csd' | 'rules';
+export type AutoTradeRiskMode = 'risk_pct' | 'risk_usd';
+export type AutoTradeSlMode = 'internal_swing' | 'atr' | 'hybrid';
+export type AutoTradeTpMode = 'fixed_and_trailing' | 'fixed_only' | 'trailing_only';
+export type AutoTradeTrailingCallbackMode = 'r' | 'atr';
+export type AutoTradeDirectionFilter = 'both' | 'long' | 'short';
+export type AutoTradeSymbolScope = 'all' | 'active';
+export type AutoTradeStrategyTag = 'EMA' | 'CSD' | 'EMA+CSD' | 'RULE';
+
+export const AUTO_TRADE_CONFIG_STORAGE_KEY = 'sentinel_auto_trade_config_v1';
+export const AUTO_TRADE_LOGS_STORAGE_KEY = 'sentinel_auto_trade_logs_v1';
+export const AUTO_TRADE_DEDUP_STORAGE_KEY = 'sentinel_auto_trade_dedup_v1';
+const MAX_AUTO_TRADE_LOGS = 50;
+const MAX_DEDUP_KEYS = 250;
+
+export const EMA_STRATEGY_EVENTS = [
+  { id: 'ema_rsi_trend', label: 'EMA 20/50/200 + RSI', shortLabel: 'EMA+RSI' },
+  { id: 'ema_bull', label: 'EMA 20/200 Bull Cross', shortLabel: 'EMA Bull' },
+  { id: 'ema_bear', label: 'EMA 20/200 Bear Cross', shortLabel: 'EMA Bear' },
+  { id: 'ema_cross_up', label: 'EMA200 Cross Up', shortLabel: 'EMA200 ↑' },
+  { id: 'ema_cross_down', label: 'EMA200 Cross Down', shortLabel: 'EMA200 ↓' },
+  { id: 'ema_touch', label: 'EMA200 Touch', shortLabel: 'EMA200 Tap' },
+] as const;
+
+export const CSD_STRATEGY_EVENTS = [
+  { id: 'cisd', label: 'CISD (State of Delivery)', shortLabel: 'CISD' },
+  { id: 'cisd_after_sweep', label: 'CISD + Liquidity Sweep', shortLabel: 'CISD+Sweep' },
+  { id: 'internal_ob_tap_cisd', label: 'OB Tap + CISD', shortLabel: 'OB+CISD' },
+  { id: 'fib_zone_reversal', label: 'Fib 62–79 Rev (CH/CSD)', shortLabel: 'Fib Rev' },
+] as const;
+
+export const EMA_EVENT_ID_SET = new Set<string>(EMA_STRATEGY_EVENTS.map((e) => e.id));
+export const CSD_EVENT_ID_SET = new Set<string>(CSD_STRATEGY_EVENTS.map((e) => e.id));
+
+const EVENT_SHORT_LABEL_MAP = new Map<string, string>([
+  ...EMA_STRATEGY_EVENTS.map((e): [string, string] => [e.id, e.shortLabel]),
+  ...CSD_STRATEGY_EVENTS.map((e): [string, string] => [e.id, e.shortLabel]),
+]);
+
+export function formatMatchedEventLabels(eventIds?: string[]): string[] {
+  if (!Array.isArray(eventIds) || eventIds.length === 0) return [];
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const raw of eventIds) {
+    const id = raw.trim().toLowerCase();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    labels.push(EVENT_SHORT_LABEL_MAP.get(id) ?? raw.replace(/_/g, ' '));
+  }
+  return labels;
+}
+
+export function buildAutoTradeLogSummary(params: {
+  status: AutoTradeExecutionLog['status'];
+  strategyTag: AutoTradeStrategyTag;
+  side: 'Buy' | 'Sell';
+  timeframe: SmcSentinelTimeframe;
+  ruleName?: string;
+  matchedEvents?: string[];
+  slSource?: string;
+  reason?: string;
+  simulated?: boolean;
+}): string {
+  const dirLabel = params.side === 'Buy' ? 'Bullish Long' : 'Bearish Short';
+  const eventLabels = formatMatchedEventLabels(params.matchedEvents);
+  const triggerParts: string[] = [];
+  if (params.ruleName?.trim()) triggerParts.push(`"${params.ruleName.trim()}"`);
+  if (eventLabels.length > 0) triggerParts.push(eventLabels.join(' + '));
+  const triggerDesc = triggerParts.length > 0 ? triggerParts.join(' · ') : `${params.strategyTag} signal`;
+
+  if (params.simulated) {
+    return `Manual ${params.timeframe} ${dirLabel} paper test on last closed candle${params.slSource ? ` · SL via ${params.slSource}` : ''}.`;
+  }
+  if (params.status === 'filled') {
+    return `${params.timeframe} candle close confirmed ${triggerDesc} → ${dirLabel} entry${params.slSource ? `, SL via ${params.slSource}` : ''}.`;
+  }
+  if (params.status === 'skipped') {
+    return `${params.timeframe} ${triggerDesc} (${dirLabel}) skipped: ${params.reason || 'rule filter'}.`;
+  }
+  return `${params.timeframe} ${triggerDesc} (${dirLabel}) failed: ${params.reason || 'execution error'}.`;
+}
+
+export const AUTO_TRADE_TIMEFRAMES: readonly SmcSentinelTimeframe[] = [
+  '15m',
+  '30m',
+  '1H',
+  '2H',
+  '4H',
+  '6H',
+  '12H',
+  '1D',
+  '1W',
+  'M',
+] as const;
+
+export const SMC_TF_TO_BYBIT_INTERVAL: Record<SmcSentinelTimeframe, BybitInterval> = {
+  '15m': '15',
+  '30m': '30',
+  '1H': '60',
+  '2H': '120',
+  '4H': '240',
+  '6H': '360',
+  '12H': '720',
+  '1D': 'D',
+  '1W': 'W',
+  M: 'M',
+};
+
+const INTERVAL_DURATION_MS: Record<BybitInterval, number> = {
+  '1': 60_000,
+  '3': 180_000,
+  '5': 300_000,
+  '15': 900_000,
+  '30': 1_800_000,
+  '60': 3_600_000,
+  '120': 7_200_000,
+  '240': 14_400_000,
+  '360': 21_600_000,
+  '720': 43_200_000,
+  D: 86_400_000,
+  W: 604_800_000,
+  M: 2_592_000_000,
+};
+
+export interface AutoTradeConfig {
+  enabled: boolean;
+  platform: AutoTradePlatform;
+  strategyFocus: AutoTradeStrategyFocus;
+  enabledEmaEvents: string[];
+  enabledCsdEvents: string[];
+  selectedRuleIds: string[];
+  directionFilter: AutoTradeDirectionFilter;
+  symbolScope: AutoTradeSymbolScope;
+  timeframes: SmcSentinelTimeframe[];
+  entryMode: 'candle_close';
+  riskMode: AutoTradeRiskMode;
+  riskValue: number;
+  leverage: number;
+  maxConcurrentPositions: number;
+  cooldownMinutes: number;
+  slMode: AutoTradeSlMode;
+  swingBufferTicks: number;
+  swingBufferPct: number;
+  atrPeriod: number;
+  atrMultiplier: number;
+  tpMode: AutoTradeTpMode;
+  fixedRrRatio: number;
+  trailingActivationR: number;
+  trailingCallbackMode: AutoTradeTrailingCallbackMode;
+  trailingCallbackValue: number;
+  trailingStepR: number;
+  ignoreTestAlerts: boolean;
+}
+
+export interface AutoTradeExecutionLog {
+  id: string;
+  timestampMs: number;
+  status: 'filled' | 'skipped' | 'error';
+  platform: AutoTradePlatform;
+  strategyTag: AutoTradeStrategyTag;
+  symbol: string;
+  timeframe: SmcSentinelTimeframe;
+  side: 'Buy' | 'Sell';
+  entryPrice?: number;
+  stopLoss?: number;
+  takeProfit?: number | null;
+  priceScale?: number;
+  tickSize?: number;
+  slSource?: string;
+  slDist?: number;
+  slPct?: number;
+  atrValue?: number | null;
+  internalSwingLow?: number | null;
+  internalSwingHigh?: number | null;
+  qty?: number;
+  notionalUsd?: number;
+  marginUsd?: number;
+  leverage?: number;
+  riskUsd?: number;
+  rewardUsd?: number | null;
+  riskReward?: number | null;
+  trailingSummary?: string;
+  trailingActivationPrice?: number | null;
+  trailingCallbackDist?: number | null;
+  candleCloseMs?: number;
+  alertTriggeredAtMs?: number;
+  latencyMs?: number;
+  matchedEvents?: string[];
+  ruleName?: string;
+  alertMessage?: string;
+  summary?: string;
+  reason: string;
+  orderId?: string;
+  simulated?: boolean;
+}
+
+export interface AutoTradeAlertMatch {
+  matched: boolean;
+  strategyTag: AutoTradeStrategyTag | null;
+  matchedEvents: string[];
+  side: 'Buy' | 'Sell' | null;
+  symbols: string[];
+  timeframe: SmcSentinelTimeframe | null;
+  reason?: string;
+}
+
+export interface AutoTradeComputedSetup {
+  valid: boolean;
+  error?: string;
+  symbol: string;
+  interval: BybitInterval;
+  side: 'Buy' | 'Sell';
+  entryPrice: number;
+  stopLoss: number;
+  takeProfit: number | null;
+  slSource: string;
+  slDist: number;
+  slPct: number;
+  atrValue: number | null;
+  internalSwingLow: number | null;
+  internalSwingHigh: number | null;
+  confirmedInternalSwingLow: number | null;
+  confirmedInternalSwingHigh: number | null;
+  qty: number;
+  notionalUsd: number;
+  marginUsd: number;
+  riskUsd: number;
+  rewardUsd: number | null;
+  riskReward: number | null;
+  trailingStop: PaperTrailingStopConfig | null;
+  trailingSummary: string | null;
+  candleTimeSec: number;
+  candleCloseMs: number;
+  priceScale: number;
+  tickSize: number;
+}
+
+export function createDefaultAutoTradeConfig(): AutoTradeConfig {
+  return {
+    enabled: false,
+    platform: 'paper',
+    strategyFocus: 'ema_csd',
+    enabledEmaEvents: ['ema_rsi_trend', 'ema_bull', 'ema_bear'],
+    enabledCsdEvents: ['cisd', 'cisd_after_sweep', 'internal_ob_tap_cisd', 'fib_zone_reversal'],
+    selectedRuleIds: [],
+    directionFilter: 'both',
+    symbolScope: 'all',
+    timeframes: ['15m', '1H', '4H'],
+    entryMode: 'candle_close',
+    riskMode: 'risk_pct',
+    riskValue: 1,
+    leverage: 10,
+    maxConcurrentPositions: 3,
+    cooldownMinutes: 15,
+    slMode: 'internal_swing',
+    swingBufferTicks: 5,
+    swingBufferPct: 0.08,
+    atrPeriod: 14,
+    atrMultiplier: 1.5,
+    tpMode: 'fixed_and_trailing',
+    fixedRrRatio: 2,
+    trailingActivationR: 1,
+    trailingCallbackMode: 'r',
+    trailingCallbackValue: 0.5,
+    trailingStepR: 0.25,
+    ignoreTestAlerts: true,
+  };
+}
+
+function clampFinite(value: unknown, fallback: number, min: number, max: number): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
+export function normalizeAutoTradeConfig(raw: unknown): AutoTradeConfig {
+  const def = createDefaultAutoTradeConfig();
+  if (!raw || typeof raw !== 'object') return def;
+  const src = raw as Partial<AutoTradeConfig>;
+
+  const platform: AutoTradePlatform =
+    src.platform === 'bybit_1' || src.platform === 'bybit_2' || src.platform === 'paper'
+      ? src.platform
+      : def.platform;
+
+  const strategyFocus: AutoTradeStrategyFocus =
+    src.strategyFocus === 'ema' ||
+    src.strategyFocus === 'csd' ||
+    src.strategyFocus === 'rules' ||
+    src.strategyFocus === 'ema_csd'
+      ? src.strategyFocus
+      : def.strategyFocus;
+
+  const directionFilter: AutoTradeDirectionFilter =
+    src.directionFilter === 'long' || src.directionFilter === 'short' || src.directionFilter === 'both'
+      ? src.directionFilter
+      : def.directionFilter;
+
+  const symbolScope: AutoTradeSymbolScope =
+    src.symbolScope === 'active' || src.symbolScope === 'all' ? src.symbolScope : def.symbolScope;
+
+  const riskMode: AutoTradeRiskMode =
+    src.riskMode === 'risk_usd' || src.riskMode === 'risk_pct' ? src.riskMode : def.riskMode;
+
+  const slMode: AutoTradeSlMode =
+    src.slMode === 'atr' || src.slMode === 'hybrid' || src.slMode === 'internal_swing'
+      ? src.slMode
+      : def.slMode;
+
+  const tpMode: AutoTradeTpMode =
+    src.tpMode === 'fixed_only' ||
+    src.tpMode === 'trailing_only' ||
+    src.tpMode === 'fixed_and_trailing'
+      ? src.tpMode
+      : def.tpMode;
+
+  const trailingCallbackMode: AutoTradeTrailingCallbackMode =
+    src.trailingCallbackMode === 'atr' || src.trailingCallbackMode === 'r'
+      ? src.trailingCallbackMode
+      : def.trailingCallbackMode;
+
+  const validTfSet = new Set<string>(AUTO_TRADE_TIMEFRAMES);
+  const rawTfs = Array.isArray(src.timeframes)
+    ? src.timeframes.filter((t): t is SmcSentinelTimeframe => typeof t === 'string' && validTfSet.has(t))
+    : def.timeframes;
+
+  const enabledEmaEvents = Array.isArray(src.enabledEmaEvents)
+    ? src.enabledEmaEvents.filter((id): id is string => typeof id === 'string' && EMA_EVENT_ID_SET.has(id))
+    : def.enabledEmaEvents;
+
+  const enabledCsdEvents = Array.isArray(src.enabledCsdEvents)
+    ? src.enabledCsdEvents.filter((id): id is string => typeof id === 'string' && CSD_EVENT_ID_SET.has(id))
+    : def.enabledCsdEvents;
+
+  const selectedRuleIds = Array.isArray(src.selectedRuleIds)
+    ? src.selectedRuleIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : def.selectedRuleIds;
+
+  return {
+    enabled: Boolean(src.enabled),
+    platform,
+    strategyFocus,
+    enabledEmaEvents: Array.from(new Set(enabledEmaEvents)),
+    enabledCsdEvents: Array.from(new Set(enabledCsdEvents)),
+    selectedRuleIds: Array.from(new Set(selectedRuleIds)),
+    directionFilter,
+    symbolScope,
+    timeframes: rawTfs.length > 0 ? Array.from(new Set(rawTfs)) : [...def.timeframes],
+    entryMode: 'candle_close',
+    riskMode,
+    riskValue: clampFinite(src.riskValue, def.riskValue, 0.05, riskMode === 'risk_pct' ? 25 : 100_000),
+    leverage: Math.round(clampFinite(src.leverage, def.leverage, 1, 100)),
+    maxConcurrentPositions: Math.round(clampFinite(src.maxConcurrentPositions, def.maxConcurrentPositions, 1, 20)),
+    cooldownMinutes: Math.round(clampFinite(src.cooldownMinutes, def.cooldownMinutes, 0, 1440)),
+    slMode,
+    swingBufferTicks: Math.round(clampFinite(src.swingBufferTicks, def.swingBufferTicks, 0, 500)),
+    swingBufferPct: clampFinite(src.swingBufferPct, def.swingBufferPct, 0, 5),
+    atrPeriod: Math.round(clampFinite(src.atrPeriod, def.atrPeriod, 5, 50)),
+    atrMultiplier: clampFinite(src.atrMultiplier, def.atrMultiplier, 0.25, 10),
+    tpMode,
+    fixedRrRatio: clampFinite(src.fixedRrRatio, def.fixedRrRatio, 0.5, 20),
+    trailingActivationR: clampFinite(src.trailingActivationR, def.trailingActivationR, 0.25, 10),
+    trailingCallbackMode,
+    trailingCallbackValue: clampFinite(src.trailingCallbackValue, def.trailingCallbackValue, 0.1, 10),
+    trailingStepR: clampFinite(src.trailingStepR, def.trailingStepR, 0, 2),
+    ignoreTestAlerts: typeof src.ignoreTestAlerts === 'boolean' ? src.ignoreTestAlerts : def.ignoreTestAlerts,
+  };
+}
+
+export function loadAutoTradeConfig(): AutoTradeConfig {
+  if (typeof window === 'undefined') return createDefaultAutoTradeConfig();
+  try {
+    const raw = window.localStorage.getItem(AUTO_TRADE_CONFIG_STORAGE_KEY);
+    if (!raw) return createDefaultAutoTradeConfig();
+    return normalizeAutoTradeConfig(JSON.parse(raw));
+  } catch {
+    return createDefaultAutoTradeConfig();
+  }
+}
+
+export function saveAutoTradeConfig(config: AutoTradeConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      AUTO_TRADE_CONFIG_STORAGE_KEY,
+      JSON.stringify(normalizeAutoTradeConfig(config))
+    );
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function loadAutoTradeLogs(): AutoTradeExecutionLog[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(AUTO_TRADE_LOGS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, MAX_AUTO_TRADE_LOGS) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveAutoTradeLogs(logs: AutoTradeExecutionLog[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      AUTO_TRADE_LOGS_STORAGE_KEY,
+      JSON.stringify(logs.slice(0, MAX_AUTO_TRADE_LOGS))
+    );
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function appendAutoTradeLog(
+  logs: AutoTradeExecutionLog[],
+  entry: AutoTradeExecutionLog
+): AutoTradeExecutionLog[] {
+  return [entry, ...logs].slice(0, MAX_AUTO_TRADE_LOGS);
+}
+
+export function loadExecutedDedupKeys(): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(AUTO_TRADE_DEDUP_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((s) => typeof s === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+export function saveExecutedDedupKeys(keys: Set<string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const arr = Array.from(keys).slice(-MAX_DEDUP_KEYS);
+    window.localStorage.setItem(AUTO_TRADE_DEDUP_STORAGE_KEY, JSON.stringify(arr));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function normalizeAlertTimeframe(raw: string | undefined | null): SmcSentinelTimeframe | null {
+  if (!raw) return null;
+  const s = raw.trim();
+  const upper = s.toUpperCase();
+  const map: Record<string, SmcSentinelTimeframe> = {
+    '15': '15m',
+    '15M': '15m',
+    '30': '30m',
+    '30M': '30m',
+    '60': '1H',
+    '1H': '1H',
+    '120': '2H',
+    '2H': '2H',
+    '240': '4H',
+    '4H': '4H',
+    '360': '6H',
+    '6H': '6H',
+    '720': '12H',
+    '12H': '12H',
+    D: '1D',
+    '1D': '1D',
+    W: '1W',
+    '1W': '1W',
+    M: 'M',
+    '1M': 'M',
+  };
+  return map[upper] ?? null;
+}
+
+export function mapTimeframeToBybitInterval(tf: SmcSentinelTimeframe): BybitInterval {
+  return SMC_TF_TO_BYBIT_INTERVAL[tf] ?? '15';
+}
+
+export function mapBybitIntervalToSmcTf(interval: BybitInterval): SmcSentinelTimeframe | null {
+  const entry = (Object.entries(SMC_TF_TO_BYBIT_INTERVAL) as Array<[SmcSentinelTimeframe, BybitInterval]>).find(
+    ([, v]) => v === interval
+  );
+  return entry ? entry[0] : null;
+}
+
+export function getCandleCloseMs(openTimeSec: number, interval: BybitInterval): number {
+  const openMs = Math.round(openTimeSec * 1000);
+  if (interval === 'M') {
+    const dt = new Date(openMs);
+    const y = dt.getUTCFullYear();
+    const m = dt.getUTCMonth();
+    return Date.UTC(m === 11 ? y + 1 : y, m === 11 ? 0 : m + 1, 1, 0, 0, 0, 0);
+  }
+  return openMs + (INTERVAL_DURATION_MS[interval] ?? 900_000);
+}
+
+/**
+ * Strictly excludes the live unclosed forming candle so entries, ATR, and internal swing
+ * high/low calculations never repaint on intrabar wicks.
+ */
+export function getClosedKlines(
+  klines: BybitKline[],
+  interval: BybitInterval,
+  nowMs = Date.now()
+): BybitKline[] {
+  if (!Array.isArray(klines) || klines.length === 0) return [];
+  const sorted = [...klines].sort((a, b) => a.time - b.time);
+  const closed = sorted.filter((k) => getCandleCloseMs(k.time, interval) <= nowMs + 1_000);
+  return closed;
+}
+
+export function quantizePriceToTick(
+  price: number,
+  tickSize: number,
+  mode: 'round' | 'floor' | 'ceil' = 'round'
+): number {
+  if (!Number.isFinite(price) || price <= 0) return 0;
+  const safeTick = Number.isFinite(tickSize) && tickSize > 0 ? tickSize : 0.01;
+  const decimals = deriveDecimalsFromTickSize(safeTick) ?? 2;
+  const scaled = price / safeTick;
+  const stepped =
+    mode === 'floor'
+      ? Math.floor(scaled + 1e-9)
+      : mode === 'ceil'
+        ? Math.ceil(scaled - 1e-9)
+        : Math.round(scaled);
+  return Number((stepped * safeTick).toFixed(Math.min(8, decimals)));
+}
+
+export function quantizeQtyToStep(qty: number, qtyStep: number, minOrderQty = 0): number {
+  if (!Number.isFinite(qty) || qty <= 0) return 0;
+  const safeStep = Number.isFinite(qtyStep) && qtyStep > 0 ? qtyStep : 0.001;
+  const decimals = Math.max(0, deriveDecimalsFromTickSize(safeStep) ?? 4);
+  const floored = Math.floor(qty / safeStep + 1e-9) * safeStep;
+  const rounded = Number(floored.toFixed(Math.min(8, decimals)));
+  if (minOrderQty > 0 && rounded < minOrderQty) return 0;
+  return rounded;
+}
+
+function inferDirectionFromAlert(log: AlertLogRecord): SmcDirection | null {
+  if (log.direction === 'bullish' || log.direction === 'bearish') return log.direction;
+  const hay = `${log.ruleName ?? ''} ${log.message ?? ''}`.toLowerCase();
+  const hasBull = /\b(bull|bullish|long|cross up|ema200 up|rsi up)\b/.test(hay);
+  const hasBear = /\b(bear|bearish|short|cross down|ema200 down|rsi down)\b/.test(hay);
+  if (hasBull && !hasBear) return 'bullish';
+  if (hasBear && !hasBull) return 'bearish';
+  return null;
+}
+
+function inferEventsFromAlertText(log: AlertLogRecord): string[] {
+  const events: string[] = [];
+  if (Array.isArray(log.eventIds)) {
+    for (const id of log.eventIds) {
+      if (typeof id === 'string' && id.trim()) events.push(id.trim().toLowerCase());
+    }
+  }
+  if (events.length > 0) return Array.from(new Set(events));
+
+  const hay = `${log.ruleName ?? ''} ${log.message ?? ''}`.toLowerCase();
+  if (hay.includes('cisd') && hay.includes('sweep')) events.push('cisd_after_sweep');
+  else if (hay.includes('ob tap') && (hay.includes('cisd') || hay.includes('csd'))) events.push('internal_ob_tap_cisd');
+  else if (hay.includes('fib') && (hay.includes('rev') || hay.includes('csd') || hay.includes('cisd'))) events.push('fib_zone_reversal');
+  else if (hay.includes('cisd') || hay.includes('csd')) events.push('cisd');
+
+  if (hay.includes('ema 20/50/200') || (hay.includes('ema') && hay.includes('rsi'))) events.push('ema_rsi_trend');
+  else if (hay.includes('ema bull') || hay.includes('ema 20/200 bull')) events.push('ema_bull');
+  else if (hay.includes('ema bear') || hay.includes('ema 20/200 bear')) events.push('ema_bear');
+  else if (hay.includes('ema200 cross up') || hay.includes('ema cross up')) events.push('ema_cross_up');
+  else if (hay.includes('ema200 cross down') || hay.includes('ema cross down')) events.push('ema_cross_down');
+  else if (hay.includes('ema200 touch') || hay.includes('ema touch')) events.push('ema_touch');
+
+  return Array.from(new Set(events));
+}
+
+export function matchAlertToAutoTrade(
+  log: AlertLogRecord,
+  config: AutoTradeConfig,
+  smcRules: SmcSentinelAlertRule[] = [],
+  activeSymbol?: string
+): AutoTradeAlertMatch {
+  const empty = (reason: string): AutoTradeAlertMatch => ({
+    matched: false,
+    strategyTag: null,
+    matchedEvents: [],
+    side: null,
+    symbols: [],
+    timeframe: null,
+    reason,
+  });
+
+  if (!config.enabled) return empty('Auto-trade is paused');
+  if (config.ignoreTestAlerts && log.message?.startsWith('[TEST]')) {
+    return empty('Test alert ignored');
+  }
+
+  const tf = normalizeAlertTimeframe(log.timeframe);
+  if (!tf) return empty('Alert missing timeframe');
+  if (!config.timeframes.includes(tf)) {
+    return empty(`Timeframe ${tf} not selected`);
+  }
+
+  const dir = inferDirectionFromAlert(log);
+  if (!dir) return empty('Neutral or ambiguous direction');
+  const side: 'Buy' | 'Sell' = dir === 'bullish' ? 'Buy' : 'Sell';
+  if (config.directionFilter === 'long' && side !== 'Buy') {
+    return empty('Short signal filtered (Long only)');
+  }
+  if (config.directionFilter === 'short' && side !== 'Sell') {
+    return empty('Long signal filtered (Short only)');
+  }
+
+  const rawSymbols =
+    Array.isArray(log.symbols) && log.symbols.length > 0
+      ? log.symbols
+      : log.symbol
+        ? [log.symbol]
+        : [];
+  const symbols = Array.from(
+    new Set(rawSymbols.map((s) => s.trim().toUpperCase()).filter(Boolean))
+  );
+  const scopedSymbols =
+    config.symbolScope === 'active' && activeSymbol
+      ? symbols.filter((s) => s === activeSymbol.trim().toUpperCase())
+      : symbols;
+
+  if (scopedSymbols.length === 0) {
+    return empty(
+      config.symbolScope === 'active'
+        ? `Pair not matching active chart (${activeSymbol ?? ''})`
+        : 'No symbol in alert'
+    );
+  }
+
+  const detectedEvents = inferEventsFromAlertText(log);
+  const emaHit = detectedEvents.filter(
+    (id) => EMA_EVENT_ID_SET.has(id) && config.enabledEmaEvents.includes(id)
+  );
+  const csdHit = detectedEvents.filter(
+    (id) => CSD_EVENT_ID_SET.has(id) && config.enabledCsdEvents.includes(id)
+  );
+
+  if (config.strategyFocus === 'rules') {
+    const selectedSet = new Set(config.selectedRuleIds);
+    const ruleIds = Array.isArray(log.ruleIds) ? log.ruleIds : [];
+    const matchedById = ruleIds.some((id) => selectedSet.has(id)) || selectedSet.has(log.alertId);
+    const matchedByName =
+      !matchedById &&
+      Boolean(log.ruleName) &&
+      smcRules.some(
+        (r) =>
+          selectedSet.has(r.id) &&
+          r.name.trim().toLowerCase() === (log.ruleName ?? '').trim().toLowerCase()
+      );
+    if (!matchedById && !matchedByName) {
+      return empty('Alert rule not selected in strategy rules');
+    }
+    const tag: AutoTradeStrategyTag =
+      emaHit.length > 0 && csdHit.length > 0
+        ? 'EMA+CSD'
+        : emaHit.length > 0
+          ? 'EMA'
+          : csdHit.length > 0
+            ? 'CSD'
+            : 'RULE';
+    return {
+      matched: true,
+      strategyTag: tag,
+      matchedEvents: detectedEvents,
+      side,
+      symbols: scopedSymbols,
+      timeframe: tf,
+    };
+  }
+
+  const wantEma = config.strategyFocus === 'ema_csd' || config.strategyFocus === 'ema';
+  const wantCsd = config.strategyFocus === 'ema_csd' || config.strategyFocus === 'csd';
+  const matchedEma = wantEma ? emaHit : [];
+  const matchedCsd = wantCsd ? csdHit : [];
+
+  if (matchedEma.length === 0 && matchedCsd.length === 0) {
+    const focusLabel =
+      config.strategyFocus === 'ema' ? 'EMA' : config.strategyFocus === 'csd' ? 'CSD' : 'EMA/CSD';
+    return empty(`Signal does not match active ${focusLabel} strategy events`);
+  }
+
+  const strategyTag: AutoTradeStrategyTag =
+    matchedEma.length > 0 && matchedCsd.length > 0
+      ? 'EMA+CSD'
+      : matchedEma.length > 0
+        ? 'EMA'
+        : 'CSD';
+
+  return {
+    matched: true,
+    strategyTag,
+    matchedEvents: [...matchedEma, ...matchedCsd],
+    side,
+    symbols: scopedSymbols,
+    timeframe: tf,
+  };
+}
+
+export function buildAutoTradeDedupKey(params: {
+  symbol: string;
+  timeframe: SmcSentinelTimeframe;
+  side: 'Buy' | 'Sell';
+  closeTimeMs: number;
+}): string {
+  return `${params.symbol.toUpperCase()}|${params.timeframe}|${params.side}|${Math.round(params.closeTimeMs)}`;
+}
+
+export function computeAutoTradeSetup(params: {
+  symbol: string;
+  interval: BybitInterval;
+  klines: BybitKline[];
+  side: 'Buy' | 'Sell';
+  config: AutoTradeConfig;
+  accountBalanceUsd: number;
+  instrument?: Pick<BybitPerpInstrument, 'priceScale' | 'tickSize' | 'qtyStep' | 'minOrderQty' | 'maxLeverage'> | null;
+  nowMs?: number;
+  fallbackEntryPrice?: number;
+}): AutoTradeComputedSetup {
+  const {
+    symbol,
+    interval,
+    klines,
+    side,
+    config,
+    accountBalanceUsd,
+    instrument,
+    nowMs = Date.now(),
+    fallbackEntryPrice,
+  } = params;
+
+  const isLong = side === 'Buy';
+  const rawClosed = getClosedKlines(klines, interval, nowMs);
+  const priceScale = instrument?.priceScale ?? (fallbackEntryPrice && fallbackEntryPrice < 1 ? 5 : fallbackEntryPrice && fallbackEntryPrice < 100 ? 3 : 2);
+  const tickSize =
+    instrument?.tickSize && instrument.tickSize > 0
+      ? instrument.tickSize
+      : Math.pow(10, -priceScale);
+  const qtyStep = instrument?.qtyStep && instrument.qtyStep > 0 ? instrument.qtyStep : 0.001;
+  const minOrderQty = instrument?.minOrderQty && instrument.minOrderQty > 0 ? instrument.minOrderQty : qtyStep;
+  const maxLev = instrument?.maxLeverage && instrument.maxLeverage > 0 ? instrument.maxLeverage : 100;
+  const effLeverage = Math.max(1, Math.min(config.leverage, maxLev));
+
+  const emptyErr = (error: string): AutoTradeComputedSetup => ({
+    valid: false,
+    error,
+    symbol,
+    interval,
+    side,
+    entryPrice: fallbackEntryPrice ?? 0,
+    stopLoss: 0,
+    takeProfit: null,
+    slSource: '—',
+    slDist: 0,
+    slPct: 0,
+    atrValue: null,
+    internalSwingLow: null,
+    internalSwingHigh: null,
+    confirmedInternalSwingLow: null,
+    confirmedInternalSwingHigh: null,
+    qty: 0,
+    notionalUsd: 0,
+    marginUsd: 0,
+    riskUsd: 0,
+    rewardUsd: null,
+    riskReward: null,
+    trailingStop: null,
+    trailingSummary: null,
+    candleTimeSec: 0,
+    candleCloseMs: 0,
+    priceScale,
+    tickSize,
+  });
+
+  if (rawClosed.length < 20) {
+    return emptyErr(`Need at least 20 closed candles (${rawClosed.length} available)`);
+  }
+
+  const lastClosed = rawClosed[rawClosed.length - 1];
+  const entryPrice = quantizePriceToTick(lastClosed.close, tickSize, 'round');
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0) {
+    return emptyErr('Invalid closed candle close price');
+  }
+
+  // ATR on strictly closed bars
+  const atrSeries = computeATR(rawClosed, config.atrPeriod);
+  const atrRaw = atrSeries.length > 0 ? atrSeries[atrSeries.length - 1].value : null;
+  const atrValue = atrRaw !== null && Number.isFinite(atrRaw) && atrRaw > 0 ? atrRaw : null;
+
+  // Non-repainting internal swing high / low on strictly closed bars
+  const extremes = extractLatestStructureExtremes(rawClosed, { swingLen: 50, internalLen: 5 });
+  const intSwingLow = extremes.internalSwingLow ?? extremes.confirmedInternalSwingLow;
+  const intSwingHigh = extremes.internalSwingHigh ?? extremes.confirmedInternalSwingHigh;
+
+  const bufferFromTicks = config.swingBufferTicks * tickSize;
+  const bufferFromPct = entryPrice * (config.swingBufferPct / 100);
+  const swingBuffer = Math.max(bufferFromTicks, bufferFromPct);
+
+  let swingSlRaw: number | null = null;
+  if (isLong && intSwingLow !== null && intSwingLow < entryPrice) {
+    swingSlRaw = intSwingLow - swingBuffer;
+  } else if (!isLong && intSwingHigh !== null && intSwingHigh > entryPrice) {
+    swingSlRaw = intSwingHigh + swingBuffer;
+  }
+
+  // Fallback to recent 5 closed candles low/high if structural swing is broken/on wrong side
+  let fallbackBarSwing = false;
+  if (swingSlRaw === null && (config.slMode === 'internal_swing' || config.slMode === 'hybrid')) {
+    const lookback = rawClosed.slice(-5);
+    const localExtreme = isLong
+      ? Math.min(...lookback.map((c) => c.low))
+      : Math.max(...lookback.map((c) => c.high));
+    const candidate = isLong ? localExtreme - swingBuffer : localExtreme + swingBuffer;
+    if ((isLong && candidate < entryPrice) || (!isLong && candidate > entryPrice)) {
+      swingSlRaw = candidate;
+      fallbackBarSwing = true;
+    }
+  }
+
+  const atrSlDist = atrValue !== null ? atrValue * config.atrMultiplier : null;
+  const atrSlRaw =
+    atrSlDist !== null ? (isLong ? entryPrice - atrSlDist : entryPrice + atrSlDist) : null;
+
+  let chosenSlRaw: number | null = null;
+  let slSource = '—';
+
+  if (config.slMode === 'atr') {
+    if (atrSlRaw !== null && atrSlRaw > 0) {
+      chosenSlRaw = atrSlRaw;
+      slSource = `${config.atrMultiplier}× ATR(${config.atrPeriod})`;
+    } else if (swingSlRaw !== null && swingSlRaw > 0) {
+      chosenSlRaw = swingSlRaw;
+      slSource = fallbackBarSwing ? '5-Bar Low/High (ATR n/a)' : 'Int. Swing (ATR n/a)';
+    }
+  } else if (config.slMode === 'internal_swing') {
+    if (swingSlRaw !== null && swingSlRaw > 0) {
+      chosenSlRaw = swingSlRaw;
+      slSource = fallbackBarSwing
+        ? `5-Bar ${isLong ? 'Low' : 'High'} + buf`
+        : `Int. Swing ${isLong ? 'Low' : 'High'} + buf`;
+    } else if (atrSlRaw !== null && atrSlRaw > 0) {
+      chosenSlRaw = atrSlRaw;
+      slSource = `${config.atrMultiplier}× ATR (Swing n/a)`;
+    }
+  } else {
+    // hybrid: pick whichever SL is wider (more breathing room)
+    if (swingSlRaw !== null && atrSlRaw !== null && swingSlRaw > 0 && atrSlRaw > 0) {
+      const swingDist = Math.abs(entryPrice - swingSlRaw);
+      const atrDist = Math.abs(entryPrice - atrSlRaw);
+      if (atrDist >= swingDist) {
+        chosenSlRaw = atrSlRaw;
+        slSource = `Hybrid · ${config.atrMultiplier}× ATR`;
+      } else {
+        chosenSlRaw = swingSlRaw;
+        slSource = `Hybrid · Int. ${isLong ? 'Low' : 'High'}`;
+      }
+    } else if (swingSlRaw !== null && swingSlRaw > 0) {
+      chosenSlRaw = swingSlRaw;
+      slSource = `Hybrid · Int. ${isLong ? 'Low' : 'High'}`;
+    } else if (atrSlRaw !== null && atrSlRaw > 0) {
+      chosenSlRaw = atrSlRaw;
+      slSource = `Hybrid · ${config.atrMultiplier}× ATR`;
+    }
+  }
+
+  if (chosenSlRaw === null || chosenSlRaw <= 0) {
+    return emptyErr('Unable to compute valid protective Stop Loss');
+  }
+
+  const stopLoss = quantizePriceToTick(chosenSlRaw, tickSize, isLong ? 'floor' : 'ceil');
+  if ((isLong && stopLoss >= entryPrice) || (!isLong && stopLoss <= entryPrice) || stopLoss <= 0) {
+    return emptyErr('Computed Stop Loss is too close to entry after tick rounding');
+  }
+
+  const slDist = Math.abs(entryPrice - stopLoss);
+  const slPct = (slDist / entryPrice) * 100;
+  if (slPct < 0.02) {
+    return emptyErr(`Stop Loss distance too tight (${slPct.toFixed(3)}%)`);
+  }
+
+  // Take Profit (Fixed R:R)
+  const useFixedTp = config.tpMode === 'fixed_only' || config.tpMode === 'fixed_and_trailing';
+  const rawTp = useFixedTp
+    ? isLong
+      ? entryPrice + slDist * config.fixedRrRatio
+      : entryPrice - slDist * config.fixedRrRatio
+    : null;
+  const takeProfit =
+    rawTp !== null && rawTp > 0
+      ? quantizePriceToTick(rawTp, tickSize, isLong ? 'ceil' : 'floor')
+      : null;
+
+  // Trailing Stop Loss config (compatible with PaperTrailingStopConfig)
+  const useTrailing = config.tpMode === 'trailing_only' || config.tpMode === 'fixed_and_trailing';
+  let trailingStop: PaperTrailingStopConfig | null = null;
+  let trailingSummary: string | null = null;
+
+  if (useTrailing) {
+    const rawCallbackDist =
+      config.trailingCallbackMode === 'atr' && atrValue !== null
+        ? atrValue * config.trailingCallbackValue
+        : slDist * config.trailingCallbackValue;
+    const callbackDist = Math.max(tickSize, quantizePriceToTick(rawCallbackDist, tickSize, 'round'));
+    const rawActivation = isLong
+      ? entryPrice + slDist * config.trailingActivationR
+      : entryPrice - slDist * config.trailingActivationR;
+    const activationPrice = quantizePriceToTick(rawActivation, tickSize, isLong ? 'ceil' : 'floor');
+    const stepSize =
+      config.trailingStepR > 0
+        ? Math.max(tickSize, quantizePriceToTick(slDist * config.trailingStepR, tickSize, 'round'))
+        : undefined;
+
+    trailingStop = {
+      callbackDist,
+      activationPrice,
+      ...(stepSize ? { stepSize } : {}),
+      activated: false,
+    };
+    const cbUnit = config.trailingCallbackMode === 'atr' ? 'ATR' : 'R';
+    trailingSummary = `Act +${config.trailingActivationR}R · Trail ${config.trailingCallbackValue}${cbUnit}`;
+  }
+
+  // Risk-first position sizing
+  const safeBalance = Number.isFinite(accountBalanceUsd) && accountBalanceUsd > 0 ? accountBalanceUsd : 0;
+  const sizingCalc = calculateTradeRisk({
+    side,
+    entryPrice,
+    takeProfit,
+    stopLoss,
+    sizingMode: config.riskMode === 'risk_pct' ? 'risk_pct_balance' : 'risk_usd',
+    sizingValue: config.riskValue,
+    accountBalanceUsd: safeBalance,
+    leverage: effLeverage,
+    tickSize,
+    qtyStep,
+  });
+
+  const qty = quantizeQtyToStep(sizingCalc.units, qtyStep, minOrderQty);
+  const notionalUsd = qty * entryPrice;
+  const marginUsd = effLeverage > 0 ? notionalUsd / effLeverage : notionalUsd;
+  const riskUsd = qty * slDist;
+  const rewardUsd = takeProfit !== null ? qty * Math.abs(takeProfit - entryPrice) : null;
+  const riskReward = takeProfit !== null && slDist > 0 ? Math.abs(takeProfit - entryPrice) / slDist : null;
+
+  const baseResult: AutoTradeComputedSetup = {
+    valid: true,
+    symbol,
+    interval,
+    side,
+    entryPrice,
+    stopLoss,
+    takeProfit,
+    slSource,
+    slDist,
+    slPct,
+    atrValue,
+    internalSwingLow: intSwingLow,
+    internalSwingHigh: intSwingHigh,
+    confirmedInternalSwingLow: extremes.confirmedInternalSwingLow,
+    confirmedInternalSwingHigh: extremes.confirmedInternalSwingHigh,
+    qty,
+    notionalUsd,
+    marginUsd,
+    riskUsd,
+    rewardUsd,
+    riskReward,
+    trailingStop,
+    trailingSummary,
+    candleTimeSec: lastClosed.time,
+    candleCloseMs: getCandleCloseMs(lastClosed.time, interval),
+    priceScale,
+    tickSize,
+  };
+
+  if (safeBalance <= 0) {
+    return { ...baseResult, valid: false, error: 'Account balance is $0.00' };
+  }
+  if (qty <= 0) {
+    return { ...baseResult, valid: false, error: `Size below min order qty (${minOrderQty})` };
+  }
+  if (marginUsd > safeBalance * 0.99) {
+    return {
+      ...baseResult,
+      valid: false,
+      error: `Required margin ($${marginUsd.toFixed(2)}) exceeds available balance ($${safeBalance.toFixed(2)})`,
+    };
+  }
+
+  return baseResult;
+}

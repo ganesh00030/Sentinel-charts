@@ -1935,7 +1935,325 @@ export interface WorkspaceBackupPayload {
   drawings: ChartDrawing[];
 }
 
+// ============================================================================
+// Automated SMC Trade Execution Module (OMS, Risk, Circuit Breakers, Audit Log)
+// ============================================================================
 
+export type AutoTradeExecutionMode = 'paper' | BybitAccountSlot;
+export type AutoTradeTpMode = 'fixed_rr' | 'opposing_swing' | 'trailing_only';
+export type AutoTradeOrderStatus =
+  | 'pending'
+  | 'open'
+  | 'partially_filled'
+  | 'filled'
+  | 'cancelled'
+  | 'rejected';
 
+export type AutoTradeAuditEventType =
+  | 'entry_filled'
+  | 'order_rejected'
+  | 'sl_tp_hit'
+  | 'circuit_breaker'
+  | 'kill_switch'
+  | 'skipped'
+  | 'cancelled';
 
+export interface AutoTradeSettings {
+  enabled: boolean;
+  executionMode: AutoTradeExecutionMode;
+  riskPct: number;
+  atrPeriod: number;
+  atrMultiplier: number;
+  tpMode: AutoTradeTpMode;
+  fixedRrRatio: number;
+  breakevenTriggerR: number;
+  trailingEnabled: boolean;
+  trailingActivationR: number;
+  trailingCallbackR: number;
+  paperFeeBps: number;
+  paperSlippageBps: number;
+  leverage: number;
+  maxConcurrentPositions: number;
+  maxLeverageCap: number;
+  maxSlippageBps: number;
+  maxSpreadBps: number;
+  dailyDrawdownLimitPct: number;
+  maxConsecutiveLosses: number;
+  circuitBreakerPaused: boolean;
+  circuitBreakerReason: string | null;
+  circuitBreakerPausedAt: string | null;
+  allowedEvents: string[];
+  allowedTimeframes: SmcSentinelTimeframe[];
+  cooldownMinutes: number;
+  ignoreTestAlerts: boolean;
+  updatedAt: string;
+}
 
+export interface AutoTradeWatchlistOverride {
+  symbol: string;
+  enabled: boolean;
+  riskPctOverride: number | null;
+  updatedAt: string;
+}
+
+export interface AutoTradeOrderRecord {
+  id: string;
+  userId: string;
+  smcEventId: string;
+  idempotencyKey: string;
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  timeframe: string;
+  mode: AutoTradeExecutionMode;
+  status: AutoTradeOrderStatus;
+  brokerOrderId: string | null;
+  entryPrice: number;
+  actualFillPrice: number | null;
+  slippageBps: number | null;
+  stopLoss: number;
+  takeProfit: number | null;
+  qty: number;
+  filledQty: number;
+  riskPct: number;
+  riskUsd: number;
+  atrValue: number | null;
+  internalSwingPrice: number | null;
+  opposingSwingPrice: number | null;
+  feesUsd: number;
+  realizedPnlUsd: number | null;
+  brokerResponseJson: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutoTradeAuditLog {
+  id: string;
+  userId: string;
+  smcEventId: string;
+  orderId: string | null;
+  symbol: string;
+  side: 'Buy' | 'Sell' | null;
+  timeframe: string | null;
+  mode: AutoTradeExecutionMode;
+  eventType: AutoTradeAuditEventType;
+  internalSwingPrice: number | null;
+  atrValue: number | null;
+  atrMultiplier: number | null;
+  riskPctApplied: number | null;
+  entryPrice: number | null;
+  actualFillPrice: number | null;
+  slippageBps: number | null;
+  stopLoss: number | null;
+  takeProfit: number | null;
+  qty: number | null;
+  brokerResponseJson: string | null;
+  message: string;
+  createdAt: string;
+}
+
+export interface AutoTradeCircuitBreakerState {
+  paused: boolean;
+  reason: string | null;
+  pausedAt: string | null;
+  dailyRealizedPnlUsd: number;
+  dailyDrawdownPct: number;
+  consecutiveLosses: number;
+  openOrdersCount: number;
+}
+
+export interface AutoTradeStateResponse {
+  settings: AutoTradeSettings;
+  alertsWatchlist: string[];
+  watchlistOverrides: Record<string, AutoTradeWatchlistOverride>;
+  circuitBreaker: AutoTradeCircuitBreakerState;
+  orders: AutoTradeOrderRecord[];
+  logs: AutoTradeAuditLog[];
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Account Prop-Firm Drawdown & Execution Guard (bybit_1 & bybit_2 only)
+// Completely excludes PAPER mode trades from all drawdown/floor/target logic.
+// ---------------------------------------------------------------------------
+
+export type PropGuardRoutingMode =
+  | 'ALLOW_BOTH_COPY'
+  | 'ROTATE_ALTERNATING'
+  | 'PRIMARY_ONLY';
+
+export type PropGuardLockReason =
+  | 'DAILY_DD_LIMIT'
+  | 'OVERALL_DD_FLOOR'
+  | 'PROFIT_TARGET_REACHED';
+
+export type PropGuardAuditAction =
+  | 'SKIPPED_CROSS_ACCOUNT_TICKER_CONFLICT'
+  | 'SKIPPED_ACCOUNT_LOCKED'
+  | 'SKIPPED_TARGET_REACHED'
+  | 'SKIPPED_ACCOUNT_DISABLED'
+  | 'SKIPPED_ACCOUNT_OFFLINE'
+  | 'SKIPPED_INVALID_SETUP'
+  | 'DAILY_DD_SOFT_WARNING'
+  | 'DAILY_DD_LOCKED'
+  | 'OVERALL_FLOOR_LOCKED'
+  | 'PROFIT_TARGET_REACHED'
+  | 'PENDING_ORDERS_CANCELLED'
+  | 'FLATTEN_ON_BREACH_EXECUTED'
+  | 'MANUAL_UNLOCK'
+  | 'LOCK_RELEASED'
+  | 'ORDER_ROUTED'
+  | 'ORDER_SUBMITTED'
+  | 'ORDER_FAILED'
+  | 'CONFIG_UPDATED'
+  | 'ROUTING_UPDATED';
+
+export interface ExchangeAccountGuardConfig {
+  accountId: BybitAccountSlot;
+  label: string;
+  isEnabled: boolean;
+  startingBalanceUsdt: number;
+  dailyDdLimitUsdt: number | null;
+  dailyDdLimitPct: number | null;
+  overallDdFloorUsdt: number | null;
+  profitTargetUsdt: number | null;
+  profitTargetPct: number | null;
+  riskPctOverride: number | null;
+  dailyResetCutoffUtc: string; // "HH:MM" UTC matching CFT daily reset window
+  routingMode: PropGuardRoutingMode;
+  primaryAccountId: BybitAccountSlot;
+  flattenOnBreach: boolean;
+  isLocked: boolean;
+  lockReason: string | null;
+  updatedAt: string;
+}
+
+export interface UpdateExchangeAccountGuardInput {
+  label?: string;
+  isEnabled?: boolean;
+  startingBalanceUsdt?: number;
+  dailyDdLimitUsdt?: number | null;
+  dailyDdLimitPct?: number | null;
+  overallDdFloorUsdt?: number | null;
+  profitTargetUsdt?: number | null;
+  profitTargetPct?: number | null;
+  riskPctOverride?: number | null;
+  dailyResetCutoffUtc?: string;
+  routingMode?: PropGuardRoutingMode;
+  primaryAccountId?: BybitAccountSlot;
+  flattenOnBreach?: boolean;
+}
+
+export interface AccountDailyStateRecord {
+  accountId: BybitAccountSlot;
+  tradingDate: string; // YYYY-MM-DD anchored to UTC reset cutoff
+  startOfDayEquity: number;
+  currentEquity: number;
+  realizedPnl: number;
+  unrealizedPnl: number;
+  dailyDdUsedUsdt: number;
+  isDailyLocked: boolean;
+  isOverallLocked: boolean;
+  isTargetReached: boolean;
+  softWarningSentAt: string | null;
+  lockedAt: string | null;
+  updatedAt: string;
+}
+
+export interface SymbolExecutionLockRecord {
+  symbol: string;
+  ownerAccountId: BybitAccountSlot;
+  smcEventId: string | null;
+  lockedAt: string;
+}
+
+export interface ExecutionAuditLogRecord {
+  id: string;
+  accountId: BybitAccountSlot | 'system';
+  symbol: string | null;
+  side: 'Buy' | 'Sell' | null;
+  smcEventId: string | null;
+  action: PropGuardAuditAction;
+  reason: string;
+  detailsJson: string | null;
+  createdAt: string;
+}
+
+export interface PropGuardComputedMetrics {
+  effectiveDailyDdLimitUsdt: number | null;
+  dailyDdUsedUsdt: number;
+  dailyDdUsedPct: number;
+  dailyDdRemainingUsdt: number | null;
+  softWarningTriggered: boolean;
+  overallDdFloorUsdt: number | null;
+  distanceToFloorUsdt: number | null;
+  effectiveProfitTargetUsdt: number | null;
+  distanceToTargetUsdt: number | null;
+  progressToTargetPct: number | null;
+  nextResetAtIso: string;
+  openPositionsCount: number;
+  pendingEntryOrdersCount: number;
+  activeSymbols: string[];
+}
+
+export interface PropGuardAccountSnapshot {
+  accountId: BybitAccountSlot;
+  connected: boolean;
+  environment: BybitAccountEnvironment | null;
+  apiKeyMask: string | null;
+  accountName: string;
+  config: ExchangeAccountGuardConfig;
+  dailyState: AccountDailyStateRecord;
+  metrics: PropGuardComputedMetrics;
+  activeLocks: SymbolExecutionLockRecord[];
+  lastSyncError: string | null;
+  lastSyncedAt: string | null;
+}
+
+export interface PropGuardStatusResponse {
+  paperExcluded: true;
+  routingMode: PropGuardRoutingMode;
+  primaryAccountId: BybitAccountSlot;
+  lastRotatedAccountId: BybitAccountSlot | null;
+  accounts: Record<BybitAccountSlot, PropGuardAccountSnapshot>;
+  symbolLocks: SymbolExecutionLockRecord[];
+  auditLogs: ExecutionAuditLogRecord[];
+  serverTimeIso: string;
+}
+
+export interface PropGuardCopyTradeRequest {
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  orderType: 'Market' | 'Limit';
+  entryPrice: number;
+  stopLoss: number;
+  takeProfit?: number | null;
+  trailingStopDist?: number | null;
+  trailingActivationPrice?: number | null;
+  globalRiskPct: number;
+  leverage?: number;
+  smcEventId?: string;
+  timeframe?: string;
+  ruleName?: string;
+}
+
+export interface PropGuardCopyTradeAccountResult {
+  accountId: BybitAccountSlot;
+  status: 'filled' | 'skipped' | 'error';
+  orderId?: string;
+  orderLinkId?: string;
+  qty?: number;
+  riskPctApplied?: number;
+  riskUsd?: number;
+  equityUsed?: number;
+  reason: string;
+  auditAction?: PropGuardAuditAction;
+}
+
+export interface PropGuardCopyTradeResponse {
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  routingMode: PropGuardRoutingMode;
+  smcEventId: string;
+  results: PropGuardCopyTradeAccountResult[];
+  symbolLocks: SymbolExecutionLockRecord[];
+}

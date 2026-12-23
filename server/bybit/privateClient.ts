@@ -695,7 +695,11 @@ export class BybitPrivateClient {
       .filter((f) => f.symbol.length > 0 && f.execQty > 0 && f.execPrice > 0 && f.execTime > 0);
   }
 
-  public async getClosedPnl(symbol?: string, limit = 50): Promise<BybitClosedPnlRecord[]> {
+  public async getClosedPnl(
+    symbol?: string,
+    limit = 50,
+    startTimeMs?: number
+  ): Promise<BybitClosedPnlRecord[]> {
     const safeLimit = Math.max(1, Math.min(100, Math.round(limit)));
     const params: Record<string, string> = {
       category: 'linear',
@@ -703,6 +707,9 @@ export class BybitPrivateClient {
     };
     if (symbol) {
       params.symbol = symbol;
+    }
+    if (typeof startTimeMs === 'number' && Number.isFinite(startTimeMs) && startTimeMs > 0) {
+      params.startTime = String(Math.floor(startTimeMs));
     }
 
     const result = await this.signedRequest<{
@@ -869,6 +876,53 @@ export class BybitPrivateClient {
       orderId,
     });
     return { orderId: String(res.orderId ?? orderId) };
+  }
+
+  /**
+   * Cancels all unfilled working ENTRY orders (never touching reduceOnly / TP / SL exit protection).
+   */
+  public async cancelPendingEntryOrders(): Promise<{ cancelledOrderIds: string[]; failedCount: number }> {
+    const openOrders = await this.getOpenOrders();
+    const entryOrders = openOrders.filter((ord) => {
+      if (ord.reduceOnly || ord.closeOnTrigger) return false;
+      const stopType = (ord.stopOrderType ?? '').toLowerCase();
+      if (
+        stopType.includes('takeprofit') ||
+        stopType.includes('stoploss') ||
+        stopType.includes('trailing') ||
+        stopType.includes('tpsl')
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const cancelledOrderIds: string[] = [];
+    let failedCount = 0;
+    for (const ord of entryOrders) {
+      try {
+        await this.cancelOrder(ord.symbol, ord.orderId);
+        cancelledOrderIds.push(ord.orderId);
+      } catch {
+        failedCount += 1;
+      }
+    }
+    return { cancelledOrderIds, failedCount };
+  }
+
+  /**
+   * Flattens an open position with a reduce-only Market order (used only when flatten_on_breach is enabled).
+   */
+  public async closePositionMarket(pos: BybitPosition): Promise<{ orderId: string; orderLinkId: string }> {
+    const closeSide: 'Buy' | 'Sell' = pos.side === 'Buy' ? 'Sell' : 'Buy';
+    return await this.placeOrder({
+      symbol: pos.symbol,
+      side: closeSide,
+      orderType: 'Market',
+      qty: pos.size,
+      reduceOnly: true,
+      ...(typeof pos.positionIdx === 'number' ? { positionIdx: pos.positionIdx } : {}),
+    });
   }
 
   public async amendOrder(params: {
