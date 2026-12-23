@@ -40,7 +40,9 @@ import {
   buildAutoTradeLogSummary,
   computeAutoTradeSetup,
   formatMatchedEventLabels,
+  getArmedPlatforms,
   mapBybitIntervalToSmcTf,
+  type AutoTradeBybitRoutingMode,
   type AutoTradeComputedSetup,
   type AutoTradeConfig,
   type AutoTradeExecutionLog,
@@ -49,6 +51,7 @@ import {
   type AutoTradeStrategyFocus,
   type AutoTradeTpMode,
 } from '../lib/autoTradeEngine';
+import { updatePropGuardRouting } from '../lib/api';
 import { formatPrice } from '../lib/format';
 import { triggerHaptic } from '../lib/nativeBridge';
 import { BybitLogoIcon, SentinelBotLogo } from './SentinelLogoIcon';
@@ -238,14 +241,69 @@ export const AutoTradePanel = memo(function AutoTradePanel({
     setJustSaved(false);
   };
 
+  const armedPlatforms = useMemo(() => getArmedPlatforms(config), [config]);
+  const draftArmedPlatforms = useMemo(() => getArmedPlatforms(draft), [draft]);
+  const bothDraftBybitArmed = Boolean(draft.armedAccounts?.bybit_1 && draft.armedAccounts?.bybit_2);
+  const bothConfigBybitArmed = Boolean(config.armedAccounts?.bybit_1 && config.armedAccounts?.bybit_2);
+
   const handleToggleArm = () => {
-    const next = { ...draft, enabled: !config.enabled };
+    const anyArmed = armedPlatforms.length > 0;
+    const nextArmed = anyArmed
+      ? { paper: false, bybit_1: false, bybit_2: false }
+      : {
+          paper: draft.platform === 'paper',
+          bybit_1: draft.platform === 'bybit_1',
+          bybit_2: draft.platform === 'bybit_2',
+        };
+    const next: AutoTradeConfig = {
+      ...draft,
+      armedAccounts: nextArmed,
+      enabled: nextArmed.paper || nextArmed.bybit_1 || nextArmed.bybit_2,
+    };
     setDraft(next);
     onChangeConfig(next);
     setJustSaved(true);
     void triggerHaptic('medium');
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(() => setJustSaved(false), 2000);
+  };
+
+  const handleToggleAccountArm = (target: AutoTradePlatform) => {
+    const cur = draft.armedAccounts ?? { paper: false, bybit_1: false, bybit_2: false };
+    const nextArmed = {
+      ...cur,
+      [target]: !cur[target],
+    };
+    const next: AutoTradeConfig = {
+      ...draft,
+      platform: target,
+      armedAccounts: nextArmed,
+      enabled: nextArmed.paper || nextArmed.bybit_1 || nextArmed.bybit_2,
+    };
+    setDraft(next);
+    onChangeConfig(next);
+    setJustSaved(true);
+    void triggerHaptic('medium');
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => setJustSaved(false), 1800);
+  };
+
+  const handleChangeBybitRouting = (
+    bybitRoutingMode: AutoTradeBybitRoutingMode,
+    bybitPrimaryAccount: BybitAccountSlot = draft.bybitPrimaryAccount
+  ) => {
+    const next: AutoTradeConfig = {
+      ...draft,
+      bybitRoutingMode,
+      bybitPrimaryAccount,
+    };
+    setDraft(next);
+    onChangeConfig(next);
+    void updatePropGuardRouting(bybitRoutingMode, bybitPrimaryAccount).catch(() => {});
+    setJustSaved(true);
+    void triggerHaptic('light');
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => setJustSaved(false), 1600);
   };
 
   const selectedPlatformBalance = useMemo(() => {
@@ -305,10 +363,23 @@ export const AutoTradePanel = memo(function AutoTradePanel({
   }, [config]);
 
   const armedDescription = useMemo(() => {
-    const platLabel =
-      config.platform === 'paper'
+    const formatPlat = (p: AutoTradePlatform) =>
+      p === 'paper'
         ? 'Sentinel Paper (Sim)'
-        : `${bybitAccountNames?.[config.platform] ?? DEFAULT_BYBIT_ACCOUNT_NAMES[config.platform]} (${getBybitEnvLabel(bybitStatuses?.[config.platform])})`;
+        : `${bybitAccountNames?.[p] ?? DEFAULT_BYBIT_ACCOUNT_NAMES[p]} (${p})`;
+    const activePlats = getArmedPlatforms(config);
+    const platLabel =
+      activePlats.length > 0
+        ? activePlats.map(formatPlat).join(' + ')
+        : formatPlat(config.platform);
+    const routingSummary =
+      config.armedAccounts?.bybit_1 && config.armedAccounts?.bybit_2
+        ? config.bybitRoutingMode === 'ALLOW_BOTH_COPY'
+          ? 'Copy Both (Mutex ON)'
+          : config.bybitRoutingMode === 'PRIMARY_ONLY'
+            ? `Primary Only (${config.bybitPrimaryAccount})`
+            : 'Rotate Alternating (Mutex ON)'
+        : null;
 
     const csdLabels = CSD_STRATEGY_EVENTS.filter((e) => config.enabledCsdEvents.includes(e.id)).map(
       (e) => e.shortLabel
@@ -359,6 +430,7 @@ export const AutoTradePanel = memo(function AutoTradePanel({
 
     return {
       platLabel,
+      routingSummary,
       strategyLines,
       dirText,
       pairText,
@@ -476,13 +548,22 @@ export const AutoTradePanel = memo(function AutoTradePanel({
             aria-checked={config.enabled}
             data-testid="auto-trade-arm-toggle"
             onClick={handleToggleArm}
+            title={
+              armedPlatforms.length > 0
+                ? 'Disarm all armed accounts'
+                : `Arm ${draft.platform}`
+            }
             className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold tracking-wide transition-all cursor-pointer border active:scale-95 ${
               config.enabled
                 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/45 hover:bg-emerald-500/30 shadow-[0_0_16px_-6px_rgba(16,185,129,0.7)]'
                 : 'bg-white/[0.05] text-foreground/85 border-white/[0.12] hover:bg-white/[0.1]'
             }`}
           >
-            {config.enabled ? 'ARMED' : 'ARM'}
+            {armedPlatforms.length > 1
+              ? `${armedPlatforms.length} ARMED`
+              : config.enabled
+                ? 'ARMED'
+                : 'ARM'}
           </button>
         </div>
       </div>
@@ -592,6 +673,12 @@ export const AutoTradePanel = memo(function AutoTradePanel({
             )}
 
             <div className="grid grid-cols-1 gap-0.5 pt-1 border-t border-white/[0.06] text-[10px] font-mono-tabular text-muted-foreground">
+              {bothConfigBybitArmed && armedDescription.routingSummary && (
+                <div>
+                  <span className="text-cyan-300/90">Bybit Routing:</span>{' '}
+                  {armedDescription.routingSummary}
+                </div>
+              )}
               <div>
                 <span className="text-foreground/75">Risk:</span>{' '}
                 {armedDescription.riskText} · {config.leverage}x · max {config.maxConcurrentPositions} open · {config.cooldownMinutes}m cooldown
@@ -606,9 +693,9 @@ export const AutoTradePanel = memo(function AutoTradePanel({
           </div>
         </GlassSection>
 
-        {/* 1. Trading Platform Selector */}
+        {/* 1. Independent Accounts (Paper / bybit_1 / bybit_2) */}
         <GlassSection
-          title="Trading Platform"
+          title="Accounts (Arm Individually)"
           icon={<Zap className="w-3.5 h-3.5" aria-hidden="true" />}
           accentClass={
             config.enabled
@@ -617,15 +704,14 @@ export const AutoTradePanel = memo(function AutoTradePanel({
           }
           rightSlot={
             <span className="text-[10px] font-mono-tabular text-muted-foreground">
-              {draft.platform === 'paper'
-                ? `${paperOpenPositionsCount}/${draft.maxConcurrentPositions} open`
-                : getBybitEnvLabel(selectedBybitStatus)}
+              {draftArmedPlatforms.length}/3 armed
             </span>
           }
         >
           <div className="grid grid-cols-1 gap-1.5">
             {(['paper', ...BYBIT_ACCOUNT_SLOTS] as AutoTradePlatform[]).map((platform) => {
               const isSelected = draft.platform === platform;
+              const isArmed = Boolean(draft.armedAccounts?.[platform]);
               const isPaper = platform === 'paper';
               const status = isPaper ? null : bybitStatuses?.[platform] ?? null;
               const bal = isPaper
@@ -634,19 +720,20 @@ export const AutoTradePanel = memo(function AutoTradePanel({
               const label = isPaper
                 ? 'Sentinel Paper'
                 : bybitAccountNames?.[platform] ?? DEFAULT_BYBIT_ACCOUNT_NAMES[platform];
-              const envText = isPaper ? 'SIM · LIVE FEED' : getBybitEnvLabel(status);
+              const envText = isPaper ? 'SIM · ISOLATED' : getBybitEnvLabel(status);
               const isConnected = isPaper || Boolean(status?.connected);
 
               return (
-                <button
+                <div
                   key={platform}
-                  type="button"
                   data-testid={`auto-trade-platform-${platform}`}
                   onClick={() => update({ platform })}
-                  className={`w-full px-2.5 py-2 rounded-lg border text-left flex items-center gap-2 transition-all cursor-pointer active:scale-[0.99] ${
-                    isSelected
-                      ? 'bg-primary/15 border-primary/45 text-foreground shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)]'
-                      : 'bg-white/[0.025] border-white/[0.07] text-muted-foreground hover:bg-white/[0.06] hover:text-foreground'
+                  className={`w-full px-2.5 py-2 rounded-lg border text-left flex items-center gap-2 transition-all cursor-pointer ${
+                    isArmed
+                      ? 'bg-emerald-500/[0.1] border-emerald-400/40 text-foreground shadow-[inset_0_1px_0_0_rgba(16,185,129,0.16)]'
+                      : isSelected
+                        ? 'bg-primary/15 border-primary/45 text-foreground shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08)]'
+                        : 'bg-white/[0.025] border-white/[0.07] text-muted-foreground hover:bg-white/[0.06] hover:text-foreground'
                   }`}
                 >
                   <div className="shrink-0">
@@ -657,10 +744,10 @@ export const AutoTradePanel = memo(function AutoTradePanel({
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="text-[11.5px] font-semibold truncate">{label}</span>
                       <span
-                        className={`text-[9px] font-mono-tabular uppercase px-1 py-0.2 rounded border ${
+                        className={`text-[8.5px] font-mono-tabular uppercase px-1 py-0.2 rounded border ${
                           isPaper
                             ? 'border-cyan-400/25 text-cyan-300 bg-cyan-500/10'
                             : isConnected
@@ -671,16 +758,102 @@ export const AutoTradePanel = memo(function AutoTradePanel({
                         {envText}
                       </span>
                     </div>
-                  </div>
-                  <div className="text-right shrink-0 font-mono-tabular">
-                    <div className="text-[11px] font-semibold text-foreground">
-                      {isConnected ? `$${bal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}
+                    <div className="text-[9.5px] font-mono-tabular text-muted-foreground">
+                      {isConnected
+                        ? `$${bal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                        : 'Offline'}
+                      {isPaper ? ` · ${paperOpenPositionsCount}/${draft.maxConcurrentPositions} open` : ` · ${platform}`}
                     </div>
                   </div>
-                </button>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isArmed}
+                    data-testid={`auto-trade-arm-${platform}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleToggleAccountArm(platform);
+                    }}
+                    className={`shrink-0 px-2 py-1 rounded-md text-[9.5px] font-bold uppercase tracking-wider border transition-all cursor-pointer active:scale-95 ${
+                      isArmed
+                        ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-200 shadow-[0_0_10px_-4px_rgba(16,185,129,0.8)]'
+                        : 'bg-white/[0.04] border-white/[0.12] text-muted-foreground hover:text-foreground hover:bg-white/[0.09]'
+                    }`}
+                  >
+                    {isArmed ? 'ARMED' : 'ARM'}
+                  </button>
+                </div>
               );
             })}
           </div>
+
+          {/* Bybit Routing Options: shown whenever BOTH bybit_1 and bybit_2 are armed */}
+          {bothDraftBybitArmed && (
+            <div
+              data-testid="auto-trade-bybit-routing"
+              className="rounded-lg border border-cyan-400/30 bg-cyan-500/[0.06] p-2 space-y-1.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[9.5px] font-bold uppercase tracking-wider text-cyan-200">
+                  Both Bybit Armed · Routing
+                </span>
+                <span className="text-[8.5px] font-mono-tabular text-cyan-300/85">
+                  Same-Ticker Mutex ON
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'ROTATE_ALTERNATING', label: 'Rotate' },
+                    { id: 'ALLOW_BOTH_COPY', label: 'Copy Both' },
+                    { id: 'PRIMARY_ONLY', label: 'Primary' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`auto-trade-routing-${opt.id}`}
+                    onClick={() => handleChangeBybitRouting(opt.id)}
+                    className={`py-1 px-1 rounded-md text-[10px] font-semibold border transition-colors cursor-pointer ${
+                      draft.bybitRoutingMode === opt.id
+                        ? 'bg-cyan-500/25 border-cyan-400/50 text-foreground'
+                        : 'bg-white/[0.03] border-white/[0.08] text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {draft.bybitRoutingMode === 'PRIMARY_ONLY' && (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9.5px] text-muted-foreground">Primary slot:</span>
+                  {BYBIT_ACCOUNT_SLOTS.map((slot) => (
+                    <button
+                      key={slot}
+                      type="button"
+                      onClick={() => handleChangeBybitRouting('PRIMARY_ONLY', slot)}
+                      className={`px-2 py-0.5 rounded text-[9.5px] font-mono-tabular border cursor-pointer ${
+                        draft.bybitPrimaryAccount === slot
+                          ? 'bg-cyan-500/25 border-cyan-400/45 text-cyan-200 font-bold'
+                          : 'bg-white/[0.03] border-white/[0.08] text-muted-foreground'
+                      }`}
+                    >
+                      {slot}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <p className="text-[9px] text-muted-foreground leading-snug">
+                {draft.bybitRoutingMode === 'ROTATE_ALTERNATING'
+                  ? 'Alternates new tickers between bybit_1 & bybit_2 so they never collide.'
+                  : draft.bybitRoutingMode === 'ALLOW_BOTH_COPY'
+                    ? 'Copies exact setup params to both enabled accounts; mutex blocks same-ticker conflicts.'
+                    : `Sends live Bybit alerts exclusively to ${draft.bybitPrimaryAccount}.`}{' '}
+                Paper remains completely isolated.
+              </p>
+            </div>
+          )}
+
           {selectedBybitOffline && (
             <div className="flex items-start gap-1.5 rounded-lg border border-amber-400/30 bg-amber-500/10 px-2.5 py-1.5 text-[10.5px] text-amber-200/95">
               <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-300" aria-hidden="true" />

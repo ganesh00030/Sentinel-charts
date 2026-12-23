@@ -15,6 +15,12 @@ import { deriveDecimalsFromTickSize } from './format.ts';
 import { calculateTradeRisk } from './riskCalculator.ts';
 
 export type AutoTradePlatform = 'paper' | BybitAccountSlot;
+export type AutoTradeBybitRoutingMode = 'ROTATE_ALTERNATING' | 'ALLOW_BOTH_COPY' | 'PRIMARY_ONLY';
+export interface AutoTradeArmedAccounts {
+  paper: boolean;
+  bybit_1: boolean;
+  bybit_2: boolean;
+}
 export type AutoTradeStrategyFocus = 'ema_csd' | 'ema' | 'csd' | 'rules';
 export type AutoTradeRiskMode = 'risk_pct' | 'risk_usd';
 export type AutoTradeSlMode = 'internal_swing' | 'atr' | 'hybrid';
@@ -27,6 +33,7 @@ export type AutoTradeStrategyTag = 'EMA' | 'CSD' | 'EMA+CSD' | 'RULE';
 export const AUTO_TRADE_CONFIG_STORAGE_KEY = 'sentinel_auto_trade_config_v1';
 export const AUTO_TRADE_LOGS_STORAGE_KEY = 'sentinel_auto_trade_logs_v1';
 export const AUTO_TRADE_DEDUP_STORAGE_KEY = 'sentinel_auto_trade_dedup_v1';
+export const AUTO_TRADE_UPDATED_AT_KEY = 'sentinel_auto_trade_updated_ms_v1';
 const MAX_AUTO_TRADE_LOGS = 50;
 const MAX_DEDUP_KEYS = 250;
 
@@ -142,6 +149,12 @@ const INTERVAL_DURATION_MS: Record<BybitInterval, number> = {
 export interface AutoTradeConfig {
   enabled: boolean;
   platform: AutoTradePlatform;
+  /** Individual arm switches keeping Paper, bybit_1, and bybit_2 completely independent. */
+  armedAccounts: AutoTradeArmedAccounts;
+  /** Routing rule used when BOTH bybit_1 and bybit_2 are armed simultaneously. */
+  bybitRoutingMode: AutoTradeBybitRoutingMode;
+  /** Target slot when bybitRoutingMode === 'PRIMARY_ONLY'. */
+  bybitPrimaryAccount: BybitAccountSlot;
   strategyFocus: AutoTradeStrategyFocus;
   enabledEmaEvents: string[];
   enabledCsdEvents: string[];
@@ -252,10 +265,29 @@ export interface AutoTradeComputedSetup {
   tickSize: number;
 }
 
+export function getArmedPlatforms(config: Pick<AutoTradeConfig, 'enabled' | 'platform' | 'armedAccounts'>): AutoTradePlatform[] {
+  const armed = config.armedAccounts;
+  const list: AutoTradePlatform[] = [];
+  if (armed) {
+    if (armed.paper) list.push('paper');
+    if (armed.bybit_1) list.push('bybit_1');
+    if (armed.bybit_2) list.push('bybit_2');
+    return list;
+  }
+  return config.enabled ? [config.platform] : [];
+}
+
 export function createDefaultAutoTradeConfig(): AutoTradeConfig {
   return {
     enabled: false,
     platform: 'paper',
+    armedAccounts: {
+      paper: false,
+      bybit_1: false,
+      bybit_2: false,
+    },
+    bybitRoutingMode: 'ROTATE_ALTERNATING',
+    bybitPrimaryAccount: 'bybit_1',
     strategyFocus: 'ema_csd',
     enabledEmaEvents: ['ema_rsi_trend', 'ema_bull', 'ema_bear'],
     enabledCsdEvents: ['cisd', 'cisd_after_sweep', 'internal_ob_tap_cisd', 'fib_zone_reversal'],
@@ -299,6 +331,34 @@ export function normalizeAutoTradeConfig(raw: unknown): AutoTradeConfig {
     src.platform === 'bybit_1' || src.platform === 'bybit_2' || src.platform === 'paper'
       ? src.platform
       : def.platform;
+
+  const rawArmed =
+    src.armedAccounts && typeof src.armedAccounts === 'object'
+      ? (src.armedAccounts as Partial<AutoTradeArmedAccounts>)
+      : null;
+  const armedAccounts: AutoTradeArmedAccounts = rawArmed
+    ? {
+        paper: Boolean(rawArmed.paper),
+        bybit_1: Boolean(rawArmed.bybit_1),
+        bybit_2: Boolean(rawArmed.bybit_2),
+      }
+    : {
+        // Backward-compat migration from single legacy enabled/platform switch
+        paper: Boolean(src.enabled) && platform === 'paper',
+        bybit_1: Boolean(src.enabled) && platform === 'bybit_1',
+        bybit_2: Boolean(src.enabled) && platform === 'bybit_2',
+      };
+  const anyArmed = armedAccounts.paper || armedAccounts.bybit_1 || armedAccounts.bybit_2;
+
+  const bybitRoutingMode: AutoTradeBybitRoutingMode =
+    src.bybitRoutingMode === 'ALLOW_BOTH_COPY' ||
+    src.bybitRoutingMode === 'PRIMARY_ONLY' ||
+    src.bybitRoutingMode === 'ROTATE_ALTERNATING'
+      ? src.bybitRoutingMode
+      : def.bybitRoutingMode;
+
+  const bybitPrimaryAccount: BybitAccountSlot =
+    src.bybitPrimaryAccount === 'bybit_2' ? 'bybit_2' : 'bybit_1';
 
   const strategyFocus: AutoTradeStrategyFocus =
     src.strategyFocus === 'ema' ||
@@ -354,8 +414,11 @@ export function normalizeAutoTradeConfig(raw: unknown): AutoTradeConfig {
     : def.selectedRuleIds;
 
   return {
-    enabled: Boolean(src.enabled),
+    enabled: anyArmed,
     platform,
+    armedAccounts,
+    bybitRoutingMode,
+    bybitPrimaryAccount,
     strategyFocus,
     enabledEmaEvents: Array.from(new Set(enabledEmaEvents)),
     enabledCsdEvents: Array.from(new Set(enabledCsdEvents)),
@@ -436,6 +499,43 @@ export function appendAutoTradeLog(
   entry: AutoTradeExecutionLog
 ): AutoTradeExecutionLog[] {
   return [entry, ...logs].slice(0, MAX_AUTO_TRADE_LOGS);
+}
+
+export function loadAutoTradeUpdatedAtMs(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = Number(window.localStorage.getItem(AUTO_TRADE_UPDATED_AT_KEY));
+    return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveAutoTradeUpdatedAtMs(updatedAtMs: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (Number.isFinite(updatedAtMs) && updatedAtMs > 0) {
+      window.localStorage.setItem(AUTO_TRADE_UPDATED_AT_KEY, String(Math.round(updatedAtMs)));
+    }
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function mergeAutoTradeLogs(
+  local: AutoTradeExecutionLog[],
+  remote: AutoTradeExecutionLog[]
+): AutoTradeExecutionLog[] {
+  const byId = new Map<string, AutoTradeExecutionLog>();
+  for (const item of [...local, ...remote]) {
+    if (!item || typeof item.id !== 'string' || !item.id) continue;
+    if (!byId.has(item.id)) {
+      byId.set(item.id, item);
+    }
+  }
+  return Array.from(byId.values())
+    .sort((a, b) => (b.timestampMs || 0) - (a.timestampMs || 0))
+    .slice(0, MAX_AUTO_TRADE_LOGS);
 }
 
 export function loadExecutedDedupKeys(): Set<string> {

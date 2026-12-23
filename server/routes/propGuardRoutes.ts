@@ -320,6 +320,19 @@ export function createPropGuardRouter(
       return;
     }
 
+    const rawAllowed = body.allowedAccountIds;
+    let allowedAccountIds: BybitAccountSlot[] | undefined;
+    if (Array.isArray(rawAllowed)) {
+      const valid = Array.from(
+        new Set(rawAllowed.filter((v): v is BybitAccountSlot => v === 'bybit_1' || v === 'bybit_2'))
+      );
+      if (valid.length === 0) {
+        res.status(400).json({ error: 'allowedAccountIds must contain bybit_1 and/or bybit_2.' });
+        return;
+      }
+      allowedAccountIds = valid;
+    }
+
     const payload: PropGuardCopyTradeRequest = {
       symbol,
       side,
@@ -338,6 +351,7 @@ export function createPropGuardRouter(
           ? trailingActivationPrice
           : null,
       globalRiskPct,
+      ...(allowedAccountIds ? { allowedAccountIds } : {}),
       smcEventId: typeof body.smcEventId === 'string' ? body.smcEventId.slice(0, 120) : undefined,
       timeframe: typeof body.timeframe === 'string' ? body.timeframe.slice(0, 16) : undefined,
       ruleName: typeof body.ruleName === 'string' ? body.ruleName.slice(0, 80) : undefined,

@@ -107,7 +107,9 @@ import {
   registerBybitVaultRestoreHandler,
   registerSessionRefreshHandler,
   restoreAuthSession,
+  fetchAutoTradeState,
   fetchVapidPublicKey,
+  saveAutoTradeState,
   saveNotificationSettings,
   savePaperAccountCloud,
   saveSmcEventConfig,
@@ -125,6 +127,7 @@ import {
   triggerSessionRefresh,
   updateBybitAccountName,
   updateBybitTradingStop,
+  updatePropGuardRouting,
   verifyTelegramWebhook,
 } from './lib/api';
 import {
@@ -296,11 +299,15 @@ import {
   computeAutoTradeSetup,
   loadAutoTradeConfig,
   loadAutoTradeLogs,
+  loadAutoTradeUpdatedAtMs,
   loadExecutedDedupKeys,
   mapTimeframeToBybitInterval,
   matchAlertToAutoTrade,
+  mergeAutoTradeLogs,
+  normalizeAutoTradeConfig,
   saveAutoTradeConfig,
   saveAutoTradeLogs,
+  saveAutoTradeUpdatedAtMs,
   saveExecutedDedupKeys,
   type AutoTradeComputedSetup,
   type AutoTradeConfig,
@@ -1218,25 +1225,154 @@ export default function App() {
   const [autoTradeLogs, setAutoTradeLogs] = useState<AutoTradeExecutionLog[]>(() =>
     loadAutoTradeLogs()
   );
+  const autoTradeLogsRef = useRef<AutoTradeExecutionLog[]>(autoTradeLogs);
+  autoTradeLogsRef.current = autoTradeLogs;
+  const autoTradeUpdatedAtRef = useRef<number>(loadAutoTradeUpdatedAtMs());
   const autoTradeDedupRef = useRef<Set<string>>(loadExecutedDedupKeys());
   const autoTradeInFlightRef = useRef<Set<string>>(new Set());
   const autoTradeLastAtBySymbolRef = useRef<Record<string, number>>({});
   const handleAutoTradeAlertRef = useRef<((log: AlertLogRecord) => void) | null>(null);
-  const handleUpdateAutoTradeConfig = useCallback((next: AutoTradeConfig) => {
-    setAutoTradeConfig(next);
-    saveAutoTradeConfig(next);
-  }, []);
-  const pushAutoTradeLog = useCallback((entry: AutoTradeExecutionLog) => {
-    setAutoTradeLogs((prev) => {
-      const next = appendAutoTradeLog(prev, entry);
-      saveAutoTradeLogs(next);
-      return next;
-    });
-  }, []);
+  const applyRemoteAutoTradeStateRef = useRef<
+    ((snapshot: { configJson: string; logsJson: string; updatedAt: number; sourceClientId?: string } | null | undefined, options?: { isInitialHydration?: boolean }) => void) | null
+  >(null);
+
+  const pushAutoTradeStateToCloud = useCallback(
+    (nextConfig: AutoTradeConfig, nextLogs: AutoTradeExecutionLog[], updatedAtMs: number) => {
+      if (!paperAccountUserIdRef.current) return;
+      void saveAutoTradeState(
+        JSON.stringify(nextConfig),
+        JSON.stringify(nextLogs.slice(0, 50)),
+        paperSyncClientIdRef.current,
+        updatedAtMs
+      )
+        .then((res) => {
+          if (res?.autoTradeState?.updatedAt) {
+            if (!res.applied) {
+              // Server held a newer state from another device — adopt it so all platforms stay aligned
+              applyRemoteAutoTradeStateRef.current?.(res.autoTradeState);
+            } else {
+              autoTradeUpdatedAtRef.current = res.autoTradeState.updatedAt;
+              saveAutoTradeUpdatedAtMs(res.autoTradeState.updatedAt);
+            }
+          }
+        })
+        .catch(() => {
+          // Non-fatal: localStorage retains latest state and will re-sync on reconnect
+        });
+    },
+    []
+  );
+
+  const applyRemoteAutoTradeState = useCallback(
+    (
+      snapshot:
+        | { configJson: string; logsJson: string; updatedAt: number; sourceClientId?: string }
+        | null
+        | undefined,
+      options?: { isInitialHydration?: boolean }
+    ) => {
+      if (!snapshot || typeof snapshot.configJson !== 'string') return;
+      if (snapshot.sourceClientId && snapshot.sourceClientId === paperSyncClientIdRef.current) {
+        return;
+      }
+      const incomingTs =
+        typeof snapshot.updatedAt === 'number' && Number.isFinite(snapshot.updatedAt)
+          ? Math.round(snapshot.updatedAt)
+          : 0;
+      const localTs = autoTradeUpdatedAtRef.current;
+
+      // On non-initial updates, ignore strictly older remote clocks
+      if (!options?.isInitialHydration && localTs > 0 && incomingTs > 0 && incomingTs < localTs) {
+        return;
+      }
+      // On initial hydration, if this device has a strictly newer local edit, push it up instead
+      if (options?.isInitialHydration && localTs > 0 && incomingTs > 0 && localTs > incomingTs) {
+        pushAutoTradeStateToCloud(autoTradeConfigRef.current, autoTradeLogsRef.current, localTs);
+        return;
+      }
+
+      try {
+        const parsedConfig = normalizeAutoTradeConfig(JSON.parse(snapshot.configJson));
+        autoTradeConfigRef.current = parsedConfig;
+        saveAutoTradeConfig(parsedConfig);
+        setAutoTradeConfig((prev) =>
+          JSON.stringify(prev) === JSON.stringify(parsedConfig) ? prev : parsedConfig
+        );
+      } catch {
+        // Ignore malformed remote config JSON
+      }
+
+      try {
+        const parsedLogsRaw = JSON.parse(snapshot.logsJson || '[]');
+        if (Array.isArray(parsedLogsRaw)) {
+          const incomingLogs = parsedLogsRaw.slice(0, 50) as AutoTradeExecutionLog[];
+          const nextLogs =
+            incomingLogs.length === 0 && incomingTs > localTs
+              ? []
+              : mergeAutoTradeLogs(autoTradeLogsRef.current, incomingLogs);
+          autoTradeLogsRef.current = nextLogs;
+          saveAutoTradeLogs(nextLogs);
+          setAutoTradeLogs(nextLogs);
+        }
+      } catch {
+        // Ignore malformed remote logs JSON
+      }
+
+      if (incomingTs > 0) {
+        autoTradeUpdatedAtRef.current = incomingTs;
+        saveAutoTradeUpdatedAtMs(incomingTs);
+      }
+    },
+    [pushAutoTradeStateToCloud]
+  );
+  applyRemoteAutoTradeStateRef.current = applyRemoteAutoTradeState;
+
+  const handleUpdateAutoTradeConfig = useCallback(
+    (next: AutoTradeConfig) => {
+      const prev = autoTradeConfigRef.current;
+      const normalized = normalizeAutoTradeConfig(next);
+      const nextTs = Math.max(Date.now(), autoTradeUpdatedAtRef.current + 1);
+      autoTradeUpdatedAtRef.current = nextTs;
+      saveAutoTradeUpdatedAtMs(nextTs);
+      autoTradeConfigRef.current = normalized;
+      setAutoTradeConfig(normalized);
+      saveAutoTradeConfig(normalized);
+      pushAutoTradeStateToCloud(normalized, autoTradeLogsRef.current, nextTs);
+      if (
+        paperAccountUserIdRef.current &&
+        (prev.bybitRoutingMode !== normalized.bybitRoutingMode ||
+          prev.bybitPrimaryAccount !== normalized.bybitPrimaryAccount)
+      ) {
+        void updatePropGuardRouting(
+          normalized.bybitRoutingMode,
+          normalized.bybitPrimaryAccount
+        ).catch(() => {});
+      }
+    },
+    [pushAutoTradeStateToCloud]
+  );
+  const pushAutoTradeLog = useCallback(
+    (entry: AutoTradeExecutionLog) => {
+      const nextLogs = appendAutoTradeLog(autoTradeLogsRef.current, entry);
+      const nextTs = Math.max(Date.now(), autoTradeUpdatedAtRef.current + 1);
+      autoTradeUpdatedAtRef.current = nextTs;
+      saveAutoTradeUpdatedAtMs(nextTs);
+      autoTradeLogsRef.current = nextLogs;
+      setAutoTradeLogs(nextLogs);
+      saveAutoTradeLogs(nextLogs);
+      pushAutoTradeStateToCloud(autoTradeConfigRef.current, nextLogs, nextTs);
+    },
+    [pushAutoTradeStateToCloud]
+  );
   const handleClearAutoTradeLogs = useCallback(() => {
+    const nextTs = Math.max(Date.now(), autoTradeUpdatedAtRef.current + 1);
+    autoTradeUpdatedAtRef.current = nextTs;
+    saveAutoTradeUpdatedAtMs(nextTs);
+    autoTradeLogsRef.current = [];
     setAutoTradeLogs([]);
     saveAutoTradeLogs([]);
-  }, []);
+    pushAutoTradeStateToCloud(autoTradeConfigRef.current, [], nextTs);
+  }, [pushAutoTradeStateToCloud]);
   const [tradeBrokerMode, setTradeBrokerMode] = useState<TradeBrokerMode>(() => {
     try {
       const saved = window.localStorage.getItem(TRADE_BROKER_MODE_STORAGE_KEY);
@@ -2525,6 +2661,16 @@ export default function App() {
         return;
       }
 
+      if (msg.type === 'auto_trade_state_updated') {
+        applyRemoteAutoTradeStateRef.current?.({
+          configJson: msg.configJson,
+          logsJson: msg.logsJson,
+          updatedAt: msg.updatedAt,
+          sourceClientId: msg.sourceClientId,
+        });
+        return;
+      }
+
       if (msg.type === 'ticker') {
         const rawLastPrice = msg.data?.lastPrice;
         if (
@@ -3015,9 +3161,24 @@ export default function App() {
         });
     };
 
+    const pullRemoteAutoTradeState = () => {
+      if (disposed || !paperAccountUserIdRef.current) return;
+      void fetchAutoTradeState()
+        .then((res) => {
+          if (disposed) return;
+          if (res?.autoTradeState) {
+            applyRemoteAutoTradeStateRef.current?.(res.autoTradeState);
+          }
+        })
+        .catch(() => {
+          // Non-fatal background sync poll
+        });
+    };
+
     const onFocusOrVisible = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         pullRemotePaperAccount();
+        pullRemoteAutoTradeState();
       }
     };
 
@@ -3029,6 +3190,7 @@ export default function App() {
     const pollId = setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
       pullRemotePaperAccount();
+      pullRemoteAutoTradeState();
     }, 60_000);
 
     return () => {
@@ -6454,6 +6616,22 @@ export default function App() {
       if (mergedPaper.shouldPushLocalToCloud) {
         void savePaperAccountCloud(mergedPaper.state, paperSyncClientIdRef.current).catch(() => {});
       }
+
+      // Hydrate & reconcile cross-device Auto Trade armed state, settings, and logs
+      if (ws?.autoTradeState) {
+        applyRemoteAutoTradeStateRef.current?.(ws.autoTradeState, {
+          isInitialHydration: true,
+        });
+      } else if (
+        autoTradeConfigRef.current.enabled ||
+        autoTradeLogsRef.current.length > 0 ||
+        autoTradeUpdatedAtRef.current > 0
+      ) {
+        const seedTs = Math.max(Date.now(), autoTradeUpdatedAtRef.current);
+        autoTradeUpdatedAtRef.current = seedTs;
+        saveAutoTradeUpdatedAtMs(seedTs);
+        pushAutoTradeStateToCloud(autoTradeConfigRef.current, autoTradeLogsRef.current, seedTs);
+      }
     } catch {
       if (paperAccountUserIdRef.current === targetUserId) {
         paperCloudHydratedRef.current = true;
@@ -8356,22 +8534,201 @@ export default function App() {
       autoTradeInFlightRef.current.add(dedupKey);
       const runAsync = async () => {
         try {
-          let openCount = 0;
-          let balanceUsd = 0;
-          if (cfg.platform === 'paper') {
-            openCount = paperAccountRef.current.positions.length;
-            balanceUsd = paperAccountRef.current.balanceUsd;
+          const armedPaper = Boolean(cfg.armedAccounts?.paper ?? (cfg.enabled && cfg.platform === 'paper'));
+          const armedBybitSlots: BybitAccountSlot[] = (['bybit_1', 'bybit_2'] as const).filter(
+            (slot) => Boolean(cfg.armedAccounts?.[slot] ?? (cfg.enabled && cfg.platform === slot))
+          );
+
+          if (!armedPaper && armedBybitSlots.length === 0) return;
+
+          // Fetch klines once for shared candle-close setup math
+          let klines: BybitKline[];
+          if (
+            sym === deps.activeSymbol &&
+            bybitInterval === deps.activeInterval &&
+            deps.activeKlines.length >= 25
+          ) {
+            klines = deps.activeKlines;
           } else {
-            const status = deps.bybitStatuses[cfg.platform];
-            const dash = deps.bybitDashboards[cfg.platform];
-            if (!status?.connected) {
-              const errTs = Date.now();
-              const reason = `${cfg.platform} not connected`;
+            const fetched = await fetchKlines({ symbol: sym, interval: bybitInterval, limit: 200 });
+            klines = fetched.klines;
+          }
+
+          const instrument = deps.instrumentsBySymbol.get(sym) ?? null;
+          const fallbackPrice = log.triggerPrice || deps.tickers[sym]?.lastPrice;
+          let anyExecuted = false;
+
+          // 1. PAPER mode execution (100% isolated from Bybit / CFT Prop Guard)
+          if (armedPaper) {
+            const paperOpenCount = paperAccountRef.current.positions.length;
+            const paperBal = paperAccountRef.current.balanceUsd;
+            if (paperOpenCount >= cfg.maxConcurrentPositions) {
+              const skipTs = Date.now();
+              const reason = `Max open positions (${cfg.maxConcurrentPositions}) reached`;
               pushAutoTradeLog({
-                id: `err-${errTs}-${sym}`,
+                id: `skip-paper-${skipTs}-${sym}`,
+                timestampMs: skipTs,
+                status: 'skipped',
+                platform: 'paper',
+                strategyTag: match.strategyTag!,
+                symbol: sym,
+                timeframe: match.timeframe!,
+                side: match.side!,
+                candleCloseMs: closeTimeMs,
+                alertTriggeredAtMs,
+                latencyMs: Math.max(0, skipTs - alertTriggeredAtMs),
+                matchedEvents: match.matchedEvents,
+                ruleName: log.ruleName,
+                alertMessage,
+                summary: buildAutoTradeLogSummary({
+                  status: 'skipped',
+                  strategyTag: match.strategyTag!,
+                  side: match.side!,
+                  timeframe: match.timeframe!,
+                  ruleName: log.ruleName,
+                  matchedEvents: match.matchedEvents,
+                  reason,
+                }),
+                reason,
+              });
+            } else {
+              const paperSetup = computeAutoTradeSetup({
+                symbol: sym,
+                interval: bybitInterval,
+                klines,
+                side: match.side!,
+                config: cfg,
+                accountBalanceUsd: paperBal,
+                instrument,
+                fallbackEntryPrice: fallbackPrice,
+              });
+              if (!paperSetup.valid) {
+                const skipTs = Date.now();
+                const reason = paperSetup.error ?? 'Setup validation failed';
+                pushAutoTradeLog({
+                  id: `skip-paper-${skipTs}-${sym}`,
+                  timestampMs: skipTs,
+                  status: 'skipped',
+                  platform: 'paper',
+                  strategyTag: match.strategyTag!,
+                  symbol: sym,
+                  timeframe: match.timeframe!,
+                  side: match.side!,
+                  entryPrice: paperSetup.entryPrice || undefined,
+                  stopLoss: paperSetup.stopLoss || undefined,
+                  takeProfit: paperSetup.takeProfit,
+                  priceScale: paperSetup.priceScale,
+                  tickSize: paperSetup.tickSize,
+                  slSource: paperSetup.slSource,
+                  slDist: paperSetup.slDist || undefined,
+                  slPct: paperSetup.slPct || undefined,
+                  atrValue: paperSetup.atrValue,
+                  internalSwingLow: paperSetup.internalSwingLow,
+                  internalSwingHigh: paperSetup.internalSwingHigh,
+                  candleCloseMs: paperSetup.candleCloseMs || closeTimeMs,
+                  alertTriggeredAtMs,
+                  latencyMs: Math.max(0, skipTs - alertTriggeredAtMs),
+                  matchedEvents: match.matchedEvents,
+                  ruleName: log.ruleName,
+                  alertMessage,
+                  summary: buildAutoTradeLogSummary({
+                    status: 'skipped',
+                    strategyTag: match.strategyTag!,
+                    side: match.side!,
+                    timeframe: match.timeframe!,
+                    ruleName: log.ruleName,
+                    matchedEvents: match.matchedEvents,
+                    slSource: paperSetup.slSource,
+                    reason,
+                  }),
+                  reason,
+                });
+              } else {
+                const nowMs = Date.now();
+                const orderId = `auto-${nowMs}-${Math.random().toString(36).slice(2, 7)}`;
+                setPaperAccount((prev) =>
+                  placePaperOrder(prev, {
+                    id: orderId,
+                    symbol: sym,
+                    side: paperSetup.side,
+                    orderType: 'Market',
+                    qty: paperSetup.qty,
+                    entryPrice: paperSetup.entryPrice,
+                    livePrice: paperSetup.entryPrice,
+                    leverage: cfg.leverage,
+                    takeProfit: paperSetup.takeProfit,
+                    stopLoss: paperSetup.stopLoss,
+                    trailingStop: paperSetup.trailingStop ?? undefined,
+                    nowMs,
+                  })
+                );
+                anyExecuted = true;
+                pushAutoTradeLog({
+                  id: orderId,
+                  timestampMs: nowMs,
+                  status: 'filled',
+                  platform: 'paper',
+                  strategyTag: match.strategyTag!,
+                  symbol: sym,
+                  timeframe: match.timeframe!,
+                  side: paperSetup.side,
+                  entryPrice: paperSetup.entryPrice,
+                  stopLoss: paperSetup.stopLoss,
+                  takeProfit: paperSetup.takeProfit,
+                  priceScale: paperSetup.priceScale,
+                  tickSize: paperSetup.tickSize,
+                  slSource: paperSetup.slSource,
+                  slDist: paperSetup.slDist,
+                  slPct: paperSetup.slPct,
+                  atrValue: paperSetup.atrValue,
+                  internalSwingLow: paperSetup.internalSwingLow,
+                  internalSwingHigh: paperSetup.internalSwingHigh,
+                  qty: paperSetup.qty,
+                  notionalUsd: paperSetup.notionalUsd,
+                  marginUsd: paperSetup.marginUsd,
+                  leverage: cfg.leverage,
+                  riskUsd: paperSetup.riskUsd,
+                  rewardUsd: paperSetup.rewardUsd,
+                  riskReward: paperSetup.riskReward,
+                  trailingSummary: paperSetup.trailingSummary ?? undefined,
+                  trailingActivationPrice: paperSetup.trailingStop?.activationPrice ?? null,
+                  trailingCallbackDist: paperSetup.trailingStop?.callbackDist ?? null,
+                  candleCloseMs: paperSetup.candleCloseMs || closeTimeMs,
+                  alertTriggeredAtMs,
+                  latencyMs: Math.max(0, nowMs - alertTriggeredAtMs),
+                  matchedEvents: match.matchedEvents,
+                  ruleName: log.ruleName,
+                  alertMessage,
+                  summary: buildAutoTradeLogSummary({
+                    status: 'filled',
+                    strategyTag: match.strategyTag!,
+                    side: paperSetup.side,
+                    timeframe: match.timeframe!,
+                    ruleName: log.ruleName,
+                    matchedEvents: match.matchedEvents,
+                    slSource: paperSetup.slSource,
+                  }),
+                  reason: `${match.strategyTag} close entry (${paperSetup.slSource})`,
+                  orderId,
+                });
+              }
+            }
+          }
+
+          // 2. Live Bybit API accounts (bybit_1 / bybit_2) routed exclusively through Prop Guard
+          //    - Single armed slot -> strictly targets ONLY that slot via allowedAccountIds
+          //    - Both armed -> uses Rotate / Copy Both / Primary Only + atomic same-ticker mutex
+          if (armedBybitSlots.length > 0) {
+            const connectedSlots = armedBybitSlots.filter((s) => deps.bybitStatuses[s]?.connected);
+            const offlineSlots = armedBybitSlots.filter((s) => !deps.bybitStatuses[s]?.connected);
+            for (const offSlot of offlineSlots) {
+              const errTs = Date.now();
+              const reason = `${offSlot} not connected`;
+              pushAutoTradeLog({
+                id: `err-${offSlot}-${errTs}-${sym}`,
                 timestampMs: errTs,
                 status: 'error',
-                platform: cfg.platform,
+                platform: offSlot,
                 strategyTag: match.strategyTag!,
                 symbol: sym,
                 timeframe: match.timeframe!,
@@ -8393,268 +8750,189 @@ export default function App() {
                 }),
                 reason,
               });
-              return;
             }
-            openCount = dash?.positions.length ?? 0;
-            balanceUsd =
-              dash?.wallet?.totalAvailableBalance ?? dash?.wallet?.totalEquity ?? 0;
-          }
 
-          if (openCount >= cfg.maxConcurrentPositions) {
-            const skipTs = Date.now();
-            const reason = `Max open positions (${cfg.maxConcurrentPositions}) reached`;
-            pushAutoTradeLog({
-              id: `skip-${skipTs}-${sym}`,
-              timestampMs: skipTs,
-              status: 'skipped',
-              platform: cfg.platform,
-              strategyTag: match.strategyTag!,
-              symbol: sym,
-              timeframe: match.timeframe!,
-              side: match.side!,
-              candleCloseMs: closeTimeMs,
-              alertTriggeredAtMs,
-              latencyMs: Math.max(0, skipTs - alertTriggeredAtMs),
-              matchedEvents: match.matchedEvents,
-              ruleName: log.ruleName,
-              alertMessage,
-              summary: buildAutoTradeLogSummary({
-                status: 'skipped',
-                strategyTag: match.strategyTag!,
-                side: match.side!,
-                timeframe: match.timeframe!,
-                ruleName: log.ruleName,
-                matchedEvents: match.matchedEvents,
-                reason,
-              }),
-              reason,
-            });
-            return;
-          }
-
-          let klines: BybitKline[];
-          if (
-            sym === deps.activeSymbol &&
-            bybitInterval === deps.activeInterval &&
-            deps.activeKlines.length >= 25
-          ) {
-            klines = deps.activeKlines;
-          } else {
-            const fetched = await fetchKlines({ symbol: sym, interval: bybitInterval, limit: 200 });
-            klines = fetched.klines;
-          }
-
-          const instrument = deps.instrumentsBySymbol.get(sym) ?? null;
-          const fallbackPrice = log.triggerPrice || deps.tickers[sym]?.lastPrice;
-          const setup = computeAutoTradeSetup({
-            symbol: sym,
-            interval: bybitInterval,
-            klines,
-            side: match.side!,
-            config: cfg,
-            accountBalanceUsd: balanceUsd,
-            instrument,
-            fallbackEntryPrice: fallbackPrice,
-          });
-
-          if (!setup.valid) {
-            const skipTs = Date.now();
-            const reason = setup.error ?? 'Setup validation failed';
-            pushAutoTradeLog({
-              id: `skip-${skipTs}-${sym}`,
-              timestampMs: skipTs,
-              status: 'skipped',
-              platform: cfg.platform,
-              strategyTag: match.strategyTag!,
-              symbol: sym,
-              timeframe: match.timeframe!,
-              side: match.side!,
-              entryPrice: setup.entryPrice || undefined,
-              stopLoss: setup.stopLoss || undefined,
-              takeProfit: setup.takeProfit,
-              priceScale: setup.priceScale,
-              tickSize: setup.tickSize,
-              slSource: setup.slSource,
-              slDist: setup.slDist || undefined,
-              slPct: setup.slPct || undefined,
-              atrValue: setup.atrValue,
-              internalSwingLow: setup.internalSwingLow,
-              internalSwingHigh: setup.internalSwingHigh,
-              candleCloseMs: setup.candleCloseMs || closeTimeMs,
-              alertTriggeredAtMs,
-              latencyMs: Math.max(0, skipTs - alertTriggeredAtMs),
-              matchedEvents: match.matchedEvents,
-              ruleName: log.ruleName,
-              alertMessage,
-              summary: buildAutoTradeLogSummary({
-                status: 'skipped',
-                strategyTag: match.strategyTag!,
-                side: match.side!,
-                timeframe: match.timeframe!,
-                ruleName: log.ruleName,
-                matchedEvents: match.matchedEvents,
-                slSource: setup.slSource,
-                reason,
-              }),
-              reason,
-            });
-            return;
-          }
-
-          const nowMs = Date.now();
-          if (cfg.platform === 'paper') {
-            const orderId = `auto-${nowMs}-${Math.random().toString(36).slice(2, 7)}`;
-            setPaperAccount((prev) =>
-              placePaperOrder(prev, {
-                id: orderId,
-                symbol: sym,
-                side: setup.side,
-                orderType: 'Market',
-                qty: setup.qty,
-                entryPrice: setup.entryPrice,
-                livePrice: setup.entryPrice,
-                leverage: cfg.leverage,
-                takeProfit: setup.takeProfit,
-                stopLoss: setup.stopLoss,
-                trailingStop: setup.trailingStop ?? undefined,
-                nowMs,
-              })
+            const eligibleSlots = connectedSlots.filter(
+              (s) => (deps.bybitDashboards[s]?.positions.length ?? 0) < cfg.maxConcurrentPositions
             );
-            autoTradeDedupRef.current.add(dedupKey);
-            saveExecutedDedupKeys(autoTradeDedupRef.current);
-            autoTradeLastAtBySymbolRef.current[sym] = nowMs;
-            pushAutoTradeLog({
-              id: orderId,
-              timestampMs: nowMs,
-              status: 'filled',
-              platform: 'paper',
-              strategyTag: match.strategyTag!,
-              symbol: sym,
-              timeframe: match.timeframe!,
-              side: setup.side,
-              entryPrice: setup.entryPrice,
-              stopLoss: setup.stopLoss,
-              takeProfit: setup.takeProfit,
-              priceScale: setup.priceScale,
-              tickSize: setup.tickSize,
-              slSource: setup.slSource,
-              slDist: setup.slDist,
-              slPct: setup.slPct,
-              atrValue: setup.atrValue,
-              internalSwingLow: setup.internalSwingLow,
-              internalSwingHigh: setup.internalSwingHigh,
-              qty: setup.qty,
-              notionalUsd: setup.notionalUsd,
-              marginUsd: setup.marginUsd,
-              leverage: cfg.leverage,
-              riskUsd: setup.riskUsd,
-              rewardUsd: setup.rewardUsd,
-              riskReward: setup.riskReward,
-              trailingSummary: setup.trailingSummary ?? undefined,
-              trailingActivationPrice: setup.trailingStop?.activationPrice ?? null,
-              trailingCallbackDist: setup.trailingStop?.callbackDist ?? null,
-              candleCloseMs: setup.candleCloseMs || closeTimeMs,
-              alertTriggeredAtMs,
-              latencyMs: Math.max(0, nowMs - alertTriggeredAtMs),
-              matchedEvents: match.matchedEvents,
-              ruleName: log.ruleName,
-              alertMessage,
-              summary: buildAutoTradeLogSummary({
-                status: 'filled',
-                strategyTag: match.strategyTag!,
-                side: setup.side,
-                timeframe: match.timeframe!,
-                ruleName: log.ruleName,
-                matchedEvents: match.matchedEvents,
-                slSource: setup.slSource,
-              }),
-              reason: `${match.strategyTag} close entry (${setup.slSource})`,
-              orderId,
-            });
-          } else {
-            // Route Bybit API auto-trade alerts through Multi-Account Prop-Firm Guard
-            // (enforces per-account drawdown/floor/target locks, routing mode, Risk % override,
-            // and mandatory atomic cross-account same-ticker mutex; PAPER is completely excluded)
-            const smcEventId = `smc-${sym}-${match.timeframe}-${Math.round(closeTimeMs)}`;
-            const globalRiskPct =
-              cfg.riskMode === 'risk_pct'
-                ? cfg.riskValue
-                : setup.entryPrice > 0 && balanceUsd > 0
-                  ? Math.max(0.05, Math.min(25, (setup.riskUsd / balanceUsd) * 100))
-                  : 1;
-            const copyRes = await executePropGuardCopyTrade({
-              symbol: sym,
-              side: setup.side,
-              orderType: 'Market',
-              entryPrice: setup.entryPrice,
-              stopLoss: setup.stopLoss,
-              takeProfit: setup.takeProfit,
-              trailingStopDist: setup.trailingStop?.callbackDist ?? null,
-              trailingActivationPrice: setup.trailingStop?.activationPrice ?? null,
-              globalRiskPct,
-              smcEventId,
-              timeframe: match.timeframe!,
-              ruleName: log.ruleName,
-            });
-            const fillTs = Date.now();
-            const anyFilled = copyRes.results.some((r) => r.status === 'filled');
-            if (anyFilled) {
-              autoTradeDedupRef.current.add(dedupKey);
-              saveExecutedDedupKeys(autoTradeDedupRef.current);
-              autoTradeLastAtBySymbolRef.current[sym] = fillTs;
-            }
-            for (const accRes of copyRes.results) {
-              pushAutoTradeLog({
-                id: accRes.orderId || `pg-${accRes.accountId}-${fillTs}-${Math.random().toString(36).slice(2, 6)}`,
-                timestampMs: fillTs,
-                status: accRes.status,
-                platform: accRes.accountId,
-                strategyTag: match.strategyTag!,
-                symbol: sym,
-                timeframe: match.timeframe!,
-                side: setup.side,
-                entryPrice: setup.entryPrice,
-                stopLoss: setup.stopLoss,
-                takeProfit: setup.takeProfit,
-                priceScale: setup.priceScale,
-                tickSize: setup.tickSize,
-                slSource: setup.slSource,
-                slDist: setup.slDist,
-                slPct: setup.slPct,
-                atrValue: setup.atrValue,
-                internalSwingLow: setup.internalSwingLow,
-                internalSwingHigh: setup.internalSwingHigh,
-                qty: accRes.qty ?? setup.qty,
-                notionalUsd: accRes.qty ? accRes.qty * setup.entryPrice : setup.notionalUsd,
-                marginUsd: setup.marginUsd,
-                leverage: cfg.leverage,
-                riskUsd: accRes.riskUsd ?? setup.riskUsd,
-                rewardUsd: setup.rewardUsd,
-                riskReward: setup.riskReward,
-                trailingSummary: setup.trailingSummary ?? undefined,
-                trailingActivationPrice: setup.trailingStop?.activationPrice ?? null,
-                trailingCallbackDist: setup.trailingStop?.callbackDist ?? null,
-                candleCloseMs: setup.candleCloseMs || closeTimeMs,
-                alertTriggeredAtMs,
-                latencyMs: Math.max(0, fillTs - alertTriggeredAtMs),
-                matchedEvents: match.matchedEvents,
-                ruleName: log.ruleName,
-                alertMessage,
-                summary: buildAutoTradeLogSummary({
-                  status: accRes.status,
+            for (const fullSlot of connectedSlots) {
+              if (!eligibleSlots.includes(fullSlot)) {
+                const skipTs = Date.now();
+                const reason = `Max open positions (${cfg.maxConcurrentPositions}) reached on ${fullSlot}`;
+                pushAutoTradeLog({
+                  id: `skip-${fullSlot}-${skipTs}-${sym}`,
+                  timestampMs: skipTs,
+                  status: 'skipped',
+                  platform: fullSlot,
                   strategyTag: match.strategyTag!,
-                  side: setup.side,
+                  symbol: sym,
+                  timeframe: match.timeframe!,
+                  side: match.side!,
+                  candleCloseMs: closeTimeMs,
+                  alertTriggeredAtMs,
+                  latencyMs: Math.max(0, skipTs - alertTriggeredAtMs),
+                  matchedEvents: match.matchedEvents,
+                  ruleName: log.ruleName,
+                  alertMessage,
+                  summary: buildAutoTradeLogSummary({
+                    status: 'skipped',
+                    strategyTag: match.strategyTag!,
+                    side: match.side!,
+                    timeframe: match.timeframe!,
+                    ruleName: log.ruleName,
+                    matchedEvents: match.matchedEvents,
+                    reason,
+                  }),
+                  reason,
+                });
+              }
+            }
+
+            if (eligibleSlots.length > 0) {
+              const refSlot = eligibleSlots[0];
+              const refDash = deps.bybitDashboards[refSlot];
+              const refBal =
+                refDash?.wallet?.totalAvailableBalance ?? refDash?.wallet?.totalEquity ?? 10_000;
+              const bybitSetup = computeAutoTradeSetup({
+                symbol: sym,
+                interval: bybitInterval,
+                klines,
+                side: match.side!,
+                config: cfg,
+                accountBalanceUsd: refBal,
+                instrument,
+                fallbackEntryPrice: fallbackPrice,
+              });
+
+              if (!bybitSetup.valid) {
+                const skipTs = Date.now();
+                const reason = bybitSetup.error ?? 'Setup validation failed';
+                pushAutoTradeLog({
+                  id: `skip-bybit-${skipTs}-${sym}`,
+                  timestampMs: skipTs,
+                  status: 'skipped',
+                  platform: refSlot,
+                  strategyTag: match.strategyTag!,
+                  symbol: sym,
+                  timeframe: match.timeframe!,
+                  side: match.side!,
+                  entryPrice: bybitSetup.entryPrice || undefined,
+                  stopLoss: bybitSetup.stopLoss || undefined,
+                  takeProfit: bybitSetup.takeProfit,
+                  priceScale: bybitSetup.priceScale,
+                  tickSize: bybitSetup.tickSize,
+                  slSource: bybitSetup.slSource,
+                  slDist: bybitSetup.slDist || undefined,
+                  slPct: bybitSetup.slPct || undefined,
+                  atrValue: bybitSetup.atrValue,
+                  internalSwingLow: bybitSetup.internalSwingLow,
+                  internalSwingHigh: bybitSetup.internalSwingHigh,
+                  candleCloseMs: bybitSetup.candleCloseMs || closeTimeMs,
+                  alertTriggeredAtMs,
+                  latencyMs: Math.max(0, skipTs - alertTriggeredAtMs),
+                  matchedEvents: match.matchedEvents,
+                  ruleName: log.ruleName,
+                  alertMessage,
+                  summary: buildAutoTradeLogSummary({
+                    status: 'skipped',
+                    strategyTag: match.strategyTag!,
+                    side: match.side!,
+                    timeframe: match.timeframe!,
+                    ruleName: log.ruleName,
+                    matchedEvents: match.matchedEvents,
+                    slSource: bybitSetup.slSource,
+                    reason,
+                  }),
+                  reason,
+                });
+              } else {
+                const smcEventId = `smc-${sym}-${match.timeframe}-${Math.round(closeTimeMs)}`;
+                const globalRiskPct =
+                  cfg.riskMode === 'risk_pct'
+                    ? cfg.riskValue
+                    : bybitSetup.entryPrice > 0 && refBal > 0
+                      ? Math.max(0.05, Math.min(25, (bybitSetup.riskUsd / refBal) * 100))
+                      : 1;
+                const copyRes = await executePropGuardCopyTrade({
+                  symbol: sym,
+                  side: bybitSetup.side,
+                  orderType: 'Market',
+                  entryPrice: bybitSetup.entryPrice,
+                  stopLoss: bybitSetup.stopLoss,
+                  takeProfit: bybitSetup.takeProfit,
+                  trailingStopDist: bybitSetup.trailingStop?.callbackDist ?? null,
+                  trailingActivationPrice: bybitSetup.trailingStop?.activationPrice ?? null,
+                  globalRiskPct,
+                  allowedAccountIds: eligibleSlots,
+                  smcEventId,
                   timeframe: match.timeframe!,
                   ruleName: log.ruleName,
-                  matchedEvents: match.matchedEvents,
-                  slSource: setup.slSource,
-                  reason: accRes.reason,
-                }),
-                reason: `${copyRes.routingMode} · ${accRes.reason}`,
-                orderId: accRes.orderId,
-              });
+                });
+                const fillTs = Date.now();
+                if (copyRes.results.some((r) => r.status === 'filled')) {
+                  anyExecuted = true;
+                }
+                for (const accRes of copyRes.results) {
+                  pushAutoTradeLog({
+                    id: accRes.orderId || `pg-${accRes.accountId}-${fillTs}-${Math.random().toString(36).slice(2, 6)}`,
+                    timestampMs: fillTs,
+                    status: accRes.status,
+                    platform: accRes.accountId,
+                    strategyTag: match.strategyTag!,
+                    symbol: sym,
+                    timeframe: match.timeframe!,
+                    side: bybitSetup.side,
+                    entryPrice: bybitSetup.entryPrice,
+                    stopLoss: bybitSetup.stopLoss,
+                    takeProfit: bybitSetup.takeProfit,
+                    priceScale: bybitSetup.priceScale,
+                    tickSize: bybitSetup.tickSize,
+                    slSource: bybitSetup.slSource,
+                    slDist: bybitSetup.slDist,
+                    slPct: bybitSetup.slPct,
+                    atrValue: bybitSetup.atrValue,
+                    internalSwingLow: bybitSetup.internalSwingLow,
+                    internalSwingHigh: bybitSetup.internalSwingHigh,
+                    qty: accRes.qty ?? bybitSetup.qty,
+                    notionalUsd: accRes.qty ? accRes.qty * bybitSetup.entryPrice : bybitSetup.notionalUsd,
+                    marginUsd: bybitSetup.marginUsd,
+                    leverage: cfg.leverage,
+                    riskUsd: accRes.riskUsd ?? bybitSetup.riskUsd,
+                    rewardUsd: bybitSetup.rewardUsd,
+                    riskReward: bybitSetup.riskReward,
+                    trailingSummary: bybitSetup.trailingSummary ?? undefined,
+                    trailingActivationPrice: bybitSetup.trailingStop?.activationPrice ?? null,
+                    trailingCallbackDist: bybitSetup.trailingStop?.callbackDist ?? null,
+                    candleCloseMs: bybitSetup.candleCloseMs || closeTimeMs,
+                    alertTriggeredAtMs,
+                    latencyMs: Math.max(0, fillTs - alertTriggeredAtMs),
+                    matchedEvents: match.matchedEvents,
+                    ruleName: log.ruleName,
+                    alertMessage,
+                    summary: buildAutoTradeLogSummary({
+                      status: accRes.status,
+                      strategyTag: match.strategyTag!,
+                      side: bybitSetup.side,
+                      timeframe: match.timeframe!,
+                      ruleName: log.ruleName,
+                      matchedEvents: match.matchedEvents,
+                      slSource: bybitSetup.slSource,
+                      reason: accRes.reason,
+                    }),
+                    reason: `${copyRes.routingMode} · ${accRes.reason}`,
+                    orderId: accRes.orderId,
+                  });
+                }
+                void refreshBybitAccountRef.current?.();
+              }
             }
-            void refreshBybitAccountRef.current?.();
+          }
+
+          if (anyExecuted) {
+            const doneTs = Date.now();
+            autoTradeDedupRef.current.add(dedupKey);
+            saveExecutedDedupKeys(autoTradeDedupRef.current);
+            autoTradeLastAtBySymbolRef.current[sym] = doneTs;
           }
         } catch (err) {
           const errTs = Date.now();

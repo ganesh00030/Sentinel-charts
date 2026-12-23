@@ -437,3 +437,41 @@ test('CFT Live Stage defaults & live API balance sync configure bybit_1 ($1k 2P)
   }
 });
 
+test('allowedAccountIds restricts live execution strictly to the individually armed Bybit slot', async () => {
+  const { db, userId, cleanup } = makeTempDb();
+  try {
+    const b1 = makeMockState(1_000);
+    const b2 = makeMockState(10_000);
+    const guard = new PropFirmGuardService(db, {
+      credentialResolver: (_u, slot) => ({
+        creds: { apiKey: slot, apiSecret: 's', environment: 'demo' },
+        status: makeStatus(slot, true),
+      }),
+      clientFactory: (creds) => makeMockClient(creds.apiKey === 'bybit_1' ? b1 : b2),
+    });
+
+    db.setExchangeAccountRouting(userId, 'ALLOW_BOTH_COPY', 'bybit_1');
+
+    // Only bybit_2 is armed -> bybit_1 MUST NOT receive an order
+    const res = await guard.executeCopiedTrade(userId, {
+      symbol: 'SOLUSDT',
+      side: 'Buy',
+      orderType: 'Market',
+      entryPrice: 180,
+      stopLoss: 175,
+      takeProfit: 190,
+      globalRiskPct: 1,
+      allowedAccountIds: ['bybit_2'],
+      smcEventId: 'ev-single-2',
+    });
+
+    assert.equal(res.results.length, 1);
+    assert.equal(res.results[0].accountId, 'bybit_2');
+    assert.equal(res.results[0].status, 'filled');
+    assert.equal(b1.placedOrders.length, 0);
+    assert.equal(b2.placedOrders.length, 1);
+  } finally {
+    cleanup();
+  }
+});
+

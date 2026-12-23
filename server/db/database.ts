@@ -316,6 +316,14 @@ export class AppDatabase {
         source_client_id TEXT
       );
 
+      CREATE TABLE IF NOT EXISTS user_auto_trade_state (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        config_json TEXT NOT NULL,
+        logs_json TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL DEFAULT 0,
+        source_client_id TEXT
+      );
+
       CREATE TABLE IF NOT EXISTS app_settings (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL,
@@ -2468,6 +2476,91 @@ export class AppDatabase {
       drawingsBySymbolJson: mergedJson,
       updatedAt: nextTs,
       ...(safeClientId ? { sourceClientId: safeClientId } : {}),
+    };
+  }
+
+  public getAutoTradeStateSnapshot(userId: string): {
+    configJson: string;
+    logsJson: string;
+    updatedAt: number;
+    sourceClientId?: string;
+  } | null {
+    const row = this.db
+      .prepare(
+        'SELECT config_json, logs_json, updated_at, source_client_id FROM user_auto_trade_state WHERE user_id = ?'
+      )
+      .get(userId) as
+      | {
+          config_json?: unknown;
+          logs_json?: unknown;
+          updated_at?: unknown;
+          source_client_id?: unknown;
+        }
+      | undefined;
+    if (!row || typeof row.config_json !== 'string') return null;
+    const updatedAt = Number(row.updated_at);
+    const sourceClientId =
+      typeof row.source_client_id === 'string' && row.source_client_id.trim()
+        ? row.source_client_id.trim()
+        : undefined;
+    return {
+      configJson: row.config_json,
+      logsJson: typeof row.logs_json === 'string' ? row.logs_json : '[]',
+      updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
+      ...(sourceClientId ? { sourceClientId } : {}),
+    };
+  }
+
+  public saveAutoTradeStateSnapshot(
+    userId: string,
+    configJson: string,
+    logsJson: string,
+    updatedAtMs: number,
+    sourceClientId?: string
+  ): {
+    configJson: string;
+    logsJson: string;
+    updatedAt: number;
+    sourceClientId?: string;
+    applied: boolean;
+  } {
+    const existing = this.getAutoTradeStateSnapshot(userId);
+    const incomingTs =
+      Number.isFinite(updatedAtMs) && updatedAtMs > 0 ? Math.round(updatedAtMs) : Date.now();
+
+    // Reject stale writes so an older tab/device never disarms or overwrites a newer mobile/desktop arm state
+    if (existing && incomingTs < existing.updatedAt) {
+      return {
+        ...existing,
+        applied: false,
+      };
+    }
+
+    const nextTs = existing ? Math.max(incomingTs, existing.updatedAt + 1) : incomingTs;
+    const safeClientId =
+      typeof sourceClientId === 'string' && sourceClientId.trim()
+        ? sourceClientId.trim().slice(0, 80)
+        : null;
+
+    this.db
+      .prepare(
+        `INSERT INTO user_auto_trade_state (user_id, config_json, logs_json, updated_at, source_client_id)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           config_json = excluded.config_json,
+           logs_json = excluded.logs_json,
+           updated_at = excluded.updated_at,
+           source_client_id = excluded.source_client_id`
+      )
+      .run(userId, configJson, logsJson, nextTs, safeClientId);
+    this.notifyMutated();
+
+    return {
+      configJson,
+      logsJson,
+      updatedAt: nextTs,
+      ...(safeClientId ? { sourceClientId: safeClientId } : {}),
+      applied: true,
     };
   }
 

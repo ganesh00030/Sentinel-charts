@@ -592,6 +592,13 @@ export type ServerWsMessage =
       updatedAt: number;
       updatedAtMs?: number;
       sourceClientId?: string;
+    }
+  | {
+      type: 'auto_trade_state_updated';
+      configJson: string;
+      logsJson: string;
+      updatedAt: number;
+      sourceClientId?: string;
     };
 
 export type ChartType =
@@ -2231,6 +2238,7 @@ export interface PropGuardCopyTradeRequest {
   trailingActivationPrice?: number | null;
   globalRiskPct: number;
   leverage?: number;
+  allowedAccountIds?: BybitAccountSlot[];
   smcEventId?: string;
   timeframe?: string;
   ruleName?: string;

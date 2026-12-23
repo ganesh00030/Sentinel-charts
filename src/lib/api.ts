@@ -952,6 +952,12 @@ export async function fetchUserWorkspace(symbol?: string): Promise<{
   alertLogs: AlertLogRecord[];
   smcEventConfig?: SmcEventConfigPayload | null;
   paperAccount?: PaperAccountState | null;
+  autoTradeState?: {
+    configJson: string;
+    logsJson: string;
+    updatedAt: number;
+    sourceClientId?: string;
+  } | null;
 }> {
   const qs = symbol ? `?symbol=${encodeURIComponent(symbol)}` : '';
   return apiFetch(`/api/user/workspace${qs}`);
@@ -995,6 +1001,31 @@ export async function savePaperAccountCloud(
       sourceClientId,
       ...(options?.reset ? { reset: true } : {}),
     }),
+  });
+}
+
+export interface AutoTradeCloudSnapshot {
+  configJson: string;
+  logsJson: string;
+  updatedAt: number;
+  sourceClientId?: string;
+}
+
+export async function fetchAutoTradeState(): Promise<{
+  autoTradeState: AutoTradeCloudSnapshot | null;
+}> {
+  return apiFetch('/api/user/auto-trade');
+}
+
+export async function saveAutoTradeState(
+  configJson: string,
+  logsJson: string,
+  sourceClientId?: string,
+  updatedAtMs?: number
+): Promise<{ autoTradeState: AutoTradeCloudSnapshot; applied: boolean }> {
+  return apiFetch('/api/user/auto-trade', {
+    method: 'PUT',
+    body: JSON.stringify({ configJson, logsJson, sourceClientId, updatedAtMs }),
   });
 }
 

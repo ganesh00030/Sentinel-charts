@@ -1457,6 +1457,89 @@ export function createUserRouter(
     });
   });
 
+  // --- Cross-Device Auto Trade Config & Logs Sync (Mobile <-> Desktop <-> PWA <-> Android) ---
+  router.get('/auto-trade', (req: AuthenticatedRequest, res) => {
+    const saved = db.getAutoTradeStateSnapshot(req.user!.id);
+    res.json({
+      autoTradeState: saved,
+    });
+  });
+
+  router.put('/auto-trade', (req: AuthenticatedRequest, res) => {
+    const userId = req.user!.id;
+    const rawConfigJson = req.body?.configJson;
+    if (typeof rawConfigJson !== 'string' || rawConfigJson.length === 0 || rawConfigJson.length > 64_000) {
+      res.status(400).json({ error: 'configJson must be a JSON object string under 64KB.' });
+      return;
+    }
+    let parsedConfig: unknown;
+    try {
+      parsedConfig = JSON.parse(rawConfigJson);
+    } catch {
+      res.status(400).json({ error: 'configJson must be valid JSON.' });
+      return;
+    }
+    if (!parsedConfig || typeof parsedConfig !== 'object' || Array.isArray(parsedConfig)) {
+      res.status(400).json({ error: 'configJson must serialize a JSON object.' });
+      return;
+    }
+
+    const rawLogsJson = typeof req.body?.logsJson === 'string' ? req.body.logsJson : '[]';
+    if (rawLogsJson.length > 256_000) {
+      res.status(400).json({ error: 'logsJson must be under 256KB.' });
+      return;
+    }
+    let parsedLogs: unknown;
+    try {
+      parsedLogs = JSON.parse(rawLogsJson);
+    } catch {
+      res.status(400).json({ error: 'logsJson must be valid JSON.' });
+      return;
+    }
+    if (!Array.isArray(parsedLogs)) {
+      res.status(400).json({ error: 'logsJson must serialize a JSON array.' });
+      return;
+    }
+    const cappedLogsJson = JSON.stringify(parsedLogs.slice(0, 50));
+
+    const sourceClientId =
+      typeof req.body?.sourceClientId === 'string' && req.body.sourceClientId.trim()
+        ? req.body.sourceClientId.trim().slice(0, 80)
+        : undefined;
+    const updatedAtMs =
+      typeof req.body?.updatedAtMs === 'number' && Number.isFinite(req.body.updatedAtMs)
+        ? Math.round(req.body.updatedAtMs)
+        : Date.now();
+
+    const saved = db.saveAutoTradeStateSnapshot(
+      userId,
+      JSON.stringify(parsedConfig),
+      cappedLogsJson,
+      updatedAtMs,
+      sourceClientId
+    );
+
+    if (saved.applied) {
+      wsHub?.sendToUser(userId, {
+        type: 'auto_trade_state_updated',
+        configJson: saved.configJson,
+        logsJson: saved.logsJson,
+        updatedAt: saved.updatedAt,
+        ...(saved.sourceClientId ? { sourceClientId: saved.sourceClientId } : {}),
+      });
+    }
+
+    res.json({
+      autoTradeState: {
+        configJson: saved.configJson,
+        logsJson: saved.logsJson,
+        updatedAt: saved.updatedAt,
+        ...(saved.sourceClientId ? { sourceClientId: saved.sourceClientId } : {}),
+      },
+      applied: saved.applied,
+    });
+  });
+
   router.get('/workspace', async (req: AuthenticatedRequest, res) => {
     const userId = req.user!.id;
     const symbol = normalizeSymbol(req.query.symbol) ?? undefined;
@@ -1477,6 +1560,7 @@ export function createUserRouter(
       alertLogs: db.listAlertLogs(userId, 50),
       smcEventConfig: db.getSmcEventConfig(userId),
       paperAccount: paperSaved?.state ?? null,
+      autoTradeState: db.getAutoTradeStateSnapshot(userId),
     });
   });
 

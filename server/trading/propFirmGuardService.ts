@@ -1165,7 +1165,14 @@ export class PropFirmGuardService {
     const routingMode = configs.bybit_1.routingMode;
     const primaryAccountId = configs.bybit_1.primaryAccountId;
     const lastRotated = this.db.getPropGuardRotationAccount(userId);
-    const candidateOrder = resolveRoutingOrder(routingMode, primaryAccountId, lastRotated);
+    const rawCandidateOrder = resolveRoutingOrder(routingMode, primaryAccountId, lastRotated);
+    const allowedSet =
+      Array.isArray(req.allowedAccountIds) && req.allowedAccountIds.length > 0
+        ? new Set<BybitAccountSlot>(req.allowedAccountIds)
+        : null;
+    const candidateOrder = allowedSet
+      ? rawCandidateOrder.filter((slot) => allowedSet.has(slot))
+      : rawCandidateOrder;
 
     // Refresh equity & lock state before routing
     await this.syncAllUserAccounts(userId);
