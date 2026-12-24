@@ -1311,6 +1311,8 @@ export function getSmcTimeframeDurationMs(tf: SmcSentinelTimeframe): number {
  * `candlesWidth` candles (default 10) of the timeframe whose alert triggered the trade.
  * Vela anchor timestamps are in milliseconds and ordered [entry, stop, target].
  */
+export const AUTO_TRADE_BACKFILLED_DRAWINGS_KEY = 'sentinel_auto_trade_backfilled_drawings_v1';
+
 export function buildAutoTradePositionDrawing(params: {
   symbol: string;
   timeframe: SmcSentinelTimeframe;
@@ -1326,6 +1328,7 @@ export function buildAutoTradePositionDrawing(params: {
   label?: string;
   zIndex?: number;
   createdAtMs?: number;
+  platform?: AutoTradePlatform;
 }): AutoTradePositionDrawing | null {
   const cleanSymbol = params.symbol.trim().toUpperCase();
   const entry = params.entryPrice;
@@ -1387,7 +1390,8 @@ export function buildAutoTradePositionDrawing(params: {
       ? Number(params.riskPercent.toFixed(2))
       : 1;
 
-  const id = `auto-pos-${cleanSymbol}-${params.timeframe}-${isLong ? 'long' : 'short'}-${Math.round(startTimeMs)}`;
+  const baseId = `auto-pos-${cleanSymbol}-${params.timeframe}-${isLong ? 'long' : 'short'}-${Math.round(startTimeMs)}`;
+  const id = params.platform ? `${baseId}-${params.platform}` : baseId;
 
   return {
     id,
@@ -1428,4 +1432,177 @@ export function buildAutoTradePositionDrawing(params: {
     },
   };
 }
+
+/**
+ * Checks whether an existing symbol drawings list already contains the target auto-trade
+ * position box (either by exact platform-scoped ID or by a matching legacy un-scoped ID).
+ */
+export function hasMatchingAutoTradePositionDrawing(
+  existingDrawings: ReadonlyArray<{ id?: unknown; text?: { value?: unknown } } | null | undefined>,
+  targetId: string,
+  platform?: AutoTradePlatform
+): boolean {
+  const legacyId =
+    platform && targetId.endsWith(`-${platform}`)
+      ? targetId.slice(0, -(platform.length + 1))
+      : targetId;
+  const platformTag = platform ? `· ${platform.toUpperCase()}` : '';
+  const knownPlatformTags = ['· PAPER', '· BYBIT_1', '· BYBIT_2'];
+
+  for (const d of existingDrawings) {
+    if (!d || typeof d.id !== 'string') continue;
+    if (d.id === targetId) return true;
+    if (platform && d.id === legacyId) {
+      const label = typeof d.text?.value === 'string' ? d.text.value.toUpperCase() : '';
+      if (!label) return true;
+      if (label.includes(platformTag)) return true;
+      const belongsToOther = knownPlatformTags.some(
+        (tag) => tag !== platformTag && label.includes(tag)
+      );
+      if (!belongsToOther) return true;
+    }
+  }
+  return false;
+}
+
+export function loadBackfilledAutoTradeDrawingIds(): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(AUTO_TRADE_BACKFILLED_DRAWINGS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((item): item is string => typeof item === 'string' && item.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+export function saveBackfilledAutoTradeDrawingIds(ids: ReadonlySet<string>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const trimmed = Array.from(ids).slice(-400);
+    window.localStorage.setItem(AUTO_TRADE_BACKFILLED_DRAWINGS_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+/**
+ * Deterministically builds missing Vela Long/Short position drawings from synced filled
+ * auto-trade logs (covering paper, bybit_1, and bybit_2). Respects per-symbol deletion
+ * tombstones and caller-supplied seen/reconciled IDs so intentional deletions are preserved.
+ */
+export function buildMissingAutoTradeDrawingsFromLogs(params: {
+  logs: readonly AutoTradeExecutionLog[];
+  existingBySymbol: Record<
+    string,
+    {
+      drawings?: ReadonlyArray<{ id?: unknown; zIndex?: unknown; text?: { value?: unknown } } | null | undefined>;
+      deletedAtMs?: number;
+    }
+  >;
+  reconciledIds?: ReadonlySet<string>;
+  fallbackAccountBalanceUsd?: Partial<Record<AutoTradePlatform, number>>;
+}): {
+  additionsBySymbol: Record<string, AutoTradePositionDrawing[]>;
+  seenIds: string[];
+} {
+  const additionsBySymbol: Record<string, AutoTradePositionDrawing[]> = {};
+  const seenIds: string[] = [];
+  const nextZBySymbol = new Map<string, number>();
+
+  for (const log of params.logs) {
+    if (!log || log.status !== 'filled') continue;
+    const cleanSym = typeof log.symbol === 'string' ? log.symbol.trim().toUpperCase() : '';
+    if (!cleanSym) continue;
+    if (
+      typeof log.entryPrice !== 'number' ||
+      !Number.isFinite(log.entryPrice) ||
+      log.entryPrice <= 0 ||
+      typeof log.stopLoss !== 'number' ||
+      !Number.isFinite(log.stopLoss) ||
+      log.stopLoss <= 0
+    ) {
+      continue;
+    }
+
+    const platform: AutoTradePlatform =
+      log.platform === 'bybit_1' || log.platform === 'bybit_2' ? log.platform : 'paper';
+    const existingEntry = params.existingBySymbol[cleanSym];
+    const tombstoneMs =
+      typeof existingEntry?.deletedAtMs === 'number' && Number.isFinite(existingEntry.deletedAtMs)
+        ? existingEntry.deletedAtMs
+        : 0;
+    const logTs =
+      typeof log.timestampMs === 'number' && Number.isFinite(log.timestampMs)
+        ? log.timestampMs
+        : 0;
+
+    if (tombstoneMs > 0 && logTs > 0 && tombstoneMs >= logTs) {
+      continue;
+    }
+
+    const existingDrawings = Array.isArray(existingEntry?.drawings) ? existingEntry.drawings : [];
+    const pendingForSymbol = additionsBySymbol[cleanSym] ?? [];
+    const combinedExisting =
+      pendingForSymbol.length > 0 ? [...existingDrawings, ...pendingForSymbol] : existingDrawings;
+
+    const existingMaxZ = nextZBySymbol.get(cleanSym);
+    const maxZ: number =
+      existingMaxZ !== undefined
+        ? existingMaxZ
+        : existingDrawings.reduce(
+            (acc, d) =>
+              typeof d?.zIndex === 'number' && Number.isFinite(d.zIndex)
+                ? Math.max(acc, d.zIndex)
+                : acc,
+            0
+          );
+
+    const fallbackBal =
+      params.fallbackAccountBalanceUsd?.[platform] ?? (platform === 'bybit_1' ? 1_000 : 10_000);
+    const riskPct =
+      typeof log.riskUsd === 'number' &&
+      Number.isFinite(log.riskUsd) &&
+      log.riskUsd > 0 &&
+      fallbackBal > 0
+        ? Math.max(0.05, Math.min(25, (log.riskUsd / fallbackBal) * 100))
+        : 1;
+
+    const drawing = buildAutoTradePositionDrawing({
+      symbol: cleanSym,
+      timeframe: log.timeframe,
+      side: log.side,
+      entryPrice: log.entryPrice,
+      stopLoss: log.stopLoss,
+      takeProfit: typeof log.takeProfit === 'number' ? log.takeProfit : null,
+      candleCloseMs: log.candleCloseMs,
+      candlesWidth: 10,
+      accountBalanceUsd: fallbackBal,
+      riskPercent: riskPct,
+      label: `AUTO ${log.timeframe} ${log.side === 'Buy' ? 'LONG' : 'SHORT'} · ${platform.toUpperCase()}`,
+      zIndex: maxZ + 1,
+      createdAtMs: logTs || Date.now(),
+      platform,
+    });
+    if (!drawing) continue;
+
+    if (params.reconciledIds?.has(drawing.id)) {
+      continue;
+    }
+    if (hasMatchingAutoTradePositionDrawing(combinedExisting, drawing.id, platform)) {
+      seenIds.push(drawing.id);
+      continue;
+    }
+
+    nextZBySymbol.set(cleanSym, maxZ + 1);
+    pendingForSymbol.push(drawing);
+    additionsBySymbol[cleanSym] = pendingForSymbol;
+    seenIds.push(drawing.id);
+  }
+
+  return { additionsBySymbol, seenIds };
+}
+
 

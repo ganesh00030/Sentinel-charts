@@ -2474,7 +2474,24 @@ export class AppDatabase {
             } else if (exVal !== undefined && inVal !== undefined) {
               const exTs = entryTs(exVal);
               const inTs = entryTs(inVal);
-              merged[sym] = exTs > inTs && inTs > 0 ? exVal : inVal;
+              const exList =
+                exVal && typeof exVal === 'object' && !Array.isArray(exVal) && Array.isArray((exVal as { drawings?: unknown }).drawings)
+                  ? (exVal as { drawings: unknown[] }).drawings
+                  : [];
+              const inList =
+                inVal && typeof inVal === 'object' && !Array.isArray(inVal) && Array.isArray((inVal as { drawings?: unknown }).drawings)
+                  ? (inVal as { drawings: unknown[] }).drawings
+                  : [];
+              const inDeletedAt =
+                inVal && typeof inVal === 'object' && !Array.isArray(inVal) && typeof (inVal as { deletedAtMs?: unknown }).deletedAtMs === 'number'
+                  ? (inVal as { deletedAtMs: number }).deletedAtMs
+                  : 0;
+              const isEmptyNonTombstone = inList.length === 0 && !(Number.isFinite(inDeletedAt) && inDeletedAt > 0);
+              if (exList.length > 0 && isEmptyNonTombstone) {
+                merged[sym] = exVal;
+              } else {
+                merged[sym] = exTs > inTs ? exVal : inVal;
+              }
             }
           }
           const serialized = JSON.stringify(merged);

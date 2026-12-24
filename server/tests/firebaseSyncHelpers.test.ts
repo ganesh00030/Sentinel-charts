@@ -601,9 +601,44 @@ test('AppDatabase persists and returns sourceClientId on user_vela_drawings snap
     assert.deepEqual(partialMap.BTCUSDT?.drawings, [{ id: 'd1' }]);
     assert.deepEqual(partialMap.ETHUSDT?.drawings, [{ id: 'eth1' }]);
     assert.deepEqual(partialMap.SOLUSDT?.drawings, [{ id: 'sol1' }]);
+
+    // Unstamped incoming BTCUSDT (updatedAtMs missing / 0) and empty non-tombstone ETHUSDT
+    // must NOT overwrite existing server drawings.
+    const guarded = db.saveVelaDrawingsSnapshot(
+      user.id,
+      JSON.stringify({
+        BTCUSDT: { version: 1, drawings: [{ id: 'unstamped-stale' }] },
+        ETHUSDT: { version: 1, drawings: [] },
+      }),
+      4000,
+      'tab_old_client'
+    );
+    const guardedMap = JSON.parse(guarded.drawingsBySymbolJson) as Record<
+      string,
+      { drawings: Array<{ id: string }>; updatedAtMs?: number }
+    >;
+    assert.deepEqual(guardedMap.BTCUSDT?.drawings, [{ id: 'd1' }]);
+    assert.deepEqual(guardedMap.ETHUSDT?.drawings, [{ id: 'eth1' }]);
   } finally {
     db.close();
   }
+});
+
+test('reconcileCrossDeviceDrawingsMaps protects newer local drawings against unstamped remote entries', () => {
+  const res = reconcileCrossDeviceDrawingsMaps({
+    localMap: {
+      BTCUSDT: { version: 1, drawings: [{ id: 'auto-pos-BTCUSDT-15m-long-1-paper' }], updatedAtMs: 5000 },
+    },
+    remoteMap: {
+      BTCUSDT: { version: 1, drawings: [{ id: 'old-manual' }] },
+    },
+    isInitialHydration: false,
+    remoteSnapshotTs: 2000,
+    localSnapshotTs: 5000,
+  });
+  assert.deepEqual(res.mergedMap.BTCUSDT?.drawings, [{ id: 'auto-pos-BTCUSDT-15m-long-1-paper' }]);
+  assert.deepEqual(res.changedSymbols, []);
+  assert.equal(res.shouldPushMergedToRemote, true);
 });
 
 test('buildBoundedUiStateJson trims bulky UI blobs before dropping paperAccount orders or history', () => {

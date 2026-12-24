@@ -5109,23 +5109,22 @@ export const TradingChartPane = memo(function TradingChartPane({
         }
         const prevDoc = toPureVelaDrawingsDoc(chart.drawings.toJSON());
         if (Array.isArray(prevDoc.drawings) && prevDoc.drawings.length > 0) {
-          if (
-            magicHiddenRef.current &&
-            magicHiddenDrawingIdsRef.current.size > 0
-          ) {
-            const hiddenIds = magicHiddenDrawingIdsRef.current;
-            saveVelaDrawingsDoc(
-              prevSym,
-              {
-                ...prevDoc,
-                drawings: prevDoc.drawings.map((d) =>
-                  hiddenIds.has(d.id) ? { ...d, visible: true } : d
-                ),
-              },
-              { source: `pane:${bridgeIdRef.current}` }
-            );
-          } else {
-            saveVelaDrawingsDoc(prevSym, prevDoc, {
+          const normalizedPrevDoc =
+            magicHiddenRef.current && magicHiddenDrawingIdsRef.current.size > 0
+              ? {
+                  ...prevDoc,
+                  drawings: prevDoc.drawings.map((d) =>
+                    magicHiddenDrawingIdsRef.current.has(d.id) ? { ...d, visible: true } : d
+                  ),
+                }
+              : prevDoc;
+          const storedPrevDoc = loadVelaDrawingsDoc(prevSym);
+          const changedFromStorage =
+            !storedPrevDoc ||
+            JSON.stringify(toPureVelaDrawingsDoc(storedPrevDoc).drawings) !==
+              JSON.stringify(normalizedPrevDoc.drawings);
+          if (changedFromStorage) {
+            saveVelaDrawingsDoc(prevSym, normalizedPrevDoc, {
               source: `pane:${bridgeIdRef.current}`,
             });
           }

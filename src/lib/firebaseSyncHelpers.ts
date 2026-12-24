@@ -967,8 +967,15 @@ export function reconcileCrossDeviceDrawingsMaps(
 
     const localEntryTs = getDrawingEntryTs(local);
     const remoteEntryTs = getDrawingEntryTs(remote);
-    if (localHasDrawings && remoteHasDrawings && localEntryTs > 0 && remoteEntryTs > 0 && localEntryTs > remoteEntryTs) {
-      // Never let an out-of-order older remote snapshot overwrite strictly newer local drawings
+    const effectiveLocalTs = localEntryTs || (input.localSnapshotTs ?? 0);
+    const effectiveRemoteTs = remoteEntryTs || (input.remoteSnapshotTs ?? 0);
+    if (
+      localHasDrawings &&
+      remoteHasDrawings &&
+      effectiveLocalTs > 0 &&
+      effectiveLocalTs > effectiveRemoteTs
+    ) {
+      // Never let an out-of-order older or unstamped remote snapshot overwrite strictly newer local drawings
       mergedMap[sym] = local;
       shouldPushMergedToRemote = true;
       continue;

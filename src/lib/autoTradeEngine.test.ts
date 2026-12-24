@@ -5,6 +5,7 @@ import {
   buildAutoTradeDedupKey,
   buildAutoTradeLogSummary,
   buildAutoTradePositionDrawing,
+  buildMissingAutoTradeDrawingsFromLogs,
   computeAutoTradeSetup,
   createDefaultAutoTradeConfig,
   DEFAULT_AUTO_TRADE_FEE_RATE,
@@ -12,6 +13,7 @@ import {
   getAccountRiskConfig,
   getClosedKlines,
   getSmcTimeframeDurationMs,
+  hasMatchingAutoTradePositionDrawing,
   matchAlertToAutoTrade,
   normalizeAlertTimeframe,
   normalizeAutoTradeConfig,
@@ -470,5 +472,139 @@ test('computeAutoTradeSetup includes round-trip fee buffer, clamps leverage, and
   assert.equal(lowFreeMargin.valid, false);
   assert.match(lowFreeMargin.error ?? '', /exceeds available margin/i);
 });
+
+test('platform-scoped auto-trade drawings avoid collisions across paper, bybit_1, and bybit_2 and backfill safely', () => {
+  const candleCloseMs = 1_700_000_900_000;
+  const paperBox = buildAutoTradePositionDrawing({
+    symbol: 'BTCUSDT',
+    timeframe: '15m',
+    side: 'Buy',
+    entryPrice: 90_000,
+    stopLoss: 89_000,
+    takeProfit: 92_000,
+    candleCloseMs,
+    platform: 'paper',
+    label: 'AUTO 15m LONG · PAPER',
+  });
+  const bybit1Box = buildAutoTradePositionDrawing({
+    symbol: 'BTCUSDT',
+    timeframe: '15m',
+    side: 'Buy',
+    entryPrice: 90_000,
+    stopLoss: 89_000,
+    takeProfit: 92_000,
+    candleCloseMs,
+    platform: 'bybit_1',
+    label: 'AUTO 15m LONG · BYBIT_1',
+  });
+  const bybit2Box = buildAutoTradePositionDrawing({
+    symbol: 'BTCUSDT',
+    timeframe: '15m',
+    side: 'Buy',
+    entryPrice: 90_000,
+    stopLoss: 89_000,
+    takeProfit: 92_000,
+    candleCloseMs,
+    platform: 'bybit_2',
+    label: 'AUTO 15m LONG · BYBIT_2',
+  });
+  assert.ok(paperBox && bybit1Box && bybit2Box);
+  assert.equal(new Set([paperBox.id, bybit1Box.id, bybit2Box.id]).size, 3);
+  assert.match(paperBox.id, /-paper$/);
+  assert.match(bybit1Box.id, /-bybit_1$/);
+  assert.match(bybit2Box.id, /-bybit_2$/);
+
+  // Legacy un-scoped ID matches its own platform label without duplicating,
+  // while allowing a different platform to keep its own drawing.
+  const legacyPaperId = paperBox.id.replace(/-paper$/, '');
+  const legacyDoc = [{ id: legacyPaperId, text: { value: 'AUTO 15m LONG · PAPER' } }];
+  assert.equal(hasMatchingAutoTradePositionDrawing(legacyDoc, paperBox.id, 'paper'), true);
+  assert.equal(hasMatchingAutoTradePositionDrawing(legacyDoc, bybit1Box.id, 'bybit_1'), false);
+
+  // Backfill restores missing drawings for all accounts while respecting tombstones & reconciledIds.
+  const backfilled = buildMissingAutoTradeDrawingsFromLogs({
+    logs: [
+      {
+        id: 'log-paper',
+        timestampMs: 5_000,
+        status: 'filled',
+        platform: 'paper',
+        strategyTag: 'RULE',
+        symbol: 'BTCUSDT',
+        timeframe: '15m',
+        side: 'Buy',
+        entryPrice: 90_000,
+        stopLoss: 89_000,
+        takeProfit: 92_000,
+        candleCloseMs,
+        riskUsd: 100,
+        reason: 'filled',
+      },
+      {
+        id: 'log-bybit1',
+        timestampMs: 5_100,
+        status: 'filled',
+        platform: 'bybit_1',
+        strategyTag: 'RULE',
+        symbol: 'BTCUSDT',
+        timeframe: '15m',
+        side: 'Buy',
+        entryPrice: 90_000,
+        stopLoss: 89_000,
+        takeProfit: 92_000,
+        candleCloseMs,
+        riskUsd: 10,
+        reason: 'filled',
+      },
+      {
+        id: 'log-tombstoned',
+        timestampMs: 4_000,
+        status: 'filled',
+        platform: 'bybit_2',
+        strategyTag: 'RULE',
+        symbol: 'ETHUSDT',
+        timeframe: '15m',
+        side: 'Sell',
+        entryPrice: 3_000,
+        stopLoss: 3_050,
+        takeProfit: 2_900,
+        candleCloseMs,
+        reason: 'filled',
+      },
+    ],
+    existingBySymbol: {
+      BTCUSDT: { drawings: legacyDoc },
+      ETHUSDT: { drawings: [], deletedAtMs: 6_000 },
+    },
+  });
+  assert.equal(backfilled.additionsBySymbol.BTCUSDT?.length, 1);
+  assert.equal(backfilled.additionsBySymbol.BTCUSDT?.[0]?.id, bybit1Box.id);
+  assert.equal(backfilled.additionsBySymbol.ETHUSDT, undefined);
+
+  // Already-reconciled ID is not resurrected after a later user deletion.
+  const noResurrect = buildMissingAutoTradeDrawingsFromLogs({
+    logs: [
+      {
+        id: 'log-bybit1',
+        timestampMs: 5_100,
+        status: 'filled',
+        platform: 'bybit_1',
+        strategyTag: 'RULE',
+        symbol: 'BTCUSDT',
+        timeframe: '15m',
+        side: 'Buy',
+        entryPrice: 90_000,
+        stopLoss: 89_000,
+        takeProfit: 92_000,
+        candleCloseMs,
+        reason: 'filled',
+      },
+    ],
+    existingBySymbol: { BTCUSDT: { drawings: [] } },
+    reconciledIds: new Set([bybit1Box.id]),
+  });
+  assert.equal(noResurrect.additionsBySymbol.BTCUSDT, undefined);
+});
+
 
 

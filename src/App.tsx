@@ -300,11 +300,14 @@ import {
   buildAutoTradeDedupKey,
   buildAutoTradeLogSummary,
   buildAutoTradePositionDrawing,
+  buildMissingAutoTradeDrawingsFromLogs,
   computeAutoTradeSetup,
   getAccountRiskConfig,
+  hasMatchingAutoTradePositionDrawing,
   loadAutoTradeConfig,
   loadAutoTradeLogs,
   loadAutoTradeUpdatedAtMs,
+  loadBackfilledAutoTradeDrawingIds,
   loadExecutedDedupKeys,
   mapTimeframeToBybitInterval,
   matchAlertToAutoTrade,
@@ -313,6 +316,7 @@ import {
   saveAutoTradeConfig,
   saveAutoTradeLogs,
   saveAutoTradeUpdatedAtMs,
+  saveBackfilledAutoTradeDrawingIds,
   saveExecutedDedupKeys,
   type AutoTradeComputedSetup,
   type AutoTradeConfig,
@@ -1686,6 +1690,7 @@ export default function App() {
   const lastAppliedDrawingsTsRef = useRef<number>(loadVelaDrawingsUpdatedAtMs());
   const localDrawingsDirtyRef = useRef(loadDirtyVelaDrawingSymbols().length > 0);
   const scheduleDrawingsPushRef = useRef<((delayMs?: number) => void) | null>(null);
+  const reconcileAutoTradeDrawingsFromLogsRef = useRef<(() => void) | null>(null);
   const applyRemoteDrawingsRef = useRef<
     ((input: {
       drawingsBySymbolJson: string;
@@ -7567,6 +7572,7 @@ export default function App() {
         } else {
           localDrawingsDirtyRef.current = false;
         }
+        reconcileAutoTradeDrawingsFromLogsRef.current?.();
       } catch {
         // Ignore malformed cloud drawings snapshot
       }
@@ -8497,6 +8503,7 @@ export default function App() {
     const presentIds = new Set<string>();
     for (const p of paperAccount.positions) presentIds.add(p.id);
     for (const o of paperAccount.orders) presentIds.add(o.id);
+    for (const h of paperAccount.history) presentIds.add(h.id);
     for (const [id, entry] of Array.from(pending.entries())) {
       if (presentIds.has(id)) {
         pending.delete(id);
@@ -8505,6 +8512,74 @@ export default function App() {
       }
     }
   }, [paperAccount]);
+
+  reconcileAutoTradeDrawingsFromLogsRef.current = () => {
+    if (!backendDrawingsHydratedRef.current && !firebaseDrawingsHydratedRef.current) return;
+    const logs = autoTradeLogsRef.current;
+    if (!Array.isArray(logs) || logs.length === 0) return;
+    try {
+      const syncMap = loadVelaDrawingsSyncMap();
+      const reconciledIds = loadBackfilledAutoTradeDrawingIds();
+      const deps = autoTradeDepsRef.current;
+      const { additionsBySymbol, seenIds } = buildMissingAutoTradeDrawingsFromLogs({
+        logs,
+        existingBySymbol: syncMap as Record<
+          string,
+          {
+            drawings?: ReadonlyArray<{ id?: unknown; zIndex?: unknown; text?: { value?: unknown } } | null | undefined>;
+            deletedAtMs?: number;
+          }
+        >,
+        reconciledIds,
+        fallbackAccountBalanceUsd: {
+          paper:
+            paperAccountRef.current.balanceUsd > 0 ? paperAccountRef.current.balanceUsd : 10_000,
+          bybit_1:
+            deps.bybitDashboards.bybit_1?.wallet?.totalAvailableBalance ??
+            deps.bybitDashboards.bybit_1?.wallet?.totalEquity ??
+            1_000,
+          bybit_2:
+            deps.bybitDashboards.bybit_2?.wallet?.totalAvailableBalance ??
+            deps.bybitDashboards.bybit_2?.wallet?.totalEquity ??
+            10_000,
+        },
+      });
+      if (seenIds.length > 0) {
+        let addedAnyId = false;
+        for (const id of seenIds) {
+          if (!reconciledIds.has(id)) {
+            reconciledIds.add(id);
+            addedAnyId = true;
+          }
+        }
+        if (addedAnyId) {
+          saveBackfilledAutoTradeDrawingIds(reconciledIds);
+        }
+      }
+      const symbolsToSave = Object.keys(additionsBySymbol);
+      if (symbolsToSave.length === 0) return;
+      for (const sym of symbolsToSave) {
+        const additions = additionsBySymbol[sym];
+        if (!additions || additions.length === 0) continue;
+        const existingDoc = loadVelaDrawingsDoc(sym) ?? { version: 1, drawings: [] };
+        const nextDoc = {
+          version: existingDoc.version || 1,
+          drawings: [
+            ...existingDoc.drawings,
+            ...(additions as unknown as (typeof existingDoc.drawings)[number][]),
+          ],
+        };
+        saveVelaDrawingsDoc(sym, nextDoc, { source: 'auto-trade-backfill' });
+      }
+      scheduleDrawingsPushRef.current?.(150);
+    } catch {
+      // Never break app startup or sync if drawing reconciliation encounters malformed data
+    }
+  };
+
+  useEffect(() => {
+    reconcileAutoTradeDrawingsFromLogsRef.current?.();
+  }, [autoTradeLogs]);
 
   const autoTradeDepsRef = useRef({
     activeSymbol,
@@ -8613,6 +8688,57 @@ export default function App() {
         orderId,
         simulated: true,
       });
+      try {
+        const cleanSym = setup.symbol.trim().toUpperCase();
+        const existingDoc = loadVelaDrawingsDoc(cleanSym) ?? { version: 1, drawings: [] };
+        const maxZ = existingDoc.drawings.reduce(
+          (acc, d) => (typeof d?.zIndex === 'number' && Number.isFinite(d.zIndex) ? Math.max(acc, d.zIndex) : acc),
+          0
+        );
+        const testRiskPct =
+          paperAccountRef.current.balanceUsd > 0
+            ? Math.max(0.05, Math.min(25, (setup.riskUsd / paperAccountRef.current.balanceUsd) * 100))
+            : 1;
+        const drawing = buildAutoTradePositionDrawing({
+          symbol: cleanSym,
+          timeframe: testTf,
+          side: setup.side,
+          entryPrice: setup.entryPrice,
+          stopLoss: setup.stopLoss,
+          takeProfit: setup.takeProfit,
+          candleTimeSec: setup.candleTimeSec,
+          candleCloseMs: setup.candleCloseMs || nowMs,
+          candlesWidth: 10,
+          accountBalanceUsd: paperAccountRef.current.balanceUsd,
+          riskPercent: testRiskPct,
+          label: `AUTO ${testTf} ${setup.side === 'Buy' ? 'LONG' : 'SHORT'} · PAPER`,
+          zIndex: maxZ + 1,
+          createdAtMs: nowMs,
+          platform: 'paper',
+        });
+        if (
+          drawing &&
+          !hasMatchingAutoTradePositionDrawing(existingDoc.drawings, drawing.id, 'paper')
+        ) {
+          saveVelaDrawingsDoc(
+            cleanSym,
+            {
+              version: existingDoc.version || 1,
+              drawings: [
+                ...existingDoc.drawings,
+                drawing as unknown as (typeof existingDoc.drawings)[number],
+              ],
+            },
+            { source: 'auto-trade' }
+          );
+          const seenIds = loadBackfilledAutoTradeDrawingIds();
+          seenIds.add(drawing.id);
+          saveBackfilledAutoTradeDrawingIds(seenIds);
+          scheduleDrawingsPushRef.current?.(100);
+        }
+      } catch {
+        // Never interrupt paper test fill if drawing persistence fails
+      }
       void triggerHaptic('medium');
     },
     [pushAutoTradeLog]
@@ -8728,9 +8854,12 @@ export default function App() {
           label: `AUTO ${params.timeframe} ${params.side === 'Buy' ? 'LONG' : 'SHORT'} · ${params.platform.toUpperCase()}`,
           zIndex: maxZ + 1,
           createdAtMs: Date.now(),
+          platform: params.platform,
         });
         if (!drawing) return;
-        if (existingDoc.drawings.some((d) => d?.id === drawing.id)) return;
+        if (hasMatchingAutoTradePositionDrawing(existingDoc.drawings, drawing.id, params.platform)) {
+          return;
+        }
         const nextDoc = {
           version: existingDoc.version || 1,
           drawings: [
@@ -8739,6 +8868,9 @@ export default function App() {
           ],
         };
         saveVelaDrawingsDoc(cleanSym, nextDoc, { source: 'auto-trade' });
+        const seenIds = loadBackfilledAutoTradeDrawingIds();
+        seenIds.add(drawing.id);
+        saveBackfilledAutoTradeDrawingIds(seenIds);
         scheduleDrawingsPushRef.current?.(100);
       } catch {
         // Never interrupt execution logging if chart drawing persistence fails
@@ -8974,7 +9106,8 @@ export default function App() {
                   pendingPaperAutoTradeEffectsRef.current.delete(orderId);
                   const committed =
                     paperAccountRef.current.positions.some((p) => p.id === orderId) ||
-                    paperAccountRef.current.orders.some((o) => o.id === orderId);
+                    paperAccountRef.current.orders.some((o) => o.id === orderId) ||
+                    paperAccountRef.current.history.some((h) => h.id === orderId);
                   if (committed) {
                     item.onAccepted();
                   } else {
