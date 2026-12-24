@@ -1483,6 +1483,40 @@ export function createUserRouter(
       res.status(400).json({ error: 'configJson must serialize a JSON object.' });
       return;
     }
+    const cfgRec = parsedConfig as Record<string, unknown>;
+    if ('enabled' in cfgRec && typeof cfgRec.enabled !== 'boolean') {
+      res.status(400).json({ error: 'config.enabled must be a boolean.' });
+      return;
+    }
+    if ('armedAccounts' in cfgRec) {
+      if (!cfgRec.armedAccounts || typeof cfgRec.armedAccounts !== 'object' || Array.isArray(cfgRec.armedAccounts)) {
+        res.status(400).json({ error: 'config.armedAccounts must be an object.' });
+        return;
+      }
+      const armed = cfgRec.armedAccounts as Record<string, unknown>;
+      for (const slot of ['paper', 'bybit_1', 'bybit_2'] as const) {
+        if (slot in armed && typeof armed[slot] !== 'boolean') {
+          res.status(400).json({ error: `config.armedAccounts.${slot} must be a boolean.` });
+          return;
+        }
+      }
+    }
+    const numericBounds: Array<[string, number, number]> = [
+      ['riskValue', 0.01, 1_000_000],
+      ['leverage', 1, 200],
+      ['fixedRrRatio', 0.1, 100],
+      ['maxConcurrentPositions', 1, 50],
+      ['cooldownMinutes', 0, 10_080],
+    ];
+    for (const [field, minVal, maxVal] of numericBounds) {
+      if (field in cfgRec && cfgRec[field] !== undefined && cfgRec[field] !== null) {
+        const val = Number(cfgRec[field]);
+        if (!Number.isFinite(val) || val < minVal || val > maxVal) {
+          res.status(400).json({ error: `config.${field} must be between ${minVal} and ${maxVal}.` });
+          return;
+        }
+      }
+    }
 
     const rawLogsJson = typeof req.body?.logsJson === 'string' ? req.body.logsJson : '[]';
     if (rawLogsJson.length > 256_000) {
@@ -1500,7 +1534,7 @@ export function createUserRouter(
       res.status(400).json({ error: 'logsJson must serialize a JSON array.' });
       return;
     }
-    const cappedLogsJson = JSON.stringify(parsedLogs.slice(0, 50));
+    const normalizedLogsJson = JSON.stringify(parsedLogs);
 
     const sourceClientId =
       typeof req.body?.sourceClientId === 'string' && req.body.sourceClientId.trim()
@@ -1514,7 +1548,7 @@ export function createUserRouter(
     const saved = db.saveAutoTradeStateSnapshot(
       userId,
       JSON.stringify(parsedConfig),
-      cappedLogsJson,
+      normalizedLogsJson,
       updatedAtMs,
       sourceClientId
     );

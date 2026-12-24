@@ -584,4 +584,315 @@ test('executeCopiedTrade applies independent per-account fixed USD risk override
   }
 });
 
+test('symbol_execution_locks are isolated per user and migrate legacy global PK schema', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { default: Database } = await import('better-sqlite3');
+
+  const db = new AppDatabase(':memory:');
+  try {
+    const userA = db.createUser('lock-a@sentinel.test', 'Lock A', 'hash-a');
+    const userB = db.createUser('lock-b@sentinel.test', 'Lock B', 'hash-b');
+
+    const acqA = db.tryAcquireSymbolExecutionLock({
+      userId: userA.id,
+      symbol: 'BTCUSDT',
+      ownerAccountId: 'bybit_1',
+      smcEventId: 'ev-a',
+    });
+    assert.equal(acqA.acquired, true);
+
+    // Same user's second Bybit account is still blocked by cross-account mutex
+    const acqA2 = db.tryAcquireSymbolExecutionLock({
+      userId: userA.id,
+      symbol: 'BTCUSDT',
+      ownerAccountId: 'bybit_2',
+      smcEventId: 'ev-a2',
+    });
+    assert.equal(acqA2.acquired, false);
+    assert.equal(acqA2.existingLock?.ownerAccountId, 'bybit_1');
+
+    // Different user can acquire and inspect BTCUSDT independently
+    const acqB = db.tryAcquireSymbolExecutionLock({
+      userId: userB.id,
+      symbol: 'BTCUSDT',
+      ownerAccountId: 'bybit_1',
+      smcEventId: 'ev-b',
+    });
+    assert.equal(acqB.acquired, true);
+    assert.equal(db.getSymbolExecutionLock(userA.id, 'BTCUSDT')?.smcEventId, 'ev-a');
+    assert.equal(db.getSymbolExecutionLock(userB.id, 'BTCUSDT')?.smcEventId, 'ev-b');
+
+    // Releasing userB's lock does not remove userA's lock
+    assert.equal(db.releaseSymbolExecutionLock(userB.id, 'BTCUSDT'), true);
+    assert.equal(db.getSymbolExecutionLock(userB.id, 'BTCUSDT'), null);
+    assert.equal(db.getSymbolExecutionLock(userA.id, 'BTCUSDT')?.smcEventId, 'ev-a');
+  } finally {
+    db.close();
+  }
+
+  // Legacy migration test: symbol TEXT PRIMARY KEY -> PRIMARY KEY (user_id, symbol)
+  const dir = mkdtempSync(join(tmpdir(), 'sentinel-lock-mig-'));
+  const dbPath = join(dir, 'legacy.sqlite');
+  try {
+    const raw = new Database(dbPath);
+    raw.exec(`
+      CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        email TEXT UNIQUE NOT NULL,
+        display_name TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO users (id, email, display_name, password_hash, created_at)
+      VALUES ('u1', 'u1@test', 'U1', 'h', '2026-01-01T00:00:00Z'),
+             ('u2', 'u2@test', 'U2', 'h', '2026-01-01T00:00:00Z');
+      CREATE TABLE symbol_execution_locks (
+        symbol TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        owner_account_id TEXT NOT NULL CHECK(owner_account_id IN ('bybit_1', 'bybit_2')),
+        smc_event_id TEXT,
+        locked_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      INSERT INTO symbol_execution_locks (symbol, user_id, owner_account_id, smc_event_id, locked_at)
+      VALUES ('ETHUSDT', 'u1', 'bybit_1', 'ev-legacy', '2026-01-01T00:00:00Z');
+    `);
+    raw.close();
+
+    const migrated = new AppDatabase(dbPath);
+    try {
+      assert.equal(migrated.getSymbolExecutionLock('u1', 'ETHUSDT')?.smcEventId, 'ev-legacy');
+      const acqU2 = migrated.tryAcquireSymbolExecutionLock({
+        userId: 'u2',
+        symbol: 'ETHUSDT',
+        ownerAccountId: 'bybit_1',
+        smcEventId: 'ev-u2',
+      });
+      assert.equal(acqU2.acquired, true);
+      assert.equal(migrated.getSymbolExecutionLock('u1', 'ETHUSDT')?.smcEventId, 'ev-legacy');
+      assert.equal(migrated.getSymbolExecutionLock('u2', 'ETHUSDT')?.smcEventId, 'ev-u2');
+    } finally {
+      migrated.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('executeCopiedTrade clamps and calls setLeverage before placeOrder, and caps risk_usd at 25% equity', async () => {
+  const { db, userId, cleanup } = makeTempDb();
+  try {
+    const callOrder: string[] = [];
+    const leverageCalls: Array<{ symbol: string; leverage: number }> = [];
+    const b1 = makeMockState(1_000);
+    const b2 = makeMockState(10_000);
+    const guard = new PropFirmGuardService(db, {
+      credentialResolver: (_u, slot) => ({
+        creds: { apiKey: slot, apiSecret: 's', environment: 'demo' },
+        status: makeStatus(slot, true),
+      }),
+      bybitRest: {
+        async getLinearPerpInstruments() {
+          return [
+            {
+              symbol: 'SOLUSDT',
+              baseCoin: 'SOL',
+              quoteCoin: 'USDT',
+              settleCoin: 'USDT',
+              contractType: 'LinearPerpetual' as const,
+              status: 'Trading' as const,
+              priceScale: 2,
+              tickSize: 0.01,
+              minOrderQty: 0.1,
+              qtyStep: 0.1,
+              maxLeverage: 20,
+              fundingIntervalMinutes: 480,
+              launchTime: 0,
+            },
+          ];
+        },
+      } as unknown as NonNullable<ConstructorParameters<typeof PropFirmGuardService>[1]>['bybitRest'],
+      clientFactory: (creds) => {
+        const base = makeMockClient(creds.apiKey === 'bybit_1' ? b1 : b2);
+        return {
+          ...base,
+          async setLeverage(symbol: string, leverage: number) {
+            callOrder.push(`setLeverage:${leverage}`);
+            leverageCalls.push({ symbol, leverage });
+            return { ok: true };
+          },
+          async placeOrder(req) {
+            callOrder.push('placeOrder');
+            return base.placeOrder(req);
+          },
+        };
+      },
+    });
+
+    // Request $500 risk on $1,000 equity (50%!) and 50x leverage on a 20x-max instrument
+    const res = await guard.executeCopiedTrade(userId, {
+      symbol: 'SOLUSDT',
+      side: 'Buy',
+      orderType: 'Market',
+      entryPrice: 180,
+      stopLoss: 170, // slDist = 10
+      takeProfit: 201,
+      globalRiskPct: 1,
+      allowedAccountIds: ['bybit_1'],
+      accountRiskOverrides: {
+        bybit_1: { riskMode: 'risk_usd', riskValue: 500, leverage: 50 },
+      },
+      smcEventId: 'ev-lev-cap',
+    });
+
+    assert.equal(res.results[0].status, 'filled');
+    // Clamped to instrument maxLeverage 20 and invoked BEFORE placeOrder
+    assert.deepEqual(leverageCalls, [{ symbol: 'SOLUSDT', leverage: 20 }]);
+    assert.deepEqual(callOrder, ['setLeverage:20', 'placeOrder']);
+    // Risk capped at 25% of $1,000 = $250 -> qty = 250 / 10 = 25 (NOT 50)
+    assert.equal(b1.placedOrders[0].qty, 25);
+    assert.equal(res.results[0].riskUsd, 250);
+    assert.equal(res.results[0].riskPctApplied, 25);
+  } finally {
+    cleanup();
+  }
+});
+
+test('BybitPrivateClient.setLeverage treats retCode 110043 as idempotent success', async () => {
+  const { BybitPrivateClient } = await import('../bybit/privateClient.ts');
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('/v5/market/time')) {
+      return new Response(JSON.stringify({ retCode: 0, retMsg: 'OK', result: {}, time: Date.now() }), {
+        status: 200,
+      });
+    }
+    return new Response(
+      JSON.stringify({ retCode: 110043, retMsg: 'Set leverage not modified', result: {} }),
+      { status: 200 }
+    );
+  };
+  const client = new BybitPrivateClient(
+    { apiKey: 'testkey', apiSecret: 'testsecret', environment: 'demo' },
+    fakeFetch
+  );
+  const res = await client.setLeverage('BTCUSDT', 15);
+  assert.deepEqual(res, { ok: true, unchanged: true });
+});
+
+test('getStatus is read-only after UTC reset and does not poison start_of_day_equity', async () => {
+  const { db, userId, cleanup } = makeTempDb();
+  try {
+    let clockMs = Date.UTC(2026, 11, 24, 0, 10, 0); // 2026-12-24 after 00:05 UTC reset
+    const b1 = makeMockState(1_150);
+    const b2 = makeMockState(10_800);
+    const guard = new PropFirmGuardService(db, {
+      nowMs: () => clockMs,
+      credentialResolver: (_u, slot) => ({
+        creds: { apiKey: slot, apiSecret: 's', environment: 'demo' },
+        status: makeStatus(slot, true),
+      }),
+      clientFactory: (creds) => makeMockClient(creds.apiKey === 'bybit_1' ? b1 : b2),
+    });
+
+    // Reading status BEFORE first live sync must NOT persist a row in account_daily_state
+    const preStatus = guard.getStatus(userId);
+    assert.equal(preStatus.accounts.bybit_2.dailyState.startOfDayEquity, 10_000);
+    assert.equal(db.getAccountDailyState(userId, 'bybit_2', '2026-12-24'), null);
+    assert.equal(db.getAccountDailyState(userId, 'bybit_1', '2026-12-24'), null);
+
+    // First live sync MUST seed start_of_day_equity from live wallet equity (10_800 / 1_150)
+    await guard.syncAllUserAccounts(userId);
+    assert.equal(db.getAccountDailyState(userId, 'bybit_2', '2026-12-24')?.startOfDayEquity, 10_800);
+    assert.equal(db.getAccountDailyState(userId, 'bybit_1', '2026-12-24')?.startOfDayEquity, 1_150);
+
+    // Next day before sync also stays unpersisted until live sync runs
+    clockMs = Date.UTC(2026, 11, 25, 0, 10, 0);
+    guard.getStatus(userId);
+    assert.equal(db.getAccountDailyState(userId, 'bybit_2', '2026-12-25'), null);
+  } finally {
+    cleanup();
+  }
+});
+
+test('POST /api/prop-guard/execute-copy enforces persisted Auto Trade kill switch and armedAccounts', async () => {
+  const express = (await import('express')).default;
+  const http = await import('node:http');
+  const { createPropGuardRouter } = await import('../routes/propGuardRoutes.ts');
+  const { signAccessToken } = await import('../auth/authService.ts');
+  const { db, userId, cleanup } = makeTempDb();
+  const user = db.findUserById(userId)!;
+  const token = signAccessToken(user);
+
+  const b1 = makeMockState(1_000);
+  const b2 = makeMockState(10_000);
+  const guard = new PropFirmGuardService(db, {
+    credentialResolver: (_u, slot) => ({
+      creds: { apiKey: slot, apiSecret: 's', environment: 'demo' },
+      status: makeStatus(slot, true),
+    }),
+    clientFactory: (creds) => makeMockClient(creds.apiKey === 'bybit_1' ? b1 : b2),
+  });
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api/prop-guard', createPropGuardRouter(db, guard));
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const body = {
+    symbol: 'SOLUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    entryPrice: 180,
+    stopLoss: 175,
+    takeProfit: 190,
+    globalRiskPct: 1,
+    allowedAccountIds: ['bybit_1', 'bybit_2'],
+  };
+
+  try {
+    // 1) Kill switch active (enabled: false) -> 409 AUTO_TRADE_DISARMED
+    db.saveAutoTradeStateSnapshot(
+      userId,
+      JSON.stringify({ enabled: false, armedAccounts: { paper: false, bybit_1: false, bybit_2: false } }),
+      '[]',
+      1000
+    );
+    const blockedRes = await fetch(`${baseUrl}/api/prop-guard/execute-copy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+    assert.equal(blockedRes.status, 409);
+    assert.equal(((await blockedRes.json()) as { code?: string }).code, 'AUTO_TRADE_DISARMED');
+    assert.equal(b1.placedOrders.length, 0);
+    assert.equal(b2.placedOrders.length, 0);
+
+    // 2) Only bybit_2 armed -> filters out bybit_1 and executes on bybit_2
+    db.saveAutoTradeStateSnapshot(
+      userId,
+      JSON.stringify({ enabled: true, armedAccounts: { paper: false, bybit_1: false, bybit_2: true } }),
+      '[]',
+      2000
+    );
+    const filteredRes = await fetch(`${baseUrl}/api/prop-guard/execute-copy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+    assert.equal(filteredRes.status, 200);
+    assert.equal(b1.placedOrders.length, 0);
+    assert.equal(b2.placedOrders.length, 1);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    cleanup();
+  }
+});
+
+
 

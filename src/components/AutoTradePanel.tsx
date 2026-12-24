@@ -83,6 +83,7 @@ interface AutoTradePanelProps {
   onExecuteManualPaperTest?: (setup: AutoTradeComputedSetup) => void;
   compact?: boolean;
   fullscreenDesktop?: boolean;
+  syncStatus?: 'idle' | 'syncing' | 'synced' | 'retrying';
   onClose?: () => void;
 }
 
@@ -237,6 +238,7 @@ export const AutoTradePanel = memo(function AutoTradePanel({
   onExecuteManualPaperTest,
   compact = false,
   fullscreenDesktop = false,
+  syncStatus = 'idle',
   onClose,
 }: AutoTradePanelProps) {
   const [previewSide, setPreviewSide] = useState<'Buy' | 'Sell'>('Buy');
@@ -2442,10 +2444,26 @@ export const AutoTradePanel = memo(function AutoTradePanel({
       {justKilled && !config.enabled && !killConfirmOpen && (
         <div
           data-testid="auto-trade-kill-done"
-          className="shrink-0 px-4 py-1.5 border-b border-emerald-400/25 bg-emerald-500/10 text-[10.5px] font-semibold text-emerald-200 flex items-center gap-1.5"
+          className={`shrink-0 px-4 py-1.5 border-b text-[10.5px] font-semibold flex items-center gap-1.5 ${
+            syncStatus === 'retrying'
+              ? 'border-amber-400/30 bg-amber-500/10 text-amber-200'
+              : syncStatus === 'synced'
+                ? 'border-emerald-400/25 bg-emerald-500/10 text-emerald-200'
+                : 'border-sky-400/25 bg-sky-500/10 text-sky-200'
+          }`}
         >
-          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-          <span>Kill Switch executed — all platforms disarmed &amp; synced.</span>
+          {syncStatus === 'retrying' ? (
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          ) : (
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          )}
+          <span>
+            {syncStatus === 'synced'
+              ? 'Kill Switch executed — all platforms disarmed & synced.'
+              : syncStatus === 'retrying'
+                ? 'Kill Switch saved locally — cloud sync pending, will retry on reconnect.'
+                : 'Kill Switch executed — disarmed locally, syncing to devices...'}
+          </span>
         </div>
       )}
 

@@ -503,11 +503,12 @@ export class AppDatabase {
       CREATE INDEX IF NOT EXISTS idx_account_daily_state_lookup ON account_daily_state(user_id, account_id, trading_date DESC);
 
       CREATE TABLE IF NOT EXISTS symbol_execution_locks (
-        symbol TEXT PRIMARY KEY,
+        symbol TEXT NOT NULL,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         owner_account_id TEXT NOT NULL CHECK(owner_account_id IN ('bybit_1', 'bybit_2')),
         smc_event_id TEXT,
-        locked_at TEXT NOT NULL DEFAULT (datetime('now'))
+        locked_at TEXT NOT NULL DEFAULT (datetime('now')),
+        PRIMARY KEY (user_id, symbol)
       );
       CREATE INDEX IF NOT EXISTS idx_symbol_execution_locks_user ON symbol_execution_locks(user_id, owner_account_id);
 
@@ -660,6 +661,35 @@ export class AppDatabase {
       SELECT user_id, 'bybit_1', api_key_enc, api_secret_enc, api_key_mask, testnet, environment, updated_at
       FROM bybit_trade_credentials;
     `);
+
+    // Migrate legacy symbol_execution_locks (PRIMARY KEY symbol) to per-user (user_id, symbol)
+    const lockCols = this.db
+      .prepare('PRAGMA table_info(symbol_execution_locks)')
+      .all() as Array<{ name: string; pk: number }>;
+    const userIdPkCol = lockCols.find((c) => c.name === 'user_id');
+    if (lockCols.length > 0 && (!userIdPkCol || userIdPkCol.pk === 0)) {
+      const migrateLocksTx = this.db.transaction(() => {
+        this.db.exec(`
+          CREATE TABLE symbol_execution_locks_new (
+            symbol TEXT NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            owner_account_id TEXT NOT NULL CHECK(owner_account_id IN ('bybit_1', 'bybit_2')),
+            smc_event_id TEXT,
+            locked_at TEXT NOT NULL DEFAULT (datetime('now')),
+            PRIMARY KEY (user_id, symbol)
+          );
+          INSERT OR IGNORE INTO symbol_execution_locks_new (
+            symbol, user_id, owner_account_id, smc_event_id, locked_at
+          )
+          SELECT symbol, user_id, owner_account_id, smc_event_id, locked_at
+          FROM symbol_execution_locks;
+          DROP TABLE symbol_execution_locks;
+          ALTER TABLE symbol_execution_locks_new RENAME TO symbol_execution_locks;
+          CREATE INDEX IF NOT EXISTS idx_symbol_execution_locks_user ON symbol_execution_locks(user_id, owner_account_id);
+        `);
+      });
+      migrateLocksTx();
+    }
 
     // One-time strict replacement of legacy/duplicate SMC rules & watchlist with the canonical JSON backup
     const smcEpochRow = this.db
@@ -2536,6 +2566,75 @@ export class AppDatabase {
       };
     }
 
+    const mergeLogsJson = (incomingRaw: string, existingRaw: string | undefined): string => {
+      const parseList = (raw: string | undefined): Array<Record<string, unknown>> => {
+        if (!raw) return [];
+        try {
+          const parsed = JSON.parse(raw);
+          if (!Array.isArray(parsed)) return [];
+          return parsed.filter(
+            (item): item is Record<string, unknown> =>
+              Boolean(item) && typeof item === 'object' && !Array.isArray(item)
+          );
+        } catch {
+          return [];
+        }
+      };
+      const byKey = new Map<string, Record<string, unknown>>();
+      // Incoming wins on colliding ID while preserving unique older/concurrent logs from existing
+      for (const item of parseList(incomingRaw)) {
+        const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : '';
+        const key = id || JSON.stringify(item);
+        if (!byKey.has(key)) byKey.set(key, item);
+      }
+      for (const item of parseList(existingRaw)) {
+        const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : '';
+        const key = id || JSON.stringify(item);
+        if (!byKey.has(key)) byKey.set(key, item);
+      }
+      const merged = Array.from(byKey.values())
+        .sort((a, b) => {
+          const ta = typeof a.timestampMs === 'number' && Number.isFinite(a.timestampMs) ? a.timestampMs : 0;
+          const tb = typeof b.timestampMs === 'number' && Number.isFinite(b.timestampMs) ? b.timestampMs : 0;
+          return tb - ta;
+        })
+        .slice(0, 50);
+      return JSON.stringify(merged);
+    };
+
+    const canonicalize = (val: unknown): unknown => {
+      if (val === null || typeof val !== 'object') return val;
+      if (Array.isArray(val)) return val.map(canonicalize);
+      const obj = val as Record<string, unknown>;
+      const sorted: Record<string, unknown> = {};
+      for (const k of Object.keys(obj).sort()) {
+        if (obj[k] !== undefined) sorted[k] = canonicalize(obj[k]);
+      }
+      return sorted;
+    };
+    const isSameJson = (a: string, b: string): boolean => {
+      if (a === b) return true;
+      try {
+        return JSON.stringify(canonicalize(JSON.parse(a))) === JSON.stringify(canonicalize(JSON.parse(b)));
+      } catch {
+        return false;
+      }
+    };
+
+    const mergedLogsJson = mergeLogsJson(logsJson, existing?.logsJson);
+
+    // Skip timestamp bump and echo broadcasts when merged config and logs are unchanged
+    if (
+      existing &&
+      isSameJson(configJson, existing.configJson) &&
+      isSameJson(mergedLogsJson, existing.logsJson)
+    ) {
+      return {
+        ...existing,
+        applied: false,
+      };
+    }
+
     const nextTs = existing ? Math.max(incomingTs, existing.updatedAt + 1) : incomingTs;
     const safeClientId =
       typeof sourceClientId === 'string' && sourceClientId.trim()
@@ -2552,12 +2651,12 @@ export class AppDatabase {
            updated_at = excluded.updated_at,
            source_client_id = excluded.source_client_id`
       )
-      .run(userId, configJson, logsJson, nextTs, safeClientId);
+      .run(userId, configJson, mergedLogsJson, nextTs, safeClientId);
     this.notifyMutated();
 
     return {
       configJson,
-      logsJson,
+      logsJson: mergedLogsJson,
       updatedAt: nextTs,
       ...(safeClientId ? { sourceClientId: safeClientId } : {}),
       applied: true,
@@ -3286,6 +3385,22 @@ export class AppDatabase {
     };
   }
 
+  public getAccountDailyState(
+    userId: string,
+    accountId: BybitAccountSlot,
+    tradingDate: string
+  ): (AccountDailyStateRecord & {
+    targetAlertSentAt: string | null;
+    lockAlertSentAt: string | null;
+  }) | null {
+    const existing = this.db
+      .prepare(
+        'SELECT * FROM account_daily_state WHERE user_id = ? AND account_id = ? AND trading_date = ?'
+      )
+      .get(userId, accountId, tradingDate) as Record<string, unknown> | undefined;
+    return existing ? this.mapAccountDailyStateRow(existing) : null;
+  }
+
   public getOrCreateAccountDailyState(
     userId: string,
     accountId: BybitAccountSlot,
@@ -3295,13 +3410,9 @@ export class AppDatabase {
     targetAlertSentAt: string | null;
     lockAlertSentAt: string | null;
   } {
-    const existing = this.db
-      .prepare(
-        'SELECT * FROM account_daily_state WHERE user_id = ? AND account_id = ? AND trading_date = ?'
-      )
-      .get(userId, accountId, tradingDate) as Record<string, unknown> | undefined;
+    const existing = this.getAccountDailyState(userId, accountId, tradingDate);
     if (existing) {
-      return this.mapAccountDailyStateRow(existing);
+      return existing;
     }
     const safeStart =
       Number.isFinite(fallbackStartEquity) && fallbackStartEquity > 0 ? fallbackStartEquity : 0;
@@ -3403,12 +3514,15 @@ export class AppDatabase {
     }));
   }
 
-  public getSymbolExecutionLock(symbol: string): (SymbolExecutionLockRecord & { userId: string }) | null {
+  public getSymbolExecutionLock(
+    userId: string,
+    symbol: string
+  ): (SymbolExecutionLockRecord & { userId: string }) | null {
     const row = this.db
       .prepare(
-        'SELECT symbol, user_id, owner_account_id, smc_event_id, locked_at FROM symbol_execution_locks WHERE symbol = ?'
+        'SELECT symbol, user_id, owner_account_id, smc_event_id, locked_at FROM symbol_execution_locks WHERE user_id = ? AND symbol = ?'
       )
-      .get(symbol.trim().toUpperCase()) as Record<string, unknown> | undefined;
+      .get(userId, symbol.trim().toUpperCase()) as Record<string, unknown> | undefined;
     if (!row) return null;
     return {
       symbol: String(row.symbol),
@@ -3420,8 +3534,9 @@ export class AppDatabase {
   }
 
   /**
-   * Atomic cross-account mutex acquisition using an immediate SQLite transaction.
-   * Ensures bybit_1 and bybit_2 can NEVER simultaneously hold or open the same ticker.
+   * Atomic per-user cross-account mutex acquisition using an immediate SQLite transaction.
+   * Ensures a user's bybit_1 and bybit_2 can NEVER simultaneously hold or open the same ticker
+   * without blocking other users on the same symbol.
    */
   public tryAcquireSymbolExecutionLock(params: {
     userId: string;
@@ -3433,26 +3548,13 @@ export class AppDatabase {
     const tx = this.db.transaction(() => {
       const existing = this.db
         .prepare(
-          'SELECT symbol, user_id, owner_account_id, smc_event_id, locked_at FROM symbol_execution_locks WHERE symbol = ?'
+          'SELECT symbol, user_id, owner_account_id, smc_event_id, locked_at FROM symbol_execution_locks WHERE user_id = ? AND symbol = ?'
         )
-        .get(sym) as Record<string, unknown> | undefined;
+        .get(params.userId, sym) as Record<string, unknown> | undefined;
 
       if (existing) {
         const owner: BybitAccountSlot =
           existing.owner_account_id === 'bybit_2' ? 'bybit_2' : 'bybit_1';
-        const existingUser = String(existing.user_id);
-        if (existingUser !== params.userId || owner !== params.ownerAccountId) {
-          return {
-            acquired: false,
-            existingLock: {
-              symbol: String(existing.symbol),
-              ownerAccountId: owner,
-              smcEventId: existing.smc_event_id ? String(existing.smc_event_id) : null,
-              lockedAt: String(existing.locked_at),
-            },
-          };
-        }
-        // Same owner account already holds this symbol mutex
         return {
           acquired: false,
           existingLock: {

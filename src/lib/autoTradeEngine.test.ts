@@ -7,11 +7,13 @@ import {
   buildAutoTradePositionDrawing,
   computeAutoTradeSetup,
   createDefaultAutoTradeConfig,
+  DEFAULT_AUTO_TRADE_FEE_RATE,
   formatMatchedEventLabels,
   getAccountRiskConfig,
   getClosedKlines,
   getSmcTimeframeDurationMs,
   matchAlertToAutoTrade,
+  normalizeAlertTimeframe,
   normalizeAutoTradeConfig,
   quantizePriceToTick,
   quantizeQtyToStep,
@@ -319,4 +321,154 @@ test('per-account risk configs migrate cleanly, clamp independently, and size ea
   assert.ok(setup2.riskUsd > 45 && setup2.riskUsd <= 51, `Expected ~$50 risk on bybit_2, got ${setup2.riskUsd}`);
   assert.ok(setup2.qty > setup1.qty * 9 && setup2.qty < setup1.qty * 11);
 });
+
+test('normalizeAlertTimeframe rejects 1-minute (1m) while keeping 1M and M as Monthly', () => {
+  assert.equal(normalizeAlertTimeframe('1m'), null);
+  assert.equal(normalizeAlertTimeframe(' 1m '), null);
+  assert.equal(normalizeAlertTimeframe('1M'), 'M');
+  assert.equal(normalizeAlertTimeframe('M'), 'M');
+  assert.equal(normalizeAlertTimeframe('15m'), '15m');
+  assert.equal(normalizeAlertTimeframe('15M'), '15m');
+});
+
+test('normalizeAutoTradeConfig preserves bybit_1 $5/3 defaults when legacy risk fields or slot entries are omitted', () => {
+  const fromEmpty = normalizeAutoTradeConfig({ enabled: true });
+  assert.equal(fromEmpty.accountRisks.bybit_1.riskValue, 5);
+  assert.equal(fromEmpty.accountRisks.bybit_1.maxConcurrentPositions, 3);
+  assert.equal(fromEmpty.accountRisks.paper.riskValue, 50);
+  assert.equal(fromEmpty.accountRisks.paper.maxConcurrentPositions, 5);
+  assert.equal(fromEmpty.accountRisks.bybit_2.riskValue, 50);
+
+  // Partial modern config with accountRisks.paper and top-level riskValue must NOT inflate bybit_1
+  const partialModern = normalizeAutoTradeConfig({
+    platform: 'paper',
+    riskValue: 80,
+    maxConcurrentPositions: 8,
+    accountRisks: {
+      paper: { riskMode: 'risk_usd', riskValue: 80, leverage: 25, maxConcurrentPositions: 8, cooldownMinutes: 10 },
+    },
+  });
+  assert.equal(partialModern.accountRisks.paper.riskValue, 80);
+  assert.equal(partialModern.accountRisks.bybit_1.riskValue, 5);
+  assert.equal(partialModern.accountRisks.bybit_1.maxConcurrentPositions, 3);
+  assert.equal(partialModern.accountRisks.bybit_2.riskValue, 50);
+});
+
+test('normalizeAutoTradeConfig honors explicit enabled: false as a master disarm across armedAccounts', () => {
+  const disarmed = normalizeAutoTradeConfig({
+    enabled: false,
+    armedAccounts: { paper: true, bybit_1: true, bybit_2: true },
+  });
+  assert.equal(disarmed.enabled, false);
+  assert.deepEqual(disarmed.armedAccounts, {
+    paper: false,
+    bybit_1: false,
+    bybit_2: false,
+  });
+
+  // Omitting enabled still derives enabled from armedAccounts
+  const derived = normalizeAutoTradeConfig({
+    armedAccounts: { paper: true, bybit_1: false, bybit_2: false },
+  });
+  assert.equal(derived.enabled, true);
+  assert.equal(derived.armedAccounts.paper, true);
+});
+
+test('computeAutoTradeSetup includes round-trip fee buffer, clamps leverage, and checks availableMarginUsd', () => {
+  const klines = makeTrendingKlines(80, 100, 0.2);
+  const afterCloseMs = (klines[klines.length - 1].time + 900) * 1000 + 2000;
+  const cfg = {
+    ...createDefaultAutoTradeConfig(),
+    slMode: 'atr' as const,
+    atrPeriod: 14,
+    atrMultiplier: 1.5,
+    riskMode: 'risk_usd' as const,
+    riskValue: 50,
+    leverage: 100,
+    accountRisks: {
+      ...createDefaultAutoTradeConfig().accountRisks,
+      paper: { riskMode: 'risk_usd' as const, riskValue: 50, leverage: 100, maxConcurrentPositions: 5, cooldownMinutes: 15 },
+    },
+  };
+  const instrument = { priceScale: 2, tickSize: 0.01, qtyStep: 0.01, minOrderQty: 0.01, maxLeverage: 25 };
+
+  const withFees = computeAutoTradeSetup({
+    symbol: 'SOLUSDT',
+    interval: '15',
+    klines,
+    side: 'Buy',
+    config: cfg,
+    platform: 'paper',
+    accountBalanceUsd: 10_000,
+    instrument,
+    nowMs: afterCloseMs,
+  });
+  const zeroFees = computeAutoTradeSetup({
+    symbol: 'SOLUSDT',
+    interval: '15',
+    klines,
+    side: 'Buy',
+    config: cfg,
+    platform: 'paper',
+    accountBalanceUsd: 10_000,
+    roundTripFeeRate: 0,
+    instrument,
+    nowMs: afterCloseMs,
+  });
+
+  assert.equal(withFees.valid, true);
+  assert.equal(withFees.leverage, 25);
+  assert.ok(withFees.estimatedFeesUsd !== undefined && withFees.estimatedFeesUsd > 0);
+  assert.ok(withFees.qty < zeroFees.qty);
+  assert.ok(
+    withFees.riskUsd + (withFees.estimatedFeesUsd ?? 0) <= 50.01,
+    `Expected total risk incl. fees <= $50, got ${withFees.riskUsd + (withFees.estimatedFeesUsd ?? 0)}`
+  );
+  assert.equal(zeroFees.estimatedFeesUsd, 0);
+
+  // Tight SL (~0.05%) with default fee rate (0.11%) shrinks qty so total stop-out loss incl. fees stays <= $50
+  const baseSec = 1_700_000_000;
+  const tightBars: BybitKline[] = Array.from({ length: 40 }, (_, i) => ({
+    time: baseSec + i * 900,
+    startTimeMs: (baseSec + i * 900) * 1000,
+    open: 100,
+    high: 100.03,
+    low: 99.97,
+    close: 100,
+    volume: 1000,
+    turnover: 100_000,
+  }));
+  const tightAfterCloseMs = (tightBars[tightBars.length - 1].time + 900) * 1000 + 2000;
+  const tightSetup = computeAutoTradeSetup({
+    symbol: 'ETHUSDT',
+    interval: '15',
+    klines: tightBars,
+    side: 'Buy',
+    config: { ...cfg, atrMultiplier: 0.5 },
+    platform: 'paper',
+    accountBalanceUsd: 10_000,
+    roundTripFeeRate: DEFAULT_AUTO_TRADE_FEE_RATE,
+    instrument: { priceScale: 2, tickSize: 0.01, qtyStep: 0.01, minOrderQty: 0.01, maxLeverage: 100 },
+    nowMs: tightAfterCloseMs,
+  });
+  assert.equal(tightSetup.valid, true);
+  assert.ok(tightSetup.riskUsd + (tightSetup.estimatedFeesUsd ?? 0) <= 50.01);
+
+  // Insufficient availableMarginUsd rejects cleanly even when total accountBalanceUsd is large
+  const lowFreeMargin = computeAutoTradeSetup({
+    symbol: 'SOLUSDT',
+    interval: '15',
+    klines,
+    side: 'Buy',
+    config: cfg,
+    platform: 'paper',
+    accountBalanceUsd: 10_000,
+    availableMarginUsd: 10,
+    instrument,
+    nowMs: afterCloseMs,
+  });
+  assert.equal(lowFreeMargin.valid, false);
+  assert.match(lowFreeMargin.error ?? '', /exceeds available margin/i);
+});
+
 

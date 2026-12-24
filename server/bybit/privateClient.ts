@@ -1035,6 +1035,41 @@ export class BybitPrivateClient {
       throw err;
     }
   }
+
+  /**
+   * Sets buy & sell leverage on a linear perpetual symbol.
+   * Treats Bybit retCode 110043 ("Set leverage not modified") as idempotent success.
+   */
+  public async setLeverage(
+    symbol: string,
+    leverage: number
+  ): Promise<{ ok: boolean; unchanged?: boolean }> {
+    const safeLev = Math.max(1, Math.min(100, Math.round(leverage)));
+    if (!Number.isFinite(safeLev) || safeLev < 1) {
+      throw new BybitApiError('Leverage must be a positive integer.', {
+        environment: this.environment,
+      });
+    }
+    const levStr = String(safeLev);
+    try {
+      await this.signedRequest<Record<string, unknown>>(
+        'POST',
+        '/v5/position/set-leverage',
+        {
+          category: 'linear',
+          symbol,
+          buyLeverage: levStr,
+          sellLeverage: levStr,
+        }
+      );
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof BybitApiError && err.retCode === 110043) {
+        return { ok: true, unchanged: true };
+      }
+      throw err;
+    }
+  }
 }
 
 export async function detectAlternateBybitEnvironment(

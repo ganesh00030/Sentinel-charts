@@ -238,8 +238,8 @@ export function createPropGuardRouter(
       res.status(400).json({ error: 'Valid symbol is required.' });
       return;
     }
-    const existing = db.getSymbolExecutionLock(symbol);
-    if (!existing || existing.userId !== req.user!.id) {
+    const existing = db.getSymbolExecutionLock(req.user!.id, symbol);
+    if (!existing) {
       res.status(404).json({ error: `No active mutex lock found for ${symbol}.` });
       return;
     }
@@ -366,6 +366,43 @@ export function createPropGuardRouter(
       }
       if (Object.keys(parsedOverrides).length > 0) {
         accountRiskOverrides = parsedOverrides;
+      }
+    }
+
+    // Enforce server-side Auto Trade kill switch when a persisted auto-trade state exists
+    // (does not affect manual orders on /api/trade/order)
+    const savedAutoTrade = db.getAutoTradeStateSnapshot(req.user!.id);
+    if (savedAutoTrade) {
+      try {
+        const parsedAuto = JSON.parse(savedAutoTrade.configJson) as {
+          enabled?: unknown;
+          armedAccounts?: Partial<Record<string, unknown>>;
+        };
+        if (parsedAuto && typeof parsedAuto === 'object') {
+          if (parsedAuto.enabled === false) {
+            res.status(409).json({
+              error: 'Auto Trade Kill Switch is active (disarmed). Re-arm Auto Trade before executing.',
+              code: 'AUTO_TRADE_DISARMED',
+            });
+            return;
+          }
+          if (parsedAuto.armedAccounts && typeof parsedAuto.armedAccounts === 'object') {
+            const baseSlots: BybitAccountSlot[] = allowedAccountIds ?? ['bybit_1', 'bybit_2'];
+            const armedSlots = baseSlots.filter(
+              (slot) => parsedAuto.armedAccounts?.[slot] !== false
+            );
+            if (armedSlots.length === 0) {
+              res.status(409).json({
+                error: 'No Bybit accounts are armed in Auto Trade.',
+                code: 'AUTO_TRADE_DISARMED',
+              });
+              return;
+            }
+            allowedAccountIds = armedSlots;
+          }
+        }
+      } catch {
+        // Ignore corrupt JSON blob and fall through to prop-guard checks
       }
     }
 

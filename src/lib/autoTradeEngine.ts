@@ -12,7 +12,6 @@ import type {
 import { computeATR } from '../chart/indicators.ts';
 import { extractLatestStructureExtremes } from '../chart/smc.ts';
 import { deriveDecimalsFromTickSize } from './format.ts';
-import { calculateTradeRisk } from './riskCalculator.ts';
 
 export type AutoTradePlatform = 'paper' | BybitAccountSlot;
 export type AutoTradeBybitRoutingMode = 'ROTATE_ALTERNATING' | 'ALLOW_BOTH_COPY' | 'PRIMARY_ONLY';
@@ -41,6 +40,8 @@ export const AUTO_TRADE_CONFIG_STORAGE_KEY = 'sentinel_auto_trade_config_v1';
 export const AUTO_TRADE_LOGS_STORAGE_KEY = 'sentinel_auto_trade_logs_v1';
 export const AUTO_TRADE_DEDUP_STORAGE_KEY = 'sentinel_auto_trade_dedup_v1';
 export const AUTO_TRADE_UPDATED_AT_KEY = 'sentinel_auto_trade_updated_ms_v1';
+/** Default Bybit perpetual round-trip taker fee rate (0.055% entry + 0.055% exit). */
+export const DEFAULT_AUTO_TRADE_FEE_RATE = 0.0011;
 const MAX_AUTO_TRADE_LOGS = 50;
 const MAX_DEDUP_KEYS = 250;
 
@@ -261,9 +262,11 @@ export interface AutoTradeComputedSetup {
   confirmedInternalSwingLow: number | null;
   confirmedInternalSwingHigh: number | null;
   qty: number;
+  leverage: number;
   notionalUsd: number;
   marginUsd: number;
   riskUsd: number;
+  estimatedFeesUsd?: number;
   rewardUsd: number | null;
   riskReward: number | null;
   trailingStop: PaperTrailingStopConfig | null;
@@ -389,18 +392,25 @@ export function normalizeAutoTradeConfig(raw: unknown): AutoTradeConfig {
     src.armedAccounts && typeof src.armedAccounts === 'object'
       ? (src.armedAccounts as Partial<AutoTradeArmedAccounts>)
       : null;
-  const armedAccounts: AutoTradeArmedAccounts = rawArmed
+  const explicitDisarm = src.enabled === false;
+  const armedAccounts: AutoTradeArmedAccounts = explicitDisarm
     ? {
-        paper: Boolean(rawArmed.paper),
-        bybit_1: Boolean(rawArmed.bybit_1),
-        bybit_2: Boolean(rawArmed.bybit_2),
+        paper: false,
+        bybit_1: false,
+        bybit_2: false,
       }
-    : {
-        // Backward-compat migration from single legacy enabled/platform switch
-        paper: Boolean(src.enabled) && platform === 'paper',
-        bybit_1: Boolean(src.enabled) && platform === 'bybit_1',
-        bybit_2: Boolean(src.enabled) && platform === 'bybit_2',
-      };
+    : rawArmed
+      ? {
+          paper: Boolean(rawArmed.paper),
+          bybit_1: Boolean(rawArmed.bybit_1),
+          bybit_2: Boolean(rawArmed.bybit_2),
+        }
+      : {
+          // Backward-compat migration from single legacy enabled/platform switch
+          paper: Boolean(src.enabled) && platform === 'paper',
+          bybit_1: Boolean(src.enabled) && platform === 'bybit_1',
+          bybit_2: Boolean(src.enabled) && platform === 'bybit_2',
+        };
   const anyArmed = armedAccounts.paper || armedAccounts.bybit_1 || armedAccounts.bybit_2;
 
   const bybitRoutingMode: AutoTradeBybitRoutingMode =
@@ -466,21 +476,9 @@ export function normalizeAutoTradeConfig(raw: unknown): AutoTradeConfig {
     ? src.selectedRuleIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
     : def.selectedRuleIds;
 
-  const legacyRiskMode: AutoTradeRiskMode =
-    src.riskMode === 'risk_usd' || src.riskMode === 'risk_pct' ? src.riskMode : def.riskMode;
-  const legacyRiskValue = clampFinite(
-    src.riskValue,
-    def.riskValue,
-    0.05,
-    legacyRiskMode === 'risk_pct' ? 25 : 100_000
-  );
-  const legacyLeverage = Math.round(clampFinite(src.leverage, def.leverage, 1, 100));
-  const legacyMaxPositions = Math.round(
-    clampFinite(src.maxConcurrentPositions, def.maxConcurrentPositions, 1, 20)
-  );
-  const legacyCooldown = Math.round(
-    clampFinite(src.cooldownMinutes, def.cooldownMinutes, 0, 1440)
-  );
+  const hasFiniteField = (val: unknown): boolean =>
+    (typeof val === 'number' && Number.isFinite(val)) ||
+    (typeof val === 'string' && val.trim() !== '' && Number.isFinite(Number(val)));
 
   const normalizeAccountRisk = (
     rawAcc: unknown,
@@ -507,22 +505,45 @@ export function normalizeAutoTradeConfig(raw: unknown): AutoTradeConfig {
     };
   };
 
-  const legacyFallback: AutoTradeAccountRiskConfig = {
-    riskMode: legacyRiskMode,
-    riskValue: legacyRiskValue,
-    leverage: legacyLeverage,
-    maxConcurrentPositions: legacyMaxPositions,
-    cooldownMinutes: legacyCooldown,
-  };
   const rawAccountRisks =
     src.accountRisks && typeof src.accountRisks === 'object'
       ? (src.accountRisks as Partial<Record<AutoTradePlatform, unknown>>)
       : null;
 
+  const inheritLegacyTopLevel = !rawAccountRisks;
+  const hasLegacyRiskMode =
+    inheritLegacyTopLevel && (src.riskMode === 'risk_usd' || src.riskMode === 'risk_pct');
+  const hasLegacyRiskValue = inheritLegacyTopLevel && hasFiniteField(src.riskValue);
+  const hasLegacyLeverage = inheritLegacyTopLevel && hasFiniteField(src.leverage);
+  const hasLegacyMaxPositions = inheritLegacyTopLevel && hasFiniteField(src.maxConcurrentPositions);
+  const hasLegacyCooldown = inheritLegacyTopLevel && hasFiniteField(src.cooldownMinutes);
+
+  const buildAccountFallback = (slot: AutoTradePlatform): AutoTradeAccountRiskConfig => {
+    const slotDef = def.accountRisks[slot];
+    const rm: AutoTradeRiskMode = hasLegacyRiskMode
+      ? (src.riskMode as AutoTradeRiskMode)
+      : slotDef.riskMode;
+    return {
+      riskMode: rm,
+      riskValue: hasLegacyRiskValue
+        ? clampFinite(src.riskValue, slotDef.riskValue, 0.05, rm === 'risk_pct' ? 25 : 100_000)
+        : slotDef.riskValue,
+      leverage: hasLegacyLeverage
+        ? Math.round(clampFinite(src.leverage, slotDef.leverage, 1, 100))
+        : slotDef.leverage,
+      maxConcurrentPositions: hasLegacyMaxPositions
+        ? Math.round(clampFinite(src.maxConcurrentPositions, slotDef.maxConcurrentPositions, 1, 20))
+        : slotDef.maxConcurrentPositions,
+      cooldownMinutes: hasLegacyCooldown
+        ? Math.round(clampFinite(src.cooldownMinutes, slotDef.cooldownMinutes, 0, 1440))
+        : slotDef.cooldownMinutes,
+    };
+  };
+
   const accountRisks: Record<AutoTradePlatform, AutoTradeAccountRiskConfig> = {
-    paper: normalizeAccountRisk(rawAccountRisks?.paper, legacyFallback),
-    bybit_1: normalizeAccountRisk(rawAccountRisks?.bybit_1, legacyFallback),
-    bybit_2: normalizeAccountRisk(rawAccountRisks?.bybit_2, legacyFallback),
+    paper: normalizeAccountRisk(rawAccountRisks?.paper, buildAccountFallback('paper')),
+    bybit_1: normalizeAccountRisk(rawAccountRisks?.bybit_1, buildAccountFallback('bybit_1')),
+    bybit_2: normalizeAccountRisk(rawAccountRisks?.bybit_2, buildAccountFallback('bybit_2')),
   };
   const activeRisk = accountRisks[platform];
 
@@ -677,6 +698,8 @@ export function saveExecutedDedupKeys(keys: Set<string>): void {
 export function normalizeAlertTimeframe(raw: string | undefined | null): SmcSentinelTimeframe | null {
   if (!raw) return null;
   const s = raw.trim();
+  // Distinguish 1-minute ('1m') from 1-month ('1M') before case-folding.
+  if (s === '1m') return null;
   const upper = s.toUpperCase();
   const map: Record<string, SmcSentinelTimeframe> = {
     '15': '15m',
@@ -948,6 +971,8 @@ export function computeAutoTradeSetup(params: {
   config: AutoTradeConfig;
   platform?: AutoTradePlatform;
   accountBalanceUsd: number;
+  availableMarginUsd?: number;
+  roundTripFeeRate?: number;
   instrument?: Pick<BybitPerpInstrument, 'priceScale' | 'tickSize' | 'qtyStep' | 'minOrderQty' | 'maxLeverage'> | null;
   nowMs?: number;
   fallbackEntryPrice?: number;
@@ -960,6 +985,8 @@ export function computeAutoTradeSetup(params: {
     config,
     platform,
     accountBalanceUsd,
+    availableMarginUsd,
+    roundTripFeeRate,
     instrument,
     nowMs = Date.now(),
     fallbackEntryPrice,
@@ -996,9 +1023,11 @@ export function computeAutoTradeSetup(params: {
     confirmedInternalSwingLow: null,
     confirmedInternalSwingHigh: null,
     qty: 0,
+    leverage: effLeverage,
     notionalUsd: 0,
     marginUsd: 0,
     riskUsd: 0,
+    estimatedFeesUsd: 0,
     rewardUsd: null,
     riskReward: null,
     trailingStop: null,
@@ -1157,25 +1186,33 @@ export function computeAutoTradeSetup(params: {
     trailingSummary = `Act +${config.trailingActivationR}R · Trail ${config.trailingCallbackValue}${cbUnit}`;
   }
 
-  // Risk-first position sizing
+  // Risk-first position sizing (accounts for estimated round-trip taker fees so tight SLs never overrun risk budget)
   const safeBalance = Number.isFinite(accountBalanceUsd) && accountBalanceUsd > 0 ? accountBalanceUsd : 0;
-  const sizingCalc = calculateTradeRisk({
-    side,
-    entryPrice,
-    takeProfit,
-    stopLoss,
-    sizingMode: activeRiskCfg.riskMode === 'risk_pct' ? 'risk_pct_balance' : 'risk_usd',
-    sizingValue: activeRiskCfg.riskValue,
-    accountBalanceUsd: safeBalance,
-    leverage: effLeverage,
-    tickSize,
-    qtyStep,
-  });
+  const safeAvailableMargin =
+    typeof availableMarginUsd === 'number' &&
+    Number.isFinite(availableMarginUsd) &&
+    availableMarginUsd >= 0
+      ? availableMarginUsd
+      : safeBalance;
+  const feeRate =
+    typeof roundTripFeeRate === 'number' &&
+    Number.isFinite(roundTripFeeRate) &&
+    roundTripFeeRate >= 0
+      ? roundTripFeeRate
+      : DEFAULT_AUTO_TRADE_FEE_RATE;
+  const targetRiskUsd =
+    activeRiskCfg.riskMode === 'risk_pct'
+      ? (safeBalance * Math.max(0, activeRiskCfg.riskValue)) / 100
+      : Math.max(0, activeRiskCfg.riskValue);
+  const feePerUnit = entryPrice * feeRate;
+  const effectiveSlDist = slDist + feePerUnit;
+  const rawUnits = safeBalance > 0 && targetRiskUsd > 0 && effectiveSlDist > 0 ? targetRiskUsd / effectiveSlDist : 0;
 
-  const qty = quantizeQtyToStep(sizingCalc.units, qtyStep, minOrderQty);
+  const qty = quantizeQtyToStep(rawUnits, qtyStep, minOrderQty);
   const notionalUsd = qty * entryPrice;
   const marginUsd = effLeverage > 0 ? notionalUsd / effLeverage : notionalUsd;
   const riskUsd = qty * slDist;
+  const estimatedFeesUsd = qty * feePerUnit;
   const rewardUsd = takeProfit !== null ? qty * Math.abs(takeProfit - entryPrice) : null;
   const riskReward = takeProfit !== null && slDist > 0 ? Math.abs(takeProfit - entryPrice) / slDist : null;
 
@@ -1196,9 +1233,11 @@ export function computeAutoTradeSetup(params: {
     confirmedInternalSwingLow: extremes.confirmedInternalSwingLow,
     confirmedInternalSwingHigh: extremes.confirmedInternalSwingHigh,
     qty,
+    leverage: effLeverage,
     notionalUsd,
     marginUsd,
     riskUsd,
+    estimatedFeesUsd,
     rewardUsd,
     riskReward,
     trailingStop,
@@ -1215,11 +1254,11 @@ export function computeAutoTradeSetup(params: {
   if (qty <= 0) {
     return { ...baseResult, valid: false, error: `Size below min order qty (${minOrderQty})` };
   }
-  if (marginUsd > safeBalance * 0.99) {
+  if (marginUsd > safeAvailableMargin * 0.99) {
     return {
       ...baseResult,
       valid: false,
-      error: `Required margin ($${marginUsd.toFixed(2)}) exceeds available balance ($${safeBalance.toFixed(2)})`,
+      error: `Required margin ($${marginUsd.toFixed(2)}) exceeds available margin ($${safeAvailableMargin.toFixed(2)})`,
     };
   }
 

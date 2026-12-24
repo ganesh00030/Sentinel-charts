@@ -2082,6 +2082,71 @@ test('hasActivePaperSymbol and placePaperOrder auto-trade guards block duplicate
   assert.equal(hasActivePaperSymbol(withPending, 'PENDLEUSDT'), true);
 });
 
+test('placePaperOrder rejects duplicate IDs already present in closed history or cancelledOrderIds', () => {
+  let acc = createDefaultPaperAccount(10_000, 1_700_000_000_000);
+  acc = placePaperOrder(acc, {
+    id: 'auto-paper-BTCUSDT-15m-1000',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 0.1,
+    entryPrice: 60_000,
+    livePrice: 60_000,
+    leverage: 10,
+    takeProfit: 63_000,
+    stopLoss: 59_000,
+    rejectIfSymbolOpen: true,
+    nowMs: 1_700_000_001_000,
+  });
+  acc = closePaperPosition(acc, 'auto-paper-BTCUSDT-15m-1000', 63_000, 'take_profit', 1_700_000_005_000);
+  assert.equal(acc.positions.length, 0);
+  assert.equal(acc.history.length, 1);
+
+  // Re-submitting the same closed auto-trade ID must be rejected
+  const replayedClosed = placePaperOrder(acc, {
+    id: 'auto-paper-BTCUSDT-15m-1000',
+    symbol: 'BTCUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 0.1,
+    entryPrice: 60_000,
+    livePrice: 60_000,
+    leverage: 10,
+    takeProfit: 63_000,
+    stopLoss: 59_000,
+    rejectIfSymbolOpen: true,
+    nowMs: 1_700_000_006_000,
+  });
+  assert.equal(replayedClosed.positions.length, 0);
+  assert.equal(replayedClosed.orders.length, 0);
+
+  // Re-submitting a cancelled order ID must also be rejected
+  const withCancelled = {
+    ...acc,
+    cancelledOrderIds: {
+      ...(acc.cancelledOrderIds ?? {}),
+      'auto-paper-ETHUSDT-15m-2000': 1_700_000_005_500,
+    },
+  };
+  const replayedCancelled = placePaperOrder(withCancelled, {
+    id: 'auto-paper-ETHUSDT-15m-2000',
+    symbol: 'ETHUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 1,
+    entryPrice: 3_000,
+    livePrice: 3_000,
+    leverage: 10,
+    takeProfit: 3_200,
+    stopLoss: 2_900,
+    rejectIfSymbolOpen: true,
+    nowMs: 1_700_000_007_000,
+  });
+  assert.equal(replayedCancelled.positions.length, 0);
+  assert.equal(replayedCancelled.orders.length, 0);
+});
+
+
 
 
 

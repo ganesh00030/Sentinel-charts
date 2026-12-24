@@ -1072,10 +1072,15 @@ export function placePaperOrder(
   if (!Number.isFinite(input.qty) || input.qty <= 0) {
     return account;
   }
-  // Never insert duplicate order/position IDs (prevents cross-device alert double-fills)
+  // Never insert duplicate order/position IDs (prevents cross-device alert double-fills & closed/cancelled re-entry)
   if (
     account.positions.some((p) => p.id === input.id) ||
-    account.orders.some((o) => o.id === input.id)
+    account.orders.some((o) => o.id === input.id) ||
+    account.history.some((h) => h.partial !== true && h.id === input.id) ||
+    Boolean(
+      account.cancelledOrderIds &&
+        Object.prototype.hasOwnProperty.call(account.cancelledOrderIds, input.id)
+    )
   ) {
     return account;
   }

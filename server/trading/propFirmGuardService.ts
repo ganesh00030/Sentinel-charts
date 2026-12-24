@@ -60,6 +60,7 @@ export interface PropGuardBybitClientLike {
     activePrice?: number | null;
     positionIdx?: number;
   }): Promise<{ ok: boolean }>;
+  setLeverage?(symbol: string, leverage: number): Promise<{ ok: boolean; unchanged?: boolean }>;
 }
 
 export interface PropFirmGuardServiceOptions {
@@ -560,12 +561,28 @@ export class PropFirmGuardService {
 
     const fallbackStart =
       liveEquity > 0 ? liveEquity : config.startingBalanceUsdt > 0 ? config.startingBalanceUsdt : 0;
-    const dailyState = this.db.getOrCreateAccountDailyState(
-      userId,
-      accountId,
-      tradingDate,
-      fallbackStart
-    );
+    const isLiveEquitySync = syncError === null && status.connected && liveEquity > 0;
+    const nowIso = new Date(nowMs).toISOString();
+    const dailyState =
+      (isLiveEquitySync
+        ? this.db.getOrCreateAccountDailyState(userId, accountId, tradingDate, fallbackStart)
+        : this.db.getAccountDailyState(userId, accountId, tradingDate)) ?? {
+        accountId,
+        tradingDate,
+        startOfDayEquity: fallbackStart,
+        currentEquity: fallbackStart,
+        realizedPnl: 0,
+        unrealizedPnl: 0,
+        dailyDdUsedUsdt: 0,
+        isDailyLocked: false,
+        isOverallLocked: false,
+        isTargetReached: false,
+        softWarningSentAt: null,
+        targetAlertSentAt: null,
+        lockAlertSentAt: null,
+        lockedAt: null,
+        updatedAt: nowIso,
+      };
     const startOfDayEquity =
       dailyState.startOfDayEquity > 0 ? dailyState.startOfDayEquity : fallbackStart;
     const currentEquity = liveEquity > 0 ? roundMoney(liveEquity) : dailyState.currentEquity;
@@ -581,7 +598,6 @@ export class PropFirmGuardService {
       nowMs,
     });
 
-    const nowIso = new Date(nowMs).toISOString();
     let isDailyLocked = dailyState.isDailyLocked;
     let isOverallLocked = dailyState.isOverallLocked;
     let isTargetReached = dailyState.isTargetReached;
@@ -738,12 +754,8 @@ export class PropFirmGuardService {
       });
     }
 
-    const updatedDaily = this.db.getOrCreateAccountDailyState(
-      userId,
-      accountId,
-      tradingDate,
-      startOfDayEquity
-    );
+    const updatedDaily =
+      this.db.getAccountDailyState(userId, accountId, tradingDate) ?? dailyState;
     const cache = this.liveCache.get(this.cacheKey(userId, accountId));
     const allLocks = this.db.listSymbolExecutionLocks(userId);
 
@@ -918,12 +930,23 @@ export class PropFirmGuardService {
       const cfg = configs[slot];
       const { status } = this.credentialResolver(userId, slot);
       const { tradingDate } = computeTradingDateAndCutoffMs(nowMs, cfg.dailyResetCutoffUtc);
-      const daily = this.db.getOrCreateAccountDailyState(
-        userId,
-        slot,
+      const daily = this.db.getAccountDailyState(userId, slot, tradingDate) ?? {
+        accountId: slot,
         tradingDate,
-        cfg.startingBalanceUsdt
-      );
+        startOfDayEquity: cfg.startingBalanceUsdt,
+        currentEquity: cfg.startingBalanceUsdt,
+        realizedPnl: 0,
+        unrealizedPnl: 0,
+        dailyDdUsedUsdt: 0,
+        isDailyLocked: false,
+        isOverallLocked: false,
+        isTargetReached: false,
+        softWarningSentAt: null,
+        targetAlertSentAt: null,
+        lockAlertSentAt: null,
+        lockedAt: null,
+        updatedAt: new Date(nowMs).toISOString(),
+      };
       const cache = this.liveCache.get(this.cacheKey(userId, slot));
       const { metrics } = evaluateAccountGuardMetrics({
         config: cfg,
@@ -1006,12 +1029,23 @@ export class PropFirmGuardService {
     const config = this.db.ensureExchangeAccountConfig(userId, accountId);
     const nowMs = this.nowMs();
     const { tradingDate } = computeTradingDateAndCutoffMs(nowMs, config.dailyResetCutoffUtc);
-    const daily = this.db.getOrCreateAccountDailyState(
-      userId,
+    const daily = this.db.getAccountDailyState(userId, accountId, tradingDate) ?? {
       accountId,
       tradingDate,
-      config.startingBalanceUsdt
-    );
+      startOfDayEquity: config.startingBalanceUsdt,
+      currentEquity: config.startingBalanceUsdt,
+      realizedPnl: 0,
+      unrealizedPnl: 0,
+      dailyDdUsedUsdt: 0,
+      isDailyLocked: false,
+      isOverallLocked: false,
+      isTargetReached: false,
+      softWarningSentAt: null,
+      targetAlertSentAt: null,
+      lockAlertSentAt: null,
+      lockedAt: null,
+      updatedAt: new Date(nowMs).toISOString(),
+    };
 
     if (!config.isEnabled) {
       const reason = `${config.label} is disabled in Prop Guard.`;
@@ -1223,7 +1257,8 @@ export class PropFirmGuardService {
       let riskPctApplied: number;
       let targetRiskUsd: number;
       if (slotRiskOverride?.riskMode === 'risk_usd' && slotRiskOverride.riskValue > 0) {
-        targetRiskUsd = Math.max(0.5, Math.min(100_000, slotRiskOverride.riskValue));
+        const maxRiskUsd = equity > 0 ? (equity * MAX_COPY_RISK_PCT) / 100 : 100_000;
+        targetRiskUsd = Math.min(100_000, maxRiskUsd, Math.max(0.5, slotRiskOverride.riskValue));
         riskPctApplied =
           equity > 0
             ? Math.min(MAX_COPY_RISK_PCT, Number(((targetRiskUsd / equity) * 100).toFixed(2)))
@@ -1302,6 +1337,23 @@ export class PropFirmGuardService {
       const orderLinkId = `pg-${slot === 'bybit_1' ? 'b1' : 'b2'}-${Date.now()}`.slice(0, 36);
 
       try {
+        let leverageApplied: number | undefined;
+        if (
+          typeof slotRiskOverride?.leverage === 'number' &&
+          Number.isFinite(slotRiskOverride.leverage) &&
+          slotRiskOverride.leverage > 0
+        ) {
+          const maxLev =
+            inst?.maxLeverage && Number.isFinite(inst.maxLeverage) && inst.maxLeverage >= 1
+              ? Math.floor(inst.maxLeverage)
+              : 100;
+          const targetLev = Math.max(1, Math.min(maxLev, Math.round(slotRiskOverride.leverage)));
+          if (typeof client.setLeverage === 'function') {
+            await client.setLeverage(symbol, targetLev);
+            leverageApplied = targetLev;
+          }
+        }
+
         const placed = await client.placeOrder({
           symbol,
           side: req.side,
@@ -1354,6 +1406,7 @@ export class PropFirmGuardService {
             takeProfit: snappedTp ?? null,
             riskPctApplied,
             riskUsd,
+            ...(leverageApplied !== undefined ? { leverageApplied } : {}),
             equityUsed: roundMoney(equity),
             timeframe: req.timeframe ?? null,
             ruleName: req.ruleName ?? null,
