@@ -7,6 +7,10 @@ import {
 } from './volumeBubbles';
 
 export const VOLUME_BUBBLES_LTF_LIMIT = 1000;
+const VOLUME_BUBBLES_INCREMENTAL_BUFFER_BARS = 5;
+const VOLUME_BUBBLES_MIN_INCREMENTAL_LIMIT = 3;
+const VOLUME_BUBBLES_DIRECT_THROTTLE_MS = 30_000;
+const VOLUME_BUBBLES_PROXY_THROTTLE_MS = 60_000;
 
 export interface VolumeBubblesDataSnapshot {
   scopeKey: string;
@@ -19,7 +23,7 @@ export type FetchKlinesFn = (params: {
   symbol: string;
   interval: BybitInterval;
   limit?: number;
-}) => Promise<{ klines: BybitKline[] }>;
+}) => Promise<{ klines: BybitKline[]; source?: 'direct' | 'proxy' }>;
 
 export interface VolumeBubblesDataSyncParams {
   symbol: string;
@@ -36,11 +40,27 @@ const EMPTY_SNAPSHOT: VolumeBubblesDataSnapshot = {
   loading: false,
 };
 
+function mergeLtfKlines(
+  existing: readonly BybitKline[],
+  incoming: readonly BybitKline[],
+  maxBars = VOLUME_BUBBLES_LTF_LIMIT
+): BybitKline[] {
+  if (incoming.length === 0) return [...existing];
+  if (existing.length === 0) {
+    return incoming.length > maxBars ? incoming.slice(-maxBars) : [...incoming];
+  }
+  const byTime = new Map<number, BybitKline>();
+  for (const bar of existing) byTime.set(bar.time, bar);
+  for (const bar of incoming) byTime.set(bar.time, bar);
+  const merged = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+  return merged.length > maxBars ? merged.slice(-maxBars) : merged;
+}
+
 /**
  * Bandwidth-safe LTF kline fetcher for Volume Bubbles delta calculation.
- * - Zero network requests when disabled, in replay mode, or when no lower timeframe exists ('1').
- * - Fetches 1,000 LTF bars on activation/symbol/timeframe change, and refreshes on bar rollover
- *   or throttled live updates (>= min(30s, ltfDurationMs)).
+ * - Zero network requests when disabled, in replay mode, hidden tab, or when no lower timeframe exists ('1').
+ * - Fetches 1,000 LTF bars on activation/symbol/timeframe change, then performs small incremental
+ *   merges on bar rollover or throttled live updates (>= 30s direct, >= 60s when proxied via Render).
  * - Discards stale async responses via monotonic request sequence numbers.
  */
 export class VolumeBubblesLtfDataController {
@@ -52,6 +72,7 @@ export class VolumeBubblesLtfDataController {
   private requestSeq = 0;
   private inFlightScopeKey = '';
   private lastFetchAtMs = 0;
+  private lastFetchSource: 'direct' | 'proxy' = 'direct';
   private lastChartBarTime = 0;
   private lastChartLen = 0;
   private lastChartClose = Number.NaN;
@@ -94,6 +115,7 @@ export class VolumeBubblesLtfDataController {
       this.requestSeq += 1;
       this.inFlightScopeKey = '';
       this.lastFetchAtMs = 0;
+      this.lastFetchSource = 'direct';
       this.lastChartBarTime = 0;
       this.lastChartLen = 0;
       this.lastChartClose = Number.NaN;
@@ -116,6 +138,14 @@ export class VolumeBubblesLtfDataController {
     const barLen = params.chartKlines.length;
 
     const scopeChanged = scopeKey !== this.snapshot.scopeKey;
+    if (
+      !scopeChanged &&
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'hidden'
+    ) {
+      return this.snapshot;
+    }
+
     const rolledOver =
       !scopeChanged && this.lastChartBarTime > 0 && barTime > this.lastChartBarTime;
     const liveChanged =
@@ -124,7 +154,11 @@ export class VolumeBubblesLtfDataController {
         (Number.isFinite(barClose) && barClose !== this.lastChartClose));
 
     const ltfDurationMs = getVolumeBubbleIntervalMinutes(ltfInterval) * 60_000;
-    const minThrottleMs = Math.min(30_000, ltfDurationMs);
+    const baseThrottleMs =
+      this.lastFetchSource === 'proxy'
+        ? VOLUME_BUBBLES_PROXY_THROTTLE_MS
+        : VOLUME_BUBBLES_DIRECT_THROTTLE_MS;
+    const minThrottleMs = Math.min(baseThrottleMs, ltfDurationMs);
     const now = this.nowMs();
     const throttleElapsed =
       this.lastFetchAtMs === 0 || now - this.lastFetchAtMs >= minThrottleMs;
@@ -135,6 +169,18 @@ export class VolumeBubblesLtfDataController {
     }
     if (this.inFlightScopeKey === scopeKey && !rolledOver) {
       return this.snapshot;
+    }
+
+    const existingLtf = scopeChanged ? [] : this.snapshot.ltfKlines;
+    let requestLimit = VOLUME_BUBBLES_LTF_LIMIT;
+    if (!scopeChanged && existingLtf.length > 0 && ltfDurationMs > 0) {
+      const lastLtfBar = existingLtf[existingLtf.length - 1];
+      const elapsedLtfMs = Math.max(0, now - lastLtfBar.time * 1000);
+      const elapsedBars = Math.ceil(elapsedLtfMs / ltfDurationMs);
+      requestLimit = Math.max(
+        VOLUME_BUBBLES_MIN_INCREMENTAL_LIMIT,
+        Math.min(VOLUME_BUBBLES_LTF_LIMIT, elapsedBars + VOLUME_BUBBLES_INCREMENTAL_BUFFER_BARS)
+      );
     }
 
     const seq = ++this.requestSeq;
@@ -161,19 +207,25 @@ export class VolumeBubblesLtfDataController {
     const ltfRes = await this.fetchFn({
       symbol: normSymbol,
       interval: ltfInterval,
-      limit: VOLUME_BUBBLES_LTF_LIMIT,
+      limit: requestLimit,
     }).catch(() => null);
 
     if (this.disposed || seq !== this.requestSeq) {
       return this.snapshot;
     }
     this.inFlightScopeKey = '';
+    if (ltfRes?.source === 'proxy' || ltfRes?.source === 'direct') {
+      this.lastFetchSource = ltfRes.source;
+    }
 
-    const nextLtfKlines = Array.isArray(ltfRes?.klines)
-      ? ltfRes.klines
-      : scopeChanged
-        ? []
-        : this.snapshot.ltfKlines;
+    const incomingKlines = Array.isArray(ltfRes?.klines) ? ltfRes.klines : [];
+    const nextLtfKlines = scopeChanged
+      ? incomingKlines
+      : requestLimit < VOLUME_BUBBLES_LTF_LIMIT
+        ? mergeLtfKlines(this.snapshot.ltfKlines, incomingKlines)
+        : incomingKlines.length > 0
+          ? incomingKlines
+          : this.snapshot.ltfKlines;
 
     this.emit({
       scopeKey,

@@ -74,11 +74,11 @@ export function createPropGuardRouter(
     const rawSlot = req.body?.accountId;
     try {
       if (rawSlot === 'bybit_1' || rawSlot === 'bybit_2') {
-        await propGuard.syncAccount(req.user!.id, rawSlot);
+        await propGuard.syncAccount(req.user!.id, rawSlot, { force: true });
         res.json(propGuard.getStatus(req.user!.id));
         return;
       }
-      const status = await propGuard.syncAllUserAccounts(req.user!.id);
+      const status = await propGuard.syncAllUserAccounts(req.user!.id, { force: true });
       res.json(status);
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to sync Bybit accounts' });

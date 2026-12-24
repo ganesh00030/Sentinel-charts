@@ -30,8 +30,21 @@ import { randomUUID } from 'node:crypto';
 const BYBIT_SLOTS: readonly BybitAccountSlot[] = ['bybit_1', 'bybit_2'] as const;
 const SOFT_WARNING_RATIO = 0.75;
 const DEFAULT_POLL_INTERVAL_MS = 20_000;
+const DEFAULT_IDLE_POLL_INTERVAL_MS = 120_000;
+const CLOSED_PNL_REFRESH_INTERVAL_MS = 5 * 60_000;
+const ERROR_BACKOFF_BASE_MS = 30_000;
+const ERROR_BACKOFF_MAX_MS = 5 * 60_000;
 const LOCK_RELEASE_GRACE_MS = 15_000;
 const MAX_COPY_RISK_PCT = 25;
+
+function buildPositionSignature(positions: readonly BybitPosition[]): string {
+  if (positions.length === 0) return '';
+  return positions
+    .filter((p) => p.size > 0 && p.side !== 'None')
+    .map((p) => `${p.symbol}:${p.side}:${p.size}`)
+    .sort()
+    .join('|');
+}
 
 export interface PropGuardBybitClientLike {
   getWalletBalance(): Promise<BybitWalletSummary>;
@@ -70,6 +83,12 @@ export interface PropFirmGuardServiceOptions {
     slot: BybitAccountSlot
   ) => { creds: BybitPrivateCredentials; status: BybitTradeStatus };
   pollIntervalMs?: number;
+  idlePollIntervalMs?: number;
+  onAccountSnapshot?: (
+    userId: string,
+    accountId: BybitAccountSlot,
+    snapshot: { positions: readonly BybitPosition[]; openOrders: readonly BybitOpenOrder[] }
+  ) => void | Promise<void>;
   telegramService?: TelegramService;
   bybitRest?: BybitRestClient;
   nowMs?: () => number;
@@ -328,8 +347,15 @@ interface AccountLiveCache {
   positions: BybitPosition[];
   openOrders: BybitOpenOrder[];
   wallet: BybitWalletSummary | null;
+  tradingDate: string;
+  realizedPnl: number;
+  positionSignature: string;
   lastSyncedAt: string | null;
+  lastSyncedAtMs: number;
+  lastClosedPnlFetchedAtMs: number;
   lastSyncError: string | null;
+  consecutiveErrors: number;
+  backoffUntilMs: number;
 }
 
 export class PropFirmGuardService {
@@ -342,6 +368,8 @@ export class PropFirmGuardService {
   private readonly telegramService?: TelegramService;
   private readonly bybitRest?: BybitRestClient;
   private readonly pollIntervalMs: number;
+  private readonly idlePollIntervalMs: number;
+  private readonly onAccountSnapshot?: PropFirmGuardServiceOptions['onAccountSnapshot'];
   private readonly nowMs: () => number;
 
   private readonly liveCache = new Map<string, AccountLiveCache>();
@@ -357,6 +385,8 @@ export class PropFirmGuardService {
     this.telegramService = options.telegramService;
     this.bybitRest = options.bybitRest;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    this.idlePollIntervalMs = options.idlePollIntervalMs ?? DEFAULT_IDLE_POLL_INTERVAL_MS;
+    this.onAccountSnapshot = options.onAccountSnapshot;
     this.nowMs = options.nowMs ?? (() => Date.now());
   }
 
@@ -388,7 +418,7 @@ export class PropFirmGuardService {
     try {
       const userIds = this.db.listPropGuardCandidateUserIds();
       for (const userId of userIds) {
-        await this.syncAllUserAccounts(userId).catch(() => {});
+        await this.syncAllUserAccounts(userId, { respectCadence: true }).catch(() => {});
       }
     } finally {
       this.sweepRunning = false;
@@ -496,10 +526,21 @@ export class PropFirmGuardService {
       config.dailyResetCutoffUtc
     );
 
-    const closedToday = (dashboard.closedPnl ?? []).filter(
-      (c) => (c.updatedTime || c.createdTime || 0) >= windowStartMs
-    );
-    const realizedPnl = roundMoney(closedToday.reduce((acc, c) => acc + (c.closedPnl || 0), 0));
+    const prevCache = this.liveCache.get(this.cacheKey(userId, accountId));
+    const closedPnlSkipped = Boolean(dashboard.historySkipped);
+    let realizedPnl = 0;
+    let closedPnlFetchedAtMs = prevCache?.lastClosedPnlFetchedAtMs ?? 0;
+    if (closedPnlSkipped && prevCache && prevCache.tradingDate === tradingDate) {
+      realizedPnl = prevCache.realizedPnl;
+    } else if (closedPnlSkipped) {
+      realizedPnl = this.db.getAccountDailyState(userId, accountId, tradingDate)?.realizedPnl ?? 0;
+    } else {
+      const closedToday = (dashboard.closedPnl ?? []).filter(
+        (c) => (c.updatedTime || c.createdTime || 0) >= windowStartMs
+      );
+      realizedPnl = roundMoney(closedToday.reduce((acc, c) => acc + (c.closedPnl || 0), 0));
+      closedPnlFetchedAtMs = nowMs;
+    }
     const unrealizedPnl = roundMoney(
       dashboard.wallet?.totalPerpUPL ??
         (dashboard.positions ?? []).reduce((acc, p) => acc + (p.unrealisedPnl || 0), 0)
@@ -522,6 +563,7 @@ export class PropFirmGuardService {
       realizedPnl,
       unrealizedPnl,
       nowMs,
+      closedPnlFetchedAtMs,
       syncError: null,
     });
   }
@@ -540,6 +582,7 @@ export class PropFirmGuardService {
     realizedPnl: number;
     unrealizedPnl: number;
     nowMs: number;
+    closedPnlFetchedAtMs?: number;
     syncError: string | null;
   }): Promise<PropGuardAccountSnapshot> {
     const {
@@ -555,6 +598,7 @@ export class PropFirmGuardService {
       realizedPnl,
       unrealizedPnl,
       nowMs,
+      closedPnlFetchedAtMs,
       syncError,
     } = params;
     let config = params.config;
@@ -736,21 +780,45 @@ export class PropFirmGuardService {
         updatedAt: nowIso,
       });
 
+      const prev = this.liveCache.get(this.cacheKey(userId, accountId));
+      const resolvedClosedPnlTs =
+        typeof closedPnlFetchedAtMs === 'number'
+          ? closedPnlFetchedAtMs
+          : (prev?.lastClosedPnlFetchedAtMs ?? 0);
       this.liveCache.set(this.cacheKey(userId, accountId), {
         positions,
         openOrders,
         wallet,
+        tradingDate,
+        realizedPnl,
+        positionSignature: buildPositionSignature(positions),
         lastSyncedAt: nowIso,
+        lastSyncedAtMs: nowMs,
+        lastClosedPnlFetchedAtMs: resolvedClosedPnlTs,
         lastSyncError: null,
+        consecutiveErrors: 0,
+        backoffUntilMs: 0,
       });
     } else if (syncError !== null) {
       const prev = this.liveCache.get(this.cacheKey(userId, accountId));
+      const nextErrCount = (prev?.consecutiveErrors ?? 0) + 1;
+      const delayMs = Math.min(
+        ERROR_BACKOFF_MAX_MS,
+        ERROR_BACKOFF_BASE_MS * Math.pow(2, Math.min(nextErrCount - 1, 5))
+      );
       this.liveCache.set(this.cacheKey(userId, accountId), {
         positions: prev?.positions ?? [],
         openOrders: prev?.openOrders ?? [],
         wallet: prev?.wallet ?? null,
+        tradingDate: prev?.tradingDate ?? tradingDate,
+        realizedPnl: prev?.realizedPnl ?? 0,
+        positionSignature: prev?.positionSignature ?? '',
         lastSyncedAt: prev?.lastSyncedAt ?? null,
+        lastSyncedAtMs: prev?.lastSyncedAtMs ?? 0,
+        lastClosedPnlFetchedAtMs: prev?.lastClosedPnlFetchedAtMs ?? 0,
         lastSyncError: syncError,
+        consecutiveErrors: nextErrCount,
+        backoffUntilMs: nowMs + delayMs,
       });
     }
 
@@ -790,11 +858,31 @@ export class PropFirmGuardService {
 
   public async syncAccount(
     userId: string,
-    accountId: BybitAccountSlot
+    accountId: BybitAccountSlot,
+    options?: { force?: boolean; respectCadence?: boolean }
   ): Promise<PropGuardAccountSnapshot> {
     const key = this.cacheKey(userId, accountId);
     const existing = this.syncInFlight.get(key);
     if (existing) return existing;
+
+    const prevCache = this.liveCache.get(key);
+    const preNowMs = this.nowMs();
+    if (options?.respectCadence && !options?.force && prevCache) {
+      if (preNowMs < prevCache.backoffUntilMs) {
+        return this.getStatus(userId).accounts[accountId];
+      }
+      const isActive = prevCache.positions.length > 0 || prevCache.openOrders.length > 0;
+      const minIntervalMs = isActive
+        ? this.pollIntervalMs
+        : Math.max(this.pollIntervalMs, this.idlePollIntervalMs);
+      if (
+        prevCache.lastSyncError === null &&
+        prevCache.lastSyncedAtMs > 0 &&
+        preNowMs - prevCache.lastSyncedAtMs < minIntervalMs
+      ) {
+        return this.getStatus(userId).accounts[accountId];
+      }
+    }
 
     const task = (async (): Promise<PropGuardAccountSnapshot> => {
       const config = this.db.ensureExchangeAccountConfig(userId, accountId);
@@ -826,19 +914,45 @@ export class PropFirmGuardService {
 
       const client = this.clientFactory(creds);
       try {
-        const [wallet, positions, openOrders, closedToday] = await Promise.all([
+        const [wallet, positions, openOrders] = await Promise.all([
           client.getWalletBalance(),
           client.getPositions(),
           client.getOpenOrders(),
-          client.getClosedPnl(undefined, 100, windowStartMs).catch(() => [] as BybitClosedPnlRecord[]),
         ]);
-        const filteredClosed = closedToday.filter(
-          (c) => (c.updatedTime || c.createdTime || 0) >= windowStartMs
-        );
-        const realizedPnl = roundMoney(filteredClosed.reduce((acc, c) => acc + (c.closedPnl || 0), 0));
+
+        const nextPosSig = buildPositionSignature(positions);
+        const needsClosedPnl =
+          Boolean(options?.force) ||
+          !prevCache ||
+          prevCache.tradingDate !== tradingDate ||
+          prevCache.lastClosedPnlFetchedAtMs === 0 ||
+          prevCache.positionSignature !== nextPosSig ||
+          nowMs - prevCache.lastClosedPnlFetchedAtMs >= CLOSED_PNL_REFRESH_INTERVAL_MS;
+
+        let realizedPnl = prevCache?.tradingDate === tradingDate ? prevCache.realizedPnl : 0;
+        let closedPnlFetchedAtMs = prevCache?.lastClosedPnlFetchedAtMs ?? 0;
+        if (needsClosedPnl) {
+          const closedToday = await client
+            .getClosedPnl(undefined, 100, windowStartMs)
+            .catch(() => [] as BybitClosedPnlRecord[]);
+          const filteredClosed = closedToday.filter(
+            (c) => (c.updatedTime || c.createdTime || 0) >= windowStartMs
+          );
+          realizedPnl = roundMoney(filteredClosed.reduce((acc, c) => acc + (c.closedPnl || 0), 0));
+          closedPnlFetchedAtMs = nowMs;
+        }
+
         const unrealizedPnl = roundMoney(
           wallet.totalPerpUPL || positions.reduce((acc, p) => acc + (p.unrealisedPnl || 0), 0)
         );
+
+        // Share live positions/openOrders with BybitOrderFillMonitor to eliminate duplicate polls
+        if (this.onAccountSnapshot) {
+          void Promise.resolve(
+            this.onAccountSnapshot(userId, accountId, { positions, openOrders })
+          ).catch(() => {});
+        }
+
         return await this.applySnapshotEvaluation({
           userId,
           accountId,
@@ -853,6 +967,7 @@ export class PropFirmGuardService {
           realizedPnl,
           unrealizedPnl,
           nowMs,
+          closedPnlFetchedAtMs,
           syncError: null,
         });
       } catch (err) {
@@ -884,10 +999,13 @@ export class PropFirmGuardService {
     }
   }
 
-  public async syncAllUserAccounts(userId: string): Promise<PropGuardStatusResponse> {
+  public async syncAllUserAccounts(
+    userId: string,
+    options?: { force?: boolean; respectCadence?: boolean }
+  ): Promise<PropGuardStatusResponse> {
     const [b1, b2] = await Promise.all([
-      this.syncAccount(userId, 'bybit_1'),
-      this.syncAccount(userId, 'bybit_2'),
+      this.syncAccount(userId, 'bybit_1', options),
+      this.syncAccount(userId, 'bybit_2', options),
     ]);
 
     // Reconcile stale symbol_execution_locks ONLY when both accounts synced cleanly

@@ -56,6 +56,26 @@ let sessionRefreshHandler: (() => Promise<string | null>) | null = null;
 let inFlightSessionRefresh: Promise<string | null> | null = null;
 let bybitVaultRestoreHandler: ((slot: BybitAccountSlot) => Promise<boolean>) | null = null;
 const inFlightBybitVaultRestoreBySlot = new Map<BybitAccountSlot, Promise<boolean>>();
+const BYBIT_MARKET_FALLBACK_COOLDOWN_MS = 60_000;
+let bybitMarketFallbackUntilMs = 0;
+
+function markBybitMarketFallback(): void {
+  bybitMarketFallbackUntilMs = Date.now() + BYBIT_MARKET_FALLBACK_COOLDOWN_MS;
+}
+
+function clearBybitMarketFallback(): void {
+  bybitMarketFallbackUntilMs = 0;
+}
+
+export function getBybitMarketFallbackState(nowMs = Date.now()): {
+  inFallback: boolean;
+  fallbackUntilMs: number;
+} {
+  return {
+    inFallback: nowMs < bybitMarketFallbackUntilMs,
+    fallbackUntilMs: bybitMarketFallbackUntilMs,
+  };
+}
 
 export function setAccessToken(token: string | null): void {
   accessToken = token;
@@ -359,6 +379,7 @@ async function fetchBybitPublicJson<T>(pathWithQuery: string, timeoutMs = 6_000)
         throw new Error(`Bybit direct retCode ${json.retCode}: ${json.retMsg ?? 'error'}`);
       }
       preferredBybitBaseIdx = idx;
+      clearBybitMarketFallback();
       return json.result;
     } catch (err) {
       lastErr = err;
@@ -366,6 +387,7 @@ async function fetchBybitPublicJson<T>(pathWithQuery: string, timeoutMs = 6_000)
       clearTimeout(timer);
     }
   }
+  markBybitMarketFallback();
   throw lastErr instanceof Error ? lastErr : new Error('Direct Bybit request failed');
 }
 
@@ -657,6 +679,7 @@ export async function fetchKlines(params: {
   klines: BybitKline[];
   nextEndMs: number | null;
   hasMore: boolean;
+  source?: 'direct' | 'proxy';
 }> {
   if (isCryptocapUsdtD(params.symbol)) {
     const qs = new URLSearchParams({
@@ -679,6 +702,7 @@ export async function fetchKlines(params: {
       klines,
       nextEndMs: typeof res?.nextEndMs === 'number' ? res.nextEndMs : null,
       hasMore: Boolean(res?.hasMore),
+      source: 'proxy',
     };
   }
 
@@ -704,6 +728,7 @@ export async function fetchKlines(params: {
       klines,
       nextEndMs,
       hasMore: rawList.length >= Math.min(clampedLimit, 20) && nextEndMs !== null,
+      source: 'direct',
     };
   } catch {
     const fallbackQs = new URLSearchParams({
@@ -726,6 +751,7 @@ export async function fetchKlines(params: {
       klines,
       nextEndMs: typeof res?.nextEndMs === 'number' ? res.nextEndMs : null,
       hasMore: Boolean(res?.hasMore),
+      source: 'proxy',
     };
   }
 }
@@ -1351,11 +1377,15 @@ export async function deleteTradeCredentials(
 
 export async function fetchTradeDashboard(
   symbol?: string,
-  accountSlot: BybitAccountSlot = 'bybit_1'
+  accountSlot: BybitAccountSlot = 'bybit_1',
+  options?: { includeHistory?: boolean }
 ): Promise<BybitTradeDashboard> {
   const params = new URLSearchParams();
   if (symbol) params.set('symbol', symbol);
   params.set('accountSlot', normalizeBybitAccountSlot(accountSlot));
+  if (options?.includeHistory === false) {
+    params.set('includeHistory', '0');
+  }
   return apiFetch(`/api/trade/dashboard?${params.toString()}`);
 }
 

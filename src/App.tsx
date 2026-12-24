@@ -103,6 +103,7 @@ import {
   fetchUserWorkspace,
   fetchVelaDrawingsSnapshot,
   getAccessToken,
+  getBybitMarketFallbackState,
   logoutUser,
   executePropGuardCopyTrade,
   placeBybitOrder,
@@ -2938,7 +2939,8 @@ export default function App() {
       refreshTickers();
     }
 
-    const pollIntervalMs = streamHealth.connected ? 30_000 : 8_000;
+    const pollIntervalMs =
+      streamHealth.connected || getBybitMarketFallbackState().inFallback ? 30_000 : 12_000;
     const pollTimer = setInterval(() => {
       refreshTickers();
     }, pollIntervalMs);
@@ -3728,44 +3730,74 @@ export default function App() {
     }
   }, [firebaseUser]);
 
-  const refreshBybitAccount = useCallback(async () => {
+  const bybitStatusesRef = useRef(bybitStatuses);
+  bybitStatusesRef.current = bybitStatuses;
+  const bybitDashPollCountRef = useRef(0);
+  const refreshBybitAccount = useCallback(async (options?: { includeHistory?: boolean; light?: boolean }) => {
     if (!user) {
       setBybitStatuses({ bybit_1: null, bybit_2: null });
       setBybitDashboards({ bybit_1: null, bybit_2: null });
       setBybitError(null);
       return;
     }
-    setBybitLoading(true);
+    const isLight = Boolean(options?.light);
+    const includeHistory = options?.includeHistory ?? true;
+    if (!isLight) {
+      setBybitLoading(true);
+    }
     setBybitError(null);
     try {
-      const { accounts } = await fetchTradeAccounts();
-      const resolvedStatuses: Record<BybitAccountSlot, BybitTradeStatus> = {
-        bybit_1: accounts.bybit_1,
-        bybit_2: accounts.bybit_2,
-      };
+      let resolvedStatuses: Record<BybitAccountSlot, BybitTradeStatus>;
+      const cachedStatuses = bybitStatusesRef.current;
+      if (isLight && (cachedStatuses.bybit_1 || cachedStatuses.bybit_2)) {
+        resolvedStatuses = {
+          bybit_1: cachedStatuses.bybit_1 ?? {
+            connected: false,
+            source: 'none',
+            testnet: false,
+            apiKeyMask: null,
+            updatedAt: null,
+            accountSlot: 'bybit_1',
+          },
+          bybit_2: cachedStatuses.bybit_2 ?? {
+            connected: false,
+            source: 'none',
+            testnet: false,
+            apiKeyMask: null,
+            updatedAt: null,
+            accountSlot: 'bybit_2',
+          },
+        };
+      } else {
+        const { accounts } = await fetchTradeAccounts();
+        resolvedStatuses = {
+          bybit_1: accounts.bybit_1,
+          bybit_2: accounts.bybit_2,
+        };
 
-      if (firebaseUid) {
-        await Promise.all(
-          BYBIT_ACCOUNT_SLOTS.map(async (slot) => {
-            if (!resolvedStatuses[slot]?.connected) {
-              const restored = await restoreBybitCredentialsFromFirebaseVault(firebaseUid, slot);
-              if (restored?.connected) {
-                resolvedStatuses[slot] = restored;
+        if (firebaseUid) {
+          await Promise.all(
+            BYBIT_ACCOUNT_SLOTS.map(async (slot) => {
+              if (!resolvedStatuses[slot]?.connected) {
+                const restored = await restoreBybitCredentialsFromFirebaseVault(firebaseUid, slot);
+                if (restored?.connected) {
+                  resolvedStatuses[slot] = restored;
+                }
               }
-            }
-          })
-        );
-      }
+            })
+          );
+        }
 
-      setBybitStatuses(resolvedStatuses);
-      setBybitAccountNames((prev) => ({
-        bybit_1: resolvedStatuses.bybit_1?.accountName
-          ? sanitizeBybitAccountName(resolvedStatuses.bybit_1.accountName, 'bybit_1')
-          : prev.bybit_1,
-        bybit_2: resolvedStatuses.bybit_2?.accountName
-          ? sanitizeBybitAccountName(resolvedStatuses.bybit_2.accountName, 'bybit_2')
-          : prev.bybit_2,
-      }));
+        setBybitStatuses(resolvedStatuses);
+        setBybitAccountNames((prev) => ({
+          bybit_1: resolvedStatuses.bybit_1?.accountName
+            ? sanitizeBybitAccountName(resolvedStatuses.bybit_1.accountName, 'bybit_1')
+            : prev.bybit_1,
+          bybit_2: resolvedStatuses.bybit_2?.accountName
+            ? sanitizeBybitAccountName(resolvedStatuses.bybit_2.accountName, 'bybit_2')
+            : prev.bybit_2,
+        }));
+      }
 
       let activeSlotError: string | null = null;
       const nextDashboards: Record<BybitAccountSlot, BybitTradeDashboard | null> = {
@@ -3780,9 +3812,9 @@ export default function App() {
             return;
           }
           try {
-            const dash = await fetchTradeDashboard(undefined, slot);
+            const dash = await fetchTradeDashboard(undefined, slot, { includeHistory });
             nextDashboards[slot] = dash;
-            if (Array.isArray(dash.executions)) {
+            if (!dash.historySkipped && Array.isArray(dash.executions)) {
               handleSyncBybitExecutions(dash.executions, slot);
             }
           } catch (slotErr) {
@@ -3794,14 +3826,27 @@ export default function App() {
         })
       );
 
-      setBybitDashboards((prev) => ({
-        bybit_1: resolvedStatuses.bybit_1?.connected
-          ? nextDashboards.bybit_1 ?? prev.bybit_1
-          : null,
-        bybit_2: resolvedStatuses.bybit_2?.connected
-          ? nextDashboards.bybit_2 ?? prev.bybit_2
-          : null,
-      }));
+      setBybitDashboards((prev) => {
+        const mergeDash = (
+          slot: BybitAccountSlot,
+          incoming: BybitTradeDashboard | null
+        ): BybitTradeDashboard | null => {
+          if (!resolvedStatuses[slot]?.connected) return null;
+          if (!incoming) return prev[slot];
+          if (incoming.historySkipped && prev[slot]) {
+            return {
+              ...incoming,
+              executions: prev[slot]!.executions ?? [],
+              closedPnl: prev[slot]!.closedPnl ?? [],
+            };
+          }
+          return incoming;
+        };
+        return {
+          bybit_1: mergeDash('bybit_1', nextDashboards.bybit_1),
+          bybit_2: mergeDash('bybit_2', nextDashboards.bybit_2),
+        };
+      });
       if (activeSlotError) {
         setBybitError(activeSlotError);
       }
@@ -3901,10 +3946,13 @@ export default function App() {
 
   useEffect(() => {
     if (tradeBrokerMode !== 'bybit' || !user || !anyBybitConnected) return;
-    const intervalMs = hasBybitActiveOrdersOrPositions ? 15_000 : 180_000;
+    const intervalMs = hasBybitActiveOrdersOrPositions ? 25_000 : 180_000;
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      void refreshBybitAccount();
+      bybitDashPollCountRef.current += 1;
+      const includeHistory =
+        !hasBybitActiveOrdersOrPositions || bybitDashPollCountRef.current % 5 === 0;
+      void refreshBybitAccount({ includeHistory, light: true });
     }, intervalMs);
     return () => window.clearInterval(timer);
   }, [tradeBrokerMode, user, anyBybitConnected, hasBybitActiveOrdersOrPositions, refreshBybitAccount]);

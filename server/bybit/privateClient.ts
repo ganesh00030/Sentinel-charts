@@ -743,7 +743,11 @@ export class BybitPrivateClient {
       .filter((c) => c.symbol.length > 0 && c.qty > 0);
   }
 
-  public async getDashboard(symbol?: string): Promise<BybitTradeDashboard> {
+  public async getDashboard(
+    symbol?: string,
+    options?: { includeHistory?: boolean }
+  ): Promise<BybitTradeDashboard> {
+    const includeHistory = options?.includeHistory !== false;
     const emptyWallet: BybitWalletSummary = {
       totalEquity: 0,
       totalAvailableBalance: 0,
@@ -762,8 +766,12 @@ export class BybitPrivateClient {
       }),
       this.getPositions(symbol),
       this.getOpenOrders(symbol),
-      this.getExecutions(symbol).catch(() => [] as BybitExecutionFill[]),
-      this.getClosedPnl(symbol).catch(() => [] as BybitClosedPnlRecord[]),
+      includeHistory
+        ? this.getExecutions(symbol).catch(() => [] as BybitExecutionFill[])
+        : Promise.resolve([] as BybitExecutionFill[]),
+      includeHistory
+        ? this.getClosedPnl(symbol).catch(() => [] as BybitClosedPnlRecord[])
+        : Promise.resolve([] as BybitClosedPnlRecord[]),
     ]);
 
     return {
@@ -774,6 +782,7 @@ export class BybitPrivateClient {
       openOrders,
       executions,
       closedPnl,
+      ...(includeHistory ? {} : { historySkipped: true }),
       updatedAt: new Date().toISOString(),
     };
   }

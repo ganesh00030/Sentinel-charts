@@ -417,10 +417,12 @@ export function createTradeRouter(
 
     const rawSymbol = typeof req.query.symbol === 'string' ? req.query.symbol.trim().toUpperCase() : '';
     const symbol = rawSymbol && SYMBOL_RE.test(rawSymbol) ? rawSymbol : undefined;
+    const rawIncludeHistory = typeof req.query.includeHistory === 'string' ? req.query.includeHistory.trim().toLowerCase() : '';
+    const includeHistory = rawIncludeHistory !== '0' && rawIncludeHistory !== 'false';
 
     try {
       const client = new BybitPrivateClient(creds);
-      const dashboard = await client.getDashboard(symbol);
+      const dashboard = await client.getDashboard(symbol, { includeHistory });
       void orderFillMonitor?.processDashboardSnapshot(req.user!.id, accountSlot, dashboard).catch(() => {});
       void propGuard?.processDashboardSnapshot(req.user!.id, accountSlot, dashboard).catch(() => {});
       res.json({ ...dashboard, accountSlot });

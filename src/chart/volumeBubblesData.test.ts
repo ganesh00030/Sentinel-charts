@@ -147,3 +147,57 @@ test('VolumeBubblesLtfDataController honors custom lower timeframe and discards 
   assert.equal(ctrl.getSnapshot().scopeKey, 'ETHUSDT|240|1');
   assert.equal(ctrl.getSnapshot().ltfKlines[0]?.close, 200);
 });
+
+test('VolumeBubblesLtfDataController uses incremental refreshes and backs off when proxied', async () => {
+  let now = 1_000_000;
+  const requests: Array<{ limit?: number }> = [];
+  const ctrl = new VolumeBubblesLtfDataController({
+    nowMs: () => now,
+    fetchKlines: async (params) => {
+      requests.push({ limit: params.limit });
+      if (requests.length === 1) {
+        return { klines: [makeBar(940, 100), makeBar(1000, 101)], source: 'proxy' };
+      }
+      return { klines: [makeBar(1000, 102), makeBar(1060, 103)], source: 'proxy' };
+    },
+  });
+
+  const cfg = { ...DEFAULT_VOLUME_BUBBLES_CONFIG, enabled: true };
+  await ctrl.sync({
+    symbol: 'BTCUSDT',
+    chartInterval: '15',
+    chartKlines: [makeBar(1000, 100)],
+    config: cfg,
+  });
+  assert.equal(requests[0]?.limit, VOLUME_BUBBLES_LTF_LIMIT);
+
+  // At +35s, direct throttle would have elapsed, but proxy backoff is 60s -> skipped
+  now += 35_000;
+  await ctrl.sync({
+    symbol: 'BTCUSDT',
+    chartInterval: '15',
+    chartKlines: [makeBar(1000, 101)],
+    config: cfg,
+  });
+  assert.equal(requests.length, 1);
+
+  // At +65s, incremental fetch runs with a small window and merges into cached bars
+  now += 30_000;
+  await ctrl.sync({
+    symbol: 'BTCUSDT',
+    chartInterval: '15',
+    chartKlines: [makeBar(1000, 102)],
+    config: cfg,
+  });
+  assert.equal(requests.length, 2);
+  assert.ok((requests[1]?.limit ?? 9999) < 20, `Expected small incremental limit, got ${requests[1]?.limit}`);
+  assert.deepEqual(
+    ctrl.getSnapshot().ltfKlines.map((b) => [b.time, b.close]),
+    [
+      [940, 100],
+      [1000, 102],
+      [1060, 103],
+    ]
+  );
+});
+

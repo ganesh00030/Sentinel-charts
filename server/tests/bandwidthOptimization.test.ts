@@ -8,6 +8,7 @@ import { AppDatabase } from '../db/database.ts';
 import type { BybitRestClient } from '../bybit/restClient.ts';
 import type { BybitWsHub } from '../bybit/wsHub.ts';
 import { AlertWorker, getLastClosedBarBoundary } from '../alerts/alertWorker.ts';
+import { PropFirmGuardService } from '../trading/propFirmGuardService.ts';
 import { PerpWsClient } from '../../src/lib/wsClient.ts';
 
 test('AlertWorker does not loop reconcile REST calls on hydrated symbols with fewer than 15 historical bars', async () => {
@@ -583,5 +584,125 @@ test('AlertWorker best-hybrid pins WS only for price/non-SMC rules, polls SMC on
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('PropFirmGuardService slows idle polls, caches closedPnl, shares snapshots, and preserves realizedPnl on historySkipped', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-propguard-bw-'));
+  const db = new AppDatabase(path.join(tmpDir, 'test.sqlite'));
+  try {
+    const user = db.createUser('pgbw@test.local', 'hash', 'PropGuardBW');
+    let nowMs = Date.UTC(2026, 11, 24, 12, 0, 0);
+    let walletCalls = 0;
+    let closedPnlCalls = 0;
+    let sharedSnapshots = 0;
+
+    const svc = new PropFirmGuardService(db, {
+      nowMs: () => nowMs,
+      pollIntervalMs: 20_000,
+      idlePollIntervalMs: 120_000,
+      onAccountSnapshot: () => {
+        sharedSnapshots += 1;
+      },
+      credentialResolver: (_uid, slot) => ({
+        creds: { apiKey: 'k', apiSecret: 's', testnet: true, environment: 'testnet' },
+        status: {
+          connected: slot === 'bybit_1',
+          source: slot === 'bybit_1' ? 'user' : 'none',
+          testnet: true,
+          environment: 'testnet',
+          apiKeyMask: 'k***',
+          updatedAt: null,
+          accountSlot: slot,
+        },
+      }),
+      clientFactory: () => ({
+        getWalletBalance: async () => {
+          walletCalls += 1;
+          return {
+            totalEquity: 1050,
+            totalAvailableBalance: 1050,
+            totalWalletBalance: 1050,
+            totalPerpUPL: 0,
+            accountIMRate: 0,
+            accountMMRate: 0,
+          };
+        },
+        getPositions: async () => [],
+        getOpenOrders: async () => [],
+        getClosedPnl: async () => {
+          closedPnlCalls += 1;
+          return [
+            {
+              id: 'pnl-1',
+              orderId: 'ord-1',
+              symbol: 'BTCUSDT',
+              side: 'Sell',
+              qty: 0.01,
+              avgEntryPrice: 100000,
+              avgExitPrice: 105000,
+              leverage: 10,
+              closedPnl: 50,
+              orderType: 'Market',
+              execType: 'Trade',
+              createdTime: nowMs - 60_000,
+              updatedTime: nowMs - 60_000,
+            },
+          ];
+        },
+        cancelPendingEntryOrders: async () => ({ cancelledOrderIds: [], failedCount: 0 }),
+        closePositionMarket: async () => ({ orderId: 'o1', orderLinkId: 'l1' }),
+        placeOrder: async () => ({ orderId: 'o1', orderLinkId: 'l1' }),
+        setTradingStop: async () => ({ ok: true }),
+      }),
+    });
+
+    // 1. Initial sync fetches wallet + positions + openOrders + closedPnl and shares snapshot
+    await svc.syncAccount(user.id, 'bybit_1', { respectCadence: true });
+    assert.equal(walletCalls, 1);
+    assert.equal(closedPnlCalls, 1);
+    assert.equal(sharedSnapshots, 1);
+
+    // 2. Idle account skips poll at +30s when respectCadence is true
+    nowMs += 30_000;
+    await svc.syncAccount(user.id, 'bybit_1', { respectCadence: true });
+    assert.equal(walletCalls, 1);
+
+    // 3. Idle account polls after 120s, but skips closedPnl because positions are unchanged and <5m elapsed
+    nowMs += 95_000;
+    await svc.syncAccount(user.id, 'bybit_1', { respectCadence: true });
+    assert.equal(walletCalls, 2);
+    assert.equal(closedPnlCalls, 1);
+    assert.equal(sharedSnapshots, 2);
+
+    // 4. Lightweight dashboard snapshot with historySkipped preserves cached realizedPnl=50
+    const afterLight = await svc.processDashboardSnapshot(user.id, 'bybit_1', {
+      testnet: true,
+      environment: 'testnet',
+      wallet: {
+        totalEquity: 1050,
+        totalAvailableBalance: 1050,
+        totalWalletBalance: 1050,
+        totalPerpUPL: 0,
+        accountIMRate: 0,
+        accountMMRate: 0,
+      },
+      positions: [],
+      openOrders: [],
+      executions: [],
+      closedPnl: [],
+      historySkipped: true,
+      updatedAt: new Date(nowMs).toISOString(),
+    });
+    assert.equal(afterLight.dailyState.realizedPnl, 50);
+
+    // 5. After 5 minutes elapsed, closedPnl refreshes automatically
+    nowMs += 5 * 60_000;
+    await svc.syncAccount(user.id, 'bybit_1', { respectCadence: true });
+    assert.equal(closedPnlCalls, 2);
+  } finally {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 

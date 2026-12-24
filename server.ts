@@ -221,6 +221,8 @@ async function startServer(): Promise<void> {
   const propFirmGuard = new PropFirmGuardService(db, {
     telegramService,
     bybitRest,
+    onAccountSnapshot: (userId, accountSlot, snapshot) =>
+      bybitOrderFillMonitor.processExternalSnapshot(userId, accountSlot, snapshot),
   });
 
   app.get('/healthz', (_req, res) => {

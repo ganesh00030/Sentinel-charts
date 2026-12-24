@@ -189,7 +189,7 @@ import {
   type TrendlineAlertGeometry,
 } from '../../shared/types';
 import { computePaperPositionPnl } from '../lib/paperTrading';
-import { fetchKlines, fetchRecentTrades } from '../lib/api';
+import { fetchKlines, fetchRecentTrades, getBybitMarketFallbackState } from '../lib/api';
 import { readCachedKlines, readFreshCachedKlines, writeCachedKlines } from '../lib/offlineCache';
 import { sharedFootprintStore } from './footprint';
 import { triggerHaptic } from '../lib/nativeBridge';
@@ -5524,12 +5524,17 @@ export const TradingChartPane = memo(function TradingChartPane({
       }
     });
 
-    // High-frequency 1-2s live candle sync: if no kline WS frame has arrived in >1.5s or a UTC candle
-    // boundary rolls over, poll the latest 3 bars via REST every 1s so candles never lag by 15s.
+    // Adaptive live candle sync: fast 1.5s backfill directly from Bybit when WS klines lag,
+    // backing off to 10s when falling back through the Render proxy (or up to 30s on errors)
+    // and pausing completely while the tab is hidden.
     let backfillInFlight = false;
     let lastResubscribeAt = 0;
+    let lastBackfillAttemptAt = 0;
+    let lastBackfillSource: 'direct' | 'proxy' = 'direct';
+    let consecutiveBackfillErrors = 0;
     const watchdogTimer = setInterval(() => {
       if (replayActiveRef.current || backfillInFlight || initialLoadPendingRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const reqSym = symbolRef.current;
       const reqTf = intervalRef.current;
       const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -5547,17 +5552,34 @@ export const TradingChartPane = memo(function TradingChartPane({
       );
 
       if (elapsedSinceWs > 1_000 || boundaryOverdue) {
+        const usingProxy =
+          lastBackfillSource === 'proxy' || getBybitMarketFallbackState().inFallback;
+        const baseBackoffMs = usingProxy ? 10_000 : 1_500;
+        const minGapMs =
+          consecutiveBackfillErrors > 0
+            ? Math.min(30_000, baseBackoffMs * Math.pow(2, Math.min(consecutiveBackfillErrors, 4)))
+            : baseBackoffMs;
+        if (lastBackfillAttemptAt > 0 && nowPerf - lastBackfillAttemptAt < minGapMs) {
+          return;
+        }
         if (elapsedSinceWs > 10_000 && nowPerf - lastResubscribeAt > 15_000) {
           lastResubscribeAt = nowPerf;
           wsClient.resubscribe([`kline.${reqTf}.${reqSym}`]);
         }
         backfillInFlight = true;
+        lastBackfillAttemptAt = nowPerf;
         fetchKlines({ symbol: reqSym, interval: reqTf, limit: 3 })
           .then((res) => {
+            if (res.source === 'proxy' || res.source === 'direct') {
+              lastBackfillSource = res.source;
+            }
+            consecutiveBackfillErrors = 0;
             if (symbolRef.current !== reqSym || intervalRef.current !== reqTf) return;
             applyIncomingKlines(reqSym, reqTf, res.klines);
           })
-          .catch(() => {})
+          .catch(() => {
+            consecutiveBackfillErrors += 1;
+          })
           .finally(() => {
             backfillInFlight = false;
           });

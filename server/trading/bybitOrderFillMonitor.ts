@@ -317,12 +317,20 @@ export class BybitOrderFillMonitor {
   public async processDashboardSnapshot(
     userId: string,
     rawSlot: BybitAccountSlot,
-    dashboard: Pick<BybitTradeDashboard, 'positions' | 'openOrders' | 'executions'>
+    dashboard: Pick<BybitTradeDashboard, 'positions' | 'openOrders' | 'executions' | 'historySkipped'>
   ): Promise<void> {
     const slot = normalizeBybitAccountSlot(rawSlot);
     const key = `${userId}:${slot}`;
     const state = this.getOrCreateState(key);
-    const executions = Array.isArray(dashboard.executions) ? dashboard.executions : null;
+    const nowMs = Date.now();
+    state.lastPolledAtMs = nowMs;
+    const executions =
+      !dashboard.historySkipped && Array.isArray(dashboard.executions)
+        ? dashboard.executions
+        : null;
+    if (executions !== null) {
+      state.lastExecSweepAtMs = nowMs;
+    }
     await this.evaluateSnapshot({
       userId,
       slot,
@@ -332,6 +340,80 @@ export class BybitOrderFillMonitor {
       executions,
       client: null,
     });
+  }
+
+  /**
+   * Consumes a live positions/openOrders snapshot already fetched by PropFirmGuardService
+   * so order-fill detection stays responsive without issuing duplicate Bybit REST polls.
+   * Only fetches /v5/execution/list when orders disappear, are newly placed, or not yet seeded.
+   */
+  public async processExternalSnapshot(
+    userId: string,
+    rawSlot: BybitAccountSlot,
+    snapshot: { positions: readonly BybitPosition[]; openOrders: readonly BybitOpenOrder[] }
+  ): Promise<void> {
+    const slot = normalizeBybitAccountSlot(rawSlot);
+    const key = `${userId}:${slot}`;
+    if (this.inFlightKeys.has(key)) return;
+    this.inFlightKeys.add(key);
+
+    const state = this.getOrCreateState(key);
+    const nowMs = Date.now();
+    state.lastPolledAtMs = nowMs;
+
+    try {
+      const openOrders = snapshot.openOrders ?? [];
+      const positions = snapshot.positions ?? [];
+      const currentOpenIds = new Set(openOrders.map((o) => o.orderId));
+      let hasDisappeared = state.pendingDisappeared.size > 0;
+      if (!hasDisappeared && state.initialized) {
+        for (const prevOrdId of state.openOrders.keys()) {
+          if (!currentOpenIds.has(prevOrdId)) {
+            hasDisappeared = true;
+            break;
+          }
+        }
+      }
+
+      const hasActiveOrdersOrPos =
+        openOrders.length > 0 ||
+        state.openOrders.size > 0 ||
+        positions.some((p) => p.size > 0);
+
+      const needsExecFetch =
+        !state.initialized ||
+        hasDisappeared ||
+        state.placedOrders.size > 0 ||
+        (hasActiveOrdersOrPos && nowMs - state.lastExecSweepAtMs >= IDLE_EXEC_SWEEP_MS);
+
+      let client: BybitAccountApiReader | null = null;
+      let executions: BybitExecutionFill[] | null = null;
+      if (needsExecFetch) {
+        const target = this.resolveAccountTarget(userId, slot);
+        if (target) {
+          client = this.clientFactory(target.creds);
+          executions = await client.getExecutions().catch(() => []);
+          state.lastExecSweepAtMs = nowMs;
+        }
+      }
+
+      await this.evaluateSnapshot({
+        userId,
+        slot,
+        state,
+        openOrders,
+        positions,
+        executions,
+        client,
+      });
+
+      state.consecutiveErrors = 0;
+      state.backoffUntilMs = 0;
+    } catch {
+      // Do not disturb existing monitor state on shared snapshot evaluation failure
+    } finally {
+      this.inFlightKeys.delete(key);
+    }
   }
 
   public async pollAllAccounts(): Promise<void> {

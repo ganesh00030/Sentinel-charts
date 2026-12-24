@@ -1592,6 +1592,7 @@ export interface BybitTradeDashboard {
   openOrders: BybitOpenOrder[];
   executions?: BybitExecutionFill[];
   closedPnl?: BybitClosedPnlRecord[];
+  historySkipped?: boolean;
   updatedAt: string;
 }
 
