@@ -6,10 +6,12 @@ import path from 'node:path';
 import type { BybitInterval, BybitKline, SmcSentinelAlertRule } from '../../shared/types.ts';
 import { AlertWorker, getLastClosedBarBoundary } from '../alerts/alertWorker.ts';
 import {
+  SMC_EVENT_LABELS,
+  SMC_FIXED_DIRECTION,
   evaluateSmcEventRulesForBar,
   mapSmcTfToBybitInterval,
 } from '../alerts/smcEvaluator.ts';
-import { TelegramService } from '../alerts/telegramService.ts';
+import { TelegramService, formatTelegramSmcGroupHtml } from '../alerts/telegramService.ts';
 import type { BybitRestClient } from '../bybit/restClient.ts';
 import type { BybitWsHub } from '../bybit/wsHub.ts';
 import { AppDatabase } from '../db/database.ts';
@@ -2560,3 +2562,165 @@ test('AlertWorker reconciles delayed closes (10m-25m) and hydrates missing MTF e
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('ema_above_200, ema_below_200, ema_above_20_50, and ema_below_20_50 evaluate on closed candles with independent EMA warmup', () => {
+  const newIds = ['ema_above_200', 'ema_below_200', 'ema_above_20_50', 'ema_below_20_50'] as const;
+  for (const id of newIds) {
+    assert.ok(ALL_SMC_EVENTS_MAP[id], `${id} must exist in ALL_SMC_EVENTS_MAP`);
+    assert.equal(ALL_SMC_EVENTS_MAP[id].group, 'ema');
+    assert.ok(SMC_EVENT_LABELS[id], `${id} must exist in SMC_EVENT_LABELS`);
+    assert.ok(SMC_FIXED_DIRECTION.has(id), `${id} must be in SMC_FIXED_DIRECTION`);
+  }
+
+  const rule: SmcSentinelAlertRule = {
+    id: 'rule-ema-pos-test',
+    name: 'EMA Position Filter',
+    enabled: true,
+    timeframes: ['1H'],
+    events: [...newIds],
+    combine: 'any',
+    directions: ['bullish', 'bearish'],
+    trendFilter: 'any',
+    symbols: [],
+    updatedAt: Date.now(),
+  };
+
+  // 1. Insufficient warmup (< 50 bars) must not fire any of the 4 events
+  const shortBars = makeCandles(40, (i) => {
+    const c = 100 + i * 0.5;
+    return { o: c - 0.3, h: c + 0.5, l: c - 0.5, c };
+  }, 3600);
+  assert.equal(
+    evaluateSmcEventRulesForBar({
+      rules: [rule],
+      symbol: 'BTCUSDT',
+      timeframeLabel: '1H',
+      klines: shortBars,
+      isConfirmedClose: true,
+    }).length,
+    0,
+    'Bars shorter than EMA 50 warmup must not fire EMA position events'
+  );
+
+  // 2. 60-bar uptrend: EMA 20+50 warmed up, EMA 200 NOT warmed up yet
+  const bars60Up = makeCandles(60, (i) => {
+    const c = 100 + i * 1.0;
+    return { o: c - 0.5, h: c + 0.4, l: c - 0.4, c };
+  }, 3600);
+  assert.equal(
+    evaluateSmcEventRulesForBar({
+      rules: [rule],
+      symbol: 'BTCUSDT',
+      timeframeLabel: '1H',
+      klines: bars60Up,
+      isConfirmedClose: false,
+    }).length,
+    0,
+    'Unconfirmed live candle must never trigger EMA position events'
+  );
+  const hits60Up = evaluateSmcEventRulesForBar({
+    rules: [rule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '1H',
+    klines: bars60Up,
+    isConfirmedClose: true,
+  });
+  assert.deepEqual(
+    hits60Up.map((h) => ({ ev: h.matchedEvents[0], dir: h.direction })),
+    [{ ev: 'ema_above_20_50', dir: 'bullish' }],
+    'EMA 20+50 above must fire before EMA 200 warms up, without firing ema_above_200'
+  );
+
+  // 3. 210-bar uptrend: both ema_above_200 and ema_above_20_50 fire bullish only
+  const bars210Up = makeCandles(210, (i) => {
+    const c = 100 + i * 1.0;
+    return { o: c - 0.5, h: c + 0.4, l: c - 0.4, c };
+  }, 3600);
+  const byEv = (a: { ev: string }, b: { ev: string }) => (a.ev < b.ev ? -1 : a.ev > b.ev ? 1 : 0);
+  const hits210Up = evaluateSmcEventRulesForBar({
+    rules: [rule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '1H',
+    klines: bars210Up,
+    isConfirmedClose: true,
+  });
+  assert.deepEqual(
+    hits210Up.map((h) => ({ ev: h.matchedEvents[0], dir: h.direction })).sort(byEv),
+    [
+      { ev: 'ema_above_200', dir: 'bullish' },
+      { ev: 'ema_above_20_50', dir: 'bullish' },
+    ]
+  );
+
+  // 4. 210-bar downtrend: both ema_below_200 and ema_below_20_50 fire bearish only
+  const bars210Down = makeCandles(210, (i) => {
+    const c = 500 - i * 1.0;
+    return { o: c + 0.5, h: c + 0.4, l: c - 0.4, c };
+  }, 3600);
+  const hits210Down = evaluateSmcEventRulesForBar({
+    rules: [rule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '1H',
+    klines: bars210Down,
+    isConfirmedClose: true,
+  });
+  assert.deepEqual(
+    hits210Down.map((h) => ({ ev: h.matchedEvents[0], dir: h.direction })).sort(byEv),
+    [
+      { ev: 'ema_below_200', dir: 'bearish' },
+      { ev: 'ema_below_20_50', dir: 'bearish' },
+    ]
+  );
+
+  // 5. Price between EMA 20 and EMA 50 fires neither ema_above_20_50 nor ema_below_20_50
+  // After 210 bars rising by +1.0/bar from 100, close=309, EMA20≈299.5, EMA50≈284.5, EMA200≈210.
+  // A close at 292 sits strictly between EMA 20 and EMA 50, while still strictly above EMA 200.
+  const barsBetween = bars210Up.slice(0, -1).concat([
+    {
+      ...bars210Up[bars210Up.length - 1],
+      open: 308,
+      high: 309,
+      low: 290,
+      close: 292,
+    },
+  ]);
+  const hitsBetween = evaluateSmcEventRulesForBar({
+    rules: [rule],
+    symbol: 'BTCUSDT',
+    timeframeLabel: '1H',
+    klines: barsBetween,
+    isConfirmedClose: true,
+  });
+  assert.deepEqual(
+    hitsBetween.map((h) => ({ ev: h.matchedEvents[0], dir: h.direction })),
+    [{ ev: 'ema_above_200', dir: 'bullish' }],
+    'Close strictly between EMA 20 and EMA 50 must not fire above or below EMA 20+50'
+  );
+
+  // 6. Exact equality (close === EMA 200) fires neither above nor below EMA 200
+  const flatBars = makeCandles(210, () => ({ o: 100, h: 101, l: 99, c: 100 }), 3600);
+  assert.equal(
+    evaluateSmcEventRulesForBar({
+      rules: [rule],
+      symbol: 'BTCUSDT',
+      timeframeLabel: '1H',
+      klines: flatBars,
+      isConfirmedClose: true,
+    }).length,
+    0,
+    'Flat series where close equals EMAs must not fire strictly above/below events'
+  );
+
+  // 7. Telegram formatting uses clean labels without redundant direction suffix
+  const tgChunks = formatTelegramSmcGroupHtml({
+    timeframe: '1H',
+    combo: ['ema_above_20_50'],
+    direction: 'bullish',
+    symbols: ['BTCUSDT'],
+    closeTimeMs: 1_700_000_000_000,
+  });
+  assert.equal(tgChunks.length, 1);
+  assert.ok(tgChunks[0].includes('Price Above EMA 20 + EMA 50:'), tgChunks[0]);
+  assert.ok(!tgChunks[0].includes('Bullish:'), tgChunks[0]);
+});
+

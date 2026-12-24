@@ -282,6 +282,34 @@ export const SMC_EVENT_GROUPS: readonly SmcEventGroupDefinition[] = [
         description:
           'Single-TF closed-candle signal: EMA 20 > 50, close > EMA 200, RSI(14) crosses up through 48 on bullish close (inverse for bearish).',
       },
+      {
+        id: 'ema_above_200',
+        label: 'Price Above EMA 200',
+        shortLabel: 'Above EMA200',
+        group: 'ema',
+        description: 'Confirmed candle closes strictly above the 200 EMA (bullish regime filter).',
+      },
+      {
+        id: 'ema_below_200',
+        label: 'Price Below EMA 200',
+        shortLabel: 'Below EMA200',
+        group: 'ema',
+        description: 'Confirmed candle closes strictly below the 200 EMA (bearish regime filter).',
+      },
+      {
+        id: 'ema_above_20_50',
+        label: 'Price Above EMA 20 + EMA 50',
+        shortLabel: 'Above EMA 20+50',
+        group: 'ema',
+        description: 'Confirmed candle closes strictly above both the 20 EMA and 50 EMA.',
+      },
+      {
+        id: 'ema_below_20_50',
+        label: 'Price Below EMA 20 + EMA 50',
+        shortLabel: 'Below EMA 20+50',
+        group: 'ema',
+        description: 'Confirmed candle closes strictly below both the 20 EMA and 50 EMA.',
+      },
     ],
   },
   {

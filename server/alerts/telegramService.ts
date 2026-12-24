@@ -719,6 +719,10 @@ const GROUP_EVENT_LABELS: Record<string, string> = {
   ema_bull: 'EMA Bull (20/200)',
   ema_bear: 'EMA Bear (20/200)',
   ema_rsi_trend: 'EMA 20/50/200 + RSI Trend',
+  ema_above_200: 'Price Above EMA 200',
+  ema_below_200: 'Price Below EMA 200',
+  ema_above_20_50: 'Price Above EMA 20 + EMA 50',
+  ema_below_20_50: 'Price Below EMA 20 + EMA 50',
   internal_ob_tap: 'OB tap',
   internal_ob_tap_cisd: 'OB tap CISD',
   internal_ob_tap_choch: 'OB tap · CHoCH',
@@ -740,6 +744,10 @@ const GROUP_FIXED_DIRECTION = new Set<string>([
   'ema_cross_down',
   'ema_bull',
   'ema_bear',
+  'ema_above_200',
+  'ema_below_200',
+  'ema_above_20_50',
+  'ema_below_20_50',
 ]);
 
 const GROUP_FIB_EVENTS = new Set<string>([

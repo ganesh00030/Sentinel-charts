@@ -16,6 +16,7 @@ import { ALERT_TOAST_DISMISS_MS, AlertToastCard } from './components/AlertToastC
 import { type DrawingTypeKey, type SnapMode } from '@luxalgo/vela';
 import {
   BYBIT_ACCOUNT_SLOTS,
+  DEFAULT_VOLUME_BUBBLES_CONFIG,
   DEFAULT_BYBIT_ACCOUNT_NAMES,
   DEFAULT_CANDLE_STYLE,
   DEFAULT_CHART_SETTINGS,
@@ -25,6 +26,7 @@ import {
   DEFAULT_WATCHLIST_SYMBOLS,
   isCryptocapUsdtD,
   mergeChartSettings,
+  normalizeVolumeBubblesConfig,
   normalizeBybitAccountSlot,
   normalizeIndicatorStyles,
   normalizeRsiConfig,
@@ -521,6 +523,7 @@ const INITIAL_INDICATORS: IndicatorSettings = {
   atr: false,
   styles: normalizeIndicatorStyles(),
   smc: { ...DEFAULT_SMC_CONFIG, enabled: false },
+  volumeBubbles: { ...DEFAULT_VOLUME_BUBBLES_CONFIG },
 };
 
 const INITIAL_PANES: ChartPaneConfig[] = [
@@ -941,6 +944,7 @@ export default function App() {
             rsiConfig: normalizeRsiConfig(def.indicators.rsiConfig),
             styles: normalizeIndicatorStyles(def.indicators.styles),
             smc: normalizeSmcConfig(def.indicators.smc),
+            volumeBubbles: normalizeVolumeBubblesConfig(def.indicators.volumeBubbles),
           };
         }
       }
@@ -1956,6 +1960,7 @@ export default function App() {
     ];
     for (const k of keys) if (indicators[k]) count += 1;
     if (indicators.smc.enabled) count += 1;
+    if (indicators.volumeBubbles?.enabled) count += 1;
     count += customScripts.filter((s) => s.enabled).length;
     return count;
   }, [indicators, customScripts]);
@@ -2333,6 +2338,7 @@ export default function App() {
           rsiConfig: normalizeRsiConfig(parsed.indicators.rsiConfig),
           styles: normalizeIndicatorStyles(parsed.indicators.styles),
           smc: normalizeSmcConfig(parsed.indicators.smc),
+          volumeBubbles: normalizeVolumeBubblesConfig(parsed.indicators.volumeBubbles),
         });
       }
       if (Array.isArray(parsed.hiddenIndicatorKeys)) {
@@ -5131,6 +5137,7 @@ export default function App() {
       rsiConfig: normalizeRsiConfig(preset.indicators.rsiConfig),
       styles: normalizeIndicatorStyles(preset.indicators.styles),
       smc: normalizeSmcConfig(preset.indicators.smc),
+      volumeBubbles: normalizeVolumeBubblesConfig(preset.indicators.volumeBubbles),
     });
     if (preset.candleStyle) {
       setCandleStyle({ ...preset.candleStyle });
@@ -5684,6 +5691,7 @@ export default function App() {
           rsiConfig: normalizeRsiConfig(payload.indicators.rsiConfig),
           styles: normalizeIndicatorStyles(payload.indicators.styles),
           smc: normalizeSmcConfig(payload.indicators.smc),
+          volumeBubbles: normalizeVolumeBubblesConfig(payload.indicators.volumeBubbles),
         });
       }
       if (Array.isArray(payload.hiddenIndicatorKeys)) {
@@ -6052,6 +6060,7 @@ export default function App() {
             rsiConfig: normalizeRsiConfig(incomingInd.rsiConfig),
             styles: normalizeIndicatorStyles(incomingInd.styles),
             smc: normalizeSmcConfig(incomingInd.smc),
+            volumeBubbles: normalizeVolumeBubblesConfig(incomingInd.volumeBubbles),
           };
           setIndicators((prev) =>
             JSON.stringify(prev) === JSON.stringify(nextInd) ? prev : nextInd

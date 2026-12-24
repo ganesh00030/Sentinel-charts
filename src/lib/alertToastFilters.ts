@@ -51,6 +51,10 @@ const FIXED_DIRECTION_EVENTS = new Set<string>([
   'ema_cross_down',
   'ema_bull',
   'ema_bear',
+  'ema_above_200',
+  'ema_below_200',
+  'ema_above_20_50',
+  'ema_below_20_50',
 ]);
 
 const FIB_EVENTS = new Set<string>([
@@ -514,7 +518,7 @@ export function formatAlertToastDisplay(log: AlertLogRecord): FormattedToastDisp
 
   let dir: SmcDirection = log.direction ?? 'bullish';
   if (!log.direction) {
-    if (/\bbearish\b|\bbear\b|\brsi_down\b|\bema_bear\b/i.test(log.message)) {
+    if (/\bbearish\b|\bbear\b|\brsi_down\b|\bema_bear\b|\bema_below_200\b|\bema_below_20_50\b|\bbelow ema\b/i.test(log.message)) {
       dir = 'bearish';
     }
   }

@@ -6,7 +6,7 @@ export interface IndicatorSummaryItem {
 }
 
 const INDICATOR_LABELS: ReadonlyArray<{
-  key: Exclude<keyof IndicatorSettings, 'smc' | 'rsiConfig' | 'styles'>;
+  key: Exclude<keyof IndicatorSettings, 'smc' | 'rsiConfig' | 'styles' | 'volumeBubbles'>;
   shortLabel: string;
 }> = [
   { key: 'ema20', shortLabel: 'EMA 20' },
@@ -32,6 +32,9 @@ export function summarizeEnabledIndicators(indicators: IndicatorSettings): strin
     if (indicators[item.key]) {
       active.push(item.shortLabel);
     }
+  }
+  if (indicators.volumeBubbles?.enabled) {
+    active.push('Vol Bubbles');
   }
   if (indicators.smc?.enabled) {
     active.push('SMC');
@@ -93,6 +96,9 @@ export function doesPresetMatchIndicators(
     }
   }
   if (Boolean(p.smc?.enabled) !== Boolean(current.smc?.enabled)) {
+    return false;
+  }
+  if (Boolean(p.volumeBubbles?.enabled) !== Boolean(current.volumeBubbles?.enabled)) {
     return false;
   }
   return true;

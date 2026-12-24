@@ -10,13 +10,10 @@ import {
   KeyRound,
   Lock,
   Pencil,
-  Play,
-  Plus,
   RefreshCw,
   RotateCcw,
   Share2,
   ShieldAlert,
-  Trash2,
   Wallet,
   X,
 } from 'lucide-react';
@@ -39,7 +36,7 @@ import {
   type TradeBrokerMode,
   type UserProfile,
 } from '../../shared/types';
-import { DEFAULT_CUSTOM_SCRIPT_CODE, evaluateCustomIndicator } from '../chart/indicators';
+import { PineEditorStudio } from './PineEditorStudio';
 import {
   estimateBybitTradeOpenedAt,
   type PnlSnapshotPayload,
@@ -76,14 +73,12 @@ import {
 import { BybitLogoIcon } from './SentinelLogoIcon';
 import { StrategyBacktestPanel } from './StrategyBacktestPanel';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
 } from '@/components/ui/resizable';
-import { Textarea } from '@/components/ui/textarea';
 
 export type BottomDrawerTab =
   | 'paper'
@@ -241,11 +236,6 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
   activePriceScale = 2,
   onJumpToCandleTime,
 }: BottomWorkstationDrawerProps) {
-  const [selectedId, setSelectedId] = useState<string | null>(scripts[0]?.id ?? null);
-  const [name, setName] = useState(scripts[0]?.name ?? 'EMA 9/21 Midline');
-  const [code, setCode] = useState(scripts[0]?.sourceCode ?? DEFAULT_CUSTOM_SCRIPT_CODE);
-  const [runFeedback, setRunFeedback] = useState<string | null>(null);
-  const [runError, setRunError] = useState<string | null>(null);
   const [paperSubTab, setPaperSubTab] = useState<
     'positions' | 'orders' | 'overall_pnl' | 'closed_pnl' | 'history'
   >('positions');
@@ -502,39 +492,6 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
     if (!open) {
       onToggleOpen();
     }
-  };
-
-  const selectScript = (s: CustomIndicatorScript) => {
-    setSelectedId(s.id);
-    setName(s.name);
-    setCode(s.sourceCode);
-    setRunFeedback(null);
-    setRunError(null);
-  };
-
-  const handleNew = () => {
-    setSelectedId(null);
-    setName('Custom Indicator');
-    setCode(DEFAULT_CUSTOM_SCRIPT_CODE);
-    setRunFeedback(null);
-    setRunError(null);
-  };
-
-  const handleValidateAndApply = () => {
-    const res = evaluateCustomIndicator(code, activeKlines);
-    if (res.error) {
-      setRunError(res.error);
-      setRunFeedback(null);
-      return;
-    }
-    setRunError(null);
-    setRunFeedback(`Compiled "${res.output?.name}" · ${res.output?.data.length ?? 0} plotted points`);
-    onSaveScript({
-      id: selectedId ?? undefined,
-      name: name.trim() || res.output?.name || 'Custom Script',
-      sourceCode: code,
-      enabled: true,
-    });
   };
 
   const handleTabClick = (tab: BottomDrawerTab) => {
@@ -3133,109 +3090,16 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
       )}
 
 
-      {/* ==================== TAB: SCRIPT EDITOR ==================== */}
+      {/* ==================== TAB: VELA PINE STUDIO ==================== */}
       {open && activeTab === 'scripts' && (
-        <div
-          style={{ height: `${drawerHeight}px` }}
-          className="border-t border-border min-h-0 bg-background"
-        >
-          <ResizablePanelGroup orientation="horizontal" className="h-full min-h-0">
-            <ResizablePanel defaultSize={24} minSize={16} maxSize={45} className="flex flex-col min-h-0 bg-card/90">
-              <div className="px-3 py-2 border-b border-border flex items-center justify-between">
-                <span className="text-[11px] font-medium text-muted-foreground">Saved Scripts</span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={handleNew}
-                  aria-label="Create new indicator script"
-                  className="text-primary h-6 px-1.5"
-                >
-                  <Plus className="w-3 h-3" aria-hidden="true" />
-                  <span>New</span>
-                </Button>
-              </div>
-
-              <div className="flex-1 overflow-y-auto divide-y divide-border/60">
-                {scripts.map((s) => (
-                  <div
-                    key={s.id}
-                    className={`px-3 py-2 flex items-center justify-between gap-2 text-xs ${
-                      selectedId === s.id ? 'bg-primary/15' : 'hover:bg-accent/50'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => selectScript(s)}
-                      className="flex-1 text-left truncate text-foreground cursor-pointer"
-                    >
-                      {s.name}
-                    </button>
-                    <Checkbox
-                      checked={s.enabled}
-                      onCheckedChange={() => onToggleScript(s.id)}
-                      aria-label={`Toggle ${s.name} on chart`}
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      onClick={() => onDeleteScript(s.id)}
-                      aria-label={`Delete ${s.name}`}
-                      className="text-muted-foreground hover:text-destructive"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            </ResizablePanel>
-
-            <ResizableHandle withHandle />
-
-            <ResizablePanel defaultSize={76} minSize={40} className="flex flex-col min-h-0 bg-background">
-              <div className="px-3 py-1.5 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-card/60">
-                <Input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  aria-label="Indicator script name"
-                  className="h-7 text-xs w-52"
-                />
-
-                <div className="flex items-center gap-2">
-                  {runError && (
-                    <span className="text-[11px] text-destructive" role="alert">
-                      {runError}
-                    </span>
-                  )}
-                  {runFeedback && (
-                    <span className="text-[11px] text-emerald-400" role="status">
-                      {runFeedback}
-                    </span>
-                  )}
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={handleValidateAndApply}
-                    className="h-7 text-xs font-semibold"
-                  >
-                    <Play className="w-3 h-3" aria-hidden="true" />
-                    <span>Save &amp; Plot</span>
-                  </Button>
-                </div>
-              </div>
-
-              <Textarea
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                spellCheck={false}
-                aria-label="Custom JavaScript indicator source code"
-                className="flex-1 w-full rounded-none border-0 bg-background text-foreground font-mono-tabular text-xs p-3 resize-none focus-visible:ring-0"
-              />
-            </ResizablePanel>
-          </ResizablePanelGroup>
-        </div>
+        <PineEditorStudio
+          height={drawerHeight}
+          scripts={scripts}
+          activeKlines={activeKlines}
+          onSaveScript={onSaveScript}
+          onToggleScript={onToggleScript}
+          onDeleteScript={onDeleteScript}
+        />
       )}
     </section>
   );

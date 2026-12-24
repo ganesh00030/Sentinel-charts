@@ -60,6 +60,25 @@
   font-variant-numeric: tabular-nums;
 }
 
+.font-pine-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
+  tab-size: 2;
+  -moz-tab-size: 2;
+}
+
+.pine-squiggly-error {
+  text-decoration: underline wavy #f23645;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+}
+
+.pine-squiggly-warn {
+  text-decoration: underline wavy #f59e0b;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+}
+
 /* Safe-area bottom padding helper for mobile / Android Capacitor */
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);

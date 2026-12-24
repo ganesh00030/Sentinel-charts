@@ -282,6 +282,17 @@ import {
   type CrosshairSyncBus,
   type CrosshairSyncEvent,
 } from '../lib/crosshairSync';
+import {
+  computeVolumeBubbles,
+  getVolumeBubbleClassifyLabel,
+  getVolumeBubbleMethodLabel,
+  normalizeVolumeBubblesConfig,
+  resolveVolumeBubbleColors,
+  type VolumeBubblePoint,
+  type VolumeBubblesConfig,
+  type VolumeBubblesResult,
+} from './volumeBubbles';
+import { useVolumeBubblesData } from './volumeBubblesData';
 import { FuturisticSettingsIcon } from '../components/SentinelLogoIcon';
 import { RedTagFlagIcon } from '../components/RedTagFlagIcon';
 import { composeSentinelSnapshotCanvas } from './snapshotComposer';
@@ -789,6 +800,26 @@ export const TradingChartPane = memo(function TradingChartPane({
   executionMarkersRef.current = executionMarkers;
   const backtestOverlayRef = useRef<BacktestChartOverlayState | null>(backtestOverlay);
   backtestOverlayRef.current = backtestOverlay;
+  const volumeBubblesResultRef = useRef<VolumeBubblesResult>({
+    bubbles: [],
+    ltfInterval: null,
+    cumVolume: 0,
+    noVolumeData: false,
+    anyDeltaAvailable: false,
+  });
+  const vbConfigRef = useRef<VolumeBubblesConfig>(
+    normalizeVolumeBubblesConfig(indicators.volumeBubbles)
+  );
+  const renderedVolumeBubblesRef = useRef<
+    Array<{ x: number; y: number; r: number; bubble: VolumeBubblePoint }>
+  >([]);
+  const [hoveredVolumeBubble, setHoveredVolumeBubble] = useState<{
+    x: number;
+    y: number;
+    bubble: VolumeBubblePoint;
+  } | null>(null);
+  const hoveredVolumeBubbleIdRef = useRef<string | null>(null);
+  hoveredVolumeBubbleIdRef.current = hoveredVolumeBubble?.bubble.id ?? null;
   const renderedExecutionArrowsRef = useRef<RenderedExecutionArrowCluster[]>([]);
   const [selectedExecutionCluster, setSelectedExecutionCluster] =
     useState<RenderedExecutionArrowCluster | null>(null);
@@ -2188,6 +2219,79 @@ export const TradingChartPane = memo(function TradingChartPane({
             : null
         );
       }
+
+      // Volume Bubbles price-chart overlay (60fps canvas pass)
+      const vbCfg = vbConfigRef.current;
+      const vbRes = volumeBubblesResultRef.current;
+      const nextRenderedBubbles: Array<{
+        x: number;
+        y: number;
+        r: number;
+        bubble: VolumeBubblePoint;
+      }> = [];
+      if (
+        !hideAll &&
+        vbCfg.enabled &&
+        !hiddenKeys.has('volumeBubbles') &&
+        vbRes.bubbles.length > 0
+      ) {
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        for (const b of vbRes.bubbles) {
+          const xRaw = mapTimeToX(b.time);
+          if (xRaw === null || !Number.isFinite(xRaw) || xRaw < -48 || xRaw > w + 48) {
+            continue;
+          }
+          const yRaw = priceToY(b.price);
+          if (yRaw === null || !Number.isFinite(yRaw) || yRaw < -48 || yRaw > h + 48) {
+            continue;
+          }
+          const r = vbCfg.showLabels
+            ? b.level === 'big'
+              ? 24
+              : b.level === 'medium'
+                ? 18.5
+                : 14
+            : b.level === 'big'
+              ? 17
+              : b.level === 'medium'
+                ? 12
+                : 8.5;
+
+          ctx.globalAlpha = b.alpha;
+          ctx.fillStyle = b.color;
+          ctx.beginPath();
+          ctx.arc(xRaw, yRaw, r, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.globalAlpha = Math.min(1, b.alpha + 0.18);
+          ctx.strokeStyle = b.color;
+          ctx.lineWidth = b.level === 'big' ? 1.5 : 1.1;
+          ctx.stroke();
+
+          if (vbCfg.showLabels && b.labelLines.length > 0) {
+            const fontSize = b.level === 'big' ? 9.5 : b.level === 'medium' ? 8.5 : 7.5;
+            ctx.globalAlpha = 0.96;
+            ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+            ctx.lineWidth = 2.4;
+            ctx.strokeStyle = 'rgba(11, 14, 20, 0.72)';
+            ctx.fillStyle = '#f8fafc';
+            const lineH = fontSize + 1.5;
+            const startY = yRaw - ((b.labelLines.length - 1) * lineH) / 2;
+            for (let li = 0; li < b.labelLines.length; li += 1) {
+              const txt = b.labelLines[li];
+              const ly = startY + li * lineH;
+              ctx.strokeText(txt, xRaw, ly);
+              ctx.fillText(txt, xRaw, ly);
+            }
+          }
+
+          nextRenderedBubbles.push({ x: xRaw, y: yRaw, r, bubble: b });
+        }
+        ctx.restore();
+      }
+      renderedVolumeBubblesRef.current = nextRenderedBubbles;
     },
     []
   );
@@ -3991,7 +4095,35 @@ export const TradingChartPane = memo(function TradingChartPane({
         if (!isHoveringAlertPillRef.current) {
           setHoveredAlertId((prev) => (prev === null ? prev : null));
         }
+        if (hoveredVolumeBubbleIdRef.current !== null) {
+          setHoveredVolumeBubble(null);
+        }
         return;
+      }
+
+      if (!pointerOverVelaControl && y <= pane0H && renderedVolumeBubblesRef.current.length > 0) {
+        let bestBubble: { x: number; y: number; r: number; bubble: VolumeBubblePoint } | null = null;
+        let bestDist = Infinity;
+        for (const item of renderedVolumeBubblesRef.current) {
+          const d = Math.hypot(x - item.x, y - item.y);
+          if (d <= item.r + 4 && d < bestDist) {
+            bestDist = d;
+            bestBubble = item;
+          }
+        }
+        if (bestBubble) {
+          if (hoveredVolumeBubbleIdRef.current !== bestBubble.bubble.id) {
+            setHoveredVolumeBubble({
+              x: bestBubble.x,
+              y: bestBubble.y,
+              bubble: bestBubble.bubble,
+            });
+          }
+        } else if (hoveredVolumeBubbleIdRef.current !== null) {
+          setHoveredVolumeBubble(null);
+        }
+      } else if (hoveredVolumeBubbleIdRef.current !== null) {
+        setHoveredVolumeBubble(null);
       }
 
       const hoveredPrice = yToPriceAt(y);
@@ -5751,6 +5883,39 @@ export const TradingChartPane = memo(function TradingChartPane({
     [customScripts]
   );
 
+  const vbConfig = useMemo(
+    () => normalizeVolumeBubblesConfig(indicators.volumeBubbles),
+    [indicators.volumeBubbles]
+  );
+  vbConfigRef.current = vbConfig;
+
+  const vbData = useVolumeBubblesData({
+    symbol,
+    chartInterval: interval,
+    chartKlines: displayedKlines,
+    config: vbConfig,
+    replayActive,
+  });
+
+  const volumeBubblesResult = useMemo<VolumeBubblesResult>(() => {
+    if (!vbConfig.enabled || displayedKlines.length === 0) {
+      return {
+        bubbles: [],
+        ltfInterval: vbData.ltfInterval,
+        cumVolume: 0,
+        noVolumeData: false,
+        anyDeltaAvailable: false,
+      };
+    }
+    return computeVolumeBubbles({
+      chartKlines: displayedKlines,
+      ltfKlines: vbData.ltfKlines,
+      chartInterval: interval,
+      config: vbConfig,
+    });
+  }, [vbConfig, displayedKlines, vbData.ltfKlines, vbData.ltfInterval, interval]);
+  volumeBubblesResultRef.current = volumeBubblesResult;
+
   // 5A. STRUCTURAL Native Indicator Mount/Unmount Effect — mounts/removes Vela native indicators cleanly without ever destroying primary candles
   useEffect(() => {
     const chart = chartRef.current;
@@ -5914,6 +6079,11 @@ export const TradingChartPane = memo(function TradingChartPane({
   useEffect(() => {
     scheduleOverlayDraw();
   }, [indicators.smc, scheduleOverlayDraw]);
+
+  // Repaint Volume Bubbles canvas overlay immediately whenever LTF data or settings change
+  useEffect(() => {
+    scheduleOverlayDraw();
+  }, [volumeBubblesResult, vbConfig, scheduleOverlayDraw]);
 
   // 5B. INCREMENTAL Bybit V5 Data Sync Effect — streams live ticks via feed.pushBar(), restores per-symbol Vela drawings, and keeps autoScale OFF by default after initial price fit
   useEffect(() => {
@@ -8388,6 +8558,21 @@ export const TradingChartPane = memo(function TradingChartPane({
                 colors: [indicatorStyles.atr.color],
                 onRemove: onChangeIndicators
                   ? () => onChangeIndicators({ ...indicators, atr: false })
+                  : undefined,
+              });
+            }
+            if (vbConfig.enabled) {
+              const vbColors = resolveVolumeBubbleColors(vbConfig);
+              activeRows.push({
+                key: 'volumeBubbles',
+                label: 'Vol Bubbles',
+                colors: [vbColors.buyColor, vbColors.sellColor, vbColors.mixColor],
+                onRemove: onChangeIndicators
+                  ? () =>
+                      onChangeIndicators({
+                        ...indicators,
+                        volumeBubbles: { ...vbConfig, enabled: false },
+                      })
                   : undefined,
               });
             }
@@ -12223,6 +12408,76 @@ export const TradingChartPane = memo(function TradingChartPane({
           </div>
         </div>
       )}
+
+      {vbConfig.enabled && volumeBubblesResult.noVolumeData && !magicHidden && (
+        <div
+          data-testid={`vb-no-volume-warning-${paneId}`}
+          className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-4"
+        >
+          <div className="rounded-lg border border-red-400/70 bg-red-600/90 px-5 py-4 text-center text-white shadow-2xl max-w-sm space-y-1.5">
+            <div className="text-sm font-bold tracking-wide">NO VOLUME DATA</div>
+            <div className="text-xs leading-relaxed text-white/95">
+              This symbol does not provide volume data. Volume Bubbles requires volume to function.
+              Switch to a symbol on an exchange that provides volume data.
+            </div>
+          </div>
+        </div>
+      )}
+
+      {hoveredVolumeBubble && !magicHidden && (() => {
+        const b = hoveredVolumeBubble.bubble;
+        const levelTag = b.level === 'big' ? 'BIG' : b.level === 'medium' ? 'MEDIUM' : 'SMALL';
+        const sideTag = b.side === 'buy' ? 'BUY' : b.side === 'sell' ? 'SELL' : 'MIXED';
+        const vWin = `${b.volWindows.short ? 'S' : '·'} ${b.volWindows.mid ? 'M' : '·'} ${b.volWindows.long ? 'L' : '·'}`;
+        const dWin = `${b.deltaWindows.short ? 'S' : '·'} ${b.deltaWindows.mid ? 'M' : '·'} ${b.deltaWindows.long ? 'L' : '·'}`;
+        return (
+          <div
+            data-testid={`vb-hover-tooltip-${paneId}`}
+            style={{
+              left: Math.max(8, hoveredVolumeBubble.x + 14),
+              top: Math.max(8, hoveredVolumeBubble.y - 14),
+            }}
+            className="pointer-events-none absolute z-30 -translate-y-full rounded-lg border border-white/[0.14] bg-popover/95 backdrop-blur-md px-3 py-2 shadow-xl text-[10.5px] font-mono-tabular space-y-1 min-w-[210px] max-w-[260px]"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] pb-1">
+              <span className="font-bold uppercase tracking-wider" style={{ color: b.color }}>
+                {levelTag} {sideTag}
+              </span>
+              <span className="text-[9.5px] text-muted-foreground">
+                {formatExecutionTimestamp(b.timeMs, chartSettings.symbol.timezone)}
+              </span>
+            </div>
+            <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[10.5px]">
+              <span className="text-muted-foreground">Volume</span>
+              <span className="text-right font-semibold text-foreground">{b.formattedVolume}</span>
+              <span className="text-muted-foreground">Delta</span>
+              <span className="text-right font-semibold text-foreground">
+                {b.deltaAvailable ? b.formattedDelta : 'n/a'}
+              </span>
+              <span className="text-muted-foreground">Ratio</span>
+              <span className="text-right text-foreground">{b.volRatio.toFixed(2)}x</span>
+              <span className="text-muted-foreground">Method</span>
+              <span className="text-right text-foreground">
+                {getVolumeBubbleMethodLabel(vbConfig.detectMethod)}
+                {!b.deltaAvailable ? ' → Vol Only' : ''}
+              </span>
+              <span className="text-muted-foreground">Vol Win</span>
+              <span className="text-right text-foreground">[{vWin}]</span>
+              <span className="text-muted-foreground">Delta Win</span>
+              <span className="text-right text-foreground">[{dWin}]</span>
+              <span className="text-muted-foreground">Classify</span>
+              <span className="text-right text-foreground">
+                {getVolumeBubbleClassifyLabel(vbConfig.classifyMode)}
+              </span>
+            </div>
+            {!b.deltaAvailable && (
+              <div className="pt-1 border-t border-white/[0.08] text-[9.5px] text-amber-300/90 leading-snug">
+                Delta unavailable for this bar. Using candle direction and volume only.
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {error && (
         <div

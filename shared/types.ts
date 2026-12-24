@@ -1139,6 +1139,280 @@ export function normalizeIndicatorStyles(
   };
 }
 
+export type VolumeBubbleDetectMethod =
+  | 'volume_only'
+  | 'delta_only'
+  | 'volume_and_delta'
+  | 'volume_or_delta';
+
+export type VolumeBubbleClassifyMode = 'candle' | 'delta' | 'both';
+
+export type VolumeBubbleConsensusMode = 'any' | 'majority' | 'all';
+
+export type VolumeBubbleColorPreset =
+  | 'classic'
+  | 'aqua'
+  | 'cosmic'
+  | 'cyber'
+  | 'neon'
+  | 'custom';
+
+export type VolumeBubbleLabelContent =
+  | 'volume'
+  | 'delta'
+  | 'ratio'
+  | 'vol_delta'
+  | 'vol_ratio';
+
+export interface VolumeBubbleColorSet {
+  buyColor: string;
+  buyTransparency: number;
+  sellColor: string;
+  sellTransparency: number;
+  mixColor: string;
+  mixTransparency: number;
+}
+
+export const VOLUME_BUBBLE_COLOR_PRESETS: Record<
+  Exclude<VolumeBubbleColorPreset, 'custom'>,
+  VolumeBubbleColorSet
+> = {
+  classic: {
+    buyColor: '#00ff00',
+    buyTransparency: 40,
+    sellColor: '#ff0000',
+    sellTransparency: 20,
+    mixColor: '#ffd600',
+    mixTransparency: 30,
+  },
+  aqua: {
+    buyColor: '#00bfff',
+    buyTransparency: 40,
+    sellColor: '#ff8c00',
+    sellTransparency: 20,
+    mixColor: '#9932cc',
+    mixTransparency: 30,
+  },
+  cosmic: {
+    buyColor: '#49ffce',
+    buyTransparency: 40,
+    sellColor: '#9932cc',
+    sellTransparency: 20,
+    mixColor: '#ffd600',
+    mixTransparency: 30,
+  },
+  cyber: {
+    buyColor: '#00cccc',
+    buyTransparency: 20,
+    sellColor: '#ff6600',
+    sellTransparency: 40,
+    mixColor: '#ffd600',
+    mixTransparency: 30,
+  },
+  neon: {
+    buyColor: '#ffff00',
+    buyTransparency: 40,
+    sellColor: '#ff00ff',
+    sellTransparency: 20,
+    mixColor: '#9932cc',
+    mixTransparency: 30,
+  },
+};
+
+export interface VolumeBubblesConfig {
+  enabled: boolean;
+  detectMethod: VolumeBubbleDetectMethod;
+  classifyMode: VolumeBubbleClassifyMode;
+  useCustomTF: boolean;
+  customTF: BybitInterval;
+  smallPct: number;
+  mediumPct: number;
+  bigPct: number;
+  consensusMode: VolumeBubbleConsensusMode;
+  shortLen: number;
+  midLen: number;
+  longLen: number;
+  showSmall: boolean;
+  showMedium: boolean;
+  showBig: boolean;
+  colorPreset: VolumeBubbleColorPreset;
+  buyColor: string;
+  buyTransparency: number;
+  sellColor: string;
+  sellTransparency: number;
+  mixColor: string;
+  mixTransparency: number;
+  showLabels: boolean;
+  labelContent: VolumeBubbleLabelContent;
+}
+
+export const DEFAULT_VOLUME_BUBBLES_CONFIG: VolumeBubblesConfig = {
+  enabled: false,
+  detectMethod: 'volume_or_delta',
+  classifyMode: 'both',
+  useCustomTF: false,
+  customTF: '1',
+  smallPct: 75,
+  mediumPct: 90,
+  bigPct: 97,
+  consensusMode: 'majority',
+  shortLen: 20,
+  midLen: 50,
+  longLen: 100,
+  showSmall: true,
+  showMedium: true,
+  showBig: true,
+  colorPreset: 'custom',
+  buyColor: '#00ffaa',
+  buyTransparency: 40,
+  sellColor: '#ff0000',
+  sellTransparency: 20,
+  mixColor: '#ffd600',
+  mixTransparency: 30,
+  showLabels: true,
+  labelContent: 'volume',
+};
+
+const VALID_VB_INTERVALS = new Set<BybitInterval>([
+  '1',
+  '3',
+  '5',
+  '15',
+  '30',
+  '60',
+  '120',
+  '240',
+  '360',
+  '720',
+  'D',
+  'W',
+  'M',
+]);
+
+function clampInt(val: unknown, fallback: number, min: number, max: number): number {
+  const num = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+function clampPct(val: unknown, fallback: number, min = 0, max = 100): number {
+  const num = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
+export function resolveVolumeBubbleColors(cfg: VolumeBubblesConfig): VolumeBubbleColorSet {
+  if (cfg.colorPreset !== 'custom') {
+    return VOLUME_BUBBLE_COLOR_PRESETS[cfg.colorPreset];
+  }
+  return {
+    buyColor: cfg.buyColor,
+    buyTransparency: cfg.buyTransparency,
+    sellColor: cfg.sellColor,
+    sellTransparency: cfg.sellTransparency,
+    mixColor: cfg.mixColor,
+    mixTransparency: cfg.mixTransparency,
+  };
+}
+
+export function normalizeVolumeBubblesConfig(
+  raw?: Partial<VolumeBubblesConfig> | null
+): VolumeBubblesConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_VOLUME_BUBBLES_CONFIG };
+  }
+  const detectMethod: VolumeBubbleDetectMethod =
+    raw.detectMethod === 'volume_only' ||
+    raw.detectMethod === 'delta_only' ||
+    raw.detectMethod === 'volume_and_delta' ||
+    raw.detectMethod === 'volume_or_delta'
+      ? raw.detectMethod
+      : DEFAULT_VOLUME_BUBBLES_CONFIG.detectMethod;
+  const classifyMode: VolumeBubbleClassifyMode =
+    raw.classifyMode === 'candle' || raw.classifyMode === 'delta' || raw.classifyMode === 'both'
+      ? raw.classifyMode
+      : DEFAULT_VOLUME_BUBBLES_CONFIG.classifyMode;
+  const consensusMode: VolumeBubbleConsensusMode =
+    raw.consensusMode === 'any' ||
+    raw.consensusMode === 'majority' ||
+    raw.consensusMode === 'all'
+      ? raw.consensusMode
+      : DEFAULT_VOLUME_BUBBLES_CONFIG.consensusMode;
+  const colorPreset: VolumeBubbleColorPreset =
+    raw.colorPreset === 'classic' ||
+    raw.colorPreset === 'aqua' ||
+    raw.colorPreset === 'cosmic' ||
+    raw.colorPreset === 'cyber' ||
+    raw.colorPreset === 'neon' ||
+    raw.colorPreset === 'custom'
+      ? raw.colorPreset
+      : DEFAULT_VOLUME_BUBBLES_CONFIG.colorPreset;
+  const labelContent: VolumeBubbleLabelContent =
+    raw.labelContent === 'volume' ||
+    raw.labelContent === 'delta' ||
+    raw.labelContent === 'ratio' ||
+    raw.labelContent === 'vol_delta' ||
+    raw.labelContent === 'vol_ratio'
+      ? raw.labelContent
+      : DEFAULT_VOLUME_BUBBLES_CONFIG.labelContent;
+  const customTF: BybitInterval =
+    typeof raw.customTF === 'string' && VALID_VB_INTERVALS.has(raw.customTF as BybitInterval)
+      ? (raw.customTF as BybitInterval)
+      : DEFAULT_VOLUME_BUBBLES_CONFIG.customTF;
+
+  return {
+    enabled: Boolean(raw.enabled),
+    detectMethod,
+    classifyMode,
+    useCustomTF: Boolean(raw.useCustomTF),
+    customTF,
+    smallPct: clampPct(raw.smallPct, DEFAULT_VOLUME_BUBBLES_CONFIG.smallPct, 1, 100),
+    mediumPct: clampPct(raw.mediumPct, DEFAULT_VOLUME_BUBBLES_CONFIG.mediumPct, 1, 100),
+    bigPct: clampPct(raw.bigPct, DEFAULT_VOLUME_BUBBLES_CONFIG.bigPct, 1, 100),
+    consensusMode,
+    shortLen: clampInt(raw.shortLen, DEFAULT_VOLUME_BUBBLES_CONFIG.shortLen, 2, 500),
+    midLen: clampInt(raw.midLen, DEFAULT_VOLUME_BUBBLES_CONFIG.midLen, 2, 500),
+    longLen: clampInt(raw.longLen, DEFAULT_VOLUME_BUBBLES_CONFIG.longLen, 2, 1000),
+    showSmall:
+      typeof raw.showSmall === 'boolean'
+        ? raw.showSmall
+        : DEFAULT_VOLUME_BUBBLES_CONFIG.showSmall,
+    showMedium:
+      typeof raw.showMedium === 'boolean'
+        ? raw.showMedium
+        : DEFAULT_VOLUME_BUBBLES_CONFIG.showMedium,
+    showBig:
+      typeof raw.showBig === 'boolean' ? raw.showBig : DEFAULT_VOLUME_BUBBLES_CONFIG.showBig,
+    colorPreset,
+    buyColor: sanitizeHexColor(raw.buyColor, DEFAULT_VOLUME_BUBBLES_CONFIG.buyColor),
+    buyTransparency: clampInt(
+      raw.buyTransparency,
+      DEFAULT_VOLUME_BUBBLES_CONFIG.buyTransparency,
+      0,
+      95
+    ),
+    sellColor: sanitizeHexColor(raw.sellColor, DEFAULT_VOLUME_BUBBLES_CONFIG.sellColor),
+    sellTransparency: clampInt(
+      raw.sellTransparency,
+      DEFAULT_VOLUME_BUBBLES_CONFIG.sellTransparency,
+      0,
+      95
+    ),
+    mixColor: sanitizeHexColor(raw.mixColor, DEFAULT_VOLUME_BUBBLES_CONFIG.mixColor),
+    mixTransparency: clampInt(
+      raw.mixTransparency,
+      DEFAULT_VOLUME_BUBBLES_CONFIG.mixTransparency,
+      0,
+      95
+    ),
+    showLabels:
+      typeof raw.showLabels === 'boolean'
+        ? raw.showLabels
+        : DEFAULT_VOLUME_BUBBLES_CONFIG.showLabels,
+    labelContent,
+  };
+}
+
 export interface IndicatorSettings {
   ema20: boolean;
   ema50: boolean;
@@ -1155,6 +1429,7 @@ export interface IndicatorSettings {
   atr: boolean;
   styles?: IndicatorStylesConfig;
   smc: SmcConfig;
+  volumeBubbles?: VolumeBubblesConfig;
 }
 
 export interface CandleStyleConfig {

@@ -20,12 +20,22 @@ import {
   DEFAULT_INDICATOR_STYLES,
   DEFAULT_RSI_CONFIG,
   DEFAULT_SMC_CONFIG,
+  DEFAULT_VOLUME_BUBBLES_CONFIG,
   normalizeIndicatorStyles,
+  normalizeVolumeBubblesConfig,
+  resolveVolumeBubbleColors,
+  type BybitInterval,
   type IndicatorPreset,
   type IndicatorSettings,
   type IndicatorStylesConfig,
   type RsiConfig,
   type RsiSource,
+  type VolumeBubbleClassifyMode,
+  type VolumeBubbleColorPreset,
+  type VolumeBubbleConsensusMode,
+  type VolumeBubbleDetectMethod,
+  type VolumeBubbleLabelContent,
+  type VolumeBubblesConfig,
 } from '../../shared/types';
 import {
   buildQuickSavePresetName,
@@ -61,12 +71,13 @@ interface IndicatorsModalProps {
 }
 
 type CategoryId = 'all' | 'overlays' | 'oscillators' | 'volume' | 'smc' | 'presets';
-type IndicatorSubMenu = null | 'rsi' | 'ema20_50' | 'ema20' | 'ema50' | 'ema200' | 'sma50' | 'vwap' | 'bb' | 'macd' | 'atr';
+type IndicatorSubMenu = null | 'rsi' | 'ema20_50' | 'ema20' | 'ema50' | 'ema200' | 'sma50' | 'vwap' | 'bb' | 'macd' | 'atr' | 'volumeBubbles';
 type StyleIndicatorKey = keyof IndicatorStylesConfig;
 type RsiSubTab = 'inputs' | 'signals' | 'style';
 type SmcSubTab = 'structures' | 'zones' | 'parameters' | 'style';
+type VbSubTab = 'detection' | 'sensitivity' | 'style';
 
-type StandardIndicatorKey = Exclude<keyof IndicatorSettings, 'smc' | 'rsiConfig' | 'styles'>;
+type StandardIndicatorKey = Exclude<keyof IndicatorSettings, 'smc' | 'rsiConfig' | 'styles' | 'volumeBubbles'>;
 
 const INDICATOR_LINE_WIDTH_OPTIONS = [0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6] as const;
 
@@ -269,6 +280,7 @@ export function IndicatorsModal({
   const [subMenuOrigin, setSubMenuOrigin] = useState<CategoryId>('oscillators');
   const [rsiSubTab, setRsiSubTab] = useState<RsiSubTab>('inputs');
   const [smcSubTab, setSmcSubTab] = useState<SmcSubTab>('structures');
+  const [vbSubTab, setVbSubTab] = useState<VbSubTab>('detection');
   const [searchQuery, setSearchQuery] = useState('');
   const [presetName, setPresetName] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
@@ -283,6 +295,9 @@ export function IndicatorsModal({
     if (initialFocusKey === 'smc' || initialFocusKey === 'htf') {
       setSubMenu(null);
       setActiveCategory('smc');
+    } else if (initialFocusKey === 'volumeBubbles') {
+      setSubMenuOrigin('volume');
+      setSubMenu('volumeBubbles');
     } else if (initialFocusKey === 'ema20_50' || initialFocusKey === 'ema20' || initialFocusKey === 'ema50') {
       setSubMenuOrigin('overlays');
       setSubMenu('ema20_50');
@@ -340,6 +355,15 @@ export function IndicatorsModal({
     onChangeIndicators({
       ...indicators,
       rsiConfig: { ...rsiCfg, ...patch },
+    });
+  };
+
+  const vbCfg: VolumeBubblesConfig = normalizeVolumeBubblesConfig(indicators.volumeBubbles);
+
+  const updateVb = (patch: Partial<VolumeBubblesConfig>) => {
+    onChangeIndicators({
+      ...indicators,
+      volumeBubbles: normalizeVolumeBubblesConfig({ ...vbCfg, ...patch }),
     });
   };
 
@@ -433,6 +457,11 @@ export function IndicatorsModal({
     'smart money concepts smc bos choch order blocks fvg fair value gaps cisd ote liquidity sweep pdh pdl'
       .includes(normalizedQuery);
 
+  const matchesBob =
+    !normalizedQuery ||
+    'volume bubbles cluster delta percentile buy sell mixed consensus ltf'
+      .includes(normalizedQuery);
+
   const onChartBuiltIns = useMemo(
     () =>
       BUILT_IN_INDICATORS.filter((item) => {
@@ -447,6 +476,7 @@ export function IndicatorsModal({
   );
 
   const showSmcOnChart = Boolean(indicators.smc?.enabled) && matchesSmc;
+  const showBobOnChart = Boolean(vbCfg.enabled) && matchesBob;
 
   const overlayItems = useMemo(
     () => BUILT_IN_INDICATORS.filter((i) => i.category === 'overlays' && matchesIndicator(i)),
@@ -521,7 +551,7 @@ export function IndicatorsModal({
       id: 'volume',
       label: 'Volume & Flow',
       icon: BarChart3,
-      count: `${BUILT_IN_INDICATORS.filter((i) => i.category === 'volume' && indicators[i.key]).length}/3`,
+      count: `${BUILT_IN_INDICATORS.filter((i) => i.category === 'volume' && indicators[i.key]).length + (vbCfg.enabled ? 1 : 0)}/4`,
     },
     {
       id: 'smc',
@@ -709,8 +739,86 @@ export function IndicatorsModal({
     );
   };
 
-  const renderCategoryGroup = (title: string, items: ReadonlyArray<BuiltInIndicatorMeta>, includeSmc = false) => {
-    if (items.length === 0 && !includeSmc) return null;
+  const renderBobCatalogRow = () => {
+    const enabled = Boolean(vbCfg.enabled);
+    const activeColors = resolveVolumeBubbleColors(vbCfg);
+    const methodLabel =
+      vbCfg.detectMethod === 'volume_only'
+        ? 'Volume Only'
+        : vbCfg.detectMethod === 'delta_only'
+          ? 'Delta Only'
+          : vbCfg.detectMethod === 'volume_and_delta'
+            ? 'Vol + Delta'
+            : 'Vol OR Delta';
+    const consensusLabel =
+      vbCfg.consensusMode === 'any'
+        ? 'Any'
+        : vbCfg.consensusMode === 'all'
+          ? '3/3'
+          : '2/3';
+    return (
+      <div
+        className={`group flex items-center justify-between gap-3 px-3 py-2.5 min-h-[48px] transition-colors ${
+          enabled ? 'bg-chart-2/[0.10]' : 'hover:bg-white/[0.04]'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => updateVb({ enabled: !enabled })}
+          aria-pressed={enabled}
+          className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+        >
+          <span
+            className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-white/15"
+            style={{ backgroundColor: activeColors.buyColor }}
+            aria-hidden="true"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[13px] font-medium text-foreground truncate">
+                Volume Bubbles
+              </span>
+              {enabled && (
+                <span className="text-[11px] font-medium text-emerald-400 shrink-0">Active</span>
+              )}
+            </div>
+            <div className="text-[11.5px] text-muted-foreground truncate font-mono-tabular">
+              {methodLabel} · {consensusLabel} · P{vbCfg.smallPct}/{vbCfg.mediumPct}/{vbCfg.bigPct}
+            </div>
+          </div>
+        </button>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="configure-volumeBubbles-btn"
+            onClick={() => openIndicatorSubMenu('volumeBubbles', activeCategory)}
+            aria-label="Configure Volume Bubbles settings"
+            className="h-9 sm:h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground gap-1.5"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Settings</span>
+            <ChevronRight className="w-3.5 h-3.5 opacity-60" aria-hidden="true" />
+          </Button>
+          <Switch
+            checked={enabled}
+            onCheckedChange={(c) => updateVb({ enabled: Boolean(c) })}
+            aria-label="Toggle Volume Bubbles"
+          />
+        </div>
+      </div>
+    );
+  };
+
+  const renderCategoryGroup = (
+    title: string,
+    items: ReadonlyArray<BuiltInIndicatorMeta>,
+    includeSmc = false,
+    includeBob = false
+  ) => {
+    if (items.length === 0 && !includeSmc && !includeBob) return null;
     return (
       <section className="space-y-2">
         <div className="flex items-center gap-3 px-0.5">
@@ -722,14 +830,463 @@ export function IndicatorsModal({
             className="h-px flex-1 bg-gradient-to-r from-white/[0.12] via-white/[0.05] to-transparent"
           />
           <span className="text-[11px] font-mono-tabular text-muted-foreground/80 shrink-0">
-            {items.length + (includeSmc ? 1 : 0)}
+            {items.length + (includeSmc ? 1 : 0) + (includeBob ? 1 : 0)}
           </span>
         </div>
         <GlassPanel innerClassName="divide-y divide-white/[0.06]">
           {items.map(renderBuiltInRow)}
+          {includeBob && renderBobCatalogRow()}
           {includeSmc && renderSmcCatalogRow()}
         </GlassPanel>
       </section>
+    );
+  };
+
+  const renderVolumeBubblesSubMenu = () => {
+    const originLabel =
+      categories.find((c) => c.id === subMenuOrigin)?.label ?? 'Volume & Flow';
+    const activeColors = resolveVolumeBubbleColors(vbCfg);
+    const isCustomColors = vbCfg.colorPreset === 'custom';
+
+    return (
+      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        <div className="px-4 sm:px-5 pt-3 pb-0 border-b border-white/[0.07] bg-white/[0.02] shrink-0 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setSubMenu(null)}
+                className="h-9 sm:h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1 shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{originLabel}</span>
+              </Button>
+              <span className="text-muted-foreground/50 text-xs">/</span>
+              <span className="text-sm font-semibold text-foreground truncate">
+                Volume Bubbles
+              </span>
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  updateVb({ ...DEFAULT_VOLUME_BUBBLES_CONFIG, enabled: vbCfg.enabled });
+                  flashNotice('Volume Bubbles reset to defaults.');
+                }}
+                className="h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1.5"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Reset</span>
+              </Button>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                <span>Enabled</span>
+                <Switch
+                  checked={vbCfg.enabled}
+                  onCheckedChange={(c) => updateVb({ enabled: Boolean(c) })}
+                />
+              </label>
+            </div>
+          </div>
+
+          <div role="tablist" aria-label="Volume Bubbles sections" className="flex items-center gap-5">
+            {(
+              [
+                { id: 'detection', label: 'Detection & Delta' },
+                { id: 'sensitivity', label: 'Sensitivity & Windows' },
+                { id: 'style', label: 'Style & Labels' },
+              ] as const
+            ).map((tab) => {
+              const selected = vbSubTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setVbSubTab(tab.id)}
+                  className={`pb-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
+                    selected
+                      ? 'border-primary text-foreground'
+                      : 'border-transparent text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4">
+          {vbSubTab === 'detection' && (
+            <GlassPanel innerClassName="p-4 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="space-y-1.5">
+                  <span className="text-xs font-medium text-foreground/90">Detection Method</span>
+                  <NativeSelect
+                    value={vbCfg.detectMethod}
+                    onChange={(e) =>
+                      updateVb({ detectMethod: e.target.value as VolumeBubbleDetectMethod })
+                    }
+                    className="w-full h-9 bg-black/30 border-white/[0.14] text-xs"
+                  >
+                    <NativeSelectOption value="volume_or_delta">Volume OR Delta</NativeSelectOption>
+                    <NativeSelectOption value="volume_and_delta">Volume + Delta</NativeSelectOption>
+                    <NativeSelectOption value="volume_only">Volume Only</NativeSelectOption>
+                    <NativeSelectOption value="delta_only">Delta Only</NativeSelectOption>
+                  </NativeSelect>
+                </label>
+
+                <label className="space-y-1.5">
+                  <span className="text-xs font-medium text-foreground/90">Buy/Sell Classification</span>
+                  <NativeSelect
+                    value={vbCfg.classifyMode}
+                    onChange={(e) =>
+                      updateVb({ classifyMode: e.target.value as VolumeBubbleClassifyMode })
+                    }
+                    className="w-full h-9 bg-black/30 border-white/[0.14] text-xs"
+                  >
+                    <NativeSelectOption value="both">Both (Candle + Delta)</NativeSelectOption>
+                    <NativeSelectOption value="delta">Delta Direction</NativeSelectOption>
+                    <NativeSelectOption value="candle">Candle Direction</NativeSelectOption>
+                  </NativeSelect>
+                </label>
+              </div>
+
+              <div className="pt-2 border-t border-white/[0.06] grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+                <label className="flex items-center justify-between gap-3 rounded-lg bg-white/[0.03] border border-white/[0.08] px-3 py-2.5 cursor-pointer">
+                  <div>
+                    <div className="text-xs font-medium text-foreground">Use Custom Lower Timeframe</div>
+                    <div className="text-[11px] text-muted-foreground">Auto: 1m intraday, 5m daily, 60m W/M</div>
+                  </div>
+                  <Checkbox
+                    checked={vbCfg.useCustomTF}
+                    onCheckedChange={(c) => updateVb({ useCustomTF: Boolean(c) })}
+                  />
+                </label>
+
+                <label className="space-y-1.5">
+                  <span className="text-xs font-medium text-foreground/90">Custom Timeframe</span>
+                  <NativeSelect
+                    disabled={!vbCfg.useCustomTF}
+                    value={vbCfg.customTF}
+                    onChange={(e) => updateVb({ customTF: e.target.value as BybitInterval })}
+                    className="w-full h-9 bg-black/30 border-white/[0.14] text-xs disabled:opacity-45"
+                  >
+                    <NativeSelectOption value="1">1m</NativeSelectOption>
+                    <NativeSelectOption value="3">3m</NativeSelectOption>
+                    <NativeSelectOption value="5">5m</NativeSelectOption>
+                    <NativeSelectOption value="15">15m</NativeSelectOption>
+                    <NativeSelectOption value="30">30m</NativeSelectOption>
+                    <NativeSelectOption value="60">1H</NativeSelectOption>
+                    <NativeSelectOption value="120">2H</NativeSelectOption>
+                    <NativeSelectOption value="240">4H</NativeSelectOption>
+                    <NativeSelectOption value="D">1D</NativeSelectOption>
+                  </NativeSelect>
+                </label>
+              </div>
+            </GlassPanel>
+          )}
+
+          {vbSubTab === 'sensitivity' && (
+            <GlassPanel innerClassName="p-4 space-y-4">
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-foreground/90">Small Cluster Percentile</span>
+                    <span className="font-mono-tabular text-primary font-semibold">{vbCfg.smallPct}%</span>
+                  </div>
+                  <Slider
+                    min={1}
+                    max={100}
+                    step={1}
+                    value={[vbCfg.smallPct]}
+                    onValueChange={(vals) => {
+                      const v = Array.isArray(vals) ? vals[0] : vals;
+                      if (typeof v === 'number' && Number.isFinite(v)) updateVb({ smallPct: v });
+                    }}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-foreground/90">Medium Cluster Percentile</span>
+                    <span className="font-mono-tabular text-primary font-semibold">{vbCfg.mediumPct}%</span>
+                  </div>
+                  <Slider
+                    min={1}
+                    max={100}
+                    step={1}
+                    value={[vbCfg.mediumPct]}
+                    onValueChange={(vals) => {
+                      const v = Array.isArray(vals) ? vals[0] : vals;
+                      if (typeof v === 'number' && Number.isFinite(v)) updateVb({ mediumPct: v });
+                    }}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-foreground/90">Big Cluster Percentile</span>
+                    <span className="font-mono-tabular text-primary font-semibold">{vbCfg.bigPct}%</span>
+                  </div>
+                  <Slider
+                    min={1}
+                    max={100}
+                    step={1}
+                    value={[vbCfg.bigPct]}
+                    onValueChange={(vals) => {
+                      const v = Array.isArray(vals) ? vals[0] : vals;
+                      if (typeof v === 'number' && Number.isFinite(v)) updateVb({ bigPct: v });
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-white/[0.06] space-y-4">
+                <label className="space-y-1.5 block">
+                  <span className="text-xs font-medium text-foreground/90">Consensus Mode</span>
+                  <NativeSelect
+                    value={vbCfg.consensusMode}
+                    onChange={(e) =>
+                      updateVb({ consensusMode: e.target.value as VolumeBubbleConsensusMode })
+                    }
+                    className="w-full h-9 bg-black/30 border-white/[0.14] text-xs"
+                  >
+                    <NativeSelectOption value="any">Any Window (1 of 3)</NativeSelectOption>
+                    <NativeSelectOption value="majority">Majority (2 of 3)</NativeSelectOption>
+                    <NativeSelectOption value="all">All Windows (strictest)</NativeSelectOption>
+                  </NativeSelect>
+                </label>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <label className="space-y-1.5">
+                    <span className="text-xs font-medium text-foreground/90">Short Window</span>
+                    <Input
+                      type="number"
+                      min={2}
+                      max={500}
+                      step={1}
+                      value={vbCfg.shortLen}
+                      onChange={(e) => updateVb({ shortLen: Number(e.target.value) })}
+                      className="h-9 bg-black/30 border-white/[0.14] text-xs font-mono-tabular"
+                    />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-xs font-medium text-foreground/90">Medium Window</span>
+                    <Input
+                      type="number"
+                      min={2}
+                      max={500}
+                      step={1}
+                      value={vbCfg.midLen}
+                      onChange={(e) => updateVb({ midLen: Number(e.target.value) })}
+                      className="h-9 bg-black/30 border-white/[0.14] text-xs font-mono-tabular"
+                    />
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-xs font-medium text-foreground/90">Long Window</span>
+                    <Input
+                      type="number"
+                      min={2}
+                      max={1000}
+                      step={1}
+                      value={vbCfg.longLen}
+                      onChange={(e) => updateVb({ longLen: Number(e.target.value) })}
+                      className="h-9 bg-black/30 border-white/[0.14] text-xs font-mono-tabular"
+                    />
+                  </label>
+                </div>
+              </div>
+            </GlassPanel>
+          )}
+
+          {vbSubTab === 'style' && (
+            <GlassPanel innerClassName="p-4 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="flex items-center justify-between gap-2 rounded-lg bg-white/[0.03] border border-white/[0.08] px-3 py-2 cursor-pointer">
+                  <span className="text-xs font-medium text-foreground">Small Clusters</span>
+                  <Checkbox
+                    checked={vbCfg.showSmall}
+                    onCheckedChange={(c) => updateVb({ showSmall: Boolean(c) })}
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2 rounded-lg bg-white/[0.03] border border-white/[0.08] px-3 py-2 cursor-pointer">
+                  <span className="text-xs font-medium text-foreground">Medium Clusters</span>
+                  <Checkbox
+                    checked={vbCfg.showMedium}
+                    onCheckedChange={(c) => updateVb({ showMedium: Boolean(c) })}
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-2 rounded-lg bg-white/[0.03] border border-white/[0.08] px-3 py-2 cursor-pointer">
+                  <span className="text-xs font-medium text-foreground">Big Clusters</span>
+                  <Checkbox
+                    checked={vbCfg.showBig}
+                    onCheckedChange={(c) => updateVb({ showBig: Boolean(c) })}
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-white/[0.06]">
+                <label className="space-y-1.5">
+                  <span className="text-xs font-medium text-foreground/90">Color Preset</span>
+                  <NativeSelect
+                    value={vbCfg.colorPreset}
+                    onChange={(e) =>
+                      updateVb({ colorPreset: e.target.value as VolumeBubbleColorPreset })
+                    }
+                    className="w-full h-9 bg-black/30 border-white/[0.14] text-xs"
+                  >
+                    <NativeSelectOption value="custom">Custom</NativeSelectOption>
+                    <NativeSelectOption value="classic">Classic (Green / Red / Yellow)</NativeSelectOption>
+                    <NativeSelectOption value="aqua">Aqua (Blue / Orange / Purple)</NativeSelectOption>
+                    <NativeSelectOption value="cosmic">Cosmic (Cyan / Purple / Yellow)</NativeSelectOption>
+                    <NativeSelectOption value="cyber">Cyber (Teal / Orange / Yellow)</NativeSelectOption>
+                    <NativeSelectOption value="neon">Neon (Yellow / Magenta / Purple)</NativeSelectOption>
+                  </NativeSelect>
+                </label>
+
+                <label className="space-y-1.5">
+                  <span className="text-xs font-medium text-foreground/90">Bubble Text</span>
+                  <NativeSelect
+                    disabled={!vbCfg.showLabels}
+                    value={vbCfg.labelContent}
+                    onChange={(e) =>
+                      updateVb({ labelContent: e.target.value as VolumeBubbleLabelContent })
+                    }
+                    className="w-full h-9 bg-black/30 border-white/[0.14] text-xs disabled:opacity-45"
+                  >
+                    <NativeSelectOption value="volume">Volume</NativeSelectOption>
+                    <NativeSelectOption value="delta">Delta</NativeSelectOption>
+                    <NativeSelectOption value="ratio">Ratio</NativeSelectOption>
+                    <NativeSelectOption value="vol_delta">Vol + Delta</NativeSelectOption>
+                    <NativeSelectOption value="vol_ratio">Vol + Ratio</NativeSelectOption>
+                  </NativeSelect>
+                </label>
+              </div>
+
+              <label className="flex items-center justify-between gap-3 rounded-lg bg-white/[0.03] border border-white/[0.08] px-3 py-2 cursor-pointer">
+                <span className="text-xs font-medium text-foreground">Show Numbers in Bubbles</span>
+                <Checkbox
+                  checked={vbCfg.showLabels}
+                  onCheckedChange={(c) => updateVb({ showLabels: Boolean(c) })}
+                />
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-white/[0.06]">
+                <div className="space-y-2">
+                  <span className="text-xs font-medium text-foreground/90 block">Buy Color</span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={activeColors.buyColor}
+                      onChange={(e) =>
+                        updateVb({ colorPreset: 'custom', buyColor: e.target.value })
+                      }
+                      className="h-8 w-11 rounded border border-white/[0.15] bg-transparent cursor-pointer"
+                    />
+                    <span className="text-[11px] font-mono-tabular text-muted-foreground">
+                      {activeColors.buyColor}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                    <span>Transp.</span>
+                    <span className="font-mono-tabular">{activeColors.buyTransparency}%</span>
+                  </div>
+                  <Slider
+                    min={0}
+                    max={95}
+                    step={5}
+                    value={[activeColors.buyTransparency]}
+                    onValueChange={(vals) => {
+                      const v = Array.isArray(vals) ? vals[0] : vals;
+                      if (typeof v === 'number' && Number.isFinite(v)) {
+                        updateVb({ colorPreset: 'custom', buyTransparency: v });
+                      }
+                    }}
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <span className="text-xs font-medium text-foreground/90 block">Sell Color</span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={activeColors.sellColor}
+                      onChange={(e) =>
+                        updateVb({ colorPreset: 'custom', sellColor: e.target.value })
+                      }
+                      className="h-8 w-11 rounded border border-white/[0.15] bg-transparent cursor-pointer"
+                    />
+                    <span className="text-[11px] font-mono-tabular text-muted-foreground">
+                      {activeColors.sellColor}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                    <span>Transp.</span>
+                    <span className="font-mono-tabular">{activeColors.sellTransparency}%</span>
+                  </div>
+                  <Slider
+                    min={0}
+                    max={95}
+                    step={5}
+                    value={[activeColors.sellTransparency]}
+                    onValueChange={(vals) => {
+                      const v = Array.isArray(vals) ? vals[0] : vals;
+                      if (typeof v === 'number' && Number.isFinite(v)) {
+                        updateVb({ colorPreset: 'custom', sellTransparency: v });
+                      }
+                    }}
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <span className="text-xs font-medium text-foreground/90 block">Mixed Color</span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={activeColors.mixColor}
+                      onChange={(e) =>
+                        updateVb({ colorPreset: 'custom', mixColor: e.target.value })
+                      }
+                      className="h-8 w-11 rounded border border-white/[0.15] bg-transparent cursor-pointer"
+                    />
+                    <span className="text-[11px] font-mono-tabular text-muted-foreground">
+                      {activeColors.mixColor}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                    <span>Transp.</span>
+                    <span className="font-mono-tabular">{activeColors.mixTransparency}%</span>
+                  </div>
+                  <Slider
+                    min={0}
+                    max={95}
+                    step={5}
+                    value={[activeColors.mixTransparency]}
+                    onValueChange={(vals) => {
+                      const v = Array.isArray(vals) ? vals[0] : vals;
+                      if (typeof v === 'number' && Number.isFinite(v)) {
+                        updateVb({ colorPreset: 'custom', mixTransparency: v });
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+              {!isCustomColors && (
+                <div className="text-[11px] text-muted-foreground">
+                  Using <span className="text-foreground capitalize">{vbCfg.colorPreset}</span> preset. Adjusting any swatch or transparency switches to Custom.
+                </div>
+              )}
+            </GlassPanel>
+          )}
+        </div>
+      </div>
     );
   };
 
@@ -2088,14 +2645,14 @@ export function IndicatorsModal({
 
         <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-5">
           {/* Vela-style "On chart · N" elevated summary panel when in All view */}
-          {isAll && (onChartBuiltIns.length > 0 || showSmcOnChart) && (
+          {isAll && (onChartBuiltIns.length > 0 || showSmcOnChart || showBobOnChart) && (
             <GlassPanel
               className="from-chart-1/35 via-white/[0.08] to-white/[0.02]"
               innerClassName="p-3 space-y-2 bg-popover/74"
             >
               <div className="flex items-center justify-between px-1">
                 <h3 className="text-xs font-medium text-foreground font-mono-tabular">
-                  On chart · {onChartBuiltIns.length + (showSmcOnChart ? 1 : 0)}
+                  On chart · {onChartBuiltIns.length + (showSmcOnChart ? 1 : 0) + (showBobOnChart ? 1 : 0)}
                 </h3>
                 <button
                   type="button"
@@ -2114,6 +2671,7 @@ export function IndicatorsModal({
                       rsi: false,
                       macd: false,
                       atr: false,
+                      volumeBubbles: { ...vbCfg, enabled: false },
                       smc: { ...indicators.smc, enabled: false },
                     })
                   }
@@ -2204,6 +2762,49 @@ export function IndicatorsModal({
                     </div>
                   );
                 })}
+                {showBobOnChart && (
+                  <div className="flex items-center justify-between gap-2 py-2 px-1">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: resolveVolumeBubbleColors(vbCfg).buyColor }}
+                        aria-hidden="true"
+                      />
+                      <span className="text-xs font-medium text-foreground truncate">
+                        Volume Bubbles
+                      </span>
+                      <span className="text-[11px] text-muted-foreground font-mono-tabular shrink-0">
+                        {vbCfg.consensusMode === 'any'
+                          ? 'Any'
+                          : vbCfg.consensusMode === 'all'
+                            ? '3/3'
+                            : '2/3'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => openIndicatorSubMenu('volumeBubbles', 'all')}
+                        aria-label="Configure Volume Bubbles"
+                        className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => updateVb({ enabled: false })}
+                        aria-label="Remove Volume Bubbles from chart"
+                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </div>
+                )}
                 {showSmcOnChart && (
                   <div className="flex items-center justify-between gap-2 py-2 px-1">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -2252,12 +2853,13 @@ export function IndicatorsModal({
             <>
               {renderCategoryGroup('Trend & Overlays', overlayItems)}
               {renderCategoryGroup('Oscillators & Momentum', oscillatorItems)}
-              {renderCategoryGroup('Volume & Orderflow', volumeItems)}
+              {renderCategoryGroup('Volume & Orderflow', volumeItems, false, matchesBob)}
               {matchesSmc && renderCategoryGroup('Smart Money Concepts', [], true)}
               {hasSearch &&
                 overlayItems.length === 0 &&
                 oscillatorItems.length === 0 &&
                 volumeItems.length === 0 &&
+                !matchesBob &&
                 !matchesSmc && (
                   <div className="py-10 text-center text-xs text-muted-foreground">
                     No indicators match &ldquo;{searchQuery.trim()}&rdquo;.
@@ -2287,8 +2889,8 @@ export function IndicatorsModal({
           )}
 
           {activeCategory === 'volume' && (
-            volumeItems.length > 0 ? (
-              renderCategoryGroup('Volume & Orderflow', volumeItems)
+            volumeItems.length > 0 || matchesBob ? (
+              renderCategoryGroup('Volume & Orderflow', volumeItems, false, matchesBob)
             ) : (
               <div className="py-10 text-center text-xs text-muted-foreground">
                 No volume indicators match your search.
@@ -2402,15 +3004,17 @@ export function IndicatorsModal({
 
             {subMenu === 'rsi'
               ? renderRsiSubMenu()
-              : subMenu === 'ema20_50'
-                ? renderEmaPairSubMenu()
-                : subMenu !== null
-                  ? renderIndicatorStyleSubMenu(subMenu)
-                  : activeCategory === 'smc'
-                    ? renderSmcWorkspace()
-                    : activeCategory === 'presets'
-                      ? renderPresetsWorkspace()
-                      : renderCatalogWorkspace()}
+              : subMenu === 'volumeBubbles'
+                ? renderVolumeBubblesSubMenu()
+                : subMenu === 'ema20_50'
+                  ? renderEmaPairSubMenu()
+                  : subMenu !== null
+                    ? renderIndicatorStyleSubMenu(subMenu)
+                    : activeCategory === 'smc'
+                      ? renderSmcWorkspace()
+                      : activeCategory === 'presets'
+                        ? renderPresetsWorkspace()
+                        : renderCatalogWorkspace()}
           </div>
         </div>
 

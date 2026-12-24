@@ -134,6 +134,10 @@ export const SMC_FIXED_DIRECTION = new Set<string>([
   'ema_cross_down',
   'ema_bull',
   'ema_bear',
+  'ema_above_200',
+  'ema_below_200',
+  'ema_above_20_50',
+  'ema_below_20_50',
 ]);
 
 /** Exact smc_bot EVENT_LABEL spelling */
@@ -164,6 +168,10 @@ export const SMC_EVENT_LABELS: Record<string, string> = {
   ema_bull: 'EMA Bull (20/200)',
   ema_bear: 'EMA Bear (20/200)',
   ema_rsi_trend: 'EMA 20/50/200 + RSI Trend',
+  ema_above_200: 'Price Above EMA 200',
+  ema_below_200: 'Price Below EMA 200',
+  ema_above_20_50: 'Price Above EMA 20 + EMA 50',
+  ema_below_20_50: 'Price Below EMA 20 + EMA 50',
   internal_ob_tap: 'OB tap',
   internal_ob_tap_cisd: 'OB tap CISD',
   internal_ob_tap_choch: 'OB tap · CHoCH',
@@ -210,7 +218,18 @@ const ORDERED_CATEGORIES: Array<{ key: string; events: string[] }> = [
   { key: 'rsi', events: ['rsi_up', 'rsi_down'] },
   {
     key: 'ema',
-    events: ['ema_touch', 'ema_cross_up', 'ema_cross_down', 'ema_bull', 'ema_bear', 'ema_rsi_trend'],
+    events: [
+      'ema_touch',
+      'ema_cross_up',
+      'ema_cross_down',
+      'ema_bull',
+      'ema_bear',
+      'ema_rsi_trend',
+      'ema_above_200',
+      'ema_below_200',
+      'ema_above_20_50',
+      'ema_below_20_50',
+    ],
   },
   {
     key: 'ob',
@@ -964,6 +983,33 @@ function detectRsiAndEmaSeriesEvents(klines: BybitKline[]): {
 
   if (n > 0 && Number.isFinite(ema200Arr[n - 1])) {
     ema200AboveClose = klines[n - 1].close >= ema200Arr[n - 1];
+  }
+
+  // Price position state events (evaluated independently so EMA 20+50 works before EMA 200 warms up)
+  const priceEps = (ref: number): number => Math.max(1e-12, Math.abs(ref) * 1e-12);
+  for (let i = 0; i < n; i += 1) {
+    const cur = klines[i];
+    const e200 = ema200Arr[i];
+    if (Number.isFinite(e200)) {
+      const eps200 = priceEps(e200);
+      if (cur.close > e200 + eps200) {
+        out.push({ barIndex: i, ts: cur.time, event: 'ema_above_200', direction: 'bullish' });
+      } else if (cur.close < e200 - eps200) {
+        out.push({ barIndex: i, ts: cur.time, event: 'ema_below_200', direction: 'bearish' });
+      }
+    }
+
+    const e20 = ema20Arr[i];
+    const e50 = ema50Arr[i];
+    if (Number.isFinite(e20) && Number.isFinite(e50)) {
+      const eps20 = priceEps(e20);
+      const eps50 = priceEps(e50);
+      if (cur.close > e20 + eps20 && cur.close > e50 + eps50) {
+        out.push({ barIndex: i, ts: cur.time, event: 'ema_above_20_50', direction: 'bullish' });
+      } else if (cur.close < e20 - eps20 && cur.close < e50 - eps50) {
+        out.push({ barIndex: i, ts: cur.time, event: 'ema_below_20_50', direction: 'bearish' });
+      }
+    }
   }
 
   for (let i = 1; i < n; i += 1) {

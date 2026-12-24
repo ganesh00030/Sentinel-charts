@@ -52,6 +52,10 @@ export const EMA_STRATEGY_EVENTS = [
   { id: 'ema_cross_up', label: 'EMA200 Cross Up', shortLabel: 'EMA200 ↑' },
   { id: 'ema_cross_down', label: 'EMA200 Cross Down', shortLabel: 'EMA200 ↓' },
   { id: 'ema_touch', label: 'EMA200 Touch', shortLabel: 'EMA200 Tap' },
+  { id: 'ema_above_200', label: 'Price Above EMA 200', shortLabel: 'Above EMA200' },
+  { id: 'ema_below_200', label: 'Price Below EMA 200', shortLabel: 'Below EMA200' },
+  { id: 'ema_above_20_50', label: 'Price Above EMA 20 + EMA 50', shortLabel: 'Above EMA20+50' },
+  { id: 'ema_below_20_50', label: 'Price Below EMA 20 + EMA 50', shortLabel: 'Below EMA20+50' },
 ] as const;
 
 export const CSD_STRATEGY_EVENTS = [
@@ -822,6 +826,10 @@ function inferEventsFromAlertText(log: AlertLogRecord): string[] {
   else if (hay.includes('ema200 cross up') || hay.includes('ema cross up')) events.push('ema_cross_up');
   else if (hay.includes('ema200 cross down') || hay.includes('ema cross down')) events.push('ema_cross_down');
   else if (hay.includes('ema200 touch') || hay.includes('ema touch')) events.push('ema_touch');
+  else if (hay.includes('price above ema 200') || hay.includes('above ema200')) events.push('ema_above_200');
+  else if (hay.includes('price below ema 200') || hay.includes('below ema200')) events.push('ema_below_200');
+  else if (hay.includes('price above ema 20 + ema 50') || hay.includes('above ema 20+50')) events.push('ema_above_20_50');
+  else if (hay.includes('price below ema 20 + ema 50') || hay.includes('below ema 20+50')) events.push('ema_below_20_50');
 
   return Array.from(new Set(events));
 }

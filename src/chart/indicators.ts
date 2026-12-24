@@ -1,4 +1,5 @@
 import type { BybitKline, RsiSource } from '../../shared/types.ts';
+import { evaluatePineOrJsScript } from '../lib/pineTranspiler.ts';
 
 export interface TimeValuePoint {
   time: number;
@@ -526,109 +527,32 @@ export function computeATR(klines: BybitKline[], period = 14): TimeValuePoint[] 
   return out;
 }
 
-export const DEFAULT_CUSTOM_SCRIPT_CODE = `// Return { name, color, data: [{ time, value }] }
-// Helpers provided: candles, ema(candles, period), sma(candles, period)
-const fast = ema(candles, 9);
-const slow = ema(candles, 21);
-const slowMap = new Map(slow.map((p) => [p.time, p.value]));
-const ribbonMid = fast
-  .filter((p) => slowMap.has(p.time))
-  .map((p) => ({
-    time: p.time,
-    value: (p.value + slowMap.get(p.time)) / 2,
-  }));
+export const DEFAULT_CUSTOM_SCRIPT_CODE = `//@version=6
+indicator("Vela Pine v6 EMA Ribbon & RSI", overlay=true)
 
-return {
-  name: 'EMA 9/21 Midline',
-  color: '#f472b6',
-  data: ribbonMid,
-};`;
+// Inputs
+fastLen = input.int(9, title="Fast EMA Length")
+slowLen = input.int(21, title="Slow EMA Length")
+src = close
 
-const MAX_CUSTOM_SCRIPT_LENGTH = 20_000;
+// Calculations using Pine v6 ta library
+fastEma = ta.ema(src, fastLen)
+slowEma = ta.ema(src, slowLen)
+isCross = ta.crossover(fastEma, slowEma)
 
-const FORBIDDEN_SCRIPT_PATTERNS =
-  /\b(window|document|globalThis|global|self|importScripts|fetch|XMLHttpRequest|WebSocket|localStorage|sessionStorage|cookie|eval|Function|import|require|process|constructor|prototype|__proto__|Reflect|Proxy)\b/;
+// Plots
+plot(fastEma, color="#38bdf8", title="Fast EMA")
+plot(slowEma, color="#f472b6", title="Slow EMA")
+`;
 
 /**
- * Runs a user-defined pure JS indicator script over a frozen clone of Bybit candles.
- * Blocks browser/network/global/prototype-escape identifiers before execution.
+ * Runs a user-defined Pine Script v5/v6 or JS indicator script over candles.
  */
 export function evaluateCustomIndicator(
   sourceCode: string,
   klines: BybitKline[]
 ): { output: CustomIndicatorOutput | null; error: string | null } {
-  if (!sourceCode.trim()) {
-    return { output: null, error: 'Script source is empty.' };
-  }
-  if (sourceCode.length > MAX_CUSTOM_SCRIPT_LENGTH) {
-    return {
-      output: null,
-      error: `Script source exceeds the ${MAX_CUSTOM_SCRIPT_LENGTH.toLocaleString()} character limit.`,
-    };
-  }
-  if (FORBIDDEN_SCRIPT_PATTERNS.test(sourceCode)) {
-    return {
-      output: null,
-      error: 'Restricted identifier detected. Scripts must be pure candle math only.',
-    };
-  }
-
-  try {
-    const safeCandles = klines.map((c) => Object.freeze({ ...c }));
-    const runner = new Function(
-      'candles',
-      'ema',
-      'sma',
-      'rsi',
-      'vwap',
-      'atr',
-      `"use strict";\n${sourceCode}`
-    ) as (
-      candles: readonly BybitKline[],
-      emaFn: typeof computeEMA,
-      smaFn: typeof computeSMA,
-      rsiFn: typeof computeRSI,
-      vwapFn: typeof computeVWAP,
-      atrFn: typeof computeATR
-    ) => unknown;
-
-    const raw = runner(safeCandles, computeEMA, computeSMA, computeRSI, computeVWAP, computeATR);
-    if (!raw || typeof raw !== 'object') {
-      return { output: null, error: 'Script must return an object with { name, color, data }.' };
-    }
-
-    const obj = raw as Record<string, unknown>;
-    const rawData = Array.isArray(obj.data) ? obj.data : [];
-    const data: TimeValuePoint[] = [];
-
-    for (const pt of rawData) {
-      if (!pt || typeof pt !== 'object') continue;
-      const t = Number((pt as Record<string, unknown>).time);
-      const v = Number((pt as Record<string, unknown>).value);
-      if (Number.isFinite(t) && Number.isFinite(v)) {
-        data.push({ time: t, value: v });
-      }
-    }
-
-    const color =
-      typeof obj.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(obj.color)
-        ? obj.color
-        : '#f472b6';
-
-    return {
-      output: {
-        name: typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : 'Custom Script',
-        color,
-        data,
-      },
-      error: null,
-    };
-  } catch (err) {
-    return {
-      output: null,
-      error: err instanceof Error ? err.message : 'Script runtime error',
-    };
-  }
+  return evaluatePineOrJsScript(sourceCode, klines);
 }
 
 export interface VolumeProfileBin {
