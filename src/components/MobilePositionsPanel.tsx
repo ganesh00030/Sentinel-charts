@@ -39,6 +39,7 @@ import {
   computeClosedRecordRoiPct,
   computeLiveBybitPositionPnl,
   computeLiveBybitWalletSummary,
+  getBybitBaseBalanceUsd,
 } from '../lib/bybitPnl';
 import { formatPrice, resolveInstrumentPricePrecision } from '../lib/format';
 import {
@@ -1393,6 +1394,7 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                       compact
                       showEmptyState
                       accountLabel={activeBybitName}
+                      baseBalanceUsd={getBybitBaseBalanceUsd(activeBybitSlot)}
                       positions={bybitPositions}
                       closedPnl={bybitClosedPnl}
                       currentPricesBySymbol={currentPricesBySymbol}
@@ -1407,6 +1409,8 @@ export const MobilePositionsPanel = memo(function MobilePositionsPanel({
                     <BybitPnlChart
                       mode="closed"
                       compact
+                      accountLabel={activeBybitName}
+                      baseBalanceUsd={getBybitBaseBalanceUsd(activeBybitSlot)}
                       positions={bybitPositions}
                       closedPnl={bybitClosedPnl}
                       currentPricesBySymbol={currentPricesBySymbol}

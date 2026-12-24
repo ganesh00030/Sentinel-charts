@@ -21,6 +21,7 @@ interface BybitPnlChartProps {
   compact?: boolean;
   showEmptyState?: boolean;
   accountLabel?: string;
+  baseBalanceUsd?: number;
   onSelectSymbol?: (symbol: string) => void;
 }
 
@@ -30,6 +31,14 @@ const MIN_SAMPLE_INTERVAL_MS = 500;
 function formatSignedUsd(value: number): string {
   const safe = Number.isFinite(value) ? value : 0;
   return `${safe >= 0 ? '+' : '-'}$${Math.abs(safe).toFixed(2)}`;
+}
+
+function formatUnsignedUsd(value: number): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  return `$${safe.toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 function formatClock(ts: number): string {
@@ -53,8 +62,11 @@ export function BybitPnlChart({
   compact = false,
   showEmptyState = false,
   accountLabel,
+  baseBalanceUsd = 10_000,
   onSelectSymbol,
 }: BybitPnlChartProps) {
+  const safeBaseBalance =
+    Number.isFinite(baseBalanceUsd) && baseBalanceUsd > 0 ? baseBalanceUsd : 10_000;
   const gradId = useId().replace(/:/g, '');
   const [samples, setSamples] = useState<LiveSample[]>([]);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -130,18 +142,31 @@ export function BybitPnlChart({
             : [];
       return base.map((s) => ({
         ts: s.ts,
-        value: s.pnlUsd,
+        value: safeBaseBalance + s.pnlUsd,
+        pnlUsd: s.pnlUsd,
         label: formatClock(s.ts),
         sublabel: 'Open UPL',
       }));
     }
-    return closedStats.curve.map((pt) => ({
-      ts: pt.ts,
-      value: pt.cumulativePnlUsd,
-      label: `${pt.symbol} ${pt.side === 'Buy' ? 'LONG' : 'SHORT'} (${formatSignedUsd(pt.tradePnlUsd)})`,
-      sublabel: new Date(pt.ts).toLocaleDateString([], { month: 'short', day: 'numeric' }),
-    }));
-  }, [mode, samples, positions.length, livePortfolio.totalPnlUsd, closedStats.curve]);
+    if (closedStats.curve.length === 0) return [];
+    const firstTs = closedStats.curve[0].ts;
+    return [
+      {
+        ts: firstTs,
+        value: safeBaseBalance,
+        pnlUsd: 0,
+        label: 'Start',
+        sublabel: 'Base',
+      },
+      ...closedStats.curve.map((pt) => ({
+        ts: pt.ts,
+        value: safeBaseBalance + pt.cumulativePnlUsd,
+        pnlUsd: pt.cumulativePnlUsd,
+        label: `${pt.symbol} ${pt.side === 'Buy' ? 'LONG' : 'SHORT'} (${formatSignedUsd(pt.tradePnlUsd)})`,
+        sublabel: new Date(pt.ts).toLocaleDateString([], { month: 'short', day: 'numeric' }),
+      })),
+    ];
+  }, [mode, samples, positions.length, livePortfolio.totalPnlUsd, closedStats.curve, safeBaseBalance]);
 
   const svgWidth = compact ? 320 : 520;
   const svgHeight = compact ? 92 : 108;
@@ -153,20 +178,21 @@ export function BybitPnlChart({
 
   const geometry = useMemo(() => {
     if (seriesPoints.length === 0) return null;
-    let minVal = 0;
-    let maxVal = 0;
+    let minVal = safeBaseBalance;
+    let maxVal = safeBaseBalance;
     for (const p of seriesPoints) {
       if (p.value < minVal) minVal = p.value;
       if (p.value > maxVal) maxVal = p.value;
     }
     const rawSpan = maxVal - minVal;
-    const padVal = rawSpan > 0 ? rawSpan * 0.16 : Math.max(1, Math.abs(maxVal) * 0.25 || 5);
+    const padVal =
+      rawSpan > 0 ? rawSpan * 0.16 : Math.max(5, safeBaseBalance * 0.005);
     const yMin = minVal - padVal;
     const yMax = maxVal + padVal;
     const ySpan = Math.max(1e-6, yMax - yMin);
 
     const toY = (v: number) => padTop + ((yMax - v) / ySpan) * plotH;
-    const zeroY = Math.max(padTop, Math.min(padTop + plotH, toY(0)));
+    const baseY = Math.max(padTop, Math.min(padTop + plotH, toY(safeBaseBalance)));
 
     const coords =
       seriesPoints.length === 1
@@ -183,17 +209,17 @@ export function BybitPnlChart({
     const linePath = coords
       .map((c, idx) => `${idx === 0 ? 'M' : 'L'}${c.x.toFixed(1)},${c.y.toFixed(1)}`)
       .join(' ');
-    const areaPath = `${linePath} L${coords[coords.length - 1].x.toFixed(1)},${zeroY.toFixed(1)} L${coords[0].x.toFixed(1)},${zeroY.toFixed(1)} Z`;
+    const areaPath = `${linePath} L${coords[coords.length - 1].x.toFixed(1)},${baseY.toFixed(1)} L${coords[0].x.toFixed(1)},${baseY.toFixed(1)} Z`;
 
     return {
       coords,
       linePath,
       areaPath,
-      zeroY,
+      baseY,
       minVal,
       maxVal,
     };
-  }, [seriesPoints, plotW, plotH]);
+  }, [seriesPoints, plotW, plotH, safeBaseBalance]);
 
   const currentVal =
     mode === 'live' ? livePortfolio.totalPnlUsd : closedStats.netPnlUsd;
@@ -293,14 +319,17 @@ export function BybitPnlChart({
 
             <div className="flex items-center gap-2 font-mono-tabular text-[11px]">
               {activeHoverCoord ? (
-                <span className="text-muted-foreground text-[10px] truncate max-w-[200px]">
+                <span className="text-muted-foreground text-[10px] truncate max-w-[260px]">
                   {activeHoverCoord.point.label}:{' '}
+                  <strong className="text-foreground">
+                    {formatUnsignedUsd(activeHoverCoord.point.value)}
+                  </strong>{' '}
                   <strong
                     className={
-                      activeHoverCoord.point.value >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      activeHoverCoord.point.pnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'
                     }
                   >
-                    {formatSignedUsd(activeHoverCoord.point.value)}
+                    ({formatSignedUsd(activeHoverCoord.point.pnlUsd)})
                   </strong>
                 </span>
               ) : (
@@ -358,21 +387,21 @@ export function BybitPnlChart({
 
                 <line
                   x1={padX}
-                  y1={geometry.zeroY}
+                  y1={geometry.baseY}
                   x2={padX + plotW}
-                  y2={geometry.zeroY}
+                  y2={geometry.baseY}
                   stroke="rgba(161, 161, 170, 0.35)"
                   strokeWidth="1"
                   strokeDasharray="3 3"
                 />
                 <text
                   x={padX + 2}
-                  y={Math.max(10, geometry.zeroY - 3)}
-                  fill="#71717a"
+                  y={Math.max(10, geometry.baseY - 3)}
+                  fill="#a1a1aa"
                   fontSize="9"
                   fontFamily="monospace"
                 >
-                  $0
+                  {formatUnsignedUsd(safeBaseBalance)}
                 </text>
 
                 <path d={geometry.areaPath} fill={`url(#pnl-grad-${gradId})`} />
@@ -393,7 +422,7 @@ export function BybitPnlChart({
                       cx={c.x}
                       cy={c.y}
                       r={hoverIdx === idx ? 3.5 : 2}
-                      fill={c.point.value >= 0 ? '#10b981' : '#f43f5e'}
+                      fill={c.point.pnlUsd >= 0 ? '#10b981' : '#f43f5e'}
                     />
                   ))}
 

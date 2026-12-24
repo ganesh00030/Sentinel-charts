@@ -48,6 +48,7 @@ import {
   computeClosedRecordRoiPct,
   computeLiveBybitPositionPnl,
   computeLiveBybitWalletSummary,
+  getBybitBaseBalanceUsd,
 } from '../lib/bybitPnl';
 import {
   computePaperPositionPnl,
@@ -2448,6 +2449,7 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
                       mode="live"
                       showEmptyState
                       accountLabel={activeBybitName}
+                      baseBalanceUsd={getBybitBaseBalanceUsd(activeBybitSlot)}
                       positions={bybitPositions}
                       closedPnl={bybitClosedPnl}
                       currentPricesBySymbol={currentPricesBySymbol}
@@ -2461,6 +2463,8 @@ export const BottomWorkstationDrawer = memo(function BottomWorkstationDrawer({
                   <div>
                     <BybitPnlChart
                       mode="closed"
+                      accountLabel={activeBybitName}
+                      baseBalanceUsd={getBybitBaseBalanceUsd(activeBybitSlot)}
                       positions={bybitPositions}
                       closedPnl={bybitClosedPnl}
                       currentPricesBySymbol={currentPricesBySymbol}

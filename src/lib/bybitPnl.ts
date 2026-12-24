@@ -1,9 +1,21 @@
 import type {
+  BybitAccountSlot,
   BybitClosedPnlRecord,
   BybitOpenOrder,
   BybitPosition,
   BybitTradeDashboard,
 } from '../../shared/types';
+
+export const DEFAULT_BYBIT_BASE_BALANCE_USD: Record<BybitAccountSlot, number> = {
+  bybit_1: 1_000,
+  bybit_2: 10_000,
+};
+
+export function getBybitBaseBalanceUsd(slot?: BybitAccountSlot | null): number {
+  if (slot === 'bybit_1') return DEFAULT_BYBIT_BASE_BALANCE_USD.bybit_1;
+  if (slot === 'bybit_2') return DEFAULT_BYBIT_BASE_BALANCE_USD.bybit_2;
+  return DEFAULT_BYBIT_BASE_BALANCE_USD.bybit_2;
+}
 
 export interface LiveBybitPositionPnl {
   symbol: string;

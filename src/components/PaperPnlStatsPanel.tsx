@@ -29,17 +29,19 @@ function formatHoverDate(ts: number): string {
 
 function buildCurveGeometry(
   curve: ReadonlyArray<PaperPnlCurvePoint>,
+  baseBalanceUsd: number,
   width: number,
   height: number,
   padX: number,
   padTop: number,
   padBottom: number
 ) {
-  const values = curve.map((p) => p.cumulativePnlUsd);
-  const rawMin = Math.min(0, ...values);
-  const rawMax = Math.max(0, ...values);
+  const safeBase = Number.isFinite(baseBalanceUsd) && baseBalanceUsd > 0 ? baseBalanceUsd : 10_000;
+  const values = curve.map((p) => p.equityUsd);
+  const rawMin = Math.min(safeBase, ...values);
+  const rawMax = Math.max(safeBase, ...values);
   const span = rawMax - rawMin;
-  const padding = span > 0 ? span * 0.14 : 50;
+  const padding = span > 0 ? span * 0.14 : Math.max(50, safeBase * 0.005);
   const minVal = rawMin - padding;
   const maxVal = rawMax + padding;
   const range = Math.max(1e-6, maxVal - minVal);
@@ -53,26 +55,27 @@ function buildCurveGeometry(
   const points = curve.map((p, i) => ({
     ...p,
     x: mapX(i),
-    y: mapY(p.cumulativePnlUsd),
+    y: mapY(p.equityUsd),
   }));
 
-  const zeroY = mapY(0);
+  const baseY = mapY(safeBase);
   const linePath = points
     .map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x.toFixed(2)} ${p.y.toFixed(2)}`)
     .join(' ');
 
   const areaPath =
     points.length > 1
-      ? `${linePath} L ${points[points.length - 1].x.toFixed(2)} ${zeroY.toFixed(2)} L ${points[0].x.toFixed(2)} ${zeroY.toFixed(2)} Z`
+      ? `${linePath} L ${points[points.length - 1].x.toFixed(2)} ${baseY.toFixed(2)} L ${points[0].x.toFixed(2)} ${baseY.toFixed(2)} Z`
       : '';
 
   return {
     points,
     linePath,
     areaPath,
-    zeroY,
+    baseY,
     rawMin,
     rawMax,
+    baseBalanceUsd: safeBase,
   };
 }
 
@@ -107,7 +110,7 @@ export const PaperPnlStatsPanel = memo(function PaperPnlStatsPanel({
 
   // ==================== MINI VARIANT (TradePanel & History header) ====================
   if (variant === 'mini') {
-    const geom = buildCurveGeometry(stats.curve, 220, 44, 2, 4, 4);
+    const geom = buildCurveGeometry(stats.curve, stats.startingBalanceUsd, 220, 44, 2, 4, 4);
     const hasCurve = stats.curve.length > 1;
     const lastPt = geom.points[geom.points.length - 1];
 
@@ -153,8 +156,8 @@ export const PaperPnlStatsPanel = memo(function PaperPnlStatsPanel({
               <line
                 x1="2"
                 x2="218"
-                y1={geom.zeroY}
-                y2={geom.zeroY}
+                y1={geom.baseY}
+                y2={geom.baseY}
                 stroke="rgba(255,255,255,0.12)"
                 strokeDasharray="3 3"
                 strokeWidth="1"
@@ -219,7 +222,7 @@ export const PaperPnlStatsPanel = memo(function PaperPnlStatsPanel({
   const isCompact = variant === 'compact';
   const chartW = isCompact ? 340 : 680;
   const chartH = isCompact ? 112 : 128;
-  const geom = buildCurveGeometry(stats.curve, chartW, chartH, 8, 12, 12);
+  const geom = buildCurveGeometry(stats.curve, stats.startingBalanceUsd, chartW, chartH, 8, 12, 12);
   const hasCurve = stats.curve.length > 1;
   const activePoint =
     hoverIdx !== null && geom.points[hoverIdx]
@@ -267,12 +270,15 @@ export const PaperPnlStatsPanel = memo(function PaperPnlStatsPanel({
                   {activePoint.label}
                   {activePoint.symbol ? ` · ${activePoint.symbol}` : ''}
                   {' · '}
+                  <strong className="text-foreground">
+                    {formatUnsignedUsd(activePoint.equityUsd)}
+                  </strong>{' '}
                   <strong
                     className={
                       activePoint.cumulativePnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'
                     }
                   >
-                    {formatSignedUsd(activePoint.cumulativePnlUsd)}
+                    ({formatSignedUsd(activePoint.cumulativePnlUsd)})
                   </strong>
                   {activePoint.closedAt > 0 && !activePoint.isLive && (
                     <span className="hidden sm:inline text-muted-foreground ml-1.5">
@@ -307,7 +313,7 @@ export const PaperPnlStatsPanel = memo(function PaperPnlStatsPanel({
               onPointerLeave={() => setHoverIdx(null)}
               className="w-full h-[108px] sm:h-[124px] block touch-pan-y cursor-crosshair select-none"
               role="img"
-              aria-label="Paper trading cumulative P&L curve"
+              aria-label="Paper trading equity curve"
             >
               <defs>
                 <linearGradient id={`pnl-area-${gradId}`} x1="0" y1="0" x2="0" y2="1">
@@ -316,12 +322,12 @@ export const PaperPnlStatsPanel = memo(function PaperPnlStatsPanel({
                 </linearGradient>
               </defs>
 
-              {/* Subtle zero baseline */}
+              {/* Base balance reference line */}
               <line
                 x1="8"
                 x2={chartW - 8}
-                y1={geom.zeroY}
-                y2={geom.zeroY}
+                y1={geom.baseY}
+                y2={geom.baseY}
                 stroke="rgba(255,255,255,0.14)"
                 strokeDasharray="4 4"
                 strokeWidth="1"
@@ -382,10 +388,18 @@ export const PaperPnlStatsPanel = memo(function PaperPnlStatsPanel({
             )}
 
             {hasCurve && (
-              <div className="pointer-events-none absolute left-1.5 top-0 bottom-0 flex flex-col justify-between py-1 text-[9.5px] font-mono-tabular text-muted-foreground/70">
-                <span>{formatSignedUsd(geom.rawMax)}</span>
-                <span>{formatSignedUsd(geom.rawMin)}</span>
-              </div>
+              <>
+                <div
+                  style={{ top: `${Math.max(2, Math.min(86, (geom.baseY / chartH) * 100))}%` }}
+                  className="pointer-events-none absolute right-2 -translate-y-full pb-0.5 text-[9.5px] font-mono-tabular text-muted-foreground/75"
+                >
+                  {formatUnsignedUsd(geom.baseBalanceUsd)} base
+                </div>
+                <div className="pointer-events-none absolute left-1.5 top-0 bottom-0 flex flex-col justify-between py-1 text-[9.5px] font-mono-tabular text-muted-foreground/70">
+                  <span>{formatUnsignedUsd(geom.rawMax)}</span>
+                  <span>{formatUnsignedUsd(geom.rawMin)}</span>
+                </div>
+              </>
             )}
           </div>
         </div>

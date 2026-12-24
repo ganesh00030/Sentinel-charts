@@ -820,6 +820,11 @@ export const TradingChartPane = memo(function TradingChartPane({
   } | null>(null);
   const hoveredVolumeBubbleIdRef = useRef<string | null>(null);
   hoveredVolumeBubbleIdRef.current = hoveredVolumeBubble?.bubble.id ?? null;
+  const vbBubbleEnterAtRef = useRef<Map<string, number>>(new Map());
+  const vbHoverAnimRef = useRef<Map<string, { hovered: boolean; progress: number; lastTs: number }>>(new Map());
+  const vbAnimRafRef = useRef<number | null>(null);
+  const vbNeedsAnimRef = useRef<boolean>(false);
+  const ensureVbAnimationLoopRef = useRef<(() => void) | null>(null);
   const renderedExecutionArrowsRef = useRef<RenderedExecutionArrowCluster[]>([]);
   const [selectedExecutionCluster, setSelectedExecutionCluster] =
     useState<RenderedExecutionArrowCluster | null>(null);
@@ -2220,7 +2225,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         );
       }
 
-      // Volume Bubbles price-chart overlay (60fps canvas pass)
+      // Volume Bubbles price-chart overlay (60fps canvas pass with smooth entry scale & hover pulse)
       const vbCfg = vbConfigRef.current;
       const vbRes = volumeBubblesResultRef.current;
       const nextRenderedBubbles: Array<{
@@ -2229,15 +2234,29 @@ export const TradingChartPane = memo(function TradingChartPane({
         r: number;
         bubble: VolumeBubblePoint;
       }> = [];
+      let vbStillAnimating = false;
       if (
         !hideAll &&
         vbCfg.enabled &&
         !hiddenKeys.has('volumeBubbles') &&
         vbRes.bubbles.length > 0
       ) {
-        ctx.save();
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
+        const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const prefersReducedMotion =
+          typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const enterMap = vbBubbleEnterAtRef.current;
+        const hoverMap = vbHoverAnimRef.current;
+        const activeHoverId = hoveredVolumeBubbleIdRef.current;
+        const VB_ENTER_MS = 380;
+        const VB_HOVER_MS = 180;
+        const VB_STAGGER_STEP_MS = 18;
+        const VB_MAX_STAGGER_MS = 220;
+        const VB_PULSE_PERIOD_MS = 1400;
+
+        // First collect visible bubbles so stagger only applies to what is on screen
+        const visibleBubbles: Array<{ x: number; y: number; baseR: number; bubble: VolumeBubblePoint }> = [];
         for (const b of vbRes.bubbles) {
           const xRaw = mapTimeToX(b.time);
           if (xRaw === null || !Number.isFinite(xRaw) || xRaw < -48 || xRaw > w + 48) {
@@ -2247,7 +2266,7 @@ export const TradingChartPane = memo(function TradingChartPane({
           if (yRaw === null || !Number.isFinite(yRaw) || yRaw < -48 || yRaw > h + 48) {
             continue;
           }
-          const r = vbCfg.showLabels
+          const baseR = vbCfg.showLabels
             ? b.level === 'big'
               ? 24
               : b.level === 'medium'
@@ -2258,26 +2277,135 @@ export const TradingChartPane = memo(function TradingChartPane({
               : b.level === 'medium'
                 ? 12
                 : 8.5;
+          visibleBubbles.push({ x: xRaw, y: yRaw, baseR, bubble: b });
+        }
 
-          ctx.globalAlpha = b.alpha;
+        // Seed entry timestamps for newly appearing bubbles (oldest -> newest stagger capped nicely)
+        let newCount = 0;
+        for (let vi = 0; vi < visibleBubbles.length; vi += 1) {
+          const id = visibleBubbles[vi].bubble.id;
+          if (!enterMap.has(id)) {
+            if (prefersReducedMotion) {
+              enterMap.set(id, nowPerf - VB_ENTER_MS - VB_MAX_STAGGER_MS);
+            } else {
+              const stagger = Math.min(VB_MAX_STAGGER_MS, newCount * VB_STAGGER_STEP_MS);
+              enterMap.set(id, nowPerf + stagger);
+              newCount += 1;
+            }
+          }
+        }
+
+        // Update hover transition map so enter & exit ease smoothly without snapping
+        if (activeHoverId && !hoverMap.has(activeHoverId)) {
+          hoverMap.set(activeHoverId, { hovered: true, progress: 0, lastTs: nowPerf });
+        }
+        for (const [id, st] of hoverMap.entries()) {
+          const isTarget = id === activeHoverId;
+          st.hovered = isTarget;
+          const dt = Math.max(0, Math.min(64, nowPerf - st.lastTs));
+          st.lastTs = nowPerf;
+          if (prefersReducedMotion) {
+            st.progress = isTarget ? 1 : 0;
+          } else {
+            const delta = dt / VB_HOVER_MS;
+            st.progress = isTarget
+              ? Math.min(1, st.progress + delta)
+              : Math.max(0, st.progress - delta);
+          }
+          if (!isTarget && st.progress <= 0.001) {
+            hoverMap.delete(id);
+          } else if (isTarget || st.progress > 0.001) {
+            vbStillAnimating = vbStillAnimating || (!prefersReducedMotion && (isTarget || st.progress > 0.001));
+          }
+        }
+
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        // Draw non-hovered bubbles first, then hovered bubble on top so pulse & lift never clip behind neighbors
+        const drawOrder = activeHoverId
+          ? [
+              ...visibleBubbles.filter((it) => it.bubble.id !== activeHoverId),
+              ...visibleBubbles.filter((it) => it.bubble.id === activeHoverId),
+            ]
+          : visibleBubbles;
+
+        for (const { x: xRaw, y: yRaw, baseR, bubble: b } of drawOrder) {
+          const enterAt = enterMap.get(b.id) ?? nowPerf;
+          const elapsed = nowPerf - enterAt;
+          let entryScale = 1;
+          let entryAlpha = 1;
+
+          if (!prefersReducedMotion && elapsed < VB_ENTER_MS) {
+            vbStillAnimating = true;
+            if (elapsed <= 0) {
+              // Waiting for stagger slot — keep invisible until start
+              nextRenderedBubbles.push({ x: xRaw, y: yRaw, r: baseR, bubble: b });
+              continue;
+            }
+            const t = Math.max(0, Math.min(1, elapsed / VB_ENTER_MS));
+            // easeOutBack for tactile elastic pop-in (0.15 -> ~1.06 -> 1.0)
+            const c1 = 1.70158;
+            const c3 = c1 + 1;
+            const easedBack = 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+            entryScale = Math.max(0.15, 0.15 + 0.85 * easedBack);
+            // easeOutCubic for crisp opacity fade-in
+            entryAlpha = 1 - Math.pow(1 - t, 3);
+          }
+
+          const hState = hoverMap.get(b.id);
+          const hRaw = hState ? hState.progress : 0;
+          const hEase = 1 - Math.pow(1 - hRaw, 3);
+          const pulsePhase = ((nowPerf % VB_PULSE_PERIOD_MS) / VB_PULSE_PERIOD_MS);
+          const breath =
+            !prefersReducedMotion && hEase > 0.001
+              ? Math.sin(pulsePhase * Math.PI * 2) * 0.045 * hEase
+              : 0;
+          const hoverScale = 1 + 0.13 * hEase + breath;
+          const totalScale = entryScale * hoverScale;
+          const drawR = Math.max(1.5, baseR * totalScale);
+
+          // Expanding soft pulse halo ring while hovered
+          if (hEase > 0.01) {
+            const ringProgress = prefersReducedMotion ? 0.35 : pulsePhase;
+            const ringRadius = drawR + 2 + ringProgress * (baseR * 0.55 + 8);
+            const ringAlpha = prefersReducedMotion
+              ? 0.38 * hEase
+              : (1 - ringProgress) * 0.55 * hEase * entryAlpha;
+            if (ringAlpha > 0.01) {
+              ctx.globalAlpha = ringAlpha;
+              ctx.strokeStyle = b.color;
+              ctx.lineWidth = Math.max(1.2, 2.4 * (1 - ringProgress * 0.5));
+              ctx.beginPath();
+              ctx.arc(xRaw, yRaw, ringRadius, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          }
+
+          // Main bubble fill
+          ctx.globalAlpha = Math.min(1, b.alpha * entryAlpha + 0.12 * hEase * entryAlpha);
           ctx.fillStyle = b.color;
           ctx.beginPath();
-          ctx.arc(xRaw, yRaw, r, 0, Math.PI * 2);
+          ctx.arc(xRaw, yRaw, drawR, 0, Math.PI * 2);
           ctx.fill();
 
-          ctx.globalAlpha = Math.min(1, b.alpha + 0.18);
-          ctx.strokeStyle = b.color;
-          ctx.lineWidth = b.level === 'big' ? 1.5 : 1.1;
+          // Crisp border stroke (brightens cleanly on hover)
+          ctx.globalAlpha = Math.min(1, (b.alpha + 0.18 + 0.25 * hEase) * entryAlpha);
+          ctx.strokeStyle = hEase > 0.25 ? '#f8fafc' : b.color;
+          ctx.lineWidth = (b.level === 'big' ? 1.5 : 1.1) + 0.85 * hEase;
           ctx.stroke();
 
-          if (vbCfg.showLabels && b.labelLines.length > 0) {
-            const fontSize = b.level === 'big' ? 9.5 : b.level === 'medium' ? 8.5 : 7.5;
-            ctx.globalAlpha = 0.96;
+          // Centered label scales smoothly with the bubble
+          if (vbCfg.showLabels && b.labelLines.length > 0 && entryAlpha > 0.15) {
+            const baseFontSize = b.level === 'big' ? 9.5 : b.level === 'medium' ? 8.5 : 7.5;
+            const fontSize = Math.max(5.5, baseFontSize * totalScale);
+            ctx.globalAlpha = Math.min(1, 0.96 * entryAlpha);
             ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
-            ctx.lineWidth = 2.4;
+            ctx.lineWidth = Math.max(1.4, 2.4 * totalScale);
             ctx.strokeStyle = 'rgba(11, 14, 20, 0.72)';
             ctx.fillStyle = '#f8fafc';
-            const lineH = fontSize + 1.5;
+            const lineH = fontSize + 1.5 * totalScale;
             const startY = yRaw - ((b.labelLines.length - 1) * lineH) / 2;
             for (let li = 0; li < b.labelLines.length; li += 1) {
               const txt = b.labelLines[li];
@@ -2287,11 +2415,15 @@ export const TradingChartPane = memo(function TradingChartPane({
             }
           }
 
-          nextRenderedBubbles.push({ x: xRaw, y: yRaw, r, bubble: b });
+          nextRenderedBubbles.push({ x: xRaw, y: yRaw, r: baseR, bubble: b });
         }
         ctx.restore();
       }
+      vbNeedsAnimRef.current = vbStillAnimating;
       renderedVolumeBubblesRef.current = nextRenderedBubbles;
+      if (vbStillAnimating) {
+        ensureVbAnimationLoopRef.current?.();
+      }
     },
     []
   );
@@ -2796,6 +2928,35 @@ export const TradingChartPane = memo(function TradingChartPane({
       }
     });
   }, []);
+
+  // Drives 60fps Volume Bubbles entry scale and hover pulse transitions without React re-renders
+  const ensureVbAnimationLoop = useCallback(() => {
+    if (vbAnimRafRef.current !== null) return;
+    const step = () => {
+      vbAnimRafRef.current = null;
+      if (!invalidateVelaScene(chartRef.current, 3)) {
+        const overlayHandle = handlesRef.current.overlay;
+        if (overlayHandle) {
+          overlayVersionRef.current += 1;
+          overlayHandle.setInputs({
+            bridgeId: bridgeIdRef.current,
+            version: overlayVersionRef.current,
+          });
+        }
+      }
+      if (
+        (vbNeedsAnimRef.current ||
+          hoveredVolumeBubbleIdRef.current !== null ||
+          vbHoverAnimRef.current.size > 0) &&
+        vbConfigRef.current.enabled &&
+        !magicHiddenRef.current
+      ) {
+        vbAnimRafRef.current = requestAnimationFrame(step);
+      }
+    };
+    vbAnimRafRef.current = requestAnimationFrame(step);
+  }, []);
+  ensureVbAnimationLoopRef.current = ensureVbAnimationLoop;
 
   useEffect(() => {
     scheduleOverlayDraw();
@@ -6080,10 +6241,42 @@ export const TradingChartPane = memo(function TradingChartPane({
     scheduleOverlayDraw();
   }, [indicators.smc, scheduleOverlayDraw]);
 
-  // Repaint Volume Bubbles canvas overlay immediately whenever LTF data or settings change
+  // Repaint Volume Bubbles canvas overlay immediately & kick off entry scaling animation when data or settings change
   useEffect(() => {
-    scheduleOverlayDraw();
-  }, [volumeBubblesResult, vbConfig, scheduleOverlayDraw]);
+    const enterMap = vbBubbleEnterAtRef.current;
+    if (!vbConfig.enabled || volumeBubblesResult.bubbles.length === 0) {
+      enterMap.clear();
+      vbHoverAnimRef.current.clear();
+      vbNeedsAnimRef.current = false;
+      if (vbAnimRafRef.current !== null) {
+        cancelAnimationFrame(vbAnimRafRef.current);
+        vbAnimRafRef.current = null;
+      }
+      scheduleOverlayDraw();
+      return;
+    }
+    const liveIds = new Set(volumeBubblesResult.bubbles.map((b) => b.id));
+    for (const id of enterMap.keys()) {
+      if (!liveIds.has(id)) enterMap.delete(id);
+    }
+    ensureVbAnimationLoop();
+  }, [volumeBubblesResult, vbConfig, scheduleOverlayDraw, ensureVbAnimationLoop]);
+
+  // Smoothly animate hover lift & expanding pulse ring (both on enter and exit)
+  useEffect(() => {
+    if (!vbConfig.enabled) return;
+    ensureVbAnimationLoop();
+  }, [hoveredVolumeBubble, vbConfig.enabled, ensureVbAnimationLoop]);
+
+  // Cleanup Volume Bubbles animation RAF on unmount
+  useEffect(() => {
+    return () => {
+      if (vbAnimRafRef.current !== null) {
+        cancelAnimationFrame(vbAnimRafRef.current);
+        vbAnimRafRef.current = null;
+      }
+    };
+  }, []);
 
   // 5B. INCREMENTAL Bybit V5 Data Sync Effect — streams live ticks via feed.pushBar(), restores per-symbol Vela drawings, and keeps autoScale OFF by default after initial price fit
   useEffect(() => {
