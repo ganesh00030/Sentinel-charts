@@ -1,4 +1,5 @@
 apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
 
 def sentinelKeystorePath = System.getenv('ANDROID_KEYSTORE_PATH')
 def sentinelKeystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
@@ -84,6 +85,13 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.3.0'
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+    }
 }
 
 apply from: 'capacitor.build.gradle'

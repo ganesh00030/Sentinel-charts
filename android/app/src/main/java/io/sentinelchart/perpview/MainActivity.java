@@ -53,6 +53,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(SentinelDevicePlugin.class);
+        registerPlugin(SentinelTerminalEnhancementsPlugin.class);
         super.onCreate(savedInstanceState);
         Context appCtx = getApplicationContext();
         AlertNotificationHelper.ensureChannel(appCtx);

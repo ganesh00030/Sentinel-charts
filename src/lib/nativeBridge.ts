@@ -108,7 +108,39 @@ export interface ApkUpdateDownloadProgress {
   message: string;
 }
 
+export type NativeTradeHapticPattern = 'tick' | 'order_fill' | 'alert' | 'error';
+
+export interface NativeDevicePerformanceInfo {
+  totalRamMb: number;
+  availableRamMb: number;
+  isLowRamDevice: boolean;
+  isPowerSaveMode: boolean;
+  refreshRateHz: number;
+  sdkInt: number;
+  networkType: 'wifi' | 'cellular' | 'ethernet' | 'other' | 'none' | 'unknown';
+}
+
+interface SentinelTerminalEnhancementsPlugin {
+  setKeepScreenOn(options: { enabled: boolean }): Promise<{ enabled: boolean }>;
+  setPreferredRefreshRate(options: { highRefresh: boolean }): Promise<{
+    applied: boolean;
+    refreshRateHz: number;
+  }>;
+  getDevicePerformanceInfo(): Promise<NativeDevicePerformanceInfo>;
+  getRuntimeServerInfo(): Promise<{
+    liveServerUrl: string;
+    isLiveRemote: boolean;
+  }>;
+  clearWebCacheAndReload(): Promise<{ reloaded: boolean }>;
+  performTradeHaptic(options: { pattern: NativeTradeHapticPattern }): Promise<{
+    performed: boolean;
+  }>;
+}
+
 const SentinelDevice = registerPlugin<SentinelDevicePlugin>('SentinelDevice');
+const SentinelTerminalEnhancements = registerPlugin<SentinelTerminalEnhancementsPlugin>(
+  'SentinelTerminalEnhancements'
+);
 
 /**
  * Native Android & Render Backend runtime bridge for SENTINEL CHART TERMINAL.
@@ -177,6 +209,14 @@ export async function initNativeAndroidShell(): Promise<void> {
     await StatusBar.setBackgroundColor({ color: '#07090e' });
   } catch {
     // Non-fatal outside Android WebView
+  }
+  try {
+    const perf = await getNativeDevicePerformanceInfo();
+    if (!perf?.isPowerSaveMode) {
+      await setNativeHighRefreshRate(true);
+    }
+  } catch {
+    // Older APK shells without SentinelTerminalEnhancementsPlugin safely ignore this
   }
 }
 
@@ -1068,4 +1108,81 @@ export async function openInAppGoogleAuthTab(url: string): Promise<{
     opened: Boolean(res?.opened),
     mode: res?.mode,
   };
+}
+
+export async function setNativeKeepScreenOn(enabled: boolean): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await SentinelTerminalEnhancements.setKeepScreenOn({ enabled });
+    return Boolean(res?.enabled);
+  } catch {
+    return false;
+  }
+}
+
+export async function setNativeHighRefreshRate(
+  highRefresh: boolean
+): Promise<{ applied: boolean; refreshRateHz: number }> {
+  if (!isNativeAndroid()) return { applied: false, refreshRateHz: 60 };
+  try {
+    const res = await SentinelTerminalEnhancements.setPreferredRefreshRate({ highRefresh });
+    return {
+      applied: Boolean(res?.applied),
+      refreshRateHz: typeof res?.refreshRateHz === 'number' ? res.refreshRateHz : 60,
+    };
+  } catch {
+    return { applied: false, refreshRateHz: 60 };
+  }
+}
+
+export async function getNativeDevicePerformanceInfo(): Promise<NativeDevicePerformanceInfo | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await SentinelTerminalEnhancements.getDevicePerformanceInfo();
+  } catch {
+    return null;
+  }
+}
+
+export async function getNativeRuntimeServerInfo(): Promise<{
+  liveServerUrl: string;
+  isLiveRemote: boolean;
+}> {
+  if (!isNativeAndroid()) {
+    return {
+      liveServerUrl: typeof window !== 'undefined' ? window.location.origin : '',
+      isLiveRemote: false,
+    };
+  }
+  try {
+    const res = await SentinelTerminalEnhancements.getRuntimeServerInfo();
+    return {
+      liveServerUrl: typeof res?.liveServerUrl === 'string' ? res.liveServerUrl : '',
+      isLiveRemote: Boolean(res?.isLiveRemote),
+    };
+  } catch {
+    return { liveServerUrl: '', isLiveRemote: false };
+  }
+}
+
+export async function clearNativeWebCacheAndReload(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await SentinelTerminalEnhancements.clearWebCacheAndReload();
+    return Boolean(res?.reloaded);
+  } catch {
+    return false;
+  }
+}
+
+export async function triggerNativeTradeHaptic(
+  pattern: NativeTradeHapticPattern = 'tick'
+): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await SentinelTerminalEnhancements.performTradeHaptic({ pattern });
+    return Boolean(res?.performed);
+  } catch {
+    return false;
+  }
 }
