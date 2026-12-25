@@ -767,6 +767,109 @@ export function getClosedKlines(
   return closed;
 }
 
+export const MAX_FRESH_PAPER_TICK_AGE_MS = 15_000;
+
+export function areKlinesFresh(
+  klines: BybitKline[] | undefined,
+  interval: BybitInterval,
+  nowMs = Date.now()
+): boolean {
+  if (!Array.isArray(klines) || klines.length === 0) return false;
+  let latestBar = klines[0];
+  for (let i = 1; i < klines.length; i += 1) {
+    if (klines[i].time > latestBar.time) {
+      latestBar = klines[i];
+    }
+  }
+  if (!latestBar || !Number.isFinite(latestBar.close) || latestBar.close <= 0) return false;
+  const openMs =
+    typeof latestBar.startTimeMs === 'number' && Number.isFinite(latestBar.startTimeMs)
+      ? latestBar.startTimeMs
+      : latestBar.time * 1000;
+  if (!Number.isFinite(openMs) || openMs <= 0) return false;
+  const intervalMs = INTERVAL_DURATION_MS[interval] ?? 900_000;
+  return openMs <= nowMs + 60_000 && nowMs - openMs <= intervalMs * 2;
+}
+
+/**
+ * Resolves a fresh fill price for paper auto-trades without ever reading stale
+ * localStorage ticker caches. Prefers a recent live WS/REST sample, then a fresh
+ * forming kline close, and finally the candle-close setup entry price.
+ */
+export function resolveFreshPaperFillPrice(params: {
+  liveSample?: { price: number; receivedAtMs: number } | null;
+  klines?: BybitKline[];
+  interval: BybitInterval;
+  setupEntryPrice: number;
+  nowMs?: number;
+  maxSampleAgeMs?: number;
+}): number {
+  const nowMs = params.nowMs ?? Date.now();
+  const maxSampleAgeMs = params.maxSampleAgeMs ?? MAX_FRESH_PAPER_TICK_AGE_MS;
+  const sample = params.liveSample;
+  if (
+    sample &&
+    typeof sample.price === 'number' &&
+    Number.isFinite(sample.price) &&
+    sample.price > 0 &&
+    typeof sample.receivedAtMs === 'number' &&
+    Number.isFinite(sample.receivedAtMs) &&
+    sample.receivedAtMs > 0 &&
+    sample.receivedAtMs <= nowMs + 5_000 &&
+    nowMs - sample.receivedAtMs <= maxSampleAgeMs
+  ) {
+    return sample.price;
+  }
+
+  if (areKlinesFresh(params.klines, params.interval, nowMs)) {
+    const bars = params.klines!;
+    let latestBar = bars[0];
+    for (let i = 1; i < bars.length; i += 1) {
+      if (bars[i].time > latestBar.time) {
+        latestBar = bars[i];
+      }
+    }
+    if (latestBar && Number.isFinite(latestBar.close) && latestBar.close > 0) {
+      return latestBar.close;
+    }
+  }
+
+  return Number.isFinite(params.setupEntryPrice) && params.setupEntryPrice > 0
+    ? params.setupEntryPrice
+    : 0;
+}
+
+/**
+ * Ensures an auto-trade / test market fill never enters with a missing or already-crossed
+ * protective stop loss or take profit bracket.
+ */
+export function isPaperFillBracketValid(params: {
+  side: 'Buy' | 'Sell';
+  fillPrice: number;
+  stopLoss: number | null;
+  takeProfit: number | null;
+}): boolean {
+  const { side, fillPrice, stopLoss, takeProfit } = params;
+  if (!Number.isFinite(fillPrice) || fillPrice <= 0) return false;
+  if (
+    stopLoss === null ||
+    !Number.isFinite(stopLoss) ||
+    stopLoss <= 0 ||
+    (side === 'Buy' ? stopLoss >= fillPrice : stopLoss <= fillPrice)
+  ) {
+    return false;
+  }
+  if (
+    takeProfit !== null &&
+    (!Number.isFinite(takeProfit) ||
+      takeProfit <= 0 ||
+      (side === 'Buy' ? takeProfit <= fillPrice : takeProfit >= fillPrice))
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function quantizePriceToTick(
   price: number,
   tickSize: number,

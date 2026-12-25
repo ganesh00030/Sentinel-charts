@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AlertLogRecord, BybitKline } from '../../shared/types.ts';
 import {
+  areKlinesFresh,
   buildAutoTradeDedupKey,
   buildAutoTradeLogSummary,
   buildAutoTradePositionDrawing,
@@ -14,11 +15,13 @@ import {
   getClosedKlines,
   getSmcTimeframeDurationMs,
   hasMatchingAutoTradePositionDrawing,
+  isPaperFillBracketValid,
   matchAlertToAutoTrade,
   normalizeAlertTimeframe,
   normalizeAutoTradeConfig,
   quantizePriceToTick,
   quantizeQtyToStep,
+  resolveFreshPaperFillPrice,
 } from './autoTradeEngine.ts';
 
 function makeTrendingKlines(count: number, startPrice = 100, step = 0.5): BybitKline[] {
@@ -605,6 +608,140 @@ test('platform-scoped auto-trade drawings avoid collisions across paper, bybit_1
   });
   assert.equal(noResurrect.additionsBySymbol.BTCUSDT, undefined);
 });
+
+test('resolveFreshPaperFillPrice ignores stale cached ticks and prefers fresh live sample or forming kline close', () => {
+  const nowMs = Date.UTC(2026, 11, 25, 7, 55, 0);
+  const open15mMs = Date.UTC(2026, 11, 25, 7, 45, 0);
+  const stale15mMs = nowMs - 4 * 3_600_000;
+
+  const freshKlines: BybitKline[] = [
+    {
+      time: Math.floor(open15mMs / 1000),
+      startTimeMs: open15mMs,
+      open: 8.802,
+      high: 8.903,
+      low: 8.802,
+      close: 8.876,
+      volume: 1000,
+      turnover: 8876,
+    },
+  ];
+  const staleKlines: BybitKline[] = [
+    {
+      time: Math.floor(stale15mMs / 1000),
+      startTimeMs: stale15mMs,
+      open: 8.70,
+      high: 8.75,
+      low: 8.69,
+      close: 8.723,
+      volume: 500,
+      turnover: 4361,
+    },
+  ];
+
+  assert.equal(areKlinesFresh(freshKlines, '15', nowMs), true);
+  assert.equal(areKlinesFresh(staleKlines, '15', nowMs), false);
+
+  // Exact CLANKERUSDT repro: stale cached ticker 8.723 must NOT override fresh forming bar 8.876
+  assert.equal(
+    resolveFreshPaperFillPrice({
+      liveSample: { price: 8.723, receivedAtMs: nowMs - 3_600_000 },
+      klines: freshKlines,
+      interval: '15',
+      setupEntryPrice: 8.802,
+      nowMs,
+    }),
+    8.876
+  );
+
+  // Both sample and klines stale -> falls back to candle-close setupEntryPrice
+  assert.equal(
+    resolveFreshPaperFillPrice({
+      liveSample: { price: 0.04926, receivedAtMs: nowMs - 2 * 3_600_000 },
+      klines: staleKlines,
+      interval: '15',
+      setupEntryPrice: 0.05018,
+      nowMs,
+    }),
+    0.05018
+  );
+
+  // Fresh live sample within 15s takes precedence over forming bar close
+  assert.equal(
+    resolveFreshPaperFillPrice({
+      liveSample: { price: 8.879, receivedAtMs: nowMs - 2_000 },
+      klines: freshKlines,
+      interval: '15',
+      setupEntryPrice: 8.802,
+      nowMs,
+    }),
+    8.879
+  );
+});
+
+test('isPaperFillBracketValid rejects crossed or missing stop loss and allows valid trailing-only setups', () => {
+  // Exact CLANKERUSDT Buy repro: stale fill 8.723 < SL 8.7575 -> invalid
+  assert.equal(
+    isPaperFillBracketValid({
+      side: 'Buy',
+      fillPrice: 8.723,
+      stopLoss: 8.7575,
+      takeProfit: 8.891,
+    }),
+    false
+  );
+  // Exact DOGEUSDT Buy repro: stale fill 0.04926 < SL 0.04985 -> invalid
+  assert.equal(
+    isPaperFillBracketValid({
+      side: 'Buy',
+      fillPrice: 0.04926,
+      stopLoss: 0.04985,
+      takeProfit: 0.05084,
+    }),
+    false
+  );
+  // Buy fill already at or above TP -> invalid
+  assert.equal(
+    isPaperFillBracketValid({
+      side: 'Buy',
+      fillPrice: 8.895,
+      stopLoss: 8.7575,
+      takeProfit: 8.891,
+    }),
+    false
+  );
+  // Missing SL -> invalid
+  assert.equal(
+    isPaperFillBracketValid({
+      side: 'Sell',
+      fillPrice: 100,
+      stopLoss: null,
+      takeProfit: 95,
+    }),
+    false
+  );
+  // Valid Buy strictly inside (SL, TP)
+  assert.equal(
+    isPaperFillBracketValid({
+      side: 'Buy',
+      fillPrice: 8.876,
+      stopLoss: 8.7575,
+      takeProfit: 8.891,
+    }),
+    true
+  );
+  // Valid trailing-only Sell (takeProfit null, SL above entry)
+  assert.equal(
+    isPaperFillBracketValid({
+      side: 'Sell',
+      fillPrice: 100,
+      stopLoss: 102,
+      takeProfit: null,
+    }),
+    true
+  );
+});
+
 
 
 

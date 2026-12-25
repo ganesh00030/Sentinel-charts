@@ -1065,6 +1065,7 @@ export function placePaperOrder(
     ocoGroupId?: string;
     sourceDrawingId?: string;
     rejectIfSymbolOpen?: boolean;
+    rejectInvalidBrackets?: boolean;
     maxOpenPositions?: number;
     nowMs?: number;
   }
@@ -1166,6 +1167,18 @@ export function placePaperOrder(
       input.takeProfit,
       input.stopLoss
     );
+    if (input.rejectInvalidBrackets) {
+      const slRequired = input.stopLoss !== null;
+      const tpRequired = input.takeProfit !== null;
+      if (
+        !Number.isFinite(fillPrice) ||
+        fillPrice <= 0 ||
+        (slRequired && stopLoss === null) ||
+        (tpRequired && takeProfit === null)
+      ) {
+        return account;
+      }
+    }
     const pos: PaperPosition = {
       id: input.id,
       symbol: input.symbol,

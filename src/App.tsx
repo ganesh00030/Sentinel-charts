@@ -297,6 +297,7 @@ import { TradePanel, type TradeLevelDragPatch } from './components/TradePanel';
 import { AutoTradePanel } from './components/AutoTradePanel';
 import {
   appendAutoTradeLog,
+  areKlinesFresh,
   buildAutoTradeDedupKey,
   buildAutoTradeLogSummary,
   buildAutoTradePositionDrawing,
@@ -304,6 +305,7 @@ import {
   computeAutoTradeSetup,
   getAccountRiskConfig,
   hasMatchingAutoTradePositionDrawing,
+  isPaperFillBracketValid,
   loadAutoTradeConfig,
   loadAutoTradeLogs,
   loadAutoTradeUpdatedAtMs,
@@ -313,6 +315,7 @@ import {
   matchAlertToAutoTrade,
   mergeAutoTradeLogs,
   normalizeAutoTradeConfig,
+  resolveFreshPaperFillPrice,
   saveAutoTradeConfig,
   saveAutoTradeLogs,
   saveAutoTradeUpdatedAtMs,
@@ -8605,25 +8608,18 @@ export default function App() {
       if (!setup.valid) return;
       const nowMs = Date.now();
       const orderId = `auto-test-${nowMs}-${Math.random().toString(36).slice(2, 6)}`;
-      const liveMark =
-        autoTradeDepsRef.current.tickers[setup.symbol]?.lastPrice ?? setup.entryPrice;
-      const paperLeverage = getAccountRiskConfig(autoTradeConfigRef.current, 'paper').leverage;
-      setPaperAccount((prev) =>
-        placePaperOrder(prev, {
-          id: orderId,
-          symbol: setup.symbol,
-          side: setup.side,
-          orderType: 'Market',
-          qty: setup.qty,
-          entryPrice: setup.entryPrice,
-          livePrice: liveMark > 0 ? liveMark : setup.entryPrice,
-          leverage: paperLeverage,
-          takeProfit: setup.takeProfit,
-          stopLoss: setup.stopLoss,
-          trailingStop: setup.trailingStop ?? undefined,
-          nowMs,
-        })
-      );
+      const deps = autoTradeDepsRef.current;
+      const matchingActiveKlines =
+        setup.symbol === deps.activeSymbol && setup.interval === deps.activeInterval
+          ? deps.activeKlines
+          : undefined;
+      const liveMark = resolveFreshPaperFillPrice({
+        liveSample: liveSessionPricesRef.current[setup.symbol],
+        klines: matchingActiveKlines,
+        interval: setup.interval,
+        setupEntryPrice: setup.entryPrice,
+        nowMs,
+      });
       const testTf =
         setup.interval === '15'
           ? '15m'
@@ -8644,6 +8640,67 @@ export default function App() {
                         : setup.interval === 'W'
                           ? '1W'
                           : 'M';
+      const paperLeverage = getAccountRiskConfig(autoTradeConfigRef.current, 'paper').leverage;
+      if (
+        !isPaperFillBracketValid({
+          side: setup.side,
+          fillPrice: liveMark,
+          stopLoss: setup.stopLoss,
+          takeProfit: setup.takeProfit,
+        })
+      ) {
+        pushAutoTradeLog({
+          id: orderId,
+          timestampMs: nowMs,
+          status: 'skipped',
+          platform: 'paper',
+          strategyTag: 'RULE',
+          symbol: setup.symbol,
+          timeframe: testTf,
+          side: setup.side,
+          entryPrice: liveMark || setup.entryPrice,
+          stopLoss: setup.stopLoss,
+          takeProfit: setup.takeProfit,
+          priceScale: setup.priceScale,
+          tickSize: setup.tickSize,
+          slSource: setup.slSource,
+          slDist: setup.slDist,
+          slPct: setup.slPct,
+          atrValue: setup.atrValue,
+          internalSwingLow: setup.internalSwingLow,
+          internalSwingHigh: setup.internalSwingHigh,
+          candleCloseMs: setup.candleCloseMs || undefined,
+          matchedEvents: [],
+          summary: buildAutoTradeLogSummary({
+            status: 'skipped',
+            strategyTag: 'RULE',
+            side: setup.side,
+            timeframe: testTf,
+            slSource: setup.slSource,
+            simulated: true,
+          }),
+          reason: `Paper test skipped: live fill (${liveMark || 'n/a'}) invalidated SL (${setup.stopLoss}) or TP (${setup.takeProfit ?? 'none'})`,
+          simulated: true,
+        });
+        return;
+      }
+      setPaperAccount((prev) =>
+        placePaperOrder(prev, {
+          id: orderId,
+          symbol: setup.symbol,
+          side: setup.side,
+          orderType: 'Market',
+          qty: setup.qty,
+          entryPrice: setup.entryPrice,
+          livePrice: liveMark,
+          leverage: paperLeverage,
+          takeProfit: setup.takeProfit,
+          stopLoss: setup.stopLoss,
+          trailingStop: setup.trailingStop ?? undefined,
+          rejectInvalidBrackets: true,
+          nowMs,
+        })
+      );
       pushAutoTradeLog({
         id: orderId,
         timestampMs: nowMs,
@@ -8653,7 +8710,7 @@ export default function App() {
         symbol: setup.symbol,
         timeframe: testTf,
         side: setup.side,
-        entryPrice: setup.entryPrice,
+        entryPrice: liveMark,
         stopLoss: setup.stopLoss,
         takeProfit: setup.takeProfit,
         priceScale: setup.priceScale,
@@ -8703,7 +8760,7 @@ export default function App() {
           symbol: cleanSym,
           timeframe: testTf,
           side: setup.side,
-          entryPrice: setup.entryPrice,
+          entryPrice: liveMark,
           stopLoss: setup.stopLoss,
           takeProfit: setup.takeProfit,
           candleTimeSec: setup.candleTimeSec,
@@ -9011,12 +9068,14 @@ export default function App() {
 
       const runAsync = async () => {
         try {
-          // Fetch klines once for shared candle-close setup math
+          // Fetch klines once for shared candle-close setup math (never reuse stale active chart bars)
+          const fetchNowMs = Date.now();
           let klines: BybitKline[];
           if (
             sym === deps.activeSymbol &&
             bybitInterval === deps.activeInterval &&
-            deps.activeKlines.length >= 25
+            deps.activeKlines.length >= 25 &&
+            areKlinesFresh(deps.activeKlines, bybitInterval, fetchNowMs)
           ) {
             klines = deps.activeKlines;
           } else {
@@ -9025,7 +9084,15 @@ export default function App() {
           }
 
           const instrument = deps.instrumentsBySymbol.get(sym) ?? null;
-          const fallbackPrice = log.triggerPrice || deps.tickers[sym]?.lastPrice;
+          const freshSampleForFallback = liveSessionPricesRef.current[sym];
+          const freshFallbackTicker =
+            freshSampleForFallback &&
+            Number.isFinite(freshSampleForFallback.price) &&
+            freshSampleForFallback.price > 0 &&
+            Date.now() - freshSampleForFallback.receivedAtMs <= 15_000
+              ? freshSampleForFallback.price
+              : undefined;
+          const fallbackPrice = log.triggerPrice || freshFallbackTicker;
           let anyExecuted = false;
 
           // 1. PAPER mode execution (100% isolated from Bybit / CFT Prop Guard)
@@ -9067,130 +9134,163 @@ export default function App() {
                 const maxPaperLev =
                   instrument?.maxLeverage && instrument.maxLeverage > 0 ? instrument.maxLeverage : 100;
                 const effPaperLeverage = Math.max(1, Math.min(paperRisk.leverage, maxPaperLev));
-                const liveTickerPrice = deps.tickers[sym]?.lastPrice;
-                const paperLivePrice =
-                  typeof liveTickerPrice === 'number' && Number.isFinite(liveTickerPrice) && liveTickerPrice > 0
-                    ? liveTickerPrice
-                    : paperSetup.entryPrice;
-                // Deterministic ID ensures mobile + desktop tabs reacting to the same alert reconcile to 1 position
-                const orderId = `auto-paper-${sym}-${match.timeframe}-${Math.round(closeTimeMs)}`;
-                const orderInput = {
-                  id: orderId,
-                  symbol: sym,
-                  side: paperSetup.side,
-                  orderType: 'Market' as const,
-                  qty: paperSetup.qty,
-                  entryPrice: paperSetup.entryPrice,
-                  livePrice: paperLivePrice,
-                  leverage: effPaperLeverage,
-                  takeProfit: paperSetup.takeProfit,
-                  stopLoss: paperSetup.stopLoss,
-                  trailingStop: paperSetup.trailingStop ?? undefined,
-                  rejectIfSymbolOpen: true,
-                  maxOpenPositions: paperRisk.maxConcurrentPositions,
+                // Never read deps.tickers[sym] here (it can hold hours-old localStorage cache).
+                const paperLivePrice = resolveFreshPaperFillPrice({
+                  liveSample: liveSessionPricesRef.current[sym],
+                  klines,
+                  interval: bybitInterval,
+                  setupEntryPrice: paperSetup.entryPrice,
                   nowMs,
-                };
-                const paperRiskPct =
-                  paperRisk.riskMode === 'risk_pct'
-                    ? paperRisk.riskValue
-                    : paperBal > 0
-                      ? Math.max(0.05, Math.min(25, (paperSetup.riskUsd / paperBal) * 100))
-                      : 1;
-                const prevPending = pendingPaperAutoTradeEffectsRef.current.get(orderId);
-                if (prevPending) {
-                  clearTimeout(prevPending.timerId);
-                }
-                const timerId = setTimeout(() => {
-                  const item = pendingPaperAutoTradeEffectsRef.current.get(orderId);
-                  if (!item) return;
-                  pendingPaperAutoTradeEffectsRef.current.delete(orderId);
-                  const committed =
-                    paperAccountRef.current.positions.some((p) => p.id === orderId) ||
-                    paperAccountRef.current.orders.some((o) => o.id === orderId) ||
-                    paperAccountRef.current.history.some((h) => h.id === orderId);
-                  if (committed) {
-                    item.onAccepted();
-                  } else {
-                    item.onRejected();
-                  }
-                }, 2500);
-                pendingPaperAutoTradeEffectsRef.current.set(orderId, {
-                  timerId,
-                  onAccepted: () => {
-                    autoTradeLastAtBySymbolRef.current[`paper:${sym}`] = nowMs;
-                    autoTradeDedupRef.current.add(dedupKey);
-                    saveExecutedDedupKeys(autoTradeDedupRef.current);
-                    appendAutoTradePositionDrawing({
-                      symbol: sym,
-                      timeframe: match.timeframe!,
-                      side: paperSetup.side,
-                      entryPrice: paperSetup.entryPrice,
-                      stopLoss: paperSetup.stopLoss,
-                      takeProfit: paperSetup.takeProfit,
-                      candleTimeSec: paperSetup.candleTimeSec,
-                      candleCloseMs: paperSetup.candleCloseMs || closeTimeMs,
-                      accountBalanceUsd: paperBal,
-                      riskPercent: paperRiskPct,
-                      platform: 'paper',
-                    });
-                    pushAutoTradeLog({
-                      id: orderId,
-                      timestampMs: nowMs,
-                      status: 'filled',
-                      platform: 'paper',
-                      strategyTag: match.strategyTag!,
-                      symbol: sym,
-                      timeframe: match.timeframe!,
-                      side: paperSetup.side,
-                      entryPrice: paperSetup.entryPrice,
-                      stopLoss: paperSetup.stopLoss,
+                });
+                if (
+                  !isPaperFillBracketValid({
+                    side: paperSetup.side,
+                    fillPrice: paperLivePrice,
+                    stopLoss: paperSetup.stopLoss,
+                    takeProfit: paperSetup.takeProfit,
+                  })
+                ) {
+                  logSkipped(
+                    'paper',
+                    sym,
+                    `Live fill (${paperLivePrice || 'n/a'}) invalidated SL (${paperSetup.stopLoss}) or TP (${paperSetup.takeProfit ?? 'none'})`,
+                    {
+                      entryPrice: paperLivePrice || paperSetup.entryPrice || undefined,
+                      stopLoss: paperSetup.stopLoss || undefined,
                       takeProfit: paperSetup.takeProfit,
                       priceScale: paperSetup.priceScale,
                       tickSize: paperSetup.tickSize,
                       slSource: paperSetup.slSource,
-                      slDist: paperSetup.slDist,
-                      slPct: paperSetup.slPct,
+                      slDist: paperSetup.slDist || undefined,
+                      slPct: paperSetup.slPct || undefined,
                       atrValue: paperSetup.atrValue,
                       internalSwingLow: paperSetup.internalSwingLow,
                       internalSwingHigh: paperSetup.internalSwingHigh,
-                      qty: paperSetup.qty,
-                      notionalUsd: paperSetup.notionalUsd,
-                      marginUsd: paperSetup.marginUsd,
-                      leverage: effPaperLeverage,
-                      riskUsd: paperSetup.riskUsd,
-                      rewardUsd: paperSetup.rewardUsd,
-                      riskReward: paperSetup.riskReward,
-                      trailingSummary: paperSetup.trailingSummary ?? undefined,
-                      trailingActivationPrice: paperSetup.trailingStop?.activationPrice ?? null,
-                      trailingCallbackDist: paperSetup.trailingStop?.callbackDist ?? null,
                       candleCloseMs: paperSetup.candleCloseMs || closeTimeMs,
-                      alertTriggeredAtMs,
-                      latencyMs: Math.max(0, nowMs - alertTriggeredAtMs),
-                      matchedEvents: match.matchedEvents,
-                      ruleName: log.ruleName,
-                      alertMessage,
-                      summary: buildAutoTradeLogSummary({
-                        status: 'filled',
-                        strategyTag: match.strategyTag!,
-                        side: paperSetup.side,
+                    }
+                  );
+                } else {
+                  // Deterministic ID ensures mobile + desktop tabs reacting to the same alert reconcile to 1 position
+                  const orderId = `auto-paper-${sym}-${match.timeframe}-${Math.round(closeTimeMs)}`;
+                  const orderInput = {
+                    id: orderId,
+                    symbol: sym,
+                    side: paperSetup.side,
+                    orderType: 'Market' as const,
+                    qty: paperSetup.qty,
+                    entryPrice: paperSetup.entryPrice,
+                    livePrice: paperLivePrice,
+                    leverage: effPaperLeverage,
+                    takeProfit: paperSetup.takeProfit,
+                    stopLoss: paperSetup.stopLoss,
+                    trailingStop: paperSetup.trailingStop ?? undefined,
+                    rejectIfSymbolOpen: true,
+                    rejectInvalidBrackets: true,
+                    maxOpenPositions: paperRisk.maxConcurrentPositions,
+                    nowMs,
+                  };
+                  const paperRiskPct =
+                    paperRisk.riskMode === 'risk_pct'
+                      ? paperRisk.riskValue
+                      : paperBal > 0
+                        ? Math.max(0.05, Math.min(25, (paperSetup.riskUsd / paperBal) * 100))
+                        : 1;
+                  const prevPending = pendingPaperAutoTradeEffectsRef.current.get(orderId);
+                  if (prevPending) {
+                    clearTimeout(prevPending.timerId);
+                  }
+                  const timerId = setTimeout(() => {
+                    const item = pendingPaperAutoTradeEffectsRef.current.get(orderId);
+                    if (!item) return;
+                    pendingPaperAutoTradeEffectsRef.current.delete(orderId);
+                    const committed =
+                      paperAccountRef.current.positions.some((p) => p.id === orderId) ||
+                      paperAccountRef.current.orders.some((o) => o.id === orderId) ||
+                      paperAccountRef.current.history.some((h) => h.id === orderId);
+                    if (committed) {
+                      item.onAccepted();
+                    } else {
+                      item.onRejected();
+                    }
+                  }, 2500);
+                  pendingPaperAutoTradeEffectsRef.current.set(orderId, {
+                    timerId,
+                    onAccepted: () => {
+                      autoTradeLastAtBySymbolRef.current[`paper:${sym}`] = nowMs;
+                      autoTradeDedupRef.current.add(dedupKey);
+                      saveExecutedDedupKeys(autoTradeDedupRef.current);
+                      appendAutoTradePositionDrawing({
+                        symbol: sym,
                         timeframe: match.timeframe!,
-                        ruleName: log.ruleName,
-                        matchedEvents: match.matchedEvents,
+                        side: paperSetup.side,
+                        entryPrice: paperLivePrice,
+                        stopLoss: paperSetup.stopLoss,
+                        takeProfit: paperSetup.takeProfit,
+                        candleTimeSec: paperSetup.candleTimeSec,
+                        candleCloseMs: paperSetup.candleCloseMs || closeTimeMs,
+                        accountBalanceUsd: paperBal,
+                        riskPercent: paperRiskPct,
+                        platform: 'paper',
+                      });
+                      pushAutoTradeLog({
+                        id: orderId,
+                        timestampMs: nowMs,
+                        status: 'filled',
+                        platform: 'paper',
+                        strategyTag: match.strategyTag!,
+                        symbol: sym,
+                        timeframe: match.timeframe!,
+                        side: paperSetup.side,
+                        entryPrice: paperLivePrice,
+                        stopLoss: paperSetup.stopLoss,
+                        takeProfit: paperSetup.takeProfit,
+                        priceScale: paperSetup.priceScale,
+                        tickSize: paperSetup.tickSize,
                         slSource: paperSetup.slSource,
-                      }),
-                      reason: `${match.strategyTag} close entry (${paperSetup.slSource})`,
-                      orderId,
-                    });
-                  },
-                  onRejected: () => {
-                    logSkipped(
-                      'paper',
-                      sym,
-                      `${sym} skipped: duplicate entry or max open positions (${paperRisk.maxConcurrentPositions}) reached`
-                    );
-                  },
-                });
-                setPaperAccount((prev) => placePaperOrder(prev, orderInput));
+                        slDist: paperSetup.slDist,
+                        slPct: paperSetup.slPct,
+                        atrValue: paperSetup.atrValue,
+                        internalSwingLow: paperSetup.internalSwingLow,
+                        internalSwingHigh: paperSetup.internalSwingHigh,
+                        qty: paperSetup.qty,
+                        notionalUsd: paperSetup.notionalUsd,
+                        marginUsd: paperSetup.marginUsd,
+                        leverage: effPaperLeverage,
+                        riskUsd: paperSetup.riskUsd,
+                        rewardUsd: paperSetup.rewardUsd,
+                        riskReward: paperSetup.riskReward,
+                        trailingSummary: paperSetup.trailingSummary ?? undefined,
+                        trailingActivationPrice: paperSetup.trailingStop?.activationPrice ?? null,
+                        trailingCallbackDist: paperSetup.trailingStop?.callbackDist ?? null,
+                        candleCloseMs: paperSetup.candleCloseMs || closeTimeMs,
+                        alertTriggeredAtMs,
+                        latencyMs: Math.max(0, nowMs - alertTriggeredAtMs),
+                        matchedEvents: match.matchedEvents,
+                        ruleName: log.ruleName,
+                        alertMessage,
+                        summary: buildAutoTradeLogSummary({
+                          status: 'filled',
+                          strategyTag: match.strategyTag!,
+                          side: paperSetup.side,
+                          timeframe: match.timeframe!,
+                          ruleName: log.ruleName,
+                          matchedEvents: match.matchedEvents,
+                          slSource: paperSetup.slSource,
+                        }),
+                        reason: `${match.strategyTag} close entry (${paperSetup.slSource})`,
+                        orderId,
+                      });
+                    },
+                    onRejected: () => {
+                      logSkipped(
+                        'paper',
+                        sym,
+                        `${sym} skipped: duplicate entry, invalid bracket, or max open positions (${paperRisk.maxConcurrentPositions}) reached`
+                      );
+                    },
+                  });
+                  setPaperAccount((prev) => placePaperOrder(prev, orderInput));
+                }
               }
             }
           }

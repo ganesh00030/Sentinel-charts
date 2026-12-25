@@ -2146,6 +2146,52 @@ test('placePaperOrder rejects duplicate IDs already present in closed history or
   assert.equal(replayedCancelled.orders.length, 0);
 });
 
+test('placePaperOrder with rejectInvalidBrackets refuses to open naked SL-less positions on crossed fills', () => {
+  const acc = createDefaultPaperAccount(10_000, 1_700_000_000_000);
+
+  // Exact CLANKERUSDT stale fill repro (fill 8.723 < Buy SL 8.7575)
+  const rejectedStaleBuy = placePaperOrder(acc, {
+    id: 'auto-paper-CLANKERUSDT-15m-stale',
+    symbol: 'CLANKERUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 2032.21,
+    entryPrice: 8.802,
+    livePrice: 8.723,
+    leverage: 10,
+    takeProfit: 8.891,
+    stopLoss: 8.7575,
+    rejectIfSymbolOpen: true,
+    rejectInvalidBrackets: true,
+    nowMs: 1_700_000_001_000,
+  });
+  assert.equal(rejectedStaleBuy.positions.length, 0);
+  assert.equal(rejectedStaleBuy.orders.length, 0);
+  assert.equal(rejectedStaleBuy.executions?.length ?? 0, 0);
+
+  // Valid fresh fill strictly inside (SL, TP) succeeds with both brackets intact
+  const acceptedFreshBuy = placePaperOrder(acc, {
+    id: 'auto-paper-CLANKERUSDT-15m-fresh',
+    symbol: 'CLANKERUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 2032.21,
+    entryPrice: 8.802,
+    livePrice: 8.876,
+    leverage: 10,
+    takeProfit: 8.891,
+    stopLoss: 8.7575,
+    rejectIfSymbolOpen: true,
+    rejectInvalidBrackets: true,
+    nowMs: 1_700_000_002_000,
+  });
+  assert.equal(acceptedFreshBuy.positions.length, 1);
+  assert.equal(acceptedFreshBuy.positions[0].entryPrice, 8.876);
+  assert.equal(acceptedFreshBuy.positions[0].stopLoss, 8.7575);
+  assert.equal(acceptedFreshBuy.positions[0].takeProfit, 8.891);
+});
+
+
 
 
 
