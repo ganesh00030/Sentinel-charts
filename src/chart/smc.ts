@@ -16,9 +16,58 @@
  *  - Previous Day / Week / Month High & Low reference levels (PDH/PDL, PWH/PWL, PMH/PML)
  */
 
-import type { BybitKline } from '../../shared/types.ts';
+import type { BybitInterval, BybitKline } from '../../shared/types.ts';
 
 export type StructureBias = 'Bullish' | 'Bearish' | 'Neutral';
+
+function getSmcBarCloseSec(barStartSec: number, interval: BybitInterval): number {
+  if (!Number.isFinite(barStartSec)) return 0;
+  if (interval === 'M') {
+    const dt = new Date(barStartSec * 1000);
+    return Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 1) / 1000;
+  }
+  if (interval === 'W') {
+    return barStartSec + 7 * 86_400;
+  }
+  if (interval === 'D') {
+    return barStartSec + 86_400;
+  }
+  const mins = Number(interval);
+  const durSec = Number.isFinite(mins) && mins > 0 ? Math.max(60, mins * 60) : 900;
+  return barStartSec + durSec;
+}
+
+/**
+ * Returns strictly confirmed / closed candles for non-repainting SMC structure evaluation.
+ * Drops any candle flagged `confirm === false` and any candle whose UTC exchange close
+ * boundary is still in the future relative to `nowMs`.
+ */
+export function filterClosedSmcKlines(
+  klines: BybitKline[],
+  interval?: BybitInterval,
+  nowMs = Date.now()
+): BybitKline[] {
+  if (!Array.isArray(klines) || klines.length === 0) return klines;
+  const nowSec = nowMs / 1000;
+  let end = klines.length;
+  while (end > 0) {
+    const bar = klines[end - 1];
+    if (!bar) {
+      end -= 1;
+      continue;
+    }
+    if (bar.confirm === false) {
+      end -= 1;
+      continue;
+    }
+    if (interval && getSmcBarCloseSec(bar.time, interval) > nowSec + 1) {
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return end === klines.length ? klines : klines.slice(0, end);
+}
 
 export interface StructureBreak {
   id: string;

@@ -21,7 +21,7 @@ import {
   DEFAULT_CUSTOM_SCRIPT_CODE,
   evaluateCustomIndicator,
 } from './indicators.ts';
-import { computeSmcAnalysis, extractPeriodLevels } from './smc.ts';
+import { computeSmcAnalysis, extractPeriodLevels, filterClosedSmcKlines } from './smc.ts';
 import { findSmartMagnetSnap } from './smartMagnet.ts';
 import {
   buildDualRsiLineWidths,
@@ -875,4 +875,55 @@ test('computeRsiCrossMarkerY skips out-of-bounds/collapsed RSI cross markers ins
   assert.equal(computeRsiCrossMarkerY(450, 400, 12), null);
   assert.equal(computeRsiCrossMarkerY(Number.NaN, 400, 150), null);
   assert.equal(computeRsiCrossMarkerY(450, 400, Number.POSITIVE_INFINITY), null);
+});
+
+test('filterClosedSmcKlines drops unclosed/forming candles so live ticks cannot repaint SMC structure', () => {
+  const intervalSec = 900;
+  const baseSec = 1_700_000_400; // aligned 15m UTC boundary
+  const makeBar = (i: number, close: number, high: number, low: number, confirm?: boolean): BybitKline => ({
+    startTimeMs: (baseSec + i * intervalSec) * 1000,
+    time: baseSec + i * intervalSec,
+    open: close - 1,
+    high,
+    low,
+    close,
+    volume: 100,
+    turnover: 10_000,
+    ...(confirm !== undefined ? { confirm } : {}),
+  });
+
+  const closedBars: BybitKline[] = [];
+  for (let i = 0; i < 30; i += 1) {
+    const px = 100 + Math.sin(i * 0.6) * 8;
+    closedBars.push(makeBar(i, px, px + 3, px - 3, true));
+  }
+  const nowAfter29Ms = (baseSec + 30 * intervalSec + 120) * 1000; // 2 min into bar 30
+
+  const baselineSmc = computeSmcAnalysis(filterClosedSmcKlines(closedBars, '15', nowAfter29Ms));
+
+  // Add an unclosed live spike candle (confirm: false) breaking far above every swing high
+  const liveSpike = makeBar(30, 250, 260, 99, false);
+  const withLiveSpike = [...closedBars, liveSpike];
+  const filteredWithSpike = filterClosedSmcKlines(withLiveSpike, '15', nowAfter29Ms);
+  assert.equal(filteredWithSpike.length, closedBars.length);
+  const liveSmc = computeSmcAnalysis(filteredWithSpike);
+  assert.equal(liveSmc.bias, baselineSmc.bias);
+  assert.equal(liveSmc.internalBias, baselineSmc.internalBias);
+  assert.deepEqual(
+    liveSmc.structureBreaks.map((b) => b.id),
+    baselineSmc.structureBreaks.map((b) => b.id)
+  );
+  assert.deepEqual(
+    liveSmc.swingLabels.map((l) => `${l.time}:${l.tag}`),
+    baselineSmc.swingLabels.map((l) => `${l.time}:${l.tag}`)
+  );
+
+  // Even without explicit confirm flag, a bar whose UTC close is in the future must be dropped
+  const futureNoFlag = makeBar(30, 250, 260, 99);
+  assert.equal(filterClosedSmcKlines([...closedBars, futureNoFlag], '15', nowAfter29Ms).length, closedBars.length);
+
+  // Once bar 30 actually closes (confirm: true and close time <= nowMs), it is included
+  const confirmedNowMs = (baseSec + 31 * intervalSec + 5) * 1000;
+  const closedSpike = makeBar(30, 250, 260, 99, true);
+  assert.equal(filterClosedSmcKlines([...closedBars, closedSpike], '15', confirmedNowMs).length, closedBars.length + 1);
 });

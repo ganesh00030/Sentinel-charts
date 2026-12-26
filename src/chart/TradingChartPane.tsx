@@ -209,6 +209,7 @@ import {
 import {
   computeSmcAnalysis,
   extractPeriodLevels,
+  filterClosedSmcKlines,
   type PeriodLevel,
   type StructureBias,
 } from './smc';
@@ -301,6 +302,19 @@ export type { CrosshairSyncBus, CrosshairSyncEvent };
 
 registerSentinelVelaPlugins();
 registerSentinelDrawingIcons();
+
+function findKlineByTime(arr: readonly BybitKline[], targetSec: number): BybitKline | null {
+  let lo = 0;
+  let hi = arr.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const t = arr[mid].time;
+    if (t === targetSec) return arr[mid];
+    if (t < targetSec) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return null;
+}
 
 interface VelaIndicatorHandles {
   overlay?: IndicatorHandle;
@@ -527,6 +541,18 @@ export const TradingChartPane = memo(function TradingChartPane({
     firstTime: 0,
     lastTime: 0,
   });
+  const lastAppliedTickSizeRef = useRef<number | null>(null);
+  const lastClosedSmcCacheRef = useRef<{ key: string; items: BybitKline[] }>({
+    key: '',
+    items: EMPTY_KLINES,
+  });
+  const closedSmcKlinesRef = useRef<BybitKline[]>(EMPTY_KLINES);
+  const lastHtfClosedSigRef = useRef<Record<'60' | '240' | 'D', string>>({
+    '60': '',
+    '240': '',
+    D: '',
+  });
+  const tickerDrawingsRafRef = useRef<number | null>(null);
 
   // Vela native drawing state refs (keep event handlers & pointer tracking 100% fresh without remounting Vela)
   const restoredDrawingsSymbolRef = useRef<string>('');
@@ -1436,10 +1462,25 @@ export const TradingChartPane = memo(function TradingChartPane({
     ]
   );
 
+  // Strictly confirmed/closed candles for non-repainting SMC market structure evaluation.
+  // Keeps a stable array reference across intrabar ticks so the SMC Web Worker never thrashes.
+  const closedSmcKlines = useMemo(() => {
+    const closed = filterClosedSmcKlines(displayedKlines, interval);
+    const first = closed.length > 0 ? closed[0] : null;
+    const last = closed.length > 0 ? closed[closed.length - 1] : null;
+    const key = `${renderedMarketKey}:${closed.length}:${first?.time ?? 0}:${last?.time ?? 0}:${last?.open ?? 0}:${last?.high ?? 0}:${last?.low ?? 0}:${last?.close ?? 0}`;
+    if (lastClosedSmcCacheRef.current.key === key) {
+      return lastClosedSmcCacheRef.current.items;
+    }
+    lastClosedSmcCacheRef.current = { key, items: closed };
+    return closed;
+  }, [displayedKlines, interval, renderedMarketKey]);
+  closedSmcKlinesRef.current = closedSmcKlines;
+
   // Offload heavy SMC indicator calculations (OB/FVG/Structure/RSI Divergence) to a dedicated Web Worker
   const smcResult = useSmcWorker(
     indicators.smc.enabled,
-    displayedKlines,
+    closedSmcKlines,
     periodLevels,
     smcEngineOptions,
     renderedMarketKey
@@ -4059,6 +4100,13 @@ export const TradingChartPane = memo(function TradingChartPane({
       }
       setDrawingsVersion((v) => v + 1);
       emitDrawingUiState(true);
+      try {
+        const native = getVelaNativeRenderer(chart);
+        native?.userDrawings?.render?.();
+        invalidateVelaScene(chart, 3);
+      } catch {
+        // Safe guard
+      }
     };
     window.addEventListener(VELA_DRAWINGS_DOC_UPDATED_EVENT, onExternalDrawingsDocSync);
 
@@ -4566,7 +4614,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       }
       if (!draggingNow) {
         const arr = klinesRef.current;
-        const found = arr.find((c) => c.time === sec) ?? null;
+        const found = findKlineByTime(arr, sec);
         const vp = bridge.viewport;
         const cx = vp ? vp.coords.timeToX(ev.time) : 0;
         const cy =
@@ -4653,6 +4701,10 @@ export const TradingChartPane = memo(function TradingChartPane({
       if (smcPulseRafRef.current !== null) {
         cancelAnimationFrame(smcPulseRafRef.current);
         smcPulseRafRef.current = null;
+      }
+      if (tickerDrawingsRafRef.current !== null) {
+        cancelAnimationFrame(tickerDrawingsRafRef.current);
+        tickerDrawingsRafRef.current = null;
       }
       smcPulseMapRef.current.clear();
       if (fillFlashRafRef.current !== null) {
@@ -5398,8 +5450,17 @@ export const TradingChartPane = memo(function TradingChartPane({
 
     const flushPendingLivePrice = () => {
       const pending = pendingLivePriceRef.current;
-      pendingLivePriceRef.current = null;
       if (!pending) return;
+      if (isVelaChartDragging(chartRef.current)) {
+        if (!liveTickCommitTimerRef.current) {
+          liveTickCommitTimerRef.current = setTimeout(() => {
+            liveTickCommitTimerRef.current = null;
+            flushPendingLivePrice();
+          }, 250);
+        }
+        return;
+      }
+      pendingLivePriceRef.current = null;
       const { symbol: reqSym, interval: reqTf, price: px } = pending;
       setKlineState((prev) => {
         if (prev.symbol !== reqSym || prev.interval !== reqTf || prev.items.length === 0) {
@@ -5491,7 +5552,7 @@ export const TradingChartPane = memo(function TradingChartPane({
           liveTickCommitTimerRef.current = setTimeout(() => {
             liveTickCommitTimerRef.current = null;
             flushPendingLivePrice();
-          }, 220);
+          }, 750);
         }
         return;
       }
@@ -5644,7 +5705,8 @@ export const TradingChartPane = memo(function TradingChartPane({
     };
   }, [wsClient, symbol, wantsTickTape, scheduleOverlayDraw]);
 
-  // 3A. Sync forming candle close/high/low immediately whenever parent ticker prop updates
+  // 3A. Sync forming candle close/high/low directly to the 60fps Vela canvas whenever parent ticker prop updates.
+  // Only trigger a React state update when a new UTC candle bucket rolls over.
   useEffect(() => {
     if (replayActiveRef.current) return;
     const px = ticker?.lastPrice;
@@ -5654,60 +5716,74 @@ export const TradingChartPane = memo(function TradingChartPane({
     const nowSec = Math.floor(Date.now() / 1000);
     const currentBucketSec = getUtcBarStartSeconds(nowSec, reqTf);
 
-    setKlineState((prev) => {
-      if (prev.symbol !== reqSym || prev.interval !== reqTf || prev.items.length === 0) {
-        return prev;
-      }
-      const items = prev.items;
-      const last = items[items.length - 1];
-      const nextOpenSec = getUtcBarCloseSeconds(last.time, reqTf);
+    const curItems = klinesRef.current;
+    const curLast = curItems.length > 0 ? curItems[curItems.length - 1] : null;
+    if (curLast) {
+      const nextOpenSec = getUtcBarCloseSeconds(curLast.time, reqTf);
       const maxSyntheticOpenSec = getUtcBarCloseSeconds(nextOpenSec, reqTf);
       if (currentBucketSec >= nextOpenSec && currentBucketSec <= maxSyntheticOpenSec) {
-        const openPx = last.close;
-        const newBar: BybitKline = {
-          startTimeMs: currentBucketSec * 1000,
-          time: currentBucketSec,
-          open: openPx,
-          high: Math.max(openPx, px),
-          low: Math.min(openPx, px),
+        setKlineState((prev) => {
+          if (prev.symbol !== reqSym || prev.interval !== reqTf || prev.items.length === 0) {
+            return prev;
+          }
+          const items = prev.items;
+          const last = items[items.length - 1];
+          const prevNextOpen = getUtcBarCloseSeconds(last.time, reqTf);
+          const prevMaxSynth = getUtcBarCloseSeconds(prevNextOpen, reqTf);
+          if (currentBucketSec >= prevNextOpen && currentBucketSec <= prevMaxSynth) {
+            const openPx = last.close;
+            const newBar: BybitKline = {
+              startTimeMs: currentBucketSec * 1000,
+              time: currentBucketSec,
+              open: openPx,
+              high: Math.max(openPx, px),
+              low: Math.min(openPx, px),
+              close: px,
+              volume: 0,
+              turnover: 0,
+              confirm: false,
+            };
+            return { symbol: reqSym, interval: reqTf, items: [...items, newBar] };
+          }
+          return prev;
+        });
+      } else if (curLast.close !== px || px > curLast.high || px < curLast.low) {
+        const updatedLast: BybitKline = {
+          ...curLast,
           close: px,
-          volume: 0,
-          turnover: 0,
-          confirm: false,
+          high: Math.max(curLast.high, px),
+          low: Math.min(curLast.low, px),
         };
-        return { symbol: reqSym, interval: reqTf, items: [...items, newBar] };
+        try {
+          feedRef.current?.pushBar(updatedLast);
+        } catch {
+          // Safe guard
+        }
+        if (countdownPriceTextRef.current) {
+          countdownPriceTextRef.current.textContent = formatPrice(px, priceScaleRef.current);
+        }
       }
-      if (last.close === px && px <= last.high && px >= last.low) {
-        return prev;
-      }
-      const updatedLast: BybitKline = {
-        ...last,
-        close: px,
-        high: Math.max(last.high, px),
-        low: Math.min(last.low, px),
-      };
-      const copy = items.slice(0, -1);
-      copy.push(updatedLast);
-      return { symbol: reqSym, interval: reqTf, items: copy };
-    });
+    }
 
-    // Live 60fps repaint of Long/Short position diagonal arrow & PnL pills whenever ticker price ticks
+    // Coalesced 60fps repaint of Long/Short position diagonal arrow & PnL pills whenever ticker price ticks
     const chart = chartRef.current;
-    if (chart) {
+    if (chart && !isVelaChartDragging(chart)) {
       const native = getVelaNativeRenderer(chart);
       const drawings = native?.userDrawings?.drawings;
       if (
         Array.isArray(drawings) &&
         drawings.some((d) => d && d.visible !== false && isVelaPositionType(typeof d.type === 'string' ? d.type : null))
       ) {
-        const rafId = window.requestAnimationFrame(() => {
-          try {
-            native?.userDrawings?.render?.();
-          } catch {
-            // Safe guard
-          }
-        });
-        return () => window.cancelAnimationFrame(rafId);
+        if (tickerDrawingsRafRef.current === null) {
+          tickerDrawingsRafRef.current = window.requestAnimationFrame(() => {
+            tickerDrawingsRafRef.current = null;
+            try {
+              native?.userDrawings?.render?.();
+            } catch {
+              // Safe guard
+            }
+          });
+        }
       }
     }
   }, [ticker?.lastPrice]);
@@ -5744,8 +5820,8 @@ export const TradingChartPane = memo(function TradingChartPane({
       return;
     }
 
-    const liveBars = klinesRef.current;
-    const latestCandleTimeSec = liveBars.length > 0 ? liveBars[liveBars.length - 1].time : 0;
+    const closedBars = closedSmcKlinesRef.current;
+    const latestCandleTimeSec = closedBars.length > 0 ? closedBars[closedBars.length - 1].time : 0;
     const added = detectNewLiveStructureBreaks({
       prevIds,
       currentBreaks: smcResult.structureBreaks,
@@ -5808,9 +5884,25 @@ export const TradingChartPane = memo(function TradingChartPane({
       const h4Res = await fetchKlines({ symbol, interval: '240', limit: 250 }).catch(() => null);
       if (cancelled) return;
 
-      const h1Smc = h1Res ? computeSmcAnalysis(h1Res.klines) : null;
-      const h4Smc = h4Res ? computeSmcAnalysis(h4Res.klines) : null;
-      const dSmc = dRes ? computeSmcAnalysis(dRes.klines) : null;
+      const closedM15 = m15Res ? filterClosedSmcKlines(m15Res.klines, '15') : null;
+      const closedH1 = h1Res ? filterClosedSmcKlines(h1Res.klines, '60') : null;
+      const closedH4 = h4Res ? filterClosedSmcKlines(h4Res.klines, '240') : null;
+      const closedD = dRes ? filterClosedSmcKlines(dRes.klines, 'D') : null;
+
+      const h1Smc = closedH1 ? computeSmcAnalysis(closedH1) : null;
+      const h4Smc = closedH4 ? computeSmcAnalysis(closedH4) : null;
+      const dSmc = closedD ? computeSmcAnalysis(closedD) : null;
+
+      const sigOf = (bars: BybitKline[] | null) => {
+        if (!bars || bars.length === 0) return '';
+        const last = bars[bars.length - 1];
+        return `${bars.length}:${last.time}:${last.close}`;
+      };
+      lastHtfClosedSigRef.current = {
+        '60': sigOf(closedH1),
+        '240': sigOf(closedH4),
+        D: sigOf(closedD),
+      };
 
       htfBuffersRef.current = {
         symbol,
@@ -5828,7 +5920,7 @@ export const TradingChartPane = memo(function TradingChartPane({
       };
 
       setMtfBias({
-        '15': m15Res ? computeSmcAnalysis(m15Res.klines).bias : 'Neutral',
+        '15': closedM15 ? computeSmcAnalysis(closedM15).bias : 'Neutral',
         '60': h1Smc ? h1Smc.bias : 'Neutral',
         '240': h4Smc ? h4Smc.bias : 'Neutral',
         D: dSmc ? dSmc.bias : 'Neutral',
@@ -5995,12 +6087,15 @@ export const TradingChartPane = memo(function TradingChartPane({
           return;
         }
 
-        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        if (!msg.data.confirm && nowMs - store.lastCheckAt[tf] < 1_000) return;
-        store.lastCheckAt[tf] = nowMs;
+        // Strictly evaluate MTF SMC structure on confirmed/closed candles only (no repainting, no main-thread tick storm)
+        const closedBuf = filterClosedSmcKlines(buf, tf);
+        const lastClosed = closedBuf.length > 0 ? closedBuf[closedBuf.length - 1] : null;
+        const closedSig = lastClosed ? `${closedBuf.length}:${lastClosed.time}:${lastClosed.close}` : '';
+        if (!closedSig || closedSig === lastHtfClosedSigRef.current[tf]) return;
+        lastHtfClosedSigRef.current[tf] = closedSig;
 
         const prevIds = store.breakIdsByTf[tf];
-        const analysis = computeSmcAnalysis(buf);
+        const analysis = computeSmcAnalysis(closedBuf);
         const nextIds = new Set(analysis.structureBreaks.map((b) => b.id));
         store.breakIdsByTf[tf] = nextIds;
 
@@ -6009,7 +6104,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         );
 
         if (!prevIds) return;
-        const latestCandleTimeSec = buf[buf.length - 1]?.time ?? 0;
+        const latestCandleTimeSec = lastClosed?.time ?? 0;
         const newBreaks = detectNewLiveStructureBreaks({
           prevIds,
           currentBreaks: analysis.structureBreaks,
@@ -6360,18 +6455,23 @@ export const TradingChartPane = memo(function TradingChartPane({
     if (canIncrementalUpdate) {
       feed.setTickSize(tickSize);
       feed.pushBar(lastCandle);
-      // Sync live priceMintick & Long/Short position diagonal arrow + open PnL pill immediately on candle tick
+      // Only update price precision when tickSize changed, and avoid redundant drawing renders while dragging
       const native = getVelaNativeRenderer(chart);
-      native?.setPricePrecision?.(tickSize);
-      const drawings = native?.userDrawings?.drawings;
-      if (
-        Array.isArray(drawings) &&
-        drawings.some((d) => d && d.visible !== false && isVelaPositionType(typeof d.type === 'string' ? d.type : null))
-      ) {
-        try {
-          native?.userDrawings?.render?.();
-        } catch {
-          // Safe guard
+      if (lastAppliedTickSizeRef.current !== tickSize) {
+        lastAppliedTickSizeRef.current = tickSize;
+        native?.setPricePrecision?.(tickSize);
+      }
+      if (!isVelaChartDragging(chart)) {
+        const drawings = native?.userDrawings?.drawings;
+        if (
+          Array.isArray(drawings) &&
+          drawings.some((d) => d && d.visible !== false && isVelaPositionType(typeof d.type === 'string' ? d.type : null))
+        ) {
+          try {
+            native?.userDrawings?.render?.();
+          } catch {
+            // Safe guard
+          }
         }
       }
     } else {
@@ -7059,7 +7159,6 @@ export const TradingChartPane = memo(function TradingChartPane({
     chartType,
     priceScale,
     tickSize,
-    ticker?.lastPrice,
     scheduleOverlayDraw,
   ]);
 

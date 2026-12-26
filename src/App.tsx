@@ -6625,6 +6625,7 @@ export default function App() {
           if (Object.keys(localSyncMap).length > 0) {
             scheduleDrawingsPushRef.current?.(200);
           }
+          reconcileAutoTradeDrawingsFromLogsRef.current?.();
         }
       }
       if (Array.isArray(ws?.scripts) && ws.scripts.length > 0) setCustomScripts(ws.scripts);
@@ -7158,6 +7159,7 @@ export default function App() {
           if (Object.keys(localSyncMap).length > 0) {
             scheduleDrawingsPushRef.current?.(150);
           }
+          reconcileAutoTradeDrawingsFromLogsRef.current?.();
           return;
         }
         const wasHydrated = firebaseDrawingsHydratedRef.current;
@@ -8517,7 +8519,14 @@ export default function App() {
   }, [paperAccount]);
 
   reconcileAutoTradeDrawingsFromLogsRef.current = () => {
-    if (!backendDrawingsHydratedRef.current && !firebaseDrawingsHydratedRef.current) return;
+    const expectsCloudHydration = Boolean(firebaseUserRef.current || getAccessToken());
+    if (
+      expectsCloudHydration &&
+      !backendDrawingsHydratedRef.current &&
+      !firebaseDrawingsHydratedRef.current
+    ) {
+      return;
+    }
     const logs = autoTradeLogsRef.current;
     if (!Array.isArray(logs) || logs.length === 0) return;
     try {

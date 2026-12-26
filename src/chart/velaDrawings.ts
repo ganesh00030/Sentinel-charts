@@ -469,6 +469,7 @@ const SHORT_POSITION_ICON =
   '<svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="2.5" width="12" height="5.5" rx="1" fill="#787B86" fill-opacity="0.22" stroke="#94a3b8"/><rect x="3" y="8" width="12" height="7" rx="1" fill="#f43f5e" fill-opacity="0.28" stroke="#f43f5e"/><line x1="2" y1="8" x2="16" y2="8" stroke="#e2e8f0" stroke-width="1.5"/><path d="M9 10V13M7.2 11.4L9 13.2L10.8 11.4" stroke="#f43f5e" stroke-width="1.3"/></svg>';
 
 let iconsRegistered = false;
+let positionToolsRegistered = false;
 
 interface VelaPositionInstanceLike {
   type: string;
@@ -586,13 +587,14 @@ function buildOneTapPositionAnchors(
 }
 
 export function registerSentinelDrawingIcons(): void {
-  if (iconsRegistered) return;
+  if (iconsRegistered && positionToolsRegistered) return;
   iconsRegistered = true;
   try {
     // Configure Vela's built-in PositionTool default R:R to 1:2.1, enforce strict non-crossing SL/TP,
     // increase mobile touch handle hit-radius, and register separate Long Position & Short Position tools.
     const posMeta = getDrawingType('position');
-    if (posMeta) {
+    if (posMeta && !positionToolsRegistered) {
+      positionToolsRegistered = true;
       const probe = posMeta.create({
         id: '__sentinel_rr_probe',
         type: 'position',
