@@ -3959,12 +3959,12 @@ export default function App() {
 
   useEffect(() => {
     if (tradeBrokerMode !== 'bybit' || !user || !anyBybitConnected) return;
-    const intervalMs = hasBybitActiveOrdersOrPositions ? 25_000 : 180_000;
+    const intervalMs = hasBybitActiveOrdersOrPositions ? 10_000 : 60_000;
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       bybitDashPollCountRef.current += 1;
       const includeHistory =
-        !hasBybitActiveOrdersOrPositions || bybitDashPollCountRef.current % 5 === 0;
+        !hasBybitActiveOrdersOrPositions || bybitDashPollCountRef.current % 3 === 0;
       void refreshBybitAccount({ includeHistory, light: true });
     }, intervalMs);
     return () => window.clearInterval(timer);

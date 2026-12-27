@@ -952,7 +952,11 @@ export const TradingChartPane = memo(function TradingChartPane({
   const countdownTimeTextRef = useRef<HTMLDivElement | null>(null);
   const liveClockTextRef = useRef<HTMLSpanElement | null>(null);
   const liveTickCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingLivePriceRef = useRef<{ symbol: string; interval: BybitInterval; price: number } | null>(null);
+  const pendingLiveKlineRef = useRef<{
+    symbol: string;
+    interval: BybitInterval;
+    bar: BybitKline;
+  } | null>(null);
   const initialLoadPendingRef = useRef(false);
   const pendingInitialWsBarsRef = useRef<{
     symbol: string;
@@ -5374,6 +5378,61 @@ export const TradingChartPane = memo(function TradingChartPane({
         };
         return;
       }
+
+      // 60fps fast-path: push live unconfirmed updates to the current forming bar directly
+      // to Vela's canvas feed without triggering full React indicator recomputes on every tick.
+      const curItems = klinesRef.current;
+      const curLast = curItems.length > 0 ? curItems[curItems.length - 1] : null;
+      if (incoming.length === 1 && curLast) {
+        const bar = incoming[0];
+        if (!bar.confirm && bar.time === curLast.time) {
+          const prevPending =
+            pendingLiveKlineRef.current &&
+            pendingLiveKlineRef.current.symbol === reqSym &&
+            pendingLiveKlineRef.current.interval === reqTf &&
+            pendingLiveKlineRef.current.bar.time === bar.time
+              ? pendingLiveKlineRef.current.bar
+              : curLast;
+          if (
+            prevPending.close === bar.close &&
+            prevPending.high === bar.high &&
+            prevPending.low === bar.low &&
+            prevPending.open === bar.open &&
+            prevPending.volume === bar.volume &&
+            prevPending.turnover === bar.turnover
+          ) {
+            return;
+          }
+          try {
+            feedRef.current?.pushBar(bar);
+          } catch {
+            // Safe guard
+          }
+          if (countdownPriceTextRef.current) {
+            countdownPriceTextRef.current.textContent = formatPrice(
+              bar.close,
+              priceScaleRef.current
+            );
+          }
+          scheduleOverlayDraw();
+          pendingLiveKlineRef.current = { symbol: reqSym, interval: reqTf, bar };
+          if (!liveTickCommitTimerRef.current) {
+            liveTickCommitTimerRef.current = setTimeout(() => {
+              liveTickCommitTimerRef.current = null;
+              flushPendingLiveKline();
+            }, 500);
+          }
+          return;
+        }
+      }
+
+      // Confirmed candle close, new UTC bucket, or historical backfill -> commit immediately
+      if (liveTickCommitTimerRef.current) {
+        clearTimeout(liveTickCommitTimerRef.current);
+        liveTickCommitTimerRef.current = null;
+      }
+      pendingLiveKlineRef.current = null;
+
       setKlineState((prev) => {
         if (prev.symbol !== reqSym || prev.interval !== reqTf) return prev;
         const items = prev.items;
@@ -5448,37 +5507,42 @@ export const TradingChartPane = memo(function TradingChartPane({
       });
     };
 
-    const flushPendingLivePrice = () => {
-      const pending = pendingLivePriceRef.current;
+    const flushPendingLiveKline = () => {
+      const pending = pendingLiveKlineRef.current;
       if (!pending) return;
       if (isVelaChartDragging(chartRef.current)) {
         if (!liveTickCommitTimerRef.current) {
           liveTickCommitTimerRef.current = setTimeout(() => {
             liveTickCommitTimerRef.current = null;
-            flushPendingLivePrice();
-          }, 250);
+            flushPendingLiveKline();
+          }, 200);
         }
         return;
       }
-      pendingLivePriceRef.current = null;
-      const { symbol: reqSym, interval: reqTf, price: px } = pending;
+      pendingLiveKlineRef.current = null;
+      const { symbol: reqSym, interval: reqTf, bar } = pending;
       setKlineState((prev) => {
         if (prev.symbol !== reqSym || prev.interval !== reqTf || prev.items.length === 0) {
           return prev;
         }
         const items = prev.items;
         const last = items[items.length - 1];
-        if (last.close === px && px <= last.high && px >= last.low) {
+        if (bar.time !== last.time) {
           return prev;
         }
-        const updatedLast: BybitKline = {
-          ...last,
-          close: px,
-          high: Math.max(last.high, px),
-          low: Math.min(last.low, px),
-        };
+        if (
+          last.close === bar.close &&
+          last.high === bar.high &&
+          last.low === bar.low &&
+          last.open === bar.open &&
+          last.volume === bar.volume &&
+          last.turnover === bar.turnover &&
+          last.confirm === bar.confirm
+        ) {
+          return prev;
+        }
         const copy = items.slice(0, -1);
-        copy.push(updatedLast);
+        copy.push(bar);
         return { symbol: reqSym, interval: reqTf, items: copy };
       });
     };
@@ -5498,7 +5562,7 @@ export const TradingChartPane = memo(function TradingChartPane({
             clearTimeout(liveTickCommitTimerRef.current);
             liveTickCommitTimerRef.current = null;
           }
-          pendingLivePriceRef.current = null;
+          pendingLiveKlineRef.current = null;
           setKlineState((prev) => {
             if (prev.symbol !== reqSym || prev.interval !== reqTf || prev.items.length === 0) {
               return prev;
@@ -5528,14 +5592,21 @@ export const TradingChartPane = memo(function TradingChartPane({
         }
 
         // Fast-path 60fps canvas + axis price update without triggering React indicator recompute storm
-        if (curLast.close === px && px <= curLast.high && px >= curLast.low) {
+        const baseBar =
+          pendingLiveKlineRef.current &&
+          pendingLiveKlineRef.current.symbol === reqSym &&
+          pendingLiveKlineRef.current.interval === reqTf &&
+          pendingLiveKlineRef.current.bar.time === curLast.time
+            ? pendingLiveKlineRef.current.bar
+            : curLast;
+        if (baseBar.close === px && px <= baseBar.high && px >= baseBar.low) {
           return;
         }
         const updatedLast: BybitKline = {
-          ...curLast,
+          ...baseBar,
           close: px,
-          high: Math.max(curLast.high, px),
-          low: Math.min(curLast.low, px),
+          high: Math.max(baseBar.high, px),
+          low: Math.min(baseBar.low, px),
         };
         try {
           feedRef.current?.pushBar(updatedLast);
@@ -5547,12 +5618,12 @@ export const TradingChartPane = memo(function TradingChartPane({
         }
         scheduleOverlayDraw();
 
-        pendingLivePriceRef.current = { symbol: reqSym, interval: reqTf, price: px };
+        pendingLiveKlineRef.current = { symbol: reqSym, interval: reqTf, bar: updatedLast };
         if (!liveTickCommitTimerRef.current) {
           liveTickCommitTimerRef.current = setTimeout(() => {
             liveTickCommitTimerRef.current = null;
-            flushPendingLivePrice();
-          }, 750);
+            flushPendingLiveKline();
+          }, 500);
         }
         return;
       }
@@ -5651,7 +5722,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         clearTimeout(liveTickCommitTimerRef.current);
         liveTickCommitTimerRef.current = null;
       }
-      pendingLivePriceRef.current = null;
+      pendingLiveKlineRef.current = null;
       clearInterval(watchdogTimer);
       unsub();
       wsClient.unsubscribe([topic]);

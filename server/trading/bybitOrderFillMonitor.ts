@@ -17,10 +17,10 @@ import {
 } from '../bybit/privateClient.ts';
 import { isBybitPositionTpSlOrder } from '../../src/lib/bybitPnl.ts';
 
-const POLL_TICK_MS = 10_000;
-const ACTIVE_POLL_INTERVAL_MS = 15_000;
-const IDLE_POLL_INTERVAL_MS = 5 * 60_000;
-const IDLE_EXEC_SWEEP_MS = 5 * 60_000;
+const POLL_TICK_MS = 5_000;
+const ACTIVE_POLL_INTERVAL_MS = 5_000;
+const IDLE_POLL_INTERVAL_MS = 60_000;
+const IDLE_EXEC_SWEEP_MS = 60_000;
 const PENDING_DISAPPEARED_GRACE_MS = 25_000;
 const PLACED_ORDER_TTL_MS = 60 * 60_000;
 const MAX_CONCURRENT_POLLS = 3;

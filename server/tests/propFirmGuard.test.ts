@@ -981,7 +981,7 @@ test('findRecentOppositeClosedPosition blocks opposite-side reversal strictly wi
 
 test('executeCopiedTrade enforces 15m anti-reversal cooldown across bybit_1 and bybit_2 and prevents ROTATE_ALTERNATING bypass', async () => {
   const { db, userId, cleanup } = makeTempDb();
-  const baseNow = Date.UTC(2026, 11, 27, 14, 0, 0);
+  const baseNow = Date.now();
   let clockMs = baseNow;
   const b1 = makeMockState(10_000);
   const b2 = makeMockState(10_000);

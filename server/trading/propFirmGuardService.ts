@@ -34,9 +34,9 @@ import { randomUUID } from 'node:crypto';
 
 const BYBIT_SLOTS: readonly BybitAccountSlot[] = ['bybit_1', 'bybit_2'] as const;
 const SOFT_WARNING_RATIO = 0.75;
-const DEFAULT_POLL_INTERVAL_MS = 20_000;
-const DEFAULT_IDLE_POLL_INTERVAL_MS = 120_000;
-const CLOSED_PNL_REFRESH_INTERVAL_MS = 5 * 60_000;
+const DEFAULT_POLL_INTERVAL_MS = 10_000;
+const DEFAULT_IDLE_POLL_INTERVAL_MS = 45_000;
+const CLOSED_PNL_REFRESH_INTERVAL_MS = 60_000;
 const ERROR_BACKOFF_BASE_MS = 30_000;
 const ERROR_BACKOFF_MAX_MS = 5 * 60_000;
 const LOCK_RELEASE_GRACE_MS = 15_000;

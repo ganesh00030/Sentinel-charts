@@ -597,8 +597,8 @@ test('PropFirmGuardService slows idle polls, caches closedPnl, shares snapshots,
 
     const svc = new PropFirmGuardService(db, {
       nowMs: () => nowMs,
-      pollIntervalMs: 20_000,
-      idlePollIntervalMs: 120_000,
+      pollIntervalMs: 10_000,
+      idlePollIntervalMs: 45_000,
       onAccountSnapshot: () => {
         sharedSnapshots += 1;
       },
@@ -666,8 +666,8 @@ test('PropFirmGuardService slows idle polls, caches closedPnl, shares snapshots,
     await svc.syncAccount(user.id, 'bybit_1', { respectCadence: true });
     assert.equal(walletCalls, 1);
 
-    // 3. Idle account polls after 120s, but skips closedPnl because positions are unchanged and <5m elapsed
-    nowMs += 95_000;
+    // 3. Idle account polls after 46s, but skips closedPnl because positions are unchanged and <60s elapsed
+    nowMs += 16_000;
     await svc.syncAccount(user.id, 'bybit_1', { respectCadence: true });
     assert.equal(walletCalls, 2);
     assert.equal(closedPnlCalls, 1);
@@ -694,8 +694,8 @@ test('PropFirmGuardService slows idle polls, caches closedPnl, shares snapshots,
     });
     assert.equal(afterLight.dailyState.realizedPnl, 50);
 
-    // 5. After 5 minutes elapsed, closedPnl refreshes automatically
-    nowMs += 5 * 60_000;
+    // 5. After 60 seconds elapsed, closedPnl refreshes automatically
+    nowMs += 60_000;
     await svc.syncAccount(user.id, 'bybit_1', { respectCadence: true });
     assert.equal(closedPnlCalls, 2);
   } finally {
