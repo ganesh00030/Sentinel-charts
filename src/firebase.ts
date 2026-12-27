@@ -29,7 +29,8 @@ export const firebaseApp: FirebaseApp | null = isFirebaseConfigured
 function createFirestoreDb(app: FirebaseApp | null): Firestore | null {
   if (!app) return null;
   const rawDatabaseId = resolvedFirebaseConfig.firestoreDatabaseId?.trim();
-  const databaseId = rawDatabaseId && rawDatabaseId !== '(default)' ? rawDatabaseId : undefined;
+  const databaseId =
+    rawDatabaseId && rawDatabaseId.toLowerCase() !== '(default)' ? rawDatabaseId : undefined;
   if (typeof window === 'undefined') {
     return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
   }
