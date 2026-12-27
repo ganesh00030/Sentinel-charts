@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AlertLogRecord, BybitKline } from '../../shared/types.ts';
+import { computeSmcAnalysis } from '../chart/smc.ts';
 import {
   areKlinesFresh,
   buildAutoTradeDedupKey,
@@ -15,6 +16,7 @@ import {
   getClosedKlines,
   getSmcTimeframeDurationMs,
   hasMatchingAutoTradePositionDrawing,
+  isInternalStructureLimitEvent,
   isPaperFillBracketValid,
   matchAlertToAutoTrade,
   normalizeAlertTimeframe,
@@ -22,6 +24,7 @@ import {
   quantizePriceToTick,
   quantizeQtyToStep,
   resolveFreshPaperFillPrice,
+  resolveInternalStructureLimitEntry,
 } from './autoTradeEngine.ts';
 
 function makeTrendingKlines(count: number, startPrice = 100, step = 0.5): BybitKline[] {
@@ -740,6 +743,308 @@ test('isPaperFillBracketValid rejects crossed or missing stop loss and allows va
     }),
     true
   );
+});
+
+function makeOhlcBar(time: number, open: number, high: number, low: number, close: number): BybitKline {
+  return {
+    time,
+    startTimeMs: time * 1000,
+    open,
+    high,
+    low,
+    close,
+    volume: 1000,
+    turnover: 1000 * close,
+  };
+}
+
+function buildInternalStructureBars(params: {
+  direction: 'bull' | 'bear';
+  withFvg: boolean;
+}): BybitKline[] {
+  const baseSec = 1_700_000_000;
+  const bars: BybitKline[] = [];
+  const push = (o: number, h: number, l: number, c: number) => {
+    const t = baseSec + bars.length * 900;
+    bars.push(makeOhlcBar(t, o, h, l, c));
+  };
+
+  if (params.direction === 'bull') {
+    // Establish initial bullish internal bias, then flip bearish with a clean internal CHoCH low break
+    for (let i = 0; i < 8; i += 1) push(100 + i * 0.4, 101 + i * 0.4, 99.5 + i * 0.4, 100.5 + i * 0.4);
+    for (let i = 0; i < 8; i += 1) push(104 - i * 0.7, 104.5 - i * 0.7, 103 - i * 0.7, 103.5 - i * 0.7);
+    // Swing high pivot for upcoming bullish CHoCH around 105.00
+    push(98.5, 102.0, 98.0, 101.8);
+    push(101.8, 105.0, 101.5, 104.4);
+    // Pullback >= 5 bars so internal high (105.0) is confirmed while keeping lows tight
+    push(104.4, 104.6, 102.8, 103.0);
+    push(103.0, 103.5, 101.6, 102.0);
+    push(102.0, 102.6, 100.2, 100.8);
+    push(100.8, 101.2, 97.5, 98.2);
+    push(98.2, 99.0, 96.5, 98.6);
+    push(98.6, 99.8, 97.8, 99.5);
+    push(99.5, 100.8, 99.0, 100.4);
+
+    if (params.withFvg) {
+      // Strong impulse leaving a bullish FVG: low[break] > high[prev2]
+      push(100.4, 101.5, 100.0, 101.2); // prev2 (high = 101.5)
+      push(101.2, 104.8, 101.1, 104.5); // middle displacement candle
+      push(104.5, 107.2, 103.4, 106.5); // break candle: low 103.4 > 101.5 -> FVG [101.5, 103.4], close 106.5 > 105.0
+    } else {
+      // Overlapping staircase break leaving NO bullish FVG inside the leg
+      push(100.4, 101.8, 99.7, 101.5); // low 99.7 <= prev2 high (99.8)
+      push(101.5, 103.0, 100.6, 102.7); // low 100.6 <= prev2 high (100.8)
+      push(102.7, 104.2, 101.6, 103.9); // low 101.6 <= prev2 high (101.8)
+      push(103.9, 105.8, 102.8, 105.5); // low 102.8 <= prev2 high (103.0)
+    }
+    return bars;
+  }
+
+  // Bearish internal CHoCH setup: establish bullish internal bias first by breaking above 122.0, then break pivot low 115.0
+  for (let i = 0; i < 8; i += 1) push(120 - i * 0.4, 120.5 - i * 0.4, 119 - i * 0.4, 119.5 - i * 0.4);
+  for (let i = 0; i < 8; i += 1) push(116 + i * 0.7, 117 + i * 0.7, 115.5 + i * 0.7, 116.5 + i * 0.7);
+  push(121.5, 122.0, 118.0, 118.2);
+  push(118.2, 118.5, 115.0, 115.6); // pivot low = 115.0
+  push(115.6, 117.2, 115.4, 117.0);
+  push(117.0, 118.4, 116.5, 118.0);
+  push(118.0, 119.8, 117.4, 119.2);
+  push(119.2, 122.5, 118.8, 122.2); // closes above prior internal high (122.0) -> sets internalBiasNum = +1
+  push(122.2, 123.5, 121.0, 121.4);
+  push(121.4, 122.2, 120.2, 120.5);
+  push(120.5, 121.0, 119.2, 119.6);
+
+  if (params.withFvg) {
+    // Bearish impulse leaving bearish FVG: high[break] < low[prev2]
+    push(119.6, 120.0, 118.5, 118.8); // prev2 (low = 118.5)
+    push(118.8, 118.9, 115.2, 115.5); // middle displacement candle
+    push(115.5, 116.6, 112.8, 113.5); // break candle: high 116.6 < 118.5 -> FVG [116.6, 118.5], close 113.5 < 115.0
+  } else {
+    push(119.6, 121.2, 118.2, 118.5); // high 121.2 >= prev2 low (121.0)
+    push(118.5, 120.4, 117.0, 117.3); // high 120.4 >= prev2 low (120.2)
+    push(117.3, 119.4, 115.8, 116.1); // high 119.4 >= prev2 low (119.2)
+    push(116.1, 118.4, 114.2, 114.5); // high 118.4 >= prev2 low (118.2)
+  }
+  return bars;
+}
+
+test('internal CHoCH / 1st BOS auto-trade uses Limit at FVG edge when present, or CHoCH/BOS line otherwise', () => {
+  const tickSize = 0.05;
+  const instrument = { priceScale: 2, tickSize, qtyStep: 0.01, minOrderQty: 0.01, maxLeverage: 50 };
+  const baseCfg = {
+    ...createDefaultAutoTradeConfig(),
+    enabled: true,
+    slMode: 'atr' as const,
+    atrPeriod: 14,
+    atrMultiplier: 1.5,
+    fixedRrRatio: 2,
+    riskMode: 'risk_usd' as const,
+    riskValue: 50,
+    leverage: 10,
+  };
+
+  assert.equal(isInternalStructureLimitEvent(['internal_choch']), true);
+  assert.equal(isInternalStructureLimitEvent(['internal_bos_first']), true);
+  assert.equal(isInternalStructureLimitEvent(['ema_rsi_trend']), false);
+
+  // 1) Bullish internal CHoCH WITH unmitigated bullish FVG -> Limit Buy at FVG top
+  const bullFvgBars = buildInternalStructureBars({ direction: 'bull', withFvg: true });
+  const bullFvgSmc = computeSmcAnalysis(bullFvgBars, [], {
+    mode: 'historical',
+    swingLen: 50,
+    internalLen: 5,
+    fvgAuto: false,
+  });
+  const bullFvgBrk = [...bullFvgSmc.structureBreaks]
+    .reverse()
+    .find((b) => b.tier === 'internal' && b.direction === 'bull' && b.kind === 'CHoCH');
+  assert.ok(bullFvgBrk, 'Expected bullish internal CHoCH break in synthetic bars');
+
+  const bullFvgAfterMs = (bullFvgBars[bullFvgBars.length - 1].time + 900) * 1000 + 2000;
+  const bullFvgResolved = resolveInternalStructureLimitEntry({
+    rawClosed: bullFvgBars,
+    side: 'Buy',
+    matchedEvents: ['internal_choch'],
+    tickSize,
+  });
+  assert.ok(bullFvgResolved);
+  assert.equal(bullFvgResolved.orderType, 'Limit');
+  assert.ok(bullFvgResolved.fvg !== null);
+  assert.equal(bullFvgResolved.entryPrice, quantizePriceToTick(bullFvgResolved.fvg!.top, tickSize, 'floor'));
+  assert.equal(bullFvgResolved.entrySource, 'FVG Top (Int. Swing)');
+
+  const bullFvgSetup = computeAutoTradeSetup({
+    symbol: 'SOLUSDT',
+    interval: '15',
+    klines: bullFvgBars,
+    side: 'Buy',
+    config: baseCfg,
+    matchedEvents: ['internal_choch'],
+    accountBalanceUsd: 10_000,
+    instrument,
+    nowMs: bullFvgAfterMs,
+  });
+  assert.equal(bullFvgSetup.valid, true);
+  assert.equal(bullFvgSetup.orderType, 'Limit');
+  assert.equal(bullFvgSetup.entryPrice, bullFvgResolved.entryPrice);
+  assert.equal(bullFvgSetup.entryPrice < bullFvgBars[bullFvgBars.length - 1].close, true);
+  assert.ok(bullFvgSetup.stopLoss < bullFvgSetup.entryPrice);
+  assert.ok(bullFvgSetup.takeProfit !== null && bullFvgSetup.takeProfit > bullFvgSetup.entryPrice);
+  assert.ok(Math.abs(bullFvgSetup.slDist - (bullFvgSetup.entryPrice - bullFvgSetup.stopLoss)) < 1e-6);
+
+  // 2) Bullish internal CHoCH WITHOUT FVG -> Limit Buy at CHoCH line price
+  const bullLineBars = buildInternalStructureBars({ direction: 'bull', withFvg: false });
+  const bullLineSmc = computeSmcAnalysis(bullLineBars, [], {
+    mode: 'historical',
+    swingLen: 50,
+    internalLen: 5,
+    fvgAuto: false,
+  });
+  const bullLineBrk = [...bullLineSmc.structureBreaks]
+    .reverse()
+    .find((b) => b.tier === 'internal' && b.direction === 'bull' && b.kind === 'CHoCH');
+  assert.ok(bullLineBrk, 'Expected bullish internal CHoCH break without FVG');
+  const bullLineResolved = resolveInternalStructureLimitEntry({
+    rawClosed: bullLineBars,
+    side: 'Buy',
+    matchedEvents: ['internal_choch'],
+    tickSize,
+  });
+  assert.ok(bullLineResolved);
+  assert.equal(bullLineResolved.fvg, null);
+  assert.equal(bullLineResolved.entryPrice, quantizePriceToTick(bullLineBrk!.price, tickSize, 'floor'));
+  assert.equal(bullLineResolved.entrySource, 'Int. CHoCH Line');
+
+  // 3) Bearish internal CHoCH WITH unmitigated bearish FVG -> Limit Sell at FVG bottom (low)
+  const bearFvgBars = buildInternalStructureBars({ direction: 'bear', withFvg: true });
+  const bearFvgAfterMs = (bearFvgBars[bearFvgBars.length - 1].time + 900) * 1000 + 2000;
+  const bearFvgResolved = resolveInternalStructureLimitEntry({
+    rawClosed: bearFvgBars,
+    side: 'Sell',
+    matchedEvents: ['internal_choch'],
+    tickSize,
+  });
+  assert.ok(bearFvgResolved);
+  assert.equal(bearFvgResolved.orderType, 'Limit');
+  assert.ok(bearFvgResolved.fvg !== null);
+  assert.equal(bearFvgResolved.entryPrice, quantizePriceToTick(bearFvgResolved.fvg!.bottom, tickSize, 'ceil'));
+  assert.equal(bearFvgResolved.entrySource, 'FVG Low (Int. Swing)');
+
+  const bearFvgSetup = computeAutoTradeSetup({
+    symbol: 'SOLUSDT',
+    interval: '15',
+    klines: bearFvgBars,
+    side: 'Sell',
+    config: baseCfg,
+    matchedEvents: ['internal_choch'],
+    accountBalanceUsd: 10_000,
+    instrument,
+    nowMs: bearFvgAfterMs,
+  });
+  assert.equal(bearFvgSetup.valid, true);
+  assert.equal(bearFvgSetup.orderType, 'Limit');
+  assert.equal(bearFvgSetup.entryPrice, bearFvgResolved.entryPrice);
+  assert.ok(bearFvgSetup.stopLoss > bearFvgSetup.entryPrice);
+  assert.ok(bearFvgSetup.takeProfit !== null && bearFvgSetup.takeProfit < bearFvgSetup.entryPrice);
+
+  // 4) Bearish internal CHoCH WITHOUT FVG -> Limit Sell at CHoCH line price
+  const bearLineBars = buildInternalStructureBars({ direction: 'bear', withFvg: false });
+  const bearLineSmc = computeSmcAnalysis(bearLineBars, [], {
+    mode: 'historical',
+    swingLen: 50,
+    internalLen: 5,
+    fvgAuto: false,
+  });
+  const bearLineBrk = [...bearLineSmc.structureBreaks]
+    .reverse()
+    .find((b) => b.tier === 'internal' && b.direction === 'bear' && b.kind === 'CHoCH');
+  assert.ok(bearLineBrk, 'Expected bearish internal CHoCH break without FVG');
+  const bearLineResolved = resolveInternalStructureLimitEntry({
+    rawClosed: bearLineBars,
+    side: 'Sell',
+    matchedEvents: ['internal_choch'],
+    tickSize,
+  });
+  assert.ok(bearLineResolved);
+  assert.equal(bearLineResolved.fvg, null);
+  assert.equal(bearLineResolved.entryPrice, quantizePriceToTick(bearLineBrk!.price, tickSize, 'ceil'));
+  assert.equal(bearLineResolved.entrySource, 'Int. CHoCH Line');
+
+  // 5) Non-structure event stays Market at closed candle close
+  const marketSetup = computeAutoTradeSetup({
+    symbol: 'SOLUSDT',
+    interval: '15',
+    klines: bullFvgBars,
+    side: 'Buy',
+    config: baseCfg,
+    matchedEvents: ['ema_rsi_trend'],
+    accountBalanceUsd: 10_000,
+    instrument,
+    nowMs: bullFvgAfterMs,
+  });
+  assert.equal(marketSetup.valid, true);
+  assert.equal(marketSetup.orderType, 'Market');
+  assert.equal(
+    marketSetup.entryPrice,
+    quantizePriceToTick(bullFvgBars[bullFvgBars.length - 1].close, tickSize, 'round')
+  );
+
+  // 6) Alert text detection in rules mode infers internal_choch / internal_bos_first
+  const rulesCfg = {
+    ...baseCfg,
+    strategyFocus: 'rules' as const,
+    selectedRuleIds: ['rule-int-1'],
+    timeframes: ['15m' as const],
+  };
+  const chochMatch = matchAlertToAutoTrade(
+    {
+      id: 'l-int-1',
+      alertId: 'rule-int-1',
+      symbol: 'SOLUSDT',
+      triggerPrice: 105,
+      ruleName: 'Internal CHoCH Sniper',
+      message: 'M15 Bullish Internal CHoCH confirmed',
+      deliveredChannels: ['in_app'],
+      triggeredAt: new Date().toISOString(),
+      timeframe: '15m',
+      direction: 'bullish',
+      symbols: ['SOLUSDT'],
+    },
+    rulesCfg
+  );
+  assert.equal(chochMatch.matched, true);
+  assert.ok(chochMatch.matchedEvents.includes('internal_choch'));
+
+  const firstBosMatch = matchAlertToAutoTrade(
+    {
+      id: 'l-int-2',
+      alertId: 'rule-int-1',
+      symbol: 'SOLUSDT',
+      triggerPrice: 108,
+      ruleName: 'Internal 1st BOS Sniper',
+      message: 'M15 Bearish Internal 1st BOS confirmed',
+      deliveredChannels: ['in_app'],
+      triggeredAt: new Date().toISOString(),
+      timeframe: '15m',
+      direction: 'bearish',
+      symbols: ['SOLUSDT'],
+    },
+    rulesCfg
+  );
+  assert.equal(firstBosMatch.matched, true);
+  assert.ok(firstBosMatch.matchedEvents.includes('internal_bos_first'));
+
+  // 7) Log summary shows Limit @ entry source
+  const summary = buildAutoTradeLogSummary({
+    status: 'filled',
+    strategyTag: 'RULE',
+    side: 'Buy',
+    timeframe: '15m',
+    orderType: 'Limit',
+    entrySource: 'FVG Top (Int. Swing)',
+    matchedEvents: ['internal_choch'],
+    slSource: '1.5× ATR(14)',
+  });
+  assert.match(summary, /Limit @ FVG Top \(Int\. Swing\)/);
 });
 
 

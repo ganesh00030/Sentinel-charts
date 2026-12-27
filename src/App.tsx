@@ -9145,6 +9145,7 @@ export default function App() {
                 side: match.side!,
                 config: cfg,
                 platform: 'paper',
+                matchedEvents: match.matchedEvents,
                 accountBalanceUsd: paperBal,
                 instrument,
                 fallbackEntryPrice: fallbackPrice,
@@ -9177,10 +9178,18 @@ export default function App() {
                   setupEntryPrice: paperSetup.entryPrice,
                   nowMs,
                 });
+                const isPaperRestingLimit =
+                  paperSetup.orderType === 'Limit' &&
+                  Number.isFinite(paperLivePrice) &&
+                  paperLivePrice > 0 &&
+                  (paperSetup.side === 'Buy'
+                    ? paperSetup.entryPrice < paperLivePrice
+                    : paperSetup.entryPrice > paperLivePrice);
+                const paperCheckPrice = isPaperRestingLimit ? paperSetup.entryPrice : paperLivePrice;
                 if (
                   !isPaperFillBracketValid({
                     side: paperSetup.side,
-                    fillPrice: paperLivePrice,
+                    fillPrice: paperCheckPrice,
                     stopLoss: paperSetup.stopLoss,
                     takeProfit: paperSetup.takeProfit,
                   })
@@ -9188,9 +9197,9 @@ export default function App() {
                   logSkipped(
                     'paper',
                     sym,
-                    `Live fill (${paperLivePrice || 'n/a'}) invalidated SL (${paperSetup.stopLoss}) or TP (${paperSetup.takeProfit ?? 'none'})`,
+                    `${isPaperRestingLimit ? 'Limit' : 'Live fill'} (${paperCheckPrice || 'n/a'}) invalidated SL (${paperSetup.stopLoss}) or TP (${paperSetup.takeProfit ?? 'none'})`,
                     {
-                      entryPrice: paperLivePrice || paperSetup.entryPrice || undefined,
+                      entryPrice: paperCheckPrice || paperSetup.entryPrice || undefined,
                       stopLoss: paperSetup.stopLoss || undefined,
                       takeProfit: paperSetup.takeProfit,
                       priceScale: paperSetup.priceScale,
@@ -9211,7 +9220,7 @@ export default function App() {
                     id: orderId,
                     symbol: sym,
                     side: paperSetup.side,
-                    orderType: 'Market' as const,
+                    orderType: paperSetup.orderType,
                     qty: paperSetup.qty,
                     entryPrice: paperSetup.entryPrice,
                     livePrice: paperLivePrice,
@@ -9258,7 +9267,7 @@ export default function App() {
                         symbol: sym,
                         timeframe: match.timeframe!,
                         side: paperSetup.side,
-                        entryPrice: paperLivePrice,
+                        entryPrice: paperCheckPrice,
                         stopLoss: paperSetup.stopLoss,
                         takeProfit: paperSetup.takeProfit,
                         candleTimeSec: paperSetup.candleTimeSec,
@@ -9276,7 +9285,7 @@ export default function App() {
                         symbol: sym,
                         timeframe: match.timeframe!,
                         side: paperSetup.side,
-                        entryPrice: paperLivePrice,
+                        entryPrice: paperCheckPrice,
                         stopLoss: paperSetup.stopLoss,
                         takeProfit: paperSetup.takeProfit,
                         priceScale: paperSetup.priceScale,
@@ -9308,11 +9317,16 @@ export default function App() {
                           strategyTag: match.strategyTag!,
                           side: paperSetup.side,
                           timeframe: match.timeframe!,
+                          orderType: paperSetup.orderType,
+                          entrySource: paperSetup.entrySource,
                           ruleName: log.ruleName,
                           matchedEvents: match.matchedEvents,
                           slSource: paperSetup.slSource,
                         }),
-                        reason: `${match.strategyTag} close entry (${paperSetup.slSource})`,
+                        reason:
+                          paperSetup.orderType === 'Limit'
+                            ? `${match.strategyTag} limit @ ${paperSetup.entrySource ?? 'structure'} (${paperSetup.slSource})`
+                            : `${match.strategyTag} close entry (${paperSetup.slSource})`,
                         orderId,
                       });
                     },
@@ -9357,6 +9371,7 @@ export default function App() {
                   side: match.side!,
                   config: cfg,
                   platform: entry.slot,
+                  matchedEvents: match.matchedEvents,
                   accountBalanceUsd: entry.balance,
                   instrument,
                   fallbackEntryPrice: fallbackPrice,
@@ -9413,7 +9428,7 @@ export default function App() {
                 const copyRes = await executePropGuardCopyTrade({
                   symbol: sym,
                   side: bybitSetup.side,
-                  orderType: 'Market',
+                  orderType: bybitSetup.orderType,
                   entryPrice: bybitSetup.entryPrice,
                   stopLoss: bybitSetup.stopLoss,
                   takeProfit: bybitSetup.takeProfit,
@@ -9518,12 +9533,17 @@ export default function App() {
                       strategyTag: match.strategyTag!,
                       side: bybitSetup.side,
                       timeframe: match.timeframe!,
+                      orderType: bybitSetup.orderType,
+                      entrySource: bybitSetup.entrySource,
                       ruleName: log.ruleName,
                       matchedEvents: match.matchedEvents,
                       slSource: bybitSetup.slSource,
                       reason: accRes.reason,
                     }),
-                    reason: `${copyRes.routingMode} · ${accRes.reason}`,
+                    reason:
+                      bybitSetup.orderType === 'Limit'
+                        ? `${copyRes.routingMode} · Limit @ ${bybitSetup.entrySource ?? 'structure'} · ${accRes.reason}`
+                        : `${copyRes.routingMode} · ${accRes.reason}`,
                     orderId: accRes.orderId,
                   });
                 }

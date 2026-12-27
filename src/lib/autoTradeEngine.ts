@@ -10,7 +10,12 @@ import type {
   SmcSentinelTimeframe,
 } from '../../shared/types.ts';
 import { computeATR } from '../chart/indicators.ts';
-import { extractLatestStructureExtremes } from '../chart/smc.ts';
+import {
+  computeSmcAnalysis,
+  extractLatestStructureExtremes,
+  type FairValueGap,
+  type StructureBreak,
+} from '../chart/smc.ts';
 import { deriveDecimalsFromTickSize } from './format.ts';
 
 export type AutoTradePlatform = 'paper' | BybitAccountSlot;
@@ -71,6 +76,8 @@ export const CSD_EVENT_ID_SET = new Set<string>(CSD_STRATEGY_EVENTS.map((e) => e
 const EVENT_SHORT_LABEL_MAP = new Map<string, string>([
   ...EMA_STRATEGY_EVENTS.map((e): [string, string] => [e.id, e.shortLabel]),
   ...CSD_STRATEGY_EVENTS.map((e): [string, string] => [e.id, e.shortLabel]),
+  ['internal_choch', 'Int. CHoCH'],
+  ['internal_bos_first', 'Int. 1st BOS'],
 ]);
 
 export function formatMatchedEventLabels(eventIds?: string[]): string[] {
@@ -91,6 +98,8 @@ export function buildAutoTradeLogSummary(params: {
   strategyTag: AutoTradeStrategyTag;
   side: 'Buy' | 'Sell';
   timeframe: SmcSentinelTimeframe;
+  orderType?: 'Market' | 'Limit';
+  entrySource?: string;
   ruleName?: string;
   matchedEvents?: string[];
   slSource?: string;
@@ -103,12 +112,16 @@ export function buildAutoTradeLogSummary(params: {
   if (params.ruleName?.trim()) triggerParts.push(`"${params.ruleName.trim()}"`);
   if (eventLabels.length > 0) triggerParts.push(eventLabels.join(' + '));
   const triggerDesc = triggerParts.length > 0 ? triggerParts.join(' · ') : `${params.strategyTag} signal`;
+  const entryDesc =
+    params.orderType === 'Limit'
+      ? `Limit${params.entrySource ? ` @ ${params.entrySource}` : ''}`
+      : 'entry';
 
   if (params.simulated) {
     return `Manual ${params.timeframe} ${dirLabel} paper test on last closed candle${params.slSource ? ` · SL via ${params.slSource}` : ''}.`;
   }
   if (params.status === 'filled') {
-    return `${params.timeframe} candle close confirmed ${triggerDesc} → ${dirLabel} entry${params.slSource ? `, SL via ${params.slSource}` : ''}.`;
+    return `${params.timeframe} candle close confirmed ${triggerDesc} → ${dirLabel} ${entryDesc}${params.slSource ? `, SL via ${params.slSource}` : ''}.`;
   }
   if (params.status === 'skipped') {
     return `${params.timeframe} ${triggerDesc} (${dirLabel}) skipped: ${params.reason || 'rule filter'}.`;
@@ -254,7 +267,9 @@ export interface AutoTradeComputedSetup {
   symbol: string;
   interval: BybitInterval;
   side: 'Buy' | 'Sell';
+  orderType: 'Market' | 'Limit';
   entryPrice: number;
+  entrySource?: string;
   stopLoss: number;
   takeProfit: number | null;
   slSource: string;
@@ -934,6 +949,9 @@ function inferEventsFromAlertText(log: AlertLogRecord): string[] {
   else if (hay.includes('price above ema 20 + ema 50') || hay.includes('above ema 20+50')) events.push('ema_above_20_50');
   else if (hay.includes('price below ema 20 + ema 50') || hay.includes('below ema 20+50')) events.push('ema_below_20_50');
 
+  if (/\binternal\s+choch\b/.test(hay)) events.push('internal_choch');
+  if (/\binternal\s+(?:1st|first)\s+bos\b|\b1st\s+bos\b/.test(hay)) events.push('internal_bos_first');
+
   return Array.from(new Set(events));
 }
 
@@ -1074,6 +1092,151 @@ export function buildAutoTradeDedupKey(params: {
   return `${params.symbol.toUpperCase()}|${params.timeframe}|${params.side}|${Math.round(params.closeTimeMs)}`;
 }
 
+export interface InternalStructureLimitEntry {
+  orderType: 'Limit';
+  entryPrice: number;
+  entrySource: string;
+  structureBreak: StructureBreak;
+  fvg: FairValueGap | null;
+}
+
+export function isInternalStructureLimitEvent(matchedEvents?: readonly string[]): boolean {
+  if (!Array.isArray(matchedEvents) || matchedEvents.length === 0) return false;
+  for (const raw of matchedEvents) {
+    const id = raw.trim().toLowerCase();
+    if (id === 'internal_choch' || id === 'internal_bos_first') return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves a non-repainting Limit entry price strictly from closed candles for
+ * internal CHoCH / internal 1st BOS auto-trades:
+ * - Priority 1: nearest unmitigated FVG inside the internal swing leg
+ *   (Long -> FVG top, Short -> FVG bottom/low).
+ * - Priority 2: exact CHoCH / 1st BOS horizontal line price.
+ */
+export function resolveInternalStructureLimitEntry(params: {
+  rawClosed: BybitKline[];
+  side: 'Buy' | 'Sell';
+  matchedEvents?: readonly string[];
+  tickSize: number;
+}): InternalStructureLimitEntry | null {
+  const { rawClosed, side, matchedEvents, tickSize } = params;
+  if (!isInternalStructureLimitEvent(matchedEvents) || rawClosed.length < 10) return null;
+
+  const normalized = new Set(
+    (matchedEvents ?? []).map((id) => id.trim().toLowerCase()).filter(Boolean)
+  );
+  const wantChoch = normalized.has('internal_choch');
+  const wantFirstBos = normalized.has('internal_bos_first');
+  const isLong = side === 'Buy';
+  const targetDir: 'bull' | 'bear' = isLong ? 'bull' : 'bear';
+
+  const analysis = computeSmcAnalysis(rawClosed, [], {
+    mode: 'historical',
+    swingLen: 50,
+    internalLen: 5,
+    fvgAuto: false,
+  });
+
+  const matchingBreaks = analysis.structureBreaks.filter((brk) => {
+    if (brk.tier !== 'internal' || brk.direction !== targetDir) return false;
+    if (wantChoch && brk.kind === 'CHoCH') return true;
+    if (wantFirstBos && brk.kind === 'BOS' && brk.isFirstBos === true) return true;
+    return false;
+  });
+  if (matchingBreaks.length === 0) return null;
+
+  const lastClosed = rawClosed[rawClosed.length - 1];
+  const minBreakBarIdx = Math.max(0, rawClosed.length - 5);
+
+  const findBarIdxAtOrAfter = (timeSec: number): number => {
+    for (let i = 0; i < rawClosed.length; i += 1) {
+      if (rawClosed[i].time >= timeSec) return i;
+    }
+    return rawClosed.length - 1;
+  };
+  const findBarIdxAtOrBefore = (timeSec: number): number => {
+    for (let i = rawClosed.length - 1; i >= 0; i -= 1) {
+      if (rawClosed[i].time <= timeSec) return i;
+    }
+    return 0;
+  };
+
+  let chosenBreak: StructureBreak | null = null;
+  for (let i = matchingBreaks.length - 1; i >= 0; i -= 1) {
+    const brk = matchingBreaks[i];
+    if (brk.endTime === lastClosed.time) {
+      chosenBreak = brk;
+      break;
+    }
+  }
+  if (!chosenBreak) {
+    for (let i = matchingBreaks.length - 1; i >= 0; i -= 1) {
+      const brk = matchingBreaks[i];
+      const brkIdx = findBarIdxAtOrBefore(brk.endTime);
+      if (brkIdx >= minBreakBarIdx) {
+        chosenBreak = brk;
+        break;
+      }
+    }
+  }
+  if (!chosenBreak) return null;
+
+  const pivotIdx = Math.min(findBarIdxAtOrAfter(chosenBreak.startTime), rawClosed.length - 1);
+  const breakIdx = Math.max(pivotIdx, findBarIdxAtOrBefore(chosenBreak.endTime));
+
+  let originIdx = pivotIdx;
+  for (let i = pivotIdx + 1; i <= breakIdx; i += 1) {
+    if (isLong) {
+      if (rawClosed[i].low <= rawClosed[originIdx].low) originIdx = i;
+    } else if (rawClosed[i].high >= rawClosed[originIdx].high) {
+      originIdx = i;
+    }
+  }
+  const originTime = rawClosed[originIdx].time;
+
+  const swingFvgs = analysis.fvgs.filter(
+    (fvg) =>
+      fvg.mitigatedTime === null &&
+      fvg.direction === targetDir &&
+      fvg.startTime >= originTime &&
+      fvg.startTime <= chosenBreak.endTime &&
+      Number.isFinite(fvg.bottom) &&
+      Number.isFinite(fvg.top) &&
+      fvg.bottom > 0 &&
+      fvg.top > fvg.bottom
+  );
+
+  if (swingFvgs.length > 0) {
+    const chosenFvg = swingFvgs.reduce((best, cur) =>
+      isLong ? (cur.top > best.top ? cur : best) : cur.bottom < best.bottom ? cur : best
+    );
+    const rawEntry = isLong ? chosenFvg.top : chosenFvg.bottom;
+    const entryPrice = quantizePriceToTick(rawEntry, tickSize, isLong ? 'floor' : 'ceil');
+    if (Number.isFinite(entryPrice) && entryPrice > 0) {
+      return {
+        orderType: 'Limit',
+        entryPrice,
+        entrySource: isLong ? 'FVG Top (Int. Swing)' : 'FVG Low (Int. Swing)',
+        structureBreak: chosenBreak,
+        fvg: chosenFvg,
+      };
+    }
+  }
+
+  const lineEntry = quantizePriceToTick(chosenBreak.price, tickSize, isLong ? 'floor' : 'ceil');
+  if (!Number.isFinite(lineEntry) || lineEntry <= 0) return null;
+  return {
+    orderType: 'Limit',
+    entryPrice: lineEntry,
+    entrySource: chosenBreak.kind === 'CHoCH' ? 'Int. CHoCH Line' : 'Int. 1st BOS Line',
+    structureBreak: chosenBreak,
+    fvg: null,
+  };
+}
+
 export function computeAutoTradeSetup(params: {
   symbol: string;
   interval: BybitInterval;
@@ -1081,6 +1244,7 @@ export function computeAutoTradeSetup(params: {
   side: 'Buy' | 'Sell';
   config: AutoTradeConfig;
   platform?: AutoTradePlatform;
+  matchedEvents?: string[];
   accountBalanceUsd: number;
   availableMarginUsd?: number;
   roundTripFeeRate?: number;
@@ -1095,6 +1259,7 @@ export function computeAutoTradeSetup(params: {
     side,
     config,
     platform,
+    matchedEvents,
     accountBalanceUsd,
     availableMarginUsd,
     roundTripFeeRate,
@@ -1122,7 +1287,9 @@ export function computeAutoTradeSetup(params: {
     symbol,
     interval,
     side,
+    orderType: 'Market',
     entryPrice: fallbackEntryPrice ?? 0,
+    entrySource: 'Candle Close',
     stopLoss: 0,
     takeProfit: null,
     slSource: '—',
@@ -1154,7 +1321,17 @@ export function computeAutoTradeSetup(params: {
   }
 
   const lastClosed = rawClosed[rawClosed.length - 1];
-  const entryPrice = quantizePriceToTick(lastClosed.close, tickSize, 'round');
+  const limitEntry = resolveInternalStructureLimitEntry({
+    rawClosed,
+    side,
+    matchedEvents,
+    tickSize,
+  });
+  const orderType: 'Market' | 'Limit' = limitEntry ? limitEntry.orderType : 'Market';
+  const entrySource = limitEntry ? limitEntry.entrySource : 'Candle Close';
+  const entryPrice = limitEntry
+    ? limitEntry.entryPrice
+    : quantizePriceToTick(lastClosed.close, tickSize, 'round');
   if (!Number.isFinite(entryPrice) || entryPrice <= 0) {
     return emptyErr('Invalid closed candle close price');
   }
@@ -1332,7 +1509,9 @@ export function computeAutoTradeSetup(params: {
     symbol,
     interval,
     side,
+    orderType,
     entryPrice,
+    entrySource,
     stopLoss,
     takeProfit,
     slSource,
