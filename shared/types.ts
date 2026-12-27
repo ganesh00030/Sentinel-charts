@@ -1845,10 +1845,15 @@ export interface PaperPosition {
   initialQty?: number;
   lastQty?: number;
   entryPrice: number;
+  entrySource?: string;
   leverage: number;
   takeProfit: number | null;
   stopLoss: number | null;
   trailingStop?: PaperTrailingStopConfig;
+  initialRiskDist?: number;
+  breakevenTriggerPrice?: number;
+  breakevenStopPrice?: number;
+  breakevenApplied?: boolean;
   orderCreatedAt?: number;
   openedAt: number;
   /** Timestamp (ms) when stopLoss was last modified (e.g., moved to BE) so past candles never false-trigger it */
@@ -1872,6 +1877,16 @@ export interface PaperOrder {
   reduceOnly?: boolean;
   ocoGroupId?: string;
   createdAt: number;
+  expiresAtMs?: number;
+  entrySource?: string;
+  timeframe?: SmcSentinelTimeframe;
+  cancelOnTpHit?: boolean;
+  cancelOnOppositeBreak?: boolean;
+  isAutoTrade?: boolean;
+  strategyTag?: string;
+  initialRiskDist?: number;
+  breakevenTriggerPrice?: number;
+  breakevenStopPrice?: number;
 }
 
 export interface TradeExecutionMarker {

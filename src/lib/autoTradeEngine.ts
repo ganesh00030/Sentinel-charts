@@ -188,6 +188,14 @@ export interface AutoTradeConfig {
   symbolScope: AutoTradeSymbolScope;
   timeframes: SmcSentinelTimeframe[];
   entryMode: 'candle_close';
+  /** Number of closed candles before an unfilled auto-trade Limit order expires (default 6). */
+  limitExpiryBars: number;
+  cancelLimitOnTpHit: boolean;
+  cancelLimitOnOppositeBreak: boolean;
+  /** Auto-move SL to breakeven (+ fee buffer) once profit hits breakevenTriggerR. */
+  breakevenEnabled: boolean;
+  breakevenTriggerR: number;
+  breakevenFeeBufferPct: number;
   riskMode: AutoTradeRiskMode;
   riskValue: number;
   leverage: number;
@@ -218,7 +226,12 @@ export interface AutoTradeExecutionLog {
   symbol: string;
   timeframe: SmcSentinelTimeframe;
   side: 'Buy' | 'Sell';
+  orderType?: 'Market' | 'Limit';
   entryPrice?: number;
+  entrySource?: string;
+  expiresAtMs?: number | null;
+  breakevenTriggerPrice?: number | null;
+  breakevenStopPrice?: number | null;
   stopLoss?: number;
   takeProfit?: number | null;
   priceScale?: number;
@@ -290,6 +303,9 @@ export interface AutoTradeComputedSetup {
   riskReward: number | null;
   trailingStop: PaperTrailingStopConfig | null;
   trailingSummary: string | null;
+  breakevenTriggerPrice: number | null;
+  breakevenStopPrice: number | null;
+  expiresAtMs: number | null;
   candleTimeSec: number;
   candleCloseMs: number;
   priceScale: number;
@@ -366,6 +382,12 @@ export function createDefaultAutoTradeConfig(): AutoTradeConfig {
     symbolScope: 'all',
     timeframes: ['15m', '1H', '4H'],
     entryMode: 'candle_close',
+    limitExpiryBars: 6,
+    cancelLimitOnTpHit: true,
+    cancelLimitOnOppositeBreak: true,
+    breakevenEnabled: true,
+    breakevenTriggerR: 1,
+    breakevenFeeBufferPct: 0.11,
     riskMode: paperRisk.riskMode,
     riskValue: paperRisk.riskValue,
     leverage: paperRisk.leverage,
@@ -580,6 +602,24 @@ export function normalizeAutoTradeConfig(raw: unknown): AutoTradeConfig {
     symbolScope,
     timeframes: rawTfs.length > 0 ? Array.from(new Set(rawTfs)) : [...def.timeframes],
     entryMode: 'candle_close',
+    limitExpiryBars: Math.round(clampFinite(src.limitExpiryBars, def.limitExpiryBars, 1, 50)),
+    cancelLimitOnTpHit:
+      typeof src.cancelLimitOnTpHit === 'boolean'
+        ? src.cancelLimitOnTpHit
+        : def.cancelLimitOnTpHit,
+    cancelLimitOnOppositeBreak:
+      typeof src.cancelLimitOnOppositeBreak === 'boolean'
+        ? src.cancelLimitOnOppositeBreak
+        : def.cancelLimitOnOppositeBreak,
+    breakevenEnabled:
+      typeof src.breakevenEnabled === 'boolean' ? src.breakevenEnabled : def.breakevenEnabled,
+    breakevenTriggerR: clampFinite(src.breakevenTriggerR, def.breakevenTriggerR, 0.25, 5),
+    breakevenFeeBufferPct: clampFinite(
+      src.breakevenFeeBufferPct,
+      def.breakevenFeeBufferPct,
+      0,
+      1
+    ),
     riskMode: activeRisk.riskMode,
     riskValue: activeRisk.riskValue,
     leverage: activeRisk.leverage,
@@ -1310,6 +1350,9 @@ export function computeAutoTradeSetup(params: {
     riskReward: null,
     trailingStop: null,
     trailingSummary: null,
+    breakevenTriggerPrice: null,
+    breakevenStopPrice: null,
+    expiresAtMs: null,
     candleTimeSec: 0,
     candleCloseMs: 0,
     priceScale,
@@ -1504,6 +1547,34 @@ export function computeAutoTradeSetup(params: {
   const rewardUsd = takeProfit !== null ? qty * Math.abs(takeProfit - entryPrice) : null;
   const riskReward = takeProfit !== null && slDist > 0 ? Math.abs(takeProfit - entryPrice) / slDist : null;
 
+  // Auto-breakeven at breakevenTriggerR (+ round-trip fee buffer)
+  let breakevenTriggerPrice: number | null = null;
+  let breakevenStopPrice: number | null = null;
+  if (config.breakevenEnabled && slDist > 0) {
+    const triggerR = Math.max(0.25, config.breakevenTriggerR || 1);
+    const feeBufPct = Math.max(0, config.breakevenFeeBufferPct ?? 0.11);
+    const feeBufDist = entryPrice * (feeBufPct / 100);
+    const rawTrigger = isLong ? entryPrice + slDist * triggerR : entryPrice - slDist * triggerR;
+    const rawBeStop = isLong ? entryPrice + feeBufDist : entryPrice - feeBufDist;
+    const qTrig = quantizePriceToTick(rawTrigger, tickSize, isLong ? 'ceil' : 'floor');
+    const qBeStop = quantizePriceToTick(rawBeStop, tickSize, isLong ? 'ceil' : 'floor');
+    if (
+      qTrig > 0 &&
+      qBeStop > 0 &&
+      (isLong ? qTrig > qBeStop && qBeStop >= entryPrice : qTrig < qBeStop && qBeStop <= entryPrice)
+    ) {
+      breakevenTriggerPrice = qTrig;
+      breakevenStopPrice = qBeStop;
+    }
+  }
+
+  const candleCloseMs = getCandleCloseMs(lastClosed.time, interval);
+  const tfMs = INTERVAL_DURATION_MS[interval] ?? 900_000;
+  const expiresAtMs =
+    orderType === 'Limit'
+      ? Math.max(nowMs, candleCloseMs) + Math.max(1, Math.round(config.limitExpiryBars || 6)) * tfMs
+      : null;
+
   const baseResult: AutoTradeComputedSetup = {
     valid: true,
     symbol,
@@ -1532,8 +1603,11 @@ export function computeAutoTradeSetup(params: {
     riskReward,
     trailingStop,
     trailingSummary,
+    breakevenTriggerPrice,
+    breakevenStopPrice,
+    expiresAtMs,
     candleTimeSec: lastClosed.time,
-    candleCloseMs: getCandleCloseMs(lastClosed.time, interval),
+    candleCloseMs,
     priceScale,
     tickSize,
   };
@@ -1886,5 +1960,114 @@ export function buildMissingAutoTradeDrawingsFromLogs(params: {
 
   return { additionsBySymbol, seenIds };
 }
+
+/**
+ * Signed distance from current price to a resting Limit entry price in percent.
+ * Positive means price still needs to retrace toward the Limit order to fill.
+ */
+export function computeLimitFillDistancePct(params: {
+  side: 'Buy' | 'Sell';
+  entryPrice: number;
+  livePrice: number;
+}): number | null {
+  const { side, entryPrice, livePrice } = params;
+  if (
+    !Number.isFinite(entryPrice) ||
+    entryPrice <= 0 ||
+    !Number.isFinite(livePrice) ||
+    livePrice <= 0
+  ) {
+    return null;
+  }
+  const rawPct =
+    side === 'Buy'
+      ? ((livePrice - entryPrice) / livePrice) * 100
+      : ((entryPrice - livePrice) / livePrice) * 100;
+  return Number.isFinite(rawPct) ? rawPct : null;
+}
+
+export type LimitCancellationReason =
+  | 'expired'
+  | 'tp_hit_before_fill'
+  | 'opposite_structure_break';
+
+/**
+ * Evaluates whether an unfilled auto-trade Limit order should be cancelled:
+ * - Expired past `expiresAtMs`
+ * - Target (`takeProfit`) reached before fill
+ * - Opposite internal CHoCH or BOS confirmed on a closed candle after order placement
+ */
+export function evaluatePendingStructureLimitCancellation(params: {
+  side: 'Buy' | 'Sell';
+  entryPrice: number;
+  takeProfit: number | null;
+  createdAtMs: number;
+  expiresAtMs?: number | null;
+  cancelOnTpHit?: boolean;
+  cancelOnOppositeBreak?: boolean;
+  livePrice?: number;
+  klines?: BybitKline[];
+  interval?: BybitInterval;
+  nowMs?: number;
+}): { cancel: boolean; reason: LimitCancellationReason | null } {
+  const nowMs = params.nowMs ?? Date.now();
+  if (
+    typeof params.expiresAtMs === 'number' &&
+    Number.isFinite(params.expiresAtMs) &&
+    params.expiresAtMs > 0 &&
+    nowMs >= params.expiresAtMs
+  ) {
+    return { cancel: true, reason: 'expired' };
+  }
+
+  if (
+    params.cancelOnTpHit !== false &&
+    typeof params.takeProfit === 'number' &&
+    Number.isFinite(params.takeProfit) &&
+    params.takeProfit > 0 &&
+    typeof params.livePrice === 'number' &&
+    Number.isFinite(params.livePrice) &&
+    params.livePrice > 0
+  ) {
+    const hitTpBeforeFill =
+      params.side === 'Buy'
+        ? params.livePrice >= params.takeProfit
+        : params.livePrice <= params.takeProfit;
+    if (hitTpBeforeFill) {
+      return { cancel: true, reason: 'tp_hit_before_fill' };
+    }
+  }
+
+  if (
+    params.cancelOnOppositeBreak !== false &&
+    Array.isArray(params.klines) &&
+    params.klines.length >= 20 &&
+    params.interval
+  ) {
+    const closed = getClosedKlines(params.klines, params.interval, nowMs);
+    if (closed.length >= 20) {
+      const oppDir: 'bull' | 'bear' = params.side === 'Buy' ? 'bear' : 'bull';
+      const createdAtSec = Math.floor(params.createdAtMs / 1000);
+      const analysis = computeSmcAnalysis(closed, [], {
+        mode: 'historical',
+        swingLen: 50,
+        internalLen: 5,
+        fvgAuto: false,
+      });
+      const hasOppBreak = analysis.structureBreaks.some(
+        (brk) =>
+          brk.tier === 'internal' &&
+          brk.direction === oppDir &&
+          brk.endTime > createdAtSec
+      );
+      if (hasOppBreak) {
+        return { cancel: true, reason: 'opposite_structure_break' };
+      }
+    }
+  }
+
+  return { cancel: false, reason: null };
+}
+
 
 

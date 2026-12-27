@@ -1132,6 +1132,68 @@ export function createUserRouter(
     });
   });
 
+  router.post('/notifications/limit-order-alert', async (req: AuthenticatedRequest, res) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const orderId = typeof body.orderId === 'string' ? body.orderId.trim().slice(0, 120) : '';
+    const symbol = typeof body.symbol === 'string' ? body.symbol.trim().toUpperCase().slice(0, 24) : '';
+    const timeframe = typeof body.timeframe === 'string' ? body.timeframe.trim().slice(0, 16) : '';
+    const side = body.side === 'Buy' || body.side === 'Sell' ? body.side : null;
+    const status =
+      body.status === 'placed' || body.status === 'filled' || body.status === 'cancelled'
+        ? body.status
+        : null;
+    const entryPrice = typeof body.entryPrice === 'number' ? body.entryPrice : Number(body.entryPrice);
+
+    if (!orderId || !symbol || !timeframe || !side || !status || !Number.isFinite(entryPrice) || entryPrice <= 0) {
+      res.status(400).json({ ok: false, error: 'Missing or invalid limit order alert payload.' });
+      return;
+    }
+
+    const pushCfg = db.getUserPushConfig(req.user!.id);
+    const chatId = pushCfg.telegramChatId || tg.getDefaultChatId();
+    if (!chatId || !tg.isServerConfigured()) {
+      res.json({ ok: false, skipped: true, reason: 'Telegram not configured' });
+      return;
+    }
+
+    try {
+      const result = await tg.sendAutoLimitOrderAlert(
+        chatId,
+        {
+          orderId,
+          status,
+          platform: typeof body.platform === 'string' ? body.platform.slice(0, 24) : 'paper',
+          symbol,
+          timeframe,
+          side,
+          entryPrice,
+          entrySource: typeof body.entrySource === 'string' ? body.entrySource.slice(0, 64) : undefined,
+          stopLoss: typeof body.stopLoss === 'number' && Number.isFinite(body.stopLoss) ? body.stopLoss : null,
+          takeProfit:
+            typeof body.takeProfit === 'number' && Number.isFinite(body.takeProfit) ? body.takeProfit : null,
+          riskReward:
+            typeof body.riskReward === 'number' && Number.isFinite(body.riskReward) ? body.riskReward : null,
+          fillDistancePct:
+            typeof body.fillDistancePct === 'number' && Number.isFinite(body.fillDistancePct)
+              ? body.fillDistancePct
+              : null,
+          reason: typeof body.reason === 'string' ? body.reason.slice(0, 160) : undefined,
+          expiresAtMs:
+            typeof body.expiresAtMs === 'number' && Number.isFinite(body.expiresAtMs)
+              ? body.expiresAtMs
+              : null,
+        },
+        { autoTopics: pushCfg.telegramAutoTopics ?? true }
+      );
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to send Telegram limit alert',
+      });
+    }
+  });
+
   router.post('/notifications/verify-telegram', async (req: AuthenticatedRequest, res) => {
     const incomingChatId =
       typeof req.body?.telegramChatId === 'string' ? req.body.telegramChatId.trim().slice(0, 64) : '';

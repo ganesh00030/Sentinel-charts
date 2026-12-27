@@ -2191,6 +2191,76 @@ test('placePaperOrder with rejectInvalidBrackets refuses to open naked SL-less p
   assert.equal(acceptedFreshBuy.positions[0].takeProfit, 8.891);
 });
 
+test('paper Limit orders auto-expire, cancel on TP-before-fill, and apply auto-breakeven (+fees)', () => {
+  const base = createDefaultPaperAccount();
+  const t0 = 1_700_000_000_000;
+
+  // 1) Resting Limit order expires when nowMs >= expiresAtMs
+  const expiring = placePaperOrder(base, {
+    id: 'lim-exp-1',
+    symbol: 'SOLUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 1,
+    entryPrice: 95,
+    livePrice: 100,
+    leverage: 10,
+    takeProfit: 110,
+    stopLoss: 90,
+    expiresAtMs: t0 + 60_000,
+    nowMs: t0,
+  });
+  assert.equal(expiring.orders.length, 1);
+  const afterExp = evaluatePaperAccountOnPrice(expiring, 'SOLUSDT', 100, t0 + 61_000, t0 + 61_000);
+  assert.equal(afterExp.changed, true);
+  assert.equal(afterExp.next.orders.length, 0);
+  assert.deepEqual(afterExp.cancelledOrderIds, ['lim-exp-1']);
+  assert.ok(afterExp.next.cancelledOrderIds?.['lim-exp-1']);
+
+  // 2) Resting Limit order cancels if TP is hit before fill
+  const tpCancel = placePaperOrder(base, {
+    id: 'lim-tp-1',
+    symbol: 'SOLUSDT',
+    side: 'Buy',
+    orderType: 'Limit',
+    qty: 1,
+    entryPrice: 95,
+    livePrice: 100,
+    leverage: 10,
+    takeProfit: 110,
+    stopLoss: 90,
+    cancelOnTpHit: true,
+    nowMs: t0,
+  });
+  const afterTp = evaluatePaperAccountOnPrice(tpCancel, 'SOLUSDT', 110.5, t0 + 5_000, t0 + 5_000);
+  assert.equal(afterTp.changed, true);
+  assert.equal(afterTp.next.orders.length, 0);
+  assert.equal(afterTp.next.positions.length, 0);
+  assert.deepEqual(afterTp.cancelledOrderIds, ['lim-tp-1']);
+
+  // 3) Auto-breakeven tightens SL to breakevenStopPrice once trigger price is reached
+  const filledWithBe = placePaperOrder(base, {
+    id: 'pos-be-1',
+    symbol: 'SOLUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 1,
+    entryPrice: 100,
+    livePrice: 100,
+    leverage: 10,
+    takeProfit: 115,
+    stopLoss: 95,
+    breakevenTriggerPrice: 105,
+    breakevenStopPrice: 100.12,
+    nowMs: t0,
+  });
+  const afterBe = evaluatePaperAccountOnPrice(filledWithBe, 'SOLUSDT', 105.2, t0 + 10_000, t0 + 10_000);
+  assert.equal(afterBe.changed, true);
+  assert.deepEqual(afterBe.breakevenPositionIds, ['pos-be-1']);
+  assert.equal(afterBe.next.positions[0].stopLoss, 100.12);
+  assert.equal(afterBe.next.positions[0].breakevenApplied, true);
+});
+
 
 
 

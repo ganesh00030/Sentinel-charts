@@ -8,6 +8,7 @@ import {
 import type { AppDatabase } from '../db/database.ts';
 
 export const TELEGRAM_PRICE_TOPIC_COLOR = 16766590; // yellow
+export const TELEGRAM_LIMIT_TOPIC_COLOR = 7322096; // cyan/blue
 export const TELEGRAM_TOPIC_COLORS = {
   bullish: 9367192, // green
   bearish: 16478047, // red
@@ -16,7 +17,7 @@ export const TELEGRAM_TOPIC_COLORS = {
 export type TelegramDirection = 'bullish' | 'bearish';
 
 export interface TelegramTopicSpec {
-  kind: 'price' | 'tf_dir';
+  kind: 'price' | 'tf_dir' | 'auto_limits';
   key: string;
   name: string;
   color: number;
@@ -280,6 +281,14 @@ function normalizeParsedTopicKey(rawKey: string): string | null {
   ) {
     return 'price';
   }
+  if (
+    lowerKey === 'auto_limits' ||
+    lowerKey === 'auto_limit' ||
+    lowerKey === 'auto_limit_orders' ||
+    lowerKey === 'limit_orders'
+  ) {
+    return 'auto_limits';
+  }
 
   const sepIdx = cleanKey.lastIndexOf('_');
   if (sepIdx <= 0) return null;
@@ -474,6 +483,7 @@ export function formatPinnedTopicsRegistryHtml(
 
 function resolveTopicDisplayName(key: string): string {
   if (key === 'price') return 'Price Alerts';
+  if (key === 'auto_limits') return 'Auto Limit Orders';
   const idx = key.lastIndexOf('_');
   if (idx <= 0) return key;
   const tf = key.slice(0, idx);
@@ -1824,6 +1834,8 @@ export class TelegramService {
         }
 
         const ordered = Array.from(uniqueSpecs.values()).sort((a, b) => {
+          if (a.kind === 'auto_limits' && b.kind !== 'auto_limits') return 1;
+          if (b.kind === 'auto_limits' && a.kind !== 'auto_limits') return -1;
           if (a.kind === 'price' && b.kind !== 'price') return 1;
           if (b.kind === 'price' && a.kind !== 'price') return -1;
           const msA = TF_SORT_MS[a.tf ?? '15m'] ?? 900_000;
@@ -2654,5 +2666,120 @@ export class TelegramService {
         console.warn(`[Telegram] Startup message failed for ${chatId}: ${res.error}`);
       }
     }
+  }
+
+  private sentLimitAlertKeys = new Set<string>();
+
+  /**
+   * Sends an idempotent Limit auto-trade lifecycle alert (placed / filled / cancelled)
+   * into the dedicated "Auto Limit Orders" forum topic (`key: 'auto_limits'`).
+   */
+  public async sendAutoLimitOrderAlert(
+    chatId: string,
+    params: {
+      orderId: string;
+      status: 'placed' | 'filled' | 'cancelled';
+      platform: string;
+      symbol: string;
+      timeframe: string;
+      side: 'Buy' | 'Sell';
+      entryPrice: number;
+      entrySource?: string;
+      stopLoss?: number | null;
+      takeProfit?: number | null;
+      riskReward?: number | null;
+      fillDistancePct?: number | null;
+      reason?: string;
+      expiresAtMs?: number | null;
+    },
+    options?: { autoTopics?: boolean }
+  ): Promise<{ ok: boolean; deduplicated?: boolean; topicId?: number | null; error?: string }> {
+    const trimmedChat = chatId.trim();
+    if (!this.isServerConfigured() || !trimmedChat || !isValidTelegramChatId(trimmedChat)) {
+      return { ok: false, error: 'Telegram not configured' };
+    }
+    const dedupKey = `${trimmedChat}:${params.orderId}:${params.status}`;
+    if (this.sentLimitAlertKeys.has(dedupKey)) {
+      return { ok: true, deduplicated: true };
+    }
+
+    const topicKey = 'auto_limits';
+    const spec: TelegramTopicSpec = {
+      kind: 'auto_limits',
+      key: topicKey,
+      name: 'Auto Limit Orders',
+      color: TELEGRAM_LIMIT_TOPIC_COLOR,
+    };
+
+    let topicId: number | null = this.getMergedTopics(trimmedChat)[topicKey]?.threadId ?? null;
+    if (
+      !topicId &&
+      isSupergroupChatId(trimmedChat) &&
+      (options?.autoTopics ?? this.isEnvAutoTopicsEnabled())
+    ) {
+      const ensured = await this.ensureTopics(trimmedChat, [spec], {
+        allowAuto: true,
+        createDelayMs: 250,
+      });
+      topicId = ensured.topics[topicKey]?.threadId ?? null;
+    }
+
+    const statusBadge =
+      params.status === 'filled'
+        ? '✅ <b>LIMIT FILLED</b>'
+        : params.status === 'cancelled'
+          ? '⚠️ <b>LIMIT CANCELLED</b>'
+          : '🎯 <b>LIMIT PLACED</b>';
+    const sideLabel = params.side === 'Buy' ? '🟢 LONG' : '🔴 SHORT';
+    const fmtPx = (v?: number | null) =>
+      typeof v === 'number' && Number.isFinite(v) && v > 0
+        ? v < 1
+          ? v.toFixed(5)
+          : v < 100
+            ? v.toFixed(3)
+            : v.toFixed(2)
+        : '—';
+
+    const lines = [
+      `${statusBadge} · <b>${escapeTelegramHtml(params.symbol)}</b> (${escapeTelegramHtml(params.timeframe)})`,
+      `${sideLabel} · <b>${escapeTelegramHtml(params.platform.toUpperCase())}</b>`,
+      `Entry: <code>${fmtPx(params.entryPrice)}</code>${
+        params.entrySource ? ` (${escapeTelegramHtml(params.entrySource)})` : ''
+      }`,
+      `SL: <code>${fmtPx(params.stopLoss)}</code> · TP: <code>${fmtPx(params.takeProfit)}</code>${
+        typeof params.riskReward === 'number' && Number.isFinite(params.riskReward)
+          ? ` · R:R <b>1:${params.riskReward.toFixed(2)}</b>`
+          : ''
+      }`,
+    ];
+    if (
+      params.status === 'placed' &&
+      typeof params.fillDistancePct === 'number' &&
+      Number.isFinite(params.fillDistancePct)
+    ) {
+      lines.push(`Distance to fill: <b>${params.fillDistancePct.toFixed(2)}%</b>`);
+    }
+    if (params.status === 'placed' && params.expiresAtMs && params.expiresAtMs > 0) {
+      lines.push(`Expires: ${escapeTelegramHtml(formatDisplayTime(params.expiresAtMs))}`);
+    }
+    if (params.reason) {
+      lines.push(`Note: <i>${escapeTelegramHtml(params.reason)}</i>`);
+    }
+    lines.push('', `🕒 ${escapeTelegramHtml(formatDisplayTime())}`);
+
+    const sent = await this.sendMessage(trimmedChat, lines.join('\n'), {
+      topicId,
+      topicKey,
+      allowFallbackToMain: true,
+    });
+    if (sent.ok) {
+      this.sentLimitAlertKeys.add(dedupKey);
+      if (this.sentLimitAlertKeys.size > 500) {
+        const first = this.sentLimitAlertKeys.values().next().value;
+        if (first) this.sentLimitAlertKeys.delete(first);
+      }
+      return { ok: true, topicId };
+    }
+    return { ok: false, topicId, error: sent.error };
   }
 }

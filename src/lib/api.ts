@@ -1523,3 +1523,26 @@ export async function executePropGuardCopyTrade(
     body: JSON.stringify(payload),
   });
 }
+
+export async function sendLimitOrderTelegramAlert(payload: {
+  orderId: string;
+  status: 'placed' | 'filled' | 'cancelled';
+  platform: string;
+  symbol: string;
+  timeframe: string;
+  side: 'Buy' | 'Sell';
+  entryPrice: number;
+  entrySource?: string;
+  stopLoss?: number | null;
+  takeProfit?: number | null;
+  riskReward?: number | null;
+  fillDistancePct?: number | null;
+  reason?: string;
+  expiresAtMs?: number | null;
+}): Promise<{ ok: boolean; deduplicated?: boolean; topicId?: number | null; skipped?: boolean }> {
+  return apiFetch('/api/user/notifications/limit-order-alert', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+

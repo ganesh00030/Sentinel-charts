@@ -42,6 +42,7 @@ import {
   EMA_STRATEGY_EVENTS,
   buildAutoTradeLogSummary,
   computeAutoTradeSetup,
+  computeLimitFillDistancePct,
   formatMatchedEventLabels,
   getAccountRiskConfig,
   getArmedPlatforms,
@@ -1818,6 +1819,102 @@ export const AutoTradePanel = memo(function AutoTradePanel({
           </div>
         )}
 
+        {/* Auto-Breakeven Protection */}
+        <div className="rounded-lg bg-emerald-500/[0.04] border border-emerald-400/20 p-2 space-y-1.5">
+          <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
+            <span className="text-[10.5px] font-semibold text-emerald-200">
+              Auto-Breakeven (+ Fees)
+            </span>
+            <input
+              type="checkbox"
+              checked={draft.breakevenEnabled ?? true}
+              onChange={(e) => update({ breakevenEnabled: e.target.checked })}
+              className="accent-emerald-400 w-3.5 h-3.5 cursor-pointer"
+            />
+          </label>
+          {(draft.breakevenEnabled ?? true) && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <label className="space-y-1">
+                <span className="text-[10px] text-emerald-200/80 block">Trigger at (+R)</span>
+                <input
+                  type="number"
+                  min={0.25}
+                  max={5}
+                  step={0.25}
+                  value={draft.breakevenTriggerR ?? 1}
+                  onChange={(e) =>
+                    update({
+                      breakevenTriggerR: Math.max(0.25, Math.min(5, Number(e.target.value) || 1)),
+                    })
+                  }
+                  className="w-full h-7 rounded-md bg-black/40 border border-white/[0.12] px-2 text-[11px] font-mono-tabular text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[10px] text-emerald-200/80 block">Fee Buffer (%)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={draft.breakevenFeeBufferPct ?? 0.11}
+                  onChange={(e) =>
+                    update({
+                      breakevenFeeBufferPct: Math.max(0, Math.min(1, Number(e.target.value) || 0)),
+                    })
+                  }
+                  className="w-full h-7 rounded-md bg-black/40 border border-white/[0.12] px-2 text-[11px] font-mono-tabular text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* Unfilled Limit Order Lifecycle */}
+        <div className="rounded-lg bg-violet-500/[0.04] border border-violet-400/20 p-2 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10.5px] font-semibold text-violet-200">
+              Limit Expiry &amp; Auto-Cancel
+            </span>
+            <div className="flex items-center gap-1">
+              <input
+                type="number"
+                min={1}
+                max={50}
+                step={1}
+                value={draft.limitExpiryBars ?? 6}
+                onChange={(e) =>
+                  update({
+                    limitExpiryBars: Math.max(1, Math.min(50, Math.round(Number(e.target.value) || 6))),
+                  })
+                }
+                className="w-14 h-6 rounded-md bg-black/40 border border-white/[0.12] px-1.5 text-[11px] font-mono-tabular text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+              />
+              <span className="text-[10px] text-muted-foreground">bars</span>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+            <label className="flex items-center gap-1.5 cursor-pointer select-none text-violet-100/85">
+              <input
+                type="checkbox"
+                checked={draft.cancelLimitOnTpHit ?? true}
+                onChange={(e) => update({ cancelLimitOnTpHit: e.target.checked })}
+                className="accent-violet-400 w-3 h-3 cursor-pointer"
+              />
+              Cancel on TP hit
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer select-none text-violet-100/85">
+              <input
+                type="checkbox"
+                checked={draft.cancelLimitOnOppositeBreak ?? true}
+                onChange={(e) => update({ cancelLimitOnOppositeBreak: e.target.checked })}
+                className="accent-violet-400 w-3 h-3 cursor-pointer"
+              />
+              Cancel on opp. break
+            </label>
+          </div>
+        </div>
+
         <label className="flex items-center justify-between gap-2 pt-1 cursor-pointer select-none">
           <span className="text-[10.5px] text-muted-foreground">Ignore [TEST] alerts</span>
           <input
@@ -2013,6 +2110,15 @@ export const AutoTradePanel = memo(function AutoTradePanel({
                         <span className="text-[9.5px] font-mono-tabular text-muted-foreground">
                           · {entry.timeframe} · {entry.strategyTag}
                         </span>
+                        {entry.orderType === 'Limit' ? (
+                          <span className="px-1.5 py-0.2 rounded bg-violet-500/20 border border-violet-400/35 text-[8.5px] font-bold font-mono-tabular uppercase text-violet-200">
+                            LIMIT
+                          </span>
+                        ) : (
+                          <span className="text-[8.5px] font-mono-tabular uppercase text-muted-foreground/80">
+                            MKT
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0 font-mono-tabular">
                         <span className="text-[9.5px] text-muted-foreground">{platformLabel}</span>
@@ -2044,7 +2150,30 @@ export const AutoTradePanel = memo(function AutoTradePanel({
                           <div className="text-[11px] font-bold text-foreground truncate">
                             {formatPrice(entry.entryPrice, scale)}
                           </div>
-                          <div className="text-[8.5px] text-muted-foreground">Close</div>
+                          <div className="text-[8.5px] text-muted-foreground truncate">
+                            {(() => {
+                              const srcLabel =
+                                entry.entrySource ||
+                                (entry.orderType === 'Limit' ? 'Limit' : 'Close');
+                              if (
+                                entry.orderType === 'Limit' &&
+                                entry.symbol === symbol &&
+                                typeof livePrice === 'number' &&
+                                livePrice > 0 &&
+                                typeof entry.entryPrice === 'number'
+                              ) {
+                                const dist = computeLimitFillDistancePct({
+                                  side: entry.side,
+                                  entryPrice: entry.entryPrice,
+                                  livePrice,
+                                });
+                                if (dist !== null) {
+                                  return `${srcLabel} · ${dist >= 0 ? `${dist.toFixed(2)}% away` : 'Crossed'}`;
+                                }
+                              }
+                              return srcLabel;
+                            })()}
+                          </div>
                         </div>
                         <div className="rounded-md bg-rose-500/[0.06] border border-rose-400/20 px-2 py-1">
                           <div className="text-[8.5px] uppercase tracking-wider text-rose-300/80">

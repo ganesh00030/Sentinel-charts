@@ -9,8 +9,10 @@ import {
   buildAutoTradePositionDrawing,
   buildMissingAutoTradeDrawingsFromLogs,
   computeAutoTradeSetup,
+  computeLimitFillDistancePct,
   createDefaultAutoTradeConfig,
   DEFAULT_AUTO_TRADE_FEE_RATE,
+  evaluatePendingStructureLimitCancellation,
   formatMatchedEventLabels,
   getAccountRiskConfig,
   getClosedKlines,
@@ -1045,6 +1047,112 @@ test('internal CHoCH / 1st BOS auto-trade uses Limit at FVG edge when present, o
     slSource: '1.5× ATR(14)',
   });
   assert.match(summary, /Limit @ FVG Top \(Int\. Swing\)/);
+});
+
+test('auto-trade Limit lifecycle helpers, rules-only structure matching, and fee-adjusted breakeven levels work accurately', () => {
+  const cfg = {
+    ...createDefaultAutoTradeConfig(),
+    enabled: true,
+    strategyFocus: 'rules' as const,
+    selectedRuleIds: ['r-1', 'r-2'],
+    timeframes: ['15m' as const],
+    limitExpiryBars: 6,
+    breakevenEnabled: true,
+    breakevenTriggerR: 1,
+    breakevenFeeBufferPct: 0.11,
+  };
+
+  // Selected Alert Rules match internal_choch and internal_bos_first cleanly
+  const ruleMatch = matchAlertToAutoTrade(
+    {
+      id: 'smc-lim-1',
+      alertId: 'r-1',
+      symbol: 'BTCUSDT',
+      triggerPrice: 95000,
+      message: 'M15 Bullish Internal CHoCH',
+      deliveredChannels: ['in_app'],
+      triggeredAt: new Date().toISOString(),
+      timeframe: '15m',
+      direction: 'bullish',
+      eventIds: ['internal_choch'],
+      symbols: ['BTCUSDT'],
+    },
+    cfg
+  );
+  assert.equal(ruleMatch.matched, true);
+  assert.equal(ruleMatch.strategyTag, 'RULE');
+  assert.ok(ruleMatch.matchedEvents.includes('internal_choch'));
+
+  // EMA & CSD focus does NOT separately match internal_choch / internal_bos_first
+  const nonRuleMatch = matchAlertToAutoTrade(
+    {
+      id: 'smc-lim-2',
+      alertId: 'r-2',
+      symbol: 'ETHUSDT',
+      triggerPrice: 3200,
+      message: 'M15 Bearish Internal 1st BOS',
+      deliveredChannels: ['in_app'],
+      triggeredAt: new Date().toISOString(),
+      timeframe: '15m',
+      direction: 'bearish',
+      eventIds: ['internal_bos_first'],
+      symbols: ['ETHUSDT'],
+    },
+    { ...createDefaultAutoTradeConfig(), enabled: true, timeframes: ['15m'] }
+  );
+  assert.equal(nonRuleMatch.matched, false);
+
+  // Fill distance percentage
+  const buyDist = computeLimitFillDistancePct({ side: 'Buy', entryPrice: 99, livePrice: 100 });
+  assert.ok(buyDist !== null && Math.abs(buyDist - 1.0) < 1e-6);
+  const sellDist = computeLimitFillDistancePct({ side: 'Sell', entryPrice: 101, livePrice: 100 });
+  assert.ok(sellDist !== null && Math.abs(sellDist - 1.0) < 1e-6);
+  const crossedBuy = computeLimitFillDistancePct({ side: 'Buy', entryPrice: 101, livePrice: 100 });
+  assert.ok(crossedBuy !== null && crossedBuy < 0);
+
+  // Cancellation checks: expiry & TP hit before fill
+  const expired = evaluatePendingStructureLimitCancellation({
+    side: 'Buy',
+    entryPrice: 95,
+    takeProfit: 105,
+    createdAtMs: 1_000,
+    expiresAtMs: 5_000,
+    livePrice: 100,
+    nowMs: 5_001,
+  });
+  assert.deepEqual(expired, { cancel: true, reason: 'expired' });
+
+  const tpHit = evaluatePendingStructureLimitCancellation({
+    side: 'Buy',
+    entryPrice: 95,
+    takeProfit: 105,
+    createdAtMs: 1_000,
+    expiresAtMs: 50_000,
+    cancelOnTpHit: true,
+    livePrice: 105.2,
+    nowMs: 2_000,
+  });
+  assert.deepEqual(tpHit, { cancel: true, reason: 'tp_hit_before_fill' });
+
+  // Breakeven calculation on computeAutoTradeSetup
+  const bars = buildInternalStructureBars({ direction: 'bull', withFvg: true });
+  const afterCloseMs = (bars[bars.length - 1].time + 900) * 1000 + 1_000;
+  const setup = computeAutoTradeSetup({
+    symbol: 'SOLUSDT',
+    interval: '15',
+    klines: bars,
+    side: 'Buy',
+    config: { ...cfg, slMode: 'atr', atrPeriod: 14, atrMultiplier: 1.5, riskMode: 'risk_usd', riskValue: 50, leverage: 10 },
+    matchedEvents: ['internal_choch'],
+    accountBalanceUsd: 10_000,
+    instrument: { priceScale: 2, tickSize: 0.05, qtyStep: 0.01, minOrderQty: 0.01, maxLeverage: 50 },
+    nowMs: afterCloseMs,
+  });
+  assert.equal(setup.valid, true);
+  assert.equal(setup.orderType, 'Limit');
+  assert.ok(setup.expiresAtMs !== null && setup.expiresAtMs > afterCloseMs);
+  assert.ok(setup.breakevenStopPrice !== null && setup.breakevenStopPrice > setup.entryPrice);
+  assert.ok(setup.breakevenTriggerPrice !== null && setup.breakevenTriggerPrice > setup.breakevenStopPrice);
 });
 
 

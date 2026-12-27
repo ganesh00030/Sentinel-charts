@@ -1068,6 +1068,16 @@ export function placePaperOrder(
     rejectInvalidBrackets?: boolean;
     maxOpenPositions?: number;
     nowMs?: number;
+    expiresAtMs?: number;
+    entrySource?: string;
+    timeframe?: PaperOrder['timeframe'];
+    cancelOnTpHit?: boolean;
+    cancelOnOppositeBreak?: boolean;
+    isAutoTrade?: boolean;
+    strategyTag?: string;
+    initialRiskDist?: number;
+    breakevenTriggerPrice?: number;
+    breakevenStopPrice?: number;
   }
 ): PaperAccountState {
   if (!Number.isFinite(input.qty) || input.qty <= 0) {
@@ -1186,10 +1196,20 @@ export function placePaperOrder(
       qty: effectiveQty,
       initialQty: effectiveQty,
       entryPrice: fillPrice,
+      ...(input.entrySource ? { entrySource: input.entrySource } : {}),
       leverage: input.leverage,
       takeProfit,
       stopLoss,
       ...(trailingStop ? { trailingStop } : {}),
+      ...(typeof input.initialRiskDist === 'number' && input.initialRiskDist > 0
+        ? { initialRiskDist: input.initialRiskDist }
+        : {}),
+      ...(typeof input.breakevenTriggerPrice === 'number' && input.breakevenTriggerPrice > 0
+        ? { breakevenTriggerPrice: input.breakevenTriggerPrice }
+        : {}),
+      ...(typeof input.breakevenStopPrice === 'number' && input.breakevenStopPrice > 0
+        ? { breakevenStopPrice: input.breakevenStopPrice }
+        : {}),
       orderCreatedAt: now,
       openedAt: now,
     };
@@ -1235,6 +1255,26 @@ export function placePaperOrder(
     ...(input.postOnly ? { postOnly: true } : {}),
     ...(input.reduceOnly ? { reduceOnly: true } : {}),
     ...(input.ocoGroupId ? { ocoGroupId: input.ocoGroupId } : {}),
+    ...(typeof input.expiresAtMs === 'number' && input.expiresAtMs > 0
+      ? { expiresAtMs: input.expiresAtMs }
+      : {}),
+    ...(input.entrySource ? { entrySource: input.entrySource } : {}),
+    ...(input.timeframe ? { timeframe: input.timeframe } : {}),
+    ...(typeof input.cancelOnTpHit === 'boolean' ? { cancelOnTpHit: input.cancelOnTpHit } : {}),
+    ...(typeof input.cancelOnOppositeBreak === 'boolean'
+      ? { cancelOnOppositeBreak: input.cancelOnOppositeBreak }
+      : {}),
+    ...(input.isAutoTrade ? { isAutoTrade: true } : {}),
+    ...(input.strategyTag ? { strategyTag: input.strategyTag } : {}),
+    ...(typeof input.initialRiskDist === 'number' && input.initialRiskDist > 0
+      ? { initialRiskDist: input.initialRiskDist }
+      : {}),
+    ...(typeof input.breakevenTriggerPrice === 'number' && input.breakevenTriggerPrice > 0
+      ? { breakevenTriggerPrice: input.breakevenTriggerPrice }
+      : {}),
+    ...(typeof input.breakevenStopPrice === 'number' && input.breakevenStopPrice > 0
+      ? { breakevenStopPrice: input.breakevenStopPrice }
+      : {}),
     createdAt: now,
   };
   const nextUpdatedAt = Math.max(now, (account.updatedAt ?? 0) + 1);
@@ -1679,13 +1719,61 @@ export interface LivePaperPriceSample {
  * - Never fills a resting order AND closes its new position in the exact same 0ms tick call;
  *   newly filled positions are evaluated on subsequent live ticks / 1m candles.
  */
+function applyBreakevenStop(
+  pos: PaperPosition,
+  highPrice: number,
+  lowPrice: number,
+  eventTimeMs: number
+): { position: PaperPosition; changed: boolean } {
+  if (
+    pos.breakevenApplied ||
+    typeof pos.breakevenTriggerPrice !== 'number' ||
+    !Number.isFinite(pos.breakevenTriggerPrice) ||
+    pos.breakevenTriggerPrice <= 0 ||
+    typeof pos.breakevenStopPrice !== 'number' ||
+    !Number.isFinite(pos.breakevenStopPrice) ||
+    pos.breakevenStopPrice <= 0
+  ) {
+    return { position: pos, changed: false };
+  }
+  const triggered =
+    pos.side === 'Buy'
+      ? highPrice >= pos.breakevenTriggerPrice
+      : lowPrice <= pos.breakevenTriggerPrice;
+  if (!triggered) return { position: pos, changed: false };
+
+  const currentSl = pos.stopLoss;
+  const shouldTighten =
+    currentSl === null ||
+    (pos.side === 'Buy'
+      ? pos.breakevenStopPrice > currentSl
+      : pos.breakevenStopPrice < currentSl);
+
+  return {
+    changed: true,
+    position: {
+      ...pos,
+      stopLoss: shouldTighten ? pos.breakevenStopPrice : currentSl,
+      breakevenApplied: true,
+      ...(shouldTighten ? { stopLossUpdatedAt: eventTimeMs } : {}),
+    },
+  };
+}
+
 export function evaluatePaperAccountOnPrice(
   account: PaperAccountState,
   symbol: string,
   livePrice: number,
   nowMs = Date.now(),
   priceTimeMs = nowMs
-): { next: PaperAccountState; changed: boolean; filledOrderIds: string[]; closedPositionIds: string[] } {
+): {
+  next: PaperAccountState;
+  changed: boolean;
+  filledOrderIds: string[];
+  closedPositionIds: string[];
+  cancelledOrderIds?: string[];
+  breakevenPositionIds?: string[];
+} {
   if (!Number.isFinite(livePrice) || livePrice <= 0) {
     return { next: account, changed: false, filledOrderIds: [], closedPositionIds: [] };
   }
@@ -1702,6 +1790,7 @@ export function evaluatePaperAccountOnPrice(
   const nextExecutions: TradeExecutionMarker[] = [...(account.executions ?? [])];
   const filledOrderIds: string[] = [];
   const closedPositionIds: string[] = [];
+  const breakevenPositionIds: string[] = [];
 
   // 1. Check active positions that were ALREADY open before this tick for TP / SL hits
   const survivingPositions: PaperPosition[] = [];
@@ -1758,7 +1847,12 @@ export function evaluatePaperAccountOnPrice(
         pnlUsd,
       });
     } else {
-      const trailed = applyTrailingStopRatchet(pos, livePrice, livePrice, safePriceTimeMs);
+      const be = applyBreakevenStop(pos, livePrice, livePrice, safePriceTimeMs);
+      if (be.changed) {
+        changed = true;
+        breakevenPositionIds.push(pos.id);
+      }
+      const trailed = applyTrailingStopRatchet(be.position, livePrice, livePrice, safePriceTimeMs);
       if (trailed.changed) changed = true;
       survivingPositions.push(trailed.position);
     }
@@ -1775,6 +1869,22 @@ export function evaluatePaperAccountOnPrice(
     }
     if (ord.symbol !== symbol || safePriceTimeMs < ord.createdAt) {
       remainingOrders.push(ord);
+      continue;
+    }
+    const isExpired =
+      ord.orderType === 'Limit' &&
+      typeof ord.expiresAtMs === 'number' &&
+      ord.expiresAtMs > 0 &&
+      nowMs >= ord.expiresAtMs;
+    const hitTpBeforeFill =
+      ord.orderType === 'Limit' &&
+      ord.cancelOnTpHit === true &&
+      typeof ord.takeProfit === 'number' &&
+      ord.takeProfit > 0 &&
+      (ord.side === 'Buy' ? livePrice >= ord.takeProfit : livePrice <= ord.takeProfit);
+    if (isExpired || hitTpBeforeFill) {
+      changed = true;
+      cancelledOcoOrderIds.push(ord.id);
       continue;
     }
     const shouldFill =
@@ -1804,10 +1914,20 @@ export function evaluatePaperAccountOnPrice(
         qty: ord.qty,
         initialQty: ord.qty,
         entryPrice: ord.price,
+        ...(ord.entrySource ? { entrySource: ord.entrySource } : {}),
         leverage: ord.leverage,
         takeProfit,
         stopLoss,
         ...(ord.trailingStop ? { trailingStop: ord.trailingStop } : {}),
+        ...(typeof ord.initialRiskDist === 'number' && ord.initialRiskDist > 0
+          ? { initialRiskDist: ord.initialRiskDist }
+          : {}),
+        ...(typeof ord.breakevenTriggerPrice === 'number' && ord.breakevenTriggerPrice > 0
+          ? { breakevenTriggerPrice: ord.breakevenTriggerPrice }
+          : {}),
+        ...(typeof ord.breakevenStopPrice === 'number' && ord.breakevenStopPrice > 0
+          ? { breakevenStopPrice: ord.breakevenStopPrice }
+          : {}),
         orderCreatedAt: ord.createdAt,
         openedAt,
       });
@@ -1853,6 +1973,8 @@ export function evaluatePaperAccountOnPrice(
     changed: true,
     filledOrderIds,
     closedPositionIds,
+    ...(cancelledOcoOrderIds.length > 0 ? { cancelledOrderIds: cancelledOcoOrderIds } : {}),
+    ...(breakevenPositionIds.length > 0 ? { breakevenPositionIds } : {}),
     next: {
       ...account,
       balanceUsd,
@@ -2079,7 +2201,9 @@ export function evaluatePaperAccountOnCandles(
             pnlUsd,
           });
         } else {
-          const trailed = applyTrailingStopRatchet(pos, bar.high, bar.low, barStartMs);
+          const be = applyBreakevenStop(pos, bar.high, bar.low, barStartMs);
+          if (be.changed) changed = true;
+          const trailed = applyTrailingStopRatchet(be.position, bar.high, bar.low, barStartMs);
           if (trailed.changed) changed = true;
           survivingPositions.push(trailed.position);
         }
@@ -2099,6 +2223,22 @@ export function evaluatePaperAccountOnCandles(
         }
         if (ord.symbol !== symbol || barStartMs <= ord.createdAt) {
           remainingOrders.push(ord);
+          continue;
+        }
+        const isExpired =
+          ord.orderType === 'Limit' &&
+          typeof ord.expiresAtMs === 'number' &&
+          ord.expiresAtMs > 0 &&
+          barStartMs >= ord.expiresAtMs;
+        const hitTpBeforeFill =
+          ord.orderType === 'Limit' &&
+          ord.cancelOnTpHit === true &&
+          typeof ord.takeProfit === 'number' &&
+          ord.takeProfit > 0 &&
+          (ord.side === 'Buy' ? bar.high >= ord.takeProfit : bar.low <= ord.takeProfit);
+        if (isExpired || hitTpBeforeFill) {
+          changed = true;
+          cancelledOcoOrderIds.push(ord.id);
           continue;
         }
         const shouldFill =
@@ -2159,10 +2299,20 @@ export function evaluatePaperAccountOnCandles(
           qty: ord.qty,
           initialQty: ord.qty,
           entryPrice: ord.price,
+          ...(ord.entrySource ? { entrySource: ord.entrySource } : {}),
           leverage: ord.leverage,
           takeProfit,
           stopLoss,
           ...(ord.trailingStop ? { trailingStop: ord.trailingStop } : {}),
+          ...(typeof ord.initialRiskDist === 'number' && ord.initialRiskDist > 0
+            ? { initialRiskDist: ord.initialRiskDist }
+            : {}),
+          ...(typeof ord.breakevenTriggerPrice === 'number' && ord.breakevenTriggerPrice > 0
+            ? { breakevenTriggerPrice: ord.breakevenTriggerPrice }
+            : {}),
+          ...(typeof ord.breakevenStopPrice === 'number' && ord.breakevenStopPrice > 0
+            ? { breakevenStopPrice: ord.breakevenStopPrice }
+            : {}),
           orderCreatedAt: ord.createdAt,
           openedAt: fillAt,
         };

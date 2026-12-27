@@ -111,6 +111,7 @@ import {
   getBybitMarketFallbackState,
   logoutUser,
   executePropGuardCopyTrade,
+  sendLimitOrderTelegramAlert,
   placeBybitOrder,
   registerBybitVaultRestoreHandler,
   registerSessionRefreshHandler,
@@ -308,6 +309,7 @@ import {
   buildAutoTradePositionDrawing,
   buildMissingAutoTradeDrawingsFromLogs,
   computeAutoTradeSetup,
+  computeLimitFillDistancePct,
   getAccountRiskConfig,
   hasMatchingAutoTradePositionDrawing,
   isPaperFillBracketValid,
@@ -9232,6 +9234,16 @@ export default function App() {
                     rejectInvalidBrackets: true,
                     maxOpenPositions: paperRisk.maxConcurrentPositions,
                     nowMs,
+                    expiresAtMs: paperSetup.expiresAtMs ?? undefined,
+                    entrySource: paperSetup.entrySource,
+                    timeframe: match.timeframe!,
+                    cancelOnTpHit: cfg.cancelLimitOnTpHit,
+                    cancelOnOppositeBreak: cfg.cancelLimitOnOppositeBreak,
+                    isAutoTrade: true,
+                    strategyTag: match.strategyTag!,
+                    initialRiskDist: paperSetup.slDist,
+                    breakevenTriggerPrice: paperSetup.breakevenTriggerPrice ?? undefined,
+                    breakevenStopPrice: paperSetup.breakevenStopPrice ?? undefined,
                   };
                   const paperRiskPct =
                     paperRisk.riskMode === 'risk_pct'
@@ -9285,7 +9297,12 @@ export default function App() {
                         symbol: sym,
                         timeframe: match.timeframe!,
                         side: paperSetup.side,
+                        orderType: paperSetup.orderType,
                         entryPrice: paperCheckPrice,
+                        entrySource: paperSetup.entrySource,
+                        expiresAtMs: paperSetup.expiresAtMs,
+                        breakevenTriggerPrice: paperSetup.breakevenTriggerPrice,
+                        breakevenStopPrice: paperSetup.breakevenStopPrice,
                         stopLoss: paperSetup.stopLoss,
                         takeProfit: paperSetup.takeProfit,
                         priceScale: paperSetup.priceScale,
@@ -9329,6 +9346,27 @@ export default function App() {
                             : `${match.strategyTag} close entry (${paperSetup.slSource})`,
                         orderId,
                       });
+                      if (paperSetup.orderType === 'Limit') {
+                        void sendLimitOrderTelegramAlert({
+                          orderId,
+                          status: 'placed',
+                          platform: 'paper',
+                          symbol: sym,
+                          timeframe: match.timeframe!,
+                          side: paperSetup.side,
+                          entryPrice: paperSetup.entryPrice,
+                          entrySource: paperSetup.entrySource,
+                          stopLoss: paperSetup.stopLoss,
+                          takeProfit: paperSetup.takeProfit,
+                          riskReward: paperSetup.riskReward,
+                          fillDistancePct: computeLimitFillDistancePct({
+                            side: paperSetup.side,
+                            entryPrice: paperSetup.entryPrice,
+                            livePrice: paperLivePrice,
+                          }),
+                          expiresAtMs: paperSetup.expiresAtMs,
+                        }).catch(() => undefined);
+                      }
                     },
                     onRejected: () => {
                       logSkipped(
@@ -9501,7 +9539,12 @@ export default function App() {
                     symbol: sym,
                     timeframe: match.timeframe!,
                     side: bybitSetup.side,
+                    orderType: bybitSetup.orderType,
                     entryPrice: bybitSetup.entryPrice,
+                    entrySource: bybitSetup.entrySource,
+                    expiresAtMs: bybitSetup.expiresAtMs,
+                    breakevenTriggerPrice: bybitSetup.breakevenTriggerPrice,
+                    breakevenStopPrice: bybitSetup.breakevenStopPrice,
                     stopLoss: bybitSetup.stopLoss,
                     takeProfit: bybitSetup.takeProfit,
                     priceScale: bybitSetup.priceScale,
@@ -9546,6 +9589,31 @@ export default function App() {
                         : `${copyRes.routingMode} · ${accRes.reason}`,
                     orderId: accRes.orderId,
                   });
+                  if (accRes.status === 'filled' && bybitSetup.orderType === 'Limit') {
+                    const livePx =
+                      liveSessionPricesRef.current[sym]?.price ??
+                      fallbackPrice ??
+                      bybitSetup.entryPrice;
+                    void sendLimitOrderTelegramAlert({
+                      orderId: accRes.orderId || `pg-${accRes.accountId}-${fillTs}`,
+                      status: 'placed',
+                      platform: accRes.accountId,
+                      symbol: sym,
+                      timeframe: match.timeframe!,
+                      side: bybitSetup.side,
+                      entryPrice: bybitSetup.entryPrice,
+                      entrySource: bybitSetup.entrySource,
+                      stopLoss: bybitSetup.stopLoss,
+                      takeProfit: bybitSetup.takeProfit,
+                      riskReward: bybitSetup.riskReward,
+                      fillDistancePct: computeLimitFillDistancePct({
+                        side: bybitSetup.side,
+                        entryPrice: bybitSetup.entryPrice,
+                        livePrice: livePx,
+                      }),
+                      expiresAtMs: bybitSetup.expiresAtMs,
+                    }).catch(() => undefined);
+                  }
                 }
                 void refreshBybitAccountRef.current?.();
               }
