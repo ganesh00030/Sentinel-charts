@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import compression from 'compression';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import http from 'node:http';
 import type { Socket } from 'node:net';
 import fs from 'node:fs';

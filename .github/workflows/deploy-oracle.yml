@@ -119,8 +119,14 @@ jobs:
             echo "==> package.json / package-lock.json unchanged — skipping npm ci"
           fi
 
-          echo "==> Building frontend bundle"
-          NODE_OPTIONS="--max-old-space-size=2048" npm run build
+          echo "==> Building frontend bundle (zero-downtime staging swap)"
+          rm -rf dist_next dist_old
+          NODE_OPTIONS="--max-old-space-size=2048" npm run build -- --outDir dist_next
+          if [ -d dist ]; then
+            mv dist dist_old
+          fi
+          mv dist_next dist
+          rm -rf dist_old
 
           echo "==> Restarting PM2 process 'sentinelcharts'"
           if pm2 describe sentinelcharts >/dev/null 2>&1; then

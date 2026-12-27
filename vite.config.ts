@@ -8,6 +8,7 @@ const VIRTUAL_FIREBASE_CONFIG_ID = 'virtual:firebase-applet-config';
 const RESOLVED_VIRTUAL_FIREBASE_CONFIG_ID = `\0${VIRTUAL_FIREBASE_CONFIG_ID}`;
 
 export default defineConfig(() => {
+  let resolvedOutDir = 'dist';
   return {
     plugins: [
       react(),
@@ -36,11 +37,14 @@ export default defineConfig(() => {
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
+        configResolved(resolved: { build: { outDir: string } }): void {
+          resolvedOutDir = resolved.build.outDir || 'dist';
+        },
         closeBundle(error?: Error): void {
           if (error) {
             return;
           }
-          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const distDir = path.resolve(import.meta.dirname, resolvedOutDir);
           const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {

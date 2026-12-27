@@ -1,5 +1,5 @@
 import express, { Router } from 'express';
-import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
 import { z } from 'zod';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { AiChartBotResponse } from '../../shared/types.ts';
