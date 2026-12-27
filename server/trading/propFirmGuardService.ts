@@ -25,6 +25,11 @@ import {
 import type { BybitRestClient } from '../bybit/restClient.ts';
 import type { TelegramService } from '../alerts/telegramService.ts';
 import { resolveBybitTradeCredentials } from '../routes/tradeRoutes.ts';
+import {
+  BYBIT_REVERSAL_COOLDOWN_MS,
+  findRecentOppositeClosedPosition,
+  formatReversalCooldownReason,
+} from '../../shared/reversalCooldown.ts';
 import { randomUUID } from 'node:crypto';
 
 const BYBIT_SLOTS: readonly BybitAccountSlot[] = ['bybit_1', 'bybit_2'] as const;
@@ -1134,6 +1139,8 @@ export class PropFirmGuardService {
     symbol: string;
     side: 'Buy' | 'Sell';
     smcEventId?: string | null;
+    enforceReversalCooldown?: boolean;
+    reversalCooldownMs?: number;
   }): Promise<{
     allowed: boolean;
     lockAcquired: boolean;
@@ -1143,6 +1150,11 @@ export class PropFirmGuardService {
     config?: ExchangeAccountGuardConfig;
   }> {
     const { userId, accountId, side, smcEventId } = params;
+    const enforceReversalCooldown = Boolean(params.enforceReversalCooldown);
+    const reversalCooldownMs =
+      typeof params.reversalCooldownMs === 'number' && params.reversalCooldownMs > 0
+        ? params.reversalCooldownMs
+        : BYBIT_REVERSAL_COOLDOWN_MS;
     const symbol = params.symbol.trim().toUpperCase();
     const config = this.db.ensureExchangeAccountConfig(userId, accountId);
     const nowMs = this.nowMs();
@@ -1223,16 +1235,26 @@ export class PropFirmGuardService {
     }
 
     // Check live open positions & pending entry orders across BOTH bybit_1 and bybit_2
+    // (plus recent closed opposite-side positions when enforceReversalCooldown is enabled)
     let equityForSizing = daily.currentEquity > 0 ? daily.currentEquity : config.startingBalanceUsdt;
+    const closedPnlBySlot: Partial<Record<BybitAccountSlot, BybitClosedPnlRecord[]>> = {};
     for (const slot of BYBIT_SLOTS) {
       const resolved = this.credentialResolver(userId, slot);
       if (!resolved.status.connected) continue;
       const client = this.clientFactory(resolved.creds);
-      const [positions, openOrders, wallet] = await Promise.all([
+      const [positions, openOrders, wallet, closedPnl] = await Promise.all([
         client.getPositions(symbol),
         client.getOpenOrders(symbol),
         slot === accountId ? client.getWalletBalance().catch(() => null) : Promise.resolve(null),
+        enforceReversalCooldown
+          ? client
+              .getClosedPnl(symbol, 10, nowMs - reversalCooldownMs)
+              .catch(() => [] as BybitClosedPnlRecord[])
+          : Promise.resolve([] as BybitClosedPnlRecord[]),
       ]);
+      if (enforceReversalCooldown) {
+        closedPnlBySlot[slot] = closedPnl;
+      }
       if (slot === accountId && wallet && wallet.totalEquity > 0) {
         equityForSizing = wallet.totalEquity;
       }
@@ -1263,6 +1285,48 @@ export class PropFirmGuardService {
           lockAcquired: false,
           reason: conflictReason,
           auditAction: 'SKIPPED_CROSS_ACCOUNT_TICKER_CONFLICT',
+        };
+      }
+    }
+
+    // 15-minute anti-reversal cooldown across both Bybit accounts for auto-trades
+    if (enforceReversalCooldown) {
+      const reversalHit = findRecentOppositeClosedPosition({
+        closedPnlBySlot,
+        symbol,
+        nextSide: side,
+        nowMs,
+        cooldownMs: reversalCooldownMs,
+      });
+      if (reversalHit) {
+        const reason = formatReversalCooldownReason({
+          symbol,
+          nextSide: side,
+          hit: reversalHit,
+          cooldownMs: reversalCooldownMs,
+        });
+        this.db.recordExecutionAuditLog({
+          userId,
+          accountId,
+          symbol,
+          side,
+          smcEventId,
+          action: 'SKIPPED_REVERSAL_COOLDOWN',
+          reason,
+          details: {
+            sourceSlot: reversalHit.sourceSlot,
+            closedSide: reversalHit.closedSide,
+            closedAtMs: reversalHit.closedAtMs,
+            elapsedMs: reversalHit.elapsedMs,
+            remainingMs: reversalHit.remainingMs,
+            cooldownMs: reversalCooldownMs,
+          },
+        });
+        return {
+          allowed: false,
+          lockAcquired: false,
+          reason,
+          auditAction: 'SKIPPED_REVERSAL_COOLDOWN',
         };
       }
     }
@@ -1350,6 +1414,8 @@ export class PropFirmGuardService {
         symbol,
         side: req.side,
         smcEventId,
+        enforceReversalCooldown: true,
+        reversalCooldownMs: BYBIT_REVERSAL_COOLDOWN_MS,
       });
 
       if (!guardCheck.allowed) {
@@ -1360,10 +1426,11 @@ export class PropFirmGuardService {
           auditAction: guardCheck.auditAction,
         });
         // Under ROTATE_ALTERNATING, fall through to the other account only if this account
-        // was disabled/locked/offline (NOT on a cross-account ticker conflict!)
+        // was disabled/locked/offline (NOT on a cross-account ticker conflict or 15m reversal block!)
         if (
           routingMode === 'ROTATE_ALTERNATING' &&
-          guardCheck.auditAction === 'SKIPPED_CROSS_ACCOUNT_TICKER_CONFLICT'
+          (guardCheck.auditAction === 'SKIPPED_CROSS_ACCOUNT_TICKER_CONFLICT' ||
+            guardCheck.auditAction === 'SKIPPED_REVERSAL_COOLDOWN')
         ) {
           break;
         }

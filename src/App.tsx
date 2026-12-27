@@ -15,6 +15,11 @@ import {
 import { ALERT_TOAST_DISMISS_MS, AlertToastCard } from './components/AlertToastCard';
 import { type DrawingTypeKey, type SnapMode } from '@luxalgo/vela';
 import {
+  BYBIT_REVERSAL_COOLDOWN_MS,
+  findRecentOppositeClosedPosition,
+  formatReversalCooldownReason,
+} from '../shared/reversalCooldown';
+import {
   BYBIT_ACCOUNT_SLOTS,
   DEFAULT_VOLUME_BUBBLES_CONFIG,
   DEFAULT_BYBIT_ACCOUNT_NAMES,
@@ -9026,6 +9031,16 @@ export default function App() {
             autoTradeSymbolInFlightRef.current.has(`${slot}:${sym}`) ||
             hasActiveBybitSymbol(slot, sym)
         );
+        const reversalCooldownHit = findRecentOppositeClosedPosition({
+          closedPnlBySlot: {
+            bybit_1: deps.bybitDashboards.bybit_1?.closedPnl,
+            bybit_2: deps.bybitDashboards.bybit_2?.closedPnl,
+          },
+          symbol: sym,
+          nextSide: match.side!,
+          nowMs: nowCheckMs,
+          cooldownMs: BYBIT_REVERSAL_COOLDOWN_MS,
+        });
         for (const slot of connectedSlots) {
           const slotRisk = getAccountRiskConfig(cfg, slot);
           const lastSlotAt = autoTradeLastAtBySymbolRef.current[`${slot}:${sym}`] ?? 0;
@@ -9035,6 +9050,17 @@ export default function App() {
                 ? `${sym} already has an open position or working entry order on ${slot}`
                 : `${sym} blocked: ${otherBybitHolder} already holds an open position or pending entry on ${sym}`;
             logSkipped(slot, sym, ownerMsg);
+          } else if (reversalCooldownHit) {
+            logSkipped(
+              slot,
+              sym,
+              formatReversalCooldownReason({
+                symbol: sym,
+                nextSide: match.side!,
+                hit: reversalCooldownHit,
+                cooldownMs: BYBIT_REVERSAL_COOLDOWN_MS,
+              })
+            );
           } else if (
             slotRisk.cooldownMinutes > 0 &&
             nowCheckMs - lastSlotAt < slotRisk.cooldownMinutes * 60_000

@@ -13,6 +13,11 @@ import {
   resolveRoutingOrder,
   type PropGuardBybitClientLike,
 } from '../trading/propFirmGuardService.ts';
+import {
+  BYBIT_REVERSAL_COOLDOWN_MS,
+  findRecentOppositeClosedPosition,
+  formatReversalCooldownReason,
+} from '../../shared/reversalCooldown.ts';
 import type {
   BybitAccountSlot,
   BybitClosedPnlRecord,
@@ -894,5 +899,176 @@ test('POST /api/prop-guard/execute-copy enforces persisted Auto Trade kill switc
   }
 });
 
+test('findRecentOppositeClosedPosition blocks opposite-side reversal strictly within 15m across both Bybit slots', () => {
+  const nowMs = Date.UTC(2026, 11, 27, 12, 0, 0);
+  const longClosed4mAgo: BybitClosedPnlRecord = {
+    id: 'cp-1',
+    orderId: 'ord-1',
+    symbol: 'BTCUSDT',
+    side: 'Buy', // normalized position side: LONG
+    qty: 0.1,
+    avgEntryPrice: 90_000,
+    avgExitPrice: 91_000,
+    closedPnl: 100,
+    leverage: 10,
+    orderType: 'Market',
+    execType: 'Trade',
+    createdTime: nowMs - 10 * 60_000,
+    updatedTime: nowMs - 4 * 60_000,
+  };
 
+  // Closed LONG 4m ago -> SHORT blocked
+  const shortHit = findRecentOppositeClosedPosition({
+    closedPnlBySlot: { bybit_1: [longClosed4mAgo], bybit_2: [] },
+    symbol: 'BTCUSDT',
+    nextSide: 'Sell',
+    nowMs,
+  });
+  assert.ok(shortHit);
+  assert.equal(shortHit.sourceSlot, 'bybit_1');
+  assert.equal(shortHit.closedSide, 'Buy');
+  assert.equal(shortHit.remainingMs, 11 * 60_000);
+  assert.match(
+    formatReversalCooldownReason({ symbol: 'BTCUSDT', nextSide: 'Sell', hit: shortHit }),
+    /BTCUSDT SHORT blocked: LONG closed 4m ago on bybit_1 \(15m anti-reversal gap; 11m left\)\./
+  );
 
+  // Closed LONG 4m ago -> LONG (same direction) allowed
+  const sameSide = findRecentOppositeClosedPosition({
+    closedPnlBySlot: { bybit_1: [longClosed4mAgo] },
+    symbol: 'BTCUSDT',
+    nextSide: 'Buy',
+    nowMs,
+  });
+  assert.equal(sameSide, null);
+
+  // Different ticker -> allowed
+  const diffSym = findRecentOppositeClosedPosition({
+    closedPnlBySlot: { bybit_1: [longClosed4mAgo] },
+    symbol: 'ETHUSDT',
+    nextSide: 'Sell',
+    nowMs,
+  });
+  assert.equal(diffSym, null);
+
+  // Exactly 15m elapsed -> allowed
+  const atBoundary = findRecentOppositeClosedPosition({
+    closedPnlBySlot: { bybit_1: [longClosed4mAgo] },
+    symbol: 'BTCUSDT',
+    nextSide: 'Sell',
+    nowMs: longClosed4mAgo.updatedTime + BYBIT_REVERSAL_COOLDOWN_MS,
+  });
+  assert.equal(atBoundary, null);
+
+  // Closed SHORT 14m 50s ago on bybit_2 -> LONG blocked
+  const shortClosedRecent: BybitClosedPnlRecord = {
+    ...longClosed4mAgo,
+    id: 'cp-2',
+    symbol: 'SOLUSDT',
+    side: 'Sell', // normalized position side: SHORT
+    updatedTime: nowMs - (BYBIT_REVERSAL_COOLDOWN_MS - 10_000),
+  };
+  const longHit = findRecentOppositeClosedPosition({
+    closedPnlBySlot: { bybit_1: [], bybit_2: [shortClosedRecent] },
+    symbol: 'SOLUSDT',
+    nextSide: 'Buy',
+    nowMs,
+  });
+  assert.ok(longHit);
+  assert.equal(longHit.sourceSlot, 'bybit_2');
+  assert.equal(longHit.remainingMs, 10_000);
+});
+
+test('executeCopiedTrade enforces 15m anti-reversal cooldown across bybit_1 and bybit_2 and prevents ROTATE_ALTERNATING bypass', async () => {
+  const { db, userId, cleanup } = makeTempDb();
+  const baseNow = Date.UTC(2026, 11, 27, 14, 0, 0);
+  let clockMs = baseNow;
+  const b1 = makeMockState(10_000);
+  const b2 = makeMockState(10_000);
+
+  db.updateExchangeAccountConfig(userId, 'bybit_1', {
+    isEnabled: true,
+    routingMode: 'ROTATE_ALTERNATING',
+  });
+  db.updateExchangeAccountConfig(userId, 'bybit_2', {
+    isEnabled: true,
+    routingMode: 'ROTATE_ALTERNATING',
+  });
+
+  const guard = new PropFirmGuardService(db, {
+    nowMs: () => clockMs,
+    credentialResolver: (_uid, slot) => ({
+      creds: { apiKey: slot, apiSecret: 'sec', testnet: false, environment: 'demo' },
+      status: makeStatus(slot, true),
+    }),
+    clientFactory: (creds) => makeMockClient(creds.apiKey === 'bybit_1' ? b1 : b2),
+  });
+
+  try {
+    // 1) bybit_1 closed a LONG on BTCUSDT 5m ago
+    b1.closedPnl.push({
+      id: 'cp-long-1',
+      orderId: 'ord-long-1',
+      symbol: 'BTCUSDT',
+      side: 'Buy',
+      qty: 0.1,
+      avgEntryPrice: 90_000,
+      avgExitPrice: 90_500,
+      closedPnl: 50,
+      leverage: 10,
+      orderType: 'Market',
+      execType: 'Trade',
+      createdTime: baseNow - 8 * 60_000,
+      updatedTime: baseNow - 5 * 60_000,
+    });
+
+    // Attempt SHORT auto-trade -> MUST be blocked on BOTH accounts (no ROTATE_ALTERNATING fallback)
+    const blockedShort = await guard.executeCopiedTrade(userId, {
+      symbol: 'BTCUSDT',
+      side: 'Sell',
+      orderType: 'Market',
+      entryPrice: 90_000,
+      stopLoss: 91_000,
+      takeProfit: 88_000,
+      globalRiskPct: 1,
+      allowedAccountIds: ['bybit_1', 'bybit_2'],
+    });
+    assert.equal(b1.placedOrders.length, 0);
+    assert.equal(b2.placedOrders.length, 0);
+    assert.equal(blockedShort.results.length, 1);
+    assert.equal(blockedShort.results[0].status, 'skipped');
+    assert.equal(blockedShort.results[0].auditAction, 'SKIPPED_REVERSAL_COOLDOWN');
+    assert.match(blockedShort.results[0].reason ?? '', /15m anti-reversal gap/);
+
+    // Same-side LONG auto-trade on BTCUSDT is NOT blocked by reversal guard
+    const allowedLong = await guard.executeCopiedTrade(userId, {
+      symbol: 'BTCUSDT',
+      side: 'Buy',
+      orderType: 'Market',
+      entryPrice: 90_000,
+      stopLoss: 89_000,
+      takeProfit: 92_000,
+      globalRiskPct: 1,
+      allowedAccountIds: ['bybit_1', 'bybit_2'],
+    });
+    assert.equal(b1.placedOrders.length + b2.placedOrders.length, 1);
+    assert.equal(allowedLong.results[0].status, 'filled');
+
+    // Advance clock to exactly 15m after LONG close -> SHORT reversal is now allowed
+    clockMs = baseNow + 10 * 60_000;
+    const allowedShort = await guard.executeCopiedTrade(userId, {
+      symbol: 'BTCUSDT',
+      side: 'Sell',
+      orderType: 'Market',
+      entryPrice: 90_000,
+      stopLoss: 91_000,
+      takeProfit: 88_000,
+      globalRiskPct: 1,
+      allowedAccountIds: ['bybit_1', 'bybit_2'],
+    });
+    assert.equal(b1.placedOrders.length + b2.placedOrders.length, 2);
+    assert.equal(allowedShort.results[0].status, 'filled');
+  } finally {
+    cleanup();
+  }
+});
