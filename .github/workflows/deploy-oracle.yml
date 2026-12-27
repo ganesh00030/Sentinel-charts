@@ -1,0 +1,156 @@
+name: Auto-Deploy to Oracle Cloud
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'android/**'
+      - '.github/workflows/android-apk.yml'
+  workflow_dispatch:
+    inputs:
+      force_npm_ci:
+        description: 'Force clean npm ci --include=dev even if package files did not change'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy-oracle
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Pull, Build & Restart PM2 on Oracle
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+      ORACLE_USER: ${{ secrets.ORACLE_USER }}
+      ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+      ORACLE_PORT: ${{ secrets.ORACLE_PORT }}
+      ORACLE_APP_DIR: ${{ secrets.ORACLE_APP_DIR }}
+      FORCE_NPM_CI: ${{ inputs.force_npm_ci || 'false' }}
+      TARGET_BRANCH: ${{ github.ref_name || 'main' }}
+
+    steps:
+      - name: Validate required secrets
+        run: |
+          set -euo pipefail
+          if [ -z "${ORACLE_HOST}" ]; then
+            echo "::error::Missing GitHub Secret ORACLE_HOST (e.g. 140.245.213.229)."
+            exit 1
+          fi
+          if [ -z "${ORACLE_SSH_KEY}" ]; then
+            echo "::error::Missing GitHub Secret ORACLE_SSH_KEY (contents of your Oracle private SSH key)."
+            exit 1
+          fi
+
+      - name: Prepare SSH key
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "${HOME}/.ssh"
+          printf '%s\n' "${ORACLE_SSH_KEY}" | tr -d '\r' > "${RUNNER_TEMP}/oracle_deploy_key"
+          chmod 600 "${RUNNER_TEMP}/oracle_deploy_key"
+          SSH_PORT="${ORACLE_PORT:-22}"
+          if ! [[ "${SSH_PORT}" =~ ^[0-9]+$ ]]; then
+            echo "::error::ORACLE_PORT must be numeric."
+            exit 1
+          fi
+          ssh-keyscan -p "${SSH_PORT}" -H "${ORACLE_HOST}" >> "${HOME}/.ssh/known_hosts" 2>/dev/null || true
+
+      - name: Deploy on Oracle VM
+        run: |
+          set -euo pipefail
+          SSH_USER="${ORACLE_USER:-ubuntu}"
+          SSH_PORT="${ORACLE_PORT:-22}"
+          APP_DIR="${ORACLE_APP_DIR:-/opt/sentinelcharts}"
+          BRANCH="${TARGET_BRANCH}"
+
+          if ! [[ "${APP_DIR}" =~ ^/[a-zA-Z0-9._/-]+$ ]]; then
+            echo "::error::ORACLE_APP_DIR contains unexpected characters."
+            exit 1
+          fi
+          if ! [[ "${BRANCH}" =~ ^[a-zA-Z0-9._/-]+$ ]]; then
+            echo "::error::Invalid branch name."
+            exit 1
+          fi
+
+          ssh -i "${RUNNER_TEMP}/oracle_deploy_key" \
+            -p "${SSH_PORT}" \
+            -o BatchMode=yes \
+            -o ConnectTimeout=20 \
+            -o ServerAliveInterval=30 \
+            -o ServerAliveCountMax=6 \
+            -o StrictHostKeyChecking=accept-new \
+            "${SSH_USER}@${ORACLE_HOST}" \
+            APP_DIR="${APP_DIR}" BRANCH="${BRANCH}" FORCE_NPM_CI="${FORCE_NPM_CI}" \
+            'bash -s' <<'EOF'
+          set -euo pipefail
+          export PATH="$PATH:/usr/local/bin"
+
+          echo "==> Deploying branch ${BRANCH} in ${APP_DIR}"
+          cd "${APP_DIR}"
+
+          PREV_SHA="$(git rev-parse HEAD 2>/dev/null || echo '')"
+          git fetch --prune origin "${BRANCH}"
+          git reset --hard "origin/${BRANCH}"
+          NEW_SHA="$(git rev-parse HEAD)"
+          echo "==> Commit: ${PREV_SHA:0:7} -> ${NEW_SHA:0:7}"
+
+          NEED_INSTALL="false"
+          if [ "${FORCE_NPM_CI}" = "true" ] || [ ! -d node_modules ]; then
+            NEED_INSTALL="true"
+          elif [ -z "${PREV_SHA}" ]; then
+            NEED_INSTALL="true"
+          elif ! git diff --quiet "${PREV_SHA}" "${NEW_SHA}" -- package.json package-lock.json; then
+            NEED_INSTALL="true"
+          fi
+
+          if [ "${NEED_INSTALL}" = "true" ]; then
+            echo "==> Installing dependencies (npm ci --include=dev)"
+            npm ci --include=dev
+          else
+            echo "==> package.json / package-lock.json unchanged — skipping npm ci"
+          fi
+
+          echo "==> Building frontend bundle"
+          NODE_OPTIONS="--max-old-space-size=2048" npm run build
+
+          echo "==> Restarting PM2 process 'sentinelcharts'"
+          if pm2 describe sentinelcharts >/dev/null 2>&1; then
+            pm2 restart sentinelcharts --update-env
+          else
+            pm2 start "npm start" --name sentinelcharts
+          fi
+          pm2 save
+
+          echo "==> Waiting for health check on http://127.0.0.1:3000/healthz"
+          HEALTHY="false"
+          for i in $(seq 1 15); do
+            if curl -fsS http://127.0.0.1:3000/healthz >/dev/null 2>&1; then
+              HEALTHY="true"
+              break
+            fi
+            sleep 2
+          done
+
+          if [ "${HEALTHY}" != "true" ]; then
+            echo "::error::Health check failed after restart!"
+            pm2 logs sentinelcharts --lines 30 --nostream || true
+            exit 1
+          fi
+
+          echo "==> Health check passed:"
+          curl -fsS http://127.0.0.1:3000/healthz
+          echo ""
+          EOF
+
+      - name: Cleanup SSH key
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/oracle_deploy_key"
