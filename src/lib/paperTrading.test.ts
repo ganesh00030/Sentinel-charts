@@ -2261,6 +2261,145 @@ test('paper Limit orders auto-expire, cancel on TP-before-fill, and apply auto-b
   assert.equal(afterBe.next.positions[0].breakevenApplied, true);
 });
 
+test('resetAt epoch dominance prevents stale desktop pre-reset trades from resurrecting after mobile reset and new auto-trades', () => {
+  const dec25 = Date.parse('2026-12-25T23:30:52Z');
+  const dec27Reset = Date.parse('2026-12-27T12:00:00Z');
+  const dec28Trade = Date.parse('2026-12-28T11:21:38Z');
+
+  // Stale desktop localStorage from before mobile reset (no resetAt)
+  let staleDesktop = createDefaultPaperAccount(10_000, dec25);
+  for (const [id, sym, price] of [
+    ['old-aster', 'ASTERUSDT', 0.4001],
+    ['old-wld', 'WLDUSDT', 0.2549],
+    ['old-doge', 'DOGEUSDT', 0.04978],
+    ['old-render', 'RENDERUSDT', 1.045],
+  ] as const) {
+    staleDesktop = placePaperOrder(staleDesktop, {
+      id,
+      symbol: sym,
+      side: 'Sell',
+      orderType: 'Market',
+      qty: 100,
+      entryPrice: price,
+      livePrice: price,
+      leverage: 50,
+      takeProfit: price * 0.9,
+      stopLoss: price * 1.05,
+      nowMs: dec25,
+    });
+  }
+  staleDesktop = { ...staleDesktop, updatedAt: dec25 };
+
+  // Mobile explicitly resets (stamps resetAt = dec27Reset)
+  const mobileAfterReset = createDefaultPaperAccount(10_000, dec27Reset, dec27Reset);
+  assert.equal(shouldPersistPaperToWorkspace(mobileAfterReset, true, false), true);
+  assert.equal(arePaperAccountsEquivalent(createDefaultPaperAccount(10_000, dec25), mobileAfterReset), false);
+
+  // Auto-trade opens fresh Dec 28 trades (including a new ASTERUSDT) — resetAt must persist
+  let mobilePostReset = placePaperOrder(mobileAfterReset, {
+    id: 'new-aster',
+    symbol: 'ASTERUSDT',
+    side: 'Sell',
+    orderType: 'Market',
+    qty: 200,
+    entryPrice: 0.3929,
+    livePrice: 0.3929,
+    leverage: 50,
+    takeProfit: 0.3813,
+    stopLoss: 0.3971,
+    nowMs: dec28Trade,
+  });
+  mobilePostReset = placePaperOrder(mobilePostReset, {
+    id: 'new-gmx',
+    symbol: 'GMXUSDT',
+    side: 'Sell',
+    orderType: 'Market',
+    qty: 50,
+    entryPrice: 6.657,
+    livePrice: 6.657,
+    leverage: 20,
+    takeProfit: 6.454,
+    stopLoss: 6.713,
+    nowMs: dec28Trade + 1000,
+  });
+  assert.equal(mobilePostReset.resetAt, dec27Reset);
+
+  // Desktop opens after long gap with stale Dec 25 cache: must adopt ONLY Dec 28 trades and NOT push stale data
+  const desktopMerge = resolveMergedPaperAccount(staleDesktop, mobilePostReset);
+  assert.equal(desktopMerge.shouldPushLocalToCloud, false);
+  assert.equal(desktopMerge.state.resetAt, dec27Reset);
+  assert.deepEqual(
+    desktopMerge.state.positions.map((p) => p.id).sort(),
+    ['new-aster', 'new-gmx']
+  );
+  assert.equal(desktopMerge.state.positions.filter((p) => p.symbol === 'ASTERUSDT').length, 1);
+
+  // Even if stale desktop somehow calls reconcilePaperAccountState directly (primary or secondary), old trades never resurrect
+  const recPrimary = reconcilePaperAccountState(staleDesktop, mobilePostReset);
+  const recSecondary = reconcilePaperAccountState(mobilePostReset, staleDesktop);
+  assert.deepEqual(recPrimary.positions.map((p) => p.id).sort(), ['new-aster', 'new-gmx']);
+  assert.deepEqual(recSecondary.positions.map((p) => p.id).sort(), ['new-aster', 'new-gmx']);
+
+  // Even if stale desktop has a future-skewed clock (updatedAt > mobilePostReset.updatedAt), resetAt STILL wins
+  const skewedStaleDesktop = { ...staleDesktop, updatedAt: dec28Trade + 99_999_999 };
+  const skewedMerge = resolveMergedPaperAccount(skewedStaleDesktop, mobilePostReset);
+  assert.equal(skewedMerge.shouldPushLocalToCloud, false);
+  assert.deepEqual(skewedMerge.state.positions.map((p) => p.id).sort(), ['new-aster', 'new-gmx']);
+
+  // Second reset on mobile (even while already blank) wins over first reset epoch
+  const secondResetAt = dec28Trade + 50_000;
+  const secondReset = createDefaultPaperAccount(10_000, secondResetAt, secondResetAt);
+  assert.equal(arePaperAccountsEquivalent(mobileAfterReset, secondReset), false);
+  const afterSecondReset = resolveMergedPaperAccount(mobilePostReset, secondReset);
+  assert.equal(afterSecondReset.state.positions.length, 0);
+  assert.equal(afterSecondReset.state.resetAt, secondResetAt);
+
+  // Local offline reset with newer resetAt pushes cleanly to replace older server trades
+  const offlineResetMerge = resolveMergedPaperAccount(secondReset, mobilePostReset);
+  assert.equal(offlineResetMerge.shouldPushLocalToCloud, true);
+  assert.equal(offlineResetMerge.state.positions.length, 0);
+  assert.equal(offlineResetMerge.state.resetAt, secondResetAt);
+
+  // Same resetAt epoch still merges concurrent multi-device orders normally
+  const devA = placePaperOrder(mobileAfterReset, {
+    id: 'same-epoch-a',
+    symbol: 'EGLDUSDT',
+    side: 'Sell',
+    orderType: 'Market',
+    qty: 10,
+    entryPrice: 2.432,
+    livePrice: 2.432,
+    leverage: 50,
+    takeProfit: 2.144,
+    stopLoss: 2.54,
+    nowMs: dec28Trade,
+  });
+  const devB = placePaperOrder(mobileAfterReset, {
+    id: 'same-epoch-b',
+    symbol: 'RPLUSDT',
+    side: 'Sell',
+    orderType: 'Market',
+    qty: 20,
+    entryPrice: 0.967,
+    livePrice: 0.967,
+    leverage: 20,
+    takeProfit: 0.935,
+    stopLoss: 0.977,
+    nowMs: dec28Trade + 500,
+  });
+  const sameEpochMerged = reconcilePaperAccountState(devA, devB);
+  assert.equal(sameEpochMerged.resetAt, dec27Reset);
+  assert.deepEqual(
+    sameEpochMerged.positions.map((p) => p.id).sort(),
+    ['same-epoch-a', 'same-epoch-b']
+  );
+
+  // Sanitize preserves valid resetAt and ignores invalid ones
+  assert.equal(sanitizePaperAccountState({ ...mobilePostReset }).resetAt, dec27Reset);
+  assert.equal(sanitizePaperAccountState({ ...mobilePostReset, resetAt: -5 }).resetAt, undefined);
+});
+
+
 
 
 

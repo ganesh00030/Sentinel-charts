@@ -457,6 +457,7 @@ function paperAccountContentSig(state: PaperAccountState): string {
     h: state.history,
     e: state.executions ?? [],
     c: state.cancelledOrderIds ?? {},
+    r: state.resetAt ?? 0,
   });
 }
 
@@ -2691,8 +2692,17 @@ export default function App() {
             : rawIncomingTs,
         });
         const incomingTs = incoming.updatedAt ?? 0;
+        const localResetAt = curLocal.resetAt ?? 0;
+        const incomingResetAt = incoming.resetAt ?? 0;
         let nextState: PaperAccountState;
-        if (!isAuthoritativeServerExec && localTs > 0 && incomingTs > 0 && incomingTs < localTs) {
+        if (incomingResetAt > localResetAt) {
+          // Newer reset epoch from another device or server — discard stale pre-reset state completely
+          paperResetPendingCloudRef.current = false;
+          nextState = incoming;
+        } else if (localResetAt > incomingResetAt) {
+          // Local reset is newer than this stale broadcast — ignore completely
+          return;
+        } else if (!isAuthoritativeServerExec && localTs > 0 && incomingTs > 0 && incomingTs < localTs) {
           // Local snapshot has a newer clock: preserve pending local reset, otherwise union non-destructively
           if (isBlankResetPaperAccount(curLocal) || paperResetPendingCloudRef.current) {
             return;
@@ -3118,7 +3128,9 @@ export default function App() {
     const expectedBackendUserId = paperAccountUserIdRef.current;
 
     const sendReset =
-      paperResetPendingCloudRef.current && isBlankResetPaperAccount(payload);
+      paperResetPendingCloudRef.current &&
+      isBlankResetPaperAccount(payload) &&
+      (payload.resetAt ?? 0) > 0;
 
     const pushNow = () => {
       if (paperCloudPushTimerRef.current) {
@@ -3138,7 +3150,17 @@ export default function App() {
           if (res?.paperAccount) {
             const serverState = sanitizePaperAccountState(res.paperAccount);
             const serverSig = paperAccountContentSig(serverState);
-            if (paperAccountContentSig(paperAccountRef.current) === sig) {
+            const serverResetAt = serverState.resetAt ?? 0;
+            const curLocal = paperAccountRef.current;
+            const curResetAt = curLocal.resetAt ?? 0;
+            if (serverResetAt > curResetAt) {
+              // Server belongs to a newer reset epoch — adopt immediately and drop stale local trades
+              paperResetPendingCloudRef.current = false;
+              lastSyncedPaperSigRef.current = serverSig;
+              paperAccountRef.current = serverState;
+              savePaperAccount(serverState, storageOwner);
+              setPaperAccount(serverState);
+            } else if (paperAccountContentSig(curLocal) === sig) {
               if (serverSig !== sig) {
                 // Server merged back trades/executions/orders from another device or worker — adopt immediately
                 lastSyncedPaperSigRef.current = serverSig;
@@ -3147,21 +3169,24 @@ export default function App() {
                 setPaperAccount(serverState);
               } else {
                 savePaperAccount(serverState, storageOwner);
-                if ((paperAccountRef.current.updatedAt ?? 0) !== (serverState.updatedAt ?? 0)) {
+                if (
+                  (curLocal.updatedAt ?? 0) !== (serverState.updatedAt ?? 0) ||
+                  (curLocal.resetAt ?? 0) !== (serverState.resetAt ?? 0)
+                ) {
                   setPaperAccount((prev) =>
                     paperAccountContentSig(prev) === sig
-                      ? { ...prev, updatedAt: serverState.updatedAt }
+                      ? { ...prev, updatedAt: serverState.updatedAt, resetAt: serverState.resetAt }
                       : prev
                   );
                 }
               }
             } else if (
+              curResetAt <= serverResetAt &&
               !(
                 paperResetPendingCloudRef.current &&
-                isBlankResetPaperAccount(paperAccountRef.current)
+                isBlankResetPaperAccount(curLocal)
               )
             ) {
-              const curLocal = paperAccountRef.current;
               const localTs = curLocal.updatedAt ?? 0;
               const serverTs = serverState.updatedAt ?? 0;
               const merged =
@@ -3229,8 +3254,16 @@ export default function App() {
           const local = paperAccountRef.current;
           const localSig = paperAccountContentSig(local);
           // Skip overwriting an explicit local blank reset that hasn't pushed yet
-          if (paperResetPendingCloudRef.current && isBlankResetPaperAccount(local)) {
+          // unless the remote snapshot carries a strictly newer reset epoch.
+          if (
+            paperResetPendingCloudRef.current &&
+            isBlankResetPaperAccount(local) &&
+            (remote.resetAt ?? 0) <= (local.resetAt ?? 0)
+          ) {
             return;
+          }
+          if ((remote.resetAt ?? 0) > (local.resetAt ?? 0)) {
+            paperResetPendingCloudRef.current = false;
           }
           const merged = resolveMergedPaperAccount(local, remote);
           const mergedSig = paperAccountContentSig(merged.state);
@@ -3645,12 +3678,10 @@ export default function App() {
   const handleResetPaperAccount = useCallback(() => {
     paperExplicitlyResetRef.current = true;
     paperResetPendingCloudRef.current = true;
-    setPaperAccount((prev) =>
-      createDefaultPaperAccount(
-        DEFAULT_PAPER_BALANCE_USD,
-        Math.max(Date.now(), (prev.updatedAt ?? 0) + 1)
-      )
-    );
+    setPaperAccount((prev) => {
+      const nextTs = Math.max(Date.now(), (prev.updatedAt ?? 0) + 1, (prev.resetAt ?? 0) + 1);
+      return createDefaultPaperAccount(DEFAULT_PAPER_BALANCE_USD, nextTs, nextTs);
+    });
   }, []);
 
   // --- Shared Live Bybit Account State (strictly isolated from Paper Trading) ---
@@ -6228,13 +6259,23 @@ export default function App() {
           const backendUserId = paperAccountUserIdRef.current;
           const storageOwner = resolvePaperAccountStorageOwner(backendUserId, fbUid);
 
-          if (fbUid && (hasPaperAccountActivity(incomingPaper) || (incomingPaper.updatedAt ?? 0) > 0)) {
+          if (
+            fbUid &&
+            (hasPaperAccountActivity(incomingPaper) ||
+              (incomingPaper.updatedAt ?? 0) > 0 ||
+              (incomingPaper.resetAt ?? 0) > 0)
+          ) {
             const prevPending = pendingFirebasePaperRef.current;
+            const incomingResetAt = incomingPaper.resetAt ?? 0;
+            const prevPendingResetAt = prevPending?.state.resetAt ?? 0;
             if (
               !prevPending ||
               prevPending.uid !== fbUid ||
-              (incomingPaper.updatedAt ?? 0) >= (prevPending.state.updatedAt ?? 0) ||
-              (!hasPaperAccountActivity(prevPending.state) && hasPaperAccountActivity(incomingPaper))
+              incomingResetAt > prevPendingResetAt ||
+              (incomingResetAt === prevPendingResetAt &&
+                ((incomingPaper.updatedAt ?? 0) >= (prevPending.state.updatedAt ?? 0) ||
+                  (!hasPaperAccountActivity(prevPending.state) &&
+                    hasPaperAccountActivity(incomingPaper))))
             ) {
               pendingFirebasePaperRef.current = { uid: fbUid, state: incomingPaper };
             }
@@ -6242,18 +6283,24 @@ export default function App() {
 
           if (storageOwner) {
             const curPaper = paperAccountRef.current;
+            const curResetAt = curPaper.resetAt ?? 0;
+            const incomingResetAt = incomingPaper.resetAt ?? 0;
             if (
+              incomingResetAt > curResetAt ||
               !(
                 paperResetPendingCloudRef.current &&
                 isBlankResetPaperAccount(curPaper)
               )
             ) {
+              if (incomingResetAt > curResetAt) {
+                paperResetPendingCloudRef.current = false;
+              }
               const merged = resolveMergedPaperAccount(curPaper, incomingPaper);
               const mergedSig = paperAccountContentSig(merged.state);
               if (mergedSig !== paperAccountContentSig(curPaper)) {
                 lastSyncedPaperSigRef.current = merged.shouldPushLocalToCloud
                   ? ''
-                  : lastSyncedPaperSigRef.current;
+                  : mergedSig;
                 savePaperAccount(merged.state, storageOwner);
                 paperAccountRef.current = merged.state;
                 setPaperAccount(merged.state);
@@ -6734,10 +6781,16 @@ export default function App() {
       const hydratedFbUid = firebaseUserRef.current?.uid ?? null;
       const hydratedOwner = resolvePaperAccountStorageOwner(targetUserId, hydratedFbUid);
       let baseLocalPaper = loadPaperAccount(hydratedOwner);
-      if (!hasPaperAccountActivity(baseLocalPaper) && hydratedOwner !== targetUserId) {
+      if (
+        !hasPaperAccountActivity(baseLocalPaper) &&
+        (baseLocalPaper.resetAt ?? 0) === 0 &&
+        (baseLocalPaper.updatedAt ?? 0) === 0 &&
+        hydratedOwner !== targetUserId
+      ) {
         const legacyUserPaper = loadPaperAccount(targetUserId);
         if (
           hasPaperAccountActivity(legacyUserPaper) ||
+          (legacyUserPaper.resetAt ?? 0) > 0 ||
           (legacyUserPaper.updatedAt ?? 0) > (baseLocalPaper.updatedAt ?? 0)
         ) {
           baseLocalPaper = legacyUserPaper;
@@ -6747,17 +6800,23 @@ export default function App() {
       if (pendingFbPaper && hydratedFbUid === pendingFbPaper.uid) {
         baseLocalPaper = resolveMergedPaperAccount(baseLocalPaper, pendingFbPaper.state).state;
       }
-      if (paperAccountRef.current && hasPaperAccountActivity(paperAccountRef.current)) {
+      if (
+        paperAccountRef.current &&
+        (hasPaperAccountActivity(paperAccountRef.current) ||
+          (paperAccountRef.current.resetAt ?? 0) > 0)
+      ) {
         baseLocalPaper = resolveMergedPaperAccount(baseLocalPaper, paperAccountRef.current).state;
       }
-      const mergedPaper = resolveMergedPaperAccount(
-        baseLocalPaper,
-        ws?.paperAccount ?? null
-      );
+      const remoteWsPaper = ws?.paperAccount ?? null;
+      const mergedPaper = resolveMergedPaperAccount(baseLocalPaper, remoteWsPaper);
       const mergedSig = paperAccountContentSig(mergedPaper.state);
       lastSyncedPaperSigRef.current = mergedSig;
       paperCloudHydratedRef.current = true;
-      if (hasPaperAccountActivity(mergedPaper.state) || (mergedPaper.state.updatedAt ?? 0) > 0) {
+      if (
+        hasPaperAccountActivity(mergedPaper.state) ||
+        (mergedPaper.state.updatedAt ?? 0) > 0 ||
+        (mergedPaper.state.resetAt ?? 0) > 0
+      ) {
         savePaperAccount(mergedPaper.state, hydratedOwner);
       }
       if (mergedSig !== paperAccountContentSig(paperAccountRef.current)) {
@@ -6765,7 +6824,14 @@ export default function App() {
         setPaperAccount(mergedPaper.state);
       }
       if (mergedPaper.shouldPushLocalToCloud) {
-        void savePaperAccountCloud(mergedPaper.state, paperSyncClientIdRef.current).catch(() => {});
+        const shouldSendReset =
+          isBlankResetPaperAccount(mergedPaper.state) &&
+          (mergedPaper.state.resetAt ?? 0) > (remoteWsPaper?.resetAt ?? 0);
+        void savePaperAccountCloud(
+          mergedPaper.state,
+          paperSyncClientIdRef.current,
+          shouldSendReset ? { reset: true } : undefined
+        ).catch(() => {});
       }
 
       // Hydrate & reconcile cross-device Auto Trade armed state, settings, and logs

@@ -1929,6 +1929,8 @@ export interface PaperAccountState {
   executions?: TradeExecutionMarker[];
   /** Bounded map of explicitly cancelled orderId -> cancelledAtMs so stale snapshots never resurrect cancelled orders */
   cancelledOrderIds?: Record<string, number>;
+  /** Epoch timestamp (ms) of the most recent explicit account reset. Snapshots with a lower resetAt can never resurrect pre-reset positions, orders, history, or executions. */
+  resetAt?: number;
   updatedAt?: number;
 }
 

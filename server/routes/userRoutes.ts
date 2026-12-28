@@ -459,6 +459,10 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
 
   const dedupedExecutions = dedupePaperExecutions(executions, history, MAX_PAPER_EXECUTIONS);
   const cancelledOrderIds = sanitizeCancelledOrderIds(r.cancelledOrderIds);
+  const resetAt =
+    typeof r.resetAt === 'number' && Number.isFinite(r.resetAt) && r.resetAt > 0
+      ? Math.round(r.resetAt)
+      : undefined;
   const updatedAt =
     typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) && r.updatedAt > 0
       ? Math.round(r.updatedAt)
@@ -472,6 +476,7 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
     history,
     executions: dedupedExecutions,
     ...(cancelledOrderIds ? { cancelledOrderIds } : {}),
+    ...(resetAt !== undefined ? { resetAt } : {}),
     updatedAt,
   };
 }
@@ -1409,8 +1414,24 @@ export function createUserRouter(
 
     const existing = db.getPaperAccount(userId);
     const isExplicitReset = req.body?.reset === true;
+    const existingResetAt = existing?.state.resetAt ?? 0;
+    const incomingResetAt = sanitized.resetAt ?? 0;
+
+    // Stale pre-reset device pushing old positions/orders/history: never merge back into a newer reset epoch!
+    if (!isExplicitReset && existing && existingResetAt > incomingResetAt) {
+      if (existing.needsHealing) {
+        db.savePaperAccount(userId, existing.state, existing.updatedAt);
+      }
+      res.json({
+        paperAccount: existing.state,
+        updatedAt: existing.updatedAt,
+      });
+      return;
+    }
+
+    const isNewerResetEpoch = isExplicitReset || (existing !== null && incomingResetAt > existingResetAt);
     const isStaleIncoming =
-      !isExplicitReset &&
+      !isNewerResetEpoch &&
       Boolean(
         existing &&
           typeof sanitized.updatedAt === 'number' &&
@@ -1418,14 +1439,23 @@ export function createUserRouter(
           existing.updatedAt > 0 &&
           sanitized.updatedAt < existing.updatedAt
       );
-    const nextState =
-      !isExplicitReset && existing
+    const nextState: PaperAccountState = isExplicitReset
+      ? {
+          ...sanitized,
+          resetAt: Math.max(
+            Date.now(),
+            existingResetAt + 1,
+            (existing?.updatedAt ?? 0) + 1,
+            incomingResetAt
+          ),
+        }
+      : existing && !isNewerResetEpoch
         ? isStaleIncoming
           ? reconcilePaperAccountState(existing.state, sanitized)
           : reconcilePaperAccountState(sanitized, existing.state)
         : sanitized;
 
-    if (!isExplicitReset && existing && arePaperAccountsEquivalent(nextState, existing.state)) {
+    if (!isNewerResetEpoch && existing && arePaperAccountsEquivalent(nextState, existing.state)) {
       if (existing.needsHealing) {
         db.savePaperAccount(userId, existing.state, existing.updatedAt);
       }
@@ -1438,12 +1468,14 @@ export function createUserRouter(
 
     const incomingTs = nextState.updatedAt ?? Date.now();
     // Monotonic server timestamp so rapid updates never go backwards across devices with slight clock skew
-    const nextTs = existing ? Math.max(incomingTs, existing.updatedAt + 1) : incomingTs;
+    const nextTs = existing
+      ? Math.max(incomingTs, existing.updatedAt + 1, nextState.resetAt ?? 0)
+      : Math.max(incomingTs, nextState.resetAt ?? 0);
     const saved = db.savePaperAccount(userId, nextState, nextTs);
 
     paperTradingWorker?.refreshUser(userId);
 
-    if (alertWorker) {
+    if (alertWorker && !isNewerResetEpoch) {
       const filledOrders = extractFilledPaperOrders(existing?.state ?? null, saved.state, []);
       for (const fill of filledOrders) {
         void alertWorker.dispatchOrderFillNotification(userId, fill).catch(() => {});

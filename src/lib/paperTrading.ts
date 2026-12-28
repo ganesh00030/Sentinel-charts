@@ -48,6 +48,9 @@ export function shouldPersistPaperToWorkspace(
   if (!hydrated) return false;
   if (explicitlyReset) return true;
   if (hasPaperAccountActivity(state)) return true;
+  if (typeof state.resetAt === 'number' && Number.isFinite(state.resetAt) && state.resetAt > 0) {
+    return true;
+  }
   return typeof state.updatedAt === 'number' && Number.isFinite(state.updatedAt) && state.updatedAt > 0;
 }
 
@@ -71,10 +74,16 @@ export function clearPaperAccount(userId?: string | null): void {
   }
 }
 
+function normalizeResetAt(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.round(raw) : undefined;
+}
+
 export function createDefaultPaperAccount(
   startingBalanceUsd = DEFAULT_PAPER_BALANCE_USD,
-  updatedAt = 0
+  updatedAt = 0,
+  resetAt?: number
 ): PaperAccountState {
+  const cleanResetAt = normalizeResetAt(resetAt);
   return {
     balanceUsd: startingBalanceUsd,
     startingBalanceUsd,
@@ -82,6 +91,7 @@ export function createDefaultPaperAccount(
     orders: [],
     history: [],
     executions: [],
+    ...(cleanResetAt !== undefined ? { resetAt: cleanResetAt } : {}),
     updatedAt,
   };
 }
@@ -313,6 +323,7 @@ export function sanitizePaperAccountState(raw: unknown): PaperAccountState {
   if (!raw || typeof raw !== 'object') return createDefaultPaperAccount();
   const parsed = raw as Partial<PaperAccountState>;
   const cancelledOrderIds = sanitizeCancelledOrderIds(parsed.cancelledOrderIds);
+  const resetAt = normalizeResetAt(parsed.resetAt);
   const positions = dedupeById<PaperPosition>(parsed.positions);
   const orders = dedupeById<PaperOrder>(parsed.orders);
   const history = dedupeById<PaperClosedTrade>(parsed.history);
@@ -332,6 +343,7 @@ export function sanitizePaperAccountState(raw: unknown): PaperAccountState {
     history,
     executions: sanitizePaperExecutions(parsed.executions, history),
     ...(cancelledOrderIds ? { cancelledOrderIds } : {}),
+    ...(resetAt !== undefined ? { resetAt } : {}),
     updatedAt:
       typeof parsed.updatedAt === 'number' && Number.isFinite(parsed.updatedAt) && parsed.updatedAt >= 0
         ? parsed.updatedAt
@@ -507,6 +519,7 @@ export function arePaperAccountsEquivalent(
     return false;
   }
   const payloadA = {
+    resetAt: normalizeResetAt(a.resetAt) ?? 0,
     positions: sortItemsForComparison(a.positions),
     orders: sortItemsForComparison(a.orders),
     history: sortItemsForComparison(a.history),
@@ -517,6 +530,7 @@ export function arePaperAccountsEquivalent(
         : null,
   };
   const payloadB = {
+    resetAt: normalizeResetAt(b.resetAt) ?? 0,
     positions: sortItemsForComparison(b.positions),
     orders: sortItemsForComparison(b.orders),
     history: sortItemsForComparison(b.history),
@@ -549,6 +563,17 @@ export function reconcilePaperAccountState(
 ): PaperAccountState {
   const primary = sanitizePaperAccountState(primaryRaw);
   const secondary = sanitizePaperAccountState(secondaryRaw);
+
+  // Strict reset epoch dominance: never resurrect pre-reset positions/orders/history/executions
+  // from an older generation into a newer reset generation (even after new trades open post-reset).
+  const primaryResetAt = normalizeResetAt(primary.resetAt) ?? 0;
+  const secondaryResetAt = normalizeResetAt(secondary.resetAt) ?? 0;
+  if (primaryResetAt > secondaryResetAt) {
+    return primary;
+  }
+  if (secondaryResetAt > primaryResetAt) {
+    return secondary;
+  }
 
   const mergedHistory = mergePaperHistoryById(
     primary.history,
@@ -689,6 +714,7 @@ export function reconcilePaperAccountState(
     history: mergedHistory,
     executions: mergedExecutions,
     ...(mergedCancelled ? { cancelledOrderIds: mergedCancelled } : {}),
+    ...(primaryResetAt > 0 ? { resetAt: primaryResetAt } : {}),
     updatedAt: Math.max(primary.updatedAt ?? 0, secondary.updatedAt ?? 0),
   };
 }
@@ -719,6 +745,24 @@ export function resolveMergedPaperAccount(
   const remoteActive = hasPaperAccountActivity(cleanRemote);
   const localTs = cleanLocal.updatedAt ?? 0;
   const remoteTs = cleanRemote.updatedAt ?? 0;
+  const localResetAt = normalizeResetAt(cleanLocal.resetAt) ?? 0;
+  const remoteResetAt = normalizeResetAt(cleanRemote.resetAt) ?? 0;
+
+  // Newer explicit reset epoch always wins cleanly, even after post-reset auto-trades have opened
+  // or when the stale offline device still has older open positions/orders/history in localStorage.
+  if (remoteResetAt > localResetAt) {
+    const healedRemote = didMergeChangeRemote(cleanRemote, remote);
+    return {
+      state: healedRemote ? { ...cleanRemote, updatedAt: Math.max(remoteTs, localTs) + 1 } : cleanRemote,
+      shouldPushLocalToCloud: healedRemote,
+    };
+  }
+  if (localResetAt > remoteResetAt) {
+    return {
+      state: cleanLocal,
+      shouldPushLocalToCloud: true,
+    };
+  }
 
   if (remoteActive && !localActive && localTs === 0) {
     const healedRemote = didMergeChangeRemote(cleanRemote, remote);

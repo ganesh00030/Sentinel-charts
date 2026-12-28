@@ -2357,6 +2357,10 @@ export class AppDatabase {
         ? Math.round(updatedAt)
         : Date.now();
     const cancelledOrderIds = sanitizeCancelledOrderIds(state.cancelledOrderIds);
+    const resetAt =
+      typeof state.resetAt === 'number' && Number.isFinite(state.resetAt) && state.resetAt > 0
+        ? Math.round(state.resetAt)
+        : undefined;
     const history = Array.isArray(state.history) ? state.history.slice(0, MAX_PAPER_HISTORY) : [];
     const rawExecutions = Array.isArray(state.executions) ? state.executions : [];
     const executions = dedupePaperExecutions(rawExecutions, history, MAX_PAPER_EXECUTIONS);
@@ -2374,6 +2378,7 @@ export class AppDatabase {
       history,
       executions,
       ...(cancelledOrderIds ? { cancelledOrderIds } : {}),
+      ...(resetAt !== undefined ? { resetAt } : {}),
       updatedAt: ts,
     };
     this.db

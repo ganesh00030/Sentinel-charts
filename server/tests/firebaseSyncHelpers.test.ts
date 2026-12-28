@@ -1085,6 +1085,155 @@ test('PUT /api/user/paper-account guards stale clients, skips no-op broadcasts, 
     const noopBody = (await noopRes.json()) as { updatedAt: number };
     assert.equal(noopBody.updatedAt, staleBody.updatedAt);
     assert.equal(broadcasts.length, 1);
+
+    // 4) Explicit reset stamps monotonic resetAt; stale pre-reset pushes never resurrect old trades
+    const resetRes = await fetch(`${baseUrl}/api/user/paper-account`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        sourceClientId: 'mobile_app',
+        reset: true,
+        state: {
+          balanceUsd: 10_000,
+          startingBalanceUsd: 10_000,
+          positions: [],
+          orders: [],
+          history: [],
+          executions: [],
+          updatedAt: 1000,
+        },
+      }),
+    });
+    assert.equal(resetRes.status, 200);
+    const resetBody = (await resetRes.json()) as {
+      updatedAt: number;
+      paperAccount: { resetAt?: number; positions: Array<{ id: string }> };
+    };
+    const resetEpoch1 = resetBody.paperAccount.resetAt ?? 0;
+    assert.ok(resetEpoch1 > noopBody.updatedAt);
+
+    // Auto-trade opens a new post-reset position carrying resetEpoch1
+    const postResetRes = await fetch(`${baseUrl}/api/user/paper-account`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        sourceClientId: 'mobile_app',
+        state: {
+          balanceUsd: 10_000,
+          startingBalanceUsd: 10_000,
+          positions: [
+            {
+              id: 'new-aster',
+              symbol: 'ASTERUSDT',
+              side: 'Sell',
+              qty: 200,
+              entryPrice: 0.3929,
+              leverage: 50,
+              takeProfit: 0.3813,
+              stopLoss: 0.3971,
+              openedAt: resetEpoch1 + 1000,
+            },
+          ],
+          orders: [],
+          history: [],
+          executions: [],
+          resetAt: resetEpoch1,
+          updatedAt: resetEpoch1 + 1000,
+        },
+      }),
+    });
+    assert.equal(postResetRes.status, 200);
+    const postResetBody = (await postResetRes.json()) as {
+      paperAccount: { resetAt?: number; positions: Array<{ id: string }> };
+    };
+    assert.equal(postResetBody.paperAccount.resetAt, resetEpoch1);
+    assert.deepEqual(postResetBody.paperAccount.positions.map((p) => p.id), ['new-aster']);
+
+    const broadcastsBeforeStale = broadcasts.length;
+    // Stale desktop (no resetAt, even with future updatedAt) must be rejected without resurrecting old trades
+    const stalePreResetRes = await fetch(`${baseUrl}/api/user/paper-account`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        sourceClientId: 'stale_desktop',
+        state: {
+          balanceUsd: 9_900,
+          startingBalanceUsd: 10_000,
+          positions: [
+            {
+              id: 'old-aster',
+              symbol: 'ASTERUSDT',
+              side: 'Sell',
+              qty: 9585,
+              entryPrice: 0.4001,
+              leverage: 50,
+              takeProfit: 0.3796,
+              stopLoss: 0.41,
+              openedAt: 1000,
+            },
+            {
+              id: 'old-wld',
+              symbol: 'WLDUSDT',
+              side: 'Sell',
+              qty: 8192,
+              entryPrice: 0.2549,
+              leverage: 50,
+              takeProfit: 0.2305,
+              stopLoss: 0.2668,
+              openedAt: 1000,
+            },
+          ],
+          orders: [],
+          history: [],
+          executions: [],
+          updatedAt: resetEpoch1 + 999_999,
+        },
+      }),
+    });
+    assert.equal(stalePreResetRes.status, 200);
+    const stalePreResetBody = (await stalePreResetRes.json()) as {
+      paperAccount: { resetAt?: number; positions: Array<{ id: string }> };
+    };
+    assert.equal(stalePreResetBody.paperAccount.resetAt, resetEpoch1);
+    assert.deepEqual(stalePreResetBody.paperAccount.positions.map((p) => p.id), ['new-aster']);
+    assert.equal(broadcasts.length, broadcastsBeforeStale);
+
+    // Second explicit reset increments resetAt strictly
+    const reset2Res = await fetch(`${baseUrl}/api/user/paper-account`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        sourceClientId: 'mobile_app',
+        reset: true,
+        state: {
+          balanceUsd: 10_000,
+          startingBalanceUsd: 10_000,
+          positions: [],
+          orders: [],
+          history: [],
+          executions: [],
+          updatedAt: 1000,
+        },
+      }),
+    });
+    assert.equal(reset2Res.status, 200);
+    const reset2Body = (await reset2Res.json()) as {
+      paperAccount: { resetAt?: number; positions: Array<{ id: string }> };
+    };
+    assert.ok((reset2Body.paperAccount.resetAt ?? 0) > resetEpoch1);
+    assert.equal(reset2Body.paperAccount.positions.length, 0);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     db.close();
