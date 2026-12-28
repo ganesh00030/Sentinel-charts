@@ -9,7 +9,10 @@ import { PaperTradingWorker } from '../trading/paperTradingWorker.ts';
 import {
   BybitOrderFillMonitor,
   classifyBybitExecutionOrderType,
+  didUntriggeredLimitHitTp,
+  isAutoTradeBybitLimitOrder,
   isBybitTpSlExecution,
+  type AutoLimitCancelledEvent,
 } from '../trading/bybitOrderFillMonitor.ts';
 import { encryptVaultSecret } from '../bybit/privateClient.ts';
 import {
@@ -630,4 +633,230 @@ test('formatAlertToastDisplay formats Paper, Bybit 1k, and Bybit 10k Limit/Stop 
     'Stop'
   );
   assert.equal(classifyBybitExecutionOrderType({ orderType: 'Limit' }), 'Limit');
+});
+
+test('BybitOrderFillMonitor auto-cancels untriggered auto-trade Limit orders when TP hits before filling (ticker & 1m wick)', async () => {
+  const createdMs = 1_766_900_000_000;
+  const qntSellLimit = {
+    orderId: 'ord-qnt-1',
+    orderLinkId: 'pg-b1-1766900000000',
+    symbol: 'QNTUSDT',
+    side: 'Sell' as const,
+    orderType: 'Limit' as const,
+    qty: 5.81,
+    price: 114.73,
+    leavesQty: 5.81,
+    reduceOnly: false,
+    takeProfit: 112.58,
+    stopLoss: 115.59,
+    orderStatus: 'New',
+    createdTime: createdMs,
+  };
+  const manualSellLimit = {
+    ...qntSellLimit,
+    orderId: 'ord-manual-1',
+    orderLinkId: 'manual-ui-123',
+  };
+  const partialSellLimit = {
+    ...qntSellLimit,
+    orderId: 'ord-partial-1',
+    leavesQty: 3.0,
+    orderStatus: 'PartiallyFilled',
+  };
+  const buyLimit = {
+    orderId: 'ord-btc-buy-1',
+    orderLinkId: 'auto-btc-1',
+    symbol: 'BTCUSDT',
+    side: 'Buy' as const,
+    orderType: 'Limit' as const,
+    qty: 0.1,
+    price: 90_000,
+    leavesQty: 0.1,
+    reduceOnly: false,
+    takeProfit: 95_000,
+    stopLoss: 88_000,
+    orderStatus: 'New',
+    createdTime: createdMs,
+  };
+
+  assert.equal(isAutoTradeBybitLimitOrder(qntSellLimit), true);
+  assert.equal(isAutoTradeBybitLimitOrder(buyLimit), true);
+  assert.equal(isAutoTradeBybitLimitOrder(manualSellLimit), false);
+  assert.equal(isAutoTradeBybitLimitOrder(partialSellLimit), false);
+
+  // Candle that touches BOTH entry and TP must NOT cancel
+  assert.equal(
+    didUntriggeredLimitHitTp(qntSellLimit, {
+      klines: [
+        { startTimeMs: createdMs + 60_000, high: 114.9, low: 112.0 },
+      ],
+    }),
+    null
+  );
+  // Candle before order creation must NOT cancel
+  assert.equal(
+    didUntriggeredLimitHitTp(qntSellLimit, {
+      klines: [
+        { startTimeMs: createdMs - 60_000, high: 113.2, low: 111.93 },
+      ],
+    }),
+    null
+  );
+  // Candle after order creation that wicks to 111.93 without touching 114.73 MUST cancel
+  const wickHit = didUntriggeredLimitHitTp(qntSellLimit, {
+    klines: [
+      { startTimeMs: createdMs + 60_000, high: 113.12, low: 111.93 },
+    ],
+  });
+  assert.equal(wickHit?.hit, true);
+  assert.equal(wickHit?.via, 'kline');
+  assert.equal(wickHit?.triggerPrice, 111.93);
+
+  // Buy Limit ticker >= TP hits
+  const buyHit = didUntriggeredLimitHitTp(buyLimit, { tickerPrices: [95_100] });
+  assert.equal(buyHit?.hit, true);
+  assert.equal(buyHit?.via, 'ticker');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sentinel-auto-cancel-'));
+  const dbPath = path.join(tmpDir, 'test.sqlite');
+  const db = new AppDatabase(dbPath);
+  const cancelledCalls: Array<{ symbol: string; orderId: string }> = [];
+  const cancelEvents: AutoLimitCancelledEvent[] = [];
+
+  try {
+    const user = db.createUser('autocancel@example.com', 'AutoCancel', 'hashed-pw-123');
+    db.upsertTradeCredentials(user.id, {
+      apiKeyEnc: encryptVaultSecret('key-1'),
+      apiSecretEnc: encryptVaultSecret('sec-1'),
+      apiKeyMask: 'key-***1',
+      testnet: false,
+      environment: 'demo',
+      accountSlot: 'bybit_1',
+    });
+
+    const nmrSellLimit = {
+      orderId: 'ord-nmr-1',
+      orderLinkId: 'pg-b1-1766900000001',
+      symbol: 'NMRUSDT',
+      side: 'Sell' as const,
+      orderType: 'Limit' as const,
+      qty: 50,
+      price: 7.775,
+      leavesQty: 50,
+      reduceOnly: false,
+      takeProfit: 7.525,
+      stopLoss: 7.875,
+      orderStatus: 'New',
+      createdTime: createdMs,
+    };
+
+    const monitor = new BybitOrderFillMonitor(db, {
+      bybitRest: {
+        async getTickers(symbols = []) {
+          return symbols.map((symbol) => ({
+            symbol,
+            lastPrice: symbol === 'QNTUSDT' ? 112.96 : symbol === 'BTCUSDT' ? 95_200 : 7.723,
+            markPrice: symbol === 'QNTUSDT' ? 112.99 : symbol === 'BTCUSDT' ? 95_150 : 7.723,
+          }));
+        },
+        async getKlines({ symbol }) {
+          if (symbol === 'QNTUSDT') {
+            return {
+              klines: [
+                {
+                  time: Math.floor((createdMs + 60_000) / 1000),
+                  startTimeMs: createdMs + 60_000,
+                  open: 113.0,
+                  high: 113.12,
+                  low: 111.93,
+                  close: 112.96,
+                  volume: 100,
+                  turnover: 1000,
+                },
+              ],
+            };
+          }
+          return { klines: [] };
+        },
+      },
+      clientFactory: () => ({
+        async getOpenOrders() {
+          return [qntSellLimit, nmrSellLimit, manualSellLimit, partialSellLimit, buyLimit];
+        },
+        async getPositions() {
+          return [];
+        },
+        async getExecutions() {
+          return [];
+        },
+        async cancelOrder(symbol, orderId) {
+          cancelledCalls.push({ symbol, orderId });
+          return { orderId };
+        },
+      }),
+      onOrderCancelled: (_uid, ev) => {
+        cancelEvents.push(ev);
+      },
+    });
+
+    // Runs on initial baseline seed immediately — QNTUSDT (wick bounced) and BTCUSDT (ticker hit TP) both cancel
+    await monitor.checkAccountNow(user.id, 'bybit_1');
+    assert.deepEqual(
+      cancelledCalls.map((c) => c.orderId).sort(),
+      ['ord-btc-buy-1', 'ord-qnt-1']
+    );
+    assert.equal(cancelEvents.length, 2);
+    assert.equal(
+      cancelEvents.find((e) => e.symbol === 'QNTUSDT')?.reason,
+      'TP target hit (111.93) before Limit filled'
+    );
+
+    // Second check does NOT re-cancel already cancelled orders
+    await monitor.checkAccountNow(user.id, 'bybit_1');
+    assert.equal(cancelledCalls.length, 2);
+
+    // When user explicitly disables cancelLimitOnTpHit, resting orders are NOT cancelled
+    const monitorOff = new BybitOrderFillMonitor(db, {
+      bybitRest: {
+        async getTickers() {
+          return [
+            {
+              symbol: 'NMRUSDT',
+              lastPrice: 7.4,
+              markPrice: 7.4,
+            },
+          ];
+        },
+        async getKlines() {
+          return { klines: [] };
+        },
+      },
+      clientFactory: () => ({
+        async getOpenOrders() {
+          return [nmrSellLimit];
+        },
+        async getPositions() {
+          return [];
+        },
+        async getExecutions() {
+          return [];
+        },
+        async cancelOrder(symbol, orderId) {
+          cancelledCalls.push({ symbol, orderId });
+          return { orderId };
+        },
+      }),
+    });
+    db.saveAutoTradeStateSnapshot(
+      user.id,
+      JSON.stringify({ cancelLimitOnTpHit: false }),
+      '[]',
+      Date.now()
+    );
+    await monitorOff.checkAccountNow(user.id, 'bybit_1');
+    assert.equal(cancelledCalls.length, 2);
+  } finally {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

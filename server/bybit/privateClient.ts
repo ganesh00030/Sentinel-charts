@@ -639,8 +639,10 @@ export class BybitPrivateClient {
         : r.orderType === 'Limit'
           ? 'Limit'
           : 'Market';
+      const orderLinkId = String(r.orderLinkId ?? '').trim();
       return {
         orderId: String(r.orderId ?? ''),
+        ...(orderLinkId ? { orderLinkId } : {}),
         symbol: String(r.symbol ?? ''),
         side: r.side === 'Sell' ? 'Sell' : 'Buy',
         orderType,

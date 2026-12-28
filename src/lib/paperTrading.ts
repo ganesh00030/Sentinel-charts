@@ -2274,7 +2274,16 @@ export function evaluatePaperAccountOnCandles(
           typeof ord.expiresAtMs === 'number' &&
           ord.expiresAtMs > 0 &&
           barStartMs >= ord.expiresAtMs;
+        const shouldFill =
+          ord.orderType === 'Limit'
+            ? ord.side === 'Buy'
+              ? bar.low <= ord.price
+              : bar.high >= ord.price
+            : ord.side === 'Buy'
+              ? bar.high >= ord.price
+              : bar.low <= ord.price;
         const hitTpBeforeFill =
+          !shouldFill &&
           ord.orderType === 'Limit' &&
           ord.cancelOnTpHit === true &&
           typeof ord.takeProfit === 'number' &&
@@ -2285,14 +2294,6 @@ export function evaluatePaperAccountOnCandles(
           cancelledOcoOrderIds.push(ord.id);
           continue;
         }
-        const shouldFill =
-          ord.orderType === 'Limit'
-            ? ord.side === 'Buy'
-              ? bar.low <= ord.price
-              : bar.high >= ord.price
-            : ord.side === 'Buy'
-              ? bar.high >= ord.price
-              : bar.low <= ord.price;
 
         if (!shouldFill) {
           remainingOrders.push(ord);

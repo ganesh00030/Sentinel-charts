@@ -214,8 +214,33 @@ async function startServer(): Promise<void> {
     },
   });
   const bybitOrderFillMonitor = new BybitOrderFillMonitor(db, {
+    bybitRest,
     onOrderFilled: async (userId, payload) => {
       await alertWorker.dispatchOrderFillNotification(userId, payload);
+    },
+    onOrderCancelled: async (userId, payload) => {
+      const pushCfg = db.getUserPushConfig(userId);
+      const targetChatId = (pushCfg.telegramChatId || telegramService.getDefaultChatId()).trim();
+      if (!targetChatId) return;
+      const autoTopics = pushCfg.telegramChatId.trim()
+        ? pushCfg.telegramAutoTopics
+        : telegramService.isEnvAutoTopicsEnabled();
+      await telegramService.sendAutoLimitOrderAlert(
+        targetChatId,
+        {
+          orderId: payload.orderId,
+          status: 'cancelled',
+          platform: payload.accountName || payload.accountSlot,
+          symbol: payload.symbol,
+          timeframe: 'AUTO',
+          side: payload.side,
+          entryPrice: payload.entryPrice,
+          stopLoss: payload.stopLoss,
+          takeProfit: payload.takeProfit,
+          reason: payload.reason,
+        },
+        { autoTopics }
+      );
     },
   });
   const propFirmGuard = new PropFirmGuardService(db, {

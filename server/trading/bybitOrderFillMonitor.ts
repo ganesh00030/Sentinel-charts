@@ -2,8 +2,10 @@ import {
   normalizeBybitAccountSlot,
   type BybitAccountSlot,
   type BybitExecutionFill,
+  type BybitKline,
   type BybitOpenOrder,
   type BybitPosition,
+  type BybitTicker,
   type BybitTradeDashboard,
   type OrderFillNotificationInput,
 } from '../../shared/types.ts';
@@ -25,6 +27,8 @@ const PENDING_DISAPPEARED_GRACE_MS = 25_000;
 const PLACED_ORDER_TTL_MS = 60 * 60_000;
 const MAX_CONCURRENT_POLLS = 3;
 const MAX_SEEN_EXEC_IDS = 500;
+const TP_KLINE_CHECK_INTERVAL_MS = 30_000;
+const AUTO_CANCEL_PREFIXES = ['pg-', 'auto-'] as const;
 
 const TPSL_STOP_ORDER_TYPES = new Set([
   'takeprofit',
@@ -50,10 +54,37 @@ export interface BybitAccountApiReader {
   getOpenOrders(symbol?: string): Promise<BybitOpenOrder[]>;
   getPositions(symbol?: string): Promise<BybitPosition[]>;
   getExecutions(symbol?: string): Promise<BybitExecutionFill[]>;
+  cancelOrder?(symbol: string, orderId: string): Promise<{ orderId: string }>;
+}
+
+export interface BybitMarketReader {
+  getTickers(symbols?: string[]): Promise<Array<Pick<BybitTicker, 'symbol' | 'lastPrice' | 'markPrice'>>>;
+  getKlines(options: {
+    symbol: string;
+    interval: '1';
+    limit?: number;
+    start?: number;
+  }): Promise<{ klines: BybitKline[] }>;
+}
+
+export interface AutoLimitCancelledEvent {
+  accountSlot: BybitAccountSlot;
+  accountName: string;
+  orderId: string;
+  symbol: string;
+  side: 'Buy' | 'Sell';
+  entryPrice: number;
+  stopLoss: number | null;
+  takeProfit: number;
+  qty: number;
+  triggerPrice: number;
+  reason: string;
 }
 
 export interface BybitOrderFillMonitorOptions {
   onOrderFilled?: (userId: string, payload: OrderFillNotificationInput) => void | Promise<void>;
+  onOrderCancelled?: (userId: string, payload: AutoLimitCancelledEvent) => void | Promise<void>;
+  bybitRest?: BybitMarketReader;
   clientFactory?: (creds: BybitPrivateCredentials) => BybitAccountApiReader;
   pollTickMs?: number;
 }
@@ -81,11 +112,83 @@ interface TrackedBybitAccountState {
   placedOrders: Map<string, PlacedOrderHint>;
   baselineExecTimeMs: number;
   seenExecOrderIds: Set<string>;
+  autoCancelledOrderIds: Set<string>;
+  lastTpKlineCheckAtBySymbol: Map<string, number>;
   positions: BybitPosition[];
   lastPolledAtMs: number;
   lastExecSweepAtMs: number;
   consecutiveErrors: number;
   backoffUntilMs: number;
+}
+
+/**
+ * Identifies resting, completely untriggered auto-trade Limit entry orders that carry a Take Profit target.
+ */
+export function isAutoTradeBybitLimitOrder(order: BybitOpenOrder): boolean {
+  if (!order || order.orderType !== 'Limit') return false;
+  if (order.reduceOnly || order.closeOnTrigger) return false;
+  if (order.orderStatus !== 'New') return false;
+  if (order.qty > 0 && order.leavesQty > 0 && order.leavesQty < order.qty - 1e-9) {
+    return false;
+  }
+  if (
+    typeof order.takeProfit !== 'number' ||
+    !Number.isFinite(order.takeProfit) ||
+    order.takeProfit <= 0
+  ) {
+    return false;
+  }
+  if (typeof order.price !== 'number' || !Number.isFinite(order.price) || order.price <= 0) {
+    return false;
+  }
+  const linkId = (order.orderLinkId ?? '').trim().toLowerCase();
+  return AUTO_CANCEL_PREFIXES.some((prefix) => linkId.startsWith(prefix));
+}
+
+/**
+ * Checks whether an untriggered Limit order's TP target was hit before filling via either:
+ * 1) Live ticker mark/last price, OR
+ * 2) A 1m kline starting at/after `order.createdTime` that hit TP WITHOUT touching entry price.
+ */
+export function didUntriggeredLimitHitTp(
+  order: Pick<BybitOpenOrder, 'side' | 'price' | 'takeProfit' | 'createdTime'>,
+  params: {
+    tickerPrices?: readonly number[];
+    klines?: readonly Pick<BybitKline, 'startTimeMs' | 'high' | 'low'>[];
+  }
+): { hit: boolean; triggerPrice: number; via: 'ticker' | 'kline' } | null {
+  const tp = order.takeProfit;
+  if (typeof tp !== 'number' || !Number.isFinite(tp) || tp <= 0) return null;
+
+  if (params.tickerPrices) {
+    for (const px of params.tickerPrices) {
+      if (!Number.isFinite(px) || px <= 0) continue;
+      if (order.side === 'Buy' ? px >= tp : px <= tp) {
+        return { hit: true, triggerPrice: px, via: 'ticker' };
+      }
+    }
+  }
+
+  if (params.klines) {
+    const createdMs = Number.isFinite(order.createdTime) && order.createdTime > 0 ? order.createdTime : 0;
+    for (const k of params.klines) {
+      if (!k || !Number.isFinite(k.startTimeMs) || k.startTimeMs < createdMs) continue;
+      if (!Number.isFinite(k.high) || !Number.isFinite(k.low)) continue;
+      const touchedEntry =
+        order.side === 'Buy' ? k.low <= order.price : k.high >= order.price;
+      if (touchedEntry) continue;
+      const touchedTp = order.side === 'Buy' ? k.high >= tp : k.low <= tp;
+      if (touchedTp) {
+        return {
+          hit: true,
+          triggerPrice: order.side === 'Buy' ? k.high : k.low,
+          via: 'kline',
+        };
+      }
+    }
+  }
+
+  return null;
 }
 
 interface AggregatedExecution {
@@ -234,9 +337,11 @@ function aggregateExecutionsByOrderId(
  */
 export class BybitOrderFillMonitor {
   private readonly db: AppDatabase;
+  private readonly bybitRest?: BybitMarketReader;
   private readonly clientFactory: (creds: BybitPrivateCredentials) => BybitAccountApiReader;
   private readonly pollTickMs: number;
   private onOrderFilled?: (userId: string, payload: OrderFillNotificationInput) => void | Promise<void>;
+  private onOrderCancelled?: (userId: string, payload: AutoLimitCancelledEvent) => void | Promise<void>;
 
   private readonly accounts = new Map<string, TrackedBybitAccountState>();
   private readonly inFlightKeys = new Set<string>();
@@ -246,7 +351,9 @@ export class BybitOrderFillMonitor {
 
   constructor(db: AppDatabase, options?: BybitOrderFillMonitorOptions) {
     this.db = db;
+    this.bybitRest = options?.bybitRest;
     this.onOrderFilled = options?.onOrderFilled;
+    this.onOrderCancelled = options?.onOrderCancelled;
     this.clientFactory = options?.clientFactory ?? ((creds) => new BybitPrivateClient(creds));
     this.pollTickMs =
       typeof options?.pollTickMs === 'number' && options.pollTickMs >= 500
@@ -582,6 +689,8 @@ export class BybitOrderFillMonitor {
         placedOrders: new Map(),
         baselineExecTimeMs: Date.now(),
         seenExecOrderIds: new Set(),
+        autoCancelledOrderIds: new Set(),
+        lastTpKlineCheckAtBySymbol: new Map(),
         positions: [],
         lastPolledAtMs: 0,
         lastExecSweepAtMs: 0,
@@ -689,10 +798,24 @@ export class BybitOrderFillMonitor {
         (o.orderType === 'Limit' || o.orderType === 'Stop') &&
         !isBybitPositionTpSlOrder(o, positions)
     );
+    const cancelledByTpIds = await this.enforceAutoTradeLimitTpCancellation({
+      userId,
+      slot,
+      state,
+      openOrders: filteredOpenOrders,
+      client,
+      nowMs,
+    });
+    const remainingFiltered =
+      cancelledByTpIds.size > 0
+        ? filteredOpenOrders.filter((o) => !cancelledByTpIds.has(o.orderId))
+        : filteredOpenOrders;
     const nextOpenMap = new Map<string, BybitOpenOrder>(
-      filteredOpenOrders.map((o) => [o.orderId, o])
+      remainingFiltered.map((o) => [o.orderId, o])
     );
-    const allCurrentOpenIds = new Set(openOrders.map((o) => o.orderId));
+    const allCurrentOpenIds = new Set(
+      openOrders.filter((o) => !cancelledByTpIds.has(o.orderId)).map((o) => o.orderId)
+    );
 
     // Initial baseline seed: store currently resting orders + seen execution order IDs without notifying
     if (!state.initialized) {
@@ -824,6 +947,154 @@ export class BybitOrderFillMonitor {
         }
       }
     }
+  }
+
+  private shouldAutoCancelLimitOnTpHit(userId: string): boolean {
+    const snap = this.db.getAutoTradeStateSnapshot(userId);
+    if (!snap) return true;
+    try {
+      const parsed = JSON.parse(snap.configJson) as { cancelLimitOnTpHit?: unknown };
+      if (typeof parsed?.cancelLimitOnTpHit === 'boolean') {
+        return parsed.cancelLimitOnTpHit;
+      }
+    } catch {
+      // Default enabled when config JSON cannot be parsed
+    }
+    return true;
+  }
+
+  private async enforceAutoTradeLimitTpCancellation(params: {
+    userId: string;
+    slot: BybitAccountSlot;
+    state: TrackedBybitAccountState;
+    openOrders: readonly BybitOpenOrder[];
+    client: BybitAccountApiReader | null;
+    nowMs: number;
+  }): Promise<Set<string>> {
+    const cancelledIds = new Set<string>();
+    const { userId, slot, state, openOrders, nowMs } = params;
+    if (!this.bybitRest || openOrders.length === 0) return cancelledIds;
+
+    const candidates = openOrders.filter(
+      (ord) => isAutoTradeBybitLimitOrder(ord) && !state.autoCancelledOrderIds.has(ord.orderId)
+    );
+    if (candidates.length === 0) return cancelledIds;
+    if (!this.shouldAutoCancelLimitOnTpHit(userId)) return cancelledIds;
+
+    let client = params.client;
+    if (!client?.cancelOrder) {
+      const target = this.resolveAccountTarget(userId, slot);
+      if (target) {
+        client = this.clientFactory(target.creds);
+      }
+    }
+    if (!client?.cancelOrder) return cancelledIds;
+
+    const uniqueSymbols = Array.from(new Set(candidates.map((c) => c.symbol)));
+    const tickerPricesBySymbol = new Map<string, number[]>();
+    try {
+      const tickers = await this.bybitRest.getTickers(uniqueSymbols);
+      for (const t of tickers) {
+        const prices: number[] = [];
+        if (Number.isFinite(t.markPrice) && t.markPrice > 0) prices.push(t.markPrice);
+        if (Number.isFinite(t.lastPrice) && t.lastPrice > 0) prices.push(t.lastPrice);
+        if (prices.length > 0) tickerPricesBySymbol.set(t.symbol, prices);
+      }
+    } catch {
+      // Continue with kline check if ticker endpoint temporarily fails
+    }
+
+    const klinesBySymbol = new Map<string, BybitKline[]>();
+    for (const sym of uniqueSymbols) {
+      const symOrders = candidates.filter((c) => c.symbol === sym);
+      const alreadyHitByTicker = symOrders.every((ord) =>
+        Boolean(
+          didUntriggeredLimitHitTp(ord, {
+            tickerPrices: tickerPricesBySymbol.get(sym),
+          })
+        )
+      );
+      if (alreadyHitByTicker) continue;
+
+      const lastCheck = state.lastTpKlineCheckAtBySymbol.get(sym) ?? 0;
+      if (nowMs - lastCheck < TP_KLINE_CHECK_INTERVAL_MS) continue;
+      state.lastTpKlineCheckAtBySymbol.set(sym, nowMs);
+
+      const earliestCreated = Math.min(...symOrders.map((o) => o.createdTime || nowMs));
+      try {
+        const klineRes = await this.bybitRest.getKlines({
+          symbol: sym,
+          interval: '1',
+          limit: 200,
+          start: earliestCreated > 0 ? Math.floor(earliestCreated) : undefined,
+        });
+        if (Array.isArray(klineRes?.klines)) {
+          klinesBySymbol.set(sym, klineRes.klines);
+        }
+      } catch {
+        // Non-fatal; retry on next kline check interval
+      }
+    }
+
+    const accountName = this.db.getTradeAccountLabels(userId)[slot];
+    for (const ord of candidates) {
+      const hit = didUntriggeredLimitHitTp(ord, {
+        tickerPrices: tickerPricesBySymbol.get(ord.symbol),
+        klines: klinesBySymbol.get(ord.symbol),
+      });
+      if (!hit) continue;
+
+      state.autoCancelledOrderIds.add(ord.orderId);
+      while (state.autoCancelledOrderIds.size > MAX_SEEN_EXEC_IDS) {
+        const oldest = state.autoCancelledOrderIds.values().next().value;
+        if (oldest === undefined) break;
+        state.autoCancelledOrderIds.delete(oldest);
+      }
+
+      try {
+        await client.cancelOrder(ord.symbol, ord.orderId);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const alreadyGone =
+          msg.includes('110001') ||
+          /order not exists|too late to cancel|already cancelled|filled/i.test(msg);
+        if (!alreadyGone) {
+          state.autoCancelledOrderIds.delete(ord.orderId);
+          continue;
+        }
+        cancelledIds.add(ord.orderId);
+        state.placedOrders.delete(ord.orderId);
+        continue;
+      }
+
+      cancelledIds.add(ord.orderId);
+      state.placedOrders.delete(ord.orderId);
+      state.pendingDisappeared.delete(ord.orderId);
+
+      if (this.onOrderCancelled) {
+        try {
+          await Promise.resolve(
+            this.onOrderCancelled(userId, {
+              accountSlot: slot,
+              accountName,
+              orderId: ord.orderId,
+              symbol: ord.symbol,
+              side: ord.side,
+              entryPrice: ord.price,
+              stopLoss: ord.stopLoss ?? null,
+              takeProfit: ord.takeProfit!,
+              qty: ord.qty,
+              triggerPrice: hit.triggerPrice,
+              reason: `TP target hit (${hit.triggerPrice}) before Limit filled`,
+            })
+          );
+        } catch {
+          // Non-fatal notification callback error
+        }
+      }
+    }
+
+    return cancelledIds;
   }
 
   private rememberSeenExecOrderId(state: TrackedBybitAccountState, orderId: string): void {

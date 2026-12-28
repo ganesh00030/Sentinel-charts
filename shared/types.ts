@@ -1521,6 +1521,7 @@ export interface BybitPosition {
 
 export interface BybitOpenOrder {
   orderId: string;
+  orderLinkId?: string;
   symbol: string;
   side: 'Buy' | 'Sell';
   orderType: 'Market' | 'Limit' | 'Stop';
