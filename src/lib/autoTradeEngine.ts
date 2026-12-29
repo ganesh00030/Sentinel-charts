@@ -405,9 +405,9 @@ export function createDefaultAutoTradeConfig(): AutoTradeConfig {
     atrMultiplier: 1.5,
     tpMode: 'fixed_and_trailing',
     fixedRrRatio: 2,
-    trailingActivationR: 1,
+    trailingActivationR: 2,
     trailingCallbackMode: 'r',
-    trailingCallbackValue: 0.5,
+    trailingCallbackValue: 1,
     trailingStepR: 0.25,
     ignoreTestAlerts: true,
   };
@@ -1789,34 +1789,80 @@ export function buildAutoTradePositionDrawing(params: {
   };
 }
 
+const AUTO_POS_PLATFORM_SUFFIX_RE = /-(paper|bybit_1|bybit_2)$/;
+
 /**
- * Checks whether an existing symbol drawings list already contains the target auto-trade
- * position box (either by exact platform-scoped ID or by a matching legacy un-scoped ID).
+ * Strips any legacy platform suffix (`-paper`, `-bybit_1`, `-bybit_2`) from an `auto-pos-*`
+ * drawing ID so duplicate boxes created by multi-account auto-trades share one canonical key.
+ */
+export function getAutoTradePositionDrawingBaseId(id: string): string | null {
+  if (typeof id !== 'string' || !id.startsWith('auto-pos-')) return null;
+  return id.replace(AUTO_POS_PLATFORM_SUFFIX_RE, '');
+}
+
+/**
+ * Collapses duplicate auto-trade position drawings that share the same setup base ID
+ * (`auto-pos-<SYMBOL>-<TF>-<side>-<candleStartMs>`) down to one drawing while leaving
+ * all manual drawings untouched. Preference order: canonical un-suffixed > bybit_1 > bybit_2 > paper.
+ */
+export function dedupeAutoTradePositionDrawings<
+  T extends { id?: unknown } | null | undefined,
+>(drawings: readonly T[]): { drawings: T[]; removedCount: number } {
+  const rank = (id: string): number => {
+    if (!AUTO_POS_PLATFORM_SUFFIX_RE.test(id)) return 4;
+    if (id.endsWith('-bybit_1')) return 3;
+    if (id.endsWith('-bybit_2')) return 2;
+    return 1;
+  };
+  const chosenIndexByBase = new Map<string, number>();
+  const dropIndices = new Set<number>();
+
+  for (let i = 0; i < drawings.length; i++) {
+    const d = drawings[i];
+    if (!d || typeof d.id !== 'string') continue;
+    const baseId = getAutoTradePositionDrawingBaseId(d.id);
+    if (!baseId) continue;
+
+    const prevIdx = chosenIndexByBase.get(baseId);
+    if (prevIdx === undefined) {
+      chosenIndexByBase.set(baseId, i);
+      continue;
+    }
+    const prevId = String((drawings[prevIdx] as { id?: unknown })?.id ?? '');
+    if (rank(d.id) > rank(prevId)) {
+      dropIndices.add(prevIdx);
+      chosenIndexByBase.set(baseId, i);
+    } else {
+      dropIndices.add(i);
+    }
+  }
+
+  if (dropIndices.size === 0) {
+    return { drawings: drawings as T[], removedCount: 0 };
+  }
+  return {
+    drawings: drawings.filter((_, idx) => !dropIndices.has(idx)),
+    removedCount: dropIndices.size,
+  };
+}
+
+/**
+ * Checks whether an existing symbol drawings list already contains an auto-trade
+ * position box for the same setup (symbol + timeframe + side + candle), across
+ * canonical un-suffixed IDs and legacy `-paper`/`-bybit_1`/`-bybit_2` IDs.
  */
 export function hasMatchingAutoTradePositionDrawing(
   existingDrawings: ReadonlyArray<{ id?: unknown; text?: { value?: unknown } } | null | undefined>,
   targetId: string,
-  platform?: AutoTradePlatform
+  _platform?: AutoTradePlatform
 ): boolean {
-  const legacyId =
-    platform && targetId.endsWith(`-${platform}`)
-      ? targetId.slice(0, -(platform.length + 1))
-      : targetId;
-  const platformTag = platform ? `· ${platform.toUpperCase()}` : '';
-  const knownPlatformTags = ['· PAPER', '· BYBIT_1', '· BYBIT_2'];
+  const targetBaseId = getAutoTradePositionDrawingBaseId(targetId) ?? targetId;
 
   for (const d of existingDrawings) {
     if (!d || typeof d.id !== 'string') continue;
-    if (d.id === targetId) return true;
-    if (platform && d.id === legacyId) {
-      const label = typeof d.text?.value === 'string' ? d.text.value.toUpperCase() : '';
-      if (!label) return true;
-      if (label.includes(platformTag)) return true;
-      const belongsToOther = knownPlatformTags.some(
-        (tag) => tag !== platformTag && label.includes(tag)
-      );
-      if (!belongsToOther) return true;
-    }
+    if (d.id === targetId || d.id === targetBaseId) return true;
+    const existingBaseId = getAutoTradePositionDrawingBaseId(d.id);
+    if (existingBaseId && existingBaseId === targetBaseId) return true;
   }
   return false;
 }
@@ -1937,17 +1983,22 @@ export function buildMissingAutoTradeDrawingsFromLogs(params: {
       candlesWidth: 10,
       accountBalanceUsd: fallbackBal,
       riskPercent: riskPct,
-      label: `AUTO ${log.timeframe} ${log.side === 'Buy' ? 'LONG' : 'SHORT'} · ${platform.toUpperCase()}`,
+      label: `AUTO ${log.timeframe} ${log.side === 'Buy' ? 'LONG' : 'SHORT'}`,
       zIndex: maxZ + 1,
       createdAtMs: logTs || Date.now(),
-      platform,
     });
     if (!drawing) continue;
 
-    if (params.reconciledIds?.has(drawing.id)) {
+    if (
+      params.reconciledIds &&
+      (params.reconciledIds.has(drawing.id) ||
+        params.reconciledIds.has(`${drawing.id}-paper`) ||
+        params.reconciledIds.has(`${drawing.id}-bybit_1`) ||
+        params.reconciledIds.has(`${drawing.id}-bybit_2`))
+    ) {
       continue;
     }
-    if (hasMatchingAutoTradePositionDrawing(combinedExisting, drawing.id, platform)) {
+    if (hasMatchingAutoTradePositionDrawing(combinedExisting, drawing.id)) {
       seenIds.push(drawing.id);
       continue;
     }

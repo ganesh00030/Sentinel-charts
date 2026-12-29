@@ -1763,7 +1763,7 @@ export const AutoTradePanel = memo(function AutoTradePanel({
                   step={0.25}
                   value={draft.trailingActivationR}
                   onChange={(e) =>
-                    update({ trailingActivationR: Math.max(0.25, Number(e.target.value) || 1) })
+                    update({ trailingActivationR: Math.max(0.25, Number(e.target.value) || 2) })
                   }
                   className="w-full h-7 rounded-md bg-black/40 border border-white/[0.12] px-2 text-[11px] font-mono-tabular text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
                 />
@@ -1787,7 +1787,7 @@ export const AutoTradePanel = memo(function AutoTradePanel({
             <div className="grid grid-cols-2 gap-1.5">
               <label className="space-y-1">
                 <span className="text-[10px] text-sky-200/80 block">
-                  Callback ({draft.trailingCallbackMode === 'atr' ? '×ATR' : 'R'})
+                  Trail Dist ({draft.trailingCallbackMode === 'atr' ? '×ATR' : 'R · 1R = SL'})
                 </span>
                 <input
                   type="number"
@@ -1796,7 +1796,7 @@ export const AutoTradePanel = memo(function AutoTradePanel({
                   step={0.1}
                   value={draft.trailingCallbackValue}
                   onChange={(e) =>
-                    update({ trailingCallbackValue: Math.max(0.1, Number(e.target.value) || 0.5) })
+                    update({ trailingCallbackValue: Math.max(0.1, Number(e.target.value) || 1) })
                   }
                   className="w-full h-7 rounded-md bg-black/40 border border-white/[0.12] px-2 text-[11px] font-mono-tabular text-foreground focus:outline-none focus:ring-1 focus:ring-primary"
                 />

@@ -11,6 +11,7 @@ import {
   computeAutoTradeSetup,
   computeLimitFillDistancePct,
   createDefaultAutoTradeConfig,
+  dedupeAutoTradePositionDrawings,
   DEFAULT_AUTO_TRADE_FEE_RATE,
   evaluatePendingStructureLimitCancellation,
   formatMatchedEventLabels,
@@ -136,13 +137,14 @@ test('computeAutoTradeSetup calculates candle-close entry, internal swing / ATR 
     atrMultiplier: 1.5,
     tpMode: 'fixed_and_trailing' as const,
     fixedRrRatio: 2.5,
-    trailingActivationR: 1,
-    trailingCallbackMode: 'r' as const,
-    trailingCallbackValue: 0.5,
     riskMode: 'risk_usd' as const,
     riskValue: 50,
     leverage: 10,
   };
+
+  assert.equal(cfg.trailingActivationR, 2);
+  assert.equal(cfg.trailingCallbackMode, 'r');
+  assert.equal(cfg.trailingCallbackValue, 1);
 
   const setup = computeAutoTradeSetup({
     symbol: 'SOLUSDT',
@@ -161,10 +163,34 @@ test('computeAutoTradeSetup calculates candle-close entry, internal swing / ATR 
   assert.ok(setup.takeProfit !== null && setup.takeProfit > setup.entryPrice);
   assert.ok(setup.trailingStop !== null);
   assert.equal(setup.trailingStop?.activated, false);
-  assert.ok(setup.trailingStop!.activationPrice! > setup.entryPrice);
+  const longSlDist = Math.abs(setup.entryPrice - setup.stopLoss);
+  assert.equal(setup.trailingStop!.callbackDist, quantizePriceToTick(longSlDist, 0.01, 'round'));
+  assert.equal(
+    setup.trailingStop!.activationPrice,
+    quantizePriceToTick(setup.entryPrice + longSlDist * 2, 0.01, 'ceil')
+  );
   assert.ok(setup.riskReward !== null && Math.abs(setup.riskReward - 2.5) < 0.05);
   assert.ok(setup.riskUsd <= 51 && setup.riskUsd > 40);
   assert.ok(setup.atrValue !== null && setup.atrValue > 0);
+
+  const shortSetup = computeAutoTradeSetup({
+    symbol: 'SOLUSDT',
+    interval: '15',
+    klines,
+    side: 'Sell',
+    config: cfg,
+    accountBalanceUsd: 10_000,
+    instrument: { priceScale: 2, tickSize: 0.01, qtyStep: 0.1, minOrderQty: 0.1, maxLeverage: 50 },
+    nowMs: afterCloseMs,
+  });
+  assert.equal(shortSetup.valid, true);
+  assert.ok(shortSetup.trailingStop !== null);
+  const shortSlDist = Math.abs(shortSetup.entryPrice - shortSetup.stopLoss);
+  assert.equal(shortSetup.trailingStop!.callbackDist, quantizePriceToTick(shortSlDist, 0.01, 'round'));
+  assert.equal(
+    shortSetup.trailingStop!.activationPrice,
+    quantizePriceToTick(shortSetup.entryPrice - shortSlDist * 2, 0.01, 'floor')
+  );
 
   const swingSetup = computeAutoTradeSetup({
     symbol: 'SOLUSDT',
@@ -522,14 +548,30 @@ test('platform-scoped auto-trade drawings avoid collisions across paper, bybit_1
   assert.match(bybit1Box.id, /-bybit_1$/);
   assert.match(bybit2Box.id, /-bybit_2$/);
 
-  // Legacy un-scoped ID matches its own platform label without duplicating,
-  // while allowing a different platform to keep its own drawing.
-  const legacyPaperId = paperBox.id.replace(/-paper$/, '');
+  // Cross-platform deduplication: paper, bybit_1, and bybit_2 share the same setup base ID
+  // so only ONE chart position drawing is ever created for the same ticker/timeframe/side/candle.
+  const legacyPaperId = paperBox.id;
   const legacyDoc = [{ id: legacyPaperId, text: { value: 'AUTO 15m LONG · PAPER' } }];
   assert.equal(hasMatchingAutoTradePositionDrawing(legacyDoc, paperBox.id, 'paper'), true);
-  assert.equal(hasMatchingAutoTradePositionDrawing(legacyDoc, bybit1Box.id, 'bybit_1'), false);
+  assert.equal(hasMatchingAutoTradePositionDrawing(legacyDoc, bybit1Box.id, 'bybit_1'), true);
+  assert.equal(hasMatchingAutoTradePositionDrawing(legacyDoc, bybit2Box.id, 'bybit_2'), true);
 
-  // Backfill restores missing drawings for all accounts while respecting tombstones & reconciledIds.
+  // dedupeAutoTradePositionDrawings collapses existing duplicate boxes (preferring bybit_1 > bybit_2 > paper)
+  // while leaving unrelated manual drawings untouched.
+  const deduped = dedupeAutoTradePositionDrawings([
+    { id: 'manual-trendline-1' },
+    paperBox,
+    bybit1Box,
+    bybit2Box,
+  ]);
+  assert.equal(deduped.removedCount, 2);
+  assert.deepEqual(
+    deduped.drawings.map((d) => d.id),
+    ['manual-trendline-1', bybit1Box.id]
+  );
+
+  // Backfill produces only ONE setup-scoped drawing even when both paper & bybit_1 filled logs exist,
+  // and skips symbols that already have a legacy platform-suffixed drawing or tombstone.
   const backfilled = buildMissingAutoTradeDrawingsFromLogs({
     logs: [
       {
@@ -565,6 +607,38 @@ test('platform-scoped auto-trade drawings avoid collisions across paper, bybit_1
         reason: 'filled',
       },
       {
+        id: 'log-sol-paper',
+        timestampMs: 5_200,
+        status: 'filled',
+        platform: 'paper',
+        strategyTag: 'RULE',
+        symbol: 'SOLUSDT',
+        timeframe: '15m',
+        side: 'Sell',
+        entryPrice: 180,
+        stopLoss: 185,
+        takeProfit: 170,
+        candleCloseMs,
+        riskUsd: 100,
+        reason: 'filled',
+      },
+      {
+        id: 'log-sol-bybit1',
+        timestampMs: 5_300,
+        status: 'filled',
+        platform: 'bybit_1',
+        strategyTag: 'RULE',
+        symbol: 'SOLUSDT',
+        timeframe: '15m',
+        side: 'Sell',
+        entryPrice: 180,
+        stopLoss: 185,
+        takeProfit: 170,
+        candleCloseMs,
+        riskUsd: 10,
+        reason: 'filled',
+      },
+      {
         id: 'log-tombstoned',
         timestampMs: 4_000,
         status: 'filled',
@@ -582,11 +656,16 @@ test('platform-scoped auto-trade drawings avoid collisions across paper, bybit_1
     ],
     existingBySymbol: {
       BTCUSDT: { drawings: legacyDoc },
+      SOLUSDT: { drawings: [] },
       ETHUSDT: { drawings: [], deletedAtMs: 6_000 },
     },
   });
-  assert.equal(backfilled.additionsBySymbol.BTCUSDT?.length, 1);
-  assert.equal(backfilled.additionsBySymbol.BTCUSDT?.[0]?.id, bybit1Box.id);
+  assert.equal(backfilled.additionsBySymbol.BTCUSDT, undefined);
+  assert.equal(backfilled.additionsBySymbol.SOLUSDT?.length, 1);
+  assert.equal(
+    backfilled.additionsBySymbol.SOLUSDT?.[0]?.id,
+    `auto-pos-SOLUSDT-15m-short-${candleCloseMs - 900_000}`
+  );
   assert.equal(backfilled.additionsBySymbol.ETHUSDT, undefined);
 
   // Already-reconciled ID is not resurrected after a later user deletion.

@@ -310,6 +310,7 @@ import {
   buildMissingAutoTradeDrawingsFromLogs,
   computeAutoTradeSetup,
   computeLimitFillDistancePct,
+  dedupeAutoTradePositionDrawings,
   getAccountRiskConfig,
   hasMatchingAutoTradePositionDrawing,
   isPaperFillBracketValid,
@@ -8604,6 +8605,20 @@ export default function App() {
     if (!Array.isArray(logs) || logs.length === 0) return;
     try {
       const syncMap = loadVelaDrawingsSyncMap();
+      let cleanedAnyDupes = false;
+      for (const [sym, entry] of Object.entries(syncMap)) {
+        if (!entry || !Array.isArray(entry.drawings) || entry.drawings.length < 2) continue;
+        const deduped = dedupeAutoTradePositionDrawings(entry.drawings);
+        if (deduped.removedCount > 0) {
+          saveVelaDrawingsDoc(
+            sym,
+            { version: entry.version || 1, drawings: deduped.drawings },
+            { source: 'auto-trade' }
+          );
+          entry.drawings = deduped.drawings;
+          cleanedAnyDupes = true;
+        }
+      }
       const reconciledIds = loadBackfilledAutoTradeDrawingIds();
       const deps = autoTradeDepsRef.current;
       const { additionsBySymbol, seenIds } = buildMissingAutoTradeDrawingsFromLogs({
@@ -8642,7 +8657,12 @@ export default function App() {
         }
       }
       const symbolsToSave = Object.keys(additionsBySymbol);
-      if (symbolsToSave.length === 0) return;
+      if (symbolsToSave.length === 0) {
+        if (cleanedAnyDupes) {
+          scheduleDrawingsPushRef.current?.(100);
+        }
+        return;
+      }
       for (const sym of symbolsToSave) {
         const additions = additionsBySymbol[sym];
         if (!additions || additions.length === 0) continue;
@@ -8850,14 +8870,13 @@ export default function App() {
           candlesWidth: 10,
           accountBalanceUsd: paperAccountRef.current.balanceUsd,
           riskPercent: testRiskPct,
-          label: `AUTO ${testTf} ${setup.side === 'Buy' ? 'LONG' : 'SHORT'} · PAPER`,
+          label: `AUTO ${testTf} ${setup.side === 'Buy' ? 'LONG' : 'SHORT'}`,
           zIndex: maxZ + 1,
           createdAtMs: nowMs,
-          platform: 'paper',
         });
         if (
           drawing &&
-          !hasMatchingAutoTradePositionDrawing(existingDoc.drawings, drawing.id, 'paper')
+          !hasMatchingAutoTradePositionDrawing(existingDoc.drawings, drawing.id)
         ) {
           saveVelaDrawingsDoc(
             cleanSym,
@@ -8974,7 +8993,8 @@ export default function App() {
       try {
         const cleanSym = params.symbol.trim().toUpperCase();
         const existingDoc = loadVelaDrawingsDoc(cleanSym) ?? { version: 1, drawings: [] };
-        const maxZ = existingDoc.drawings.reduce(
+        const dedupedExisting = dedupeAutoTradePositionDrawings(existingDoc.drawings);
+        const maxZ = dedupedExisting.drawings.reduce(
           (acc, d) => (typeof d?.zIndex === 'number' && Number.isFinite(d.zIndex) ? Math.max(acc, d.zIndex) : acc),
           0
         );
@@ -8990,19 +9010,26 @@ export default function App() {
           candlesWidth: 10,
           accountBalanceUsd: params.accountBalanceUsd,
           riskPercent: params.riskPercent,
-          label: `AUTO ${params.timeframe} ${params.side === 'Buy' ? 'LONG' : 'SHORT'} · ${params.platform.toUpperCase()}`,
+          label: `AUTO ${params.timeframe} ${params.side === 'Buy' ? 'LONG' : 'SHORT'}`,
           zIndex: maxZ + 1,
           createdAtMs: Date.now(),
-          platform: params.platform,
         });
         if (!drawing) return;
-        if (hasMatchingAutoTradePositionDrawing(existingDoc.drawings, drawing.id, params.platform)) {
+        if (hasMatchingAutoTradePositionDrawing(dedupedExisting.drawings, drawing.id)) {
+          if (dedupedExisting.removedCount > 0) {
+            saveVelaDrawingsDoc(
+              cleanSym,
+              { version: existingDoc.version || 1, drawings: dedupedExisting.drawings },
+              { source: 'auto-trade' }
+            );
+            scheduleDrawingsPushRef.current?.(100);
+          }
           return;
         }
         const nextDoc = {
           version: existingDoc.version || 1,
           drawings: [
-            ...existingDoc.drawings,
+            ...dedupedExisting.drawings,
             drawing as unknown as (typeof existingDoc.drawings)[number],
           ],
         };

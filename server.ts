@@ -153,9 +153,16 @@ async function startServer(): Promise<void> {
     legacyHeaders: false,
     message: rateLimitMessage('Too many session checks. Please wait a moment and try again.'),
   });
-  const tradeLimiter = rateLimit({
+  const tradeReadLimiter = rateLimit({
     windowMs: 60_000,
-    limit: 30,
+    limit: 180,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: rateLimitMessage('Too many trade dashboard refreshes. Please wait a moment.'),
+  });
+  const tradeMutationLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: 40,
     standardHeaders: true,
     legacyHeaders: false,
     message: rateLimitMessage('Too many trade requests. Please slow down and try again.'),
@@ -190,7 +197,13 @@ async function startServer(): Promise<void> {
     ],
     authPollLimiter
   );
-  app.use('/api/trade', tradeLimiter);
+  app.use('/api/trade', (req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      tradeReadLimiter(req, res, next);
+      return;
+    }
+    tradeMutationLimiter(req, res, next);
+  });
   app.use('/api/ai', aiLimiter);
 
   const db = new AppDatabase(SQLITE_DB_PATH);
