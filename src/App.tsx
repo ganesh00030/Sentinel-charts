@@ -238,6 +238,7 @@ import {
 import { TradingChartPane } from './chart/TradingChartPane';
 import { createCrosshairSyncBus } from './lib/crosshairSync';
 import { WorkstationTopToolbar } from './components/WorkstationTopToolbar';
+import { DeskCommandPanel } from './components/DeskCommandPanel';
 import { WatchlistPanel } from './components/WatchlistPanel';
 import {
   appendSymbolToWatchlistCollection,
@@ -1186,6 +1187,7 @@ export default function App() {
   // Responsive Chrome Panels & Modals (Desktop right panel starts collapsed/hidden by default)
   const [rightSidebarOpen, setRightSidebarOpen] = useState(false);
   const [rightTab, setRightTab] = useState<RightTab>('watchlist');
+  const [deskHubOpen, setDeskHubOpen] = useState(false);
   const [rightSidebarWidth, setRightSidebarWidth] = useState<number>(() => {
     try {
       const raw = Number(window.localStorage.getItem(RIGHT_SIDEBAR_WIDTH_STORAGE_KEY));
@@ -9817,6 +9819,7 @@ export default function App() {
           }}
           onToggleSync={handleToggleSync}
           onToggleReplay={toggleReplayMode}
+          onOpenDeskHub={() => setDeskHubOpen(true)}
           onOpenAlerts={() => {
             if (isDesktopViewport) {
               setBottomTab('alerts');
@@ -11365,6 +11368,14 @@ export default function App() {
           />
         </DialogContent>
       </Dialog>
+
+      <DeskCommandPanel
+        open={deskHubOpen}
+        onClose={() => setDeskHubOpen(false)}
+        activeSymbol={activeSymbol}
+        currentPrice={tickers[activeSymbol]?.lastPrice ?? 0}
+        authenticated={Boolean(user)}
+      />
 
       {isDesktopViewport && rightSidebarOpen && rightTab === 'auto-trade' && (
         <div

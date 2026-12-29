@@ -20,6 +20,7 @@ import {
   Rows2,
   Search,
   Settings,
+  ShieldCheck,
   Square,
   Star,
   Undo2,
@@ -79,6 +80,7 @@ interface WorkstationTopToolbarProps {
   onToggleReplay: () => void;
   onOpenAlerts: () => void;
   onOpenAiBot: () => void;
+  onOpenDeskHub?: () => void;
   onOpenTradePanel: () => void;
   onOpenSnapshot: () => void;
   onToggleFullscreen: () => void;
@@ -186,6 +188,7 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
   canRedoDrawing = false,
   onUndoDrawing,
   onRedoDrawing,
+  onOpenDeskHub,
 }: WorkstationTopToolbarProps) {
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const [chartTypeMenuOpen, setChartTypeMenuOpen] = useState(false);
@@ -916,6 +919,21 @@ export const WorkstationTopToolbar = memo(function WorkstationTopToolbar({
             <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-400" />
           )}
         </Button>
+
+        {onOpenDeskHub && (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            data-testid="open-desk-hub-btn"
+            onClick={onOpenDeskHub}
+            title="Sentinel Desk Command Hub (Risk Brakes, Brief, Journal, Multi-Venue, Google AI & MCP)"
+            className="h-7 px-2 text-[10.5px] font-semibold border-sky-500/35 text-sky-300 bg-sky-500/10 hover:bg-sky-500/20 whitespace-nowrap"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Desk</span>
+          </Button>
+        )}
 
         {/* WebSocket Stream Status Indicator Heartbeat */}
         {(() => {

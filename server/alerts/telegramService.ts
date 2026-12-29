@@ -17,7 +17,7 @@ export const TELEGRAM_TOPIC_COLORS = {
 export type TelegramDirection = 'bullish' | 'bearish';
 
 export interface TelegramTopicSpec {
-  kind: 'price' | 'tf_dir' | 'auto_limits';
+  kind: 'price' | 'tf_dir' | 'auto_limits' | 'desk_brief';
   key: string;
   name: string;
   color: number;
@@ -2781,5 +2781,56 @@ export class TelegramService {
       return { ok: true, topicId };
     }
     return { ok: false, topicId, error: sent.error };
+  }
+
+  /**
+   * Sends the daily 10-line Morning Brief or emergency Stop/Flat/Kill notice
+   * into a dedicated "Desk Brief" forum topic (`key: 'desk_brief'`).
+   */
+  public async sendDeskBriefAlert(
+    chatId: string,
+    params: { title: string; bodyText: string },
+    options?: { autoTopics?: boolean }
+  ): Promise<{ ok: boolean; topicId?: number | null; error?: string }> {
+    const trimmedChat = chatId.trim();
+    if (!this.isServerConfigured() || !trimmedChat || !isValidTelegramChatId(trimmedChat)) {
+      return { ok: false, error: 'Telegram not configured' };
+    }
+
+    const topicKey = 'desk_brief';
+    const spec: TelegramTopicSpec = {
+      kind: 'desk_brief',
+      key: topicKey,
+      name: 'Desk Brief',
+      color: TELEGRAM_LIMIT_TOPIC_COLOR,
+    };
+
+    let topicId: number | null = this.getMergedTopics(trimmedChat)[topicKey]?.threadId ?? null;
+    if (
+      !topicId &&
+      isSupergroupChatId(trimmedChat) &&
+      (options?.autoTopics ?? this.isEnvAutoTopicsEnabled())
+    ) {
+      const ensured = await this.ensureTopics(trimmedChat, [spec], {
+        allowAuto: true,
+        createDelayMs: 250,
+      });
+      topicId = ensured.topics[topicKey]?.threadId ?? null;
+    }
+
+    const message = [
+      `<b>${escapeTelegramHtml(params.title)}</b>`,
+      '',
+      escapeTelegramHtml(params.bodyText),
+      '',
+      `🕒 ${escapeTelegramHtml(formatDisplayTime())}`,
+    ].join('\n');
+
+    const sent = await this.sendMessage(trimmedChat, message, {
+      topicId,
+      topicKey,
+      allowFallbackToMain: true,
+    });
+    return sent.ok ? { ok: true, topicId } : { ok: false, topicId, error: sent.error };
   }
 }

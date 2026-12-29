@@ -3729,6 +3729,10 @@ export class AppDatabase {
     return Number(row?.count ?? 0);
   }
 
+  public getConnection(): Database.Database {
+    return this.db;
+  }
+
   public close(): void {
     this.db.close();
   }

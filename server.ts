@@ -19,6 +19,10 @@ import { createUserRouter } from './server/routes/userRoutes.ts';
 import { createTradeRouter } from './server/routes/tradeRoutes.ts';
 import { createPropGuardRouter } from './server/routes/propGuardRoutes.ts';
 import { createAiRouter } from './server/routes/aiRoutes.ts';
+import { createDeskRouter } from './server/routes/deskRoutes.ts';
+import { createMcpRouter } from './server/routes/mcpRoutes.ts';
+import { DeskStore } from './server/db/deskStore.ts';
+import { MultiVenueMarketService } from './server/market/multiVenueData.ts';
 import { AlertWorker } from './server/alerts/alertWorker.ts';
 import { TelegramService } from './server/alerts/telegramService.ts';
 import { PaperTradingWorker } from './server/trading/paperTradingWorker.ts';
@@ -205,8 +209,11 @@ async function startServer(): Promise<void> {
     tradeMutationLimiter(req, res, next);
   });
   app.use('/api/ai', aiLimiter);
+  app.use('/api/desk/ai-agent', aiLimiter);
 
   const db = new AppDatabase(SQLITE_DB_PATH);
+  const deskStore = new DeskStore(db.getConnection());
+  const multiVenueMarket = new MultiVenueMarketService();
   initAuthSigningSecret(db);
   const cryptocapFeed = new CryptocapUsdtDFeed();
   const bybitRest = new BybitRestClient();
@@ -277,9 +284,38 @@ async function startServer(): Promise<void> {
     '/api/user',
     createUserRouter(db, bybitRest, alertWorker, telegramService, wsHub, paperTradingWorker)
   );
+  const getOpenPositionsCount = (userId: string): number => {
+    try {
+      const paperCount = db.getPaperAccount(userId)?.state.positions.length ?? 0;
+      return paperCount;
+    } catch {
+      return 0;
+    }
+  };
+
   app.use('/api/trade', createTradeRouter(db, bybitRest, bybitOrderFillMonitor, propFirmGuard));
   app.use('/api/prop-guard', createPropGuardRouter(db, propFirmGuard));
   app.use('/api/ai', createAiRouter(db));
+  app.use(
+    '/api/desk',
+    createDeskRouter({
+      db,
+      deskStore,
+      multiVenue: multiVenueMarket,
+      telegramService,
+      wsHub,
+      getOpenPositionsCount,
+    })
+  );
+  app.use(
+    '/api/mcp',
+    createMcpRouter({
+      db,
+      deskStore,
+      multiVenue: multiVenueMarket,
+      getOpenPositionsCount,
+    })
+  );
 
   // Expose strictly public Firebase Web SDK identifiers at runtime so Render deployments
   // work seamlessly with single-JSON/runtime env vars even without a frontend rebuild.

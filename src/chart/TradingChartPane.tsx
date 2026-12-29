@@ -679,6 +679,7 @@ export const TradingChartPane = memo(function TradingChartPane({
   const [percentScale, setPercentScale] = useState(false);
   const [tzPopoverOpen, setTzPopoverOpen] = useState(false);
   const [rsiPaneTopPx, setRsiPaneTopPx] = useState<number | null>(null);
+  const [hasVelaPaneControls, setHasVelaPaneControls] = useState(false);
   const lastRsiPaneTopPxRef = useRef<number | null>(null);
   const rsiPaneTopRafRef = useRef<number | null>(null);
   const [jumpingDate, setJumpingDate] = useState(false);
@@ -3557,7 +3558,17 @@ export const TradingChartPane = memo(function TradingChartPane({
       }
     };
     applyDefaultPaneWeightsRef.current = applyDefaultStudyPaneWeights;
+    const syncVelaPaneControls = () => {
+      try {
+        const next = chart.panes.list().length > 1;
+        setHasVelaPaneControls((prev) => (prev === next ? prev : next));
+      } catch {
+        // Safe guard
+      }
+    };
+    syncVelaPaneControls();
     const unsubPaneChanged = chart.on('pane:changed', () => {
+      syncVelaPaneControls();
       applyDefaultStudyPaneWeights(false);
     });
 
@@ -8431,7 +8442,9 @@ export const TradingChartPane = memo(function TradingChartPane({
           indicators.smc.enabled &&
           indicators.smc.showMtfTable &&
           !hiddenIndicatorKeys.has('smc')
-            ? 'pr-[54px] sm:pr-[176px]'
+            ? hasVelaPaneControls
+              ? 'pr-[54px] sm:pr-[206px]'
+              : 'pr-[54px] sm:pr-[176px]'
             : ''
         } z-20 flex flex-col items-start gap-1 text-[9.5px] sm:text-[11px]`}
       >
@@ -9193,7 +9206,7 @@ export const TradingChartPane = memo(function TradingChartPane({
         </div>
       )}
 
-      {/* Multi-Timeframe SMC Sentinel Bias — Positioned below Vela's top-right pane control cluster on Desktop so fullscreen/maximize never flickers behind BIAS */}
+      {/* Multi-Timeframe SMC Sentinel Bias — Positioned beside Vela's top-right pane control button on Desktop */}
       {!magicHidden &&
         displayedKlines.length >= 2 &&
         !(loading && klines.length === 0) &&
@@ -9203,8 +9216,8 @@ export const TradingChartPane = memo(function TradingChartPane({
         <div
           data-testid={`desktop-smc-bias-${paneId}`}
           aria-label="SMC Multi-Timeframe Trend Table"
-          style={{ right: priceAxisWidthPx + 6 }}
-          className="pointer-events-none hidden sm:block absolute top-8 z-10 bg-popover/92 border border-border rounded px-2 py-1 text-[10px] font-mono-tabular shadow-md"
+          style={{ right: priceAxisWidthPx + (hasVelaPaneControls ? 36 : 6) }}
+          className="pointer-events-none hidden sm:block absolute top-1 z-10 bg-popover/92 border border-border rounded px-2 py-1 text-[10px] font-mono-tabular shadow-md"
         >
           <div className="font-sans text-[10px] tracking-wider uppercase text-muted-foreground font-semibold mb-0.5 leading-tight">
             SMC Sentinel Bias

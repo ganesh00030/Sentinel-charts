@@ -30,6 +30,7 @@ import {
   type BacktestScanSortKey,
 } from '../chart/backtestScanner';
 import { fetchKlines } from '../lib/api';
+import { computeBacktestRealismAudit } from '../lib/backtestRealism';
 import { formatPrice } from '../lib/format';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -228,6 +229,10 @@ export function StrategyBacktestPanel({
   const summary = useMemo(
     () => runStrategyBacktest(klines, appliedConfig),
     [klines, appliedConfig]
+  );
+  const realismAudit = useMemo(
+    () => computeBacktestRealismAudit(summary, appliedConfig),
+    [summary, appliedConfig]
   );
 
   // Push live Entry/Exit/SL/TP markers to the chart canvas overlay when Plot is enabled
@@ -1017,6 +1022,34 @@ export function StrategyBacktestPanel({
                 {summary.candlesEvaluated} candles
               </div>
             </div>
+          </div>
+
+          {/* Backtest Realism Audit Strip */}
+          <div
+            data-testid="backtest-realism-audit"
+            className={`rounded-lg border px-3 py-2 text-[10.5px] font-mono-tabular flex flex-wrap items-center justify-between gap-2 ${
+              realismAudit.auditGrade === 'PASS'
+                ? 'border-emerald-500/35 bg-emerald-500/[0.06] text-emerald-200'
+                : 'border-amber-500/35 bg-amber-500/[0.06] text-amber-200'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="font-bold uppercase tracking-wider">
+                Realism Audit: {realismAudit.auditGrade}
+              </span>
+              <span>Next-Candle Fill: ON</span>
+              <span>RT Fee: {realismAudit.roundTripFeeBps.toFixed(1)} bps</span>
+              <span>Slip Est: -${realismAudit.estimatedSlippageCostUsd.toFixed(2)}</span>
+              <span>Funding Est: -${realismAudit.estimatedFundingDragUsd.toFixed(2)}</span>
+              <span>Adj Net: {formatSignedUsd(realismAudit.adjustedNetPnlUsd)}</span>
+              <span>Worst Streak: {realismAudit.worstLosingStreak}</span>
+              <span>Avg R: {realismAudit.avgRMultiple >= 0 ? '+' : ''}{realismAudit.avgRMultiple.toFixed(2)}R</span>
+            </div>
+            {realismAudit.warnings.length > 0 && (
+              <span className="text-[10px] text-amber-300/90">
+                {realismAudit.warnings.join(' · ')}
+              </span>
+            )}
           </div>
 
           {/* Trade Ledger (Full Width, Expanded) + Equity Curve Below */}
