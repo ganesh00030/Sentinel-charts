@@ -372,8 +372,10 @@ export function isBlankResetPaperAccount(state: PaperAccountState): boolean {
 }
 
 /**
- * Deduplicates closed paper trades by `id` (primary wins on collision), sorts newest-first
- * by `closedAt`, and caps at `limit`.
+ * Deduplicates closed paper trades by `id`, preserving the strictly earlier valid positive
+ * `closedAt` when both sides contain the same closed trade (prevents a stale offline device
+ * that prematurely re-closed a trade on open from overwriting the real historical exit candle).
+ * Sorts newest-first by `closedAt` and caps at `limit`.
  */
 export function mergePaperHistoryById(
   primary: readonly PaperClosedTrade[],
@@ -381,14 +383,27 @@ export function mergePaperHistoryById(
   limit = MAX_PAPER_HISTORY
 ): PaperClosedTrade[] {
   const byId = new Map<string, PaperClosedTrade>();
-  for (const item of primary) {
-    if (!item || typeof item.id !== 'string' || !item.id) continue;
-    if (!byId.has(item.id)) byId.set(item.id, item);
-  }
-  for (const item of secondary) {
-    if (!item || typeof item.id !== 'string' || !item.id) continue;
-    if (!byId.has(item.id)) byId.set(item.id, item);
-  }
+  const insertOrPreferEarlierClose = (item: PaperClosedTrade) => {
+    if (!item || typeof item.id !== 'string' || !item.id) return;
+    const existing = byId.get(item.id);
+    if (!existing) {
+      byId.set(item.id, item);
+      return;
+    }
+    const existingClosedAt =
+      typeof existing.closedAt === 'number' && Number.isFinite(existing.closedAt) && existing.closedAt > 0
+        ? existing.closedAt
+        : Number.POSITIVE_INFINITY;
+    const candidateClosedAt =
+      typeof item.closedAt === 'number' && Number.isFinite(item.closedAt) && item.closedAt > 0
+        ? item.closedAt
+        : Number.POSITIVE_INFINITY;
+    if (candidateClosedAt < existingClosedAt) {
+      byId.set(item.id, item);
+    }
+  };
+  for (const item of primary) insertOrPreferEarlierClose(item);
+  for (const item of secondary) insertOrPreferEarlierClose(item);
   return Array.from(byId.values())
     .sort((a, b) => (b.closedAt || 0) - (a.closedAt || 0))
     .slice(0, limit);

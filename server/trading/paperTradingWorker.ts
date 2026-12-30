@@ -371,6 +371,7 @@ export class PaperTradingWorker {
 
     const nowMs = Date.now();
     this.lastLiveWsEventAtBySymbol.set(symbol, nowMs);
+    if (this.reconcileAllInFlight) return;
     for (const userId of Array.from(userIds)) {
       const latest = this.db.getPaperAccount(userId);
       if (!latest) continue;

@@ -1908,13 +1908,29 @@ export default function App() {
   const [wsClient] = useState(() => new PerpWsClient());
   const wsRef = useRef<PerpWsClient | null>(wsClient);
   wsRef.current = wsClient;
+  const paperCandleReconciledSymbolsRef = useRef<Set<string>>(new Set());
   const shouldDeferPaperEvalToServer = useCallback((): boolean => {
     const activeUser = userRef.current;
     if (!activeUser || paperAccountUserIdRef.current !== activeUser.id) return false;
-    if (!paperCloudHydratedRef.current) return false;
+    if (!paperCloudHydratedRef.current) return true;
     const health = wsRef.current?.getHealth();
     return Boolean(health?.connected && health.transport !== 'direct-bybit');
   }, []);
+  const canEvaluatePaperLivePriceForSymbol = useCallback(
+    (account: PaperAccountState, symbol: string, nowMs: number): boolean => {
+      if (paperCandleReconciledSymbolsRef.current.has(symbol)) return true;
+      const STALE_UNRECONCILED_MS = 120_000;
+      const hasOlderPosition = account.positions.some(
+        (p) => p.symbol === symbol && p.openedAt > 0 && nowMs - p.openedAt > STALE_UNRECONCILED_MS
+      );
+      if (hasOlderPosition) return false;
+      const hasOlderOrder = account.orders.some(
+        (o) => o.symbol === symbol && o.createdAt > 0 && nowMs - o.createdAt > STALE_UNRECONCILED_MS
+      );
+      return !hasOlderOrder;
+    },
+    []
+  );
   const [streamHealth, setStreamHealth] = useState<WsStreamHealth>(() => wsClient.getHealth());
   const snapshotCaptureRef = useRef<(() => string | null) | null>(null);
   const pendingTickersRef = useRef<Record<string, Partial<BybitTicker>>>({});
@@ -2793,8 +2809,11 @@ export default function App() {
             const hasOpenForSymbol =
               curPaper.orders.some((o) => o.symbol === msg.symbol) ||
               curPaper.positions.some((p) => p.symbol === msg.symbol);
-            if (hasOpenForSymbol) {
+            if (hasOpenForSymbol && canEvaluatePaperLivePriceForSymbol(curPaper, msg.symbol, tickNow)) {
               setPaperAccount((prev) => {
+                if (!canEvaluatePaperLivePriceForSymbol(prev, msg.symbol, tickNow)) {
+                  return prev;
+                }
                 const res = evaluatePaperAccountOnPrice(
                   prev,
                   msg.symbol,
@@ -2885,7 +2904,7 @@ export default function App() {
       unsubAuthErr();
       unsubMsg();
     };
-  }, [wsClient, pushAlertToast, shouldDeferPaperEvalToServer]);
+  }, [wsClient, pushAlertToast, shouldDeferPaperEvalToServer, canEvaluatePaperLivePriceForSymbol]);
 
   useEffect(() => {
     return () => {
@@ -3351,9 +3370,19 @@ export default function App() {
     if (replayActive || shouldDeferPaperEvalToServer()) return;
     if (paperAccount.orders.length === 0 && paperAccount.positions.length === 0) return;
     const samples = liveSessionPricesRef.current;
-    if (Object.keys(samples).length === 0) return;
+    const sampleSymbols = Object.keys(samples);
+    if (sampleSymbols.length === 0) return;
+    const evalNow = Date.now();
     setPaperAccount((prev) => {
-      const res = evaluatePaperAccountOnLivePrices(prev, samples, Date.now());
+      const eligibleSamples: Record<string, LivePaperPriceSample | undefined> = {};
+      let hasEligible = false;
+      for (const sym of sampleSymbols) {
+        if (!canEvaluatePaperLivePriceForSymbol(prev, sym, evalNow)) continue;
+        eligibleSamples[sym] = samples[sym];
+        hasEligible = true;
+      }
+      if (!hasEligible) return prev;
+      const res = evaluatePaperAccountOnLivePrices(prev, eligibleSamples, evalNow);
       return res.changed ? res.next : prev;
     });
   }, [
@@ -3365,6 +3394,7 @@ export default function App() {
     streamHealth.transport,
     user,
     shouldDeferPaperEvalToServer,
+    canEvaluatePaperLivePriceForSymbol,
   ]);
 
   // Guest/local-mode Paper Limit & Stop order-fill alerts (signed-in users receive 24/7 server WS + FCM + Web Push)
@@ -3499,6 +3529,8 @@ export default function App() {
               });
             } catch {
               // Non-fatal: retry on next visibility resume or periodic tick
+            } finally {
+              paperCandleReconciledSymbolsRef.current.add(sym);
             }
           }
         });
@@ -3517,6 +3549,7 @@ export default function App() {
 
     const onResume = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        paperCandleReconciledSymbolsRef.current.clear();
         void reconcileAllTrackedPaperSymbols();
       }
     };
@@ -6485,6 +6518,7 @@ export default function App() {
       }
       paperAccountUserIdRef.current = targetUserId;
       paperCloudHydratedRef.current = false;
+      paperCandleReconciledSymbolsRef.current.clear();
       paperExplicitlyResetRef.current = false;
       paperResetPendingCloudRef.current = false;
       lastSyncedPaperSigRef.current = '';

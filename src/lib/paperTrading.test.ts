@@ -2399,6 +2399,65 @@ test('resetAt epoch dominance prevents stale desktop pre-reset trades from resur
   assert.equal(sanitizePaperAccountState({ ...mobilePostReset, resetAt: -5 }).resetAt, undefined);
 });
 
+test('reconcilePaperAccountState and resolveMergedPaperAccount preserve earlier historical exit timestamp over late stale-desktop close', () => {
+  const openedAt = 1_766_800_000_000;
+  const realExitBarMs = openedAt + 3_600_000; // Closed 1 hour after entry on server
+  const desktopOpenNowMs = openedAt + 86_400_000; // Desktop reopened 24 hours later
+
+  const base = createDefaultPaperAccount(10_000, openedAt);
+  const opened = placePaperOrder(base, {
+    id: 'pp-hist-exit-1',
+    symbol: 'SOLUSDT',
+    side: 'Buy',
+    orderType: 'Market',
+    qty: 10,
+    entryPrice: 100,
+    livePrice: 100,
+    leverage: 10,
+    takeProfit: 110,
+    stopLoss: 95,
+    nowMs: openedAt,
+  });
+
+  // Server closed on the historical candle (1 hour after entry)
+  const serverClosed = evaluatePaperAccountOnCandles(
+    opened,
+    'SOLUSDT',
+    [
+      {
+        time: Math.floor(realExitBarMs / 1000),
+        startTimeMs: realExitBarMs,
+        open: 105,
+        high: 111,
+        low: 104,
+        close: 110.5,
+      },
+    ],
+    realExitBarMs + 5_000
+  ).next;
+
+  // Stale desktop reopened 24 hours later and prematurely closed via live ticker at desktopOpenNowMs
+  const staleDesktopClosed = evaluatePaperAccountOnPrice(
+    opened,
+    'SOLUSDT',
+    112,
+    desktopOpenNowMs,
+    desktopOpenNowMs
+  ).next;
+
+  assert.equal(serverClosed.history[0].closedAt, realExitBarMs + 1);
+  assert.equal(staleDesktopClosed.history[0].closedAt, desktopOpenNowMs);
+  assert.ok((staleDesktopClosed.updatedAt ?? 0) > (serverClosed.updatedAt ?? 0));
+
+  // Even with stale desktop as primary (newer updatedAt), merge preserves the real historical exit timestamp
+  const merged = resolveMergedPaperAccount(staleDesktopClosed, serverClosed);
+  assert.equal(merged.state.history.length, 1);
+  assert.equal(merged.state.history[0].closedAt, realExitBarMs + 1);
+  const exitExec = merged.state.executions?.find((e) => e.id === 'pp-hist-exit-1-exit');
+  assert.ok(exitExec);
+  assert.equal(exitExec.execTimeMs, realExitBarMs + 1);
+});
+
 
 
 
