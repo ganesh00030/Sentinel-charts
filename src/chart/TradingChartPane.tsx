@@ -265,6 +265,7 @@ import { TradingSessionsWidget } from '../components/TradingSessionsWidget';
 import { PositionActionConfirmSubBar } from '../components/PositionActionConfirm';
 import {
   formatBarCountdown,
+  formatCandleChange,
   formatCompactNumber,
   formatPrice,
   getUtcBarCloseSeconds,
@@ -8681,20 +8682,21 @@ export const TradingChartPane = memo(function TradingChartPane({
                 {formatPrice(displayedCandle.close, priceScale)}
               </strong>
             </span>
-            {chartSettings.statusLine.showBarChange && displayedCandle.open !== 0 && (
-              <span style={{ color: activeCandleOhlcColor }} className="font-semibold">
-                {candleBull ? '+' : ''}
-                {(((displayedCandle.close - displayedCandle.open) / displayedCandle.open) * 100).toFixed(
-                  2
+            {(chartSettings.statusLine.showBarChange && displayedCandle.open !== 0) ||
+            chartSettings.statusLine.showVolume ? (
+              <span className="inline-flex items-center gap-x-2 whitespace-nowrap basis-full sm:basis-auto">
+                {chartSettings.statusLine.showBarChange && displayedCandle.open !== 0 && (
+                  <span style={{ color: activeCandleOhlcColor }} className="font-semibold">
+                    {formatCandleChange(displayedCandle.open, displayedCandle.close, priceScale).combined}
+                  </span>
                 )}
-                %
+                {chartSettings.statusLine.showVolume && (
+                  <span className="text-[#94a3b8]">
+                    Vol {formatCompactNumber(displayedCandle.volume)}
+                  </span>
+                )}
               </span>
-            )}
-            {chartSettings.statusLine.showVolume && (
-              <span className="text-[#94a3b8]">
-                Vol {formatCompactNumber(displayedCandle.volume)}
-              </span>
-            )}
+            ) : null}
           </span>
         )}
         {(chartSettings.statusLine.showBuySellButtons ||
@@ -10570,21 +10572,6 @@ export const TradingChartPane = memo(function TradingChartPane({
               {mobileCrosshair.timeLabel}
             </div>
           )}
-
-          <button
-            type="button"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              updateMobileCrosshair(null);
-              setPlusMenu(null);
-            }}
-            style={{ left: leftHudOffsetPx }}
-            className="absolute top-12 z-30 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-popover/92 border border-chart-2 text-[10px] font-mono-tabular text-foreground shadow-lg cursor-pointer touch-manipulation"
-          >
-            <span>Crosshair · Drag or tap +</span>
-            <X className="w-3 h-3 text-rose-400" aria-hidden="true" />
-          </button>
 
           {/* Subtle Crosshair-Only Pan "Grab" Handle: manually pan chart while crosshair lock suppresses auto-scrolling */}
           <div

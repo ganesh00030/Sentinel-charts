@@ -76,6 +76,38 @@ export function formatPercent(ratio: number | undefined): string {
   return `${sign}${pct.toFixed(2)}%`;
 }
 
+/**
+ * Formats a candle's open-to-close range/change using exact scale precision
+ * (e.g. "+752.00 (+1.57%)" or "-12.50 (-0.25%)"), avoiding "-0.00" artifacts.
+ */
+export function formatCandleChange(
+  open: number,
+  close: number,
+  priceScale = 2
+): { deltaText: string; pctText: string; combined: string; isPositive: boolean; isNegative: boolean } {
+  const safeScale = clampPriceScale(priceScale);
+  const factor = Math.pow(10, safeScale);
+  const rawDelta = close - open;
+  const roundedDelta = Math.round(rawDelta * factor) / factor;
+  const cleanDelta = Object.is(roundedDelta, -0) ? 0 : roundedDelta;
+  const deltaSign = cleanDelta > 0 ? '+' : cleanDelta < 0 ? '-' : '';
+  const deltaText = `${deltaSign}${formatPrice(Math.abs(cleanDelta), safeScale)}`;
+
+  const rawPct = open !== 0 ? (rawDelta / open) * 100 : 0;
+  const roundedPct = Math.round(rawPct * 100) / 100;
+  const cleanPct = Object.is(roundedPct, -0) ? 0 : roundedPct;
+  const pctSign = cleanPct > 0 ? '+' : cleanPct < 0 ? '-' : '';
+  const pctText = `${pctSign}${Math.abs(cleanPct).toFixed(2)}%`;
+
+  return {
+    deltaText,
+    pctText,
+    combined: `${deltaText} (${pctText})`,
+    isPositive: cleanDelta > 0,
+    isNegative: cleanDelta < 0,
+  };
+}
+
 export function formatFundingRate(rate: number | undefined): string {
   if (rate === undefined || !Number.isFinite(rate)) return '—';
   const pct = rate * 100;
