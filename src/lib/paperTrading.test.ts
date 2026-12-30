@@ -2458,6 +2458,78 @@ test('reconcilePaperAccountState and resolveMergedPaperAccount preserve earlier 
   assert.equal(exitExec.execTimeMs, realExitBarMs + 1);
 });
 
+test('auto-paper Limit orders auto-cancel on TP-before-fill candle even if cancelOnTpHit was stripped, while respecting cancelOnTpHit: false and manual orders', () => {
+  const createdAt = 1_766_900_000_000;
+  let acc = createDefaultPaperAccount(10_000, createdAt);
+  // Simulate an auto-trade Paper Short Limit order (ETHUSDT 3608.06 -> TP 3544.40) whose cancelOnTpHit was stripped by legacy server sanitizer
+  acc = placePaperOrder(acc, {
+    id: 'auto-paper-ETHUSDT-15m-1766900000000',
+    symbol: 'ETHUSDT',
+    side: 'Sell',
+    orderType: 'Limit',
+    qty: 1.699,
+    entryPrice: 3608.06,
+    livePrice: 3585.0,
+    leverage: 10,
+    takeProfit: 3544.4,
+    stopLoss: 3633.52,
+    nowMs: createdAt,
+  });
+  // Explicit cancelOnTpHit: false auto-order must NOT cancel
+  acc = placePaperOrder(acc, {
+    id: 'auto-paper-ETHUSDT-15m-optout',
+    symbol: 'ETHUSDT',
+    side: 'Sell',
+    orderType: 'Limit',
+    qty: 1.0,
+    entryPrice: 3608.06,
+    livePrice: 3585.0,
+    leverage: 10,
+    takeProfit: 3544.4,
+    stopLoss: 3633.52,
+    cancelOnTpHit: false,
+    nowMs: createdAt,
+  });
+  // Manual Limit order must NOT cancel
+  acc = placePaperOrder(acc, {
+    id: 'pp-manual-eth-1',
+    symbol: 'ETHUSDT',
+    side: 'Sell',
+    orderType: 'Limit',
+    qty: 0.5,
+    entryPrice: 3608.06,
+    livePrice: 3585.0,
+    leverage: 10,
+    takeProfit: 3544.4,
+    stopLoss: 3633.52,
+    nowMs: createdAt,
+  });
+
+  // Candle plunges below TP (3544.40) without filling entry (3608.06), then bounces back to 3565
+  const res = evaluatePaperAccountOnCandles(
+    acc,
+    'ETHUSDT',
+    [
+      {
+        time: Math.floor((createdAt + 60_000) / 1000),
+        startTimeMs: createdAt + 60_000,
+        open: 3582,
+        high: 3588,
+        low: 3538,
+        close: 3565,
+      },
+    ],
+    createdAt + 120_000
+  );
+
+  assert.equal(res.changed, true);
+  assert.deepEqual(
+    res.next.orders.map((o) => o.id).sort(),
+    ['auto-paper-ETHUSDT-15m-optout', 'pp-manual-eth-1']
+  );
+  assert.ok(res.next.cancelledOrderIds?.['auto-paper-ETHUSDT-15m-1766900000000']);
+});
+
 
 
 

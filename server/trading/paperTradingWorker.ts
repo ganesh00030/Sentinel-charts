@@ -371,10 +371,15 @@ export class PaperTradingWorker {
 
     const nowMs = Date.now();
     this.lastLiveWsEventAtBySymbol.set(symbol, nowMs);
-    if (this.reconcileAllInFlight) return;
     for (const userId of Array.from(userIds)) {
       const latest = this.db.getPaperAccount(userId);
       if (!latest) continue;
+      if (this.reconcileAllInFlight) {
+        const earliestMs = getEarliestPaperTargetTimestamp(latest.state, symbol);
+        if (earliestMs !== null && nowMs - earliestMs > 120_000) {
+          continue;
+        }
+      }
       const res = evaluatePaperAccountOnPrice(latest.state, symbol, livePrice, nowMs, nowMs);
       if (res.changed) {
         this.commitEvaluation(userId, latest.state, latest.updatedAt, res.next, res.filledOrderIds);

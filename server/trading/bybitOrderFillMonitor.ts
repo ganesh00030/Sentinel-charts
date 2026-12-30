@@ -18,6 +18,10 @@ import {
   type BybitPrivateCredentials,
 } from '../bybit/privateClient.ts';
 import { isBybitPositionTpSlOrder } from '../../src/lib/bybitPnl.ts';
+import {
+  buildPaperReconcileKlinePlan,
+  combineReconcileCandles,
+} from '../../src/lib/paperTrading.ts';
 
 const POLL_TICK_MS = 5_000;
 const ACTIVE_POLL_INTERVAL_MS = 5_000;
@@ -61,9 +65,11 @@ export interface BybitMarketReader {
   getTickers(symbols?: string[]): Promise<Array<Pick<BybitTicker, 'symbol' | 'lastPrice' | 'markPrice'>>>;
   getKlines(options: {
     symbol: string;
-    interval: '1';
+    interval: '1' | '15' | '60';
     limit?: number;
     start?: number;
+    end?: number;
+    bypassCache?: boolean;
   }): Promise<{ klines: BybitKline[] }>;
 }
 
@@ -1021,15 +1027,39 @@ export class BybitOrderFillMonitor {
       state.lastTpKlineCheckAtBySymbol.set(sym, nowMs);
 
       const earliestCreated = Math.min(...symOrders.map((o) => o.createdTime || nowMs));
+      const plan = buildPaperReconcileKlinePlan(earliestCreated, nowMs);
       try {
-        const klineRes = await this.bybitRest.getKlines({
-          symbol: sym,
-          interval: '1',
-          limit: 200,
-          start: earliestCreated > 0 ? Math.floor(earliestCreated) : undefined,
-        });
-        if (Array.isArray(klineRes?.klines)) {
-          klinesBySymbol.set(sym, klineRes.klines);
+        if (plan.length === 1) {
+          const klineRes = await this.bybitRest.getKlines({
+            symbol: sym,
+            interval: plan[0].interval,
+            limit: plan[0].limit,
+            bypassCache: true,
+          });
+          if (Array.isArray(klineRes?.klines)) {
+            klinesBySymbol.set(sym, klineRes.klines);
+          }
+        } else if (plan.length >= 2) {
+          const [coarseRes, fineRes] = await Promise.all([
+            this.bybitRest.getKlines({
+              symbol: sym,
+              interval: plan[0].interval,
+              limit: plan[0].limit,
+            }),
+            this.bybitRest.getKlines({
+              symbol: sym,
+              interval: plan[1].interval,
+              limit: plan[1].limit,
+              bypassCache: true,
+            }),
+          ]);
+          const combined = combineReconcileCandles(
+            Array.isArray(coarseRes?.klines) ? coarseRes.klines : [],
+            Array.isArray(fineRes?.klines) ? fineRes.klines : []
+          );
+          if (combined.length > 0) {
+            klinesBySymbol.set(sym, combined as BybitKline[]);
+          }
         }
       } catch {
         // Non-fatal; retry on next kline check interval

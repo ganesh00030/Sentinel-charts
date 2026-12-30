@@ -262,12 +262,35 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
         typeof p.lastQty === 'number' && Number.isFinite(p.lastQty) && p.lastQty > 0
           ? p.lastQty
           : undefined;
+      const entrySource =
+        typeof p.entrySource === 'string' && p.entrySource.trim()
+          ? p.entrySource.trim().slice(0, 64)
+          : undefined;
+      const initialRiskDist =
+        typeof p.initialRiskDist === 'number' &&
+        Number.isFinite(p.initialRiskDist) &&
+        p.initialRiskDist > 0
+          ? p.initialRiskDist
+          : undefined;
+      const breakevenTriggerPrice =
+        typeof p.breakevenTriggerPrice === 'number' &&
+        Number.isFinite(p.breakevenTriggerPrice) &&
+        p.breakevenTriggerPrice > 0
+          ? p.breakevenTriggerPrice
+          : undefined;
+      const breakevenStopPrice =
+        typeof p.breakevenStopPrice === 'number' &&
+        Number.isFinite(p.breakevenStopPrice) &&
+        p.breakevenStopPrice > 0
+          ? p.breakevenStopPrice
+          : undefined;
       positions.push({
         id,
         symbol,
         side,
         qty,
         entryPrice,
+        ...(entrySource ? { entrySource } : {}),
         leverage:
           typeof p.leverage === 'number' && Number.isFinite(p.leverage) && p.leverage > 0
             ? p.leverage
@@ -283,6 +306,10 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
         ...(trailingStop ? { trailingStop } : {}),
         ...(initialQty !== undefined ? { initialQty } : {}),
         ...(lastQty !== undefined ? { lastQty } : {}),
+        ...(initialRiskDist !== undefined ? { initialRiskDist } : {}),
+        ...(breakevenTriggerPrice !== undefined ? { breakevenTriggerPrice } : {}),
+        ...(breakevenStopPrice !== undefined ? { breakevenStopPrice } : {}),
+        ...(p.breakevenApplied === true ? { breakevenApplied: true } : {}),
         ...(typeof p.orderCreatedAt === 'number' &&
         Number.isFinite(p.orderCreatedAt) &&
         p.orderCreatedAt > 0
@@ -304,6 +331,18 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
     }
   }
 
+  const VALID_ORDER_TIMEFRAMES = new Set<SmcSentinelTimeframe>([
+    '15m',
+    '30m',
+    '1H',
+    '2H',
+    '4H',
+    '6H',
+    '12H',
+    '1D',
+    '1W',
+    'M',
+  ]);
   const orders: PaperOrder[] = [];
   if (Array.isArray(r.orders)) {
     for (const item of r.orders.slice(0, 100)) {
@@ -321,6 +360,41 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
       const ocoGroupId =
         typeof o.ocoGroupId === 'string' && o.ocoGroupId.trim()
           ? o.ocoGroupId.trim().slice(0, 80)
+          : undefined;
+      const expiresAtMs =
+        typeof o.expiresAtMs === 'number' && Number.isFinite(o.expiresAtMs) && o.expiresAtMs > 0
+          ? Math.round(o.expiresAtMs)
+          : undefined;
+      const entrySource =
+        typeof o.entrySource === 'string' && o.entrySource.trim()
+          ? o.entrySource.trim().slice(0, 64)
+          : undefined;
+      const timeframe =
+        typeof o.timeframe === 'string' &&
+        VALID_ORDER_TIMEFRAMES.has(o.timeframe as SmcSentinelTimeframe)
+          ? (o.timeframe as SmcSentinelTimeframe)
+          : undefined;
+      const strategyTag =
+        typeof o.strategyTag === 'string' && o.strategyTag.trim()
+          ? o.strategyTag.trim().slice(0, 64)
+          : undefined;
+      const initialRiskDist =
+        typeof o.initialRiskDist === 'number' &&
+        Number.isFinite(o.initialRiskDist) &&
+        o.initialRiskDist > 0
+          ? o.initialRiskDist
+          : undefined;
+      const breakevenTriggerPrice =
+        typeof o.breakevenTriggerPrice === 'number' &&
+        Number.isFinite(o.breakevenTriggerPrice) &&
+        o.breakevenTriggerPrice > 0
+          ? o.breakevenTriggerPrice
+          : undefined;
+      const breakevenStopPrice =
+        typeof o.breakevenStopPrice === 'number' &&
+        Number.isFinite(o.breakevenStopPrice) &&
+        o.breakevenStopPrice > 0
+          ? o.breakevenStopPrice
           : undefined;
       orders.push({
         id,
@@ -345,6 +419,18 @@ function sanitizePaperAccountPayload(raw: unknown): PaperAccountState | null {
         ...(o.postOnly === true ? { postOnly: true } : {}),
         ...(o.reduceOnly === true ? { reduceOnly: true } : {}),
         ...(ocoGroupId ? { ocoGroupId } : {}),
+        ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+        ...(entrySource ? { entrySource } : {}),
+        ...(timeframe ? { timeframe } : {}),
+        ...(typeof o.cancelOnTpHit === 'boolean' ? { cancelOnTpHit: o.cancelOnTpHit } : {}),
+        ...(typeof o.cancelOnOppositeBreak === 'boolean'
+          ? { cancelOnOppositeBreak: o.cancelOnOppositeBreak }
+          : {}),
+        ...(o.isAutoTrade === true ? { isAutoTrade: true } : {}),
+        ...(strategyTag ? { strategyTag } : {}),
+        ...(initialRiskDist !== undefined ? { initialRiskDist } : {}),
+        ...(breakevenTriggerPrice !== undefined ? { breakevenTriggerPrice } : {}),
+        ...(breakevenStopPrice !== undefined ? { breakevenStopPrice } : {}),
         createdAt:
           typeof o.createdAt === 'number' && Number.isFinite(o.createdAt)
             ? o.createdAt

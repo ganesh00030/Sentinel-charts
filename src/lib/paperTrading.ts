@@ -1819,6 +1819,14 @@ function applyBreakevenStop(
   };
 }
 
+function shouldCancelPaperLimitOnTpHit(ord: PaperOrder): boolean {
+  if (ord.orderType !== 'Limit') return false;
+  if (ord.cancelOnTpHit === false) return false;
+  if (ord.cancelOnTpHit === true) return true;
+  // Recover auto-trade Limit orders saved before server sanitizer preserved cancelOnTpHit
+  return ord.isAutoTrade === true || ord.id.startsWith('auto-paper-');
+}
+
 export function evaluatePaperAccountOnPrice(
   account: PaperAccountState,
   symbol: string,
@@ -1936,8 +1944,7 @@ export function evaluatePaperAccountOnPrice(
       ord.expiresAtMs > 0 &&
       nowMs >= ord.expiresAtMs;
     const hitTpBeforeFill =
-      ord.orderType === 'Limit' &&
-      ord.cancelOnTpHit === true &&
+      shouldCancelPaperLimitOnTpHit(ord) &&
       typeof ord.takeProfit === 'number' &&
       ord.takeProfit > 0 &&
       (ord.side === 'Buy' ? livePrice >= ord.takeProfit : livePrice <= ord.takeProfit);
@@ -2299,8 +2306,7 @@ export function evaluatePaperAccountOnCandles(
               : bar.low <= ord.price;
         const hitTpBeforeFill =
           !shouldFill &&
-          ord.orderType === 'Limit' &&
-          ord.cancelOnTpHit === true &&
+          shouldCancelPaperLimitOnTpHit(ord) &&
           typeof ord.takeProfit === 'number' &&
           ord.takeProfit > 0 &&
           (ord.side === 'Buy' ? bar.high >= ord.takeProfit : bar.low <= ord.takeProfit);

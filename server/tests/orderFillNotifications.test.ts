@@ -860,3 +860,95 @@ test('BybitOrderFillMonitor auto-cancels untriggered auto-trade Limit orders whe
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('BybitOrderFillMonitor uses uncached full-range kline plan to cancel older (>200m) auto-trade Limit orders on TP hit', async () => {
+  const { db, cleanup } = makeTempDb();
+  try {
+    const user = db.createUser('oldlimit@example.com', 'Old Limit', 'hash');
+    db.upsertTradeCredentials(user.id, {
+      apiKeyEnc: encryptVaultSecret('key1'),
+      apiSecretEnc: encryptVaultSecret('sec1'),
+      apiKeyMask: 'key***1',
+      testnet: false,
+      environment: 'demo',
+      accountSlot: 'bybit_1',
+    });
+
+    const nowMs = Date.now();
+    const createdMs = nowMs - 24 * 60 * 60_000; // 24 hours ago (> 200m and > 1000m)
+    const oldEthLimit: BybitOpenOrder = {
+      orderId: 'ord-eth-old-1',
+      orderLinkId: 'pg-b1-old-1',
+      symbol: 'ETHUSDT',
+      side: 'Sell',
+      orderType: 'Limit',
+      qty: 1.699,
+      price: 3608.06,
+      leavesQty: 1.699,
+      reduceOnly: false,
+      closeOnTrigger: false,
+      takeProfit: 3544.4,
+      stopLoss: 3633.52,
+      orderStatus: 'New',
+      createdTime: createdMs,
+    };
+
+    const klineCalls: Array<{ interval: string; limit?: number; start?: number; bypassCache?: boolean }> = [];
+    const cancelled: string[] = [];
+
+    const monitor = new BybitOrderFillMonitor(db, {
+      bybitRest: {
+        async getTickers() {
+          return [{ symbol: 'ETHUSDT', lastPrice: 3565, markPrice: 3565 }];
+        },
+        async getKlines(opts) {
+          klineCalls.push({
+            interval: opts.interval,
+            limit: opts.limit,
+            start: opts.start,
+            bypassCache: opts.bypassCache,
+          });
+          if (opts.interval === '15') {
+            return {
+              klines: [
+                {
+                  time: Math.floor((createdMs + 3600_000) / 1000),
+                  startTimeMs: createdMs + 3600_000,
+                  open: 3580,
+                  high: 3590,
+                  low: 3538,
+                  close: 3555,
+                  volume: 500,
+                  turnover: 1_775_000,
+                },
+              ],
+            };
+          }
+          return { klines: [] };
+        },
+      },
+      clientFactory: () => ({
+        async getOpenOrders() {
+          return [oldEthLimit];
+        },
+        async getPositions() {
+          return [];
+        },
+        async getExecutions() {
+          return [];
+        },
+        async cancelOrder(_sym, orderId) {
+          cancelled.push(orderId);
+          return { orderId };
+        },
+      }),
+    });
+
+    await monitor.checkAccountNow(user.id, 'bybit_1');
+    assert.deepEqual(cancelled, ['ord-eth-old-1']);
+    assert.ok(klineCalls.some((c) => c.interval === '15'));
+    assert.ok(klineCalls.some((c) => c.interval === '1' && c.bypassCache === true && c.start === undefined));
+  } finally {
+    cleanup();
+  }
+});
