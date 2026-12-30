@@ -1492,9 +1492,9 @@ export const AutoTradePanel = memo(function AutoTradePanel({
                       : 'bg-black/20 border-white/[0.06] text-muted-foreground hover:text-foreground'
                   }`}
                 >
-                  <span className="truncate font-medium">{rule.name}</span>
-                  <span className="text-[9px] font-mono-tabular shrink-0 opacity-75">
-                    {rule.timeframes.slice(0, 3).join('/')}
+                  <span className="truncate font-medium min-w-0">{rule.name}</span>
+                  <span className="text-[9px] font-mono-tabular shrink-0 opacity-75 text-right max-w-[55%] break-words">
+                    {rule.timeframes.join('/')}
                   </span>
                 </button>
               );
