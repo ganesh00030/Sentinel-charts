@@ -541,3 +541,113 @@ test('AlertWorker reconcileMissedCandleCloses catches up bars closed within star
     db.close();
   }
 });
+
+test('AlertWorker consolidates distinct event combos on the same candle into 1 editable Telegram digest message', async () => {
+  const { AlertWorker } = await import('../alerts/alertWorker.ts');
+  const db = new AppDatabase(':memory:');
+  const user = db.createUser('digest-batch@sentinel.test', 'Digest Trader', 'hash');
+  db.upsertPushConfig(user.id, { telegramChatId: '-100777666555', telegramAutoTopics: true });
+
+  const deliveredPayloads: Array<Record<string, string[]>> = [];
+  const updatedPayloads: Array<Record<string, string[]>> = [];
+
+  const mockWsHub = {
+    onTicker: () => () => {},
+    onKline: () => () => {},
+    pinServerTopics: () => {},
+    sendToUser: () => 1,
+  } as unknown as BybitWsHub;
+
+  const mockRest = {
+    getKlines: async () => ({ symbol: 'BTCUSDT', interval: '15', klines: [], nextEndMs: null, hasMore: false }),
+    getTickers: async () => [],
+  } as unknown as ConstructorParameters<typeof AlertWorker>[1];
+
+  const mockTelegram = {
+    isConfigured: () => true,
+    isServerConfigured: () => true,
+    getDefaultChatId: () => '',
+    isEnvAutoTopicsEnabled: () => true,
+    deliverSmcDigestAlert: async (params: { signalsBySymbol: Record<string, string[]> }) => {
+      deliveredPayloads.push(params.signalsBySymbol);
+      return { ok: true, chatId: '-100777666555', threadId: 77, messageIds: [501] };
+    },
+    updateSmcDigestAlert: async (params: { signalsBySymbol: Record<string, string[]> }) => {
+      updatedPayloads.push(params.signalsBySymbol);
+      return { ok: true, messageIds: [501] };
+    },
+  } as unknown as ConstructorParameters<typeof AlertWorker>[3];
+
+  const worker = new AlertWorker(db, mockRest, mockWsHub, mockTelegram, { batchWindowMs: 5 });
+  try {
+    const workerAny = worker as unknown as {
+      deliverOrConsolidateTelegramGroup: (params: Record<string, unknown>) => Promise<boolean>;
+    };
+
+    const closeTimeMs = Date.UTC(2026, 11, 30, 15, 15, 0);
+    const barTime = Math.floor((closeTimeMs - 900_000) / 1000);
+
+    // 1. First combo arrives -> sends 1 initial digest message
+    const r1 = await workerAny.deliverOrConsolidateTelegramGroup({
+      userId: user.id,
+      bybitInterval: '15',
+      barTime,
+      closeTimeMs,
+      direction: 'bearish',
+      combo: ['internal_ob_tap_cisd'],
+      comboKey: 'internal_ob_tap_cisd',
+      symbols: ['HYPEUSDT', 'SOLUSDT'],
+    });
+    assert.equal(r1, true);
+
+    // 2. Second DISTINCT combo on the same candle arrives -> edits existing message (no 2nd send)
+    const r2 = await workerAny.deliverOrConsolidateTelegramGroup({
+      userId: user.id,
+      bybitInterval: '15',
+      barTime,
+      closeTimeMs,
+      direction: 'bearish',
+      combo: ['mtf_ote'],
+      comboKey: 'mtf_ote',
+      symbols: ['HYPEUSDT', 'BTCUSDT'],
+    });
+    assert.equal(r2, true);
+
+    // 3. Duplicate hit with no new (symbol, event) -> skips redundant Telegram edit
+    const r3 = await workerAny.deliverOrConsolidateTelegramGroup({
+      userId: user.id,
+      bybitInterval: '15',
+      barTime,
+      closeTimeMs,
+      direction: 'bearish',
+      combo: ['mtf_ote'],
+      comboKey: 'mtf_ote',
+      symbols: ['HYPEUSDT'],
+    });
+    assert.equal(r3, true);
+
+    // 4. Opposite direction on same candle -> separate topic digest message
+    const r4 = await workerAny.deliverOrConsolidateTelegramGroup({
+      userId: user.id,
+      bybitInterval: '15',
+      barTime,
+      closeTimeMs,
+      direction: 'bullish',
+      combo: ['internal_choch'],
+      comboKey: 'internal_choch',
+      symbols: ['ETHUSDT'],
+    });
+    assert.equal(r4, true);
+
+    assert.equal(deliveredPayloads.length, 2, 'Expected 1 bearish + 1 bullish initial digest send');
+    assert.equal(updatedPayloads.length, 1, 'Expected exactly 1 edit for the new bearish combo and 0 redundant edits');
+    assert.deepEqual(updatedPayloads[0].HYPEUSDT?.sort(), ['internal_ob_tap_cisd', 'mtf_ote']);
+    assert.deepEqual(updatedPayloads[0].SOLUSDT, ['internal_ob_tap_cisd']);
+    assert.deepEqual(updatedPayloads[0].BTCUSDT, ['mtf_ote']);
+    assert.deepEqual(deliveredPayloads[1], { ETHUSDT: ['internal_choch'] });
+  } finally {
+    worker.stop();
+    db.close();
+  }
+});
+

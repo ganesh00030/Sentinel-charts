@@ -186,6 +186,7 @@ interface SentTelegramSmcRecord {
   threadId: number | null;
   messageIds: number[];
   symbols: Set<string>;
+  signalsBySymbol: Map<string, Set<string>>;
   createdAtMs: number;
 }
 
@@ -257,6 +258,7 @@ export class AlertWorker {
   private readonly inFlightSmcFlushes = new Map<string, Promise<AlertLogRecord | null>>();
   private readonly sentSmcBatches = new Map<string, SentSmcBatchRecord>();
   private readonly sentTelegramSmcGroups = new Map<string, SentTelegramSmcRecord>();
+  private readonly pendingTelegramDigests = new Map<string, Map<string, Set<string>>>();
   private readonly telegramDeliveryQueue = new Map<string, Promise<void>>();
   private readonly seenOrderFillKeys = new Map<string, number>();
 
@@ -374,6 +376,7 @@ export class AlertWorker {
     this.pendingSmcBatches.clear();
     this.sentSmcBatches.clear();
     this.sentTelegramSmcGroups.clear();
+    this.pendingTelegramDigests.clear();
     this.startedAtMs = null;
     this.wsHub.pinServerTopics('alert-worker', []);
   }
@@ -1847,6 +1850,127 @@ export class AlertWorker {
       });
     }
 
+    const useDigest =
+      typeof this.telegram.deliverSmcDigestAlert === 'function' &&
+      typeof this.telegram.updateSmcDigestAlert === 'function';
+
+    if (useDigest) {
+      const digestKey = `${targetChatId}:${params.bybitInterval}:${params.barTime}:${params.direction}`;
+      const comboEvents = params.combo.length > 0 ? params.combo : ['internal_choch'];
+      let pendingMap = this.pendingTelegramDigests.get(digestKey);
+      if (!pendingMap) {
+        pendingMap = new Map<string, Set<string>>();
+        this.pendingTelegramDigests.set(digestKey, pendingMap);
+      }
+      for (const rawSym of params.symbols) {
+        const sym = rawSym.trim().toUpperCase();
+        if (!sym) continue;
+        let evSet = pendingMap.get(sym);
+        if (!evSet) {
+          evSet = new Set<string>();
+          pendingMap.set(sym, evSet);
+        }
+        for (const ev of comboEvents) {
+          if (ev) evSet.add(ev);
+        }
+      }
+
+      const prevQueue = this.telegramDeliveryQueue.get(digestKey);
+      let delivered = false;
+      const run = (async () => {
+        if (prevQueue) {
+          await prevQueue.catch(() => {});
+        }
+        const batchPending = this.pendingTelegramDigests.get(digestKey);
+        if (!batchPending || batchPending.size === 0) {
+          delivered = true;
+          return;
+        }
+        this.pendingTelegramDigests.delete(digestKey);
+
+        const serializeSignals = (map: Map<string, Set<string>>): Record<string, string[]> => {
+          const out: Record<string, string[]> = {};
+          for (const [sym, evSet] of map.entries()) {
+            out[sym] = Array.from(evSet);
+          }
+          return out;
+        };
+
+        const existing = this.sentTelegramSmcGroups.get(digestKey);
+        if (existing && existing.messageIds.length > 0) {
+          let added = false;
+          for (const [sym, evSet] of batchPending.entries()) {
+            if (!existing.symbols.has(sym)) {
+              existing.symbols.add(sym);
+              added = true;
+            }
+            let targetEvents = existing.signalsBySymbol.get(sym);
+            if (!targetEvents) {
+              targetEvents = new Set<string>();
+              existing.signalsBySymbol.set(sym, targetEvents);
+              added = true;
+            }
+            for (const ev of evSet) {
+              if (!targetEvents.has(ev)) {
+                targetEvents.add(ev);
+                added = true;
+              }
+            }
+          }
+          if (!added) {
+            delivered = true;
+            return;
+          }
+          const updated = await this.telegram.updateSmcDigestAlert({
+            chatId: existing.chatId,
+            threadId: existing.threadId,
+            messageIds: existing.messageIds,
+            timeframe: params.bybitInterval,
+            direction: params.direction,
+            signalsBySymbol: serializeSignals(existing.signalsBySymbol),
+            closeTimeMs: params.closeTimeMs,
+          });
+          existing.messageIds = updated.messageIds;
+          delivered = updated.ok;
+          return;
+        }
+
+        const initialSignals = new Map<string, Set<string>>();
+        for (const [sym, evSet] of batchPending.entries()) {
+          initialSignals.set(sym, new Set(evSet));
+        }
+        const res = await this.telegram.deliverSmcDigestAlert({
+          chatId: targetChatId,
+          autoTopics: effectiveAutoTopics,
+          timeframe: params.bybitInterval,
+          direction: params.direction,
+          signalsBySymbol: serializeSignals(initialSignals),
+          closeTimeMs: params.closeTimeMs,
+        });
+        delivered = res.ok;
+        if (res.ok && res.messageIds.length > 0) {
+          this.sentTelegramSmcGroups.set(digestKey, {
+            chatId: res.chatId,
+            threadId: res.threadId,
+            messageIds: res.messageIds,
+            symbols: new Set(initialSignals.keys()),
+            signalsBySymbol: initialSignals,
+            createdAtMs: Date.now(),
+          });
+        }
+      })();
+
+      this.telegramDeliveryQueue.set(digestKey, run);
+      try {
+        await run;
+        return delivered;
+      } finally {
+        if (this.telegramDeliveryQueue.get(digestKey) === run) {
+          this.telegramDeliveryQueue.delete(digestKey);
+        }
+      }
+    }
+
     const tgKey = `${targetChatId}:${params.bybitInterval}:${params.barTime}:${params.direction}:${params.comboKey}`;
 
     const prevQueue = this.telegramDeliveryQueue.get(tgKey);
@@ -1900,6 +2024,7 @@ export class AlertWorker {
           threadId: res.threadId,
           messageIds: res.messageIds,
           symbols: new Set(params.symbols),
+          signalsBySymbol: new Map(params.symbols.map((sym) => [sym, new Set(params.combo)])),
           createdAtMs: Date.now(),
         });
       }

@@ -1478,3 +1478,78 @@ test('sendAlert recovers when Price Alerts topic is closed and General topic is 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('formatTelegramSmcDigestHtml consolidates events per coin, ranks by confluence, formats USDT.D, and chunks >3800 chars', async () => {
+  const { formatTelegramSmcDigestHtml } = await import('../alerts/telegramService.ts');
+  const closeMs = Date.UTC(2026, 11, 30, 15, 15, 0); // 30 Dec 2026, 08:45 PM IST
+
+  const single = formatTelegramSmcDigestHtml({
+    timeframe: '15',
+    direction: 'bearish',
+    signalsBySymbol: {
+      solusdt: ['internal_bos'],
+      HYPEUSDT: ['three_drive', 'mtf_ote', 'internal_ob_tap_cisd', 'mtf_event_1', 'mtf_ote'],
+      BTCUSDT: ['internal_choch', 'internal_bos'],
+      'CRYPTOCAP:USDT.D': ['internal_choch'],
+      EMPTYUSDT: ['  ', ''],
+    },
+    closeTimeMs: closeMs,
+  });
+
+  assert.equal(single.length, 1);
+  const msg = single[0];
+  assert.ok(msg.startsWith('🔴 <b>15m Bearish</b> · 4 pairs\n🕒 30 Dec 2026, 08:45 PM IST\n\n'));
+  const hypeLine = '<b>4×</b> HYPEUSDT.P — OB CISD · MTF OTE · MTF Core · 3-Drive';
+  const btcLine = '<b>2×</b> BTCUSDT.P — CHoCH · BOS';
+  const usdtLine = '<b>1×</b> CRYPTOCAP:USDT.D — CHoCH';
+  const solLine = '<b>1×</b> SOLUSDT.P — BOS';
+
+  assert.ok(msg.includes(hypeLine), `Expected HYPE line in:\n${msg}`);
+  assert.ok(msg.includes(btcLine), `Expected BTC line in:\n${msg}`);
+  assert.ok(msg.includes(usdtLine), `Expected USDT.D without .P in:\n${msg}`);
+  assert.ok(msg.includes(solLine), `Expected SOL line in:\n${msg}`);
+  assert.ok(!msg.includes('EMPTYUSDT'));
+  assert.ok(
+    msg.indexOf(hypeLine) < msg.indexOf(btcLine) &&
+      msg.indexOf(btcLine) < msg.indexOf(usdtLine) &&
+      msg.indexOf(usdtLine) < msg.indexOf(solLine),
+    'Rows must sort by confluence count desc, then alphabetically'
+  );
+
+  // Empty input returns []
+  assert.deepEqual(
+    formatTelegramSmcDigestHtml({
+      timeframe: '15',
+      direction: 'bullish',
+      signalsBySymbol: {},
+      closeTimeMs: closeMs,
+    }),
+    []
+  );
+
+  // Large digest exceeding 3,800 chars chunks safely with (1/N) numbering
+  const bigSignals: Record<string, string[]> = {};
+  for (let i = 0; i < 80; i += 1) {
+    bigSignals[`COIN${String(i).padStart(3, '0')}USDT`] = [
+      'internal_ob_tap_cisd',
+      'mtf_ote',
+      'mtf_event_1',
+      'htf_fvg_dtap',
+      'three_drive_rsi',
+      'internal_choch',
+    ];
+  }
+  const chunked = formatTelegramSmcDigestHtml({
+    timeframe: '15',
+    direction: 'bullish',
+    signalsBySymbol: bigSignals,
+    closeTimeMs: closeMs,
+  });
+  assert.ok(chunked.length >= 2, `Expected chunking into >=2 messages, got ${chunked.length}`);
+  assert.ok(chunked[0].includes('(1/'));
+  assert.ok(chunked[chunked.length - 1].includes(`(${chunked.length}/${chunked.length})`));
+  for (const chunk of chunked) {
+    assert.ok(chunk.length <= 4096, `Chunk exceeded Telegram limit: ${chunk.length}`);
+  }
+});
+

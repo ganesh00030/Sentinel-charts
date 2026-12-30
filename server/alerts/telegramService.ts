@@ -847,6 +847,182 @@ export function formatTelegramSmcGroupHtml(params: {
   return chunks;
 }
 
+const DIGEST_EVENT_LABELS: Record<string, string> = {
+  internal_choch: 'CHoCH',
+  internal_bos_first: '1st BOS',
+  internal_bos: 'BOS',
+  swing_choch: 'Sw CHoCH',
+  swing_bos_first: 'Sw 1st BOS',
+  swing_bos: 'Sw BOS',
+  liquidity_sweep: 'Sweep',
+  cisd: 'CISD',
+  cisd_after_sweep: 'CISD+Swp',
+  fvg_tap: 'FVG',
+  fvg_formed: 'New FVG',
+  htf_fvg_dtap: 'FVG D-Tap',
+  htf_gap_dtap: 'Gap D-Tap',
+  mtf_event_1: 'MTF Core',
+  mtf_pd_sweep: 'PD Swp',
+  mtf_pw_sweep: 'PW Swp',
+  mtf_pm_sweep: 'PM Swp',
+  mtf_ote: 'MTF OTE',
+  rsi_up: 'RSI↑',
+  rsi_down: 'RSI↓',
+  ema_touch: 'EMA200',
+  ema_cross_up: 'EMA200↑',
+  ema_cross_down: 'EMA200↓',
+  ema_bull: 'EMA Bull',
+  ema_bear: 'EMA Bear',
+  ema_rsi_trend: 'EMA+RSI',
+  ema_above_200: '>EMA200',
+  ema_below_200: '<EMA200',
+  ema_above_20_50: '>EMA20/50',
+  ema_below_20_50: '<EMA20/50',
+  internal_ob_tap: 'OB',
+  internal_ob_tap_cisd: 'OB CISD',
+  internal_ob_tap_choch: 'OB CHoCH',
+  internal_ob_tap_bos: 'OB BOS',
+  fib_tap_50: 'Fib50',
+  fib_tap_62: 'Fib62',
+  fib_tap_71: 'Fib71',
+  fib_tap_79: 'Fib79',
+  fib_zone: 'Fib 62-79',
+  fib_zone_reversal: 'Fib 62-79',
+  three_drive: '3-Drive',
+  three_drive_rsi: '3-Drive RSI',
+};
+
+const DIGEST_EVENT_PRIORITY: readonly string[] = [
+  'internal_ob_tap_cisd',
+  'internal_ob_tap_choch',
+  'internal_ob_tap_bos',
+  'mtf_ote',
+  'mtf_event_1',
+  'htf_fvg_dtap',
+  'htf_gap_dtap',
+  'fib_zone_reversal',
+  'three_drive_rsi',
+  'three_drive',
+  'cisd_after_sweep',
+  'internal_choch',
+  'internal_bos_first',
+  'internal_bos',
+  'swing_choch',
+  'swing_bos_first',
+  'swing_bos',
+  'mtf_pd_sweep',
+  'mtf_pw_sweep',
+  'mtf_pm_sweep',
+  'cisd',
+  'liquidity_sweep',
+  'internal_ob_tap',
+  'fvg_tap',
+  'fvg_formed',
+  'fib_zone',
+  'fib_tap_79',
+  'fib_tap_71',
+  'fib_tap_62',
+  'fib_tap_50',
+  'rsi_up',
+  'rsi_down',
+  'ema_above_200',
+  'ema_below_200',
+  'ema_above_20_50',
+  'ema_below_20_50',
+  'ema_cross_up',
+  'ema_cross_down',
+  'ema_bull',
+  'ema_bear',
+  'ema_rsi_trend',
+  'ema_touch',
+];
+
+const DIGEST_EVENT_RANK = new Map<string, number>(
+  DIGEST_EVENT_PRIORITY.map((id, idx) => [id, idx])
+);
+
+const TELEGRAM_DIGEST_MAX_CHARS = 3_800;
+
+/**
+ * Formats ALL SMC hits for the same (timeframe, direction, candle close) into 1 compact,
+ * scannable digest message grouped by coin and sorted by confluence count descending.
+ * Splits into extra messages only if Telegram's safe character limit would be exceeded.
+ */
+export function formatTelegramSmcDigestHtml(params: {
+  timeframe: string;
+  direction: TelegramDirection;
+  signalsBySymbol: Record<string, readonly string[]>;
+  closeTimeMs: number;
+  isTest?: boolean;
+}): string[] {
+  const { timeframe, direction, signalsBySymbol, closeTimeMs, isTest = false } = params;
+  const normTf = normalizeTelegramTf(timeframe);
+  const tfLabel = TF_LABEL[normTf] ?? normTf;
+  const icon = direction === 'bullish' ? '🟢' : '🔴';
+  const dirWord = direction === 'bullish' ? 'Bullish' : 'Bearish';
+  const testTag = isTest ? ' [TEST]' : '';
+
+  const entries: Array<{ symbol: string; events: string[] }> = [];
+  for (const [rawSym, rawEvents] of Object.entries(signalsBySymbol)) {
+    const sym = rawSym.trim().toUpperCase();
+    if (!sym) continue;
+    const dedupedEvents = Array.from(
+      new Set(
+        (rawEvents ?? [])
+          .map((e) => String(e ?? '').trim())
+          .filter(Boolean)
+      )
+    ).sort((a, b) => {
+      const ra = DIGEST_EVENT_RANK.get(a) ?? 999;
+      const rb = DIGEST_EVENT_RANK.get(b) ?? 999;
+      return ra !== rb ? ra - rb : a.localeCompare(b);
+    });
+    if (dedupedEvents.length === 0) continue;
+    entries.push({ symbol: sym, events: dedupedEvents });
+  }
+
+  if (entries.length === 0) return [];
+
+  // Rank highest confluence first, then alphabetical for deterministic output
+  entries.sort((a, b) => {
+    if (b.events.length !== a.events.length) return b.events.length - a.events.length;
+    return a.symbol.localeCompare(b.symbol);
+  });
+
+  const pairCountLabel = entries.length === 1 ? '1 pair' : `${entries.length} pairs`;
+  const timeText = escapeTelegramHtml(formatDisplayTime(closeTimeMs));
+  const baseHeader = `${icon} <b>${escapeTelegramHtml(tfLabel)} ${dirWord}</b> · ${pairCountLabel}${testTag}\n🕒 ${timeText}`;
+
+  const lines = entries.map(({ symbol, events }) => {
+    const symLabel = isCryptocapUsdtD(symbol) ? 'CRYPTOCAP:USDT.D' : `${symbol}.P`;
+    const labels = events.map((e) => escapeTelegramHtml(DIGEST_EVENT_LABELS[e] ?? GROUP_EVENT_LABELS[e] ?? e));
+    return `<b>${events.length}×</b> ${escapeTelegramHtml(symLabel)} — ${labels.join(' · ')}`;
+  });
+
+  const buckets: string[][] = [];
+  let current: string[] = [];
+  let currentLen = baseHeader.length + 24;
+  for (const line of lines) {
+    const addedLen = line.length + 1;
+    if (current.length > 0 && currentLen + addedLen > TELEGRAM_DIGEST_MAX_CHARS) {
+      buckets.push(current);
+      current = [line];
+      currentLen = baseHeader.length + 24 + addedLen;
+    } else {
+      current.push(line);
+      currentLen += addedLen;
+    }
+  }
+  if (current.length > 0) buckets.push(current);
+
+  if (buckets.length === 1) {
+    return [`${baseHeader}\n\n${buckets[0].join('\n')}`];
+  }
+  return buckets.map(
+    (rows, idx) => `${baseHeader} (${idx + 1}/${buckets.length})\n\n${rows.join('\n')}`
+  );
+}
+
 export interface TelegramTopicDiagnostics {
   autoTopicsEnabled: boolean;
   defaultChatIsSupergroup: boolean;
@@ -2361,13 +2537,12 @@ export class TelegramService {
     return res.ok;
   }
 
-  public async deliverSmcGroupAlert(params: {
+  public async deliverSmcDigestAlert(params: {
     chatId: string;
     autoTopics: boolean;
     timeframe: string;
     direction: TelegramDirection;
-    combo: string[];
-    symbols: string[];
+    signalsBySymbol: Record<string, readonly string[]>;
     closeTimeMs: number;
     isTest?: boolean;
   }): Promise<{ ok: boolean; chatId: string; threadId: number | null; messageIds: number[] }> {
@@ -2375,19 +2550,67 @@ export class TelegramService {
     if (!this.isServerConfigured() || !trimmedChat) {
       return { ok: false, chatId: trimmedChat, threadId: null, messageIds: [] };
     }
-
-    const chunks = formatTelegramSmcGroupHtml({
+    const chunks = formatTelegramSmcDigestHtml({
       timeframe: params.timeframe,
-      combo: params.combo,
       direction: params.direction,
-      symbols: params.symbols,
+      signalsBySymbol: params.signalsBySymbol,
       closeTimeMs: params.closeTimeMs,
       isTest: params.isTest,
     });
     if (chunks.length === 0) {
       return { ok: false, chatId: trimmedChat, threadId: null, messageIds: [] };
     }
+    return this.deliverTopicChunks({
+      chatId: trimmedChat,
+      autoTopics: params.autoTopics,
+      timeframe: params.timeframe,
+      direction: params.direction,
+      chunks,
+    });
+  }
 
+  public async updateSmcDigestAlert(params: {
+    chatId: string;
+    threadId: number | null;
+    messageIds: number[];
+    timeframe: string;
+    direction: TelegramDirection;
+    signalsBySymbol: Record<string, readonly string[]>;
+    closeTimeMs: number;
+    isTest?: boolean;
+  }): Promise<{ ok: boolean; messageIds: number[] }> {
+    const trimmedChat = (params.chatId || this.getDefaultChatId()).trim();
+    if (!this.isServerConfigured() || !trimmedChat) {
+      return { ok: false, messageIds: params.messageIds };
+    }
+    const chunks = formatTelegramSmcDigestHtml({
+      timeframe: params.timeframe,
+      direction: params.direction,
+      signalsBySymbol: params.signalsBySymbol,
+      closeTimeMs: params.closeTimeMs,
+      isTest: params.isTest,
+    });
+    if (chunks.length === 0) {
+      return { ok: false, messageIds: params.messageIds };
+    }
+    return this.updateTopicChunks({
+      chatId: trimmedChat,
+      threadId: params.threadId,
+      messageIds: params.messageIds,
+      timeframe: params.timeframe,
+      direction: params.direction,
+      chunks,
+    });
+  }
+
+  private async deliverTopicChunks(params: {
+    chatId: string;
+    autoTopics: boolean;
+    timeframe: string;
+    direction: TelegramDirection;
+    chunks: string[];
+  }): Promise<{ ok: boolean; chatId: string; threadId: number | null; messageIds: number[] }> {
+    const trimmedChat = params.chatId;
     const normTf = normalizeTelegramTf(params.timeframe);
     const spec: TelegramTopicSpec = {
       kind: 'tf_dir',
@@ -2428,8 +2651,8 @@ export class TelegramService {
     let allOk = true;
     const messageIds: number[] = [];
 
-    for (let idx = 0; idx < chunks.length; idx += 1) {
-      const html = chunks[idx];
+    for (let idx = 0; idx < params.chunks.length; idx += 1) {
+      const html = params.chunks[idx];
       let sentOk = false;
       let msgId: number | undefined;
 
@@ -2488,12 +2711,89 @@ export class TelegramService {
         messageIds.push(msgId);
       }
       if (!sentOk) allOk = false;
-      if (chunks.length > 1 && idx < chunks.length - 1) {
+      if (params.chunks.length > 1 && idx < params.chunks.length - 1) {
         await sleep(350);
       }
     }
 
     return { ok: allOk, chatId: trimmedChat, threadId, messageIds };
+  }
+
+  private async updateTopicChunks(params: {
+    chatId: string;
+    threadId: number | null;
+    messageIds: number[];
+    timeframe: string;
+    direction: TelegramDirection;
+    chunks: string[];
+  }): Promise<{ ok: boolean; messageIds: number[] }> {
+    const trimmedChat = params.chatId;
+    const normTf = normalizeTelegramTf(params.timeframe);
+    const topicKey = buildTopicKey(normTf, params.direction);
+    const nextMessageIds: number[] = [];
+    let allOk = true;
+
+    for (let idx = 0; idx < params.chunks.length; idx += 1) {
+      const html = params.chunks[idx];
+      const existingId = params.messageIds[idx];
+      if (typeof existingId === 'number' && existingId > 0) {
+        const edited = await this.editMessageText(trimmedChat, existingId, html);
+        if (edited.ok) {
+          nextMessageIds.push(existingId);
+          continue;
+        }
+      }
+
+      const sent = await this.sendMessage(trimmedChat, html, {
+        topicId: params.threadId,
+        topicKey,
+        allowFallbackToMain: true,
+      });
+      if (sent.ok && typeof sent.messageId === 'number') {
+        nextMessageIds.push(sent.messageId);
+      } else if (typeof existingId === 'number' && existingId > 0) {
+        nextMessageIds.push(existingId);
+      }
+      if (!sent.ok) allOk = false;
+    }
+
+    return { ok: allOk, messageIds: nextMessageIds };
+  }
+
+  public async deliverSmcGroupAlert(params: {
+    chatId: string;
+    autoTopics: boolean;
+    timeframe: string;
+    direction: TelegramDirection;
+    combo: string[];
+    symbols: string[];
+    closeTimeMs: number;
+    isTest?: boolean;
+  }): Promise<{ ok: boolean; chatId: string; threadId: number | null; messageIds: number[] }> {
+    const trimmedChat = (params.chatId || this.getDefaultChatId()).trim();
+    if (!this.isServerConfigured() || !trimmedChat) {
+      return { ok: false, chatId: trimmedChat, threadId: null, messageIds: [] };
+    }
+
+    const chunks = formatTelegramSmcGroupHtml({
+      timeframe: params.timeframe,
+      combo: params.combo,
+      direction: params.direction,
+      symbols: params.symbols,
+      closeTimeMs: params.closeTimeMs,
+      isTest: params.isTest,
+    });
+    if (chunks.length === 0) {
+      return { ok: false, chatId: trimmedChat, threadId: null, messageIds: [] };
+    }
+
+    return this.deliverTopicChunks({
+      chatId: trimmedChat,
+      autoTopics: params.autoTopics,
+      timeframe: params.timeframe,
+      direction: params.direction,
+      chunks,
+    });
   }
 
   public async updateSmcGroupAlert(params: {
@@ -2524,36 +2824,14 @@ export class TelegramService {
       return { ok: false, messageIds: params.messageIds };
     }
 
-    const normTf = normalizeTelegramTf(params.timeframe);
-    const topicKey = buildTopicKey(normTf, params.direction);
-    const nextMessageIds: number[] = [];
-    let allOk = true;
-
-    for (let idx = 0; idx < chunks.length; idx += 1) {
-      const html = chunks[idx];
-      const existingId = params.messageIds[idx];
-      if (typeof existingId === 'number' && existingId > 0) {
-        const edited = await this.editMessageText(trimmedChat, existingId, html);
-        if (edited.ok) {
-          nextMessageIds.push(existingId);
-          continue;
-        }
-      }
-
-      const sent = await this.sendMessage(trimmedChat, html, {
-        topicId: params.threadId,
-        topicKey,
-        allowFallbackToMain: true,
-      });
-      if (sent.ok && typeof sent.messageId === 'number') {
-        nextMessageIds.push(sent.messageId);
-      } else if (typeof existingId === 'number' && existingId > 0) {
-        nextMessageIds.push(existingId);
-      }
-      if (!sent.ok) allOk = false;
-    }
-
-    return { ok: allOk, messageIds: nextMessageIds };
+    return this.updateTopicChunks({
+      chatId: trimmedChat,
+      threadId: params.threadId,
+      messageIds: params.messageIds,
+      timeframe: params.timeframe,
+      direction: params.direction,
+      chunks,
+    });
   }
 
   /**
