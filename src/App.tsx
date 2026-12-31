@@ -21,6 +21,7 @@ import {
 } from '../shared/reversalCooldown';
 import {
   BYBIT_ACCOUNT_SLOTS,
+  DEFAULT_PERIOD_LEVELS_CONFIG,
   DEFAULT_VOLUME_BUBBLES_CONFIG,
   DEFAULT_BYBIT_ACCOUNT_NAMES,
   DEFAULT_CANDLE_STYLE,
@@ -31,6 +32,7 @@ import {
   DEFAULT_WATCHLIST_SYMBOLS,
   isCryptocapUsdtD,
   mergeChartSettings,
+  normalizePeriodLevelsConfig,
   normalizeVolumeBubblesConfig,
   normalizeBybitAccountSlot,
   normalizeIndicatorStyles,
@@ -541,6 +543,7 @@ const INITIAL_INDICATORS: IndicatorSettings = {
   atr: false,
   styles: normalizeIndicatorStyles(),
   smc: { ...DEFAULT_SMC_CONFIG, enabled: false },
+  periodLevels: { ...DEFAULT_PERIOD_LEVELS_CONFIG },
   volumeBubbles: { ...DEFAULT_VOLUME_BUBBLES_CONFIG },
 };
 
@@ -962,6 +965,7 @@ export default function App() {
             rsiConfig: normalizeRsiConfig(def.indicators.rsiConfig),
             styles: normalizeIndicatorStyles(def.indicators.styles),
             smc: normalizeSmcConfig(def.indicators.smc),
+            periodLevels: normalizePeriodLevelsConfig(def.indicators.periodLevels, def.indicators.smc),
             volumeBubbles: normalizeVolumeBubblesConfig(def.indicators.volumeBubbles),
           };
         }
@@ -1996,6 +2000,7 @@ export default function App() {
     ];
     for (const k of keys) if (indicators[k]) count += 1;
     if (indicators.smc.enabled) count += 1;
+    if (indicators.periodLevels?.enabled) count += 1;
     if (indicators.volumeBubbles?.enabled) count += 1;
     count += customScripts.filter((s) => s.enabled).length;
     return count;
@@ -2374,6 +2379,7 @@ export default function App() {
           rsiConfig: normalizeRsiConfig(parsed.indicators.rsiConfig),
           styles: normalizeIndicatorStyles(parsed.indicators.styles),
           smc: normalizeSmcConfig(parsed.indicators.smc),
+          periodLevels: normalizePeriodLevelsConfig(parsed.indicators.periodLevels, parsed.indicators.smc),
           volumeBubbles: normalizeVolumeBubblesConfig(parsed.indicators.volumeBubbles),
         });
       }
@@ -5267,6 +5273,7 @@ export default function App() {
       rsiConfig: normalizeRsiConfig(preset.indicators.rsiConfig),
       styles: normalizeIndicatorStyles(preset.indicators.styles),
       smc: normalizeSmcConfig(preset.indicators.smc),
+      periodLevels: normalizePeriodLevelsConfig(preset.indicators.periodLevels, preset.indicators.smc),
       volumeBubbles: normalizeVolumeBubblesConfig(preset.indicators.volumeBubbles),
     });
     if (preset.candleStyle) {
@@ -5821,6 +5828,7 @@ export default function App() {
           rsiConfig: normalizeRsiConfig(payload.indicators.rsiConfig),
           styles: normalizeIndicatorStyles(payload.indicators.styles),
           smc: normalizeSmcConfig(payload.indicators.smc),
+          periodLevels: normalizePeriodLevelsConfig(payload.indicators.periodLevels, payload.indicators.smc),
           volumeBubbles: normalizeVolumeBubblesConfig(payload.indicators.volumeBubbles),
         });
       }
@@ -6190,6 +6198,7 @@ export default function App() {
             rsiConfig: normalizeRsiConfig(incomingInd.rsiConfig),
             styles: normalizeIndicatorStyles(incomingInd.styles),
             smc: normalizeSmcConfig(incomingInd.smc),
+            periodLevels: normalizePeriodLevelsConfig(incomingInd.periodLevels, incomingInd.smc),
             volumeBubbles: normalizeVolumeBubblesConfig(incomingInd.volumeBubbles),
           };
           setIndicators((prev) =>

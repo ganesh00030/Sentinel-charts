@@ -1413,6 +1413,79 @@ export function normalizeVolumeBubblesConfig(
   };
 }
 
+export interface PeriodLevelsConfig {
+  enabled: boolean;
+  showDaily: boolean;
+  dailyColor: string;
+  dailyStyle: DrawingLineStyle;
+  showWeekly: boolean;
+  weeklyColor: string;
+  weeklyStyle: DrawingLineStyle;
+  showMonthly: boolean;
+  monthlyColor: string;
+  monthlyStyle: DrawingLineStyle;
+}
+
+export const DEFAULT_PERIOD_LEVELS_CONFIG: PeriodLevelsConfig = {
+  enabled: false,
+  showDaily: true,
+  dailyColor: '#facc15',
+  dailyStyle: 'solid',
+  showWeekly: true,
+  weeklyColor: '#38bdf8',
+  weeklyStyle: 'solid',
+  showMonthly: true,
+  monthlyColor: '#c084fc',
+  monthlyStyle: 'solid',
+};
+
+function sanitizePeriodLineStyle(raw: unknown, fallback: DrawingLineStyle): DrawingLineStyle {
+  return raw === 'dashed' || raw === 'dotted' || raw === 'solid' ? raw : fallback;
+}
+
+/**
+ * Normalizes standalone PD/PW/PM Period Levels config and migrates legacy SMC fields
+ * when `raw` has not yet been persisted separately.
+ */
+export function normalizePeriodLevelsConfig(
+  raw?: Partial<PeriodLevelsConfig> | null,
+  legacySmc?: Partial<SmcConfig> | null
+): PeriodLevelsConfig {
+  if (raw && typeof raw === 'object') {
+    return {
+      enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_PERIOD_LEVELS_CONFIG.enabled,
+      showDaily: typeof raw.showDaily === 'boolean' ? raw.showDaily : DEFAULT_PERIOD_LEVELS_CONFIG.showDaily,
+      dailyColor: sanitizeHexColor(raw.dailyColor, DEFAULT_PERIOD_LEVELS_CONFIG.dailyColor),
+      dailyStyle: sanitizePeriodLineStyle(raw.dailyStyle, DEFAULT_PERIOD_LEVELS_CONFIG.dailyStyle),
+      showWeekly: typeof raw.showWeekly === 'boolean' ? raw.showWeekly : DEFAULT_PERIOD_LEVELS_CONFIG.showWeekly,
+      weeklyColor: sanitizeHexColor(raw.weeklyColor, DEFAULT_PERIOD_LEVELS_CONFIG.weeklyColor),
+      weeklyStyle: sanitizePeriodLineStyle(raw.weeklyStyle, DEFAULT_PERIOD_LEVELS_CONFIG.weeklyStyle),
+      showMonthly: typeof raw.showMonthly === 'boolean' ? raw.showMonthly : DEFAULT_PERIOD_LEVELS_CONFIG.showMonthly,
+      monthlyColor: sanitizeHexColor(raw.monthlyColor, DEFAULT_PERIOD_LEVELS_CONFIG.monthlyColor),
+      monthlyStyle: sanitizePeriodLineStyle(raw.monthlyStyle, DEFAULT_PERIOD_LEVELS_CONFIG.monthlyStyle),
+    };
+  }
+  if (legacySmc && typeof legacySmc === 'object') {
+    const legacyFallbackColor = sanitizeHexColor(
+      legacySmc.levelColor,
+      DEFAULT_PERIOD_LEVELS_CONFIG.dailyColor
+    );
+    return {
+      enabled: Boolean(legacySmc.enabled && legacySmc.showPeriodLevels),
+      showDaily: legacySmc.showDailyLevels !== false,
+      dailyColor: sanitizeHexColor(legacySmc.dailyLevelColor, legacyFallbackColor),
+      dailyStyle: sanitizePeriodLineStyle(legacySmc.dailyLevelStyle, DEFAULT_PERIOD_LEVELS_CONFIG.dailyStyle),
+      showWeekly: legacySmc.showWeeklyLevels !== false,
+      weeklyColor: sanitizeHexColor(legacySmc.weeklyLevelColor, legacyFallbackColor),
+      weeklyStyle: sanitizePeriodLineStyle(legacySmc.weeklyLevelStyle, DEFAULT_PERIOD_LEVELS_CONFIG.weeklyStyle),
+      showMonthly: legacySmc.showMonthlyLevels !== false,
+      monthlyColor: sanitizeHexColor(legacySmc.monthlyLevelColor, legacyFallbackColor),
+      monthlyStyle: sanitizePeriodLineStyle(legacySmc.monthlyLevelStyle, DEFAULT_PERIOD_LEVELS_CONFIG.monthlyStyle),
+    };
+  }
+  return { ...DEFAULT_PERIOD_LEVELS_CONFIG };
+}
+
 export interface IndicatorSettings {
   ema20: boolean;
   ema50: boolean;
@@ -1429,6 +1502,7 @@ export interface IndicatorSettings {
   atr: boolean;
   styles?: IndicatorStylesConfig;
   smc: SmcConfig;
+  periodLevels?: PeriodLevelsConfig;
   volumeBubbles?: VolumeBubblesConfig;
 }
 

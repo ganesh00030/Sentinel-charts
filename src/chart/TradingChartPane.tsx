@@ -163,6 +163,7 @@ import {
   isCryptocapUsdtD,
   isTrendlineAlertCondition,
   normalizeIndicatorStyles,
+  normalizePeriodLevelsConfig,
   normalizeRsiConfig,
   type AlertConditionType,
   type AlertRuleRecord,
@@ -1909,6 +1910,8 @@ export const TradingChartPane = memo(function TradingChartPane({
   customScriptsRef.current = customScripts;
   const smcResultRef = useRef(smcResult);
   smcResultRef.current = smcResult;
+  const periodLevelsRef = useRef(periodLevels);
+  periodLevelsRef.current = periodLevels;
   const showSessionBoxesRef = useRef(showSessionBoxes);
   showSessionBoxesRef.current = showSessionBoxes;
   const chartTypeRef = useRef(chartType);
@@ -2150,6 +2153,24 @@ export const TradingChartPane = memo(function TradingChartPane({
             klines,
             offsetBars: curInd.smc.htfOffsetBars,
             widthBars: curInd.smc.htfWidthBars,
+          };
+        })(),
+        (() => {
+          const plCfg = normalizePeriodLevelsConfig(curInd.periodLevels, curInd.smc);
+          const showPl = !hideAll && plCfg.enabled && !hiddenKeys.has('periodLevels');
+          return {
+            enabled: showPl,
+            levels: periodLevelsRef.current,
+            klines: klinesRef.current,
+            showDaily: plCfg.showDaily,
+            dailyColor: plCfg.dailyColor,
+            dailyStyle: plCfg.dailyStyle,
+            showWeekly: plCfg.showWeekly,
+            weeklyColor: plCfg.weeklyColor,
+            weeklyStyle: plCfg.weeklyStyle,
+            showMonthly: plCfg.showMonthly,
+            monthlyColor: plCfg.monthlyColor,
+            monthlyStyle: plCfg.monthlyStyle,
           };
         })()
       );
@@ -5920,11 +5941,12 @@ export const TradingChartPane = memo(function TradingChartPane({
     }
   }, [smcResult, symbol, interval, replayActive, indicators.smc.enabled, triggerSmcStructurePulse]);
 
-  // 4. Fetch real Bybit D/W/M period levels (5-bar light fetch) and MTF SMC trend biases ONLY when enabled
+  // 4. Fetch real Bybit D/W/M period levels (standalone PD/PW/PM indicator) and MTF SMC trend biases ONLY when enabled
+  const periodLevelsEnabled = normalizePeriodLevelsConfig(indicators.periodLevels, indicators.smc).enabled;
   useEffect(() => {
     setPeriodLevels((prev) => (prev.length === 0 ? prev : []));
     setMtfBias((prev) => (Object.keys(prev).length === 0 ? prev : {}));
-    const showPeriod = indicators.smc.enabled && indicators.smc.showPeriodLevels;
+    const showPeriod = !magicHidden && periodLevelsEnabled && !hiddenIndicatorKeys.has('periodLevels');
     const showMtf = indicators.smc.enabled && indicators.smc.showMtfTable;
     if (!showPeriod && !showMtf) return;
     let cancelled = false;
@@ -6017,10 +6039,16 @@ export const TradingChartPane = memo(function TradingChartPane({
     };
   }, [
     symbol,
+    magicHidden,
+    periodLevelsEnabled,
+    hiddenIndicatorKeys,
     indicators.smc.enabled,
-    indicators.smc.showPeriodLevels,
     indicators.smc.showMtfTable,
   ]);
+
+  useEffect(() => {
+    scheduleOverlayDraw();
+  }, [periodLevels, indicators.periodLevels, scheduleOverlayDraw]);
 
   // 4A. Fetch Higher Timeframe (HTF) candle independent of SMC so it is visible on the default chart view
   const htfHidden = hiddenIndicatorKeys.has('htf');
@@ -8824,6 +8852,29 @@ export const TradingChartPane = memo(function TradingChartPane({
                       onChangeIndicators({
                         ...indicators,
                         smc: { ...indicators.smc, enabled: false },
+                      })
+                  : undefined,
+              });
+            }
+            const plLegendCfg = normalizePeriodLevelsConfig(indicators.periodLevels, indicators.smc);
+            if (plLegendCfg.enabled) {
+              const plColors: string[] = [];
+              if (plLegendCfg.showDaily) plColors.push(plLegendCfg.dailyColor);
+              if (plLegendCfg.showWeekly) plColors.push(plLegendCfg.weeklyColor);
+              if (plLegendCfg.showMonthly) plColors.push(plLegendCfg.monthlyColor);
+              const plParts: string[] = [];
+              if (plLegendCfg.showDaily) plParts.push('PD');
+              if (plLegendCfg.showWeekly) plParts.push('PW');
+              if (plLegendCfg.showMonthly) plParts.push('PM');
+              activeRows.push({
+                key: 'periodLevels',
+                label: plParts.length > 0 ? plParts.join('/') : 'PD/PW/PM',
+                colors: plColors.length > 0 ? plColors : [plLegendCfg.dailyColor],
+                onRemove: onChangeIndicators
+                  ? () =>
+                      onChangeIndicators({
+                        ...indicators,
+                        periodLevels: { ...plLegendCfg, enabled: false },
                       })
                   : undefined,
               });

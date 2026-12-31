@@ -18,16 +18,20 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_INDICATOR_STYLES,
+  DEFAULT_PERIOD_LEVELS_CONFIG,
   DEFAULT_RSI_CONFIG,
   DEFAULT_SMC_CONFIG,
   DEFAULT_VOLUME_BUBBLES_CONFIG,
   normalizeIndicatorStyles,
+  normalizePeriodLevelsConfig,
   normalizeVolumeBubblesConfig,
   resolveVolumeBubbleColors,
   type BybitInterval,
+  type DrawingLineStyle,
   type IndicatorPreset,
   type IndicatorSettings,
   type IndicatorStylesConfig,
+  type PeriodLevelsConfig,
   type RsiConfig,
   type RsiSource,
   type VolumeBubbleClassifyMode,
@@ -71,13 +75,13 @@ interface IndicatorsModalProps {
 }
 
 type CategoryId = 'all' | 'overlays' | 'oscillators' | 'volume' | 'smc' | 'presets';
-type IndicatorSubMenu = null | 'rsi' | 'ema20_50' | 'ema20' | 'ema50' | 'ema200' | 'sma50' | 'vwap' | 'bb' | 'macd' | 'atr' | 'volumeBubbles';
+type IndicatorSubMenu = null | 'rsi' | 'ema20_50' | 'ema20' | 'ema50' | 'ema200' | 'sma50' | 'vwap' | 'bb' | 'macd' | 'atr' | 'volumeBubbles' | 'periodLevels';
 type StyleIndicatorKey = keyof IndicatorStylesConfig;
 type RsiSubTab = 'inputs' | 'signals' | 'style';
 type SmcSubTab = 'structures' | 'zones' | 'parameters' | 'style';
 type VbSubTab = 'detection' | 'sensitivity' | 'style';
 
-type StandardIndicatorKey = Exclude<keyof IndicatorSettings, 'smc' | 'rsiConfig' | 'styles' | 'volumeBubbles'>;
+type StandardIndicatorKey = Exclude<keyof IndicatorSettings, 'smc' | 'rsiConfig' | 'styles' | 'volumeBubbles' | 'periodLevels'>;
 
 const INDICATOR_LINE_WIDTH_OPTIONS = [0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6] as const;
 
@@ -221,7 +225,6 @@ const SMC_STRUCTURE_ITEMS = [
   { key: 'showStrongWeak', label: 'Strong / Weak H & L', desc: 'Protected vs targetable structural extremes', defaultVal: true },
   { key: 'showEqualHL', label: 'Equal Highs / Lows', desc: 'EQH / EQL resting liquidity pools', defaultVal: true },
   { key: 'showLiquiditySweeps', label: 'Liquidity Sweeps (LS)', desc: 'Stop hunts & wick sweeps across key highs/lows', defaultVal: true },
-  { key: 'showPeriodLevels', label: 'Period Levels (PDH/PDL · PWH/PWL · PMH/PML)', desc: 'Prior day, week, and month high/low reference lines', defaultVal: true },
   { key: 'showMtfTable', label: 'MTF Trend Table', desc: 'Multi-timeframe structural bias summary matrix', defaultVal: false },
 ] as const;
 
@@ -298,6 +301,9 @@ export function IndicatorsModal({
     } else if (initialFocusKey === 'volumeBubbles') {
       setSubMenuOrigin('volume');
       setSubMenu('volumeBubbles');
+    } else if (initialFocusKey === 'periodLevels') {
+      setSubMenuOrigin('overlays');
+      setSubMenu('periodLevels');
     } else if (initialFocusKey === 'ema20_50' || initialFocusKey === 'ema20' || initialFocusKey === 'ema50') {
       setSubMenuOrigin('overlays');
       setSubMenu('ema20_50');
@@ -364,6 +370,18 @@ export function IndicatorsModal({
     onChangeIndicators({
       ...indicators,
       volumeBubbles: normalizeVolumeBubblesConfig({ ...vbCfg, ...patch }),
+    });
+  };
+
+  const plCfg: PeriodLevelsConfig = normalizePeriodLevelsConfig(
+    indicators.periodLevels,
+    indicators.smc
+  );
+
+  const updatePl = (patch: Partial<PeriodLevelsConfig>) => {
+    onChangeIndicators({
+      ...indicators,
+      periodLevels: normalizePeriodLevelsConfig({ ...plCfg, ...patch }),
     });
   };
 
@@ -454,12 +472,17 @@ export function IndicatorsModal({
 
   const matchesSmc =
     !normalizedQuery ||
-    'smart money concepts smc bos choch order blocks fvg fair value gaps cisd ote liquidity sweep pdh pdl'
+    'smart money concepts smc bos choch order blocks fvg fair value gaps cisd ote liquidity sweep'
       .includes(normalizedQuery);
 
   const matchesBob =
     !normalizedQuery ||
     'volume bubbles cluster delta percentile buy sell mixed consensus ltf'
+      .includes(normalizedQuery);
+
+  const matchesPeriodLevels =
+    !normalizedQuery ||
+    'pd pw pm pdh pdl pwh pwl pmh pml period levels previous day week month high low'
       .includes(normalizedQuery);
 
   const onChartBuiltIns = useMemo(
@@ -477,6 +500,7 @@ export function IndicatorsModal({
 
   const showSmcOnChart = Boolean(indicators.smc?.enabled) && matchesSmc;
   const showBobOnChart = Boolean(vbCfg.enabled) && matchesBob;
+  const showPeriodLevelsOnChart = Boolean(plCfg.enabled) && matchesPeriodLevels;
 
   const overlayItems = useMemo(
     () => BUILT_IN_INDICATORS.filter((i) => i.category === 'overlays' && matchesIndicator(i)),
@@ -538,8 +562,8 @@ export function IndicatorsModal({
         BUILT_IN_INDICATORS.filter((i) =>
           i.category === 'overlays' &&
           (i.key === 'ema20' ? indicators.ema20 || indicators.ema50 : indicators[i.key])
-        ).length
-      }/5`,
+        ).length + (plCfg.enabled ? 1 : 0)
+      }/6`,
     },
     {
       id: 'oscillators',
@@ -812,13 +836,227 @@ export function IndicatorsModal({
     );
   };
 
+  const renderPeriodLevelsCatalogRow = () => {
+    const enabled = Boolean(plCfg.enabled);
+    const activeParts = [
+      plCfg.showDaily ? 'PD' : null,
+      plCfg.showWeekly ? 'PW' : null,
+      plCfg.showMonthly ? 'PM' : null,
+    ].filter(Boolean);
+
+    return (
+      <div
+        key="period-levels-row"
+        className={`group flex items-center justify-between gap-3 px-3 py-2.5 min-h-[48px] transition-colors ${
+          enabled ? 'bg-chart-2/[0.10]' : 'hover:bg-white/[0.04]'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => updatePl({ enabled: !enabled })}
+          aria-pressed={enabled}
+          className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+            <span
+              className={`w-2 h-2 rounded-full ring-1 ring-white/15 ${plCfg.showDaily ? '' : 'opacity-25'}`}
+              style={{ backgroundColor: plCfg.dailyColor }}
+            />
+            <span
+              className={`w-2 h-2 rounded-full ring-1 ring-white/15 ${plCfg.showWeekly ? '' : 'opacity-25'}`}
+              style={{ backgroundColor: plCfg.weeklyColor }}
+            />
+            <span
+              className={`w-2 h-2 rounded-full ring-1 ring-white/15 ${plCfg.showMonthly ? '' : 'opacity-25'}`}
+              style={{ backgroundColor: plCfg.monthlyColor }}
+            />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[13px] font-medium text-foreground truncate">
+                PD / PW / PM Levels
+              </span>
+              {enabled && (
+                <span className="text-[11px] font-medium text-emerald-400 shrink-0">Active</span>
+              )}
+            </div>
+            <div className="text-[11.5px] text-muted-foreground truncate font-mono-tabular">
+              Overlay · {activeParts.length > 0 ? activeParts.join(' · ') : 'None selected'} · High / Low
+            </div>
+          </div>
+        </button>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="configure-periodLevels-btn"
+            onClick={() => openIndicatorSubMenu('periodLevels', activeCategory)}
+            aria-label="Configure PD / PW / PM Levels settings"
+            className="h-9 sm:h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground gap-1.5"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Settings</span>
+            <ChevronRight className="w-3.5 h-3.5 opacity-60" aria-hidden="true" />
+          </Button>
+          <Switch
+            checked={enabled}
+            onCheckedChange={(c) => updatePl({ enabled: Boolean(c) })}
+            aria-label="Toggle PD / PW / PM Levels"
+            data-testid="toggle-periodLevels-switch"
+          />
+        </div>
+      </div>
+    );
+  };
+
+  const renderPeriodLevelsSubMenu = () => {
+    const originLabel =
+      categories.find((c) => c.id === subMenuOrigin)?.label ?? 'Trend & Overlays';
+
+    const rows: Array<{
+      id: 'pd' | 'pw' | 'pm';
+      title: string;
+      desc: string;
+      enabledKey: 'showDaily' | 'showWeekly' | 'showMonthly';
+      colorKey: 'dailyColor' | 'weeklyColor' | 'monthlyColor';
+      styleKey: 'dailyStyle' | 'weeklyStyle' | 'monthlyStyle';
+    }> = [
+      {
+        id: 'pd',
+        title: 'Previous Day (PDH / PDL)',
+        desc: 'Prior completed UTC daily high & low',
+        enabledKey: 'showDaily',
+        colorKey: 'dailyColor',
+        styleKey: 'dailyStyle',
+      },
+      {
+        id: 'pw',
+        title: 'Previous Week (PWH / PWL)',
+        desc: 'Prior completed UTC weekly high & low',
+        enabledKey: 'showWeekly',
+        colorKey: 'weeklyColor',
+        styleKey: 'weeklyStyle',
+      },
+      {
+        id: 'pm',
+        title: 'Previous Month (PMH / PML)',
+        desc: 'Prior completed UTC monthly high & low',
+        enabledKey: 'showMonthly',
+        colorKey: 'monthlyColor',
+        styleKey: 'monthlyStyle',
+      },
+    ];
+
+    return (
+      <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        <div className="px-4 sm:px-5 pt-3 pb-3 border-b border-white/[0.07] bg-white/[0.02] shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setSubMenu(null)}
+                className="h-9 sm:h-8 px-2 text-xs text-muted-foreground hover:text-foreground gap-1 shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{originLabel}</span>
+              </Button>
+              <span className="text-muted-foreground/50 text-xs">/</span>
+              <span className="text-sm font-semibold text-foreground truncate">
+                PD / PW / PM Levels
+              </span>
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  updatePl({ ...DEFAULT_PERIOD_LEVELS_CONFIG, enabled: plCfg.enabled });
+                  flashNotice('Reset PD / PW / PM colors & styles to default.');
+                }}
+                className="h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground gap-1"
+              >
+                <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                <span>Reset</span>
+              </Button>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">
+                  {plCfg.enabled ? 'On' : 'Off'}
+                </span>
+                <Switch
+                  checked={plCfg.enabled}
+                  onCheckedChange={(c) => updatePl({ enabled: Boolean(c) })}
+                  aria-label="Enable PD / PW / PM Levels"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto overscroll-contain touch-pan-y p-4 sm:p-5 space-y-4">
+          <GlassPanel innerClassName="divide-y divide-white/[0.06]">
+            {rows.map((row) => {
+              const rowOn = plCfg[row.enabledKey];
+              return (
+                <div
+                  key={row.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-medium text-foreground">{row.title}</div>
+                    <div className="text-[11px] text-muted-foreground">{row.desc}</div>
+                  </div>
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <NativeSelect
+                      size="sm"
+                      aria-label={`${row.title} line style`}
+                      value={plCfg[row.styleKey]}
+                      onChange={(e) =>
+                        updatePl({ [row.styleKey]: e.target.value as DrawingLineStyle })
+                      }
+                      className="h-8 w-[88px] text-xs text-foreground"
+                    >
+                      <NativeSelectOption value="solid">Solid</NativeSelectOption>
+                      <NativeSelectOption value="dashed">Dashed</NativeSelectOption>
+                      <NativeSelectOption value="dotted">Dotted</NativeSelectOption>
+                    </NativeSelect>
+                    <input
+                      type="color"
+                      aria-label={`${row.title} line color`}
+                      data-testid={`period-levels-color-${row.id}`}
+                      value={plCfg[row.colorKey]}
+                      onChange={(e) => updatePl({ [row.colorKey]: e.target.value })}
+                      className="w-9 h-8 bg-transparent border border-border rounded-md p-0.5 cursor-pointer"
+                    />
+                    <Switch
+                      checked={rowOn}
+                      onCheckedChange={(c) => updatePl({ [row.enabledKey]: Boolean(c) })}
+                      aria-label={`Toggle ${row.title}`}
+                      data-testid={`period-levels-toggle-${row.id}`}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </GlassPanel>
+        </div>
+      </div>
+    );
+  };
+
   const renderCategoryGroup = (
     title: string,
     items: ReadonlyArray<BuiltInIndicatorMeta>,
     includeSmc = false,
-    includeBob = false
+    includeBob = false,
+    includePeriodLevels = false
   ) => {
-    if (items.length === 0 && !includeSmc && !includeBob) return null;
+    if (items.length === 0 && !includeSmc && !includeBob && !includePeriodLevels) return null;
     return (
       <section className="space-y-2">
         <div className="flex items-center gap-3 px-0.5">
@@ -830,11 +1068,12 @@ export function IndicatorsModal({
             className="h-px flex-1 bg-gradient-to-r from-white/[0.12] via-white/[0.05] to-transparent"
           />
           <span className="text-[11px] font-mono-tabular text-muted-foreground/80 shrink-0">
-            {items.length + (includeSmc ? 1 : 0) + (includeBob ? 1 : 0)}
+            {items.length + (includeSmc ? 1 : 0) + (includeBob ? 1 : 0) + (includePeriodLevels ? 1 : 0)}
           </span>
         </div>
         <GlassPanel innerClassName="divide-y divide-white/[0.06]">
           {items.map(renderBuiltInRow)}
+          {includePeriodLevels && renderPeriodLevelsCatalogRow()}
           {includeBob && renderBobCatalogRow()}
           {includeSmc && renderSmcCatalogRow()}
         </GlassPanel>
@@ -2431,7 +2670,6 @@ export function IndicatorsModal({
                     { label: 'FVG Interior Fill', key: 'fvgFillColor', fallback: '#2962ff' },
                     { label: 'Bullish FVG Outline', key: 'fvgBullOutlineColor', fallback: '#10b981' },
                     { label: 'Bearish FVG Outline', key: 'fvgBearOutlineColor', fallback: '#f43f5e' },
-                    { label: 'Period Levels (PDH/PDL · PWH/PWL · PMH/PML)', key: 'levelColor', fallback: '#facc15' },
                   ] as const
                 ).map((row) => (
                   <label
@@ -2652,7 +2890,7 @@ export function IndicatorsModal({
             >
               <div className="flex items-center justify-between px-1">
                 <h3 className="text-xs font-medium text-foreground font-mono-tabular">
-                  On chart · {onChartBuiltIns.length + (showSmcOnChart ? 1 : 0) + (showBobOnChart ? 1 : 0)}
+                  On chart · {onChartBuiltIns.length + (showPeriodLevelsOnChart ? 1 : 0) + (showSmcOnChart ? 1 : 0) + (showBobOnChart ? 1 : 0)}
                 </h3>
                 <button
                   type="button"
@@ -2671,6 +2909,7 @@ export function IndicatorsModal({
                       rsi: false,
                       macd: false,
                       atr: false,
+                      periodLevels: { ...plCfg, enabled: false },
                       volumeBubbles: { ...vbCfg, enabled: false },
                       smc: { ...indicators.smc, enabled: false },
                     })
@@ -2805,6 +3044,60 @@ export function IndicatorsModal({
                     </div>
                   </div>
                 )}
+                {showPeriodLevelsOnChart && (
+                  <div className="flex items-center justify-between gap-2 py-2 px-1">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="inline-flex items-center gap-0.5 shrink-0" aria-hidden="true">
+                        <span
+                          className={`w-2 h-2 rounded-full ${plCfg.showDaily ? '' : 'opacity-25'}`}
+                          style={{ backgroundColor: plCfg.dailyColor }}
+                        />
+                        <span
+                          className={`w-2 h-2 rounded-full ${plCfg.showWeekly ? '' : 'opacity-25'}`}
+                          style={{ backgroundColor: plCfg.weeklyColor }}
+                        />
+                        <span
+                          className={`w-2 h-2 rounded-full ${plCfg.showMonthly ? '' : 'opacity-25'}`}
+                          style={{ backgroundColor: plCfg.monthlyColor }}
+                        />
+                      </span>
+                      <span className="text-xs font-medium text-foreground truncate">
+                        PD / PW / PM Levels
+                      </span>
+                      <span className="text-[11px] text-muted-foreground font-mono-tabular shrink-0">
+                        {[
+                          plCfg.showDaily ? 'PD' : null,
+                          plCfg.showWeekly ? 'PW' : null,
+                          plCfg.showMonthly ? 'PM' : null,
+                        ]
+                          .filter(Boolean)
+                          .join('/') || 'Off'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => openIndicatorSubMenu('periodLevels', 'all')}
+                        aria-label="Configure PD / PW / PM Levels"
+                        className="h-8 w-8 text-muted-foreground hover:text-foreground"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        onClick={() => updatePl({ enabled: false })}
+                        aria-label="Remove PD / PW / PM Levels from chart"
+                        className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </div>
+                )}
                 {showSmcOnChart && (
                   <div className="flex items-center justify-between gap-2 py-2 px-1">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -2851,7 +3144,7 @@ export function IndicatorsModal({
           {/* Category Groups */}
           {isAll && (
             <>
-              {renderCategoryGroup('Trend & Overlays', overlayItems)}
+              {renderCategoryGroup('Trend & Overlays', overlayItems, false, false, matchesPeriodLevels)}
               {renderCategoryGroup('Oscillators & Momentum', oscillatorItems)}
               {renderCategoryGroup('Volume & Orderflow', volumeItems, false, matchesBob)}
               {matchesSmc && renderCategoryGroup('Smart Money Concepts', [], true)}
@@ -2859,6 +3152,7 @@ export function IndicatorsModal({
                 overlayItems.length === 0 &&
                 oscillatorItems.length === 0 &&
                 volumeItems.length === 0 &&
+                !matchesPeriodLevels &&
                 !matchesBob &&
                 !matchesSmc && (
                   <div className="py-10 text-center text-xs text-muted-foreground">
@@ -2869,8 +3163,8 @@ export function IndicatorsModal({
           )}
 
           {activeCategory === 'overlays' && (
-            overlayItems.length > 0 ? (
-              renderCategoryGroup('Trend & Overlays', overlayItems)
+            overlayItems.length > 0 || matchesPeriodLevels ? (
+              renderCategoryGroup('Trend & Overlays', overlayItems, false, false, matchesPeriodLevels)
             ) : (
               <div className="py-10 text-center text-xs text-muted-foreground">
                 No overlay indicators match your search.
@@ -3006,15 +3300,17 @@ export function IndicatorsModal({
               ? renderRsiSubMenu()
               : subMenu === 'volumeBubbles'
                 ? renderVolumeBubblesSubMenu()
-                : subMenu === 'ema20_50'
-                  ? renderEmaPairSubMenu()
-                  : subMenu !== null
-                    ? renderIndicatorStyleSubMenu(subMenu)
-                    : activeCategory === 'smc'
-                      ? renderSmcWorkspace()
-                      : activeCategory === 'presets'
-                        ? renderPresetsWorkspace()
-                        : renderCatalogWorkspace()}
+                : subMenu === 'periodLevels'
+                  ? renderPeriodLevelsSubMenu()
+                  : subMenu === 'ema20_50'
+                    ? renderEmaPairSubMenu()
+                    : subMenu !== null
+                      ? renderIndicatorStyleSubMenu(subMenu)
+                      : activeCategory === 'smc'
+                        ? renderSmcWorkspace()
+                        : activeCategory === 'presets'
+                          ? renderPresetsWorkspace()
+                          : renderCatalogWorkspace()}
           </div>
         </div>
 

@@ -1340,6 +1340,21 @@ function renderHtfCandleWidget(
   ctx.restore();
 }
 
+export interface PeriodLevelsOverlayOptions {
+  enabled: boolean;
+  levels: ReadonlyArray<SmcAnalysisResult['periodLevels'][number]>;
+  klines?: BybitKline[];
+  showDaily: boolean;
+  dailyColor: string;
+  dailyStyle: 'solid' | 'dashed' | 'dotted';
+  showWeekly: boolean;
+  weeklyColor: string;
+  weeklyStyle: 'solid' | 'dashed' | 'dotted';
+  showMonthly: boolean;
+  monthlyColor: string;
+  monthlyStyle: 'solid' | 'dashed' | 'dotted';
+}
+
 export function renderChartOverlay(
   ctx: CanvasRenderingContext2D,
   mapper: CoordMapper,
@@ -1360,7 +1375,8 @@ export function renderChartOverlay(
   smcPulse?: SmcStructurePulseOverlay | null,
   footprintCandles?: FootprintCandlesOptions,
   tickLevelDelta?: TickLevelDeltaOptions,
-  htfCandle?: HtfCandleOverlayOptions
+  htfCandle?: HtfCandleOverlayOptions,
+  periodLevelsOverlay?: PeriodLevelsOverlayOptions
 ): void {
   const { width, height, priceScale, timeToX, priceToY } = mapper;
   ctx.clearRect(0, 0, width, height);
@@ -1415,169 +1431,173 @@ export function renderChartOverlay(
     renderHtfCandleWidget(ctx, mapper, htfCandle, occupiedLabels);
   }
 
+  // 0e. Standalone Period High/Low Reference Levels (PDH/PDL, PWH/PWL, PMH/PML) — independent of SMC
+  if (periodLevelsOverlay?.enabled && periodLevelsOverlay.levels.length > 0) {
+    const anchorKlines =
+      periodLevelsOverlay.klines ??
+      sessionBoxes?.klines ??
+      sessionBreaks?.klines ??
+      volumeProfile?.klines ??
+      [];
+    ctx.save();
+    ctx.font = '600 10px "JetBrains Mono", monospace';
+    ctx.textBaseline = 'middle';
+
+    type ResolvedLevelDraw = {
+      label: string;
+      price: number;
+      y: number;
+      xStart: number;
+      color: string;
+      style: 'solid' | 'dashed' | 'dotted';
+    };
+
+    const drawList: ResolvedLevelDraw[] = [];
+    for (const lvl of periodLevelsOverlay.levels) {
+      const isDaily = lvl.label === 'PDH' || lvl.label === 'PDL';
+      const isWeekly = lvl.label === 'PWH' || lvl.label === 'PWL';
+      const isMonthly = lvl.label === 'PMH' || lvl.label === 'PML';
+      if (isDaily && !periodLevelsOverlay.showDaily) continue;
+      if (isWeekly && !periodLevelsOverlay.showWeekly) continue;
+      if (isMonthly && !periodLevelsOverlay.showMonthly) continue;
+
+      const y = priceToY(lvl.price);
+      if (y === null || y < 6 || y > height - 6) continue;
+
+      const isHigh = lvl.label === 'PDH' || lvl.label === 'PWH' || lvl.label === 'PMH';
+      let anchorTime: number | undefined = lvl.startTime;
+
+      if (lvl.startTime !== undefined && lvl.endTime !== undefined && anchorKlines.length > 0) {
+        let bestTime: number | null = null;
+        let bestExtreme = isHigh ? -Infinity : Infinity;
+        for (let i = 0; i < anchorKlines.length; i++) {
+          const c = anchorKlines[i];
+          if (c.time < lvl.startTime) continue;
+          if (c.time >= lvl.endTime) break;
+          if (isHigh) {
+            if (c.high > bestExtreme) {
+              bestExtreme = c.high;
+              bestTime = c.time;
+            }
+          } else {
+            if (c.low < bestExtreme) {
+              bestExtreme = c.low;
+              bestTime = c.time;
+            }
+          }
+        }
+        if (bestTime !== null) {
+          anchorTime = bestTime;
+        }
+      }
+
+      let xStart = 0;
+      if (anchorTime !== undefined) {
+        const rawX = timeToX(anchorTime);
+        if (rawX !== null) {
+          if (rawX >= width) continue;
+          xStart = Math.max(0, rawX);
+        } else if (anchorKlines.length > 0) {
+          const firstT = anchorKlines[0].time;
+          const lastT = anchorKlines[anchorKlines.length - 1].time;
+          if (anchorTime > lastT) continue;
+          xStart = anchorTime < firstT ? 0 : 0;
+        }
+      }
+
+      const levelColor = isDaily
+        ? periodLevelsOverlay.dailyColor
+        : isWeekly
+          ? periodLevelsOverlay.weeklyColor
+          : periodLevelsOverlay.monthlyColor;
+      const levelStyle = isDaily
+        ? periodLevelsOverlay.dailyStyle
+        : isWeekly
+          ? periodLevelsOverlay.weeklyStyle
+          : periodLevelsOverlay.monthlyStyle;
+
+      drawList.push({
+        label: lvl.label,
+        price: lvl.price,
+        y,
+        xStart,
+        color: levelColor || '#facc15',
+        style: levelStyle ?? 'solid',
+      });
+    }
+
+    // Draw each horizontal line starting from its exact wick candle
+    const labelGroups: Array<{ y: number; labels: string[]; color: string }> = [];
+    for (const item of drawList) {
+      const yCrisp = Math.round(item.y) + 0.5;
+      const lineEnd = Math.max(item.xStart + 4, width - 46);
+      ctx.strokeStyle = hexToRgba(item.color, 0.88);
+      ctx.lineWidth = 1;
+      if (item.style === 'dashed') {
+        ctx.setLineDash([4, 4]);
+      } else if (item.style === 'dotted') {
+        ctx.setLineDash([1.5, 3]);
+      } else {
+        ctx.setLineDash([]);
+      }
+      ctx.beginPath();
+      ctx.moveTo(item.xStart, yCrisp);
+      ctx.lineTo(lineEnd, yCrisp);
+      ctx.stroke();
+
+      // Merge labels that sit on virtually identical Y coordinates to avoid overlap
+      const existing = labelGroups.find((g) => Math.abs(g.y - item.y) <= 10);
+      if (existing) {
+        if (!existing.labels.includes(item.label)) {
+          existing.labels.push(item.label);
+        }
+      } else {
+        labelGroups.push({ y: item.y, labels: [item.label], color: item.color });
+      }
+    }
+
+    ctx.setLineDash([]);
+    for (const group of labelGroups) {
+      const text = group.labels.join(' · ');
+      const tw = ctx.measureText(text).width;
+      const baseX = Math.max(4, width - Math.max(40, tw + 8));
+      const shifts = [0, -13, 13, -26, 26];
+      let placedX = baseX;
+      let placedY = group.y;
+      let rect: LabelRect = { x1: baseX - 3, y1: group.y - 7, x2: baseX + tw + 3, y2: group.y + 7 };
+
+      for (const dy of shifts) {
+        const cy = Math.max(9, Math.min(height - 9, group.y + dy));
+        const candidate: LabelRect = { x1: baseX - 3, y1: cy - 7, x2: baseX + tw + 3, y2: cy + 7 };
+        if (!hasLabelCollision(occupiedLabels, candidate, 2)) {
+          placedY = cy;
+          rect = candidate;
+          break;
+        }
+      }
+      // If still colliding at the right edge (e.g. near HTF price label), slide left
+      if (hasLabelCollision(occupiedLabels, rect, 2)) {
+        const altX = Math.max(4, width - tw - 110);
+        const altRect: LabelRect = { x1: altX - 3, y1: group.y - 7, x2: altX + tw + 3, y2: group.y + 7 };
+        if (!hasLabelCollision(occupiedLabels, altRect, 2)) {
+          placedX = altX;
+          placedY = group.y;
+          rect = altRect;
+        }
+      }
+
+      occupiedLabels.push(rect);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+      ctx.fillRect(placedX - 3, placedY - 7, tw + 6, 14);
+      ctx.fillStyle = group.color;
+      ctx.fillText(text, placedX, placedY);
+    }
+    ctx.restore();
+  }
+
   // 1. Render Smart Money Concepts (SMC) Overlay
   if (smc && smcConfig.enabled) {
     const smcBoxStyle = resolveSmcBoxStyle(smcConfig);
-
-    // Period High/Low Reference Levels (PDH/PDL, PWH/PWL, PMH/PML) — anchored to exact high/low candle wicks
-    if (smcConfig.showPeriodLevels) {
-      const anchorKlines = sessionBoxes?.klines ?? sessionBreaks?.klines ?? volumeProfile?.klines ?? [];
-      ctx.save();
-      ctx.font = '600 10px "JetBrains Mono", monospace';
-      ctx.textBaseline = 'middle';
-
-      type ResolvedLevelDraw = {
-        label: string;
-        price: number;
-        y: number;
-        xStart: number;
-        color: string;
-        style: 'solid' | 'dashed' | 'dotted';
-      };
-
-      const drawList: ResolvedLevelDraw[] = [];
-      for (const lvl of smc.periodLevels) {
-        const isDaily = lvl.label === 'PDH' || lvl.label === 'PDL';
-        const isWeekly = lvl.label === 'PWH' || lvl.label === 'PWL';
-        const isMonthly = lvl.label === 'PMH' || lvl.label === 'PML';
-        if (isDaily && smcConfig.showDailyLevels === false) continue;
-        if (isWeekly && smcConfig.showWeeklyLevels === false) continue;
-        if (isMonthly && smcConfig.showMonthlyLevels === false) continue;
-
-        const y = priceToY(lvl.price);
-        if (y === null || y < 6 || y > height - 6) continue;
-
-        const isHigh = lvl.label === 'PDH' || lvl.label === 'PWH' || lvl.label === 'PMH';
-        let anchorTime: number | undefined = lvl.startTime;
-
-        if (lvl.startTime !== undefined && lvl.endTime !== undefined && anchorKlines.length > 0) {
-          let bestTime: number | null = null;
-          let bestExtreme = isHigh ? -Infinity : Infinity;
-          for (let i = 0; i < anchorKlines.length; i++) {
-            const c = anchorKlines[i];
-            if (c.time < lvl.startTime) continue;
-            if (c.time >= lvl.endTime) break;
-            if (isHigh) {
-              if (c.high > bestExtreme) {
-                bestExtreme = c.high;
-                bestTime = c.time;
-              }
-            } else {
-              if (c.low < bestExtreme) {
-                bestExtreme = c.low;
-                bestTime = c.time;
-              }
-            }
-          }
-          if (bestTime !== null) {
-            anchorTime = bestTime;
-          }
-        }
-
-        let xStart = 0;
-        if (anchorTime !== undefined) {
-          const rawX = timeToX(anchorTime);
-          if (rawX !== null) {
-            if (rawX >= width) continue;
-            xStart = Math.max(0, rawX);
-          } else if (anchorKlines.length > 0) {
-            const firstT = anchorKlines[0].time;
-            const lastT = anchorKlines[anchorKlines.length - 1].time;
-            if (anchorTime > lastT) continue;
-            xStart = anchorTime < firstT ? 0 : 0;
-          }
-        }
-
-        const rawColor = isDaily
-          ? smcConfig.dailyLevelColor
-          : isWeekly
-            ? smcConfig.weeklyLevelColor
-            : smcConfig.monthlyLevelColor;
-        const levelColor = rawColor || smcConfig.levelColor || '#facc15';
-        const levelStyle = (isDaily
-          ? smcConfig.dailyLevelStyle
-          : isWeekly
-            ? smcConfig.weeklyLevelStyle
-            : smcConfig.monthlyLevelStyle) ?? 'solid';
-
-        drawList.push({
-          label: lvl.label,
-          price: lvl.price,
-          y,
-          xStart,
-          color: levelColor,
-          style: levelStyle,
-        });
-      }
-
-      // Draw each horizontal line starting from its exact wick candle
-      const labelGroups: Array<{ y: number; labels: string[]; color: string }> = [];
-      for (const item of drawList) {
-        const yCrisp = Math.round(item.y) + 0.5;
-        const lineEnd = Math.max(item.xStart + 4, width - 46);
-        ctx.strokeStyle = hexToRgba(item.color, 0.88);
-        ctx.lineWidth = 1;
-        if (item.style === 'dashed') {
-          ctx.setLineDash([4, 4]);
-        } else if (item.style === 'dotted') {
-          ctx.setLineDash([1.5, 3]);
-        } else {
-          ctx.setLineDash([]);
-        }
-        ctx.beginPath();
-        ctx.moveTo(item.xStart, yCrisp);
-        ctx.lineTo(lineEnd, yCrisp);
-        ctx.stroke();
-
-        // Merge labels that sit on virtually identical Y coordinates to avoid overlap
-        const existing = labelGroups.find((g) => Math.abs(g.y - item.y) <= 10);
-        if (existing) {
-          if (!existing.labels.includes(item.label)) {
-            existing.labels.push(item.label);
-          }
-        } else {
-          labelGroups.push({ y: item.y, labels: [item.label], color: item.color });
-        }
-      }
-
-      ctx.setLineDash([]);
-      for (const group of labelGroups) {
-        const text = group.labels.join(' · ');
-        const tw = ctx.measureText(text).width;
-        const baseX = Math.max(4, width - Math.max(40, tw + 8));
-        const shifts = [0, -13, 13, -26, 26];
-        let placedX = baseX;
-        let placedY = group.y;
-        let rect: LabelRect = { x1: baseX - 3, y1: group.y - 7, x2: baseX + tw + 3, y2: group.y + 7 };
-
-        for (const dy of shifts) {
-          const cy = Math.max(9, Math.min(height - 9, group.y + dy));
-          const candidate: LabelRect = { x1: baseX - 3, y1: cy - 7, x2: baseX + tw + 3, y2: cy + 7 };
-          if (!hasLabelCollision(occupiedLabels, candidate, 2)) {
-            placedY = cy;
-            rect = candidate;
-            break;
-          }
-        }
-        // If still colliding at the right edge (e.g. near HTF price label), slide left
-        if (hasLabelCollision(occupiedLabels, rect, 2)) {
-          const altX = Math.max(4, width - tw - 110);
-          const altRect: LabelRect = { x1: altX - 3, y1: group.y - 7, x2: altX + tw + 3, y2: group.y + 7 };
-          if (!hasLabelCollision(occupiedLabels, altRect, 2)) {
-            placedX = altX;
-            placedY = group.y;
-            rect = altRect;
-          }
-        }
-
-        occupiedLabels.push(rect);
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
-        ctx.fillRect(placedX - 3, placedY - 7, tw + 6, 14);
-        ctx.fillStyle = group.color;
-        ctx.fillText(text, placedX, placedY);
-      }
-      ctx.restore();
-    }
 
     // Order Blocks — clean borderless translucent fills matching reference layout (no outline or midline)
     if (smcConfig.showOrderBlocks) {
