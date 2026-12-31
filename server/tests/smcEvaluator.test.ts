@@ -8,10 +8,15 @@ import { AlertWorker, getLastClosedBarBoundary } from '../alerts/alertWorker.ts'
 import {
   SMC_EVENT_LABELS,
   SMC_FIXED_DIRECTION,
+  detectRsiDivStructureSeriesEvents,
   evaluateSmcEventRulesForBar,
   mapSmcTfToBybitInterval,
 } from '../alerts/smcEvaluator.ts';
-import { TelegramService, formatTelegramSmcGroupHtml } from '../alerts/telegramService.ts';
+import {
+  TelegramService,
+  formatTelegramSmcDigestHtml,
+  formatTelegramSmcGroupHtml,
+} from '../alerts/telegramService.ts';
 import type { BybitRestClient } from '../bybit/restClient.ts';
 import type { BybitWsHub } from '../bybit/wsHub.ts';
 import { AppDatabase } from '../db/database.ts';
@@ -642,13 +647,13 @@ test('AlertWorker groups multiple pairs firing the same SMC event on the same ca
 
     assert.equal(sentMessages.length, 1, 'All 3 pairs must be grouped into ONE Telegram message');
     const msg = sentMessages[0];
-    assert.ok(msg.includes('🟢 <u><b> # H1 RSI Up:</b></u>'), `Unexpected header: ${msg}`);
+    assert.ok(msg.includes('🟢 <b>H1 Bullish</b> · 3 pairs'), `Unexpected header: ${msg}`);
     assert.ok(!msg.includes('SMC Bullish BOS'), 'Must never hardcode SMC Bullish BOS');
     assert.ok(
-      msg.includes('▶️ HYPEUSDT.P - 1H\n▶️ LINKUSDT.P - 1H\n▶️ WLDUSDT.P - 1H'),
-      `Pairs must be sorted alphabetically in SMC_bot format: ${msg}`
+      msg.includes('<b>1×</b> HYPEUSDT.P — RSI↑\n<b>1×</b> LINKUSDT.P — RSI↑\n<b>1×</b> WLDUSDT.P — RSI↑'),
+      `Pairs must be sorted alphabetically in digest format: ${msg}`
     );
-    assert.ok(msg.includes('🕒 Candle close:'), 'Must include Candle close footer');
+    assert.ok(msg.includes('🕒 ') && msg.includes('IST'), 'Must include Candle close timestamp');
 
     assert.equal(wsEvents.length, 1, 'In-app WS notification must also be grouped into ONE alert');
     assert.deepEqual(wsEvents[0].log.symbols, ['HYPEUSDT', 'LINKUSDT', 'WLDUSDT']);
@@ -1033,7 +1038,7 @@ test('AlertWorker consolidates same-candle same-event waves into ONE Telegram me
     assert.equal(editCalls[0].messageId, 777);
     assert.equal(editCalls[1].messageId, 777);
     assert.ok(
-      editCalls[1].text.includes('▶️ DOGEUSDT.P - 15m\n▶️ GRAMUSDT.P - 15m\n▶️ XRPUSDT.P - 15m'),
+      editCalls[1].text.includes('<b>1×</b> DOGEUSDT.P — 1st BOS\n<b>1×</b> GRAMUSDT.P — 1st BOS\n<b>1×</b> XRPUSDT.P — 1st BOS'),
       `Final consolidated message must contain all 3 pairs sorted: ${editCalls[1].text}`
     );
   } finally {
@@ -2723,4 +2728,154 @@ test('ema_above_200, ema_below_200, ema_above_20_50, and ema_below_20_50 evaluat
   assert.ok(tgChunks[0].includes('Price Above EMA 20 + EMA 50:'), tgChunks[0]);
   assert.ok(!tgChunks[0].includes('Bullish:'), tgChunks[0]);
 });
+
+test('rsi_div_structure_rsi fires strictly at internal CHoCH / 1st BOS / BOS close after confirmed regular RSI div + RSI Up/Down', () => {
+  assert.ok(ALL_SMC_EVENTS_MAP.rsi_div_structure_rsi, 'rsi_div_structure_rsi must exist in ALL_SMC_EVENTS_MAP');
+  assert.equal(ALL_SMC_EVENTS_MAP.rsi_div_structure_rsi.group, 'rsi');
+  assert.ok(SMC_EVENT_LABELS.rsi_div_structure_rsi, 'rsi_div_structure_rsi must exist in SMC_EVENT_LABELS');
+
+  const klines = makeCandles(50, (i) => {
+    // Bullish Regular Divergence: pivot 1 low at bar 10 (price 90, RSI 25), pivot 2 low at bar 20 (price 85, RSI 35)
+    let low = 96;
+    let high = 104;
+    let close = 100;
+    if (i === 10) {
+      low = 90;
+      close = 95;
+    } else if (i === 20) {
+      low = 85;
+      close = 92;
+    } else if (i >= 21 && i <= 35) {
+      low = 94;
+      high = 106;
+      close = 101;
+    }
+    return { o: close - 1, h: high, l: low, c: close };
+  }, 3600);
+
+  const rsi14 = klines.map((bar, i) => {
+    let value = 50;
+    if (i === 10) value = 25;
+    else if (i === 15) value = 58;
+    else if (i === 20) value = 35;
+    else if (i >= 21 && i <= 25) value = 48;
+    else if (i === 27) value = 64;
+    else if (i > 27) value = 62;
+    return { time: bar.time, value };
+  });
+
+  // 1. Before confirmBarIdx (20 + 5 = 25), internal_choch MUST NOT fire (zero repainting)
+  const earlyEvents = detectRsiDivStructureSeriesEvents({
+    klines,
+    rsi14,
+    smcEvents: [{ barIndex: 23, ts: klines[23].time, event: 'internal_choch', direction: 'bullish' }],
+    rsiEvents: [{ barIndex: 22, event: 'rsi_up', direction: 'bullish' }],
+    lookback: 5,
+    sensitivity: 0,
+  });
+  assert.equal(earlyEvents.length, 0, 'Must not fire before RSI pivot right-side lookback confirms');
+
+  // 2. After confirmBarIdx (25) WITHOUT rsi_up -> MUST NOT fire
+  const noRsiUp = detectRsiDivStructureSeriesEvents({
+    klines,
+    rsi14,
+    smcEvents: [{ barIndex: 26, ts: klines[26].time, event: 'internal_choch', direction: 'bullish' }],
+    rsiEvents: [],
+    lookback: 5,
+    sensitivity: 0,
+  });
+  assert.equal(noRsiUp.length, 0, 'Must require matching rsi_up between divergence pivot 2 and break bar');
+
+  // 3. Confirmed bull div + rsi_up + CHoCH (26) + 1st BOS+BOS same bar (29) + BOS (32)
+  //    Should fire on 26, 29 (deduped once), and 32.
+  const fired = detectRsiDivStructureSeriesEvents({
+    klines,
+    rsi14,
+    smcEvents: [
+      { barIndex: 26, ts: klines[26].time, event: 'internal_choch', direction: 'bullish' },
+      { barIndex: 29, ts: klines[29].time, event: 'internal_bos_first', direction: 'bullish' },
+      { barIndex: 29, ts: klines[29].time, event: 'internal_bos', direction: 'bullish' },
+      { barIndex: 32, ts: klines[32].time, event: 'internal_bos', direction: 'bullish' },
+      // Non-internal swing event must NOT trigger it
+      { barIndex: 31, ts: klines[31].time, event: 'swing_bos', direction: 'bullish' },
+    ],
+    rsiEvents: [{ barIndex: 26, event: 'rsi_up', direction: 'bullish' }],
+    lookback: 5,
+    sensitivity: 0,
+  });
+  assert.deepEqual(
+    fired.map((e) => ({ barIndex: e.barIndex, event: e.event, direction: e.direction })),
+    [
+      { barIndex: 26, event: 'rsi_div_structure_rsi', direction: 'bullish' },
+      { barIndex: 29, event: 'rsi_div_structure_rsi', direction: 'bullish' },
+      { barIndex: 32, event: 'rsi_div_structure_rsi', direction: 'bullish' },
+    ]
+  );
+
+  // 4. Close below divergence pivot low (85) invalidates the divergence
+  const invalidatedKlines = klines.map((bar, i) =>
+    i === 24 ? { ...bar, close: 84, low: 83 } : bar
+  );
+  const afterInvalidation = detectRsiDivStructureSeriesEvents({
+    klines: invalidatedKlines,
+    rsi14,
+    smcEvents: [{ barIndex: 29, ts: invalidatedKlines[29].time, event: 'internal_bos_first', direction: 'bullish' }],
+    rsiEvents: [{ barIndex: 27, event: 'rsi_up', direction: 'bullish' }],
+    lookback: 5,
+    sensitivity: 0,
+  });
+  assert.equal(afterInvalidation.length, 0, 'Must not fire after a bar closes beyond the divergence pivot extreme');
+
+  // 5. Bearish symmetry: Regular bearish divergence + rsi_down + bearish internal_bos_first
+  const bearKlines = makeCandles(50, (i) => {
+    let low = 96;
+    let high = 104;
+    let close = 100;
+    if (i === 10) {
+      high = 110;
+      close = 105;
+    } else if (i === 20) {
+      high = 115;
+      close = 108;
+    } else if (i >= 21 && i <= 35) {
+      high = 106;
+      low = 94;
+      close = 99;
+    }
+    return { o: close + 1, h: high, l: low, c: close };
+  }, 3600);
+  const bearRsi14 = bearKlines.map((bar, i) => {
+    let value = 50;
+    if (i === 10) value = 75;
+    else if (i === 15) value = 42;
+    else if (i === 20) value = 66;
+    else if (i >= 21 && i <= 25) value = 52;
+    else if (i === 27) value = 36;
+    else if (i > 27) value = 38;
+    return { time: bar.time, value };
+  });
+  const bearFired = detectRsiDivStructureSeriesEvents({
+    klines: bearKlines,
+    rsi14: bearRsi14,
+    smcEvents: [{ barIndex: 28, ts: bearKlines[28].time, event: 'internal_bos_first', direction: 'bearish' }],
+    rsiEvents: [{ barIndex: 27, event: 'rsi_down', direction: 'bearish' }],
+    lookback: 5,
+    sensitivity: 0,
+  });
+  assert.deepEqual(
+    bearFired.map((e) => ({ barIndex: e.barIndex, event: e.event, direction: e.direction })),
+    [{ barIndex: 28, event: 'rsi_div_structure_rsi', direction: 'bearish' }]
+  );
+
+  // 6. Telegram digest renders compact label
+  const digest = formatTelegramSmcDigestHtml({
+    timeframe: '60',
+    direction: 'bullish',
+    signalsBySymbol: { '1000TURBOUSDT': ['rsi_div_structure_rsi'] },
+    closeTimeMs: Date.UTC(2026, 11, 31, 4, 0, 0),
+  });
+  assert.equal(digest.length, 1);
+  assert.ok(digest[0].includes('1000TURBOUSDT.P — RSI Div+BOS'), digest[0]);
+});
+
 

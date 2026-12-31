@@ -231,6 +231,14 @@ export const SMC_EVENT_GROUPS: readonly SmcEventGroupDefinition[] = [
         group: 'rsi',
         description: 'Wilder RSI-14 crosses above 60 after previously trading below 40.',
       },
+      {
+        id: 'rsi_div_structure_rsi',
+        label: 'RSI Div + CH/BOS + RSI Up/Down',
+        shortLabel: 'RSI Div+BOS',
+        group: 'rsi',
+        description:
+          'Confirmed Regular RSI-14 divergence followed later by Internal CHoCH / 1st BOS / BOS plus RSI Up/Down (60/40 cross). Fires on the structure-break candle close.',
+      },
     ],
   },
   {
@@ -642,6 +650,9 @@ const EVENT_LOOKUP_BY_TEXT: Record<string, string> = (() => {
     'internal ob tap · choch': 'internal_ob_tap_choch',
     '3 drive (3 push)': 'three_drive',
     '3 drive + rsi divergence': 'three_drive_rsi',
+    'rsi div + choch/bos + rsi up/down': 'rsi_div_structure_rsi',
+    'rsi div + internal choch/1bos/bos + rsi up/down': 'rsi_div_structure_rsi',
+    'rsi divergence + ch/bos + rsi up/down': 'rsi_div_structure_rsi',
   };
   for (const grp of SMC_EVENT_GROUPS) {
     for (const ev of grp.events) {

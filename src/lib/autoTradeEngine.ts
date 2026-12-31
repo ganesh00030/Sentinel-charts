@@ -78,6 +78,7 @@ const EVENT_SHORT_LABEL_MAP = new Map<string, string>([
   ...CSD_STRATEGY_EVENTS.map((e): [string, string] => [e.id, e.shortLabel]),
   ['internal_choch', 'Int. CHoCH'],
   ['internal_bos_first', 'Int. 1st BOS'],
+  ['rsi_div_structure_rsi', 'RSI Div+BOS'],
 ]);
 
 export function formatMatchedEventLabels(eventIds?: string[]): string[] {

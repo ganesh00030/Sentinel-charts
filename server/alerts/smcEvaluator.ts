@@ -1,11 +1,12 @@
-import type {
-  BybitInterval,
-  BybitKline,
-  SmcDirection,
-  SmcSentinelAlertRule,
-  SmcSentinelTimeframe,
+import {
+  DEFAULT_RSI_CONFIG,
+  type BybitInterval,
+  type BybitKline,
+  type SmcDirection,
+  type SmcSentinelAlertRule,
+  type SmcSentinelTimeframe,
 } from '../../shared/types.ts';
-import { computeEMA, computeRSI } from '../../src/chart/indicators.ts';
+import { computeEMA, computeRSI, computeRsiDivergences, type TimeValuePoint } from '../../src/chart/indicators.ts';
 import { computeSmcAnalysis, extractPeriodLevels, type SmcSignalEvent } from '../../src/chart/smc.ts';
 
 export const SMC_TF_TO_BYBIT: Record<SmcSentinelTimeframe, BybitInterval> = {
@@ -162,6 +163,7 @@ export const SMC_EVENT_LABELS: Record<string, string> = {
   mtf_ote: 'MTF OTE',
   rsi_up: 'RSI Up',
   rsi_down: 'RSI Down',
+  rsi_div_structure_rsi: 'RSI Div + CH/BOS + RSI Up/Down',
   ema_touch: 'EMA200 Touch',
   ema_cross_up: 'EMA200 Cross Up',
   ema_cross_down: 'EMA200 Cross Down',
@@ -215,7 +217,7 @@ const ORDERED_CATEGORIES: Array<{ key: string; events: string[] }> = [
       'mtf_ote',
     ],
   },
-  { key: 'rsi', events: ['rsi_up', 'rsi_down'] },
+  { key: 'rsi', events: ['rsi_up', 'rsi_down', 'rsi_div_structure_rsi'] },
   {
     key: 'ema',
     events: [
@@ -931,6 +933,7 @@ function detectObTapCisdSeriesEvents(
 function detectRsiAndEmaSeriesEvents(klines: BybitKline[]): {
   events: SmcSeriesEvent[];
   ema200AboveClose: boolean | null;
+  rsi14: TimeValuePoint[];
 } {
   const out: SmcSeriesEvent[] = [];
   const n = klines.length;
@@ -1068,7 +1071,142 @@ function detectRsiAndEmaSeriesEvents(klines: BybitKline[]): {
     }
   }
 
-  return { events: out, ema200AboveClose };
+  return { events: out, ema200AboveClose, rsi14 };
+}
+
+const RSI_DIV_STRUCTURE_MAX_BARS = 60;
+const RSI_DIV_STRUCTURE_EVENTS = new Set<string>([
+  'internal_choch',
+  'internal_bos_first',
+  'internal_bos',
+]);
+
+/**
+ * Strictly causal, non-repainting composite event:
+ * 1) Regular RSI-14 divergence confirmed at closed bar `endBarIdx + lookback`
+ *    (matching chart DEFAULT_RSI_CONFIG.divLookback / divSensitivity).
+ * 2) Price does NOT close beyond the divergence pivot extreme before the break bar.
+ * 3) Matching `rsi_up` (bullish) or `rsi_down` (bearish) 60/40 cross fires between
+ *    the divergence 2nd pivot and the structure-break bar (inclusive).
+ * 4) Fires strictly on the closed `internal_choch` / `internal_bos_first` / `internal_bos`
+ *    candle close (deduplicated per `(barIndex, direction)`).
+ */
+export function detectRsiDivStructureSeriesEvents(params: {
+  klines: BybitKline[];
+  rsi14: TimeValuePoint[];
+  smcEvents: ReadonlyArray<Pick<SmcSeriesEvent, 'barIndex' | 'ts' | 'event' | 'direction'>>;
+  rsiEvents: ReadonlyArray<Pick<SmcSeriesEvent, 'barIndex' | 'event' | 'direction'>>;
+  lookback?: number;
+  sensitivity?: number;
+  maxBarsAfterDiv?: number;
+}): SmcSeriesEvent[] {
+  const {
+    klines,
+    rsi14,
+    smcEvents,
+    rsiEvents,
+    lookback = DEFAULT_RSI_CONFIG.divLookback,
+    sensitivity = DEFAULT_RSI_CONFIG.divSensitivity,
+    maxBarsAfterDiv = RSI_DIV_STRUCTURE_MAX_BARS,
+  } = params;
+  const n = klines.length;
+  if (n < 15 || rsi14.length < 10) return [];
+
+  const lb = Math.max(2, Math.min(20, Math.round(lookback)));
+  const divergences = computeRsiDivergences(klines, rsi14, lb, sensitivity);
+  if (divergences.length === 0) return [];
+
+  const idxByTime = new Map<number, number>();
+  for (let i = 0; i < n; i += 1) idxByTime.set(klines[i].time, i);
+
+  interface ConfirmedDiv {
+    direction: SmcDirection;
+    endBarIdx: number;
+    confirmBarIdx: number;
+    endPrice: number;
+  }
+
+  const confirmedDivs: ConfirmedDiv[] = [];
+  for (const d of divergences) {
+    const endBarIdx = idxByTime.get(d.endTime);
+    if (endBarIdx === undefined) continue;
+    const confirmBarIdx = endBarIdx + lb;
+    if (confirmBarIdx >= n) continue;
+    confirmedDivs.push({
+      direction: d.direction === 'bull' ? 'bullish' : 'bearish',
+      endBarIdx,
+      confirmBarIdx,
+      endPrice: d.endPrice,
+    });
+  }
+  if (confirmedDivs.length === 0) return [];
+
+  const rsiUpBars: number[] = [];
+  const rsiDownBars: number[] = [];
+  for (const ev of rsiEvents) {
+    if (ev.event === 'rsi_up' && ev.direction === 'bullish') {
+      rsiUpBars.push(ev.barIndex);
+    } else if (ev.event === 'rsi_down' && ev.direction === 'bearish') {
+      rsiDownBars.push(ev.barIndex);
+    }
+  }
+  if (rsiUpBars.length === 0 && rsiDownBars.length === 0) return [];
+
+  const structureBars = new Map<string, { barIndex: number; ts: number; direction: SmcDirection }>();
+  for (const ev of smcEvents) {
+    if (!RSI_DIV_STRUCTURE_EVENTS.has(ev.event)) continue;
+    const key = `${ev.barIndex}:${ev.direction}`;
+    if (!structureBars.has(key)) {
+      structureBars.set(key, { barIndex: ev.barIndex, ts: ev.ts, direction: ev.direction });
+    }
+  }
+  if (structureBars.size === 0) return [];
+
+  const hasRsiSignalInRange = (dir: SmcDirection, fromIdx: number, toIdx: number): boolean => {
+    const arr = dir === 'bullish' ? rsiUpBars : rsiDownBars;
+    for (let i = 0; i < arr.length; i += 1) {
+      const idx = arr[i];
+      if (idx >= fromIdx && idx <= toIdx) return true;
+    }
+    return false;
+  };
+
+  const isDivIntact = (div: ConfirmedDiv, breakIdx: number): boolean => {
+    for (let k = div.endBarIdx + 1; k <= breakIdx; k += 1) {
+      if (div.direction === 'bullish') {
+        if (klines[k].close < div.endPrice) return false;
+      } else {
+        if (klines[k].close > div.endPrice) return false;
+      }
+    }
+    return true;
+  };
+
+  const out: SmcSeriesEvent[] = [];
+  const sortedBreaks = Array.from(structureBars.values()).sort((a, b) => a.barIndex - b.barIndex);
+  for (const brk of sortedBreaks) {
+    let matched = false;
+    for (let i = confirmedDivs.length - 1; i >= 0; i -= 1) {
+      const div = confirmedDivs[i];
+      if (div.direction !== brk.direction) continue;
+      if (div.confirmBarIdx > brk.barIndex) continue;
+      if (brk.barIndex - div.endBarIdx > maxBarsAfterDiv) continue;
+      if (!isDivIntact(div, brk.barIndex)) continue;
+      if (!hasRsiSignalInRange(brk.direction, div.endBarIdx, brk.barIndex)) continue;
+      matched = true;
+      break;
+    }
+    if (matched) {
+      out.push({
+        barIndex: brk.barIndex,
+        ts: brk.ts,
+        event: 'rsi_div_structure_rsi',
+        direction: brk.direction,
+      });
+    }
+  }
+
+  return out;
 }
 
 /**
@@ -1420,8 +1558,18 @@ export function detectSmcSeriesEvents(params: {
     }
   }
 
-  const { events: rsiEmaEvents, ema200AboveClose } = detectRsiAndEmaSeriesEvents(klines);
+  const { events: rsiEmaEvents, ema200AboveClose, rsi14 } = detectRsiAndEmaSeriesEvents(klines);
   for (const ev of rsiEmaEvents) {
+    pushUnique(ev.barIndex, ev.ts, ev.event, ev.direction);
+  }
+
+  const rsiDivStructureEvents = detectRsiDivStructureSeriesEvents({
+    klines,
+    rsi14,
+    smcEvents: allEvents,
+    rsiEvents: rsiEmaEvents,
+  });
+  for (const ev of rsiDivStructureEvents) {
     pushUnique(ev.barIndex, ev.ts, ev.event, ev.direction);
   }
 
